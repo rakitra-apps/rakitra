@@ -1,0 +1,397 @@
+//! Runs `rakitra-budget` against a real helper process (its own
+//! `serve-helper` fixture) and against processes that misbehave.
+
+#[cfg(test)]
+mod support {
+    use std::io::{self, Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Output};
+
+    /// The budget tool, which is also the helper fixture.
+    pub(crate) const TOOL: &str = env!("CARGO_BIN_EXE_rakitra-budget");
+
+    /// A budget no debug build of the fixture can exceed.
+    pub(crate) const ROOMY: &str = "1000000";
+
+    /// The fixture starts in milliseconds; a short patience makes a broken
+    /// readiness check fail fast instead of hanging the test.
+    pub(crate) const PATIENCE_MS: &str = "3000";
+
+    /// What one run printed and how it exited.
+    pub(crate) struct Run {
+        pub(crate) code: Option<i32>,
+        pub(crate) stdout: String,
+        pub(crate) stderr: String,
+    }
+
+    pub(crate) fn run(args: &[&str]) -> Run {
+        let Output {
+            status,
+            stdout,
+            stderr,
+        } = Command::new(TOOL).args(args).output().unwrap();
+        Run {
+            code: status.code(),
+            stdout: String::from_utf8(stdout).unwrap(),
+            stderr: String::from_utf8(stderr).unwrap(),
+        }
+    }
+
+    /// The fixture's size as the tool reports it: KiB, rounded up.
+    pub(crate) fn fixture_kib() -> u64 {
+        std::fs::metadata(TOOL).unwrap().len().div_ceil(1024)
+    }
+
+    /// A stand-in for the helper's socket: it reads each request whole and
+    /// answers with `reply`, which may be empty.
+    pub(crate) fn fake_helper(reply: &'static [u8]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(dir.path().join("helper.sock")).unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                let mut prefix = [0; 4];
+                // A client that gives up early is no concern of the fake.
+                let _ = stream.read_exact(&mut prefix).and_then(|()| {
+                    io::copy(
+                        &mut (&stream).take(u64::from(u32::from_be_bytes(prefix))),
+                        &mut io::sink(),
+                    )
+                });
+                let _ = stream.write_all(reply);
+            }
+        });
+        dir
+    }
+
+    /// Measures a process that only claims to be ready, against `fake`.
+    pub(crate) fn run_against(fake: &tempfile::TempDir) -> Run {
+        run(&[
+            "helper",
+            "--patience-ms",
+            PATIENCE_MS,
+            "--socket-dir",
+            fake.path().to_str().unwrap(),
+            "/bin/sh",
+            "-c",
+            "echo 'rakitra-helper listening' >&2; exec tail -f /dev/null",
+        ])
+    }
+
+    /// The three counts of the report's `load:` line.
+    pub(crate) fn load(report: &str) -> [u64; 3] {
+        let line = report
+            .lines()
+            .find_map(|line| line.strip_prefix("load: "))
+            .unwrap();
+        let numbers: Vec<u64> = line
+            .split([' ', ','])
+            .filter_map(|word| word.parse().ok())
+            .collect();
+        numbers.try_into().unwrap()
+    }
+}
+
+use support::{PATIENCE_MS, ROOMY, TOOL, fake_helper, fixture_kib, load, run, run_against};
+
+#[test]
+fn real_helper_within_a_roomy_budget_passes() {
+    let result = run(&[
+        "helper",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        ROOMY,
+        TOOL,
+        "serve-helper",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.ends_with("within budget\n"),
+        "{}",
+        result.stdout
+    );
+    // 8 clients send 10 bad requests and then 990 pings each; some of
+    // either kind may be closed over the connection cap.
+    let [answered, rejected, refused] = load(&result.stdout);
+    assert_eq!(answered + rejected + refused, 8 * 1000, "{}", result.stdout);
+    assert!(answered > 0 && answered <= 8 * 990, "{}", result.stdout);
+    assert!(rejected > 0 && rejected <= 8 * 10, "{}", result.stdout);
+    assert!(answered + refused >= 8 * 990, "{}", result.stdout);
+    assert!(rejected + refused >= 8 * 10, "{}", result.stdout);
+}
+
+#[test]
+fn default_budgets_are_three_and_two_mib() {
+    // A debug build of the fixture is far larger than 2 MiB.
+    let result = run(&["helper", "--patience-ms", PATIENCE_MS, TOOL, "serve-helper"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.contains(&format!(
+            "over budget: binary size {} KiB > 2048 KiB",
+            fixture_kib()
+        )),
+        "{}",
+        result.stdout
+    );
+    let rss = result
+        .stdout
+        .lines()
+        .find(|line| line.trim_start().starts_with("idle RSS"))
+        .unwrap();
+    assert!(rss.ends_with(" 3072"), "{rss}");
+}
+
+#[test]
+fn size_exactly_at_the_budget_passes_and_one_kib_less_fails() {
+    let at = fixture_kib().to_string();
+    let below = (fixture_kib() - 1).to_string();
+
+    let pass = run(&[
+        "helper",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        &at,
+        TOOL,
+        "serve-helper",
+    ]);
+    let fail = run(&[
+        "helper",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        &below,
+        TOOL,
+        "serve-helper",
+    ]);
+
+    assert_eq!(pass.code, Some(0), "{}", pass.stdout);
+    assert_eq!(fail.code, Some(1), "{}", fail.stdout);
+    assert!(
+        fail.stdout.contains(&format!(
+            "over budget: binary size {at} KiB > {below} KiB\n"
+        )),
+        "{}",
+        fail.stdout
+    );
+}
+
+#[test]
+fn rss_over_the_budget_fails_with_both_figures() {
+    let result = run(&[
+        "helper",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        "1",
+        "--max-size-kib",
+        ROOMY,
+        TOOL,
+        "serve-helper",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    let verdict = result.stdout.lines().last().unwrap();
+    assert!(verdict.starts_with("over budget: idle RSS "), "{verdict}");
+    assert!(verdict.contains(" KiB > 1 KiB; peak RSS "), "{verdict}");
+    assert!(!verdict.contains("binary size"), "{verdict}");
+}
+
+#[test]
+fn process_that_exits_before_it_is_ready_fails_with_its_log() {
+    let result = run(&[
+        "helper",
+        "/bin/sh",
+        "-c",
+        "echo booting >&2; echo boom >&2; exit 3",
+    ]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: the measured process exited before it was ready; its log:\nbooting\nboom\n\n"
+    );
+}
+
+#[test]
+fn process_that_never_gets_ready_fails_after_the_patience() {
+    let result = run(&[
+        "helper",
+        "--patience-ms",
+        "200",
+        "/bin/sh",
+        "-c",
+        "exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: the measured process was not ready after 200ms\n"
+    );
+}
+
+#[test]
+fn process_that_is_ready_without_a_socket_fails() {
+    let result = run(&[
+        "helper",
+        "/bin/sh",
+        "-c",
+        "echo 'rakitra-helper listening' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .starts_with("measurement failed: connecting to ")
+            && result
+                .stdout
+                .ends_with("helper.sock: No such file or directory (os error 2)\n"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn helper_that_closes_without_answering_fails() {
+    for (reply, what) in [
+        (&b""[..], "nothing"),
+        (&b"\0\0\0\x05ab"[..], "a cut-off frame"),
+    ] {
+        let fake = fake_helper(reply);
+
+        let result = run_against(&fake);
+
+        assert_eq!(result.code, Some(1), "{what}");
+        assert_eq!(
+            result.stdout, "measurement failed: the helper answered none of the requests\n",
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn helper_that_answers_garbage_fails() {
+    for (reply, error) in [
+        (&b"\0\0\0\0"[..], "ipc frame is empty"),
+        (&b"\0\0\0\x01x"[..], "ipc message is not a json object"),
+    ] {
+        let fake = fake_helper(reply);
+
+        let result = run_against(&fake);
+
+        assert_eq!(result.code, Some(1), "{error}");
+        assert!(
+            result.stdout.starts_with(&format!(
+                "measurement failed: unexpected answer from the helper: {error}"
+            )),
+            "{}",
+            result.stdout
+        );
+    }
+}
+
+#[test]
+fn measured_process_is_stopped_when_the_tool_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    // `exec` keeps the shell's pid, so the file names the process to stop.
+    let script = format!(
+        "echo $$ > {}; echo 'rakitra-helper listening' >&2; exec tail -f /dev/null",
+        pid_file.display()
+    );
+
+    let result = run(&["helper", "/bin/sh", "-c", &script]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    assert!(
+        !std::path::Path::new(&format!("/proc/{}", pid.trim())).exists(),
+        "process {} is still running",
+        pid.trim()
+    );
+}
+
+#[test]
+fn missing_program_fails() {
+    let result = run(&["helper", "/nonexistent/rakitra-helper"]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: reading /nonexistent/rakitra-helper: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn program_that_cannot_be_started_fails() {
+    // Exists, but is a directory.
+    let result = run(&["helper", "/"]);
+
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .starts_with("measurement failed: starting /: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn usage_errors_exit_with_status_2() {
+    for args in [
+        &[][..],
+        &["helper"][..],
+        &["helper", "--max-rss-kib", "0", TOOL][..],
+        &["helper", "--max-size-kib", "x", TOOL][..],
+        &["helper", "--patience-ms", "-1", TOOL][..],
+        &["measure"][..],
+    ] {
+        let result = run(args);
+        assert_eq!(result.code, Some(2), "{args:?}: {}", result.stderr);
+        assert!(result.stdout.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn help_shows_the_default_budgets_and_succeeds() {
+    let result = run(&["helper", "--help"]);
+
+    assert_eq!(result.code, Some(0));
+    assert!(
+        result.stdout.contains("[default: 3072]"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("[default: 2048]"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("[default: 10000]"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn serve_helper_runs_the_helper_code() {
+    let result = run(&["serve-helper", "--version"]);
+
+    assert_eq!(result.code, Some(0));
+    assert_eq!(
+        result.stdout,
+        format!("rakitra-helper {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}

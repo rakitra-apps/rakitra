@@ -29,7 +29,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 | API | Schemathesis (property-based dari OpenAPI), matriks otorisasi | `tests/api/` | Setiap PR |
 | Proxy | `h2spec`, Autobahn (WebSocket), test request smuggling, `testssl.sh` | `tests/proxy/` | Setiap PR yang menyentuh proxy |
 | End-to-end | VM per distro (QEMU/incus), 1 vCPU / 512 MB | `tests/e2e/` | Tier 1: setiap PR ke `develop`. Tier 2: setiap rilis |
-| Anggaran resource | ukur RSS idle & under load, ukuran binary | `tests/budget/` | Setiap PR |
+| Anggaran resource | ukur RSS idle & under load, ukuran binary pada build release musl statis ([cara mengukur](../02-runtime.md#anggaran-resource)) | `tools/budget/` (`just budget`); bukan di `tests/`, karena `cargo llvm-cov` tidak mengukur coverage path di bawah `tests/` | Setiap PR |
 | Web unit/komponen | Vitest + Testing Library | `web/src/**/*.test.ts` | Setiap PR |
 | Web E2E | Playwright (light & dark, desktop & mobile) + axe | `web/tests/` | Setiap PR |
 | Visual | screenshot Playwright | `web/tests/visual/` | Setiap PR yang menyentuh UI |

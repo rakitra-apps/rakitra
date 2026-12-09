@@ -18,7 +18,12 @@ Aturan ini **wajib**. Lint dan CI menegakkan sebanyak mungkin aturan secara otom
 - Edition 2024, `resolver = "3"`. Toolchain dipin di `rust-toolchain.toml`; `rust-version` (MSRV) dideklarasikan di workspace (minimal 1.100, agar dependency cooldown tersedia).
 - Dependensi dideklarasikan sekali di `[workspace.dependencies]`; crate anggota memakai `dep.workspace = true`.
 - `Cargo.lock` di-commit; CI selalu memakai `--locked`.
-- Profil release: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` untuk binary server, `strip = true`. `opt-level` (`3`, `"s"`, atau `"z"`) dipilih per binary berdasarkan benchmark RSS + latensi, dan keputusannya dicatat.
+- Profil release: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` untuk binary server, `strip = true`, dan `overflow-checks = true`, sehingga integer yang meluap menghentikan proses alih-alih membungkus diam-diam. `opt-level` (`3`, `"s"`, atau `"z"`) dipilih per binary berdasarkan benchmark RSS + latensi. Binary yang menyimpang dari `3` punya profil sendiri (`release-<nama>`, mewarisi `release`), dan keputusannya dicatat di tabel ini:
+
+  | Binary | Profil | `opt-level` | Alasan (build musl statis, x86_64) |
+  |---|---|---|---|
+  | `rakitra-helper` | `release-helper` | `"z"` | Hanya melayani request jarang, jadi kecepatan tidak penting. Dibanding `3`: binary 1.058 → 874 KB, RSS idle 1.140 → 904 kB (dengan `overflow-checks`). Diukur 2026-12-10. |
+  | `rakitrad`, `rakitra-proxy` | – | – | Diputuskan saat binary-nya ada, dengan benchmark latensi. |
 
 ### Lint workspace
 
