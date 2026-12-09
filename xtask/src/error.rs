@@ -18,6 +18,13 @@ pub(crate) enum Error {
     },
     /// The coverage report is not valid llvm-cov JSON.
     Json(serde_json::Error),
+    /// `git` ran but reported a failure.
+    Git {
+        /// The exit status `git` returned.
+        status: String,
+        /// What `git` wrote to stderr.
+        stderr: String,
+    },
     /// The coverage report names a file outside the workspace.
     OutsideWorkspace(PathBuf),
 }
@@ -43,6 +50,7 @@ impl fmt::Display for Error {
             Self::Usage(msg) => f.write_str(msg),
             Self::Io { context, .. } => write!(f, "{context}"),
             Self::Json(_) => f.write_str("coverage report is not valid llvm-cov json"),
+            Self::Git { status, stderr } => write!(f, "git failed ({status}): {}", stderr.trim()),
             Self::OutsideWorkspace(path) => {
                 write!(
                     f,
@@ -59,7 +67,7 @@ impl std::error::Error for Error {
         match self {
             Self::Io { source, .. } => Some(source),
             Self::Json(source) => Some(source),
-            Self::Usage(_) | Self::OutsideWorkspace(_) => None,
+            Self::Usage(_) | Self::Git { .. } | Self::OutsideWorkspace(_) => None,
         }
     }
 }
@@ -104,6 +112,20 @@ mod tests {
             "coverage report is not valid llvm-cov json"
         );
         assert!(err.source().is_some());
+    }
+
+    #[test]
+    fn display_git_trims_stderr() {
+        let err = Error::Git {
+            status: "exit status: 128".into(),
+            stderr: "fatal: bad rev\n".into(),
+        };
+
+        assert_eq!(
+            err.to_string(),
+            "git failed (exit status: 128): fatal: bad rev"
+        );
+        assert!(err.source().is_none());
     }
 
     #[test]

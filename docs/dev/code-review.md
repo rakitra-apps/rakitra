@@ -20,7 +20,7 @@ PR tidak bisa di-merge kalau salah satu gagal:
 | Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |
 | Commit | format Conventional Commits, ada `Signed-off-by` |
 
-Gate yang sama dijalankan secara lokal sebelum PR dibuka dengan `just check` ([justfile](../../justfile)). Setiap gate juga bisa dijalankan sendiri, mis. `just coverage` atau `just mutants`. Pemeriksaan yang tidak tersedia sebagai alat siap pakai (mis. coverage per crate) ada di crate `xtask` dan dipanggil lewat `cargo xtask <perintah>`.
+Gate yang sama dijalankan secara lokal sebelum PR dibuka dengan `just check` ([justfile](../../justfile)). Setiap gate juga bisa dijalankan sendiri, mis. `just coverage` atau `just mutants`. Pemeriksaan yang tidak tersedia sebagai alat siap pakai (coverage per crate, format commit) ada di crate `xtask` dan dipanggil lewat `cargo xtask <perintah>`.
 
 Alat yang dibutuhkan: [`just`](https://github.com/casey/just), `cargo-llvm-cov`, `cargo-mutants`, `cargo-deny`, dan `cargo-audit` (`cargo install --locked <nama>`). Toolchain Rust dipin di `rust-toolchain.toml` dan dipasang otomatis oleh `rustup`.
 
