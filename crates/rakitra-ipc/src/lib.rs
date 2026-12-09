@@ -1,0 +1,35 @@
+//! Versioned protocol for the Unix domain sockets between Rakitra binaries.
+//!
+//! The wire format is fixed by ADR 0002 (`docs/adr/0002-ipc-wire-format.md`):
+//!
+//! - a frame is a 4-byte big-endian length and a JSON payload
+//!   ([`read_frame`], [`write_frame`]); each link sets its own [`Limits`],
+//!   at most 1 MiB per frame;
+//! - the payload is an [`Envelope`], `{"v":1,"id":"…","body":…}`, whose
+//!   version must equal [`PROTOCOL_VERSION`] exactly, or a refusal
+//!   ([`Rejection`], [`send_rejection`]);
+//! - one connection carries one request and one response;
+//! - both ends check who is on the other side ([`require_peer_uid`]) before
+//!   they read or write anything, and every frame has a time limit.
+//!
+//! Nothing here is cancel-safe: after any error or cancellation, close the
+//! connection.
+//!
+//! The decoding functions take plain byte slices, so fuzz targets and tests
+//! can drive them without a socket.
+
+#![deny(clippy::arithmetic_side_effects)]
+
+mod envelope;
+mod error;
+mod frame;
+#[cfg(unix)]
+mod peer;
+
+pub use envelope::{Envelope, PROTOCOL_VERSION, Rejection, receive, send, send_rejection};
+pub use error::IpcError;
+pub use frame::{
+    Limits, MAX_FRAME_LEN, PREFIX_LEN, payload_len, prefix_for, read_frame, write_frame,
+};
+#[cfg(unix)]
+pub use peer::require_peer_uid;
