@@ -8,6 +8,7 @@ mod commits;
 mod coverage;
 mod error;
 mod git;
+mod links;
 mod policy;
 
 use std::ffi::OsString;
@@ -31,6 +32,9 @@ commands:
   commits <base>
       check every commit in <base>..HEAD for conventional commit format
       and a DCO sign-off
+  links
+      check that relative links and #anchors in tracked Markdown files
+      resolve (vendored .claude/ content is skipped)
   help
       show this text
 ";
@@ -91,6 +95,7 @@ fn dispatch(args: &[OsString], root: &Path, out: &mut dyn Write) -> Result<Outco
         ["coverage", rest @ ..] => coverage::command(rest, root, out),
         ["changelog", rest @ ..] => changelog::command(rest, root, out),
         ["commits", rest @ ..] => commits::command(rest, root, out),
+        ["links", rest @ ..] => links::command(rest, root, out),
         ["help" | "--help" | "-h"] => {
             out.write_all(USAGE.as_bytes())
                 .map_err(|e| Error::io("writing output", e))?;
