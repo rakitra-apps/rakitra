@@ -1,15 +1,18 @@
 //! The database handle: one writer thread fed by a bounded channel, and a
 //! small pool of read-only connections used from blocking tasks.
+//!
+//! A write runs to the end once it is queued: dropping its future stops
+//! the wait for the answer, not the write.
 
+use std::fs::File;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, SystemTime};
 
 use rakitra_core::AuditEventId;
 use rusqlite::{Connection, OptionalExtension, params};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::model::{AuditEvent, MAX_SETTING_VALUE_LEN, NewAuditEvent, SettingKey};
 use crate::{DbError, connection, files, migrate, sql};
@@ -26,31 +29,51 @@ pub const MAX_AUDIT_PAGE: u32 = 1000;
 /// A unit of work for the writer thread.
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
+/// What the writer thread is asked to do.
+enum Message {
+    /// Run a job.
+    Run(Job),
+    /// Finish the queued jobs, close the connection, release the lock, and
+    /// say how closing went.
+    Close(oneshot::Sender<Result<(), DbError>>),
+}
+
 /// Rakitra's SQLite database. Cloning is cheap and shares the writer and
 /// the readers.
+///
+/// Call [`Database::close`] to shut down at a known point. Without it the
+/// writer closes in the background once every clone is dropped.
 #[derive(Debug, Clone)]
 pub struct Database {
-    writer: mpsc::Sender<Job>,
+    writer: mpsc::Sender<Message>,
     readers: Arc<Readers>,
 }
 
 #[derive(Debug)]
 struct Readers {
     connections: Vec<Mutex<Connection>>,
-    next: AtomicUsize,
+    /// One per connection, so waiting reads queue here instead of each
+    /// holding a blocking thread.
+    permits: Arc<Semaphore>,
 }
 
 impl Database {
     /// Opens (creating if needed) the database in `dir`, which must be an
-    /// absolute path, and migrates it to this build's schema.
+    /// absolute path without links, and migrates it to this build's schema.
+    /// Before migrating a database that has data, it copies it to
+    /// `rakitra-v<version>-<unix ms>.db` in `dir`.
     ///
-    /// `dir` becomes mode `0700` and the file `0600`; an existing one must
-    /// already be like that, belong to this process, and not be a link.
+    /// `dir` becomes mode `0700` and the files `0600`; existing ones must
+    /// already be like that, belong to this process, and not be links. The
+    /// directory stays locked to this process until [`Database::close`].
+    ///
+    /// This blocks on file I/O and, before a migration, on the copy.
     ///
     /// # Errors
     ///
-    /// [`DbError::UnsafePath`] for a directory or file anyone else could
-    /// reach, [`DbError::NewerSchema`] for a database from a newer build,
+    /// [`DbError::UnsafePath`] for a path anyone else could reach or that
+    /// goes through a link, [`DbError::Locked`] when another process has
+    /// it open, [`DbError::NewerSchema`] for a database from a newer build,
     /// [`DbError::Migration`] when a migration fails, and the I/O and
     /// SQLite errors of opening.
     pub fn open(dir: &Path) -> Result<Self, DbError> {
@@ -64,8 +87,8 @@ impl Database {
         owner: u32,
         migrations: &[migrate::Migration],
     ) -> Result<Self, DbError> {
-        let path = files::prepare(dir, owner)?;
-        let mut writer = connection::open_writer(&path)?;
+        let files::Prepared { database, lock } = files::prepare(dir, owner)?;
+        let mut writer = connection::open_writer(&database)?;
         migrate::run(&mut writer, migrations, |conn, found| {
             copy_into(
                 conn,
@@ -73,24 +96,37 @@ impl Database {
             )
         })?;
         let connections = (0..READERS)
-            .map(|_| connection::open_reader(&path).map(Mutex::new))
+            .map(|_| connection::open_reader(&database).map(Mutex::new))
             .collect::<Result<_, _>>()?;
-        let (send, mut jobs) = mpsc::channel::<Job>(WRITE_QUEUE);
+        let (send, messages) = mpsc::channel(WRITE_QUEUE);
         std::thread::Builder::new()
             .name("rakitra-db-writer".to_owned())
-            .spawn(move || {
-                while let Some(job) = jobs.blocking_recv() {
-                    job(&mut writer);
-                }
-            })
-            .map_err(DbError::io("starting the writer thread for", &path))?;
+            .spawn(move || serve(writer, lock, messages))
+            .map_err(DbError::io("starting the writer thread for", &database))?;
         Ok(Self {
             writer: send,
             readers: Arc::new(Readers {
                 connections,
-                next: AtomicUsize::new(0),
+                permits: Arc::new(Semaphore::new(READERS)),
             }),
         })
+    }
+
+    /// Runs the writes already queued, closes the database and releases
+    /// the directory's lock. Writes through other clones fail with
+    /// [`DbError::WriterStopped`] from then on.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::WriterStopped`] when the writer had already stopped, and
+    /// SQLite's error when closing fails.
+    pub async fn close(self) -> Result<(), DbError> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .send(Message::Close(reply))
+            .await
+            .map_err(|_| DbError::WriterStopped)?;
+        answer.await.map_err(|_| DbError::WriterStopped)?
     }
 
     /// Runs `work` on the writer thread, after the writes queued before it.
@@ -105,28 +141,38 @@ impl Database {
             let _ = reply.send(work(conn));
         });
         self.writer
-            .send(job)
+            .send(Message::Run(job))
             .await
             .map_err(|_| DbError::WriterStopped)?;
         answer.await.map_err(|_| DbError::WriterStopped)?
     }
 
-    /// Runs `work` on one of the read-only connections.
+    /// Runs `work` on a free read-only connection, waiting for one first.
     pub(crate) async fn read<T, F>(&self, work: F) -> Result<T, DbError>
     where
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T, DbError> + Send + 'static,
     {
+        let permit = Arc::clone(&self.readers.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| DbError::ReaderFailed)?;
         let readers = Arc::clone(&self.readers);
         tokio::task::spawn_blocking(move || {
-            let turn = readers.next.fetch_add(1, Ordering::Relaxed);
-            let index = turn.checked_rem(readers.connections.len()).unwrap_or(0);
-            let reader = readers
+            // Declared first, so dropped after the connection's guard: with
+            // a permit, at most READERS - 1 other reads hold a connection.
+            let _permit = permit;
+            let conn = readers
                 .connections
-                .get(index)
+                .iter()
+                .find_map(|reader| match reader.try_lock() {
+                    Ok(conn) => Some(conn),
+                    // Only builds that unwind get here (release aborts on
+                    // panic); the connection itself is still usable.
+                    Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                    Err(TryLockError::WouldBlock) => None,
+                })
                 .ok_or(DbError::ReaderFailed)?;
-            // A panic in an earlier query leaves the connection usable.
-            let conn = reader.lock().unwrap_or_else(PoisonError::into_inner);
             work(&conn)
         })
         .await
@@ -257,6 +303,28 @@ impl Database {
     }
 }
 
+/// The writer thread: runs jobs in order until told to close or until
+/// every handle is gone, then closes the connection and the lock.
+fn serve(mut conn: Connection, lock: File, mut messages: mpsc::Receiver<Message>) {
+    let mut closers = Vec::new();
+    while let Some(message) = messages.blocking_recv() {
+        match message {
+            Message::Run(job) => job(&mut conn),
+            Message::Close(reply) => {
+                // Later sends fail; jobs already queued still run.
+                messages.close();
+                closers.push(reply);
+            }
+        }
+    }
+    let mut closed = conn.close().map_err(|(_, error)| DbError::from(error));
+    drop(lock);
+    for reply in closers {
+        // A closer that stopped waiting needs no answer.
+        let _ = reply.send(std::mem::replace(&mut closed, Ok(())));
+    }
+}
+
 /// Copies the database behind `conn` into `target`, a new file with mode
 /// `0600`, and removes that file again if the copy fails.
 fn copy_into(conn: &Connection, target: &Path) -> Result<(), DbError> {
@@ -342,7 +410,7 @@ mod tests {
             started.send(()).unwrap();
             let _ = gate.recv();
         });
-        db.writer.send(job).await.unwrap();
+        db.writer.send(Message::Run(job)).await.unwrap();
         has_started.recv().unwrap();
         release
     }
@@ -742,8 +810,8 @@ mod tests {
         assert!(!target.exists());
     }
 
-    #[test]
-    fn an_upgrade_keeps_a_private_copy_of_the_old_database() {
+    #[tokio::test]
+    async fn an_upgrade_keeps_a_private_copy_of_the_old_database() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
         let uid = files::own_uid().unwrap();
@@ -755,11 +823,17 @@ mod tests {
             version: 2,
             sql: "DELETE FROM t;",
         };
-        drop(Database::open_as(&dir, uid, &[v1]).unwrap());
+        Database::open_as(&dir, uid, &[v1])
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
         let before = now_unix_ms();
 
-        drop(Database::open_as(&dir, uid, &[v1, v2]).unwrap());
-        drop(Database::open_as(&dir, uid, &[v1, v2]).unwrap());
+        for _ in 0..2 {
+            let db = Database::open_as(&dir, uid, &[v1, v2]).unwrap();
+            db.close().await.unwrap();
+        }
 
         let copies: Vec<PathBuf> = fs::read_dir(&dir)
             .unwrap()
@@ -783,8 +857,8 @@ mod tests {
         assert_eq!(old, "old");
     }
 
-    #[test]
-    fn an_upgrade_without_room_for_the_copy_does_not_migrate() {
+    #[tokio::test]
+    async fn an_upgrade_without_room_for_the_copy_does_not_migrate() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
         let uid = files::own_uid().unwrap();
@@ -796,8 +870,16 @@ mod tests {
             version: 2,
             sql: "CREATE TABLE u (x);",
         };
-        drop(Database::open_as(&dir, uid, &[v1]).unwrap());
-        // The copy cannot be created in a read-only directory.
+        Database::open_as(&dir, uid, &[v1])
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        // SQLite may open its existing side files; the copy cannot be
+        // created in the now read-only directory.
+        for side in ["rakitra.db-wal", "rakitra.db-shm"] {
+            files::create_private(&dir.join(side)).unwrap();
+        }
         fs::set_permissions(&dir, Permissions::from_mode(0o500)).unwrap();
 
         let error = Database::open_as(&dir, uid, &[v1, v2]).unwrap_err();
@@ -824,13 +906,12 @@ mod tests {
     async fn the_database_reopens_with_its_data() {
         let f = fixture();
         f.db.set_setting(&key("a"), "b").await.unwrap();
-        drop(f.db.clone());
         let Fixture {
             parent: _parent,
             dir,
             db,
         } = f;
-        drop(db);
+        db.close().await.unwrap();
 
         let again = Database::open(&dir).unwrap();
 
@@ -864,9 +945,10 @@ mod tests {
         assert_eq!(fs::read(dir.join("rakitra.db")).unwrap(), vec![b'x'; 8192]);
     }
 
-    #[test]
-    fn a_database_from_a_newer_build_is_left_alone() {
-        let f = fixture();
+    #[tokio::test]
+    async fn a_database_from_a_newer_build_is_left_alone() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
         let newer = [
             migrate::MIGRATIONS[0],
             Migration {
@@ -874,9 +956,10 @@ mod tests {
                 sql: "CREATE TABLE later (x);",
             },
         ];
-        drop(Database::open_as(&f.dir, files::own_uid().unwrap(), &newer).unwrap());
+        let db = Database::open_as(&dir, files::own_uid().unwrap(), &newer).unwrap();
+        db.close().await.unwrap();
 
-        let error = Database::open(&f.dir).unwrap_err();
+        let error = Database::open(&dir).unwrap_err();
 
         assert!(
             matches!(error, DbError::NewerSchema { found: 2, known: 1 }),
@@ -912,6 +995,128 @@ mod tests {
         assert!(
             (1_735_689_600_000..4_102_444_800_000).contains(&now),
             "{now}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_open_waits_for_close() {
+        let f = fixture();
+
+        let error = Database::open(&f.dir).unwrap_err();
+        assert!(matches!(&error, DbError::Locked { path } if path.ends_with("rakitra.lock")));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{} is held by another process",
+                f.dir.join("rakitra.lock").display()
+            )
+        );
+        f.db.close().await.unwrap();
+
+        Database::open(&f.dir).unwrap().close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn close_runs_the_queued_writes_first_then_refuses_more() {
+        let f = fixture();
+        let other = f.db.clone();
+        let release = block_writer(&f.db).await;
+        let queued_key = key("queued");
+        let mut queued = Box::pin(other.set_setting(&queued_key, "yes"));
+        assert!(poll_once(queued.as_mut()).is_pending());
+        let mut closing = Box::pin(f.db.clone().close());
+        assert!(poll_once(closing.as_mut()).is_pending());
+        release.send(()).unwrap();
+
+        closing.await.unwrap();
+        queued.await.unwrap();
+
+        let late = other.set_setting(&key("late"), "no").await.unwrap_err();
+        assert!(matches!(late, DbError::WriterStopped), "{late:?}");
+        let again = other.clone().close().await.unwrap_err();
+        assert!(matches!(again, DbError::WriterStopped), "{again:?}");
+        drop((other, f.db));
+        let reopened = Database::open(&f.dir).unwrap();
+        assert_eq!(
+            reopened.setting(&key("queued")).await.unwrap().as_deref(),
+            Some("yes")
+        );
+        assert_eq!(reopened.setting(&key("late")).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn two_closes_at_once_both_succeed() {
+        let f = fixture();
+        let release = block_writer(&f.db).await;
+        let mut first = Box::pin(f.db.clone().close());
+        let mut second = Box::pin(f.db.clone().close());
+        assert!(poll_once(first.as_mut()).is_pending());
+        assert!(poll_once(second.as_mut()).is_pending());
+        release.send(()).unwrap();
+
+        first.await.unwrap();
+        second.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reads_beyond_the_pool_wait_for_a_connection() {
+        let f = fixture();
+        let (started, mut has_started) = mpsc::channel(READERS);
+        let mut gates = Vec::new();
+        let mut busy = Vec::new();
+        for _ in 0..READERS {
+            let (open, gate) = std_mpsc::channel::<()>();
+            gates.push(open);
+            let started = started.clone();
+            let db = f.db.clone();
+            busy.push(tokio::spawn(async move {
+                db.read(move |_| {
+                    started.blocking_send(()).unwrap();
+                    let _ = gate.recv();
+                    Ok(())
+                })
+                .await
+            }));
+        }
+        for _ in 0..READERS {
+            has_started.recv().await.unwrap();
+        }
+
+        let a = key("a");
+        let mut extra = Box::pin(f.db.setting(&a));
+        for _ in 0..3 {
+            assert!(poll_once(extra.as_mut()).is_pending());
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(f.db.readers.permits.available_permits(), 0);
+        drop(gates);
+
+        assert_eq!(extra.await.unwrap(), None);
+        for read in busy {
+            read.await.unwrap().unwrap();
+        }
+        assert_eq!(f.db.readers.permits.available_permits(), READERS);
+    }
+
+    #[tokio::test]
+    async fn limits_count_bytes_in_the_schema_too() {
+        let f = fixture();
+        let insert = |actor: String| {
+            f.db.write(move |conn| {
+                conn.execute(
+                    "INSERT INTO audit_log (id, at, actor, action, source) \
+                     VALUES (?1, 0, ?2, 'a', 's')",
+                    params![AuditEventId::generate().to_string(), actor],
+                )?;
+                Ok(())
+            })
+        };
+
+        insert("é".repeat(MAX_AUDIT_TEXT_LEN / 2)).await.unwrap();
+        assert!(
+            insert("é".repeat(MAX_AUDIT_TEXT_LEN / 2 + 1))
+                .await
+                .is_err()
         );
     }
 }

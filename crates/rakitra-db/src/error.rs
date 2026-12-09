@@ -29,6 +29,12 @@ pub enum DbError {
         /// What is wrong with it.
         problem: String,
     },
+    /// Another process has the data directory open.
+    #[error("{path} is held by another process")]
+    Locked {
+        /// The lock file.
+        path: PathBuf,
+    },
     /// SQLite refused a statement or could not open the database.
     #[error("sqlite failed")]
     Sqlite(#[from] rusqlite::Error),
@@ -73,10 +79,12 @@ pub enum DbError {
         /// What did not decode.
         what: &'static str,
     },
-    /// The writer thread is gone, so nothing more can be written.
+    /// The database was closed, or its writer thread is gone, so nothing
+    /// more can be written.
     #[error("the database writer has stopped")]
     WriterStopped,
-    /// A reader thread panicked while running a query.
+    /// A read could not run. A panicking query reports this in builds that
+    /// unwind; release builds abort the process instead.
     #[error("a database reader failed")]
     ReaderFailed,
 }

@@ -11,8 +11,11 @@ use crate::DbError;
 /// How long a connection waits for a lock before giving up.
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Flags for every connection: no symlinks, no URI filenames, and no
+/// Flags for every connection: no link anywhere in the path, and no
 /// creating the file (it is created first with mode 0600).
+///
+/// The bundled SQLite reads `file:` names as URIs whatever the flags say;
+/// paths are absolute, so they never start with `file:`.
 fn flags(access: OpenFlags) -> OpenFlags {
     access
         .union(OpenFlags::SQLITE_OPEN_NO_MUTEX)
@@ -88,7 +91,9 @@ mod tests {
 
     fn database() -> (tempfile::TempDir, std::path::PathBuf) {
         let parent = tempfile::tempdir().unwrap();
-        let path = files::prepare(&parent.path().join("data"), files::own_uid().unwrap()).unwrap();
+        let path = files::prepare(&parent.path().join("data"), files::own_uid().unwrap())
+            .unwrap()
+            .database;
         (parent, path)
     }
 

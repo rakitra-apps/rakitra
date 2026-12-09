@@ -1,7 +1,7 @@
 //! The data directory and database file: private to the process from the
 //! moment they exist.
 
-use std::fs::{self, DirBuilder, Metadata, OpenOptions};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,9 @@ use crate::DbError;
 
 /// The database's file name inside the data directory.
 pub(crate) const DB_FILE: &str = "rakitra.db";
+
+/// The lock held while a process uses the data directory.
+pub(crate) const LOCK_FILE: &str = "rakitra.lock";
 
 /// The data directory's mode: the owner only.
 const DIR_MODE: u32 = 0o700;
@@ -28,10 +31,23 @@ pub(crate) fn own_uid() -> Result<u32, DbError> {
         .uid())
 }
 
-/// Creates or checks `dir` and the database file in it, and returns the
-/// file's path. Both must belong to `owner`, be closed to everyone else,
-/// and be what they claim: a real directory and a regular file, not links.
-pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<PathBuf, DbError> {
+/// The checked data directory, held for one process.
+#[derive(Debug)]
+pub(crate) struct Prepared {
+    /// The database file.
+    pub(crate) database: PathBuf,
+    /// The locked lock file: another process cannot prepare `dir` while
+    /// this is open.
+    pub(crate) lock: File,
+}
+
+/// Creates or checks `dir`, the database file and the lock file in it, and
+/// locks the directory for this process.
+///
+/// Everything must belong to `owner`, be closed to everyone else, and be
+/// what it claims: a real directory and regular files. No part of the path
+/// may be a link, since SQLite refuses those too.
+pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<Prepared, DbError> {
     if !dir.is_absolute() {
         return Err(DbError::Invalid {
             what: "data directory",
@@ -45,6 +61,19 @@ pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<PathBuf, DbError> {
     }
     let meta = fs::symlink_metadata(dir).map_err(DbError::io("reading", dir))?;
     check(dir, &meta, owner, Kind::Directory)?;
+    let real = fs::canonicalize(dir).map_err(DbError::io("resolving", dir))?;
+    if real != dir {
+        return Err(DbError::UnsafePath {
+            path: dir.to_owned(),
+            problem: format!(
+                "is reached through a link or holds '.' or '..'; give its real path {}",
+                real.display()
+            ),
+        });
+    }
+    // Only this user can add entries to `dir` now, so nobody else can plant
+    // a link under the names below.
+    let lock = lock(&dir.join(LOCK_FILE), owner)?;
 
     let file = dir.join(DB_FILE);
     // O_EXCL: never follows a link and never opens someone else's file.
@@ -60,7 +89,31 @@ pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<PathBuf, DbError> {
     }
     let meta = fs::symlink_metadata(&file).map_err(DbError::io("reading", &file))?;
     check(&file, &meta, owner, Kind::File)?;
-    Ok(file)
+    Ok(Prepared {
+        database: file,
+        lock,
+    })
+}
+
+/// Opens (creating if needed) and checks the lock file, and takes its
+/// exclusive lock without waiting.
+fn lock(path: &Path, owner: u32) -> Result<File, DbError> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(FILE_MODE)
+        .open(path)
+        .map_err(DbError::io("opening", path))?;
+    let meta = fs::symlink_metadata(path).map_err(DbError::io("reading", path))?;
+    check(path, &meta, owner, Kind::File)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(DbError::Locked {
+            path: path.to_owned(),
+        }),
+        Err(TryLockError::Error(error)) => Err(DbError::io("locking", path)(error)),
+    }
 }
 
 /// What a path must be.
@@ -143,7 +196,7 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
 
-        let file = prepare(&dir, own()).unwrap();
+        let file = prepare(&dir, own()).unwrap().database;
 
         assert_eq!(file, dir.join("rakitra.db"));
         assert_eq!(mode(&dir), 0o700);
@@ -155,10 +208,10 @@ mod tests {
     fn existing_private_directory_and_file_are_kept() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
-        let file = prepare(&dir, own()).unwrap();
+        let file = prepare(&dir, own()).unwrap().database;
         fs::write(&file, "kept").unwrap();
 
-        assert_eq!(prepare(&dir, own()).unwrap(), file);
+        assert_eq!(prepare(&dir, own()).unwrap().database, file);
         assert_eq!(fs::read_to_string(&file).unwrap(), "kept");
     }
 
@@ -185,7 +238,7 @@ mod tests {
     fn database_file_open_to_others_is_refused() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
-        let file = prepare(&dir, own()).unwrap();
+        let file = prepare(&dir, own()).unwrap().database;
         fs::set_permissions(&file, Permissions::from_mode(0o640)).unwrap();
 
         let error = prepare(&dir, own()).unwrap_err();
@@ -262,7 +315,9 @@ mod tests {
     #[test]
     fn file_of_another_user_is_refused() {
         let parent = tempfile::tempdir().unwrap();
-        let file = prepare(&parent.path().join("data"), own()).unwrap();
+        let file = prepare(&parent.path().join("data"), own())
+            .unwrap()
+            .database;
         let meta = fs::symlink_metadata(&file).unwrap();
 
         let error = check(&file, &meta, stranger(), Kind::File).unwrap_err();
@@ -300,7 +355,8 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
         fs::create_dir(&dir).unwrap();
-        // Private but read-only: the check passes, creating the file fails.
+        create_private(&dir.join(LOCK_FILE)).unwrap();
+        // Private but read-only: the checks pass, creating the file fails.
         fs::set_permissions(&dir, Permissions::from_mode(0o500)).unwrap();
 
         let error = prepare(&dir, own()).unwrap_err();
@@ -337,6 +393,83 @@ mod tests {
         assert_eq!(
             std::error::Error::source(&error).unwrap().to_string(),
             "boom"
+        );
+    }
+
+    #[test]
+    fn a_link_above_the_directory_is_refused() {
+        let parent = tempfile::tempdir().unwrap();
+        let real = parent.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let via = parent.path().join("via");
+        symlink(&real, &via).unwrap();
+
+        let error = prepare(&via.join("data"), own()).unwrap_err();
+
+        assert_eq!(
+            problem(error),
+            format!(
+                "is reached through a link or holds '.' or '..'; give its real path {}",
+                real.join("data").display()
+            )
+        );
+    }
+
+    #[test]
+    fn dot_dot_in_the_directory_is_refused() {
+        let parent = tempfile::tempdir().unwrap();
+        fs::create_dir(parent.path().join("x")).unwrap();
+
+        let error = prepare(&parent.path().join("x/../data"), own()).unwrap_err();
+
+        assert!(problem(error).starts_with("is reached through a link or holds"));
+    }
+
+    #[test]
+    fn the_directory_is_locked_while_prepared() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        let held = prepare(&dir, own()).unwrap();
+
+        let error = prepare(&dir, own()).unwrap_err();
+
+        assert!(matches!(&error, DbError::Locked { path } if *path == dir.join(LOCK_FILE)));
+        assert_eq!(mode(&dir.join(LOCK_FILE)), 0o600);
+        drop(held);
+        assert!(prepare(&dir, own()).is_ok());
+    }
+
+    #[test]
+    fn a_linked_lock_file_is_refused() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        let target = parent.path().join("elsewhere");
+        fs::write(&target, "").unwrap();
+        symlink(&target, dir.join(LOCK_FILE)).unwrap();
+
+        let error = prepare(&dir, own()).unwrap_err();
+
+        assert_eq!(
+            problem(error),
+            "is not a regular file; links are not followed"
+        );
+    }
+
+    #[test]
+    fn a_lock_file_that_cannot_be_opened_is_an_io_error() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o500)).unwrap();
+
+        let error = prepare(&dir, own()).unwrap_err();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+
+        assert!(
+            matches!(&error, DbError::Io { action: "opening", path, .. } if path.ends_with(LOCK_FILE)),
+            "{error:?}"
         );
     }
 }

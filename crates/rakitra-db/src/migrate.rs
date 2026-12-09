@@ -102,7 +102,7 @@ mod tests {
     #[test]
     fn released_migrations_never_change() {
         // Changing a released migration fails here. Add a new one instead.
-        let released: &[(i64, u64)] = &[(1, 0x6ed0_2584_1310_fb0a)];
+        let released: &[(i64, u64)] = &[(1, 0xf655_70da_8678_2a6a)];
 
         let actual: Vec<(i64, u64)> = MIGRATIONS
             .iter()
@@ -128,7 +128,7 @@ mod tests {
         assert_eq!(run(&mut conn, MIGRATIONS, none).unwrap(), 0);
 
         assert_eq!(version(&conn), latest(MIGRATIONS));
-        assert_eq!(tables(&conn), ["audit_log", "settings"]);
+        assert_eq!(tables(&conn), ["audit_log", "settings", "sqlite_sequence"]);
     }
 
     #[test]

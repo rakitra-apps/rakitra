@@ -60,8 +60,9 @@ impl fmt::Display for SettingKey {
 }
 
 /// An audit event to record. Every text field is 1 to
-/// [`MAX_AUDIT_TEXT_LEN`] bytes without control characters, so an entry
-/// cannot fake extra lines when it is shown or exported.
+/// [`MAX_AUDIT_TEXT_LEN`] bytes without control, line-separating or
+/// bidirectional characters, so an entry cannot fake extra lines or
+/// reorder its text when it is shown or exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAuditEvent {
     pub(crate) actor: String,
@@ -99,13 +100,30 @@ fn audit_text(what: &'static str, text: &str) -> Result<String, DbError> {
             rule: "must be 1 to 256 bytes long",
         });
     }
-    if text.chars().any(char::is_control) {
+    if text.chars().any(forbidden) {
         return Err(DbError::Invalid {
             what,
-            rule: "must not contain control characters",
+            rule: "must not contain control, line-separating or bidirectional characters",
         });
     }
     Ok(text.to_owned())
+}
+
+/// Characters that would let stored text break lines or reorder what a
+/// reader sees (Trojan Source): controls (Cc), the line and paragraph
+/// separators, and the bidirectional marks, embeddings and isolates.
+fn forbidden(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061c}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// An audit event as stored.
@@ -196,13 +214,31 @@ mod tests {
             NewAuditEvent::new(&longest, "a", None, "b").unwrap().target,
             None
         );
+        // Neighbours of the refused ranges, and text that needs them nearby.
+        for text in [
+            "\u{2027}",
+            "\u{2010}",
+            "\u{202f}",
+            "\u{2065}",
+            "\u{206a}",
+            "\u{200d}",
+            "\u{200d}x",
+            "\u{061b}",
+            "\u{061d}",
+            "\u{2030}",
+            "سلام",
+            "👩\u{200d}💻",
+            "Ünïcødé",
+        ] {
+            assert!(NewAuditEvent::new(text, "a", None, "b").is_ok(), "{text:?}");
+        }
     }
 
     #[test]
     fn audit_text_outside_the_rules_is_refused_by_field() {
         let long = "x".repeat(MAX_AUDIT_TEXT_LEN + 1);
         let length = "must be 1 to 256 bytes long";
-        let control = "must not contain control characters";
+        let control = "must not contain control, line-separating or bidirectional characters";
         for (args, expected) in [
             (["", "a", "t", "s"], ("audit actor", length)),
             (["a", &long, "t", "s"], ("audit action", length)),
@@ -213,6 +249,18 @@ mod tests {
             (["a", "a", "t\u{1b}[31m", "s"], ("audit target", control)),
             (["a", "a", "t", "s\u{85}"], ("audit source", control)),
             (["a", "a", "t", "s\u{7f}"], ("audit source", control)),
+            (["a\u{2028}b", "a", "t", "s"], ("audit actor", control)),
+            (["a", "a\u{2029}", "t", "s"], ("audit action", control)),
+            (
+                ["a", "a", "\u{202e}gpj.exe", "s"],
+                ("audit target", control),
+            ),
+            (["a", "a", "t\u{2066}", "s"], ("audit target", control)),
+            (["a", "a", "t\u{2069}", "s"], ("audit target", control)),
+            (["a", "a", "t\u{202a}", "s"], ("audit target", control)),
+            (["a\u{200e}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{200f}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{061c}", "a", "t", "s"], ("audit actor", control)),
         ] {
             let [actor, action, target, source] = args;
             let error = NewAuditEvent::new(actor, action, Some(target), source).unwrap_err();
