@@ -23,6 +23,7 @@
 mod envelope;
 mod error;
 mod frame;
+pub mod helper;
 #[cfg(unix)]
 mod peer;
 

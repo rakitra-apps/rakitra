@@ -32,3 +32,10 @@ path = "fuzz_targets/ipc_frame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "helper_request"
+path = "fuzz_targets/helper_request.rs"
+test = false
+doc = false
+bench = false
