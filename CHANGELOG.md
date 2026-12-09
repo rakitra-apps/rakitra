@@ -16,6 +16,7 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 - **docs**: ADR 0001: Rakitra memakai satu repository (monorepo) tanpa git submodule; repo terpisah hanya untuk tap Homebrew, katalog template, dan fork perbaikan keamanan. (feature/adr-0001-monorepo)
 
 ### Changed
+- **docs**: aturan branch untuk kolaborator (kontributor eksternal dan Claude Code) di `CONTRIBUTING.md` dan `docs/dev/gitflow.md`: default branch `main`, tidak ada commit langsung ke `main`/`develop`, `develop` hanya menerima PR dari branch kerja, dan `main` hanya menerima merge dari `develop` oleh owner. Owner dikecualikan agar tetap leluasa bekerja dari CLI lokal; rilis, hotfix, dan tag dikerjakan owner. (feature/collab-branch-rules)
 - **design**: UI resmi mengikuti standar shadcn/ui + Tailwind CSS. Warna `input` dan palet grafik `chart-1`…`chart-5` memakai bawaan shadcn-svelte; aksesibilitas input dijaga lewat label yang selalu terlihat dan focus ring wajib. Penyimpangan dari bawaan shadcn butuh persetujuan owner. (feature/design-shadcn-defaults)
 
 ### Removed
