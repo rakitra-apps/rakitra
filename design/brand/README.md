@@ -107,8 +107,27 @@ Aturan ini wajib karena file logo ikut di-embed ke panel yang memakai Content Se
 10. Dioptimasi (mis. SVGO, dengan `viewBox` tetap dipertahankan). Target ≤ 4 KB per file, kecuali gambar sosial.
 11. Path digabung sebisa mungkin; jumlah titik seminimal mungkin tanpa mengubah bentuk.
 
-**Opsional tetapi sangat membantu**
-- File sumber desain (Figma/Illustrator), atau tautannya, disimpan di `design/brand/source/` agar varian baru bisa dibuat konsisten.
+## Sumber dan cara membuat ulang
+
+Semua 26 SVG dibuat oleh `source/generate.py` dari geometri frame Figma *Rakitra · Sistem logo*. **Jangan mengedit SVG secara manual.** Ubah generator, lalu jalankan ulang dari root repo:
+
+```bash
+python3 -I design/brand/source/generate.py design/brand/source/wordmark-outline.txt design/brand
+```
+
+- **Simbol** disusun dari grid modul `m` dengan koordinat bulat (`viewBox 0 0 600 421`, `m = 100`). Bagian-bagiannya: bilah atas setinggi `m` dengan sudut kanan atas berjari-jari `m`, dua busur seperempat cincin (jari-jari luar `2,5m`, tebal `m`), dan dua blok kanan selebar `m` (tinggi `0,71m` dan `1,5m`). Ukurannya sama persis dengan Figma, yang memakai `m = 86/6` px.
+- **Wordmark** adalah outline teks "Rakitra" (Outfit Regular) hasil ekspor Figma, disimpan di `source/wordmark-outline.txt` lalu dibulatkan ke 2 desimal.
+- **Komposisi** horizontal dan vertikal memakai posisi dan skala dari Figma. Setiap file memakai path simbol dan path wordmark yang identik, ditempatkan lewat `transform`.
+- **Ikon kecil** (16/24/32 px) memakai simbol yang disederhanakan agar tepat di grid piksel:
+
+  | Kanvas | `m` | Busur (luar/dalam) | Blok atas | Ukuran simbol | Posisi | Radius bidang |
+  |---|---|---|---|---|---|---|
+  | 16 | 2 | 5 / 3 | 1 | 12 × 8 | (2, 4) | 4 |
+  | 24 | 3 | 7 / 4 | 2 | 17 × 12 | (3, 6) | 5 |
+  | 32 | 4 | 10 / 6 | 3 | 24 × 17 | (4, 8) | 7 |
+
+  Di 24 px, busur dibulatkan ke 7 (seharusnya 7,5) agar tepi tidak jatuh di setengah piksel. Akibatnya simbol bergeser setengah piksel ke kiri.
+- **Ikon maskable**: simbol berukuran sama dengan ikon master. Setengah diagonalnya 392,7 px, masih di dalam lingkaran aman berjari-jari 409,6 px.
 
 ## Yang digenerate otomatis
 
@@ -126,10 +145,10 @@ Kamu **tidak perlu** membuat file berikut. Semuanya dibuat oleh script build dar
 
 ## Checklist penyerahan
 
-- [ ] 26 file SVG ada dengan nama dan folder sesuai daftar
-- [ ] Semua teks sudah outline, tanpa `<text>`
-- [ ] Ada `viewBox`, tanpa `width`/`height`
-- [ ] Warna sesuai tabel, tanpa efek
-- [ ] Bersih dari script, raster, referensi eksternal, dan metadata editor
-- [ ] `app-icon-16.svg` sudah dicek terbaca di tab browser
-- [ ] Simbol pada `app-icon-maskable.svg` berada di dalam lingkaran 80 %
+- [x] 26 file SVG ada dengan nama dan folder sesuai daftar
+- [x] Semua teks sudah outline, tanpa `<text>`
+- [x] Ada `viewBox`, tanpa `width`/`height`
+- [x] Warna sesuai tabel, tanpa efek
+- [x] Bersih dari script, raster, referensi eksternal, dan metadata editor
+- [ ] `app-icon-16.svg` sudah dicek terbaca di tab browser (menunggu owner)
+- [x] Simbol pada `app-icon-maskable.svg` berada di dalam lingkaran 80 %
