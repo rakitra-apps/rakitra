@@ -1,6 +1,6 @@
-//! Runs the real `xtask` binary.
+//! Runs the real `xtask` binary against throwaway git repositories.
 
-use support::{text, xtask};
+use support::{SIGN_OFF, commit, repo, text, xtask};
 
 /// Helpers live in a test-only module so the test-relaxed lints apply to them.
 #[cfg(test)]
@@ -8,10 +8,54 @@ mod support {
     use std::path::Path;
     use std::process::{Command, Output};
 
+    pub(super) const SIGN_OFF: &str = "Signed-off-by: Jane Doe <jane@example.org>";
+
+    pub(super) fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=Jane Doe",
+                "-c",
+                "user.email=jane@example.org",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    pub(super) fn commit(dir: &Path, message: &str) -> String {
+        git(dir, &["commit", "--allow-empty", "-q", "-m", message]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    pub(super) fn repo() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q"]);
+        let base = commit(dir.path(), &format!("chore(ci): base\n\n{SIGN_OFF}"));
+        (dir, base)
+    }
+
     pub(super) fn xtask(dir: &Path, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_xtask"))
             .args(args)
             .current_dir(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
             .output()
             .unwrap()
     }
@@ -19,6 +63,106 @@ mod support {
     pub(super) fn text(bytes: &[u8]) -> String {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
+}
+
+#[test]
+fn commits_all_valid_passes() {
+    let (dir, base) = repo();
+    commit(
+        dir.path(),
+        &format!("feat(ipc): add frame\n\nBody.\n\n{SIGN_OFF}"),
+    );
+    commit(dir.path(), &format!("test(ipc): cover frame\n\n{SIGN_OFF}"));
+
+    let output = xtask(dir.path(), &["commits", &base]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "2 commits checked, all valid\n");
+}
+
+#[test]
+fn commits_invalid_message_fails_and_names_commit() {
+    let (dir, base) = repo();
+    commit(dir.path(), &format!("feat(ipc): add frame\n\n{SIGN_OFF}"));
+    let bad = commit(dir.path(), "Update stuff.");
+
+    let output = xtask(dir.path(), &["commits", &base]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = text(&output.stdout);
+    let short = bad.get(..12).unwrap();
+    assert!(
+        stdout.contains(&format!("{short} Update stuff.\n")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  - subject must be `<type>(<scope>): <summary>`"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  - missing `Signed-off-by: Name <email>` trailer\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.ends_with("2 commits checked, 1 with problems\n"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn commits_empty_range_passes() {
+    let (dir, base) = repo();
+
+    let output = xtask(dir.path(), &["commits", &base]);
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stdout), "0 commits checked, all valid\n");
+}
+
+#[test]
+fn commits_unknown_base_is_git_error() {
+    let (dir, _) = repo();
+
+    let output = xtask(dir.path(), &["commits", "no-such-branch"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text(&output.stderr).starts_with("error: git failed ("),
+        "{}",
+        text(&output.stderr)
+    );
+}
+
+#[test]
+fn commits_base_that_looks_like_option_is_rejected() {
+    let (dir, _) = repo();
+
+    let output = xtask(dir.path(), &["commits", "--output=/tmp/x"]);
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).starts_with("error: base must be a revision, not an option\n"));
+}
+
+#[test]
+fn commits_wrong_argument_count_is_usage_error() {
+    let (dir, _) = repo();
+    for args in [&["commits"][..], &["commits", "a", "b"][..]] {
+        let output = xtask(dir.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            text(&output.stderr).starts_with("error: commits needs exactly one <base> revision\n")
+        );
+    }
+}
+
+#[test]
+fn commits_outside_git_repo_is_git_error() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let output = xtask(dir.path(), &["commits", "main"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).starts_with("error: git failed ("));
 }
 
 #[test]
