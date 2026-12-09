@@ -124,6 +124,6 @@ rakitra/
 └── referensi/                # PDF desain
 ```
 
-**Crate utama**: `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `sqlx` (sqlite), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `zbus` (systemd D-Bus), `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
+**Crate utama**: `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (SQLite bundled, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `zbus` (systemd D-Bus), `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
 
 Setiap dependensi baru harus lolos aturan di [dev/coding-standards](dev/coding-standards.md#dependensi).

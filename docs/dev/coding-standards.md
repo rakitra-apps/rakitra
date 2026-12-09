@@ -102,7 +102,7 @@ await_holding_lock = "deny"
 - **Tidak ada shell.** Proses eksternal dijalankan dengan `Command` + argumen terpisah, path absolut, environment yang dibersihkan. Interpolasi string ke perintah dilarang.
 - Path dari input harus dinormalisasi dan dicek tetap berada di direktori yang diizinkan (cegah `..`, symlink, null byte). Operasi file sensitif memakai pola `openat`/`O_NOFOLLOW` untuk mencegah race TOCTOU.
 - File berisi secret dibuat dengan mode 0600 sejak awal (bukan dibuat lalu di-`chmod`).
-- SQL hanya lewat query berparameter (`sqlx::query!`).
+- SQL hanya lewat konstanta di `rakitra-db/src/sql.rs` dengan parameter `?N` (`rusqlite`, [ADR 0003](../adr/0003-rusqlite.md)), dan setiap konstanta di-`prepare` oleh test terhadap skema hasil migrasi.
 - `rakitra-helper` menerima hanya enum request yang didefinisikan, memvalidasi ulang setiap field, dan tidak memiliki akses jaringan.
 
 ### Logging & observability
