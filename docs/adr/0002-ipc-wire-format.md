@@ -1,9 +1,9 @@
 # 0002 · Format wire IPC: JSON dengan length prefix
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-09
 - **Pengusul**: Claude Code (format dipilih owner saat perencanaan Fase 0)
-- **Disetujui oleh**: owner (diisi saat diterima)
+- **Disetujui oleh**: owner, 2026-12-09
 
 ## Konteks
 
