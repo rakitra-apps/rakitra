@@ -11,7 +11,7 @@ export RUSTDOCFLAGS := "-D warnings"
 base := "develop"
 
 # Run every gate.
-check: fmt clippy test doc coverage mutants deny audit
+check: fmt clippy test doc coverage mutants deny audit commits
 
 # Formatting.
 fmt:
@@ -52,3 +52,7 @@ deny:
 # Known vulnerabilities in Cargo.lock.
 audit:
     cargo audit --deny warnings
+
+# Conventional Commits and DCO sign-off on every commit since `base`.
+commits:
+    cargo xtask commits {{base}}
