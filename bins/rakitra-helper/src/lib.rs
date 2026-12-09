@@ -25,6 +25,10 @@ const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/helper";
 /// Connections served at once; more are closed straight away.
 const MAX_CONNECTIONS: usize = 8;
 
+/// The smallest id accepted. 0 is root: a `rakitrad` running as root, or
+/// with root's group, would make the privilege split pointless.
+const MIN_ID: i64 = 1;
+
 /// The largest id accepted: `u32::MAX` is `-1`, which `chown` reads as
 /// "leave unchanged" and which no process runs as.
 const MAX_ID: i64 = 4_294_967_294;
@@ -48,17 +52,17 @@ fn command() -> Command {
             Arg::new("allowed-uid")
                 .long("allowed-uid")
                 .value_name("UID")
-                .help("uid of rakitrad, the only process allowed to connect")
+                .help("uid of rakitrad, the only process allowed to connect (not 0)")
                 .required(true)
-                .value_parser(value_parser!(u32).range(..=MAX_ID)),
+                .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
         )
         .arg(
             Arg::new("allowed-gid")
                 .long("allowed-gid")
                 .value_name("GID")
-                .help("group of rakitrad, which may enter the socket directory")
+                .help("group of rakitrad, which may enter the socket directory (not 0)")
                 .required(true)
-                .value_parser(value_parser!(u32).range(..=MAX_ID)),
+                .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
         )
         .arg(
             Arg::new("socket-dir")
@@ -257,8 +261,17 @@ mod tests {
     }
 
     #[test]
-    fn ids_must_be_unsigned_32_bit_numbers() {
-        for value in ["-1", "4294967295", "4294967296", "root", "", "1.5", " 1"] {
+    fn ids_must_be_unsigned_32_bit_numbers_other_than_root_and_minus_one() {
+        for value in [
+            "-1",
+            "0",
+            "4294967295",
+            "4294967296",
+            "root",
+            "",
+            "1.5",
+            " 1",
+        ] {
             let error = parse_args(args(&[
                 &format!("--allowed-uid={value}"),
                 "--allowed-gid",
@@ -271,7 +284,7 @@ mod tests {
                 "{value:?}"
             );
         }
-        for value in ["4294967295", "4294967296"] {
+        for value in ["0", "4294967295", "4294967296"] {
             let error =
                 parse_args(args(&["--allowed-uid", "1", "--allowed-gid", value])).unwrap_err();
             assert_eq!(
@@ -280,17 +293,16 @@ mod tests {
                 "{value}"
             );
         }
-        let config = parse_args(args(&[
-            "--allowed-uid",
-            "4294967294",
-            "--allowed-gid",
-            "4294967294",
-        ]))
-        .unwrap();
-        assert_eq!(
-            (config.allowed_uid, config.allowed_gid),
-            (u32::MAX - 1, u32::MAX - 1)
-        );
+        for (uid, gid) in [("1", "1"), ("4294967294", "4294967294")] {
+            let config = parse_args(args(&["--allowed-uid", uid, "--allowed-gid", gid])).unwrap();
+            assert_eq!(
+                (
+                    config.allowed_uid.to_string(),
+                    config.allowed_gid.to_string()
+                ),
+                (uid.to_owned(), gid.to_owned())
+            );
+        }
     }
 
     #[test]

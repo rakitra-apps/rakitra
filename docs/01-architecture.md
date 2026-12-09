@@ -46,12 +46,13 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
 ## Komunikasi antar binary
 
 - **Unix Domain Socket** untuk semua komunikasi lokal, dengan pengecekan `SO_PEERCRED` (UID pemanggil harus sesuai). Tidak ada port TCP internal yang terbuka.
-  - `/run/rakitra/api.sock`: API `rakitrad` (dipakai CLI lokal)
-  - `/run/rakitra/helper/helper.sock`: hanya `rakitrad` yang boleh bicara ke helper. Helper sendiri yang membuat direktori `helper/` (mode `0750`, grup `rakitrad`) dan socket-nya (`0660`), lalu memeriksa UID setiap koneksi. UID dan GID `rakitrad` diberikan lewat `--allowed-uid` dan `--allowed-gid` oleh unit service yang ditulis installer.
-    - Helper berjalan sebagai root dan mengubah grup serta mode, jadi jalurnya harus aman. `--socket-dir` harus path absolut tanpa `.` atau `..`. Setiap direktori di atasnya harus direktori sungguhan (bukan symlink), milik root (atau helper), dan tidak bisa ditulis grup/user lain kecuali ber-sticky bit. Konsekuensinya, `/run/rakitra` harus milik root, bukan milik `rakitrad`.
+  - `/run/rakitra` milik `root:root` dengan mode `0755`, dibuat installer (tmpfiles.d). Tidak ada proses Rakitra yang bisa menulis langsung di sana. Setiap proses punya subdirektori sendiri, sehingga proses yang dibobol tidak bisa menukar socket milik proses lain.
+  - `/run/rakitra/rakitrad/api.sock`: API `rakitrad` (dipakai CLI lokal). Direktorinya milik `rakitrad`.
+  - `/run/rakitra/helper/helper.sock`: hanya `rakitrad` yang boleh bicara ke helper. Helper sendiri yang membuat direktori `helper/` (mode `0750`, grup `rakitrad`) dan socket-nya (`0660`), lalu memeriksa UID setiap koneksi. UID dan GID `rakitrad` diberikan lewat `--allowed-uid` dan `--allowed-gid` oleh unit service yang ditulis installer. Nilai `0` (root) ditolak, karena `rakitrad` yang berjalan sebagai root atau dengan grup root menghapus pemisahan privilege.
+    - Helper berjalan sebagai root dan mengubah grup serta mode, jadi jalurnya harus aman. `--socket-dir` harus path absolut tanpa `.` atau `..`. Setiap direktori di atasnya harus direktori sungguhan (bukan symlink), milik root (atau helper), dan tidak bisa ditulis grup/user lain kecuali ber-sticky bit. Itulah sebabnya `/run/rakitra` milik root.
     - Grup dan mode direktori diubah lewat handle yang sudah dicek sama dengan direktori yang diperiksa.
     - File `helper.lock` (`0600`) di direktori itu mencegah helper kedua mengambil alih socket helper yang masih hidup. Saat berhenti, helper hanya menghapus socket yang dibuatnya sendiri.
-  - `/run/rakitra/proxy.sock`: `rakitrad` mendorong konfigurasi ke proxy
+  - `/run/rakitra/proxy/proxy.sock`: `rakitrad` mendorong konfigurasi ke proxy. Direktorinya milik user proxy, dengan grup `rakitrad`.
 - **API publik**: REST/JSON (axum) + SSE/WebSocket untuk log & event realtime. Skema OpenAPI digenerate dari kode Rust (utoipa); client TypeScript untuk Svelte dan client Rust untuk CLI digenerate dari skema yang sama.
 - **Helper protocol**: request bertipe ketat (enum Rust, serde, `deny_unknown_fields`), bukan perintah shell bebas. Contoh: `WriteUnit { app_id, spec }`, `ApplyFirewall { profile }`, `AddWgPeer { pubkey, ip, ttl }`.
 - **Proxy config**: `rakitrad` push route table lengkap yang berversi. Proxy menyimpan *last known good config* ke disk, jadi tetap jalan walau `rakitrad` mati. Reload atomik (arc-swap), tanpa drop koneksi.
