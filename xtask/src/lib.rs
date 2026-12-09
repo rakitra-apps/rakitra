@@ -6,6 +6,8 @@
 mod commits;
 mod coverage;
 mod error;
+mod git;
+mod policy;
 
 use std::ffi::OsString;
 use std::io::Write;
