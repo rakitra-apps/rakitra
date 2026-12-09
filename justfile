@@ -11,7 +11,7 @@ export RUSTDOCFLAGS := "-D warnings"
 base := "develop"
 
 # Run every gate.
-check: fmt clippy test doc coverage mutants deny audit commits changelog
+check: fmt clippy test doc coverage mutants deny audit commits changelog links
 
 # Formatting.
 fmt:
@@ -60,3 +60,7 @@ commits:
 # CHANGELOG.md updated under [Unreleased] in the documented shape.
 changelog:
     cargo xtask changelog {{base}}
+
+# Relative links and #anchors in Markdown resolve.
+links:
+    cargo xtask links

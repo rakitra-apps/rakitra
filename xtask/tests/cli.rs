@@ -335,3 +335,77 @@ fn changelog_usage_errors() {
         );
     }
 }
+
+#[test]
+fn links_reports_broken_links_with_file_and_line() {
+    let (dir, _) = repo();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::create_dir_all(root.join(".claude/skills")).unwrap();
+    std::fs::write(
+        root.join("README.md"),
+        "# R\n\n[ok](docs/a.md#bagian)\n[bad](docs/nope.md)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("docs/a.md"),
+        "# A\n## Bagian\n[up](../README.md#x)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".claude/skills/s.md"),
+        "[upstream](../../missing.md)\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("untracked.md"), "[bad](missing.md)\n").unwrap();
+    git(root, &["add", "README.md", "docs", ".claude"]);
+
+    let output = xtask(root, &["links"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "README.md:4: `docs/nope.md`: no such file\n\
+         docs/a.md:3: `../README.md#x`: no heading for `#x`\n\
+         3 links checked, 2 broken\n"
+    );
+}
+
+#[test]
+fn links_all_valid_passes() {
+    let (dir, _) = repo();
+    std::fs::write(
+        dir.path().join("README.md"),
+        "# R\n## Mulai\n[self](#mulai)\n",
+    )
+    .unwrap();
+    git(dir.path(), &["add", "README.md"]);
+
+    let output = xtask(dir.path(), &["links"]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+    assert_eq!(text(&output.stdout), "1 links checked, all valid\n");
+}
+
+#[test]
+fn links_tracked_file_missing_from_worktree_is_io_error() {
+    let (dir, _) = repo();
+    std::fs::write(dir.path().join("gone.md"), "# G\n").unwrap();
+    git(dir.path(), &["add", "gone.md"]);
+    std::fs::remove_file(dir.path().join("gone.md")).unwrap();
+
+    let output = xtask(dir.path(), &["links"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).starts_with("error: reading gone.md\n"));
+}
+
+#[test]
+fn links_outside_git_repo_is_git_error() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let output = xtask(dir.path(), &["links"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).starts_with("error: git failed ("));
+}
