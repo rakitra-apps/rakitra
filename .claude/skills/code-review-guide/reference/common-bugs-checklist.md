@@ -75,7 +75,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Testing implementation details instead of user-visible behavior
 - [ ] Using `getBy*` for async content (use `findBy*`)
 
-**Full guide:** [React Review Guide](react.md)
+**Full guide:** React Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## Vue 3
 
@@ -90,7 +90,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Directly mutating props instead of emitting events
 - [ ] `watchEffect` with unclear dependencies causing over-triggering
 
-**Full guide:** [Vue 3 Review Guide](vue.md)
+**Full guide:** Vue 3 Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## Python
 
@@ -104,7 +104,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Not closing files (use `with` statement)
 - [ ] Missing type annotations on public functions
 
-**Full guide:** [Python Review Guide](python.md)
+**Full guide:** Python Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## Rust
 
@@ -149,7 +149,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Map used before initialization
 - [ ] Error wrapping with `%v` instead of `%w` (breaks `errors.Is`/`errors.As`)
 
-**Full guide:** [Go Review Guide](go.md)
+**Full guide:** Go Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## Java / Spring Boot
 
@@ -161,7 +161,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] `Optional.get()` without `isPresent()` check
 - [ ] Stream operations with side effects
 
-**Full guide:** [Java Review Guide](java.md) (17/21 + Boot 3)
+**Full guide:** Java Review Guide (17/21 + Boot 3) (upstream skill only, not included in Rakitra's selection)
 
 ## Java 8 / Spring Boot 2 (Legacy)
 
@@ -174,7 +174,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] `parallelStream` with shared mutable state
 - [ ] Mixing `javax.*` and `jakarta.*` on Boot 2
 
-**Full guide:** [Java 8 Review Guide](java8.md)
+**Full guide:** Java 8 Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## PHP
 
@@ -189,7 +189,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Errors hidden with `@` or swallowed in empty `catch` blocks
 - [ ] File uploads using client-provided names or missing MIME/size validation
 
-**Full guide:** [PHP Review Guide](php.md)
+**Full guide:** PHP Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## Ruby / Rails
 
@@ -214,7 +214,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Transaction contains external side effects that cannot roll back
 - [ ] Retried create/payment request can duplicate committed work without an idempotency key
 
-**Full guide:** [Ruby and Rails Review Guide](ruby.md)
+**Full guide:** Ruby and Rails Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## Swift
 
@@ -228,7 +228,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Implicitly unwrapped optional (`var x: T!`) outside IBOutlets
 - [ ] Over-broad access control (`public` / `open` where `internal` suffices)
 
-**Full guide:** [Swift Review Guide](swift.md)
+**Full guide:** Swift Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## Dart / Flutter
 
@@ -244,7 +244,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] List children holding `State` missing a stable `ValueKey` (or using `UniqueKey()` in `build`)
 - [ ] `TextEditingController` / `AnimationController` / `StreamSubscription` not disposed
 
-**Full guide:** [Dart / Flutter Review Guide](dart.md)
+**Full guide:** Dart / Flutter Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## C
 
@@ -255,7 +255,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Resource leaks (missing `free`, `fclose`, etc.)
 - [ ] Missing `static` on file-local functions/variables
 
-**Full guide:** [C Review Guide](c.md)
+**Full guide:** C Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## C++
 
@@ -265,7 +265,7 @@ Quick-reference bug patterns organized by category. For detailed code examples, 
 - [ ] Dangling references from returned iterators or references
 - [ ] Unnecessary copies (missing `std::move` or pass-by-reference)
 
-**Full guide:** [C++ Review Guide](cpp.md)
+**Full guide:** C++ Review Guide (upstream skill only, not included in Rakitra's selection)
 
 ## SQL
 

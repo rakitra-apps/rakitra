@@ -22,6 +22,7 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 - **docs**: `docs/CONCEPT.md` dihapus; seluruh isinya dipindah ke dokumen per topik di atas. (pra-git)
 
 ### Internal
+- **docs**: teks Mandarin di 10 file referensi skill `code-review-guide` (sekitar 1.600 baris: judul, penjelasan, komentar kode, checklist) diterjemahkan ke bahasa Inggris, daftar isi disesuaikan dengan judul baru, dan tautan ke panduan bahasa yang tidak diikutkan diubah menjadi teks biasa. Contoh kode tidak berubah. (feature/translate-review-guide)
 - **docs**: baris kosong di tengah daftar `Added` pada `CHANGELOG.md` dihapus, agar semua entri terbaca sebagai satu daftar. (bugfix/changelog-list-format)
 - **docs**: aturan pengembangan: gitflow (`docs/dev/gitflow.md`), kebijakan changelog (`docs/dev/changelog.md`), standar kode (`docs/dev/coding-standards.md`), testing dengan coverage minimal 95 % dan katalog kasus aneh (`docs/dev/testing.md`), serta proses code review (`docs/dev/code-review.md`). (pra-git)
 - **docs**: `CLAUDE.md` (aturan wajib untuk Claude Code), `CONTRIBUTING.md` (aturan kolaborasi), template ADR, dan template PR. (pra-git)
