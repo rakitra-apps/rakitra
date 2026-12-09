@@ -13,13 +13,13 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 - **docs**: berkas `LICENSE` berisi teks resmi AGPL-3.0. (pra-git)
 - **design**: token warna dari *Panduan identitas*: peran shadcn/ui (`primary`, `background`, `card`, `muted`, `muted-foreground`, `border`, `ring`, dst.) untuk tema terang & gelap, peran turunan tanpa warna baru, tabel kontras WCAG terukur, dan Outfit sebagai font wordmark. Komponen Web UI kini mengikuti shadcn/ui lewat shadcn-svelte. Kontras `border` (1,3–1,9:1) dicatat sebagai hal terbuka untuk batas input. (feature/design-identity-tokens)
 - **design**: spesifikasi 26 file SVG logo (simbol, horizontal, vertikal, wordmark, ikon aplikasi termasuk versi 16/24/32 px dan maskable, gambar media sosial) beserta aturan teknis dan keamanan SVG di `design/brand/README.md`, sebagai panduan menyiapkan aset logo. (feature/design-identity-tokens)
-
 - **docs**: ADR 0001: Rakitra memakai satu repository (monorepo) tanpa git submodule; repo terpisah hanya untuk tap Homebrew, katalog template, dan fork perbaikan keamanan. (feature/adr-0001-monorepo)
 
 ### Removed
 - **docs**: `docs/CONCEPT.md` dihapus; seluruh isinya dipindah ke dokumen per topik di atas. (pra-git)
 
 ### Internal
+- **docs**: baris kosong di tengah daftar `Added` pada `CHANGELOG.md` dihapus, agar semua entri terbaca sebagai satu daftar. (bugfix/changelog-list-format)
 - **docs**: aturan pengembangan: gitflow (`docs/dev/gitflow.md`), kebijakan changelog (`docs/dev/changelog.md`), standar kode (`docs/dev/coding-standards.md`), testing dengan coverage minimal 95 % dan katalog kasus aneh (`docs/dev/testing.md`), serta proses code review (`docs/dev/code-review.md`). (pra-git)
 - **docs**: `CLAUDE.md` (aturan wajib untuk Claude Code), `CONTRIBUTING.md` (aturan kolaborasi), template ADR, dan template PR. (pra-git)
 - **docs**: skill `rust-rules` (239 dari 268 aturan [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills), MIT) dan `code-review-guide` (panduan Rust, Svelte, TypeScript, dan lintas-bahasa dari [awesome-skills/code-review-skill](https://github.com/awesome-skills/code-review-skill), MIT) di `.claude/skills/`, ditambah aturan khusus Rakitra. (pra-git)
