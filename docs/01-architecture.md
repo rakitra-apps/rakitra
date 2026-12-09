@@ -53,6 +53,7 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
 - **Helper protocol**: request bertipe ketat (enum Rust, serde, `deny_unknown_fields`), bukan perintah shell bebas. Contoh: `WriteUnit { app_id, spec }`, `ApplyFirewall { profile }`, `AddWgPeer { pubkey, ip, ttl }`.
 - **Proxy config**: `rakitrad` push route table lengkap yang berversi. Proxy menyimpan *last known good config* ke disk, jadi tetap jalan walau `rakitrad` mati. Reload atomik (arc-swap), tanpa drop koneksi.
 - **Versi protokol**: setiap pesan IPC membawa nomor versi. Binary dengan versi berbeda (saat upgrade bertahap) harus menolak dengan error yang jelas, bukan salah tafsir.
+- **Format wire**: frame dengan panjang `u32` big-endian (maksimal 1 MiB) berisi satu objek JSON `{"v":1,"id":…,"body":…}`. Detail dan alasannya ada di [ADR 0002](adr/0002-ipc-wire-format.md); implementasinya di `crates/rakitra-ipc`.
 
 ## Multi-server
 

@@ -1,0 +1,5 @@
+# libFuzzer needs nightly. The date is pinned so a fuzz run is reproducible;
+# move it forward on purpose, never to an unpinned "nightly".
+[toolchain]
+channel = "nightly-2026-12-08"
+profile = "minimal"

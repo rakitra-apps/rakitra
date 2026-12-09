@@ -1,0 +1,34 @@
+[package]
+name = "rakitra-fuzz"
+description = "cargo-fuzz targets for Rakitra's untrusted-input parsers"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own: it builds only on nightly with libFuzzer, so it
+# stays out of the main workspace and its stable gates.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = { version = "0.4", default-features = false, features = ["link_libfuzzer"] }
+rakitra-ipc = { path = "../crates/rakitra-ipc" }
+serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
+tokio = { version = "1.50", default-features = false, features = ["rt"] }
+
+[[bin]]
+name = "ipc_envelope"
+path = "fuzz_targets/ipc_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_frame"
+path = "fuzz_targets/ipc_frame.rs"
+test = false
+doc = false
+bench = false

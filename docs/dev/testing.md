@@ -62,6 +62,16 @@ Target fuzz wajib untuk setiap parser input yang tidak dipercaya:
 
 Korpus disimpan di repo. Setiap crash yang ditemukan diubah menjadi test regresi biasa sebelum diperbaiki.
 
+Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal di `fuzz/rust-toolchain.toml`. Untuk menjalankan satu target selama 5 menit tanpa menambah file ke korpus di repo:
+
+```sh
+cd fuzz
+mkdir -p /tmp/corpus-<target>
+cargo fuzz run <target> /tmp/corpus-<target> corpus/<target> -- -max_total_time=300
+```
+
+Korpus di repo hanya berisi seed pilihan. Input baru yang menarik ditambahkan dengan sengaja, bukan semua hasil run.
+
 ### Determinisme
 
 - Unit test tidak boleh menyentuh jaringan nyata, jam sistem, atau filesystem di luar direktori temp.
