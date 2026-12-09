@@ -47,7 +47,7 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
 
 - **Unix Domain Socket** untuk semua komunikasi lokal, dengan pengecekan `SO_PEERCRED` (UID pemanggil harus sesuai). Tidak ada port TCP internal yang terbuka.
   - `/run/rakitra/api.sock`: API `rakitrad` (dipakai CLI lokal)
-  - `/run/rakitra/helper.sock`: hanya `rakitrad` yang boleh bicara ke helper
+  - `/run/rakitra/helper/helper.sock`: hanya `rakitrad` yang boleh bicara ke helper. Helper sendiri yang membuat direktori `helper/` (mode `0750`, grup `rakitrad`) dan socket-nya (`0660`), lalu memeriksa UID setiap koneksi. UID dan GID `rakitrad` diberikan lewat `--allowed-uid` dan `--allowed-gid` oleh unit service yang ditulis installer.
   - `/run/rakitra/proxy.sock`: `rakitrad` mendorong konfigurasi ke proxy
 - **API publik**: REST/JSON (axum) + SSE/WebSocket untuk log & event realtime. Skema OpenAPI digenerate dari kode Rust (utoipa); client TypeScript untuk Svelte dan client Rust untuk CLI digenerate dari skema yang sama.
 - **Helper protocol**: request bertipe ketat (enum Rust, serde, `deny_unknown_fields`), bukan perintah shell bebas. Contoh: `WriteUnit { app_id, spec }`, `ApplyFirewall { profile }`, `AddWgPeer { pubkey, ip, ttl }`.

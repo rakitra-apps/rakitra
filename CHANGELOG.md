@@ -7,6 +7,7 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 ## [Unreleased]
 
 ### Added
+- **helper**: binary `rakitra-helper` dengan allowlist minimal (`ping`, `version`). Helper membuat direktori socket `/run/rakitra/helper` (mode `0750`, grup `rakitrad`) dan socket `0660` tanpa mengikuti symlink, menolak parent yang bisa ditulis user lain, hanya menerima UID dari `--allowed-uid` (dicek lewat `SO_PEERCRED` sebelum membaca apa pun), melayani paling banyak 8 koneksi sekaligus dengan satu request per koneksi, membalas pesan yang ditolak dengan alasannya, dan berhenti rapi saat SIGTERM/SIGINT sambil menghapus socket-nya. (feature/helper-allowlist)
 - **docs**: konsep dan arsitektur Rakitra, dipecah per topik di `docs/00-overview.md` sampai `docs/11-risks.md` dengan indeks di `docs/README.md`, supaya setiap bagian bisa dirujuk dan diperbarui terpisah. (pra-git)
 - **design**: aturan desain Web UI dari referensi *Foundations* dan *Sistem logo* (`docs/07-web-ui-design.md`): token warna light/dark, tipografi, spasi, radius, pemakaian logo, aturan kontras, dan pemetaan ke TUI. (pra-git)
 - **docs**: Fase 5 di roadmap untuk landing page `rakitra.org` dan situs dokumentasi `docs.rakitra.org`. (pra-git)
@@ -27,6 +28,8 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 - **docs**: `docs/CONCEPT.md` dihapus; seluruh isinya dipindah ke dokumen per topik di atas. (pra-git)
 
 ### Internal
+- **ipc**: modul `rakitra_ipc::helper` berisi seluruh allowlist helper (`HelperRequest`, `HelperResponse`) dan batas link helper (frame 64 KiB, 5 detik). Enum-nya sengaja tidak `#[non_exhaustive]`, sehingga helper wajib menangani setiap varian secara eksplisit. (feature/helper-allowlist)
+- **deps**: dependensi untuk binary: `anyhow`, `clap` (builder API saja, karena `clap_derive` butuh `syn` 3), `tracing` (tanpa fitur `attributes`), dan `tracing-subscriber` (`fmt`). (feature/helper-allowlist)
 - **ipc**: crate `rakitra-ipc` berisi protokol Unix domain socket antar binary sesuai ADR 0002: satu request dan satu response per koneksi; frame dengan panjang `u32` big-endian dan batas ukuran serta waktu per link (`Limits`, paling besar 1 MiB, dicek sebelum payload dibaca atau saat encode); envelope JSON `{"v","id","body"}` dengan `deny_unknown_fields` yang hanya bisa di-decode lewat pengecekan versi, sehingga beda versi selalu dilaporkan sebagai `VersionMismatch`; frame penolakan `{"v","rejected"}` agar pengirim tahu alasan pesannya ditolak; serta cek UID peer lewat `SO_PEERCRED` di kedua sisi. Error parsing hanya menyimpan baris/kolom agar isi pesan (yang bisa berisi secret) tidak masuk log. (feature/ipc-protocol)
 - **docs**: ADR 0002 (diterima) mencatat format wire IPC, alternatif yang dipertimbangkan, serta aturan versi dan batas ukurannya; `docs/01-architecture.md` merujuk ke ADR itu. (feature/ipc-protocol)
 - **ci**: kerangka fuzzing di `fuzz/` (workspace terpisah, nightly dipin ke 2026-12-08) dengan target `ipc_envelope` dan `ipc_frame` beserta korpus seed; cara menjalankannya dicatat di `docs/dev/testing.md`. Job fuzz di CI menyusul bersama `rakitra-testkit`. (feature/ipc-protocol)
