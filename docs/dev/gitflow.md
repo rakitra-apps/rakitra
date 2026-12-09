@@ -33,7 +33,7 @@ Format **Conventional Commits 1.0**, dalam bahasa Inggris:
 ```
 
 - **type**: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`, `revert`
-- **scope**: komponen yang disentuh: `proxy`, `helper`, `rakitrad`, `agent`, `cli`, `tui`, `vpn`, `run`, `auth`, `db`, `ipc`, `runtime`, `build`, `dns`, `wg`, `crypto`, `web`, `site`, `installer`, `design`, `docs`, `ci`, `deps`
+- **scope**: komponen yang disentuh: `proxy`, `helper`, `rakitrad`, `agent`, `cli`, `tui`, `vpn`, `run`, `core`, `auth`, `db`, `ipc`, `runtime`, `build`, `dns`, `wg`, `crypto`, `web`, `site`, `installer`, `design`, `docs`, `ci`, `deps`
 - **Breaking change**: tambahkan `!` setelah scope dan footer `BREAKING CHANGE: <penjelasan + cara migrasi>`
 - **Perbaikan keamanan**: `fix(<scope>)` + footer `Security: <ringkasan, GHSA/CVE bila ada>`
 - **Footer wajib**: `Signed-off-by: <owner>` (DCO). Commit yang dibuat Claude Code juga menambahkan `Co-Authored-By: Claude …`.
