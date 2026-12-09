@@ -13,8 +13,8 @@ metadata:
   selection: >
     Kept only the guides for languages Rakitra uses (Rust, Svelte, TypeScript)
     and the cross-cutting guides. Removed other languages, the HTML pages and the
-    PR analyzer script. Some reference files are written in Chinese; read them
-    as they are.
+    PR analyzer script. Chinese text in the reference files was translated to
+    English; code examples are unchanged.
 ---
 
 # Code Review Guide (Rakitra selection)
