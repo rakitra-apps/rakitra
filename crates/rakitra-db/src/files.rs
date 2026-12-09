@@ -48,11 +48,17 @@ pub(crate) struct Prepared {
 /// what it claims: a real directory and regular files. No part of the path
 /// may be a link, since SQLite refuses those too.
 pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<Prepared, DbError> {
-    if !dir.is_absolute() {
+    // UTF-8, because the copy made before a migration names a path in it
+    // to SQLite as text.
+    if !dir.is_absolute() || dir.to_str().is_none() {
         return Err(DbError::Invalid {
             what: "data directory",
-            rule: "must be an absolute path",
+            rule: "must be an absolute UTF-8 path",
         });
+    }
+    // Checked before creating `dir`, so nothing is made through a link.
+    if let Some(parent) = dir.parent() {
+        real_path(parent)?;
     }
     match DirBuilder::new().mode(DIR_MODE).create(dir) {
         Ok(()) => {}
@@ -61,16 +67,7 @@ pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<Prepared, DbError> {
     }
     let meta = fs::symlink_metadata(dir).map_err(DbError::io("reading", dir))?;
     check(dir, &meta, owner, Kind::Directory)?;
-    let real = fs::canonicalize(dir).map_err(DbError::io("resolving", dir))?;
-    if real != dir {
-        return Err(DbError::UnsafePath {
-            path: dir.to_owned(),
-            problem: format!(
-                "is reached through a link or holds '.' or '..'; give its real path {}",
-                real.display()
-            ),
-        });
-    }
+    real_path(dir)?;
     // Only this user can add entries to `dir` now, so nobody else can plant
     // a link under the names below.
     let lock = lock(&dir.join(LOCK_FILE), owner)?;
@@ -95,17 +92,51 @@ pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<Prepared, DbError> {
     })
 }
 
-/// Opens (creating if needed) and checks the lock file, and takes its
-/// exclusive lock without waiting.
+/// `path` must be its own real path: no link on the way and no `..`.
+/// (`.` components and a trailing `/` compare equal and are harmless.)
+fn real_path(path: &Path) -> Result<(), DbError> {
+    let real = fs::canonicalize(path).map_err(DbError::io("resolving", path))?;
+    if real == path {
+        return Ok(());
+    }
+    Err(DbError::UnsafePath {
+        path: path.to_owned(),
+        problem: format!(
+            "is reached through a link or holds '..'; give its real path {}",
+            real.display()
+        ),
+    })
+}
+
+/// Creates or checks the lock file, and takes its exclusive lock without
+/// waiting. Never follows a link and never opens anything but a regular
+/// file, so a FIFO cannot make it hang.
 fn lock(path: &Path, owner: u32) -> Result<File, DbError> {
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(FILE_MODE)
-        .open(path)
-        .map_err(DbError::io("opening", path))?;
-    let meta = fs::symlink_metadata(path).map_err(DbError::io("reading", path))?;
+    let file = match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(FILE_MODE)
+            .open(path)
+            .map_err(DbError::io("creating", path))?,
+        Err(error) => return Err(DbError::io("reading", path)(error)),
+        Ok(seen) => {
+            check(path, &seen, owner, Kind::File)?;
+            let file = OpenOptions::new()
+                .write(true)
+                .open(path)
+                .map_err(DbError::io("opening", path))?;
+            let opened = file.metadata().map_err(DbError::io("reading", path))?;
+            if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+                return Err(DbError::UnsafePath {
+                    path: path.to_owned(),
+                    problem: "changed while it was being opened".to_owned(),
+                });
+            }
+            file
+        }
+    };
+    let meta = file.metadata().map_err(DbError::io("reading", path))?;
     check(path, &meta, owner, Kind::File)?;
     match file.try_lock() {
         Ok(()) => Ok(file),
@@ -333,7 +364,7 @@ mod tests {
             error,
             DbError::Invalid {
                 what: "data directory",
-                rule: "must be an absolute path"
+                rule: "must be an absolute UTF-8 path"
             }
         ));
     }
@@ -341,11 +372,25 @@ mod tests {
     #[test]
     fn directory_that_cannot_be_created_is_an_io_error() {
         let parent = tempfile::tempdir().unwrap();
+        fs::set_permissions(parent.path(), Permissions::from_mode(0o500)).unwrap();
+
+        let error = prepare(&parent.path().join("data"), own()).unwrap_err();
+        fs::set_permissions(parent.path(), Permissions::from_mode(0o700)).unwrap();
+
+        assert!(
+            matches!(&error, DbError::Io { action: "creating", path, .. } if path.ends_with("data")),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_parent_is_an_io_error() {
+        let parent = tempfile::tempdir().unwrap();
 
         let error = prepare(&parent.path().join("missing/data"), own()).unwrap_err();
 
         assert!(
-            matches!(&error, DbError::Io { action: "creating", path, .. } if path.ends_with("missing/data")),
+            matches!(&error, DbError::Io { action: "resolving", path, .. } if path.ends_with("missing")),
             "{error:?}"
         );
     }
@@ -406,11 +451,13 @@ mod tests {
 
         let error = prepare(&via.join("data"), own()).unwrap_err();
 
+        assert!(!real.join("data").exists(), "created through the link");
+
         assert_eq!(
             problem(error),
             format!(
-                "is reached through a link or holds '.' or '..'; give its real path {}",
-                real.join("data").display()
+                "is reached through a link or holds '..'; give its real path {}",
+                real.display()
             )
         );
     }
@@ -448,6 +495,7 @@ mod tests {
         let target = parent.path().join("elsewhere");
         fs::write(&target, "").unwrap();
         symlink(&target, dir.join(LOCK_FILE)).unwrap();
+        let dangling = parent.path().join("never");
 
         let error = prepare(&dir, own()).unwrap_err();
 
@@ -455,6 +503,14 @@ mod tests {
             problem(error),
             "is not a regular file; links are not followed"
         );
+        fs::remove_file(dir.join(LOCK_FILE)).unwrap();
+        symlink(&dangling, dir.join(LOCK_FILE)).unwrap();
+        let error = prepare(&dir, own()).unwrap_err();
+        assert_eq!(
+            problem(error),
+            "is not a regular file; links are not followed"
+        );
+        assert!(!dangling.exists(), "created through the link");
     }
 
     #[test]
@@ -468,8 +524,90 @@ mod tests {
         fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
 
         assert!(
+            matches!(&error, DbError::Io { action: "creating", path, .. } if path.ends_with(LOCK_FILE)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_lock_file_that_cannot_be_written_is_an_io_error() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        drop(prepare(&dir, own()).unwrap());
+        fs::set_permissions(dir.join(LOCK_FILE), Permissions::from_mode(0o400)).unwrap();
+
+        let error = prepare(&dir, own()).unwrap_err();
+
+        assert!(
             matches!(&error, DbError::Io { action: "opening", path, .. } if path.ends_with(LOCK_FILE)),
             "{error:?}"
         );
+    }
+
+    #[test]
+    fn a_special_file_in_place_of_the_lock_file_is_refused_before_opening() {
+        // A socket stands in for a FIFO, which open() would wait on: the
+        // same lstat check refuses both before any open. (Making a FIFO
+        // needs a child process, whose fork would briefly share the locks
+        // other tests hold.)
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        drop(prepare(&dir, own()).unwrap());
+        fs::remove_file(dir.join(LOCK_FILE)).unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(dir.join(LOCK_FILE)).unwrap();
+        fs::set_permissions(dir.join(LOCK_FILE), Permissions::from_mode(0o600)).unwrap();
+
+        let error = prepare(&dir, own()).unwrap_err();
+
+        assert_eq!(
+            problem(error),
+            "is not a regular file; links are not followed"
+        );
+    }
+
+    #[test]
+    fn a_lock_file_that_cannot_be_looked_at_is_an_io_error() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        fs::create_dir(&dir).unwrap();
+        // Private, but without search permission: lstat inside fails.
+        fs::set_permissions(&dir, Permissions::from_mode(0o600)).unwrap();
+
+        let error = prepare(&dir, own()).unwrap_err();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+
+        assert!(
+            matches!(&error, DbError::Io { action: "reading", path, .. } if path.ends_with(LOCK_FILE)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_directory_that_is_not_utf8_is_refused() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join(OsStr::from_bytes(b"data\xff"));
+
+        let error = prepare(&dir, own()).unwrap_err();
+
+        assert!(matches!(
+            error,
+            DbError::Invalid {
+                what: "data directory",
+                rule: "must be an absolute UTF-8 path"
+            }
+        ));
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn dot_components_and_a_trailing_slash_are_the_same_path() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+
+        let prepared = prepare(&parent.path().join("./data/"), own()).unwrap();
+
+        assert_eq!(prepared.database, dir.join(DB_FILE));
     }
 }

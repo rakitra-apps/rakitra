@@ -83,6 +83,9 @@ pub enum DbError {
     /// more can be written.
     #[error("the database writer has stopped")]
     WriterStopped,
+    /// The database was closed with [`crate::Database::close`].
+    #[error("the database is closed")]
+    Closed,
     /// A read could not run. A panicking query reports this in builds that
     /// unwind; release builds abort the process instead.
     #[error("a database reader failed")]

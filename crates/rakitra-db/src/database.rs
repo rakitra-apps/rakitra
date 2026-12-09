@@ -7,7 +7,7 @@
 use std::fs::File;
 use std::path::Path;
 use std::str::FromStr;
-use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, SystemTime};
 
 use rakitra_core::AuditEventId;
@@ -21,7 +21,7 @@ use crate::{DbError, connection, files, migrate, sql};
 pub(crate) const WRITE_QUEUE: usize = 64;
 
 /// Read-only connections kept open.
-pub(crate) const READERS: usize = 4;
+pub(crate) const READERS: u32 = 4;
 
 /// The most audit events one call returns.
 pub const MAX_AUDIT_PAGE: u32 = 1000;
@@ -51,7 +51,8 @@ pub struct Database {
 
 #[derive(Debug)]
 struct Readers {
-    connections: Vec<Mutex<Connection>>,
+    /// `None` once the database is closed.
+    connections: Vec<Mutex<Option<Connection>>>,
     /// One per connection, so waiting reads queue here instead of each
     /// holding a blocking thread.
     permits: Arc<Semaphore>,
@@ -96,8 +97,9 @@ impl Database {
             )
         })?;
         let connections = (0..READERS)
-            .map(|_| connection::open_reader(&database).map(Mutex::new))
-            .collect::<Result<_, _>>()?;
+            .map(|_| connection::open_reader(&database).map(|conn| Mutex::new(Some(conn))))
+            .collect::<Result<Vec<_>, _>>()?;
+        let permits = Arc::new(Semaphore::new(connections.len()));
         let (send, messages) = mpsc::channel(WRITE_QUEUE);
         std::thread::Builder::new()
             .name("rakitra-db-writer".to_owned())
@@ -107,20 +109,34 @@ impl Database {
             writer: send,
             readers: Arc::new(Readers {
                 connections,
-                permits: Arc::new(Semaphore::new(READERS)),
+                permits,
             }),
         })
     }
 
-    /// Runs the writes already queued, closes the database and releases
-    /// the directory's lock. Writes through other clones fail with
-    /// [`DbError::WriterStopped`] from then on.
+    /// Waits for the reads in progress and closes the readers, runs the
+    /// writes already queued, closes the writer, and only then releases the
+    /// directory's lock. Through any clone, reads then fail with
+    /// [`DbError::Closed`] and writes with [`DbError::WriterStopped`].
+    ///
+    /// When several clones close at once, each waits for the writer to
+    /// close, and SQLite's error, if any, goes to the first.
     ///
     /// # Errors
     ///
     /// [`DbError::WriterStopped`] when the writer had already stopped, and
     /// SQLite's error when closing fails.
     pub async fn close(self) -> Result<(), DbError> {
+        // Holding every permit means no read is running; closing the
+        // semaphore makes later reads fail. A second closer finds it
+        // closed and goes on to wait for the writer.
+        if let Ok(all) = self.readers.permits.acquire_many(READERS).await {
+            self.readers.permits.close();
+            for reader in &self.readers.connections {
+                drop(reader.lock().unwrap_or_else(PoisonError::into_inner).take());
+            }
+            drop(all);
+        }
         let (reply, answer) = oneshot::channel();
         self.writer
             .send(Message::Close(reply))
@@ -156,13 +172,13 @@ impl Database {
         let permit = Arc::clone(&self.readers.permits)
             .acquire_owned()
             .await
-            .map_err(|_| DbError::ReaderFailed)?;
+            .map_err(|_| DbError::Closed)?;
         let readers = Arc::clone(&self.readers);
         tokio::task::spawn_blocking(move || {
             // Declared first, so dropped after the connection's guard: with
             // a permit, at most READERS - 1 other reads hold a connection.
             let _permit = permit;
-            let conn = readers
+            let guard = readers
                 .connections
                 .iter()
                 .find_map(|reader| match reader.try_lock() {
@@ -173,7 +189,9 @@ impl Database {
                     Err(TryLockError::WouldBlock) => None,
                 })
                 .ok_or(DbError::ReaderFailed)?;
-            work(&conn)
+            // Close takes every permit before emptying the slots.
+            let conn = guard.as_ref().ok_or(DbError::Closed)?;
+            work(conn)
         })
         .await
         .map_err(|_| DbError::ReaderFailed)?
@@ -999,7 +1017,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_second_open_waits_for_close() {
+    async fn a_second_open_is_refused_until_close() {
         let f = fixture();
 
         let error = Database::open(&f.dir).unwrap_err();
@@ -1033,6 +1051,9 @@ mod tests {
 
         let late = other.set_setting(&key("late"), "no").await.unwrap_err();
         assert!(matches!(late, DbError::WriterStopped), "{late:?}");
+        let read = other.setting(&key("queued")).await.unwrap_err();
+        assert!(matches!(read, DbError::Closed), "{read:?}");
+        assert_eq!(read.to_string(), "the database is closed");
         let again = other.clone().close().await.unwrap_err();
         assert!(matches!(again, DbError::WriterStopped), "{again:?}");
         drop((other, f.db));
@@ -1061,7 +1082,8 @@ mod tests {
     #[tokio::test]
     async fn reads_beyond_the_pool_wait_for_a_connection() {
         let f = fixture();
-        let (started, mut has_started) = mpsc::channel(READERS);
+        let pool = usize::try_from(READERS).unwrap();
+        let (started, mut has_started) = mpsc::channel(pool);
         let mut gates = Vec::new();
         let mut busy = Vec::new();
         for _ in 0..READERS {
@@ -1095,7 +1117,7 @@ mod tests {
         for read in busy {
             read.await.unwrap().unwrap();
         }
-        assert_eq!(f.db.readers.permits.available_permits(), READERS);
+        assert_eq!(f.db.readers.permits.available_permits(), pool);
     }
 
     #[tokio::test]
@@ -1118,5 +1140,62 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn close_waits_for_running_reads_and_frees_the_directory() {
+        let f = fixture();
+        let other = f.db.clone();
+        let (started, mut has_started) = mpsc::channel(1);
+        let (open, gate) = std_mpsc::channel::<()>();
+        let reading = tokio::spawn({
+            let db = f.db.clone();
+            async move {
+                db.read(move |conn| {
+                    started.blocking_send(()).unwrap();
+                    let _ = gate.recv();
+                    Ok(conn.query_row("SELECT count(*) FROM settings", [], |row| {
+                        row.get::<_, i64>(0)
+                    })?)
+                })
+                .await
+            }
+        });
+        has_started.recv().await.unwrap();
+        let mut closing = Box::pin(f.db.clone().close());
+        assert!(poll_once(closing.as_mut()).is_pending());
+        drop(open);
+
+        closing.await.unwrap();
+
+        assert_eq!(reading.await.unwrap().unwrap(), 0);
+        // A clone is still alive, yet the directory is free: nothing of
+        // the old handle touches the files any more.
+        let reopened = Database::open(&f.dir).unwrap();
+        assert!(matches!(
+            other.setting(&key("a")).await,
+            Err(DbError::Closed)
+        ));
+        reopened.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn many_concurrent_reads_all_get_a_connection() {
+        let f = fixture();
+        f.db.set_setting(&key("a"), "b").await.unwrap();
+        let tasks: Vec<_> = (0..64)
+            .map(|_| {
+                let db = f.db.clone();
+                tokio::spawn(async move {
+                    for _ in 0..50 {
+                        assert_eq!(db.setting(&key("a")).await.unwrap().as_deref(), Some("b"));
+                    }
+                })
+            })
+            .collect();
+
+        for task in tasks {
+            task.await.unwrap();
+        }
     }
 }

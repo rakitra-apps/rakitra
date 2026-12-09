@@ -60,9 +60,9 @@ impl fmt::Display for SettingKey {
 }
 
 /// An audit event to record. Every text field is 1 to
-/// [`MAX_AUDIT_TEXT_LEN`] bytes without control, line-separating or
-/// bidirectional characters, so an entry cannot fake extra lines or
-/// reorder its text when it is shown or exported.
+/// [`MAX_AUDIT_TEXT_LEN`] bytes without control, formatting or
+/// line-separating characters, so an entry cannot fake extra lines,
+/// reorder its text or hide characters when it is shown or exported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewAuditEvent {
     pub(crate) actor: String,
@@ -103,26 +103,43 @@ fn audit_text(what: &'static str, text: &str) -> Result<String, DbError> {
     if text.chars().any(forbidden) {
         return Err(DbError::Invalid {
             what,
-            rule: "must not contain control, line-separating or bidirectional characters",
+            rule: "must not contain control, formatting or line-separating characters",
         });
     }
     Ok(text.to_owned())
 }
 
-/// Characters that would let stored text break lines or reorder what a
-/// reader sees (Trojan Source): controls (Cc), the line and paragraph
-/// separators, and the bidirectional marks, embeddings and isolates.
+/// Characters that would let stored text break lines, reorder what a
+/// reader sees (Trojan Source) or hide inside a name: controls (Cc), the
+/// line and paragraph separators (Zl, Zp), and the format characters (Cf,
+/// Unicode 16) except the zero-width joiner and non-joiner that emoji and
+/// several scripts need.
 fn forbidden(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{2028}'
-                | '\u{2029}'
+            '\u{00ad}'
+                | '\u{0600}'..='\u{0605}'
                 | '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
+                | '\u{06dd}'
+                | '\u{070f}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08e2}'
+                | '\u{180e}'
+                | '\u{200b}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{110bd}'
+                | '\u{110cd}'
+                | '\u{13430}'..='\u{1343f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
         )
 }
 
@@ -220,7 +237,11 @@ mod tests {
             "\u{2010}",
             "\u{202f}",
             "\u{2065}",
-            "\u{206a}",
+            "\u{2070}",
+            "\u{200c}",
+            "\u{200a}",
+            "\u{fffc}",
+            "\u{e0080}",
             "\u{200d}",
             "\u{200d}x",
             "\u{061b}",
@@ -238,7 +259,7 @@ mod tests {
     fn audit_text_outside_the_rules_is_refused_by_field() {
         let long = "x".repeat(MAX_AUDIT_TEXT_LEN + 1);
         let length = "must be 1 to 256 bytes long";
-        let control = "must not contain control, line-separating or bidirectional characters";
+        let control = "must not contain control, formatting or line-separating characters";
         for (args, expected) in [
             (["", "a", "t", "s"], ("audit actor", length)),
             (["a", &long, "t", "s"], ("audit action", length)),
@@ -261,6 +282,18 @@ mod tests {
             (["a\u{200e}", "a", "t", "s"], ("audit actor", control)),
             (["a\u{200f}", "a", "t", "s"], ("audit actor", control)),
             (["a\u{061c}", "a", "t", "s"], ("audit actor", control)),
+            (["own\u{200b}er", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{00ad}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{2060}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{2064}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{206f}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{feff}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{fffb}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{0605}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{180e}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{e0001}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{e007f}", "a", "t", "s"], ("audit actor", control)),
+            (["a\u{1d173}", "a", "t", "s"], ("audit actor", control)),
         ] {
             let [actor, action, target, source] = args;
             let error = NewAuditEvent::new(actor, action, Some(target), source).unwrap_err();
