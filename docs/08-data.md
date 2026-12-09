@@ -1,0 +1,34 @@
+# 08 · Data (SQLite)
+
+## Konfigurasi
+
+- Mode WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout` diset.
+- Satu writer (task tunggal yang menerima perintah tulis lewat channel bounded) + pool reader.
+- Semua query memakai parameter binding (`sqlx::query!` yang dicek saat compile). Tidak ada SQL yang dirangkai dari string input.
+- Database hanya ada di server **main**. Worker menyimpan desired state dalam file berversi, bukan SQLite.
+
+## Migrasi
+
+- Migrasi berversi dengan `sqlx migrate`, disimpan di `crates/rakitra-db/migrations/`.
+- Migrasi hanya maju (forward-only). Sebelum migrasi, `rakitrad` membuat backup otomatis (`VACUUM INTO`).
+- Setiap migrasi punya test: skema sebelum → migrasi → data lama tetap valid dan terbaca.
+- Migrasi yang sudah dirilis **tidak boleh diubah**. Koreksi dibuat sebagai migrasi baru.
+
+## Tabel inti (sketsa)
+
+| Kelompok | Tabel |
+|---|---|
+| Identitas | `users`, `credentials` (password/passkey/totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
+| Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
+| Jaringan | `domains`, `certificates`, `dns_providers` |
+| Konfigurasi | `env_vars` (terenkripsi), `settings` |
+| Infrastruktur | `servers`, `backups` |
+| Jejak | `audit_log` (append-only) |
+
+ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserId`, …) sehingga tidak bisa tertukar.
+
+## Backup
+
+- Backup internal: `VACUUM INTO` terjadwal + opsi upload terenkripsi ke S3-compatible.
+- Restore diuji di CI: backup → hapus → restore → isi identik.
+- `audit_log` tidak bisa diubah lewat API; penghapusan hanya lewat kebijakan retensi yang tercatat di log itu sendiri.

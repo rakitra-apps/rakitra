@@ -1,0 +1,76 @@
+# 02 · Runtime: native, container, atau campuran
+
+Semua runtime diimplementasikan lewat satu trait `RuntimeDriver` (`build`, `start`, `stop`, `health`, `logs`, `stats`), sehingga UI dan API tidak perlu tahu aplikasi jalan di mana.
+
+## Native (systemd atau OpenRC)
+
+Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` dengan dua implementasi:
+
+| Init system | Distro | Supervisi | Sandbox |
+|---|---|---|---|
+| **systemd** | Debian, Ubuntu, RHEL/Rocky/Alma, Fedora, Arch, openSUSE | unit systemd | direktif sandbox systemd |
+| **OpenRC** | Alpine (dan Gentoo, best effort) | `supervise-daemon` | `rakitra-run` |
+
+- Setiap aplikasi punya **user Linux sendiri** (`rk-<app>`) dan service sendiri.
+- Di systemd, hardening diterapkan otomatis:
+  `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectKernel*`, `RestrictSUIDSGID`, `RestrictNamespaces`, `LockPersonality`, `SystemCallFilter=@system-service`, `CapabilityBoundingSet=` (kosong), `SocketBindAllow=tcp:<port>` + `SocketBindDeny=any`.
+- Limit resource: `MemoryMax`, `CPUQuota`, `TasksMax`. Inilah alasan utama memakai systemd: isolasi dan limit setara cgroup container tanpa overhead daemon.
+- Di OpenRC tidak ada direktif sandbox seperti itu, jadi Rakitra menyediakan launcher kecil **`rakitra-run`** yang membungkus proses app sebelum `exec`:
+  - pindah ke user `rk-<app>`, `no_new_privs`, buang semua capability
+  - cgroup v2 untuk limit memori/CPU/pids
+  - mount namespace: root filesystem read-only, `/tmp` privat, hanya direktori app & `data/` yang writable
+  - **Landlock** untuk membatasi akses file, **seccomp** (profil setara `@system-service`)
+  - tujuannya level isolasi yang kurang lebih sama dengan versi systemd, dan diuji dengan test suite yang sama
+- Aplikasi hanya listen di `127.0.0.1:<port>` (port dialokasikan dari range 20000–29999) atau di unix socket. Hanya proxy yang boleh terbuka ke publik.
+- Struktur rilis:
+  ```
+  /var/lib/rakitra/apps/<app>/
+    releases/<deploy-id>/   # hasil build immutable
+    current -> releases/…   # symlink
+    data/                   # StateDirectory, persisten
+  ```
+- **Builder** mendeteksi tipe proyek (mirip Nixpacks/Railpack tapi native):
+  static site, Node/Bun, Go, Rust, Python, PHP, dan binary jadi. Toolchain diinstall per versi di `/var/lib/rakitra/toolchains/` (misalnya `node@22`), bukan lewat paket global OS.
+- **Static site** tidak butuh proses sama sekali. File langsung dilayani oleh `rakitra-proxy`, jadi biayanya 0 MB RAM.
+
+## Container (opsional)
+
+- **Podman rootless** direkomendasikan: tanpa daemon dan tanpa socket root.
+- **Docker** didukung lewat API-nya (crate `bollard`, kompatibel dengan Podman API). Karena akses ke Docker socket setara root, `rakitrad` **tidak** dimasukkan ke grup `docker`. Akses lewat helper dengan API yang difilter (hanya endpoint yang dibutuhkan).
+- Mendukung: Dockerfile, image dari registry, dan Docker Compose.
+
+## Hybrid
+
+Satu server bisa menjalankan, misalnya, API Go secara native, Postgres dari paket OS, dan satu tool pihak ketiga dari image Docker. Runtime dipilih per aplikasi.
+
+## Database terkelola
+
+PostgreSQL, MySQL/MariaDB, Redis/Valkey, MongoDB (container saja). Mode native memakai paket OS + service yang di-hardening. Mode container memakai image resmi. Backup terjadwal ke penyimpanan S3-compatible, dengan enkripsi sebelum upload.
+
+## Zero-downtime deploy
+
+1. Build ke `releases/<id>` (atau build image).
+2. Jalankan instance baru di port baru.
+3. Health check (`/health` atau TCP).
+4. Proxy pindah upstream secara atomik.
+5. Drain koneksi lama, lalu stop instance lama.
+6. Rollback = arahkan `current` ke rilis sebelumnya. Hasilnya instan, tanpa build ulang.
+
+Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `rakitrad` start, deploy yang belum selesai dideteksi dan dibereskan: dilanjutkan atau di-rollback, tidak pernah dibiarkan setengah jadi.
+
+## Anggaran resource
+
+| Komponen | RAM idle (target) |
+|---|---|
+| `rakitrad` | ≤ 25 MB |
+| `rakitra-proxy` | ≤ 15 MB |
+| `rakitra-helper` | ≤ 3 MB |
+| **Total Rakitra** | **≤ ~45 MB** |
+
+Di VPS 512 MB, sekitar 400 MB lebih tetap tersedia untuk aplikasi. Angka ini diukur di CI dan menjadi gate ([dev/testing](dev/testing.md#lapisan-test)): PR yang melewati anggaran gagal.
+
+**Masalah terbesar di server kecil adalah build, bukan runtime.** Build Node/Rust bisa butuh >1 GB RAM. Solusinya:
+1. **Build lokal**: `rakitra deploy --build-local` membangun di laptop lalu upload artefak.
+2. **Build di CI**: GitHub Actions membangun artefak/image, lalu Rakitra hanya menarik & menjalankan.
+3. **Build server terpisah** (fase lanjut).
+4. Build di server tetap bisa dengan swap otomatis + antrian build (1 build sekaligus) + limit memori build.

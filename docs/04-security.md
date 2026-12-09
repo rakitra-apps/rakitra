@@ -1,0 +1,87 @@
+# 04 · Keamanan
+
+Keamanan adalah prioritas nomor satu. Kalau ada konflik antara keamanan dan kenyamanan, default-nya aman, lalu kenyamanan disediakan sebagai opsi yang diaktifkan secara sadar.
+
+## Model ancaman
+
+| Penyerang | Contoh | Pertahanan utama |
+|---|---|---|
+| Internet anonim | Bot scan, brute force login, exploit proxy | Firewall default-deny, panel private, rate limit, scanner guard, proxy Rust + rustls |
+| App pengguna yang dibobol | RCE di app Node pengguna | User per app, sandbox systemd/`rakitra-run`, tidak bisa baca secret app lain |
+| Akun panel yang dicuri | Password bocor | MFA/passkey, sesi bisa di-revoke, audit log, re-auth untuk aksi sensitif |
+| `rakitrad` dibobol | Bug di API | `rakitrad` unprivileged; helper hanya menerima operasi dari allowlist |
+| Worker dibobol | Server worker diambil alih | Worker hanya punya secret miliknya; sertifikatnya bisa dicabut |
+| Supply chain | Dependensi berbahaya, installer dipalsukan | Rilis bertanda tangan, `cargo deny`, cooldown dependensi |
+
+## Profil hardening server
+
+Dipilih saat `rakitra setup`.
+
+| Profil | Isi |
+|---|---|
+| **strict** (rekomendasi) | Firewall: Rakitra mengelola tabel nftables sendiri (`inet rakitra`). Jika ada ufw/firewalld, wizard menawarkan untuk menonaktifkannya agar aturan tidak bentrok. Default-deny inbound; buka hanya TCP 80, 443 (+ UDP 443 untuk WireGuard bila diaktifkan). SSH ditutup dari publik dan hanya bisa diakses via WireGuard. Panel mode **private**. Update keamanan otomatis. |
+| **standard** | Seperti strict, tetapi SSH tetap terbuka (key-only, password login dimatikan, root login dimatikan). Panel mode **public** dengan MFA wajib untuk admin. |
+| **custom** | Pengguna memilih sendiri setiap item. |
+
+Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file otomatis di server ≤1 GB, sinkronisasi waktu, update keamanan otomatis (`unattended-upgrades`, `dnf-automatic`, atau cron `apk upgrade` sesuai distro).
+
+> **Catatan port:** WireGuard butuh UDP. Agar tetap "hanya 80 & 443", WireGuard dijalankan di **UDP 443**. Konsekuensinya HTTP/3 (QUIC, juga UDP 443) tidak bisa aktif bersamaan. Untuk MVP ini wajar karena HTTP/3 bukan prioritas.
+
+## Autentikasi Web UI / API
+
+- **Username + password**: Argon2id, cek panjang minimal, dan opsional cek terhadap daftar password bocor (k-anonymity, bisa dimatikan agar offline).
+- **MFA**: TOTP + recovery codes. Bisa diwajibkan per role.
+- **Passkey/WebAuthn** (`webauthn-rs`): bisa jadi faktor utama (passwordless) atau faktor kedua.
+- **SSO**: OIDC generik (Google, Microsoft, Keycloak, Authentik, Zitadel…) + GitHub OAuth. Mapping grup ke role.
+- **Sesi**: disimpan server-side di SQLite; cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`; token CSRF; idle & absolute timeout; daftar sesi aktif yang bisa di-revoke.
+- **Brute-force protection**: rate limit + lockout bertahap per akun dan per IP. Respons login gagal sama persis (isi & waktu) untuk user yang ada maupun tidak.
+- **API token**: scoped (per project, read/write), ada masa berlaku, disimpan sebagai hash.
+- **Re-auth** (sudo mode) untuk aksi sensitif: ubah mode panel, lihat secret, hapus project, kelola user, kelola server.
+
+## Otorisasi
+
+RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environment. Pengecekan otorisasi terjadi di lapisan service (bukan hanya di handler HTTP), sehingga CLI lokal via socket pun melewati aturan yang sama. Semua aksi yang mengubah state dicatat di **audit log** (siapa, apa, kapan, dari mana: IP/VPN/SSH/socket lokal).
+
+## Secrets
+
+- Environment variable & kredensial dienkripsi at-rest (XChaCha20-Poly1305). Master key ada di `/etc/rakitra/master.key` (0600, owner root, dibaca helper) atau `systemd-creds` / TPM2 bila tersedia.
+- Secrets tidak pernah ditampilkan ulang secara utuh di UI tanpa re-auth.
+- Secret disuntikkan ke aplikasi native lewat `LoadCredential`/env file 0600 milik user app, bukan lewat argumen command line.
+- Di dalam kode, secret selalu dibungkus `secrecy::SecretString` agar tidak bisa ter-log atau ter-`Debug` secara tidak sengaja.
+
+## Supply chain
+
+- Rilis ditandatangani (minisign/cosign) + checksum SHA-256. Installer memverifikasi sebelum memasang.
+- Build reproducible di CI, SBOM disertakan, `cargo audit` + `cargo deny` di CI.
+- `unsafe` dilarang di semua crate milik sendiri (`unsafe_code = "forbid"`); pengecualian butuh ADR.
+- Sesuai AGPL-3.0 pasal 13, Web UI menampilkan tautan "Source" ke kode sumber versi yang sedang berjalan.
+
+## Mode panel: public & private
+
+Panel (Web UI + API) punya dua mode. Keduanya didukung penuh, dipilih saat `rakitra setup`, dan **bisa diubah kapan saja**. Mode ini hanya berlaku untuk panel; aplikasi pengguna tetap publik di 80/443.
+
+| Mode | Perilaku | Default di profil |
+|---|---|---|
+| **public** | Panel bisa diakses di `https://<domain-panel>` dari internet. MFA/passkey wajib untuk role `owner` & `admin`. Opsional: IP allowlist | standard |
+| **private** | Domain panel tidak menjawab dari internet (proxy menolak di level TLS/route). Panel hanya bisa diakses lewat SSH tunnel atau WireGuard | strict |
+
+**Cara mengubah**
+
+```bash
+rakitra panel mode private      # atau: public
+rakitra panel status            # mode aktif + jalur akses yang tersedia
+```
+
+Juga tersedia di TUI dan Web UI (Settings → Akses Panel).
+
+**Pengaman agar tidak terkunci di luar**
+- Mengubah mode butuh **re-auth** (password + MFA/passkey) dan dicatat di audit log.
+- Saat pindah ke **private**, Rakitra mengecek dulu bahwa minimal satu jalur privat sudah berfungsi (SSH tunnel terdaftar atau device VPN aktif). Kalau belum ada, perubahan ditolak dengan instruksi cara menyiapkannya.
+- **Konfirmasi dengan auto-revert**: setelah pindah mode, pengguna harus membuka panel lewat jalur baru dalam 5 menit. Kalau tidak ada konfirmasi, mode otomatis kembali ke sebelumnya (mirip konfirmasi ganti resolusi layar).
+- **Jalur darurat**: `sudo rakitra panel mode public` di server (lewat konsol VPS) selalu bisa dijalankan, karena memakai socket lokal tanpa melewati jaringan.
+
+**Ketersediaan per fase**: di MVP, mode private memakai SSH tunnel. Akses lewat WireGuard (`rakitra-vpn`) ditambahkan di Fase 3.
+
+## Pelaporan kerentanan
+
+`SECURITY.md` (dibuat di Fase 0) menjelaskan cara melapor secara privat (GitHub Security Advisories + email `security@rakitra.org`), target waktu respons, dan kebijakan disclosure. Perbaikan keamanan dirilis lewat branch `hotfix/*` ([dev/gitflow](dev/gitflow.md#hotfix)).

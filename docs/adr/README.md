@@ -1,0 +1,27 @@
+# Architecture Decision Records (ADR)
+
+ADR mencatat keputusan teknis yang penting: apa yang diputuskan, kenapa, dan apa konsekuensinya. Tujuannya agar keputusan tidak dipertanyakan ulang tanpa alasan baru, dan agar Claude Code maupun kontributor lain tahu batasannya.
+
+## Kapan wajib membuat ADR
+
+- Menambah atau mengganti dependensi besar (runtime, framework, crypto, database driver)
+- Mengubah batas privilege (apa yang dijalankan sebagai root, siapa boleh bicara ke siapa)
+- Mengubah format protokol IPC, API publik, skema `rakitra.toml`, atau format penyimpanan
+- Pengecualian aturan (mis. memakai `unsafe`, menurunkan threshold test untuk suatu crate)
+- Menyimpang dari dokumen di `docs/`
+- Keputusan yang owner minta untuk dicatat
+
+## Cara membuat
+
+1. Salin [0000-template.md](0000-template.md) menjadi `NNNN-judul-singkat.md` (nomor urut berikutnya).
+2. Isi dengan status `Diusulkan`, lalu ajukan lewat PR.
+3. Owner memutuskan: `Diterima`, `Ditolak`, atau minta revisi.
+4. ADR yang sudah diterima tidak diubah isinya. Kalau keputusan berubah, buat ADR baru dengan status `Menggantikan NNNN`, lalu ubah status ADR lama menjadi `Digantikan oleh NNNN`.
+
+## Daftar
+
+Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel, proses kerja) tercatat di [00-overview](../00-overview.md#keputusan). ADR baru dimulai dari `0001`.
+
+| No | Judul | Status |
+|---|---|---|
+| — | — | — |
