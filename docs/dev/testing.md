@@ -1,0 +1,165 @@
+# Testing
+
+## Aturan wajib
+
+1. **Semua test hijau.** Tidak ada merge dengan test merah, test yang di-skip, atau test yang dinonaktifkan.
+2. **Coverage ≥ 95 %** untuk line, region, dan function, **per crate dan total**. Untuk web: line, branch, function, dan statement ≥ 95 %.
+3. **Positif + negatif + batas.** Setiap perilaku punya test kasus berhasil, kasus gagal (setiap varian error yang bisa terjadi), dan nilai batas.
+4. **Kasus aneh.** Setiap PR menyertakan *matriks kasus* yang menunjukkan kategori di [katalog kasus aneh](#katalog-kasus-aneh) mana yang relevan dan sudah dites.
+5. **Test harus bisa gagal.** Test yang tetap hijau saat logikanya dirusak tidak berguna. Mutation testing menjadi gate.
+6. **Test dulu.** Untuk fitur dan bug: tulis test yang gagal, baru implementasi. Bug fix wajib punya test regresi yang gagal sebelum perbaikan.
+7. **Flaky = rusak.** Test yang kadang gagal diperlakukan sebagai kegagalan dan diperbaiki akar masalahnya. `#[ignore]`, `retry`, dan `sleep` untuk menunggu dilarang.
+
+Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya mengulang implementasi (tautologis) ditolak di review.
+
+## Lapisan test
+
+| Lapisan | Alat | Lokasi | Kapan jalan |
+|---|---|---|---|
+| Unit | `cargo test`, `#[tokio::test]` | `#[cfg(test)] mod tests` di setiap modul | Setiap PR |
+| Property-based | `proptest` | di modul test / `tests/` | Setiap PR (256 kasus), nightly (100 000 kasus) |
+| Snapshot | `insta` | di modul test | Setiap PR |
+| Integrasi crate | `cargo test` | `crates/*/tests/` | Setiap PR |
+| Fuzzing | `cargo-fuzz` (libFuzzer) | `fuzz/` | PR yang menyentuh parser: 5 menit per target. Nightly: 1 jam per target |
+| Mutation | `cargo-mutants` | — | Setiap PR (kode yang berubah). Mingguan: seluruh workspace |
+| Konkurensi | `loom`, `tokio::time::pause` | di modul test | Setiap PR |
+| Simulasi jaringan | `turmoil` | `crates/*/tests/` | Setiap PR |
+| Fault injection | crate `fail` (fitur `failpoints`, hanya di build test) | di modul test | Setiap PR |
+| ACME | Pebble + `pebble-challtestsrv` | `tests/e2e/` | Setiap PR yang menyentuh proxy/dns |
+| API | Schemathesis (property-based dari OpenAPI), matriks otorisasi | `tests/api/` | Setiap PR |
+| Proxy | `h2spec`, Autobahn (WebSocket), test request smuggling, `testssl.sh` | `tests/proxy/` | Setiap PR yang menyentuh proxy |
+| End-to-end | VM per distro (QEMU/incus), 1 vCPU / 512 MB | `tests/e2e/` | Tier 1: setiap PR ke `develop`. Tier 2: setiap rilis |
+| Anggaran resource | ukur RSS idle & under load, ukuran binary | `tests/budget/` | Setiap PR |
+| Web unit/komponen | Vitest + Testing Library | `web/src/**/*.test.ts` | Setiap PR |
+| Web E2E | Playwright (light & dark, desktop & mobile) + axe | `web/tests/` | Setiap PR |
+| Visual | screenshot Playwright | `web/tests/visual/` | Setiap PR yang menyentuh UI |
+| Installer | `shellcheck` + jalankan di VM semua distro | `installer/tests/` | Setiap PR yang menyentuh installer |
+
+### Coverage
+
+- Rust: `cargo llvm-cov --workspace --all-features` dengan `--fail-under-lines 95 --fail-under-regions 95 --fail-under-functions 95`, dicek per crate dan total. Branch coverage (`--branch`, toolchain nightly) diukur di job terpisah dengan target yang sama.
+- Web: Vitest coverage (v8) dengan threshold 95 % di `vitest.config.ts`.
+- Pengecualian coverage hanya boleh untuk kode yang benar-benar tidak bisa dites di proses test (mis. `main()` yang hanya memanggil `run()`). Daftarnya ada di `coverage-exclusions.toml` beserta alasan, dan setiap tambahan butuh persetujuan owner.
+- Threshold tidak boleh diturunkan untuk meloloskan PR.
+
+### Mutation testing
+
+- `cargo mutants --in-diff` untuk setiap PR.
+- **Tidak boleh ada mutant yang selamat** di kode yang berubah. Mutant yang memang ekuivalen (tidak bisa dibedakan secara perilaku) dicatat di `.cargo/mutants.toml` dengan alasan.
+- Crate keamanan (`rakitra-auth`, `rakitra-crypto`, `rakitra-ipc`, `rakitra-helper`, parser di `rakitra-proxy`, `rakitra-dns`): mingguan dijalankan untuk seluruh crate dengan target 100 % mutant tertangkap.
+
+### Fuzzing
+
+Target fuzz wajib untuk setiap parser input yang tidak dipercaya:
+- Request HTTP: Host header, path, header lain, chunked body (proxy)
+- Routing table & konfigurasi proxy
+- Pesan IPC (setiap enum request/response)
+- `rakitra.toml`, file config server, file state worker
+- Respons ACME dan respons API provider DNS
+- Konfigurasi & pesan WireGuard, token join, sertifikat client
+- Artefak upload (arsip): path, ukuran, symlink
+- Parser argumen ukuran/durasi (`512M`, `30s`)
+
+Korpus disimpan di repo. Setiap crash yang ditemukan diubah menjadi test regresi biasa sebelum diperbaiki.
+
+### Determinisme
+
+- Unit test tidak boleh menyentuh jaringan nyata, jam sistem, atau filesystem di luar direktori temp.
+- Waktu diinjeksi (trait `Clock`) atau memakai `tokio::time::pause()`.
+- Keacakan memakai seed; seed dicetak saat test gagal.
+- Regresi proptest (`proptest-regressions/`) di-commit.
+- Resource test dibersihkan dengan RAII (`tempfile`, guard dengan `Drop`).
+
+### Matriks otorisasi
+
+Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi dicabut, `viewer`, `developer`, `admin`, `owner`, project lain, tanpa token CSRF} → hasil yang diharapkan. Tabel hasil yang diharapkan di-commit dan di-review. Endpoint baru tanpa baris di tabel = CI gagal.
+
+### Web UI
+
+- Setiap komponen: render, interaksi keyboard, state loading/kosong/error, light & dark.
+- Setiap halaman: axe tanpa pelanggaran, navigasi keyboard penuh, teks i18n lengkap di semua locale.
+- Uji kontras token warna otomatis ([07-web-ui-design](../07-web-ui-design.md#warna)).
+
+## Penamaan & struktur test
+
+- Nama test (bahasa Inggris): `<unit>_<kondisi>_<hasil>`, contoh `parse_domain_with_trailing_dot_strips_dot`, `login_with_revoked_session_returns_unauthorized`.
+- Pola Arrange–Act–Assert, satu perilaku per test.
+- Assertion membandingkan dengan nilai yang diketahui secara independen, bukan hasil memanggil kode yang sama.
+- Assertion error memeriksa **varian** error-nya, bukan hanya `is_err()`.
+- Fixture, fake, dan generator proptest bersama ada di `rakitra-testkit` (dev-dependency saja).
+
+## Katalog kasus aneh
+
+Gunakan katalog ini saat menyusun matriks kasus. Tidak semua kategori berlaku untuk setiap fungsi, tetapi setiap kategori yang **mungkin** terjadi harus dites atau dijelaskan kenapa tidak relevan.
+
+### Teks & string
+- Kosong, hanya spasi, hanya newline
+- Sangat panjang (1 KB, 1 MB, 10 MB), tepat di batas maksimum, batas + 1
+- Unicode: emoji, ZWJ sequence, zero-width space, RTL override (U+202E), combining marks, NFC vs NFD, homoglyph (Cyrillic `а` vs Latin `a`)
+- Null byte, karakter kontrol, CRLF (injeksi header/log), tab
+- UTF-8 tidak valid, BOM
+- Karakter shell & template: `` ` ``, `$()`, `;`, `|`, `&&`, `'`, `"`, `{}`, `%s`, `${VAR}`
+- Percent-encoding ganda (`%252e%252e`), encoding campuran
+
+### Angka & satuan
+- 0, -1, nilai maksimum/minimum tipe, overflow, underflow
+- Leading zero (`007`), notasi ilmiah (`1e3`), hex (`0x10`), spasi (` 80`), tanda `+`
+- Satuan: `512M` vs `512MB` vs `512mb` vs `0.5G` vs `512` vs `512 M`, satuan tak dikenal, satuan negatif
+
+### Domain, host, IP
+- Trailing dot (`example.com.`), huruf besar, IDN/punycode, wildcard `*.`, wildcard bertingkat
+- Label 63 vs 64 karakter, total 253 vs 254 karakter, label diawali/diakhiri `-`, underscore
+- IP literal v4/v6 (dengan kurung siku), `localhost`, `0.0.0.0`, `::`, alamat link-local, IPv4-mapped IPv6
+- Host header dengan port, Host header ganda, SNI kosong, SNI ≠ Host
+
+### Port
+- 0, 1, 1023, 1024, 65535, 65536, sudah dipakai, dipakai app lain
+
+### Path & file
+- `..`, path absolut, symlink ke `/etc`, symlink loop, hard link
+- File berganti di antara cek dan pakai (TOCTOU)
+- Nama berisi newline/spasi/unicode, sangat dalam, file 0 byte vs tidak ada
+- Izin salah, owner salah, disk penuh, inode habis, filesystem read-only, `/tmp` noexec
+- Arsip: zip slip, symlink di dalam arsip, decompression bomb, entri duplikat
+
+### Waktu
+- DST, leap second, zona waktu berbeda, jam mundur (koreksi NTP), jam maju jauh, tahun 2038
+- Sertifikat/token yang kedaluwarsa tepat di detik ini, kedaluwarsa di tengah request, belum berlaku
+- TTL 0, TTL negatif, TTL sangat besar
+
+### Jaringan
+- Koneksi putus di tengah, klien sangat lambat (slowloris), respons parsial
+- DNS gagal / lambat / mengembalikan banyak record, server IPv6-only
+- TLS handshake gagal, sertifikat upstream tidak valid, redirect loop
+- Main tidak terjangkau berjam-jam lalu pulih, network partition, pesan duplikat atau tidak berurutan
+- Rate limit pihak ketiga (ACME, API DNS), respons 5xx berulang
+
+### Konkurensi
+- Dua deploy app yang sama bersamaan, deploy + rollback bersamaan
+- Dua admin mengubah setting yang sama, double-submit
+- Resource dihapus/di-rename saat sedang dipakai
+- SIGTERM / SIGHUP / SIGKILL di setiap langkah operasi multi-langkah, mati listrik (fault injection)
+
+### Resource
+- OOM, memori hampir habis, CPU 100 %, fork bomb di app, file descriptor habis
+- Log sangat besar, ribuan app/domain/env var, env var berukuran 1 MB
+
+### Data & serialisasi
+- JSON dengan key duplikat, nesting sangat dalam, angka sangat besar, field tak dikenal, tipe salah, `null` vs field tidak ada
+- TOML dengan tabel ganda, tipe campuran
+- Database korup, migrasi gagal di tengah, file state worker korup
+- Versi protokol IPC berbeda antara dua binary
+
+### Keamanan
+- Tanpa sesi, sesi kedaluwarsa/dicabut, role salah, resource milik project lain (IDOR)
+- CSRF, session fixation, replay token, token dipakai dua kali, brute force, timing attack
+- Request smuggling, header injection, open redirect
+- SSRF lewat URL webhook/git/backup (`file://`, `http://169.254.169.254`, `http://localhost`, DNS rebinding)
+- Repo git berbahaya: submodule, hook, symlink keluar repo, file sangat besar
+- Path traversal pada static file serving
+
+### Lingkungan
+- Distro tidak dikenal, kernel tanpa Landlock, cgroup v1, tanpa nftables
+- ufw/firewalld aktif, SELinux/AppArmor enforcing
+- Locale non-UTF-8, `HOME` tidak ada, hostname aneh, tanpa swap
+- x86_64 dan aarch64

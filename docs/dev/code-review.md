@@ -1,0 +1,93 @@
+# Code review
+
+Setiap perubahan, sekecil apa pun, melewati tiga lapis: **gate otomatis → review mandiri → persetujuan owner**. Kode yang menyentuh area sensitif mendapat satu lapis tambahan: review independen.
+
+## 1. Gate otomatis (CI)
+
+PR tidak bisa di-merge kalau salah satu gagal:
+
+| Gate | Perintah / alat |
+|---|---|
+| Format | `cargo fmt --check`, `prettier --check` |
+| Lint | `cargo clippy --workspace --all-targets --all-features` (warning = gagal), `eslint`, `svelte-check`, `stylelint`, `shellcheck` |
+| Build | semua binary untuk x86_64 & aarch64 musl |
+| Test | semua lapisan di [testing](testing.md#lapisan-test) yang relevan |
+| Coverage | ≥ 95 % (per crate dan total) |
+| Mutation | tidak ada mutant selamat di kode yang berubah |
+| Dependensi | `cargo deny check`, `cargo audit`, audit pnpm |
+| Anggaran resource | RSS & ukuran binary dalam batas |
+| Changelog | `CHANGELOG.md` diubah sesuai [kebijakan](changelog.md) |
+| Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |
+| Commit | format Conventional Commits, ada `Signed-off-by` |
+
+Gate yang sama dijalankan secara lokal sebelum PR dibuka (`just check` atau script setara yang dibuat di Fase 0).
+
+## 2. Review mandiri
+
+Sebelum meminta persetujuan, penulis (biasanya Claude Code) me-review diff-nya sendiri secara menyeluruh dengan skill `.claude/skills/code-review-guide` dan `.claude/skills/rust-rules`, lalu menuliskan hasilnya di deskripsi PR:
+
+- Ringkasan perubahan dan alasannya
+- Matriks kasus test ([testing](testing.md#katalog-kasus-aneh))
+- Temuan review mandiri dengan label severity dan status (diperbaiki / alasan tidak diperbaiki)
+- Dampak keamanan, dampak resource (RAM/ukuran binary sebelum & sesudah), breaking change
+- Dokumen di `docs/` yang ikut diperbarui
+
+### Checklist
+
+**Kebenaran**
+- [ ] Perilaku sesuai dokumen di `docs/` (atau dokumen ikut diperbarui / ADR dibuat)
+- [ ] Semua jalur error ditangani dan dites
+- [ ] Operasi multi-langkah aman bila terputus di tengah
+- [ ] Tidak ada race condition, lock melewati `.await`, atau channel tanpa batas
+
+**Keamanan**
+- [ ] Input dari luar di-parse menjadi tipe tervalidasi di batas sistem
+- [ ] Tidak ada shell, SQL dinamis, atau path dari input tanpa normalisasi
+- [ ] Secret tidak bisa masuk ke log, error, atau respons API
+- [ ] Otorisasi dicek di lapisan service, dan matriks otorisasi diperbarui
+- [ ] Batas privilege tetap: hanya `rakitra-helper` yang root, dan helper hanya menerima operasi dari allowlist
+
+**Test**
+- [ ] Test positif, negatif, batas, dan kasus aneh yang relevan
+- [ ] Test gagal tanpa perubahan ini (untuk bug fix: test regresi)
+- [ ] Tidak ada test tautologis, `#[ignore]`, `sleep`, atau retry
+
+**Kualitas**
+- [ ] Mengikuti [standar kode](coding-standards.md)
+- [ ] Tidak ada duplikasi yang bisa memakai kode yang sudah ada
+- [ ] Nama jelas, fungsi kecil, tidak ada kode mati
+- [ ] Dependensi baru sudah dijustifikasi
+
+**Kelengkapan**
+- [ ] `CHANGELOG.md` diperbarui
+- [ ] `docs/` diperbarui bila perilaku, konfigurasi, atau arsitektur berubah
+- [ ] Fitur tersedia di CLI, TUI, dan Web UI (atau dicatat di roadmap)
+
+## 3. Review independen (kode sensitif)
+
+Wajib untuk PR yang menyentuh: `rakitra-helper`, `rakitra-run`, `rakitra-auth`, `rakitra-crypto`, `rakitra-ipc`, parser dan TLS di `rakitra-proxy`, `rakitra-wg`, join/mTLS multi-server, installer, migrasi database, aturan firewall, atau sandbox.
+
+Review dijalankan dalam konteks yang bersih (sub-agent baru atau `/code-review` dan `/security-review`), bukan oleh sesi yang menulis kodenya, agar tidak bias. Temuannya ditambahkan ke PR dan semua temuan 🔴 diperbaiki sebelum lanjut.
+
+## 4. Persetujuan owner
+
+Owner membaca ringkasan PR, temuan review, dan hasil gate, lalu memutuskan:
+- ✅ **Setuju**: merge dijalankan sesuai [gitflow](gitflow.md)
+- 🔄 **Minta perubahan**: kembali ke langkah sebelumnya
+- ❌ **Tolak**: branch ditutup, alasannya dicatat
+
+## Severity
+
+| Label | Arti | Tindakan |
+|---|---|---|
+| 🔴 `[blocking]` | Bug, celah keamanan, test kurang, gate gagal, pelanggaran standar | Wajib diperbaiki sebelum merge |
+| 🟡 `[important]` | Masalah desain atau kualitas yang berarti | Diperbaiki, atau owner menyetujui penundaan dengan issue tercatat |
+| 🟢 `[nit]` | Gaya, penamaan kecil | Opsional |
+| 💡 `[suggestion]` | Alternatif yang patut dipertimbangkan | Opsional |
+
+Setiap temuan menyebut: file dan baris, masalahnya, skenario gagal yang konkret, dan perbaikannya.
+
+## Ukuran PR
+
+- Ideal ≤ 400 baris perubahan (di luar test, snapshot, lockfile, dan kode yang digenerate).
+- PR yang lebih besar dipecah, kecuali owner menyetujui (mis. migrasi mekanis).

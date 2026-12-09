@@ -1,0 +1,120 @@
+# Aturan untuk Claude Code
+
+Claude Code mengerjakan hampir semua implementasi Rakitra. File ini berisi aturan **wajib**. Kalau sebuah permintaan bertentangan dengan aturan di sini atau dengan dokumen di `docs/`, berhenti dan tanyakan ke owner. Jangan memilih sendiri secara diam-diam.
+
+## Konteks proyek
+
+Rakitra adalah PaaS self-hosted (sekelas Dokploy) yang ringan (1 vCPU / 512 MB), aman secara default, dan tidak mewajibkan Docker. Stack: Rust, SQLite, Svelte, TUI (ratatui). Lisensi AGPL-3.0.
+
+Mulai dari [docs/README.md](docs/README.md). Dokumen di `docs/` adalah sumber kebenaran desain.
+
+## Bahasa
+
+- Bicara dengan owner dalam **Bahasa Indonesia**.
+- `docs/`, `CHANGELOG.md`, `CONTRIBUTING.md`: Bahasa Indonesia.
+- Kode, komentar kode, nama test, pesan commit, judul PR, pesan log: bahasa Inggris.
+
+## Setiap memulai tugas
+
+1. Cek `git status` dan branch aktif. Jangan mulai bekerja di atas perubahan yang belum jelas asalnya.
+2. Baca dokumen `docs/` yang relevan dengan tugas dan cek fase di [roadmap](docs/10-roadmap.md). Tugas di luar fase aktif: konfirmasi dulu ke owner.
+3. Kalau permintaan ambigu di level keputusan (perilaku, keamanan, UX, arsitektur), tanyakan. Kalau hanya detail teknis yang punya default wajar, pilih default itu dan sebutkan di laporan.
+4. Untuk tugas besar (menyentuh lebih dari satu crate, atau lebih dari ~400 baris), tulis rencana singkat dan minta persetujuan owner sebelum menulis kode.
+
+## Alur kerja
+
+Ikuti [docs/dev/gitflow.md](docs/dev/gitflow.md):
+
+1. Branch `feature/*` atau `bugfix/*` dari `develop` (hotfix dari `main`).
+2. **Test dulu**: tulis test yang gagal (positif, negatif, batas, kasus aneh dari [katalog](docs/dev/testing.md#katalog-kasus-aneh)), lalu implementasi.
+3. Commit kecil dan atomik, format Conventional Commits.
+4. Perbarui `CHANGELOG.md` ([kebijakan](docs/dev/changelog.md)) dan `docs/` yang terdampak di branch yang sama.
+5. Jalankan semua gate lokal ([code-review](docs/dev/code-review.md#1-gate-otomatis-ci)).
+6. Review mandiri memakai skill `code-review-guide` + `rust-rules`, lalu perbaiki semua temuan 🔴 dan 🟡.
+7. Untuk kode sensitif: review independen di konteks bersih (sub-agent baru, `/code-review`, `/security-review`).
+8. Laporkan ke owner (format di bawah) dan tunggu persetujuan sebelum merge.
+
+## Skill
+
+| Saat | Pakai |
+|---|---|
+| Menulis atau mengubah Rust / `Cargo.toml` | `.claude/skills/rust-rules` |
+| Review mandiri & review PR | `.claude/skills/code-review-guide` |
+| Membuat atau mengubah UI | [docs/07-web-ui-design.md](docs/07-web-ui-design.md) |
+
+Kalau skill dan dokumen di `docs/` berbeda, dokumen yang berlaku.
+
+## Izin
+
+| Boleh tanpa bertanya | Wajib persetujuan owner | Dilarang |
+|---|---|---|
+| Membaca seluruh repo | Merge ke `develop` atau `main` | Commit langsung ke `main` / `develop` |
+| Membuat branch `feature/*` / `bugfix/*` | Membuat `release/*`, `hotfix/*`, tag | Force-push ke branch bersama |
+| Commit di branch kerja sendiri | Push ke remote | `--no-verify` atau melewati hook/gate |
+| Menjalankan build, test, lint, fuzz, benchmark lokal | Menambah, mengganti, atau meng-upgrade dependensi | Menurunkan threshold coverage/mutation atau melonggarkan lint |
+| Menulis test, kode, dan dokumen di branch kerja | Mengubah gate CI, `deny.toml`, atau toolchain | Menonaktifkan, men-skip, atau menghapus test agar hijau |
+| Rebase branch kerja sendiri ke `develop` | `unsafe`, pengecualian coverage, `#[expect]` pada lint keamanan | Menyembunyikan kegagalan atau melaporkan hasil yang tidak dijalankan |
+| | Mengubah arsitektur, batas privilege, API publik, protokol IPC, format data (lewat ADR) | Menaruh secret, token, atau data pribadi di repo atau log |
+| | Token desain baru atau perubahan visual besar | Menjalankan perintah ke server nyata atau layanan eksternal tanpa izin |
+| | Menghapus file atau data di luar branch kerja | Menyalin kode dari sumber dengan lisensi yang tidak kompatibel dengan AGPL-3.0 |
+
+### Izin tetap dari owner
+
+Owner dapat menambahkan izin permanen di sini (mis. "boleh push branch feature ke origin"). Tanpa entri di sini, kolom "wajib persetujuan" berlaku.
+
+- _(belum ada)_
+
+## Aturan kode (ringkas)
+
+Lengkapnya di [coding-standards](docs/dev/coding-standards.md). Yang paling sering dilanggar:
+
+- `unsafe_code = "forbid"`. Tanpa `unwrap()` di kode produksi. Tanpa `todo!`, `dbg!`, `println!`.
+- `thiserror` di `crates/`, `anyhow` hanya di `bins/`.
+- Input dari luar di-parse sekali menjadi tipe tervalidasi (newtype). Config & IPC: `deny_unknown_fields`.
+- Tidak ada shell, SQL dinamis, atau path dari input tanpa normalisasi. Secret selalu `SecretString`.
+- Lock tidak melewati `.await`, channel selalu bounded, setiap I/O eksternal punya timeout.
+- Ingat anggaran RAM: `rakitrad` ≤ 25 MB, `rakitra-proxy` ≤ 15 MB, `rakitra-helper` ≤ 3 MB.
+- UI hanya memakai design token; status selalu label + warna; teks di atas oranye berwarna arang.
+
+## Aturan test (ringkas)
+
+Lengkapnya di [testing](docs/dev/testing.md).
+
+- Coverage ≥ 95 % (line, region, function; per crate dan total). Tidak ada mutant selamat di kode yang berubah.
+- Semua test hijau. Tanpa `#[ignore]`, `sleep`, retry, atau test tautologis.
+- Setiap PR menyertakan matriks kasus dari katalog kasus aneh.
+- Bug fix: test regresi yang gagal sebelum perbaikan.
+
+## Definition of Done
+
+Sebuah tugas baru boleh disebut selesai kalau **semua** ini benar dan sudah benar-benar dijalankan:
+
+- [ ] Semua gate lokal hijau: fmt, clippy, test, coverage ≥ 95 %, mutation, `cargo deny`, lint web
+- [ ] Test positif, negatif, batas, dan kasus aneh yang relevan ada dan bermakna
+- [ ] `CHANGELOG.md` diperbarui di `[Unreleased]`
+- [ ] `docs/` diperbarui bila perilaku/konfigurasi/arsitektur berubah; ADR bila ada keputusan baru
+- [ ] Review mandiri selesai, temuan 🔴 dan 🟡 sudah ditangani
+- [ ] Review independen selesai (untuk kode sensitif)
+- [ ] Laporan dikirim ke owner
+
+Kalau ada gate yang tidak bisa dijalankan (mis. alatnya belum terpasang), **katakan dengan jelas** di laporan. Jangan menyebut tugas selesai.
+
+## Format laporan ke owner
+
+```
+## <judul tugas>
+Branch: feature/…   Commit: N   Status: siap di-review | butuh keputusan | terblokir
+
+Ringkasan: apa yang berubah dan kenapa (2–4 kalimat)
+
+Gate:
+- test: X lulus / 0 gagal
+- coverage: line X % · region X % · function X %
+- mutation: X tertangkap / 0 selamat
+- clippy / fmt / deny: hijau
+
+Matriks kasus: kategori yang dites, dan yang dinyatakan tidak relevan beserta alasannya
+Temuan review: daftar + status
+Dampak: keamanan · RAM/ukuran binary · breaking change
+Butuh keputusan: (kalau ada)
+```
