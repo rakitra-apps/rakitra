@@ -4,10 +4,11 @@
 use std::fmt;
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 
 use crate::Outcome;
 use crate::error::Error;
+use crate::git;
+use crate::policy::{SCOPES, TYPES};
 
 /// One commit read from `git log`.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,38 +31,6 @@ pub(crate) enum Violation {
     MissingSignOff,
     MissingBreakingFooter,
 }
-
-/// Commit types allowed by docs/dev/gitflow.md.
-const TYPES: &[&str] = &[
-    "feat", "fix", "docs", "test", "refactor", "perf", "build", "ci", "chore", "revert",
-];
-
-/// Commit scopes allowed by docs/dev/gitflow.md.
-const SCOPES: &[&str] = &[
-    "proxy",
-    "helper",
-    "rakitrad",
-    "agent",
-    "cli",
-    "tui",
-    "vpn",
-    "run",
-    "auth",
-    "db",
-    "ipc",
-    "runtime",
-    "build",
-    "dns",
-    "wg",
-    "crypto",
-    "web",
-    "site",
-    "installer",
-    "design",
-    "docs",
-    "ci",
-    "deps",
-];
 
 /// Longest allowed subject line, in characters.
 const MAX_SUBJECT: usize = 72;
@@ -136,23 +105,11 @@ pub(crate) fn command(args: &[&str], root: &Path, out: &mut dyn Write) -> Result
 }
 
 fn git_log(root: &Path, base: &str) -> Result<String, Error> {
-    let output = Command::new("git")
-        .args([
-            "log",
-            "--format=%H%x00%B%x1e",
-            "--end-of-options",
-            &format!("{base}..HEAD"),
-        ])
-        .current_dir(root)
-        .output()
-        .map_err(|e| Error::io("running git log", e))?;
-    if !output.status.success() {
-        return Err(Error::Git {
-            status: output.status.to_string(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        });
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let range = format!("{base}..HEAD");
+    git::run(
+        root,
+        &["log", "--format=%H%x00%B%x1e", "--end-of-options", &range],
+    )
 }
 
 /// Splits `git log --format=%H%x00%B%x1e` output into commits.
