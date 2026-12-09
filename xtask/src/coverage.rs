@@ -89,7 +89,7 @@ pub(crate) fn per_crate(json: &str, root: &Path) -> Result<BTreeMap<String, Tota
     Ok(crates)
 }
 
-/// Names the crate a source file belongs to: `crates/<name>`, `bins/<name>`,
+/// Names the crate a source file belongs to: `crates/<name>`, `bins/<name>`, `tools/<name>`,
 /// or the top-level directory (`xtask`).
 pub(crate) fn crate_of(file: &Path, root: &Path) -> Option<String> {
     let mut parts = file
@@ -101,7 +101,7 @@ pub(crate) fn crate_of(file: &Path, root: &Path) -> Option<String> {
     let next = parts.next()??;
     // `next` must not be the file itself: a crate is a directory.
     parts.next()?;
-    Some(if matches!(top, "crates" | "bins") {
+    Some(if matches!(top, "crates" | "bins" | "tools") {
         format!("{top}/{next}")
     } else {
         top.to_owned()
@@ -244,6 +244,15 @@ mod tests {
         assert_eq!(
             crate_of(Path::new("/repo/bins/rakitrad/src/main.rs"), root).as_deref(),
             Some("bins/rakitrad")
+        );
+    }
+
+    #[test]
+    fn crate_of_tools_dir_uses_two_components() {
+        let root = Path::new("/repo");
+        assert_eq!(
+            crate_of(Path::new("/repo/tools/budget/src/lib.rs"), root).as_deref(),
+            Some("tools/budget")
         );
     }
 

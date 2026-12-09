@@ -261,6 +261,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
+name = "rakitra-budget"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "rakitra-core",
+ "rakitra-helper",
+ "rakitra-ipc",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "rakitra-core"
 version = "0.0.0"
 dependencies = [

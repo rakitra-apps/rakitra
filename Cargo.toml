@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["bins/*", "crates/*", "xtask"]
+members = ["bins/*", "crates/*", "tools/budget", "xtask"]
 
 [workspace.package]
 version = "0.0.0"
@@ -15,6 +15,7 @@ anyhow = { version = "1.0", default-features = false, features = ["std"] }
 # The builder API only: clap_derive needs syn 3 (see thiserror below).
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
 rakitra-core = { path = "crates/rakitra-core" }
+rakitra-helper = { path = "bins/rakitra-helper" }
 rakitra-ipc = { path = "crates/rakitra-ipc" }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
@@ -63,10 +64,17 @@ exit = "deny"
 large_futures = "warn"
 await_holding_lock = "deny"
 
-# Server binaries: small, no unwinding. `opt-level` is chosen per binary from
-# RSS and latency benchmarks once the binaries exist (docs/dev/coding-standards.md).
+# Server binaries: small, no unwinding, and an integer overflow stops the
+# process instead of wrapping silently. `opt-level` is chosen per binary from
+# RSS and latency benchmarks; the decisions are in docs/dev/coding-standards.md.
 [profile.release]
 lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+overflow-checks = true
+
+# rakitra-helper answers rare requests, so size and RSS matter more than speed.
+[profile.release-helper]
+inherits = "release"
+opt-level = "z"
