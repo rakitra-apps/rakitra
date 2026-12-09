@@ -1,5 +1,7 @@
 //! Accepts connections and answers one allowlisted request on each.
 
+use std::error::Error;
+use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,24 +16,30 @@ use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 /// How long the helper waits for open connections when it stops.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How long to pause after a failed `accept`, so a persistent error (such as
 /// running out of file descriptors) does not turn into a busy loop.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-/// Who may connect and how many connections are served at once.
+/// Who may connect, how many connections are served at once, and how long
+/// stopping may wait for them.
 #[derive(Debug, Clone, Copy)]
-pub struct Settings {
+pub(crate) struct Settings {
     /// The only uid accepted on the socket: `rakitrad`'s.
-    pub allowed_uid: u32,
+    pub(crate) allowed_uid: u32,
     /// Connections beyond this are closed at once, which bounds memory.
-    pub max_connections: usize,
+    pub(crate) max_connections: usize,
+    /// How long open connections may still run once shutdown starts.
+    pub(crate) drain_timeout: Duration,
 }
 
 /// Serves connections until `shutdown` completes, then waits briefly for
 /// the connections still open.
-pub async fn serve(
+///
+/// The peer is checked before a connection takes one of the
+/// `max_connections` slots, so other users cannot crowd `rakitrad` out.
+pub(crate) async fn serve(
     listener: &UnixListener,
     settings: Settings,
     shutdown: impl Future<Output = ()>,
@@ -40,17 +48,23 @@ pub async fn serve(
     let mut connections = JoinSet::new();
     tokio::pin!(shutdown);
     loop {
+        // Handlers return nothing and the release build aborts on panic,
+        // so a finished task carries nothing worth looking at.
         while connections.try_join_next().is_some() {}
         tokio::select! {
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
+                    if let Err(error) = require_peer_uid(&stream, settings.allowed_uid) {
+                        warn!(error = %Chain(&error), "refused a connection");
+                        continue;
+                    }
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                         warn!(max_connections = settings.max_connections, "too many connections, closing a new one");
                         continue;
                     };
                     connections.spawn(async move {
-                        handle(stream, settings.allowed_uid).await;
+                        handle(stream).await;
                         drop(permit);
                     });
                 }
@@ -61,11 +75,12 @@ pub async fn serve(
             },
         }
     }
+    while connections.try_join_next().is_some() {}
     info!(
         open = connections.len(),
         "stopping; waiting for open connections"
     );
-    if tokio::time::timeout(DRAIN_TIMEOUT, async {
+    if tokio::time::timeout(settings.drain_timeout, async {
         while connections.join_next().await.is_some() {}
     })
     .await
@@ -78,12 +93,8 @@ pub async fn serve(
     }
 }
 
-/// Handles one connection: check the peer, read one request, answer it.
-async fn handle(mut stream: UnixStream, allowed_uid: u32) {
-    if let Err(error) = require_peer_uid(&stream, allowed_uid) {
-        warn!(%error, "refused a connection");
-        return;
-    }
+/// Handles one connection from a checked peer: read one request, answer it.
+async fn handle(mut stream: UnixStream) {
     let limits = helper_limits();
     match receive::<_, HelperRequest>(&mut stream, limits).await {
         Ok(request) => {
@@ -92,15 +103,15 @@ async fn handle(mut stream: UnixStream, allowed_uid: u32) {
             if let Err(error) =
                 send(&mut stream, &Envelope::new(request.id(), response), limits).await
             {
-                warn!(request_id = %request.id(), %error, "sending the response failed");
+                warn!(request_id = %request.id(), error = %Chain(&error), "sending the response failed");
             }
         }
         Err(error) => {
-            warn!(%error, "receiving a request failed");
+            warn!(error = %Chain(&error), "receiving a request failed");
             if let Some(reason) = Rejection::for_error(&error)
                 && let Err(error) = send_rejection(&mut stream, reason, limits).await
             {
-                warn!(%error, "sending the refusal failed");
+                warn!(error = %Chain(&error), "sending the refusal failed");
             }
         }
     }
@@ -117,6 +128,21 @@ fn respond(request: &HelperRequest) -> HelperResponse {
     }
 }
 
+/// An error with its sources, as "outer: inner: innermost".
+struct Chain<'a>(&'a dyn Error);
+
+impl fmt::Display for Chain<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.0)?;
+        let mut source = self.0.source();
+        while let Some(error) = source {
+            write!(f, ": {error}")?;
+            source = error.source();
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::MetadataExt;
@@ -124,6 +150,7 @@ mod tests {
 
     use rakitra_core::RequestId;
     use rakitra_ipc::{IpcError, Limits, write_frame};
+    use tokio::io::AsyncWriteExt;
     use tokio::sync::oneshot;
 
     use super::*;
@@ -141,14 +168,18 @@ mod tests {
     }
 
     fn start(allowed_uid: u32, max_connections: usize) -> Running {
+        start_with(Settings {
+            allowed_uid,
+            max_connections,
+            drain_timeout: DRAIN_TIMEOUT,
+        })
+    }
+
+    fn start_with(settings: Settings) -> Running {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let (stop, stopped) = oneshot::channel();
-        let settings = Settings {
-            allowed_uid,
-            max_connections,
-        };
         let task = tokio::spawn(async move {
             serve(&listener, settings, async {
                 // A dropped sender also means stop.
@@ -195,7 +226,7 @@ mod tests {
         assert_eq!(
             respond(&HelperRequest::Version),
             HelperResponse::Version {
-                version: "0.0.0".to_owned(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
                 protocol: 1
             }
         );
@@ -232,7 +263,7 @@ mod tests {
         assert_eq!(
             answer.into_body(),
             HelperResponse::Version {
-                version: "0.0.0".to_owned(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
                 protocol: 1
             }
         );
@@ -289,29 +320,69 @@ mod tests {
         );
     }
 
+    /// Sends only a length prefix, so the helper refuses before any payload
+    /// is in flight and its answer is never lost to a reset connection.
+    async fn send_prefix(path: &Path, len: u32) -> Result<Envelope<HelperResponse>, IpcError> {
+        let mut stream = UnixStream::connect(path).await.unwrap();
+        stream.write_all(&len.to_be_bytes()).await.unwrap();
+        receive(&mut stream, helper_limits()).await
+    }
+
     #[tokio::test]
     async fn frames_above_the_helper_limit_are_refused() {
         let helper = start(own_uid(), 4);
 
-        let result = send_raw(&helper.path, &vec![b' '; 64 * 1024 + 1]).await;
+        for len in [64 * 1024 + 1, u32::MAX] {
+            let result = send_prefix(&helper.path, len).await;
+
+            assert!(
+                matches!(
+                    &result,
+                    Err(IpcError::Rejected {
+                        reason: Rejection::InvalidFrame
+                    })
+                ),
+                "{len}: {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_frames_are_refused() {
+        let helper = start(own_uid(), 4);
+
+        let result = send_prefix(&helper.path, 0).await;
 
         assert!(
             matches!(
                 &result,
                 Err(IpcError::Rejected {
                     reason: Rejection::InvalidFrame
-                } | IpcError::Io(_))
+                })
             ),
             "{result:?}"
         );
     }
 
     #[tokio::test]
+    async fn frames_at_the_helper_limit_are_read() {
+        let helper = start(own_uid(), 4);
+        let id = RequestId::generate();
+        let message = format!(r#"{{"v":1,"id":"{id}","body":"ping"}}"#);
+        let mut payload = message.into_bytes();
+        payload.resize(64 * 1024, b' ');
+
+        let answer = send_raw(&helper.path, &payload).await.unwrap();
+
+        assert_eq!(answer, Envelope::new(id, HelperResponse::Pong));
+    }
+
+    #[tokio::test]
     async fn connections_beyond_the_limit_are_closed() {
         let helper = start(own_uid(), 1);
+        // Accepted first (the backlog is in order), it holds the only slot
+        // until the frame timeout.
         let busy = UnixStream::connect(&helper.path).await.unwrap();
-        // Make sure the first connection holds the only permit.
-        tokio::time::sleep(Duration::from_millis(50)).await;
 
         let result = ask(&helper.path, HelperRequest::Ping).await;
 
@@ -352,16 +423,46 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn shutdown_gives_up_on_a_connection_that_never_finishes() {
-        let helper = start(own_uid(), 4);
-        let _silent = UnixStream::connect(&helper.path).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(10)).await;
+    async fn shutdown_gives_up_on_a_connection_after_the_drain_timeout() {
+        let drain_timeout = Duration::from_secs(1);
+        let helper = start_with(Settings {
+            allowed_uid: own_uid(),
+            max_connections: 4,
+            drain_timeout,
+        });
+        // A silent peer keeps its handler waiting for the 5 s frame timeout.
+        let mut silent = UnixStream::connect(&helper.path).await.unwrap();
+        // Connections are accepted in order, so once this one is answered
+        // the silent one has a running handler.
+        assert!(ask(&helper.path, HelperRequest::Ping).await.is_ok());
+        let started = tokio::time::Instant::now();
 
         helper.stop.send(()).unwrap();
+        helper.task.await.unwrap();
 
-        tokio::time::timeout(Duration::from_secs(30), helper.task)
-            .await
-            .unwrap()
-            .unwrap();
+        let waited = started.elapsed();
+        assert!(
+            waited >= drain_timeout && waited < rakitra_ipc::helper::HELPER_FRAME_TIMEOUT,
+            "{waited:?}"
+        );
+        // The dropped handler closed the connection without an answer.
+        assert!(matches!(
+            receive::<_, HelperResponse>(&mut silent, helper_limits()).await,
+            Err(IpcError::Closed)
+        ));
+    }
+
+    #[test]
+    fn errors_are_logged_with_their_sources() {
+        let error = IpcError::Io(std::io::Error::other("broken pipe"));
+
+        assert_eq!(
+            Chain(&error).to_string(),
+            "ipc socket i/o failed: broken pipe"
+        );
+        assert_eq!(
+            Chain(&IpcError::Closed).to_string(),
+            IpcError::Closed.to_string()
+        );
     }
 }

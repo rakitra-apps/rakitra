@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -14,24 +14,30 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info};
 
-pub mod server;
-pub mod socket;
+mod server;
+mod socket;
+
+use socket::SocketDir;
 
 /// Where the socket directory lives unless `--socket-dir` says otherwise.
-pub const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/helper";
+const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/helper";
 
 /// Connections served at once; more are closed straight away.
-pub const MAX_CONNECTIONS: usize = 8;
+const MAX_CONNECTIONS: usize = 8;
+
+/// The largest id accepted: `u32::MAX` is `-1`, which `chown` reads as
+/// "leave unchanged" and which no process runs as.
+const MAX_ID: i64 = 4_294_967_294;
 
 /// The helper's command-line settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Config {
+struct Config {
     /// The directory that holds `helper.sock`.
-    pub socket_dir: PathBuf,
+    socket_dir: SocketDir,
     /// The uid of `rakitrad`, the only peer accepted.
-    pub allowed_uid: u32,
+    allowed_uid: u32,
     /// The group of `rakitrad`, which may enter the socket directory.
-    pub allowed_gid: u32,
+    allowed_gid: u32,
 }
 
 fn command() -> Command {
@@ -44,7 +50,7 @@ fn command() -> Command {
                 .value_name("UID")
                 .help("uid of rakitrad, the only process allowed to connect")
                 .required(true)
-                .value_parser(value_parser!(u32)),
+                .value_parser(value_parser!(u32).range(..=MAX_ID)),
         )
         .arg(
             Arg::new("allowed-gid")
@@ -52,15 +58,15 @@ fn command() -> Command {
                 .value_name("GID")
                 .help("group of rakitrad, which may enter the socket directory")
                 .required(true)
-                .value_parser(value_parser!(u32)),
+                .value_parser(value_parser!(u32).range(..=MAX_ID)),
         )
         .arg(
             Arg::new("socket-dir")
                 .long("socket-dir")
                 .value_name("DIR")
-                .help("directory for helper.sock")
+                .help("directory for helper.sock: absolute, without . or ..")
                 .default_value(DEFAULT_SOCKET_DIR)
-                .value_parser(value_parser!(PathBuf)),
+                .value_parser(|text: &str| SocketDir::new(Path::new(text))),
         )
 }
 
@@ -71,7 +77,7 @@ fn command() -> Command {
 /// clap's error for missing, unknown or malformed arguments, and for
 /// `--help` and `--version`, which clap reports as errors that print and
 /// exit successfully.
-pub fn parse_args<I>(args: I) -> Result<Config, clap::Error>
+fn parse_args<I>(args: I) -> Result<Config, clap::Error>
 where
     I: IntoIterator<Item = OsString>,
 {
@@ -83,10 +89,10 @@ where
 fn config_from(matches: &ArgMatches) -> Config {
     let uid = matches.get_one::<u32>("allowed-uid").copied();
     let gid = matches.get_one::<u32>("allowed-gid").copied();
-    let dir = matches.get_one::<PathBuf>("socket-dir").cloned();
+    let dir = matches.get_one::<SocketDir>("socket-dir").cloned();
     // clap guarantees all three: two are required, one has a default.
     Config {
-        socket_dir: dir.unwrap_or_else(|| PathBuf::from(DEFAULT_SOCKET_DIR)),
+        socket_dir: dir.unwrap_or_default(),
         allowed_uid: uid.unwrap_or(u32::MAX),
         allowed_gid: gid.unwrap_or(u32::MAX),
     }
@@ -98,7 +104,7 @@ fn config_from(matches: &ArgMatches) -> Config {
 ///
 /// When the signal handlers cannot be installed, or the errors of
 /// [`run_until`].
-pub async fn run(config: &Config) -> Result<()> {
+async fn run(config: &Config) -> Result<()> {
     let shutdown = shutdown_signal()?;
     run_until(config, shutdown).await
 }
@@ -123,13 +129,14 @@ fn shutdown_signal() -> Result<impl Future<Output = ()>> {
 ///
 /// When the socket directory or the socket cannot be set up or removed.
 /// Connection problems are logged, not returned.
-pub async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     socket::prepare_dir(&config.socket_dir, config.allowed_gid)?;
     let bound = socket::bind(&config.socket_dir, config.allowed_gid)?;
     info!(socket = %bound.path().display(), allowed_uid = config.allowed_uid, "rakitra-helper listening");
     let settings = server::Settings {
         allowed_uid: config.allowed_uid,
         max_connections: MAX_CONNECTIONS,
+        drain_timeout: server::DRAIN_TIMEOUT,
     };
     server::serve(bound.listener(), settings, shutdown).await;
     bound.close()?;
@@ -146,6 +153,8 @@ where
         Ok(config) => config,
         Err(error) => {
             // Prints usage errors to stderr and --help/--version to stdout.
+            // If even that write fails there is nowhere left to report it;
+            // the exit code still tells.
             let _ = error.print();
             return if error.use_stderr() {
                 ExitCode::from(2)
@@ -154,11 +163,13 @@ where
             };
         }
     };
-    tracing_subscriber::fmt()
+    // Fails only when a subscriber is already installed (a test calling
+    // this twice); events then go to that one.
+    let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .with_target(false)
-        .init();
+        .try_init();
     let outcome = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -188,7 +199,7 @@ mod tests {
         assert_eq!(
             config,
             Config {
-                socket_dir: PathBuf::from("/run/rakitra/helper"),
+                socket_dir: SocketDir::new(Path::new("/run/rakitra/helper")).unwrap(),
                 allowed_uid: 998,
                 allowed_gid: 997
             }
@@ -207,7 +218,26 @@ mod tests {
         ]))
         .unwrap();
 
-        assert_eq!(config.socket_dir, PathBuf::from("/tmp/x"));
+        assert_eq!(config.socket_dir.as_path(), Path::new("/tmp/x"));
+    }
+
+    #[test]
+    fn socket_dir_must_be_absolute_and_clean() {
+        for value in ["relative", "/etc/ssl/..", "/", ""] {
+            let error = parse_args(args(&[
+                "--allowed-uid",
+                "1",
+                "--allowed-gid",
+                "2",
+                &format!("--socket-dir={value}"),
+            ]))
+            .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
@@ -228,7 +258,7 @@ mod tests {
 
     #[test]
     fn ids_must_be_unsigned_32_bit_numbers() {
-        for value in ["-1", "4294967296", "root", "", "1.5", " 1"] {
+        for value in ["-1", "4294967295", "4294967296", "root", "", "1.5", " 1"] {
             let error = parse_args(args(&[
                 &format!("--allowed-uid={value}"),
                 "--allowed-gid",
@@ -241,11 +271,25 @@ mod tests {
                 "{value:?}"
             );
         }
+        for value in ["4294967295", "4294967296"] {
+            let error =
+                parse_args(args(&["--allowed-uid", "1", "--allowed-gid", value])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value}"
+            );
+        }
+        let config = parse_args(args(&[
+            "--allowed-uid",
+            "4294967294",
+            "--allowed-gid",
+            "4294967294",
+        ]))
+        .unwrap();
         assert_eq!(
-            parse_args(args(&["--allowed-uid", "4294967295", "--allowed-gid", "0"]))
-                .unwrap()
-                .allowed_uid,
-            u32::MAX
+            (config.allowed_uid, config.allowed_gid),
+            (u32::MAX - 1, u32::MAX - 1)
         );
     }
 
@@ -278,7 +322,7 @@ mod tests {
         std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let meta = std::fs::metadata(parent.path()).unwrap();
         let config = Config {
-            socket_dir: parent.path().join("helper"),
+            socket_dir: SocketDir::new(&parent.path().join("helper")).unwrap(),
             allowed_uid: meta.uid(),
             allowed_gid: meta.gid(),
         };
@@ -288,7 +332,7 @@ mod tests {
     #[tokio::test]
     async fn run_until_serves_and_cleans_up() {
         let (_parent, config) = private_parent();
-        let socket = config.socket_dir.join("helper.sock");
+        let socket = config.socket_dir.as_path().join("helper.sock");
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn({
             let config = config.clone();

@@ -3,21 +3,61 @@
 #[cfg(test)]
 mod support {
     use std::fs::{self, Permissions};
-    use std::io::{BufRead, BufReader, Read};
+    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, ChildStderr, Command, Stdio};
+    use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::time::Duration;
 
     use rakitra_core::RequestId;
     use rakitra_ipc::helper::{HelperRequest, HelperResponse, helper_limits};
     use rakitra_ipc::{Envelope, receive, send};
     use tokio::net::UnixStream;
 
+    /// How long a test waits for the helper to log a line or exit.
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// A running helper. Dropping it kills the process, so a failed test
+    /// leaves nothing behind.
     pub(crate) struct Helper {
-        pub(crate) child: Child,
-        pub(crate) stderr: BufReader<ChildStderr>,
+        child: Child,
+        lines: Receiver<String>,
         pub(crate) socket: PathBuf,
-        pub(crate) _parent: tempfile::TempDir,
+        _parent: tempfile::TempDir,
+    }
+
+    impl Helper {
+        /// Sends a signal by name with the system's `kill`.
+        pub(crate) fn signal(&self, name: &str) {
+            let status = Command::new("kill")
+                .args([format!("-{name}"), self.child.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+
+        /// Waits for the helper to exit and returns its status and the rest
+        /// of its log.
+        pub(crate) fn finish(&mut self) -> (ExitStatus, String) {
+            let mut log = String::new();
+            loop {
+                match self.lines.recv_timeout(PATIENCE) {
+                    Ok(line) => log.push_str(&line),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => panic!("the helper did not exit: {log}"),
+                }
+            }
+            (self.child.wait().unwrap(), log)
+        }
+    }
+
+    impl Drop for Helper {
+        fn drop(&mut self) {
+            // Fails only when the helper has exited already, which is fine.
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 
     /// A private parent directory and this process's uid and gid.
@@ -54,31 +94,32 @@ mod support {
         let (parent, uid, gid) = parent();
         let dir = parent.path().join("helper");
         let mut child = command(&ids(uid, gid, &dir)).spawn().unwrap();
-        let mut stderr = BufReader::new(child.stderr.take().unwrap());
-        let mut line = String::new();
-        while !line.contains("rakitra-helper listening") {
-            line.clear();
-            assert_ne!(
-                stderr.read_line(&mut line).unwrap(),
-                0,
-                "the helper exited before listening"
-            );
-        }
-        Helper {
+        let stderr = BufReader::new(child.stderr.take().unwrap());
+        // A thread forwards the log, so waiting for a line can time out.
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in stderr.lines() {
+                let Ok(line) = line else { break };
+                if send.send(line + "\n").is_err() {
+                    break;
+                }
+            }
+        });
+        let helper = Helper {
             child,
-            stderr,
+            lines,
             socket: dir.join("helper.sock"),
             _parent: parent,
+        };
+        loop {
+            let line = helper
+                .lines
+                .recv_timeout(PATIENCE)
+                .expect("the helper exited or stalled before listening");
+            if line.contains("rakitra-helper listening") {
+                return helper;
+            }
         }
-    }
-
-    /// Sends a signal by name with the system's `kill`.
-    pub(crate) fn signal(child: &Child, name: &str) {
-        let status = Command::new("kill")
-            .args([format!("-{name}"), child.id().to_string()])
-            .status()
-            .unwrap();
-        assert!(status.success());
     }
 
     pub(crate) async fn ping(socket: &Path) -> HelperResponse {
@@ -95,18 +136,12 @@ mod support {
             .unwrap()
             .into_body()
     }
-
-    pub(crate) fn rest_of(mut stderr: BufReader<ChildStderr>) -> String {
-        let mut text = String::new();
-        stderr.read_to_string(&mut text).unwrap();
-        text
-    }
 }
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use rakitra_ipc::helper::HelperResponse;
-use support::{command, ids, parent, ping, rest_of, signal, start};
+use support::{command, ids, parent, ping, start};
 
 #[tokio::test]
 async fn helper_answers_and_stops_cleanly_on_sigterm() {
@@ -119,12 +154,11 @@ async fn helper_answers_and_stops_cleanly_on_sigterm() {
         std::fs::metadata(&helper.socket).unwrap().mode() & 0o7777,
         0o660
     );
-    signal(&helper.child, "TERM");
-    let status = helper.child.wait().unwrap();
+    helper.signal("TERM");
+    let (status, log) = helper.finish();
 
-    assert!(status.success(), "{status}");
+    assert!(status.success(), "{status}: {log}");
     assert!(!helper.socket.exists(), "the socket must be removed");
-    let log = rest_of(helper.stderr);
     assert!(
         log.contains("SIGTERM received") && log.contains("rakitra-helper stopped"),
         "{log}"
@@ -135,12 +169,12 @@ async fn helper_answers_and_stops_cleanly_on_sigterm() {
 async fn helper_stops_cleanly_on_sigint() {
     let mut helper = start();
 
-    signal(&helper.child, "INT");
-    let status = helper.child.wait().unwrap();
+    helper.signal("INT");
+    let (status, log) = helper.finish();
 
-    assert!(status.success(), "{status}");
+    assert!(status.success(), "{status}: {log}");
     assert!(!helper.socket.exists());
-    assert!(rest_of(helper.stderr).contains("SIGINT received"));
+    assert!(log.contains("SIGINT received"), "{log}");
 }
 
 #[test]
@@ -181,6 +215,42 @@ fn version_prints_the_package_version() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "rakitra-helper 0.0.0\n"
+        format!("rakitra-helper {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[tokio::test]
+async fn second_helper_on_the_same_directory_fails_and_leaves_the_first_alone() {
+    let mut first = start();
+    let dir = first.socket.parent().unwrap().to_owned();
+    let meta = std::fs::metadata(&dir).unwrap();
+
+    let output = command(&ids(meta.uid(), meta.gid(), &dir))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        log.contains("another rakitra-helper is already serving"),
+        "{log}"
+    );
+    assert_eq!(ping(&first.socket).await, HelperResponse::Pong);
+    first.signal("TERM");
+    let (status, log) = first.finish();
+    assert!(status.success(), "{status}: {log}");
+}
+
+#[test]
+fn relative_socket_dir_fails_with_status_2() {
+    let output = command(&ids(1, 1, std::path::Path::new("run/helper")))
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("must be an absolute path")
     );
 }
