@@ -1,0 +1,97 @@
+//! Errors of the database layer.
+
+use std::io;
+use std::path::PathBuf;
+
+use thiserror::Error;
+
+/// Why a database operation failed. Messages name paths and limits, never
+/// stored values, so they are safe to log.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum DbError {
+    /// A file-system call failed.
+    #[error("{action} {path}")]
+    Io {
+        /// What was being done, such as "creating".
+        action: &'static str,
+        /// The path it was done to.
+        path: PathBuf,
+        /// The operating system's error.
+        #[source]
+        source: io::Error,
+    },
+    /// A database file or directory is not one only Rakitra can touch.
+    #[error("{path} {problem}")]
+    UnsafePath {
+        /// The path in question.
+        path: PathBuf,
+        /// What is wrong with it.
+        problem: String,
+    },
+    /// SQLite refused a statement or could not open the database.
+    #[error("sqlite failed")]
+    Sqlite(#[from] rusqlite::Error),
+    /// The database was written by a newer Rakitra.
+    #[error("database schema version {found} is newer than the {known} this build knows")]
+    NewerSchema {
+        /// `user_version` in the file.
+        found: i64,
+        /// The last migration of this build.
+        known: i64,
+    },
+    /// A migration failed; it was rolled back as a whole.
+    #[error("migration {version} failed")]
+    Migration {
+        /// The migration's version.
+        version: i64,
+        /// SQLite's error.
+        #[source]
+        source: rusqlite::Error,
+    },
+    /// A setting did not keep its value.
+    #[error("pragma {name} is {actual}, expected {expected}")]
+    Pragma {
+        /// The pragma's name.
+        name: &'static str,
+        /// What it should be.
+        expected: &'static str,
+        /// What SQLite reports.
+        actual: String,
+    },
+    /// An argument broke a rule; the message names the rule, not the value.
+    #[error("invalid {what}: {rule}")]
+    Invalid {
+        /// Which argument.
+        what: &'static str,
+        /// The rule it broke.
+        rule: &'static str,
+    },
+    /// A stored row does not decode, so the file was changed outside Rakitra.
+    #[error("stored {what} does not decode; the database was changed outside Rakitra")]
+    Corrupt {
+        /// What did not decode.
+        what: &'static str,
+    },
+    /// The writer thread is gone, so nothing more can be written.
+    #[error("the database writer has stopped")]
+    WriterStopped,
+    /// A reader thread panicked while running a query.
+    #[error("a database reader failed")]
+    ReaderFailed,
+}
+
+impl DbError {
+    /// A closure turning an I/O error into [`DbError::Io`] for `path`.
+    pub(crate) fn io(
+        action: &'static str,
+        path: &std::path::Path,
+    ) -> impl FnOnce(io::Error) -> Self {
+        let path = path.to_owned();
+        move |source| Self::Io {
+            action,
+            path,
+            source,
+        }
+    }
+}

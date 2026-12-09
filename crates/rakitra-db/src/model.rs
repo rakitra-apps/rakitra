@@ -1,0 +1,222 @@
+//! Validated values that go into the database.
+
+use std::fmt;
+use std::str::FromStr;
+
+use rakitra_core::AuditEventId;
+
+use crate::DbError;
+
+/// The longest setting key, in bytes.
+pub const MAX_SETTING_KEY_LEN: usize = 128;
+
+/// The longest setting value, in bytes.
+pub const MAX_SETTING_VALUE_LEN: usize = 64 * 1024;
+
+/// The longest text field of an audit event, in bytes.
+pub const MAX_AUDIT_TEXT_LEN: usize = 256;
+
+/// A setting's name: lowercase ASCII letters, digits, `.`, `_` and `-`,
+/// starting with a letter, at most [`MAX_SETTING_KEY_LEN`] bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SettingKey(String);
+
+impl SettingKey {
+    /// The key as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for SettingKey {
+    type Err = DbError;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let invalid = |rule| DbError::Invalid {
+            what: "setting key",
+            rule,
+        };
+        if text.is_empty() || text.len() > MAX_SETTING_KEY_LEN {
+            return Err(invalid("must be 1 to 128 bytes long"));
+        }
+        if !text.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(invalid("must start with a lowercase letter"));
+        }
+        if !text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+        {
+            return Err(invalid("may only hold a-z, 0-9, '.', '_' and '-'"));
+        }
+        Ok(Self(text.to_owned()))
+    }
+}
+
+impl fmt::Display for SettingKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An audit event to record. Every text field is 1 to
+/// [`MAX_AUDIT_TEXT_LEN`] bytes without control characters, so an entry
+/// cannot fake extra lines when it is shown or exported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAuditEvent {
+    pub(crate) actor: String,
+    pub(crate) action: String,
+    pub(crate) target: Option<String>,
+    pub(crate) source: String,
+}
+
+impl NewAuditEvent {
+    /// Who did `action` to `target`, and through which `source` (for
+    /// example `socket`, `ssh` or an IP address).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Invalid`] naming the field that breaks the rules above.
+    pub fn new(
+        actor: &str,
+        action: &str,
+        target: Option<&str>,
+        source: &str,
+    ) -> Result<Self, DbError> {
+        Ok(Self {
+            actor: audit_text("audit actor", actor)?,
+            action: audit_text("audit action", action)?,
+            target: target.map(|t| audit_text("audit target", t)).transpose()?,
+            source: audit_text("audit source", source)?,
+        })
+    }
+}
+
+fn audit_text(what: &'static str, text: &str) -> Result<String, DbError> {
+    if text.is_empty() || text.len() > MAX_AUDIT_TEXT_LEN {
+        return Err(DbError::Invalid {
+            what,
+            rule: "must be 1 to 256 bytes long",
+        });
+    }
+    if text.chars().any(char::is_control) {
+        return Err(DbError::Invalid {
+            what,
+            rule: "must not contain control characters",
+        });
+    }
+    Ok(text.to_owned())
+}
+
+/// An audit event as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AuditEvent {
+    /// Its position in the log: later events have larger numbers.
+    pub seq: i64,
+    /// Its id.
+    pub id: AuditEventId,
+    /// When it was recorded, in Unix milliseconds.
+    pub at_unix_ms: i64,
+    /// Who acted.
+    pub actor: String,
+    /// What was done.
+    pub action: String,
+    /// What it was done to, if anything.
+    pub target: Option<String>,
+    /// Where the request came from.
+    pub source: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(error: DbError) -> (&'static str, &'static str) {
+        match error {
+            DbError::Invalid { what, rule } => (what, rule),
+            other => panic!("not invalid: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn setting_keys_in_the_allowed_alphabet_parse() {
+        for key in [
+            "a",
+            "panel.mode",
+            "acme_email",
+            "backup-retention-days",
+            "x9",
+        ] {
+            let parsed: SettingKey = key.parse().unwrap();
+            assert_eq!(parsed.as_str(), key);
+            assert_eq!(parsed.to_string(), key);
+        }
+        let longest = "a".repeat(MAX_SETTING_KEY_LEN);
+        assert_eq!(longest.parse::<SettingKey>().unwrap().as_str(), longest);
+    }
+
+    #[test]
+    fn setting_keys_outside_the_rules_are_refused() {
+        let length = ("setting key", "must be 1 to 128 bytes long");
+        let start = ("setting key", "must start with a lowercase letter");
+        let alphabet = ("setting key", "may only hold a-z, 0-9, '.', '_' and '-'");
+        for (key, expected) in [
+            (String::new(), length),
+            ("a".repeat(MAX_SETTING_KEY_LEN + 1), length),
+            ("Panel".to_owned(), start),
+            ("9lives".to_owned(), start),
+            (".hidden".to_owned(), start),
+            ("é".to_owned(), start),
+            ("panel mode".to_owned(), alphabet),
+            ("panel/mode".to_owned(), alphabet),
+            ("aB".to_owned(), alphabet),
+            ("a\0".to_owned(), alphabet),
+            ("aé".to_owned(), alphabet),
+        ] {
+            assert_eq!(
+                rule(key.parse::<SettingKey>().unwrap_err()),
+                expected,
+                "{key:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn audit_events_with_valid_text_are_built() {
+        let event =
+            NewAuditEvent::new("owner", "settings.update", Some("panel.mode"), "socket").unwrap();
+        let longest = "é".repeat(MAX_AUDIT_TEXT_LEN / 2);
+
+        assert_eq!(event.actor, "owner");
+        assert_eq!(event.action, "settings.update");
+        assert_eq!(event.target.as_deref(), Some("panel.mode"));
+        assert_eq!(event.source, "socket");
+        assert_eq!(
+            NewAuditEvent::new(&longest, "a", None, "b").unwrap().target,
+            None
+        );
+    }
+
+    #[test]
+    fn audit_text_outside_the_rules_is_refused_by_field() {
+        let long = "x".repeat(MAX_AUDIT_TEXT_LEN + 1);
+        let length = "must be 1 to 256 bytes long";
+        let control = "must not contain control characters";
+        for (args, expected) in [
+            (["", "a", "t", "s"], ("audit actor", length)),
+            (["a", &long, "t", "s"], ("audit action", length)),
+            (["a", "a", "", "s"], ("audit target", length)),
+            (["a", "a", "t", ""], ("audit source", length)),
+            (["a\nforged line", "a", "t", "s"], ("audit actor", control)),
+            (["a", "a\r", "t", "s"], ("audit action", control)),
+            (["a", "a", "t\u{1b}[31m", "s"], ("audit target", control)),
+            (["a", "a", "t", "s\u{85}"], ("audit source", control)),
+            (["a", "a", "t", "s\u{7f}"], ("audit source", control)),
+        ] {
+            let [actor, action, target, source] = args;
+            let error = NewAuditEvent::new(actor, action, Some(target), source).unwrap_err();
+            assert_eq!(rule(error), expected, "{args:?}");
+        }
+    }
+}
