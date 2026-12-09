@@ -58,8 +58,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn rejection_message_names_both_users() {
+    #[test]
+    fn rejection_message_names_both_users() {
         let error = IpcError::PeerNotAllowed {
             uid: 1000,
             allowed: 0,

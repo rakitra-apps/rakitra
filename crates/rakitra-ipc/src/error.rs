@@ -3,6 +3,8 @@
 use std::io;
 use std::time::Duration;
 
+use crate::Rejection;
+
 /// Everything that can go wrong while talking to another Rakitra binary.
 ///
 /// Messages are lowercase and never contain message contents: a frame may
@@ -19,10 +21,11 @@ pub enum IpcError {
     /// A frame announced a payload of zero bytes.
     #[error("ipc frame is empty")]
     EmptyFrame,
-    /// A frame is larger than [`MAX_FRAME_LEN`](crate::MAX_FRAME_LEN).
+    /// A frame is larger than the link allows.
     #[error("ipc frame of {len} bytes exceeds the limit of {max} bytes")]
     FrameTooLarge {
-        /// The payload length that was announced or produced.
+        /// The payload length that was announced; for an outgoing message,
+        /// the length reached when encoding passed the limit.
         len: usize,
         /// The largest payload length allowed.
         max: usize,
@@ -32,6 +35,16 @@ pub enum IpcError {
     TimedOut {
         /// The time limit that ran out.
         after: Duration,
+    },
+    /// [`Limits`](crate::Limits) were asked for a maximum frame length of
+    /// zero or above [`MAX_FRAME_LEN`](crate::MAX_FRAME_LEN).
+    #[error(
+        "ipc frame limit must be between 1 and {} bytes, got {max_len}",
+        crate::MAX_FRAME_LEN
+    )]
+    InvalidLimit {
+        /// The maximum length that was asked for.
+        max_len: usize,
     },
     /// The socket failed.
     #[error("ipc socket i/o failed")]
@@ -62,6 +75,12 @@ pub enum IpcError {
         line: usize,
         /// The column of that line where parsing stopped (1-based).
         column: usize,
+    },
+    /// The peer refused our message and said why.
+    #[error("ipc peer rejected the message: {reason}")]
+    Rejected {
+        /// The reason the peer gave.
+        reason: Rejection,
     },
     /// A message could not be turned into JSON.
     #[error("ipc message could not be serialized")]
