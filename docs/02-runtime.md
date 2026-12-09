@@ -73,6 +73,8 @@ Cara mengukurnya:
 - Yang diukur adalah build release musl statis, yaitu binary yang dirilis.
 - RAM adalah RSS (`VmRSS`) saat binary siap melayani, dan RSS puncak (`VmHWM`) setelah dibebani. Keduanya harus di bawah target. MB di sini berarti MiB.
 - Untuk helper, beban berupa 8 klien paralel × 1000 request (masing-masing satu koneksi), termasuk request di luar allowlist yang harus ditolak.
+- Untuk `rakitrad`, beban berupa 16 klien paralel × 250 request HTTP lewat socket API (masing-masing satu koneksi). Sepersepuluhnya meminta path yang tidak ada. Database-nya baru setiap kali diukur. Ukuran binary dilaporkan, tetapi belum menjadi gate sampai anggarannya ditetapkan.
+- Log proses yang diukur tidak dibaca lagi setelah proses siap, sehingga pipe stderr-nya tertutup. Binary harus tetap melayani walau log-nya tidak bisa ditulis lagi, dan setiap pengukuran ikut membuktikannya.
 - Alatnya `rakitra-budget` di `tools/budget/`, dijalankan dengan `just budget`.
 
 **Masalah terbesar di server kecil adalah build, bukan runtime.** Build Node/Rust bisa butuh >1 GB RAM. Solusinya:
