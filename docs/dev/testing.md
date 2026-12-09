@@ -78,7 +78,7 @@ Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi 
 
 - Setiap komponen: render, interaksi keyboard, state loading/kosong/error, light & dark.
 - Setiap halaman: axe tanpa pelanggaran, navigasi keyboard penuh, teks i18n lengkap di semua locale.
-- Uji kontras token warna otomatis ([07-web-ui-design](../07-web-ui-design.md#warna)).
+- Uji kontras token warna otomatis ([07-web-ui-design](../07-web-ui-design.md#kontras-terukur)).
 
 ## Penamaan & struktur test
 

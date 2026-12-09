@@ -11,6 +11,8 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 - **design**: aturan desain Web UI dari referensi *Foundations* dan *Sistem logo* (`docs/07-web-ui-design.md`): token warna light/dark, tipografi, spasi, radius, pemakaian logo, aturan kontras, dan pemetaan ke TUI. (pra-git)
 - **docs**: Fase 5 di roadmap untuk landing page `rakitra.org` dan situs dokumentasi `docs.rakitra.org`. (pra-git)
 - **docs**: berkas `LICENSE` berisi teks resmi AGPL-3.0. (pra-git)
+- **design**: token warna dari *Panduan identitas*: peran shadcn/ui (`primary`, `background`, `card`, `muted`, `muted-foreground`, `border`, `ring`, dst.) untuk tema terang & gelap, peran turunan tanpa warna baru, tabel kontras WCAG terukur, dan Outfit sebagai font wordmark. Komponen Web UI kini mengikuti shadcn/ui lewat shadcn-svelte. Kontras `border` (1,3–1,9:1) dicatat sebagai hal terbuka untuk batas input. (feature/design-identity-tokens)
+- **design**: spesifikasi 26 file SVG logo (simbol, horizontal, vertikal, wordmark, ikon aplikasi termasuk versi 16/24/32 px dan maskable, gambar media sosial) beserta aturan teknis dan keamanan SVG di `design/brand/README.md`, sebagai panduan menyiapkan aset logo. (feature/design-identity-tokens)
 
 - **docs**: ADR 0001: Rakitra memakai satu repository (monorepo) tanpa git submodule; repo terpisah hanya untuk tap Homebrew, katalog template, dan fork perbaikan keamanan. (feature/adr-0001-monorepo)
 
