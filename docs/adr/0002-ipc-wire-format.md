@@ -66,6 +66,7 @@ Pilihan 1, dengan aturan berikut. Implementasinya ada di `crates/rakitra-ipc`.
 **Versi**
 - `v` (`u16`) adalah satu-satunya field yang dijamin ada di semua versi protokol. Penerima membaca `v` lebih dulu dan mengabaikan sisa payload. Kalau nilainya berbeda dari versinya sendiri, penerima melaporkan `VersionMismatch { ours, theirs }`, bukan error parsing.
 - Setiap perubahan pada envelope atau pada tipe pesan mana pun (field, varian, atau tipe baru) menaikkan `PROTOCOL_VERSION`.
+  - Aturan ini berlaku sejak rilis pertama (v0.1.0). Sebelum itu tidak ada binary terpasang yang bisa salah tafsir, jadi pesan yang ditambahkan selama fase 0 (misalnya `rakitra_ipc::helper`) tetap masuk versi `1`. Perjelasan ini disetujui owner pada 2026-12-10.
 - Tidak ada negosiasi: kedua sisi harus memakai versi yang sama persis.
 
 **Penolakan**
