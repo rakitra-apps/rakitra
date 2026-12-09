@@ -17,6 +17,9 @@ clap = { version = "4.5", default-features = false, features = ["std", "help", "
 rakitra-core = { path = "crates/rakitra-core" }
 rakitra-helper = { path = "bins/rakitra-helper" }
 rakitra-ipc = { path = "crates/rakitra-ipc" }
+# SQLite with the library bundled, so its version is pinned by Cargo.lock
+# (ADR 0003). No statement cache: fewer dependencies.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # syn 2 and syn 3 must not both be in the graph (deny.toml bans duplicate

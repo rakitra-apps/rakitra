@@ -2,15 +2,28 @@
 
 ## Konfigurasi
 
-- Mode WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `busy_timeout` diset.
-- Satu writer (task tunggal yang menerima perintah tulis lewat channel bounded) + pool reader.
-- Semua query memakai parameter binding (`sqlx::query!` yang dicek saat compile). Tidak ada SQL yang dirangkai dari string input.
+Akses SQLite lewat crate `rakitra-db` yang memakai `rusqlite` dengan SQLite di-bundle, sehingga versi SQLite dikunci oleh `Cargo.lock` ([ADR 0003](adr/0003-rusqlite.md)).
+
+- File ada di `<data>/rakitra.db`. Direktori data dibuat dengan mode `0700` dan file dengan `0600` sejak awal, tanpa jeda ketika file sempat terbuka untuk user lain. File WAL dan SHM mewarisi mode `0600`.
+- Path direktori data harus absolut, UTF-8, dan merupakan path aslinya: tidak boleh melewati symlink di bagian mana pun dan tidak boleh mengandung `..`. Induknya dicek sebelum direktori dibuat, sehingga tidak ada yang dibuat lewat symlink. Direktori, `rakitra.db`, dan `rakitra.lock` harus milik user proses, tidak boleh bisa diakses user lain, dan harus berupa direktori atau file biasa (bukan symlink, FIFO, atau socket). File dicek dengan `lstat` sebelum dibuka, dan file baru dibuat dengan `O_EXCL`, sehingga symlink tidak pernah diikuti. Kalau salah satu syarat itu dilanggar, database tidak dibuka dan error-nya menyebut masalahnya. SQLite juga membuka file dengan `SQLITE_OPEN_NOFOLLOW` dan tidak pernah membuat file sendiri. SQLite bawaan membaca nama berawalan `file:` sebagai URI apa pun flag-nya; karena semua path absolut, nama seperti itu tidak pernah terjadi.
+- Satu proses per direktori data: `rakitra.lock` dikunci eksklusif (`flock`) sampai `Database::close` selesai, atau sampai handle terakhir dilepas. Proses kedua mendapat error `Locked`, bukan berbagi file.
+- Writer: mode WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `secure_delete=ON`, `recursive_triggers=ON`, `busy_timeout` 5 detik. `secure_delete` menimpa halaman yang dihapus di file utama. Data lama masih bisa tersisa di file WAL sampai checkpoint, dan di backup sebelum migrasi.
+- Semua koneksi: `SQLITE_DBCONFIG_DEFENSIVE` (skema dan header file tidak bisa diubah lewat SQL), string berkutip ganda ditolak (`"x"` selalu nama kolom, jadi salah ketik langsung gagal), dan `trusted_schema=OFF`. Koneksi reader dibuka read-only dan `query_only=ON`.
+- Satu thread writer menerima pekerjaan lewat channel bounded (64 antrean). Saat antrean penuh, pemanggil menunggu sehingga memori tidak tumbuh tanpa batas. Pekerjaan dijalankan berurutan. Penulisan yang sudah masuk antrean tetap dijalankan walaupun pemanggilnya berhenti menunggu.
+- Bacaan memakai 4 koneksi read-only. Semaphore berisi 4 izin membatasi bacaan yang berjalan, sehingga bacaan berikutnya menunggu tanpa memakan thread blocking.
+- `Database::close` menunggu bacaan yang sedang berjalan lalu menutup semua reader, menjalankan penulisan yang masih di antrean, menutup writer, dan baru setelah itu melepas `rakitra.lock`. Setelah close, lewat clone mana pun, bacaan gagal dengan `Closed` dan penulisan dengan `WriterStopped`. `rakitrad` memanggilnya saat berhenti. Membuka database bersifat blocking (I/O file, dan penyalinan sebelum migrasi).
+- Build release memakai `panic = "abort"`: panic di query menghentikan proses. Perilaku "writer berhenti" (`WriterStopped`) dan "reader gagal" (`ReaderFailed`) akibat panic hanya terjadi di build yang melakukan unwind, seperti test.
+- Semua SQL adalah konstanta di `crates/rakitra-db/src/sql.rs` dengan parameter `?N`. Nilai hanya lewat parameter binding, dan tidak ada SQL yang dirangkai dari string input. Test menyiapkan (`prepare`) setiap konstanta pada skema hasil migrasi, sebagai pengganti query yang dicek saat compile.
+- Error tidak memuat nilai yang tersimpan, hanya path, nama aturan, dan batas, sehingga aman dicatat di log.
 - Database hanya ada di server **main**. Worker menyimpan desired state dalam file berversi, bukan SQLite.
 
 ## Migrasi
 
-- Migrasi berversi dengan `sqlx migrate`, disimpan di `crates/rakitra-db/migrations/`.
-- Migrasi hanya maju (forward-only). Sebelum migrasi, `rakitrad` membuat backup otomatis (`VACUUM INTO`).
+- Migrasi berversi disimpan di `crates/rakitra-db/migrations/` dan di-embed ke binary. Versi skema dicatat di `PRAGMA user_version`.
+- Migrasi hanya maju (forward-only). Setiap migrasi berjalan dalam satu transaksi bersama kenaikan `user_version`, sehingga migrasi yang gagal tidak meninggalkan perubahan apa pun.
+- Database dari build yang lebih baru (versi di atas yang dikenal) ditolak tanpa diubah.
+- Sebelum migrasi pada database yang sudah berisi, `rakitra-db` membuat backup otomatis `<data>/rakitra-v<versi lama>-<unix ms>.db` (`VACUUM INTO`, mode `0600`). Kalau backup gagal, migrasi tidak dijalankan. Backup ini belum dihapus otomatis; retensinya diatur bersama kebijakan backup di fase 1.
+- Test mengunci checksum setiap migrasi yang sudah dirilis.
 - Setiap migrasi punya test: skema sebelum → migrasi → data lama tetap valid dan terbaca.
 - Migrasi yang sudah dirilis **tidak boleh diubah**. Koreksi dibuat sebagai migrasi baru.
 
@@ -21,14 +34,23 @@
 | Identitas | `users`, `credentials` (password/passkey/totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
 | Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
 | Jaringan | `domains`, `certificates`, `dns_providers` |
-| Konfigurasi | `env_vars` (terenkripsi), `settings` |
+| Konfigurasi | `env_vars` (terenkripsi), `settings` (bukan untuk secret: disimpan sebagai teks biasa) |
 | Infrastruktur | `servers`, `backups` |
 | Jejak | `audit_log` (append-only) |
 
 ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserId`, …) sehingga tidak bisa tertukar. Tipe ID ada di `rakitra-core`. Bentuk teksnya hanya satu: 36 karakter heksadesimal huruf kecil dengan tanda hubung (`0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f`). Huruf besar, kurung kurawal, awalan `urn:uuid:`, tanpa tanda hubung, versi selain 7, dan varian selain RFC 9562 ditolak saat parsing, sehingga satu ID tidak punya dua ejaan.
 
+### Yang sudah ada (migrasi 0001)
+
+- `settings`: kunci 1–128 byte (`a-z`, `0-9`, `.`, `_`, `-`, diawali huruf kecil), nilai maksimal 64 KiB, dan `updated_at` dalam milidetik Unix.
+- `audit_log`: `seq` (urutan, `AUTOINCREMENT` sehingga nomor tidak pernah dipakai ulang dan kursor paging tetap valid), `id` (UUIDv7), `at`, `actor`, `action`, `target` (opsional), dan `source`. Setiap teks 1–256 byte tanpa karakter kontrol (Cc), pemisah baris/paragraf (U+2028, U+2029), atau karakter format (Cf, termasuk karakter arah teks dan karakter tak terlihat seperti U+200B dan U+FEFF). Pengecualiannya ZWJ dan ZWNJ (U+200D, U+200C), yang dibutuhkan emoji dan beberapa aksara. Dengan begitu satu entri tidak bisa memalsukan baris tambahan, membalik urutan teks yang terlihat (*Trojan Source*), atau menyelipkan karakter tak terlihat (`own\u200Ber` tampak seperti `owner`) saat ditampilkan atau diekspor.
+- Trigger menolak semua pernyataan baris yang mengubah atau menghapus entri `audit_log`: `UPDATE` dan `DELETE`, termasuk penghapusan tersirat dari `INSERT OR REPLACE` dan `UPDATE OR REPLACE` (karena `recursive_triggers=ON`). Pernyataan skema (`DROP TABLE`, `DROP TRIGGER`, `ALTER TABLE`) tidak dicegah trigger; hanya migrasi yang menjalankannya. Trigger ini melindungi dari bug dan query yang salah, bukan dari proses yang punya akses langsung ke file database.
+- Retensi `audit_log` (fase 1) butuh desain tersendiri, karena trigger saat ini menolak setiap `DELETE`. Misalnya: migrasi baru yang mengganti trigger dengan aturan yang hanya mengizinkan penghapusan entri di atas batas umur dan mencatat penghapusan itu di log.
+
+Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
+
 ## Backup
 
-- Backup internal: `VACUUM INTO` terjadwal + opsi upload terenkripsi ke S3-compatible.
+- Backup internal: `VACUUM INTO` terjadwal + opsi upload terenkripsi ke S3-compatible. `Database::backup` hanya menerima path absolut UTF-8, membuat file tujuan baru dengan mode `0600` (file yang sudah ada tidak pernah ditimpa), dan menghapusnya lagi kalau penyalinan gagal. Selama penyalinan, penulisan lain menunggu.
 - Restore diuji di CI: backup → hapus → restore → isi identik.
 - `audit_log` tidak bisa diubah lewat API; penghapusan hanya lewat kebijakan retensi yang tercatat di log itu sendiri.
