@@ -1,0 +1,57 @@
+[workspace]
+resolver = "3"
+members = ["xtask"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+repository = "https://github.com/rakitra-apps/rakitra"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+# Dev-only
+tempfile = { version = "3.27", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = "deny"
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Noisy pedantic lints are turned off one by one, each with a reason, never the whole group.
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "warn"
+as_conversions = "warn"
+mem_forget = "deny"
+exit = "deny"
+large_futures = "warn"
+await_holding_lock = "deny"
+
+# Server binaries: small, no unwinding. `opt-level` is chosen per binary from
+# RSS and latency benchmarks once the binaries exist (docs/dev/coding-standards.md).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

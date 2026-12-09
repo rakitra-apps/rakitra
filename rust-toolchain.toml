@@ -1,0 +1,6 @@
+# Pinned stable toolchain. Jobs that need nightly (fuzzing, branch coverage)
+# pin a dated nightly next to the job; an unpinned "nightly" is never used.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]
