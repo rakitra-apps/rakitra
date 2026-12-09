@@ -22,7 +22,7 @@ mod support {
     /// leaves nothing behind.
     pub(crate) struct Helper {
         child: Child,
-        lines: Receiver<String>,
+        lines: Option<Receiver<String>>,
         pub(crate) socket: PathBuf,
         _parent: tempfile::TempDir,
     }
@@ -37,12 +37,19 @@ mod support {
             assert!(status.success());
         }
 
+        /// Stops reading the log, so the helper's stderr pipe closes at its
+        /// next line.
+        pub(crate) fn stop_reading_the_log(&mut self) {
+            self.lines = None;
+        }
+
         /// Waits for the helper to exit and returns its status and the rest
         /// of its log.
         pub(crate) fn finish(&mut self) -> (ExitStatus, String) {
             let mut log = String::new();
+            let lines = self.lines.as_ref().unwrap();
             loop {
-                match self.lines.recv_timeout(PATIENCE) {
+                match lines.recv_timeout(PATIENCE) {
                     Ok(line) => log.push_str(&line),
                     Err(RecvTimeoutError::Disconnected) => break,
                     Err(RecvTimeoutError::Timeout) => panic!("the helper did not exit: {log}"),
@@ -107,13 +114,15 @@ mod support {
         });
         let helper = Helper {
             child,
-            lines,
+            lines: Some(lines),
             socket: dir.join("helper.sock"),
             _parent: parent,
         };
         loop {
             let line = helper
                 .lines
+                .as_ref()
+                .unwrap()
                 .recv_timeout(PATIENCE)
                 .expect("the helper exited or stalled before listening");
             if line.contains("rakitra-helper listening") {
@@ -175,6 +184,18 @@ async fn helper_stops_cleanly_on_sigint() {
     assert!(status.success(), "{status}: {log}");
     assert!(!helper.socket.exists());
     assert!(log.contains("SIGINT received"), "{log}");
+}
+
+#[tokio::test]
+async fn helper_keeps_serving_when_nothing_reads_its_log() {
+    let mut helper = start();
+    helper.stop_reading_the_log();
+
+    // The first answer's log line closes the pipe; the later ones write to
+    // a closed pipe, which must not stop the helper.
+    for _ in 0..3 {
+        assert_eq!(ping(&helper.socket).await, HelperResponse::Pong);
+    }
 }
 
 #[test]
