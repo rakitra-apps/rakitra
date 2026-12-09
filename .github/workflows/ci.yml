@@ -89,6 +89,26 @@ jobs:
           path: mutants.out
           retention-days: 14
 
+  # RAM and size budgets on the static musl release build (docs/02-runtime.md).
+  budget:
+    name: resource budget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, with the musl target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just budget
+
   supply-chain:
     name: deny · audit
     runs-on: ubuntu-24.04
