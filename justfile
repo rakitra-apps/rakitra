@@ -11,7 +11,7 @@ export RUSTDOCFLAGS := "-D warnings"
 base := "develop"
 
 # Run every gate.
-check: fmt clippy test doc coverage mutants deny audit commits
+check: fmt clippy test doc coverage mutants deny audit commits changelog
 
 # Formatting.
 fmt:
@@ -56,3 +56,7 @@ audit:
 # Conventional Commits and DCO sign-off on every commit since `base`.
 commits:
     cargo xtask commits {{base}}
+
+# CHANGELOG.md updated under [Unreleased] in the documented shape.
+changelog:
+    cargo xtask changelog {{base}}
