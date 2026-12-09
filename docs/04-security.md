@@ -84,4 +84,4 @@ Juga tersedia di TUI dan Web UI (Settings → Akses Panel).
 
 ## Pelaporan kerentanan
 
-`SECURITY.md` (dibuat di Fase 0) menjelaskan cara melapor secara privat (GitHub Security Advisories + email `security@rakitra.org`), target waktu respons, dan kebijakan disclosure. Perbaikan keamanan dirilis lewat branch `hotfix/*` ([dev/gitflow](dev/gitflow.md#hotfix)).
+[`SECURITY.md`](../SECURITY.md) menjelaskan cara melapor secara privat (GitHub Security Advisories + email `security@rakitra.org`), target waktu respons, dan kebijakan disclosure. Perbaikan keamanan dirilis lewat branch `hotfix/*` ([dev/gitflow](dev/gitflow.md#hotfix)).

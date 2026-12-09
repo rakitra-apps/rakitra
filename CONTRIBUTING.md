@@ -77,7 +77,7 @@ Kode yang disalin dari sumber lain wajib memiliki lisensi yang kompatibel dengan
 
 ## Keamanan
 
-Jangan melaporkan kerentanan lewat issue publik. Ikuti `SECURITY.md` (dibuat di Fase 0): GitHub Security Advisories atau `security@rakitra.org`.
+Jangan melaporkan kerentanan lewat issue publik. Ikuti [SECURITY.md](SECURITY.md): GitHub Security Advisories atau `security@rakitra.org`.
 
 ## Perilaku
 
