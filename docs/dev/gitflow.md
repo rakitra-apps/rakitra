@@ -100,11 +100,14 @@ Default branch repository adalah `main`.
 
 **Owner** tidak terikat aturan di atas. Owner boleh commit, merge, membuat rilis dan hotfix, serta memberi tag langsung dari CLI lokal. Alur [Rilis](#rilis) dan [Hotfix](#hotfix) dijalankan oleh owner.
 
-**Di GitHub**, pasang ruleset untuk `main` dan `develop` dengan owner di daftar bypass:
-- wajib PR, wajib semua status check hijau, wajib persetujuan owner;
-- tanpa force-push, tanpa penghapusan branch;
+**Di GitHub**, ruleset hanya memasang pengaman yang tidak pernah menghalangi owner:
+- `main` dan `develop`: tanpa force-push, tanpa penghapusan branch;
 - tag `v*` hanya bisa dibuat oleh owner atau CI rilis.
 
-Ruleset GitHub tidak bisa membatasi asal branch sebuah PR. Aturan "`main` hanya dari `develop`" dan "`develop` tidak dari `main`" dijaga lewat review owner, karena hanya owner yang boleh merge ke kedua branch itu.
+Ruleset tidak mewajibkan approval PR. Claude Code bekerja dengan akun GitHub owner, dan GitHub tidak mengizinkan seseorang meng-approve PR-nya sendiri. Kewajiban approval di GitHub hanya akan memaksa bypass admin di setiap merge (diputuskan owner, 2026-12-10). Penggantinya:
+- persetujuan merge diberikan owner secara eksplisit (di chat atau review), sesuai [CLAUDE.md](../../CLAUDE.md#izin);
+- Claude Code hanya me-merge PR yang semua status check CI-nya hijau, dengan `gh pr merge --squash`.
+
+Aturan asal branch ("`main` hanya dari `develop`", "`develop` tidak dari `main`") juga dijaga lewat persetujuan owner, karena ruleset GitHub tidak bisa membatasinya.
 
 Claude Code tetap mengikuti tabel izin di [CLAUDE.md](../../CLAUDE.md#izin): merge dan push butuh persetujuan owner, kecuali yang tercakup izin tetap.

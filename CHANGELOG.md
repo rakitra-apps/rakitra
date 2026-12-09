@@ -19,6 +19,7 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 - **docs**: template issue untuk laporan bug dan permintaan fitur (Bahasa Indonesia, label `type:*` otomatis). Issue kosong dimatikan, dan tautan pelaporan kerentanan diarahkan ke security advisory privat. (feature/security-md)
 
 ### Changed
+- **docs**: proteksi branch di GitHub disesuaikan dengan keputusan owner: ruleset `main`/`develop` kini hanya melarang force-push dan penghapusan branch, tanpa kewajiban approval PR (approval sendiri tidak mungkin, karena Claude Code memakai akun owner). Persetujuan merge tetap eksplisit dari owner, dan merge hanya dilakukan saat semua status check CI hijau. Dicatat di `docs/dev/gitflow.md` dan `CONTRIBUTING.md`. (feature/docs-ruleset)
 - **docs**: aturan branch untuk kolaborator (kontributor eksternal dan Claude Code) di `CONTRIBUTING.md` dan `docs/dev/gitflow.md`: default branch `main`, tidak ada commit langsung ke `main`/`develop`, `develop` hanya menerima PR dari branch kerja, dan `main` hanya menerima merge dari `develop` oleh owner. Owner dikecualikan agar tetap leluasa bekerja dari CLI lokal; rilis, hotfix, dan tag dikerjakan owner. (feature/collab-branch-rules)
 - **design**: UI resmi mengikuti standar shadcn/ui + Tailwind CSS. Warna `input` dan palet grafik `chart-1`…`chart-5` memakai bawaan shadcn-svelte; aksesibilitas input dijaga lewat label yang selalu terlihat dan focus ring wajib. Penyimpangan dari bawaan shadcn butuh persetujuan owner. (feature/design-shadcn-defaults)
 

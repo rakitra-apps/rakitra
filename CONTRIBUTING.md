@@ -41,7 +41,7 @@ Aturan ini berlaku untuk kontributor eksternal dan Claude Code. Owner tidak teri
 - `main` hanya menerima merge dari `develop`, dan merge itu dilakukan owner saat rilis.
 - Kolaborator tidak membuat `release/*`, `hotfix/*`, maupun tag. Kalau versi rilis butuh perbaikan mendesak, laporkan ke owner (untuk celah keamanan, lewat jalur di [Keamanan](#keamanan)); owner yang menangani hotfix.
 
-Di GitHub, aturan ini dipasang sebagai ruleset untuk `main` dan `develop`, dengan owner di daftar bypass. Rinciannya ada di [gitflow](docs/dev/gitflow.md#proteksi-branch).
+Di GitHub, ruleset hanya melarang force-push dan penghapusan `main`/`develop`; aturan lain dijaga lewat persetujuan owner sebelum merge. Rinciannya ada di [gitflow](docs/dev/gitflow.md#proteksi-branch).
 
 ## Komunikasi
 
