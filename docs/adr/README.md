@@ -24,4 +24,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 
 | No | Judul | Status |
 |---|---|---|
-| — | — | — |
+| [0001](0001-monorepo.md) | Satu repository (monorepo), tanpa submodule | Diterima |
