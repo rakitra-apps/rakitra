@@ -62,7 +62,18 @@ Kalau skill dan dokumen di `docs/` berbeda, dokumen yang berlaku.
 
 Owner dapat menambahkan izin permanen di sini (mis. "boleh push branch feature ke origin"). Tanpa entri di sini, kolom "wajib persetujuan" berlaku.
 
-- _(belum ada)_
+- **Merge dokumentasi ke `develop`** (diberikan 2026-12-09). Claude boleh melakukan squash-merge ke `develop` tanpa menunggu persetujuan, dengan syarat:
+  - Branch hanya mengubah dokumentasi: `docs/`, `design/`, `README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`.
+  - Semua cek yang berlaku hijau: tautan, format changelog, review mandiri.
+  - Merge dilaporkan ke owner setelahnya, lengkap dengan hash commit.
+
+  Izin ini **tidak** berlaku untuk:
+  - perubahan `CLAUDE.md` atau `.claude/`;
+  - ADR baru, perubahan status ADR, atau keputusan desain/arsitektur/keamanan yang belum disetujui owner;
+  - kode, CI, dependensi, dan toolchain;
+  - `release/*`, `hotfix/*`, tag, merge ke `main`, dan push ke remote.
+
+  Semua yang tidak tercakup tetap butuh persetujuan owner.
 
 ## Aturan kode (ringkas)
 
