@@ -1,0 +1,68 @@
+name: Laporan bug
+description: Sesuatu tidak bekerja sesuai dokumentasi
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Kerentanan keamanan jangan dilaporkan di sini.** Ikuti [SECURITY.md](https://github.com/rakitra-apps/rakitra/blob/main/SECURITY.md).
+        Hapus secret, token, dan data pribadi dari log sebelum menempelkannya.
+  - type: textarea
+    id: what
+    attributes:
+      label: Apa yang terjadi
+      description: Perilaku yang terlihat, termasuk pesan error lengkap.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Yang diharapkan
+      description: Perilaku yang benar menurut Anda (sebutkan dokumen di `docs/` bila ada).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Langkah reproduksi
+      placeholder: |
+        1. rakitra ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versi Rakitra
+      placeholder: rakitra --version
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Distro, arsitektur, init system
+      placeholder: Debian 12, x86_64, systemd
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Komponen
+      options:
+        - rakitrad
+        - rakitra-proxy
+        - rakitra-helper
+        - CLI
+        - TUI
+        - Web UI
+        - VPN
+        - installer
+        - tidak tahu
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: Potongan log yang relevan, tanpa secret.
+      render: text
