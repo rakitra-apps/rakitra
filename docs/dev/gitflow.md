@@ -1,6 +1,6 @@
 # Gitflow
 
-Semua pekerjaan, termasuk perubahan dokumentasi, memakai Gitflow. Tidak ada commit langsung ke `main` atau `develop`.
+Semua pekerjaan, termasuk perubahan dokumentasi, memakai Gitflow. Kolaborator (kontributor eksternal dan Claude Code) tidak boleh commit langsung ke `main` atau `develop`. Owner dikecualikan supaya tetap leluasa bekerja dari CLI lokal; lihat [Proteksi branch](#proteksi-branch).
 
 ## Branch
 
@@ -90,8 +90,21 @@ git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
 
 ## Proteksi branch
 
-Setelah repo punya remote (GitHub):
-- `main` & `develop`: wajib PR, wajib semua status check hijau, wajib persetujuan owner, tanpa force-push, tanpa penghapusan.
-- Tag `v*` hanya bisa dibuat oleh owner/CI rilis.
+Default branch repository adalah `main`.
 
-Sebelum ada remote, aturan yang sama berlaku secara lokal: "PR" diganti ringkasan review yang dikirim Claude Code ke owner, dan merge baru dijalankan setelah owner menyetujui secara eksplisit.
+**Untuk kolaborator** (kontributor eksternal dan Claude Code):
+- Tidak ada commit atau push langsung ke `main` maupun `develop`.
+- `develop` hanya menerima PR dari branch kerja (`feature/*`, `bugfix/*`), tidak pernah dari `main`.
+- `main` hanya menerima merge dari `develop`, dan merge itu dilakukan owner saat rilis.
+- `release/*`, `hotfix/*`, dan tag dibuat oleh owner.
+
+**Owner** tidak terikat aturan di atas. Owner boleh commit, merge, membuat rilis dan hotfix, serta memberi tag langsung dari CLI lokal. Alur [Rilis](#rilis) dan [Hotfix](#hotfix) dijalankan oleh owner.
+
+**Di GitHub**, pasang ruleset untuk `main` dan `develop` dengan owner di daftar bypass:
+- wajib PR, wajib semua status check hijau, wajib persetujuan owner;
+- tanpa force-push, tanpa penghapusan branch;
+- tag `v*` hanya bisa dibuat oleh owner atau CI rilis.
+
+Ruleset GitHub tidak bisa membatasi asal branch sebuah PR. Aturan "`main` hanya dari `develop`" dan "`develop` tidak dari `main`" dijaga lewat review owner, karena hanya owner yang boleh merge ke kedua branch itu.
+
+Claude Code tetap mengikuti tabel izin di [CLAUDE.md](../../CLAUDE.md#izin): merge dan push butuh persetujuan owner, kecuali yang tercakup izin tetap.
