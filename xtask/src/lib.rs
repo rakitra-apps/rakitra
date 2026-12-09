@@ -3,6 +3,7 @@
 //! These are the gate checks behind `just check`. CI runs the same commands,
 //! so a green local run predicts a green pipeline.
 
+mod changelog;
 mod commits;
 mod coverage;
 mod error;
@@ -23,6 +24,10 @@ commands:
   coverage <llvm-cov.json> [--min <percent>]
       check line, region and function coverage per crate and in total
       (default minimum 95)
+  changelog <base> [--release]
+      check that CHANGELOG.md changed since <base>, that entries follow
+      docs/dev/changelog.md, and that released sections are untouched
+      (--release allows moving entries into a new version)
   commits <base>
       check every commit in <base>..HEAD for conventional commit format
       and a DCO sign-off
@@ -84,6 +89,7 @@ fn dispatch(args: &[OsString], root: &Path, out: &mut dyn Write) -> Result<Outco
         .collect::<Result<Vec<_>, _>>()?;
     match args.as_slice() {
         ["coverage", rest @ ..] => coverage::command(rest, root, out),
+        ["changelog", rest @ ..] => changelog::command(rest, root, out),
         ["commits", rest @ ..] => commits::command(rest, root, out),
         ["help" | "--help" | "-h"] => {
             out.write_all(USAGE.as_bytes())

@@ -1,6 +1,6 @@
 //! Runs the real `xtask` binary against throwaway git repositories.
 
-use support::{SIGN_OFF, commit, repo, text, xtask};
+use support::{CHANGELOG, SIGN_OFF, changelog_repo, commit, git, repo, text, xtask};
 
 /// Helpers live in a test-only module so the test-relaxed lints apply to them.
 #[cfg(test)]
@@ -62,6 +62,20 @@ mod support {
 
     pub(super) fn text(bytes: &[u8]) -> String {
         String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    pub(super) const CHANGELOG: &str =
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n- **ipc**: protokol. (#1)\n";
+
+    pub(super) fn changelog_repo() -> (tempfile::TempDir, String) {
+        let (dir, _) = repo();
+        std::fs::write(dir.path().join("CHANGELOG.md"), CHANGELOG).unwrap();
+        git(dir.path(), &["add", "CHANGELOG.md"]);
+        let base = commit(
+            dir.path(),
+            &format!("docs(docs): start changelog\n\n{SIGN_OFF}"),
+        );
+        (dir, base)
     }
 }
 
@@ -209,4 +223,115 @@ fn no_arguments_is_usage_error() {
 
     assert_eq!(output.status.code(), Some(2));
     assert!(text(&output.stderr).contains("usage: xtask <command>"));
+}
+
+#[test]
+fn changelog_with_new_entry_passes() {
+    let (dir, base) = changelog_repo();
+    std::fs::write(
+        dir.path().join("CHANGELOG.md"),
+        format!("{CHANGELOG}- **db**: skema awal. (#2)\n"),
+    )
+    .unwrap();
+
+    let output = xtask(dir.path(), &["changelog", &base]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+    assert_eq!(text(&output.stdout), "CHANGELOG.md ok\n");
+}
+
+#[test]
+fn changelog_unchanged_fails() {
+    let (dir, base) = changelog_repo();
+    commit(dir.path(), &format!("fix(db): something\n\n{SIGN_OFF}"));
+
+    let output = xtask(dir.path(), &["changelog", &base]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        text(&output.stdout),
+        "CHANGELOG.md: not changed; every change needs an entry under [Unreleased]\n\
+         1 problems in CHANGELOG.md\n"
+    );
+}
+
+#[test]
+fn changelog_change_committed_on_branch_counts() {
+    let (dir, base) = changelog_repo();
+    std::fs::write(
+        dir.path().join("CHANGELOG.md"),
+        format!("{CHANGELOG}- **db**: skema awal. (#2)\n"),
+    )
+    .unwrap();
+    git(dir.path(), &["commit", "-q", "-am", "x"]);
+
+    let output = xtask(dir.path(), &["changelog", &base]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+}
+
+#[test]
+fn changelog_release_flag_allows_new_version_section() {
+    let (dir, base) = changelog_repo();
+    let released = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n### Added\n- **ipc**: protokol. (#1)\n";
+    std::fs::write(dir.path().join("CHANGELOG.md"), released).unwrap();
+
+    let without = xtask(dir.path(), &["changelog", &base]);
+    let with = xtask(dir.path(), &["changelog", &base, "--release"]);
+
+    assert_eq!(without.status.code(), Some(1));
+    assert!(text(&without.stdout).contains("section [0.1.0] added outside a release"));
+    assert_eq!(with.status.code(), Some(0), "{}", text(&with.stdout));
+}
+
+#[test]
+fn changelog_missing_file_is_io_error() {
+    let (dir, base) = changelog_repo();
+    std::fs::remove_file(dir.path().join("CHANGELOG.md")).unwrap();
+
+    let output = xtask(dir.path(), &["changelog", &base]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).starts_with("error: reading CHANGELOG.md\n"));
+}
+
+#[test]
+fn changelog_unknown_base_is_git_error() {
+    let (dir, _) = changelog_repo();
+
+    let output = xtask(dir.path(), &["changelog", "no-such-branch"]);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).starts_with("error: git failed ("));
+}
+
+#[test]
+fn changelog_usage_errors() {
+    let (dir, _) = changelog_repo();
+    for (args, message) in [
+        (
+            &["changelog"][..],
+            "error: changelog needs <base> [--release]\n",
+        ),
+        (
+            &["changelog", "a", "--force"][..],
+            "error: changelog needs <base> [--release]\n",
+        ),
+        (
+            &["changelog", "a", "--release", "x"][..],
+            "error: changelog needs <base> [--release]\n",
+        ),
+        (
+            &["changelog", "--release"][..],
+            "error: base must be a revision, not an option\n",
+        ),
+    ] {
+        let output = xtask(dir.path(), args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(
+            text(&output.stderr).starts_with(message),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+    }
 }

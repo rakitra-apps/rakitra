@@ -32,3 +32,14 @@ pub(crate) const SCOPES: &[&str] = &[
     "ci",
     "deps",
 ];
+
+/// Changelog categories allowed by docs/dev/changelog.md.
+pub(crate) const CATEGORIES: &[&str] = &[
+    "Added",
+    "Changed",
+    "Deprecated",
+    "Removed",
+    "Fixed",
+    "Security",
+    "Internal",
+];

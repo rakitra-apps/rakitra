@@ -56,8 +56,10 @@ Di branch `release/X.Y.Z`, isi `[Unreleased]` dipindah ke `## [X.Y.Z] - YYYY-MM-
 
 ## Penegakan
 
-CI menolak PR yang:
+`cargo xtask changelog <base>` (atau `just changelog`) menjalankan pemeriksaan ini secara lokal dan di CI. CI menolak PR yang:
 - tidak mengubah `CHANGELOG.md`,
 - menambah entri di luar `[Unreleased]`,
 - mengubah entri versi yang sudah dirilis (kecuali koreksi salah ketik yang disetujui owner),
 - memakai kategori di luar daftar di atas, atau entri tanpa scope.
+
+Pemeriksaan yang sama juga menolak kategori ganda atau kosong dalam satu versi, entri di luar kategori, dan teks lepas di antara entri. Branch `release/*` menjalankannya dengan `--release`, yang mengizinkan isi `[Unreleased]` dipindah ke bagian versi baru.
