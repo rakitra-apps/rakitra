@@ -15,6 +15,9 @@ Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0
 - **design**: spesifikasi 26 file SVG logo (simbol, horizontal, vertikal, wordmark, ikon aplikasi termasuk versi 16/24/32 px dan maskable, gambar media sosial) beserta aturan teknis dan keamanan SVG di `design/brand/README.md`, sebagai panduan menyiapkan aset logo. (feature/design-identity-tokens)
 - **docs**: ADR 0001: Rakitra memakai satu repository (monorepo) tanpa git submodule; repo terpisah hanya untuk tap Homebrew, katalog template, dan fork perbaikan keamanan. (feature/adr-0001-monorepo)
 
+### Changed
+- **design**: UI resmi mengikuti standar shadcn/ui + Tailwind CSS. Warna `input` dan palet grafik `chart-1`…`chart-5` memakai bawaan shadcn-svelte; aksesibilitas input dijaga lewat label yang selalu terlihat dan focus ring wajib. Penyimpangan dari bawaan shadcn butuh persetujuan owner. (feature/design-shadcn-defaults)
+
 ### Removed
 - **docs**: `docs/CONCEPT.md` dihapus; seluruh isinya dipindah ke dokumen per topik di atas. (pra-git)
 
