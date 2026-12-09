@@ -25,7 +25,7 @@
 | Infrastruktur | `servers`, `backups` |
 | Jejak | `audit_log` (append-only) |
 
-ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserId`, …) sehingga tidak bisa tertukar.
+ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserId`, …) sehingga tidak bisa tertukar. Tipe ID ada di `rakitra-core`. Bentuk teksnya hanya satu: 36 karakter heksadesimal huruf kecil dengan tanda hubung (`0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f`). Huruf besar, kurung kurawal, awalan `urn:uuid:`, tanpa tanda hubung, versi selain 7, dan varian selain RFC 9562 ditolak saat parsing, sehingga satu ID tidak punya dua ejaan.
 
 ## Backup
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["xtask"]
+members = ["crates/*", "xtask"]
 
 [workspace.package]
 version = "0.0.0"
@@ -13,8 +13,14 @@ publish = false
 [workspace.dependencies]
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# Held at 2.0.18: 2.0.19 and later build on syn 3 while serde_derive still
+# needs syn 2, and deny.toml bans duplicate versions. Move up once
+# serde_derive uses syn 3.
+thiserror = { version = "=2.0.18", default-features = false, features = ["std"] }
+uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 
 # Dev-only
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = { version = "3.27", default-features = false }
 
 [workspace.lints.rust]
