@@ -1,14 +1,16 @@
 //! `rakitra-budget`: measures a Rakitra binary against its RAM and size
 //! budgets ([docs/02-runtime.md]) and fails when it goes over.
 //!
-//! It measures `rakitra-helper` today: the binary's size, its RSS once it
-//! listens (idle), and its peak RSS after a burst of requests from as many
-//! clients as it serves at once, including requests it must refuse.
+//! For `rakitra-helper` and `rakitrad` it measures the binary's size, the
+//! RSS once the process listens (idle), and the peak RSS after a burst of
+//! requests from many clients at once, including requests it must refuse.
+//! `rakitrad` has no size budget yet (docs/02-runtime.md), so its size is
+//! reported but not checked unless `--max-size-kib` is given.
 //!
-//! `rakitra-budget serve-helper <args>` runs the helper's own code. It
-//! exists so this crate's tests can measure a real helper process; CI
-//! measures the release binary itself. `--socket-dir` lets the tests stand
-//! in for the helper's socket, to check how a measurement fails.
+//! `rakitra-budget serve-helper <args>` and `serve-rakitrad <args>` run the
+//! binaries' own code. They exist so this crate's tests can measure real
+//! processes; CI measures the release binaries themselves. `--socket-dir`
+//! lets the tests stand in for a socket, to check how a measurement fails.
 //!
 //! [docs/02-runtime.md]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/02-runtime.md
 
@@ -30,75 +32,114 @@ const HELPER_MAX_RSS_KIB: &str = "3072";
 /// `rakitra-helper`'s binary size budget in KiB: 2 MiB.
 const HELPER_MAX_SIZE_KIB: &str = "2048";
 
+/// `rakitrad`'s RSS budget in KiB, idle and under load: 25 MiB.
+const RAKITRAD_MAX_RSS_KIB: &str = "25600";
+
 /// How long the measured process may take to start or to answer.
 const DEFAULT_PATIENCE_MS: &str = "10000";
 
 /// The fixture subcommand that runs the helper's own code.
 const SERVE_HELPER: &str = "serve-helper";
 
+/// The fixture subcommand that runs rakitrad's own code.
+const SERVE_RAKITRAD: &str = "serve-rakitrad";
+
 /// The limits one run is held to, in KiB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Budget {
     max_rss_kib: u64,
-    max_size_kib: u64,
+    /// `None` while the binary has no size budget: reported, not checked.
+    max_size_kib: Option<u64>,
+}
+
+/// A binary this tool measures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Helper,
+    Rakitrad,
+}
+
+impl Target {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Helper => "rakitra-helper",
+            Self::Rakitrad => "rakitrad",
+        }
+    }
 }
 
 fn command() -> Command {
-    let kib = |name: &'static str, default: &'static str, help: &'static str| {
+    Command::new("rakitra-budget")
+        .about("Measures Rakitra binaries against their RAM and size budgets")
+        .subcommand_required(true)
+        .subcommand(target(
+            "helper",
+            "Measures rakitra-helper: binary size, idle RSS and peak RSS under load",
+            HELPER_MAX_RSS_KIB,
+            Some(HELPER_MAX_SIZE_KIB),
+        ))
+        .subcommand(target(
+            "rakitrad",
+            "Measures rakitrad: binary size, idle RSS and peak RSS under load",
+            RAKITRAD_MAX_RSS_KIB,
+            None,
+        ))
+}
+
+/// The subcommand for one binary, with its default budgets. Without a
+/// default size budget, the size is only checked when one is given.
+fn target(
+    name: &'static str,
+    about: &'static str,
+    rss: &'static str,
+    size: Option<&'static str>,
+) -> Command {
+    let kib = |name: &'static str, help: &'static str| {
         Arg::new(name)
             .long(name)
             .value_name("KIB")
             .help(help)
-            .default_value(default)
             .value_parser(value_parser!(u64).range(1..))
     };
-    Command::new("rakitra-budget")
-        .about("Measures Rakitra binaries against their RAM and size budgets")
-        .subcommand_required(true)
-        .subcommand(
-            Command::new("helper")
-                .about("Measures rakitra-helper: binary size, idle RSS and peak RSS under load")
-                .arg(kib(
-                    "max-rss-kib",
-                    HELPER_MAX_RSS_KIB,
-                    "RSS budget, idle and under load",
-                ))
-                .arg(kib(
-                    "max-size-kib",
-                    HELPER_MAX_SIZE_KIB,
-                    "binary size budget",
-                ))
-                .arg(
-                    Arg::new("patience-ms")
-                        .long("patience-ms")
-                        .value_name("MS")
-                        .help("how long the helper may take to start or to answer")
-                        .default_value(DEFAULT_PATIENCE_MS)
-                        .value_parser(value_parser!(u64).range(1..)),
-                )
-                .arg(
-                    Arg::new("socket-dir")
-                        .long("socket-dir")
-                        .value_name("DIR")
-                        .help("socket directory to pass on, instead of a fresh private one")
-                        .value_parser(value_parser!(std::path::PathBuf)),
-                )
-                .arg(
-                    Arg::new("program")
-                        .value_name("PROGRAM")
-                        .help("the helper binary")
-                        .required(true)
-                        .value_parser(value_parser!(OsString)),
-                )
-                .arg(
-                    Arg::new("args")
-                        .value_name("ARGS")
-                        .help("arguments before the ones the measurement adds")
-                        .num_args(0..)
-                        .allow_hyphen_values(true)
-                        .trailing_var_arg(true)
-                        .value_parser(value_parser!(OsString)),
-                ),
+    let size_arg = kib("max-size-kib", "binary size budget");
+    let size_arg = match size {
+        Some(default) => size_arg.default_value(default),
+        None => size_arg.help("binary size budget; none is set yet, so the size is only reported"),
+    };
+    Command::new(name)
+        .about(about)
+        .arg(kib("max-rss-kib", "RSS budget, idle and under load").default_value(rss))
+        .arg(size_arg)
+        .arg(
+            Arg::new("patience-ms")
+                .long("patience-ms")
+                .value_name("MS")
+                .help("how long the process may take to start or to answer")
+                .default_value(DEFAULT_PATIENCE_MS)
+                .value_parser(value_parser!(u64).range(1..)),
+        )
+        .arg(
+            Arg::new("socket-dir")
+                .long("socket-dir")
+                .value_name("DIR")
+                .help("socket directory to pass on, instead of a fresh private one")
+                .value_parser(value_parser!(std::path::PathBuf)),
+        )
+        .arg(
+            Arg::new("program")
+                .value_name("PROGRAM")
+                .help("the binary to measure")
+                .required(true)
+                .value_parser(value_parser!(OsString)),
+        )
+        .arg(
+            Arg::new("args")
+                .value_name("ARGS")
+                .help("arguments before the ones the measurement adds")
+                .num_args(0..)
+                .allow_hyphen_values(true)
+                .trailing_var_arg(true)
+                .value_parser(value_parser!(OsString)),
         )
 }
 
@@ -111,6 +152,9 @@ where
     let mut args = args.into_iter().peekable();
     if args.next_if(|first| first == SERVE_HELPER).is_some() {
         return rakitra_helper::main_with_args(args);
+    }
+    if args.next_if(|first| first == SERVE_RAKITRAD).is_some() {
+        return rakitrad::main_with_args(args);
     }
 
     let matches = match command()
@@ -128,25 +172,30 @@ where
             };
         }
     };
-    // clap guarantees the subcommand: it is required, and there is one.
-    let helper = matches
-        .subcommand_matches("helper")
-        .cloned()
-        .unwrap_or_default();
-    let (budget, patience) = settings(&helper);
-    let program = helper
+    // clap guarantees a subcommand: it is required, and both are known.
+    let (target, sub) = match matches.subcommand() {
+        Some(("rakitrad", sub)) => (Target::Rakitrad, sub.clone()),
+        Some((_, sub)) => (Target::Helper, sub.clone()),
+        None => (Target::Helper, ArgMatches::default()),
+    };
+    let (budget, patience) = settings(&sub);
+    let program = sub
         .get_one::<OsString>("program")
         .cloned()
         .unwrap_or_default();
-    let extra: Vec<OsString> = helper
+    let extra: Vec<OsString> = sub
         .get_many::<OsString>("args")
         .into_iter()
         .flatten()
         .cloned()
         .collect();
-    let socket_dir = helper.get_one::<std::path::PathBuf>("socket-dir").cloned();
-    match measure::helper(&program, &extra, socket_dir, patience) {
-        Ok(measurement) => report(&measurement, budget, out),
+    let socket_dir = sub.get_one::<std::path::PathBuf>("socket-dir").cloned();
+    let measured = match target {
+        Target::Helper => measure::helper(&program, &extra, socket_dir, patience),
+        Target::Rakitrad => measure::rakitrad(&program, &extra, socket_dir, patience),
+    };
+    match measured {
+        Ok(measurement) => report(target, &measurement, budget, out),
         Err(fault) => {
             // A report that cannot be written still ends in the right exit
             // code.
@@ -156,30 +205,39 @@ where
     }
 }
 
-fn settings(helper: &ArgMatches) -> (Budget, Duration) {
-    // clap guarantees all three: each has a default.
-    let get = |name: &str| helper.get_one::<u64>(name).copied().unwrap_or(1);
+fn settings(sub: &ArgMatches) -> (Budget, Duration) {
+    // clap guarantees the RSS budget and the patience: each has a default.
+    let get = |name: &str| sub.get_one::<u64>(name).copied();
     let budget = Budget {
-        max_rss_kib: get("max-rss-kib"),
+        max_rss_kib: get("max-rss-kib").unwrap_or(1),
         max_size_kib: get("max-size-kib"),
     };
-    (budget, Duration::from_millis(get("patience-ms")))
+    (
+        budget,
+        Duration::from_millis(get("patience-ms").unwrap_or(1)),
+    )
 }
 
 /// Every figure over its budget, as "name used KiB > budget KiB".
 fn violations(measurement: &Measurement, budget: Budget) -> Vec<String> {
     [
         ("binary size", measurement.size_kib, budget.max_size_kib),
-        ("idle RSS", measurement.idle_kib, budget.max_rss_kib),
-        ("peak RSS", measurement.peak_kib, budget.max_rss_kib),
+        ("idle RSS", measurement.idle_kib, Some(budget.max_rss_kib)),
+        ("peak RSS", measurement.peak_kib, Some(budget.max_rss_kib)),
     ]
     .into_iter()
+    .filter_map(|(name, used, max)| Some((name, used, max?)))
     .filter(|&(_, used, max)| used > max)
     .map(|(name, used, max)| format!("{name} {used} KiB > {max} KiB"))
     .collect()
 }
 
-fn report(measurement: &Measurement, budget: Budget, out: &mut dyn Write) -> ExitCode {
+fn report(
+    target: Target,
+    measurement: &Measurement,
+    budget: Budget,
+    out: &mut dyn Write,
+) -> ExitCode {
     let over = violations(measurement, budget);
     let verdict = if over.is_empty() {
         "within budget".to_owned()
@@ -187,15 +245,19 @@ fn report(measurement: &Measurement, budget: Budget, out: &mut dyn Write) -> Exi
         format!("over budget: {}", over.join("; "))
     };
     let load = measurement.load;
+    let size_budget = budget
+        .max_size_kib
+        .map_or_else(|| "-".to_owned(), |max| max.to_string());
     let text = format!(
-        "rakitra-helper      used  budget (KiB)\n\
+        "{:<20}used  budget (KiB)\n\
          \x20 binary size {:>8} {:>7}\n\
          \x20 idle RSS    {:>8} {:>7}\n\
          \x20 peak RSS    {:>8} {:>7}\n\
          load: {} answered, {} refused with a reason, {} closed over the connection cap\n\
          {verdict}\n",
+        target.name(),
         measurement.size_kib,
-        budget.max_size_kib,
+        size_budget,
         measurement.idle_kib,
         budget.max_rss_kib,
         measurement.peak_kib,
