@@ -262,6 +262,7 @@ mod tests {
             "tui",
             "vpn",
             "run",
+            "core",
             "auth",
             "db",
             "ipc",

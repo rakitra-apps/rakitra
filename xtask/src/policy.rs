@@ -16,6 +16,7 @@ pub(crate) const SCOPES: &[&str] = &[
     "tui",
     "vpn",
     "run",
+    "core",
     "auth",
     "db",
     "ipc",
