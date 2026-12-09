@@ -1,0 +1,133 @@
+# Automated gates (docs/dev/code-review.md#1-gate-otomatis-ci). Every job runs
+# the same `just` recipe a developer runs locally, so the two cannot drift.
+name: ci
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  schedule:
+    # Weekly full mutation run (docs/dev/testing.md#mutation-testing).
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The branch a pull request targets; pushes compare with themselves.
+  BASE: origin/${{ github.base_ref || github.ref_name }}
+  # Tool versions, pinned like dependencies.
+  TOOLS: just@1.59.0,cargo-llvm-cov@0.9.4,cargo-mutants@27.1.0,cargo-deny@0.22.3,cargo-audit@0.23.0
+
+jobs:
+  lint:
+    name: fmt · clippy · doc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just fmt clippy doc
+
+  test:
+    name: test · coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - run: just test coverage
+
+  mutants:
+    name: mutation testing
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - name: Mutants in the diff (pull request)
+        if: github.event_name == 'pull_request'
+        run: just base="$BASE" mutants
+      - name: Mutants in the whole workspace (weekly, manual)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: just mutants-all
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-out
+          path: mutants.out
+          retention-days: 14
+
+  supply-chain:
+    name: deny · audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - run: just deny audit
+
+  policy:
+    name: commits · changelog · links
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request head, not GitHub's merge commit: the merge commit
+          # is not part of the branch and would fail the commit check.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - name: Commits and changelog (pull request)
+        if: github.event_name == 'pull_request'
+        env:
+          # A pull request into main is a release: entries move into a version.
+          RELEASE: ${{ github.base_ref == 'main' && '--release' || '' }}
+        run: |
+          just base="$BASE" commits
+          cargo xtask changelog "$BASE" $RELEASE
+      - run: just links
