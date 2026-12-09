@@ -14,4 +14,5 @@
 | Multi-server di MVP memperbesar cakupan | Kerjakan setelah single-server stabil (lihat urutan di Fase 1) |
 | Satu agent (Claude Code) mengerjakan hampir semua kode | Aturan ketat di `CLAUDE.md`, gate CI yang tidak bisa dilewati, review independen untuk kode sensitif, persetujuan owner untuk setiap merge ([dev/code-review](dev/code-review.md)) |
 | Target coverage 95 % mendorong test asal-asalan | Mutation testing menjadi gate, larangan test tautologis, review kualitas test ([dev/testing](dev/testing.md)) |
-| Kontras `border`/`input` di bawah 3:1, logo SVG dan warna grafik belum ada | Diputuskan owner sebelum Web UI Fase 1 ([07-web-ui-design](07-web-ui-design.md#hal-terbuka)) |
+| Kontras `border`/`input` di bawah 3:1 (standar shadcn) | Label input selalu terlihat, focus ring wajib, diuji axe ([07-web-ui-design](07-web-ui-design.md#standar-shadcnui)) |
+| File SVG logo belum ada | Disiapkan owner sesuai [spesifikasi](../design/brand/README.md) |

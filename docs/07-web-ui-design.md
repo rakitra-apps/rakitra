@@ -49,7 +49,7 @@ Peran turunan yang dibutuhkan shadcn-svelte tetapi tidak tercantum di PDF. Nilai
 | `card-foreground`, `popover-foreground`, `secondary-foreground`, `accent-foreground` | = `foreground` |
 | `popover` | = `card` |
 | `secondary`, `accent` | = `muted` |
-| `input` | = `border` (lihat [hal terbuka](#hal-terbuka) no. 1) |
+| `input` | = `border` (konvensi shadcn/ui, lihat [standar shadcn](#standar-shadcnui)) |
 | `destructive` | = `status-offline` |
 | `destructive-foreground` | Terang: `#FFFFFF` · Gelap: `#1F2024` |
 | `sidebar`, `sidebar-foreground`, `sidebar-primary`, `sidebar-border`, `sidebar-ring` | = `card`, `foreground`, `primary`, `border`, `ring` |
@@ -93,7 +93,7 @@ Dihitung dengan rumus WCAG 2.x (target: teks ≥ 4,5:1; komponen UI ≥ 3:1).
 | `destructive-foreground` di `destructive` | 7,6 | 8,5 |
 | `border` di `background` / `card` | **1,3 / 1,4** | **1,9 / 1,7** |
 
-Semua pasangan teks lolos AA. `border` di bawah 3:1. Itu cukup untuk garis dekoratif (pemisah, tepi kartu), tetapi tidak boleh menjadi satu-satunya penanda batas kontrol interaktif (lihat [hal terbuka](#hal-terbuka) no. 1).
+Semua pasangan teks lolos AA. `border` di bawah 3:1. Itu cukup untuk garis dekoratif (pemisah, tepi kartu), Untuk kontrol interaktif, Rakitra mengikuti standar shadcn/ui (lihat [standar shadcn](#standar-shadcnui)): input tetap memakai `input` = `border`, dikombinasikan dengan label yang selalu terlihat dan focus ring `ring` (≥ 5,4:1).
 
 ### Tipografi
 
@@ -167,10 +167,15 @@ TUI memakai token semantik yang sama:
 
 Status selalu ditulis sebagai teks (`● online`), sehingga tetap terbaca dengan `NO_COLOR=1` atau terminal monokrom.
 
+## Standar shadcn/ui
+
+Keputusan owner: **UI mengikuti standar shadcn/ui + Tailwind CSS.** Yang ditetapkan Rakitra hanyalah nilai peran warna di Panduan identitas, token status, tipografi, spasi, dan radius. Selebihnya memakai bawaan shadcn-svelte tanpa diubah:
+
+- **Input**: `input` = `border`, sesuai konvensi shadcn. Agar tetap aksesibel, setiap input wajib punya label yang terlihat (bukan hanya placeholder), dan focus ring tidak boleh dihilangkan.
+- **Warna grafik**: `chart-1` … `chart-5` memakai nilai bawaan tema shadcn-svelte untuk light & dark, apa adanya. Nilainya diambil dari tema yang digenerate shadcn-svelte saat Fase 0, lalu dicatat di `design/tokens.json`. Grafik tidak pernah menjadi satu-satunya penanda status: status tetap ditampilkan lewat StatusBadge berlabel.
+- **Varian komponen, hover, disabled, overlay, animasi**: bawaan shadcn-svelte.
+- Menyimpang dari bawaan shadcn hanya lewat PR berlabel `design` yang disetujui owner.
+
 ## Hal terbuka
 
-Perlu keputusan owner sebelum Web UI Fase 1 dibangun:
-
-1. **Batas input.** `border`/`input` hanya 1,3–1,9:1. WCAG 1.4.11 meminta ≥ 3:1 untuk batas kontrol yang menjadi satu-satunya penanda. Pilihan: (a) warna `input` tersendiri yang lebih gelap/terang, (b) input diberi latar `muted` agar terbedakan dari `card`, atau (c) menerima risiko untuk input yang selalu disertai label.
-2. **File SVG logo** belum ada di repo. Spesifikasi 26 file yang dibutuhkan: [design/brand/README.md](../design/brand/README.md) (sedang disiapkan owner).
-3. **Warna grafik.** Dashboard menampilkan grafik CPU/RAM/trafik, sehingga butuh palet `chart-1` … `chart-5` (peran shadcn) yang terbedakan dari warna status dan oranye merek.
+1. **File SVG logo** belum ada di repo. Spesifikasi 26 file yang dibutuhkan: [design/brand/README.md](../design/brand/README.md) (sedang disiapkan owner).
