@@ -41,7 +41,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
   - `just shipped-coverage`: line, region, function, dan **branch** untuk **kode yang dirilis saja**. Ini gate utama. Hanya nightly yang menghitung branch dan menghormati `coverage(off)`, jadi gate ini memakai nightly yang di-pin di `fuzz/rust-toolchain.toml`.
   - `just coverage`: line, region, dan function di toolchain stable, dengan kode test ikut terhitung. Gate ini tetap ada sebagai cek tambahan.
 - Kode test tidak dihitung di `just shipped-coverage`. Setiap modul `#[cfg(test)]` di `src/` diberi `#[cfg_attr(coverage_nightly, coverage(off))]`, dan crate root-nya `#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]`. Kode test penuh branch satu arah (cabang "kalau test gagal") yang tidak menambah jaminan apa pun untuk kode yang dirilis. `coverage_nightly` hanya dipasang `cargo llvm-cov` di nightly, jadi build lain tidak terpengaruh. Modul test baru wajib memakai atribut yang sama.
-- Argumen log (`warn!`, `info!`, dst.) hanya dievaluasi kalau ada subscriber. Test yang melewati jalur log memakai `rakitra_testkit::log::capture()` dan memeriksa isi log-nya.
+- Argumen log (`warn!`, `info!`, dst.) hanya dievaluasi kalau ada subscriber. Test yang melewati jalur log memakai `rakitra_testkit::log::capture()` dan memeriksa isi log-nya. Di binary test yang memakai `capture()`, setiap test lain yang menjalankan kode yang mencatat log memanggil `rakitra_testkit::log::init()` lebih dulu, biasanya lewat fixture bersama (mis. `start`). Tanpa itu, `tracing` bisa menyimpan baris log sebagai "tidak diminati" di awal proses, dan test lain yang sedang menangkap log kehilangan baris itu (flaky).
 - Web: Vitest coverage (v8) dengan threshold 95 % di `vitest.config.ts`.
 - Pengecualian coverage hanya boleh untuk kode yang benar-benar tidak bisa dites di proses test (mis. `main()` yang hanya memanggil `run()`). Daftarnya ada di `coverage-exclusions.toml` beserta alasan, dan setiap tambahan butuh persetujuan owner.
 - Threshold tidak boleh diturunkan untuk meloloskan PR.
@@ -126,6 +126,7 @@ Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi 
 - Fixture, fake, dan generator proptest bersama ada di `rakitra-testkit`. Crate ini hanya boleh menjadi dev-dependency; `just deny` gagal bila ada crate yang membutuhkannya untuk build. Isinya:
   - `PATIENCE`, `private_dir()` (direktori temp `0700` beserta uid/gid-nya), `own_uid()`;
   - `process::Process`: menjalankan binary dan membaca log-nya dengan tenggat, mengirim sinyal, menunggu exit, dan menguji log yang tidak lagi dibaca;
+  - `log::init()`: memasang subscriber global penampung (sekali per proses) agar cache minat `tracing` tidak pernah salah; dipanggil fixture dan oleh `capture()`;
   - `log::capture()`: menangkap log thread itu selama test, sehingga test bisa memeriksa bahwa kegagalan memang dicatat. Tanpa subscriber, `tracing` tidak mengevaluasi argumen log sama sekali, sehingga argumen itu tidak teruji;
   - `strategy::WEIRD`, `weird_text()`, dan `around(batas)`: sampel dan generator dari katalog kasus aneh, serta teks yang panjangnya tepat di batas byte ±1.
 

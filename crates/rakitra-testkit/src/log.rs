@@ -28,17 +28,19 @@ impl Captured {
     }
 }
 
-/// Starts capturing this thread's log.
+/// Gives the process, once, a global subscriber that takes every event and
+/// drops it.
 ///
-/// The first call also gives the process a global subscriber that takes
-/// every event and drops it. `tracing` caches, per log site, whether any
-/// subscriber wants it: a site first reached while none did could stay
-/// cached as unwanted and miss a later capture on another thread. With a
-/// global subscriber that wants everything, no site is ever cached so.
-/// A test that runs code installing its own global subscriber (such as a
-/// binary's `main_with_args`) calls this first.
-#[must_use]
-pub fn capture() -> Captured {
+/// `tracing` caches, per log site, whether any subscriber wants it. A site
+/// first reached on a thread with no subscriber, while there is no global
+/// one either, is cached as unwanted; if that happens while another thread
+/// starts a [`capture`], the cache can outlive the capture's own update and
+/// the captured test misses the line. Once this global subscriber exists,
+/// every site is wanted. Test fixtures that run code which logs call this
+/// first, so no site is reached before it; [`capture`] calls it too. A test
+/// that runs code installing its own global subscriber (such as a binary's
+/// `main_with_args`) calls this, or [`capture`], before that code.
+pub fn init() {
     static GLOBAL: OnceLock<()> = OnceLock::new();
     GLOBAL.get_or_init(|| {
         let everything = tracing_subscriber::fmt()
@@ -46,9 +48,15 @@ pub fn capture() -> Captured {
             .with_writer(io::sink)
             .finish();
         // Fails only when the process already has one, installed before
-        // any capture.
+        // any of these calls.
         let _ = tracing::subscriber::set_global_default(everything);
     });
+}
+
+/// Starts capturing this thread's log, after [`init`].
+#[must_use]
+pub fn capture() -> Captured {
+    init();
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let writer = Arc::clone(&buffer);
     let subscriber = tracing_subscriber::fmt()
@@ -140,6 +148,22 @@ mod tests {
 
         assert!(!log.text().contains("elsewhere"), "{}", log.text());
         assert!(log.text().contains("here"));
+    }
+
+    #[test]
+    fn init_installs_one_global_subscriber_and_can_run_again() {
+        init();
+        init();
+
+        // A new thread has no default of its own, so it sees the global one.
+        let global = std::thread::spawn(|| {
+            tracing::dispatcher::get_default(|dispatch| {
+                !dispatch.is::<tracing::subscriber::NoSubscriber>()
+            })
+        })
+        .join()
+        .unwrap();
+        assert!(global, "no global subscriber");
     }
 
     #[test]

@@ -298,6 +298,7 @@ mod tests {
 
     /// A private parent with `data` and `rakitrad` directories to be.
     fn fixture() -> (tempfile::TempDir, Config) {
+        rakitra_testkit::log::init();
         let parent = tempfile::tempdir().unwrap();
         fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let config = Config {
