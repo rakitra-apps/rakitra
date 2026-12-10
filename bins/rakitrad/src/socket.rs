@@ -178,8 +178,8 @@ pub(crate) fn prepare_dir(dir: &SocketDir, owner: u32) -> Result<()> {
     check_socket_dir(dir, &meta, owner)
 }
 
-/// A directory above the `of` (the socket or the key directory) must be
-/// one nobody else can change.
+/// A directory above `of` (the socket directory or the key directory)
+/// must be one nobody else can change.
 pub(crate) fn check_ancestor(path: &Path, meta: &Metadata, owner: u32, of: &str) -> Result<()> {
     ensure!(
         meta.file_type().is_dir(),

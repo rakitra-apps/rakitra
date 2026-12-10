@@ -268,19 +268,26 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
 }
 
 /// Refuses to go on when an env var is sealed with a key `keyring` does
-/// not hold, or holds under the right id with other bytes (one env var per
-/// key is opened to tell): such a value could never be opened, and finding
-/// that out at deploy time is worse than at start.
+/// not hold, or when the active key, held under its id, opens none of up
+/// to three env vars sealed with it (a wrong key file restored, say): such
+/// values could never be opened, and new ones would be sealed with that
+/// key. Better found at start than at deploy time. An older key that opens
+/// none of its samples only gets a warning: after a rotation it may seal
+/// only values changed outside Rakitra, and those can be set again only
+/// while rakitrad runs.
+///
+/// Returns whether any env var is sealed with a key other than the active
+/// one, so rotation has work to do.
 ///
 /// # Errors
 ///
-/// When a key is missing or wrong, naming every such id, or when the env
-/// vars cannot be read.
+/// When a key is missing or the active key is wrong, naming them, or when
+/// the env vars cannot be read.
 pub(crate) async fn check_in_use(
     database: &Database,
     keyring: &Keyring,
     dir: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let counts = database
         .env_key_counts()
         .await
@@ -296,23 +303,26 @@ pub(crate) async fn check_in_use(
         missing.join(", "),
         dir.display()
     );
-    let wrong: Vec<String> = database
+    let active = keyring.active();
+    for id in database
         .env_keys_that_fail(keyring)
         .await
-        .context("opening one env var per key")?
-        .iter()
-        .map(|id| format!("master-{id}.key"))
-        .collect();
-    ensure!(
-        wrong.is_empty(),
-        "{} in {} does not open the env vars sealed with that key id; restore the key file that sealed them",
-        wrong.join(", "),
-        dir.display()
-    );
-    for (id, count) in counts {
+        .context("opening up to three env vars per key")?
+    {
+        ensure!(
+            id != active,
+            "master-{id}.key in {} opens none of the env vars sealed with that key id; restore the key file that sealed them",
+            dir.display()
+        );
+        warn!(
+            key = %id,
+            "this key opens none of the env vars sampled for it: its key file may be wrong, or those values were changed outside Rakitra; keep the key, and set those env vars again"
+        );
+    }
+    for (id, count) in &counts {
         info!(key = %id, env_vars = count, "env vars sealed with this key");
     }
-    Ok(())
+    Ok(counts.iter().any(|(id, _)| *id != active))
 }
 
 /// Logs how a rotation ended: nothing when there was nothing to do.
@@ -782,16 +792,20 @@ pub(crate) mod tests {
         let database = database_with_env_var(parent.path(), 2).await;
         let dir = parent.path().join("keys");
         let log = rakitra_testkit::log::capture();
+        // Key 2 under its id but with other bytes: a wrong file restored.
+        let other = || MasterKey::from_bytes(KeyId::new(2).unwrap(), &key_bytes(9)).unwrap();
+        let three = || MasterKey::from_bytes(KeyId::new(3).unwrap(), &key_bytes(3)).unwrap();
 
         let missing = check_in_use(&database, &keyring(&[1]), &dir)
             .await
             .unwrap_err();
-        let present = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
-        // Key 2 under its id but with other bytes: a wrong file restored.
-        let other = MasterKey::from_bytes(KeyId::new(2).unwrap(), &key_bytes(9)).unwrap();
-        let wrong = check_in_use(&database, &Keyring::new([other]).unwrap(), &dir)
+        let current = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        let older = check_in_use(&database, &keyring(&[2, 3]), &dir).await;
+        let wrong_active = check_in_use(&database, &Keyring::new([other()]).unwrap(), &dir)
             .await
             .unwrap_err();
+        let wrong_older =
+            check_in_use(&database, &Keyring::new([other(), three()]).unwrap(), &dir).await;
         database.close().await.unwrap();
 
         assert_eq!(
@@ -801,20 +815,30 @@ pub(crate) mod tests {
                 dir.display()
             )
         );
-        assert!(present.is_ok(), "{present:?}");
+        // Rotation has work to do only when a key other than the active
+        // one is in use.
+        assert!(!current.unwrap());
+        assert!(older.unwrap());
         assert_eq!(
-            wrong.to_string(),
+            wrong_active.to_string(),
             format!(
-                "master-2.key in {} does not open the env vars sealed with that key id; restore the key file that sealed them",
+                "master-2.key in {} opens none of the env vars sealed with that key id; restore the key file that sealed them",
                 dir.display()
             )
         );
+        assert!(wrong_older.unwrap());
+        let text = log.text();
         assert!(
-            log.text()
-                .contains("env vars sealed with this key key=2 env_vars=1"),
-            "{}",
-            log.text()
+            text.contains("env vars sealed with this key key=2 env_vars=1"),
+            "{text}"
         );
+        assert_eq!(
+            text.matches("this key opens none of the env vars sampled for it")
+                .count(),
+            1,
+            "{text}"
+        );
+        assert!(text.contains("set those env vars again key=2"), "{text}");
     }
 
     #[test]

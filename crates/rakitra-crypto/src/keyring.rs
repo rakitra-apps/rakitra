@@ -290,7 +290,6 @@ pub(crate) mod tests {
         assert_eq!((a.id(), b.id()), (id(1), id(2)));
     }
 
-    /// Gives `good` bytes of 1, then fails.
     #[test]
     fn a_key_is_read_from_exactly_32_bytes_and_nothing_more() {
         let bytes: Vec<u8> = (1..=32).collect();

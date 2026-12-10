@@ -15,7 +15,6 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -243,7 +242,6 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
         active = %keyring.active(),
         "encryption keys loaded"
     );
-    let keyring = Arc::new(keyring);
     let data_dir = config.data_dir.clone();
     let database = tokio::task::spawn_blocking(move || Database::open(&data_dir))
         .await
@@ -251,7 +249,10 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
         .with_context(|| format!("opening the database in {}", config.data_dir.display()))?;
     retention::report_backup_problems(database.backup_problems());
     let served = match keys::check_in_use(&database, &keyring, config.key_dir.path()).await {
-        Ok(()) => serve(config, uid, database.clone(), keyring, ready, shutdown).await,
+        Ok(stale) => {
+            let rotate = stale.then_some(keyring);
+            serve(config, uid, database.clone(), rotate, ready, shutdown).await
+        }
         Err(error) => Err(error),
     };
     let closed = database.close().await.context("closing the database");
@@ -274,14 +275,15 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
 }
 
 /// Sets up the socket and, once it is bound, keeps the audit log within
-/// its retention, re-seals env vars still on an older key, and serves the
-/// API on it until `shutdown` completes. A start that fails before that
+/// its retention, re-seals env vars still on an older key with `rotate`
+/// (given only when there are some), and serves the API on it until
+/// `shutdown` completes. A start that fails before that
 /// never purges nor re-seals.
 async fn serve(
     config: &Config,
     uid: u32,
     database: Database,
-    keyring: Arc<Keyring>,
+    rotate: Option<Keyring>,
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
@@ -294,12 +296,12 @@ async fn serve(
         config.audit_retention,
         retention::after_a_period,
     ));
-    let resealing = tokio::spawn({
+    let resealing = rotate.map(|keyring| {
         let database = database.clone();
-        async move {
+        tokio::spawn(async move {
             let outcome = database.rekey_env(&keyring).await;
             keys::report_rekey(&outcome, keyring.active());
-        }
+        })
     });
     let settings = server::Settings {
         allowed_uids: vec![uid, ROOT_UID],
@@ -326,17 +328,20 @@ async fn serve(
     bound.close()
 }
 
-/// Stops the rotation started at start. One still running is cut short at
-/// the end of its batch, and logs nothing itself: say so, or the old keys
-/// could look free to throw away.
-async fn stop_resealing(resealing: tokio::task::JoinHandle<()>) {
-    if !resealing.is_finished() {
-        warn!(
-            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
-        );
-    }
+/// Stops the rotation started at start, if any. One cancelled before it
+/// finished logs nothing itself, and env vars are left on an old key: say
+/// so, or the old keys could look free to throw away.
+async fn stop_resealing(resealing: Option<tokio::task::JoinHandle<()>>) {
+    let Some(resealing) = resealing else {
+        return;
+    };
     resealing.abort();
-    log_panic("re-sealing env vars", resealing.await);
+    match resealing.await {
+        Err(error) if error.is_cancelled() => warn!(
+            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+        ),
+        joined => log_panic("re-sealing env vars", joined),
+    }
 }
 
 /// Logs a background task that panicked: its own log never says so. A
@@ -610,9 +615,10 @@ mod tests {
             tokio::task::yield_now().await;
         }
 
-        stop_resealing(done).await;
+        stop_resealing(None).await;
+        stop_resealing(Some(done)).await;
         assert!(!log.text().contains("re-sealing"), "{}", log.text());
-        stop_resealing(running).await;
+        stop_resealing(Some(running)).await;
 
         assert!(
             log.text().contains(
