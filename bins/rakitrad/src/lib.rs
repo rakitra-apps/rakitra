@@ -19,8 +19,16 @@ use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
 mod api;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
 mod server;
 mod socket;
+
+// The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
+// a release build has them off and stops here.
+#[cfg(all(feature = "fuzzing", not(debug_assertions)))]
+compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
 
 use socket::{ROOT_UID, SocketDir};
 
