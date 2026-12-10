@@ -19,7 +19,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | Milestone | Isi | Langkah | Status |
 |---|---|---|---|
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
-| M1 | Domain, data, dan crypto | 4 | 🔄 0/4 |
+| M1 | Domain, data, dan crypto | 4 | 🔄 1/4 |
 | M2 | Autentikasi & API | 5 | ⬜ |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
 | M4 | CLI | 3 | ⬜ |
@@ -42,9 +42,9 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M1 · Domain, data, dan crypto
 
-- [ ] **1.1** 🔄 Model domain di `rakitra-core`: newtype tervalidasi untuk nama project/app, hostname (IDNA, tanpa wildcard kecuali DNS-01), port (20000–29999), path rilis, nama env var, ukuran memori/CPU. Parse sekali di batas sistem, property test + fuzz target.
+- [x] **1.1** ✅ Model domain di `rakitra-core`: newtype tervalidasi untuk nama project/app, hostname (IDNA, tanpa wildcard kecuali DNS-01), port (20000–29999), path rilis, nama env var, ukuran memori/CPU. Parse sekali di batas sistem, property test + fuzz target.
   - **1.1a** (#26): nama project/environment/app, hostname, dan wildcard ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)). Hanya ASCII: input Unicode ditolak dengan petunjuk punycode, tanpa dependensi IDNA (keputusan owner 2026-12-10).
-  - **1.1b**: port, path di dalam rilis, nama env var, memori, CPU, dan fuzz target.
+  - **1.1b** (#27): port, path di dalam rilis, nama env var, memori, dan CPU, plus fuzz target `core_domain` untuk semua tipe di atas. Path juga menolak semua karakter kontrol, bukan hanya NUL.
 - [ ] **1.2** Migrasi `0002`: `users`, `credentials`, `sessions`, `projects`, `environments`, `apps`, `deployments`, `releases`, `domains`, `certificates`, `env_vars`, `servers`. Semua `STRICT` dengan `CHECK` yang cocok dengan validasi Rust. Repository + test migrasi dari `0001`.
 - [ ] **1.3** 📝 Retensi `audit_log` dan backup pra-migrasi (ditunda dari fase 0, [08-data](../08-data.md#migrasi)): penghapusan hanya untuk entri di atas batas umur dan tercatat di log itu sendiri.
 - [ ] **1.4** 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key.

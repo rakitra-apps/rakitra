@@ -7,15 +7,23 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod env;
 pub mod failpoint;
 mod host;
 mod id;
 mod name;
+mod path;
+mod port;
+mod resource;
 mod text;
 
+pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{AuditEventId, ParseIdError, RequestId};
 pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName};
+pub use path::{ParseReleasePathError, ReleasePath};
+pub use port::{AppPort, ParsePortError};
+pub use resource::{CpuQuota, MemorySize, ParseCpuQuotaError, ParseMemorySizeError};
 
 // Failpoints are for tests. Test builds keep debug assertions on; a release
 // build has them off and stops here.

@@ -55,6 +55,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "core_domain"
+path = "fuzz_targets/core_domain.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "db_setting_key"
 path = "fuzz_targets/db_setting_key.rs"
 test = false
