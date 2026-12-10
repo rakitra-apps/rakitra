@@ -97,8 +97,10 @@ await_holding_lock = "deny"
 ### Keamanan dalam kode
 
 - Secret dibungkus `secrecy::SecretString`/`SecretBox`; tidak pernah di-`Debug`, di-log, atau masuk pesan error.
-- Perbandingan token/hash memakai constant-time (`subtle`).
-- Tidak ada kriptografi buatan sendiri. Hanya RustCrypto/`ring`/`rustls` dan crate yang disetujui lewat ADR. Yang sudah disetujui untuk secret ([ADR 0008](../adr/0008-secret-encryption.md)): `chacha20poly1305`, `hkdf`, `sha2`, `zeroize`, `secrecy`, dan `getrandom`. Semuanya dipakai hanya di `rakitra-crypto`.
+- Perbandingan token/hash memakai constant-time (`ctutils` dari RustCrypto).
+- Tidak ada kriptografi buatan sendiri. Hanya RustCrypto/`ring`/`rustls` dan crate yang disetujui owner (lewat ADR atau rencana langkah). Yang sudah disetujui:
+  - untuk secret ([ADR 0008](../adr/0008-secret-encryption.md)): `chacha20poly1305`, `hkdf`, `sha2`, `zeroize`, `secrecy`, dan `getrandom`, dipakai di `rakitra-crypto`;
+  - untuk login (langkah 2.1, disetujui owner 2026-12-11): `argon2`, `hmac`, `sha1`, dan `ctutils`, dipakai di `rakitra-auth`. TOTP ditulis di atas HMAC-SHA1 RustCrypto mengikuti RFC 4226/6238 dan dites dengan vektor uji kedua RFC itu.
 - Angka acak untuk keamanan hanya dari CSPRNG OS (`getrandom`/`OsRng`).
 - **Tidak ada shell.** Proses eksternal dijalankan dengan `Command` + argumen terpisah, path absolut, environment yang dibersihkan. Interpolasi string ke perintah dilarang.
 - Path dari input harus dinormalisasi dan dicek tetap berada di direktori yang diizinkan (cegah `..`, symlink, null byte). Operasi file sensitif memakai pola `openat`/`O_NOFOLLOW` untuk mencegah race TOCTOU.

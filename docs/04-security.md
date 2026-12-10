@@ -30,7 +30,13 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
 ## Autentikasi Web UI / API
 
 - **Username + password**: Argon2id, cek panjang minimal, dan opsional cek terhadap daftar password bocor (k-anonymity, bisa dimatikan agar offline).
+  - Password baru 12–1024 byte UTF-8, tanpa aturan komposisi (NIST SP 800-63B).
+  - Argon2id dengan m = 12 MiB, t = 3, p = 1, supaya muat di anggaran RAM `rakitrad`. Hash dijalankan satu per satu di luar runtime async.
+  - Hash disimpan 49 byte: versi, salt acak 16 byte, dan tag 32 byte. Versi menentukan parameternya, jadi hash yang diubah di luar Rakitra tidak bisa memaksa verifikasi memakai memori atau waktu lebih.
+  - Tag dibandingkan dalam waktu konstan. Login untuk akun yang tidak ada tetap memverifikasi terhadap hash dummy, supaya waktunya sama.
 - **MFA**: TOTP + recovery codes. Bisa diwajibkan per role.
+  - TOTP mengikuti RFC 6238: HMAC-SHA1, 6 digit, langkah 30 detik, secret acak 160 bit. Kode diterima untuk satu langkah sebelum dan sesudah sekarang, dan langkah yang sudah dipakai tidak diterima lagi, sehingga kode yang terlihat orang lain tidak bisa diputar ulang.
+  - 10 recovery code berentropi 80 bit, ditampilkan sekali sebagai `XXXX-XXXX-XXXX-XXXX` (base32 Crockford) dan disimpan sebagai hash SHA-256. Setiap code hanya bisa dipakai sekali.
 - **Passkey/WebAuthn** (`webauthn-rs`): bisa jadi faktor utama (passwordless) atau faktor kedua.
 - **SSO**: OIDC generik (Google, Microsoft, Keycloak, Authentik, Zitadel…) + GitHub OAuth. Mapping grup ke role.
 - **Sesi**: disimpan server-side di SQLite; cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`; token CSRF; idle & absolute timeout; daftar sesi aktif yang bisa di-revoke.
