@@ -11,7 +11,7 @@ export RUSTDOCFLAGS := "-D warnings"
 base := "develop"
 
 # Run every gate.
-check: fmt clippy test doc coverage shipped-coverage mutants build budget deny audit commits changelog links
+check: fmt clippy test doc coverage shipped-coverage mutants build budget deny audit commits changelog links tokens
 
 # Formatting.
 fmt:
@@ -118,3 +118,8 @@ changelog:
 # Relative links and #anchors in Markdown resolve.
 links:
     cargo xtask links
+
+# Design tokens pass their checks (WCAG contrast included) and the files made
+# from them are current; `cargo xtask tokens` rewrites those files.
+tokens:
+    cargo xtask tokens --check
