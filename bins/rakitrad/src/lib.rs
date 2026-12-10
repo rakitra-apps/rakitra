@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgMatches, Command, value_parser};
+use rakitra_core::failpoint;
 use rakitra_db::Database;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
@@ -146,9 +147,16 @@ async fn run(config: &Config) -> Result<()> {
 
 /// A future that completes on SIGTERM or SIGINT.
 fn shutdown_signal() -> Result<Shutdown> {
-    let mut terminate =
-        signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
-    let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
+    let injected = || std::io::Error::other("injected failure");
+    let mut terminate = failpoint::inject(
+        "rakitrad.sigterm",
+        signal(SignalKind::terminate()),
+        injected,
+    )
+    .context("installing the SIGTERM handler")?;
+    let mut interrupt =
+        failpoint::inject("rakitrad.sigint", signal(SignalKind::interrupt()), injected)
+            .context("installing the SIGINT handler")?;
     Ok(Box::pin(async move {
         tokio::select! {
             _ = terminate.recv() => info!("SIGTERM received"),
@@ -484,6 +492,8 @@ mod tests {
 
     #[test]
     fn a_failed_start_exits_with_status_1() {
+        // Before main installs its own global subscriber (see capture).
+        let log = rakitra_testkit::log::capture();
         let (_parent, config) = fixture();
         // A relative data directory fails before anything could serve.
         let socket = format!("--socket-dir={}", config.socket_dir.as_path().display());
@@ -491,6 +501,12 @@ mod tests {
         assert_eq!(
             main_with_args(args(&["--data-dir=relative", &socket])),
             ExitCode::FAILURE
+        );
+        assert!(
+            log.text()
+                .contains("rakitrad failed error=\"opening the database in relative: "),
+            "{}",
+            log.text()
         );
     }
 }

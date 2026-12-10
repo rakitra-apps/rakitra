@@ -6,6 +6,8 @@
 
 use rusqlite::Connection;
 
+use rakitra_core::failpoint;
+
 use crate::DbError;
 
 /// One step of the schema.
@@ -41,7 +43,11 @@ pub(crate) fn run(
     list: &[Migration],
     before_upgrade: impl FnOnce(&Connection, i64) -> Result<(), DbError>,
 ) -> Result<i64, DbError> {
-    let found: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let found: i64 = failpoint::inject(
+        "db.migrate.version",
+        conn.pragma_query_value(None, "user_version", |row| row.get(0)),
+        || rusqlite::Error::InvalidQuery,
+    )?;
     let known = latest(list);
     if found > known {
         return Err(DbError::NewerSchema { found, known });
@@ -54,11 +60,17 @@ pub(crate) fn run(
             version: migration.version,
             source,
         };
-        let tx = conn.transaction().map_err(failed)?;
+        let tx = failpoint::inject("db.migrate.begin", conn.transaction(), || {
+            rusqlite::Error::InvalidQuery
+        })
+        .map_err(failed)?;
         tx.execute_batch(migration.sql).map_err(failed)?;
         tx.pragma_update(None, "user_version", migration.version)
             .map_err(failed)?;
-        tx.commit().map_err(failed)?;
+        failpoint::inject("db.migrate.commit", tx.commit(), || {
+            rusqlite::Error::InvalidQuery
+        })
+        .map_err(failed)?;
     }
     Ok(found)
 }

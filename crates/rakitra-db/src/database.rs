@@ -10,7 +10,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{Duration, SystemTime};
 
-use rakitra_core::AuditEventId;
+use rakitra_core::{AuditEventId, failpoint};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
@@ -59,6 +59,10 @@ struct Readers {
     permits: Arc<Semaphore>,
 }
 
+/// One `audit_log` row as `sql::AUDIT_AFTER` selects it: seq, id, time,
+/// actor, action, target and source.
+type AuditRow = (i64, String, i64, String, String, Option<String>, String);
+
 impl Database {
     /// Opens (creating if needed) the database in `dir`, which must be an
     /// absolute path without links, and migrates it to this build's schema.
@@ -102,10 +106,13 @@ impl Database {
             .collect::<Result<Vec<_>, _>>()?;
         let permits = Arc::new(Semaphore::new(connections.len()));
         let (send, messages) = mpsc::channel(WRITE_QUEUE);
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("rakitra-db-writer".to_owned())
-            .spawn(move || serve(writer, lock, messages))
-            .map_err(DbError::io("starting the writer thread for", &database))?;
+            .spawn(move || serve(writer, lock, messages));
+        failpoint::inject("db.writer.thread", spawned, || {
+            std::io::Error::other("injected failure")
+        })
+        .map_err(DbError::io("starting the writer thread for", &database))?;
         Ok(Self {
             writer: send,
             readers: Arc::new(Readers {
@@ -278,16 +285,12 @@ impl Database {
         }
         self.read(move |conn| {
             let mut statement = conn.prepare(sql::AUDIT_AFTER)?;
+            // The tables are STRICT, so a row only fails to decode when the
+            // file was changed outside SQLite.
             let rows = statement.query_map(params![after, limit], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
+                failpoint::inject("db.audit.row", AuditRow::try_from(row), || {
+                    rusqlite::Error::InvalidQuery
+                })
             })?;
             rows.map(|row| {
                 let (seq, id, at_unix_ms, actor, action, target, source) = row?;
@@ -358,7 +361,11 @@ fn serve(mut conn: Connection, lock: File, mut messages: mpsc::Receiver<Message>
             }
         }
     }
-    let mut closed = conn.close().map_err(|(_, error)| DbError::from(error));
+    let mut closed = failpoint::inject(
+        "db.close",
+        conn.close().map_err(|(_, error)| DbError::from(error)),
+        || DbError::Sqlite(rusqlite::Error::InvalidQuery),
+    );
     drop(lock);
     for reply in closers {
         // A closer that stopped waiting needs no answer.
@@ -397,6 +404,7 @@ fn now_unix_ms() -> i64 {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::error::Error as _;
     use std::fs::{self, Permissions};
     use std::future::Future;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -762,6 +770,35 @@ mod tests {
             seen,
             (0..=i64::try_from(WRITE_QUEUE).unwrap()).collect::<Vec<_>>()
         );
+    }
+
+    #[tokio::test]
+    async fn statements_on_a_dropped_table_fail_with_sqlites_error() {
+        let f = fixture();
+        raw_write(&f.db, "DROP TABLE settings").await.unwrap();
+        raw_write(&f.db, "DROP TABLE audit_log").await.unwrap();
+
+        let set = f.db.set_setting(&key("a"), "b").await.unwrap_err();
+        let get = f.db.setting(&key("a")).await.unwrap_err();
+        let append = f.db.append_audit(event("owner", None)).await.unwrap_err();
+        let list = f.db.audit_events(0, 10).await.unwrap_err();
+
+        for error in [set, get, append, list] {
+            assert!(
+                matches!(&error, DbError::Sqlite(rusqlite::Error::SqliteFailure(..))),
+                "{error:?}"
+            );
+            assert!(
+                error
+                    .source()
+                    .unwrap()
+                    .to_string()
+                    .contains("no such table"),
+                "{error:?}"
+            );
+        }
+        // The database itself still works.
+        f.db.check().await.unwrap();
     }
 
     #[tokio::test]

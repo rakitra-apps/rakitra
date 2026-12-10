@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod support {
     use std::io::{Read, Write};
+    use std::net::Shutdown;
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -46,7 +47,15 @@ mod support {
             // Over the cap rakitrad closes the connection and logs why.
             extra.read_to_end(&mut nothing).unwrap();
             assert_eq!(nothing, b"");
-            drop(held);
+            // Hands every slot back before returning: each held connection
+            // ends its input and waits for rakitrad to close it. rakitrad
+            // runs on one thread, so a slot is free again before it can
+            // accept the next connection.
+            for mut stream in held {
+                stream.shutdown(Shutdown::Write).unwrap();
+                stream.set_read_timeout(Some(PATIENCE)).unwrap();
+                stream.read_to_end(&mut nothing).unwrap();
+            }
         }
     }
 

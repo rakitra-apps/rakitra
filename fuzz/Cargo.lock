@@ -578,6 +578,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rakitra-api",
+ "rakitra-core",
  "rakitra-db",
  "rakitra-ipc",
  "serde",
