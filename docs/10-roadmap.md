@@ -31,6 +31,8 @@ Urutan pengerjaan di dalam fase ini: single-server Debian/Ubuntu → proxy + ACM
 
 **Selesai bila**: app Node dan static site bisa di-deploy ke main dan worker di ketiga distro tier 1, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
 
+Rincian langkah dan progresnya: [roadmap/fase-1.md](roadmap/fase-1.md).
+
 ## Fase 2: Container, database, auth lengkap
 
 - Driver Podman & Docker, Dockerfile, Compose
