@@ -112,6 +112,7 @@ Jalur error yang tidak bisa dipicu dengan kegagalan nyata (pragma yang ditolak S
 
 - `failpoint::inject(nama, hasil, buat_error)` diletakkan di antara panggilan dan `?`-nya. Hasilnya adalah hasil asli, kecuali failpoint itu sedang dinyalakan; kalau menyala, hasilnya error dengan tipe asli operasi itu. Dengan begitu yang teruji adalah jalur `?` dan `map_err` yang sebenarnya.
 - Failpoint hanya bisa dinyalakan dengan feature `failpoints` (`rakitra-core`, `rakitra-db`, `rakitrad`), yang mati secara default. Tanpa feature, `inject` mengembalikan hasilnya apa adanya. Build release dengan feature ini ditolak `compile_error!`.
+- Test crate lain yang butuh data khusus dari `rakitra-db` memakai feature `testing`, yang juga hanya untuk build test dan ditolak `compile_error!` di build release. Isinya saat ini `Database::append_audit_at`, untuk membuat entri audit bertanggal lama atau di masa depan saat menguji retensi `rakitrad`. Feature ini hanya diaktifkan lewat `[dev-dependencies]`.
 - Failpoint berlaku global untuk satu proses. Karena itu test-nya berada di binary sendiri (`tests/failpoints.rs` per crate) dan setiap test memegang `failpoint::serial()`, sehingga tidak bisa saling mengganggu atau mengenai test lain.
 - Nama failpoint berbentuk `<crate>.<bagian>.<titik>`, misalnya `db.writer.wal` atau `rakitrad.sigterm`.
 

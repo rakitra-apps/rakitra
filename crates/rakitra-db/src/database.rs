@@ -270,8 +270,32 @@ impl Database {
     ///
     /// The errors of writing.
     pub async fn append_audit(&self, event: NewAuditEvent) -> Result<AuditEventId, DbError> {
+        self.append_audit_dated(event, now_unix_ms()).await
+    }
+
+    /// [`Database::append_audit`] dated `at_unix_ms` instead of now, for
+    /// tests of code that reads the audit log's dates (retention). Only
+    /// with the `testing` feature, which a release build never has.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn append_audit_at(
+        &self,
+        event: NewAuditEvent,
+        at_unix_ms: i64,
+    ) -> Result<AuditEventId, DbError> {
+        self.append_audit_dated(event, at_unix_ms).await
+    }
+
+    async fn append_audit_dated(
+        &self,
+        event: NewAuditEvent,
+        now: i64,
+    ) -> Result<AuditEventId, DbError> {
         let id = AuditEventId::generate();
-        let now = now_unix_ms();
         self.write(move |conn| {
             conn.execute(
                 sql::APPEND_AUDIT,

@@ -1,7 +1,8 @@
 //! `rakitrad`: Rakitra's control plane.
 //!
-//! Phase 0 opens the database and serves the local API (ADR 0004) on a Unix
-//! socket that only rakitrad's own user and root may use. There is no TCP
+//! It opens the database, keeps the audit log within its retention
+//! (ADR 0007), and serves the local API (ADR 0004) on a Unix socket that
+//! only rakitrad's own user and root may use. There is no TCP
 //! listener. rakitrad refuses to run as root: the privileged work belongs
 //! to `rakitra-helper`.
 
@@ -18,7 +19,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use rakitra_core::failpoint;
-use rakitra_db::Database;
+use rakitra_db::{AuditRetention, Database};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
@@ -26,6 +27,7 @@ mod api;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
+mod retention;
 mod server;
 mod socket;
 
@@ -74,6 +76,8 @@ struct Config {
     data_dir: PathBuf,
     /// The directory that holds `api.sock`.
     socket_dir: SocketDir,
+    /// How long the audit log keeps an event.
+    audit_retention: AuditRetention,
 }
 
 fn command() -> Command {
@@ -96,6 +100,14 @@ fn command() -> Command {
                 .default_value(DEFAULT_SOCKET_DIR)
                 .value_parser(|text: &str| SocketDir::new(Path::new(text))),
         )
+        .arg(
+            Arg::new("audit-retention-days")
+                .long("audit-retention-days")
+                .value_name("DAYS")
+                .help("days the audit log keeps an event: 90 to 3650")
+                .default_value("365")
+                .value_parser(|text: &str| text.parse::<AuditRetention>()),
+        )
 }
 
 /// Reads the settings from command-line arguments (without the program name).
@@ -115,12 +127,16 @@ where
 }
 
 fn config_from(matches: &ArgMatches) -> Config {
-    // clap guarantees both: each has a default.
+    // clap guarantees all three: each has a default.
     let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
     let socket_dir = matches.get_one::<SocketDir>("socket-dir").cloned();
+    let audit_retention = matches
+        .get_one::<AuditRetention>("audit-retention-days")
+        .copied();
     Config {
         data_dir: data_dir.unwrap_or_default(),
         socket_dir: socket_dir.unwrap_or_default(),
+        audit_retention: audit_retention.unwrap_or_default(),
     }
 }
 
@@ -165,9 +181,9 @@ fn shutdown_signal() -> Result<Shutdown> {
     }))
 }
 
-/// Opens the database, serves the API until `shutdown` completes, then
-/// removes the socket and closes the database. `ready` runs once the socket
-/// accepts connections.
+/// Opens the database, keeps the audit log within its retention and serves
+/// the API until `shutdown` completes, then removes the socket and closes
+/// the database. `ready` runs once the socket accepts connections.
 ///
 /// # Errors
 ///
@@ -180,6 +196,7 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
         .await
         .context("opening the database")?
         .with_context(|| format!("opening the database in {}", config.data_dir.display()))?;
+    retention::report_backup_problems(database.backup_problems());
     let served = serve(config, uid, database.clone(), ready, shutdown).await;
     let closed = database.close().await.context("closing the database");
     // The first failure is the one to report; a failed close after a
@@ -200,7 +217,9 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
     }
 }
 
-/// Sets up the socket and serves the API on it until `shutdown` completes.
+/// Sets up the socket and, once it is bound, keeps the audit log within
+/// its retention and serves the API on it until `shutdown` completes. A
+/// start that fails before that never purges.
 async fn serve(
     config: &Config,
     uid: u32,
@@ -212,6 +231,14 @@ async fn serve(
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
     ready();
+    let retaining = tokio::spawn(retention::keep(
+        database.clone(),
+        config.audit_retention,
+        || async {
+            tokio::time::sleep(retention::PERIOD).await;
+            true
+        },
+    ));
     let settings = server::Settings {
         allowed_uids: vec![uid, ROOT_UID],
         max_connections: MAX_CONNECTIONS,
@@ -226,6 +253,11 @@ async fn serve(
         shutdown,
     )
     .await;
+    // A purge already handed to the writer still finishes; closing the
+    // database waits for it. Cancelling is the task's only way to end, so
+    // its outcome holds nothing to report.
+    retaining.abort();
+    let _ = retaining.await;
     bound.close()
 }
 
@@ -304,6 +336,7 @@ mod tests {
         let config = Config {
             data_dir: parent.path().join("data"),
             socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
+            audit_retention: AuditRetention::default(),
         };
         (parent, config)
     }
@@ -317,8 +350,37 @@ mod tests {
             Config {
                 data_dir: PathBuf::from("/var/lib/rakitra"),
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
+                audit_retention: AuditRetention::default(),
             }
         );
+        assert_eq!(config.audit_retention.days(), 365);
+    }
+
+    #[test]
+    fn audit_retention_can_be_changed_within_its_range() {
+        for (value, days) in [("90", 90), ("400", 400), ("3650", 3650)] {
+            let config = parse_args(args(&["--audit-retention-days", value])).unwrap();
+            assert_eq!(config.audit_retention.days(), days, "{value}");
+        }
+    }
+
+    #[test]
+    fn audit_retention_outside_its_range_is_refused() {
+        for value in ["89", "3651", "0", "", "+90", "90d", "-1", "١٠٠"] {
+            let error =
+                parse_args(args(&[&format!("--audit-retention-days={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("audit retention must be a whole number of days from 90 to 3650"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -422,6 +484,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_until_purges_the_audit_log_when_it_starts() {
+        let (_parent, config) = fixture();
+        let database = Database::open(&config.data_dir).unwrap();
+        let event =
+            rakitra_db::NewAuditEvent::new("owner", "settings.update", None, "socket").unwrap();
+        database.append_audit_at(event, 0).await.unwrap();
+        database.close().await.unwrap();
+        let (ready, listening) = oneshot::channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(
+                    &config,
+                    own_uid(),
+                    Box::new(move || ready.send(()).unwrap()),
+                    Box::pin(async {
+                        let _ = stopped.await;
+                    }),
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(PATIENCE, listening)
+            .await
+            .unwrap()
+            .unwrap();
+        let answer = get(&config.socket_dir.as_path().join("api.sock"), "/v1/health").await;
+
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+
+        assert_eq!(answer.status, 200);
+        let database = Database::open(&config.data_dir).unwrap();
+        let events = database.audit_events(0, 10).await.unwrap();
+        database.close().await.unwrap();
+        let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
+        assert_eq!(actions, ["audit.purge"]);
+    }
+
+    #[tokio::test]
     async fn run_until_refuses_root_before_touching_anything() {
         let (_parent, config) = fixture();
 
@@ -457,6 +560,11 @@ mod tests {
     #[tokio::test]
     async fn run_until_closes_the_database_when_the_socket_fails() {
         let (_parent, config) = fixture();
+        let database = Database::open(&config.data_dir).unwrap();
+        let event =
+            rakitra_db::NewAuditEvent::new("owner", "settings.update", None, "socket").unwrap();
+        database.append_audit_at(event, 0).await.unwrap();
+        database.close().await.unwrap();
         fs::create_dir(config.socket_dir.as_path()).unwrap();
         fs::set_permissions(
             config.socket_dir.as_path(),
@@ -474,11 +582,12 @@ mod tests {
                 .ends_with("only rakitrad may use it (0700)"),
             "{error}"
         );
-        Database::open(&config.data_dir)
-            .unwrap()
-            .close()
-            .await
-            .unwrap();
+        let database = Database::open(&config.data_dir).unwrap();
+        let events = database.audit_events(0, 10).await.unwrap();
+        database.close().await.unwrap();
+        // A start that failed never purged.
+        let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
+        assert_eq!(actions, ["settings.update"]);
     }
 
     #[test]
