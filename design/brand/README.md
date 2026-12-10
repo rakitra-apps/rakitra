@@ -1,6 +1,6 @@
 # Spesifikasi file logo Rakitra
 
-Daftar lengkap file SVG logo yang dibutuhkan Rakitra: panel (Web UI), situs `rakitra.org`, dokumentasi, favicon, ikon aplikasi, dan gambar media sosial. Desain mengikuti `referensi/Rakitra · Sistem logo.pdf` dan `referensi/Rakitra · Panduan identitas.pdf`.
+Daftar lengkap file SVG logo yang dibutuhkan Rakitra: panel (Web UI), situs `rakitra.app`, dokumentasi, favicon, ikon aplikasi, dan gambar media sosial. Desain mengikuti `referensi/Rakitra · Sistem logo.pdf` dan `referensi/Rakitra · Panduan identitas.pdf`.
 
 Simpan semua file di folder ini (`design/brand/`) dengan **nama dan struktur persis seperti di bawah**. Format lain (PNG, ICO) tidak perlu dibuat manual karena digenerate otomatis saat build ([bagian akhir](#yang-digenerate-otomatis)).
 
@@ -81,7 +81,7 @@ Kartu pratinjau saat tautan dibagikan. Latar arang `#1F2024` + logo horizontal v
 
 | File | Kanvas (viewBox) | Dipakai untuk |
 |---|---|---|
-| `social/og-image.svg` | `0 0 1200 630` | Open Graph / Twitter card untuk `rakitra.org` dan `docs.rakitra.org` |
+| `social/og-image.svg` | `0 0 1200 630` | Open Graph / Twitter card untuk `rakitra.app` dan `docs.rakitra.app` |
 | `social/github-social.svg` | `0 0 1280 640` | Social preview repository GitHub |
 
 Jaga elemen penting tetap di area tengah (sekitar 80 % lebar), karena beberapa platform memotong tepinya.

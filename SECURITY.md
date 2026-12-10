@@ -11,7 +11,7 @@ Keamanan adalah prioritas nomor satu Rakitra ([docs/04-security.md](docs/04-secu
 Laporkan secara privat lewat salah satu jalur berikut:
 
 1. **GitHub Security Advisories** (diutamakan): tab *Security* di repo → *Report a vulnerability*.
-2. **Email**: `security@rakitra.org`.
+2. **Email**: `security@rakitra.app`.
 
 Sertakan sebisa mungkin:
 
@@ -46,7 +46,7 @@ Sebelum `1.0.0`, perbaikan keamanan hanya dirilis untuk **versi minor terbaru** 
 
 ## Cakupan
 
-Termasuk: semua kode di repo ini (binary, crate, Web UI, installer, unit/service yang dipasang) dan artefak rilis resmi (`releases.rakitra.org`, `get.rakitra.org`).
+Termasuk: semua kode di repo ini (binary, crate, Web UI, installer, unit/service yang dipasang) dan artefak rilis resmi (`releases.rakitra.app`, `get.rakitra.app`).
 
 Tidak termasuk: kerentanan pada aplikasi pengguna yang di-deploy dengan Rakitra, konfigurasi yang sengaja dilonggarkan pengguna (profil `custom`), serta serangan yang membutuhkan akses root di server.
 
@@ -54,6 +54,6 @@ Tidak termasuk: kerentanan pada aplikasi pengguna yang di-deploy dengan Rakitra,
 
 ## English summary
 
-**Do not report vulnerabilities in public issues, pull requests or discussions.** Report privately through GitHub Security Advisories (*Security* tab → *Report a vulnerability*, preferred) or by email to `security@rakitra.org`. Include the version, distribution, affected component, minimal reproduction steps and the expected impact.
+**Do not report vulnerabilities in public issues, pull requests or discussions.** Report privately through GitHub Security Advisories (*Security* tab → *Report a vulnerability*, preferred) or by email to `security@rakitra.app`. Include the version, distribution, affected component, minimal reproduction steps and the expected impact.
 
 We acknowledge reports within 3 business days, give an initial assessment within 7 days, and aim to fix critical and high severity issues within 30 days. We follow coordinated disclosure with a 90-day deadline and credit reporters unless they ask to stay anonymous. Before `1.0.0`, only the latest minor release receives security fixes.

@@ -4,6 +4,9 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 
 ## [Unreleased]
 
+### Changed
+- Domain proyek pindah ke `rakitra.app`. Kerentanan kini dilaporkan ke `security@rakitra.app` atau lewat GitHub Security Advisories. (#23)
+
 ## [0.1.0] - 2026-12-10
 
 ### Added
