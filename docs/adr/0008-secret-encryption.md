@@ -5,6 +5,7 @@
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-11, termasuk keenam dependensi langsung dan angka default (64 KiB, 256 variabel per app, `RESTRICT`)
 - **Amandemen**: disetujui owner, 2026-12-11, setelah langkah 1.4a dibangun (PR #34). Lihat [Amandemen 2026-12-11](#amandemen-2026-12-11).
+- **Amandemen kedua**: diterapkan di langkah 1.4c (PR #37), di bawah persetujuan umum owner untuk langkah 1.4, dan menunggu konfirmasi owner. Lihat [Amandemen 1.4c](#amandemen-14c).
 
 ## Konteks
 
@@ -152,3 +153,12 @@ Membangun dan me-review langkah 1.4a (PR #34) memperlihatkan bahwa jenis error u
 2. **Ukuran dicek sebelum key dicari.** Byte yang tidak mungkin berupa nilai tersegel (lebih pendek dari 45 byte atau lebih panjang dari 65.581 byte) adalah `Malformed`, key apa pun yang disebut header-nya. Jadi `UnknownKey` hanya muncul untuk nilai yang ukurannya masuk akal, dan pemanggil bisa membacanya sebagai "key ini perlu dimuat", bukan "data rusak".
 3. **Langkah 1.4b dipecah dua.** 1.4b berisi migrasi `0004` dan repository di `rakitra-db`; 1.4c berisi pemuatan key di `rakitrad` (`--key-dir`), penolakan start, dan rotasi saat start. Satu batch rotasi juga dibatasi sekitar 1 MiB nilai, bukan hanya 100 baris, agar tetap dalam anggaran RAM `rakitrad`.
 4. **Penghapusan key dari memori bersifat *best effort*.** Key turunan dibuat langsung di buffer milik pemanggil dan cipher disimpan di heap, sehingga memindahkannya tidak meninggalkan salinan key. Salinan yang dibuat compiler di stack tetap tidak bisa dihapus dengan Rust yang aman.
+
+## Amandemen 1.4c
+
+Review independen langkah 1.4c (PR #37) menghasilkan aturan yang lebih rinci daripada bagian [Pemuatan key di `rakitrad`](#pemuatan-key-di-rakitrad) dan [Rotasi](#rotasi). Aturan ini sudah diterapkan dan menunggu konfirmasi owner. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda. Rinciannya untuk operator ada di [04-security](../04-security.md#memuat-master-key).
+
+1. **Jalur ke key.** `--key-dir` dan `$CREDENTIALS_DIRECTORY` harus path absolut tanpa `..`. Setiap direktori di atasnya harus milik root atau `rakitrad` dan tidak bisa ditulis orang lain, kecuali ber-sticky bit, sama seperti direktori socket. File key dibuka dengan `O_NOFOLLOW | O_NONBLOCK`, lalu diperiksa ulang lewat `fstat`. Dengan begitu link atau FIFO yang ditukar setelah pemeriksaan tidak pernah dibaca.
+2. **Mode file key.** Hanya 0400 atau 0600. Pengecualiannya file root:root bermode 0440 di direktori credential systemd (tepat di bawah `/run/credentials/`). Di tmpfs, systemd memberi `rakitrad` akses baca lewat ACL, dan bit grup menunjukkan *mask* ACL itu.
+3. **Alasan ketiga untuk menolak start: key aktif yang salah.** Untuk setiap key yang dipakai, sampai 3 env var dibuka saat start. Kalau key aktif tidak membuka satu pun, `rakitrad` menolak start, karena nilai baru akan disegel dengan key itu. Kalau key lama yang tidak membuka satu pun, `rakitrad` hanya memberi peringatan. Setelah rotasi, key lama bisa saja hanya menyegel nilai yang rusak, dan nilai itu hanya bisa di-set ulang selama `rakitrad` berjalan.
+4. **Rotasi tidak pernah tertahan oleh satu baris.** Baris yang tidak bisa dibuka atau di-decode dilewati, tetap memakai key lamanya, dan dihitung serta dicatat di log. Batch berjalan dengan cursor `(app_id, name)`. Rotasi hanya dijalankan kalau ada env var di key lama. Rotasi yang terpotong karena shutdown dicatat dengan peringatan.

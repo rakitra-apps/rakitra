@@ -51,6 +51,43 @@ RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environm
 - Secret disuntikkan ke aplikasi native lewat `LoadCredential`/env file 0600 milik user app, bukan lewat argumen command line.
 - Di dalam kode, secret selalu dibungkus `secrecy::SecretString` agar tidak bisa ter-log atau ter-`Debug` secara tidak sengaja.
 
+### Memuat master key
+
+`rakitrad` tidak mau start tanpa master key. Key dibaca dari direktori `--key-dir <DIR>` (path absolut tanpa `..`). Kalau argumen itu tidak ada, `rakitrad` memakai `$CREDENTIALS_DIRECTORY` yang di-set systemd. Kalau keduanya tidak ada, `rakitrad` berhenti dengan status 2.
+
+Di systemd (yang nanti dipasang installer di M6):
+
+```sh
+# Sekali, sebagai root: buat key acak 32 byte, lalu enkripsi ke TPM2 atau host key.
+umask 077
+head -c 32 /dev/urandom > /root/master-1.key
+systemd-creds encrypt --name=master-1.key /root/master-1.key /etc/rakitra/keys/master-1.cred
+# Pindahkan /root/master-1.key ke tempat aman di luar server (lihat di bawah), lalu hapus dari server.
+```
+
+```ini
+# Di unit rakitrad.service
+[Service]
+LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred
+MemorySwapMax=0
+```
+
+Aturan yang diperiksa setiap start:
+
+- Direktori key harus direktori sungguhan (bukan symlink), milik root atau user `rakitrad`, dan tidak bisa ditulis grup atau user lain. Setiap direktori di atasnya juga harus milik root atau `rakitrad` dan tidak bisa ditulis orang lain, kecuali ber-sticky bit seperti `/tmp`. Dengan begitu tidak ada user lain yang bisa menukar direktori atau file key di tengah pembacaan.
+- Setiap file bernama `master-<id>.key` adalah key. Id-nya 1–4294967295 tanpa nol di depan. Nama seperti `master-01.key` ditolak, dan file dengan nama lain diabaikan.
+- File key harus file biasa (bukan symlink), milik root atau `rakitrad`, berisi tepat 32 byte, dan bermode 0400 atau 0600. Bit lain, termasuk exec, setuid, setgid, dan sticky, membuat file ditolak. File juga diperiksa ulang setelah dibuka, sehingga file yang diganti di tengah pembacaan ditolak.
+- Pengecualiannya hanya untuk direktori credential systemd, yaitu `$CREDENTIALS_DIRECTORY` yang berada tepat di bawah `/run/credentials/`. Di sana file milik root dengan grup root boleh bermode 0440. Di tmpfs, systemd memberi `rakitrad` akses baca lewat ACL, dan bit grup menunjukkan *mask* ACL itu. Di direktori `--key-dir`, mode 0440 tetap ditolak, karena tanpa ACL mode itu membuka key ke seluruh grup root. Karena itu, di systemd jangan isi `--key-dir`; biarkan `rakitrad` memakai `$CREDENTIALS_DIRECTORY`.
+- Key dengan id terbesar menjadi key aktif.
+- Kalau `env_vars` memakai key yang tidak dimuat, `rakitrad` menolak start dan menyebut id serta jumlah barisnya. Kembalikan file key yang hilang.
+- Untuk setiap key yang dipakai, sampai 3 env var dibuka saat start. Satu nilai rusak saja tidak membuat key dianggap salah. Kalau tidak satu pun terbuka, penyebabnya biasanya `master-<id>.key` berisi key lain dengan id yang sama, misalnya karena salah salinan dikembalikan. Bisa juga semua nilai yang dicoba diubah di luar Rakitra.
+  - Kalau itu key aktif, `rakitrad` menolak start dan menyebut file key-nya, karena nilai baru akan disegel dengan key yang salah. Kalau file key-nya ternyata benar, artinya nilainya yang rusak. Tambahkan key yang lebih baru supaya key ini menjadi key lama, lalu start lagi dan set ulang env var itu.
+  - Kalau itu key lama, `rakitrad` tetap start dengan peringatan. Setelah rotasi, key lama bisa saja hanya menyegel nilai yang rusak, dan nilai itu hanya bisa di-set ulang selama `rakitrad` berjalan. Membuang key lama hanya aman setelah tidak ada env var yang memakainya.
+
+Rotasi: tambahkan `master-<id terbesar + 1>.key` di samping key lama, lalu restart `rakitrad`. Setelah listening, `rakitrad` menyegel ulang di latar belakang setiap env var yang masih memakai key lama, dan mencatat `re-sealed env vars with the active key` di log. Kalau rotasi berhenti di batasnya, gagal, atau terpotong karena `rakitrad` dihentikan, log berisi peringatan, dan rotasi dilanjutkan saat start berikutnya. Jadi key lama harus tetap ada sampai saat itu. Env var yang nilainya tidak bisa dibuka dilewati, dicatat dengan peringatan `env vars that do not open with their key stay on it`, dan tetap memakai key lama. Env var itu perlu di-set ulang sebelum key lama dibuang.
+
+Simpan salinan setiap key (bukan file `.cred`, yang hanya bisa dibuka di server itu) di tempat terpisah dari backup database. Kalau salinan mentahnya sudah terhapus, `systemd-creds decrypt` di server yang sama masih bisa mengeluarkannya. Tanpa key, env var tidak bisa dipulihkan. Selama env var yang disegel dengan key yang hilang masih ada, `rakitrad` menolak start. Cara membuang env var itu tanpa key belum ada di 1.4c.
+
 ## Supply chain
 
 - Rilis ditandatangani + checksum SHA-256. Workflow `release.yml` membangun binary static musl dari tag di `main`, menulis `SHA256SUMS`, lalu menandatanganinya dengan cosign tanpa kunci (*keyless*): sertifikatnya menyebut workflow dan tag yang membuatnya, jadi tidak ada kunci privat yang perlu dijaga. Cara memeriksa rilis `vX.Y.Z` (cosign ≥ 2.4):

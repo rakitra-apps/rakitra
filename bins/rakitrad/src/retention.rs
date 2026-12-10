@@ -85,7 +85,7 @@ pub(crate) fn report_backup_problems(problems: &[DbError]) {
 }
 
 /// `error` and its sources, as `a: b: c`.
-fn chain(error: &DbError) -> String {
+pub(crate) fn chain(error: &DbError) -> String {
     let mut text = error.to_string();
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {

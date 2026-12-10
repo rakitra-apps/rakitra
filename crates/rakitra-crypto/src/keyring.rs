@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{self, Read};
 use std::num::NonZeroU32;
 
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305};
@@ -9,7 +10,7 @@ use hkdf::Hkdf;
 use rakitra_core::failpoint;
 use secrecy::{ExposeSecret, SecretBox};
 use sha2::Sha256;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::CryptoError;
 
@@ -72,6 +73,39 @@ impl MasterKey {
                 key.copy_from_slice(bytes);
             }),
         })
+    }
+
+    /// The key numbered `id` that `reader` holds: exactly 32 bytes, such as
+    /// a key file. The bytes only pass through buffers that are wiped.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::KeyLength`] unless `reader` holds exactly 32 bytes,
+    /// [`CryptoError::WeakKey`] when they are all zeros, and
+    /// [`CryptoError::Read`] when reading fails.
+    pub fn from_reader(id: KeyId, reader: &mut impl Read) -> Result<Self, CryptoError> {
+        let mut bytes = Zeroizing::new([0_u8; MASTER_KEY_LEN]);
+        reader
+            .read_exact(bytes.as_mut_slice())
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::UnexpectedEof => CryptoError::KeyLength,
+                _ => CryptoError::Read(error),
+            })?;
+        // Nothing may follow the key. A read cut short by a signal is tried
+        // again, as read_exact does.
+        let mut more = [0_u8; 1];
+        let extra = loop {
+            match reader.read(&mut more) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                other => break other,
+            }
+        };
+        more.zeroize();
+        match extra {
+            Ok(0) => Self::from_bytes(id, bytes.as_slice()),
+            Ok(_) => Err(CryptoError::KeyLength),
+            Err(error) => Err(CryptoError::Read(error)),
+        }
     }
 
     /// A new key numbered `id`, from the system's random source.
@@ -254,6 +288,87 @@ pub(crate) mod tests {
         assert_ne!(a.expose_secret(), b.expose_secret());
         assert_ne!(a.expose_secret(), &[0; 32]);
         assert_eq!((a.id(), b.id()), (id(1), id(2)));
+    }
+
+    #[test]
+    fn a_key_is_read_from_exactly_32_bytes_and_nothing_more() {
+        let bytes: Vec<u8> = (1..=32).collect();
+
+        let key = MasterKey::from_reader(id(4), &mut bytes.as_slice()).unwrap();
+
+        assert_eq!(key.expose_secret().as_slice(), bytes.as_slice());
+        assert_eq!(key.id(), id(4));
+        for len in [0, 1, 31, 33, 64] {
+            let data = vec![7; len];
+            let error = MasterKey::from_reader(id(1), &mut data.as_slice()).unwrap_err();
+            assert!(matches!(error, CryptoError::KeyLength), "{len}: {error:?}");
+        }
+        let zeros = MasterKey::from_reader(id(1), &mut [0_u8; 32].as_slice()).unwrap_err();
+        assert!(matches!(zeros, CryptoError::WeakKey), "{zeros:?}");
+    }
+
+    /// Gives `data` one byte at a time, each after a read cut short by a
+    /// signal; then the end, or an error when `fails`. Reading on after
+    /// that error is a bug, and panics rather than loop for ever.
+    struct Interrupted {
+        data: Vec<u8>,
+        cut: bool,
+        fails: bool,
+        failed: bool,
+    }
+
+    impl Interrupted {
+        fn new(data: Vec<u8>, fails: bool) -> Self {
+            Self {
+                data,
+                cut: false,
+                fails,
+                failed: false,
+            }
+        }
+    }
+
+    impl Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.failed, "read again after a failed read");
+            self.cut = !self.cut;
+            if self.cut {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.data.is_empty() && self.fails {
+                self.failed = true;
+                return Err(io::Error::other("disk gone"));
+            }
+            if self.data.is_empty() || buf.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.data.remove(0);
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_read_cut_short_by_a_signal_is_tried_again() {
+        let key = MasterKey::from_reader(id(1), &mut Interrupted::new(vec![5; 32], false)).unwrap();
+        let long =
+            MasterKey::from_reader(id(1), &mut Interrupted::new(vec![5; 33], false)).unwrap_err();
+
+        assert_eq!(key.expose_secret().as_slice(), [5; 32].as_slice());
+        assert!(matches!(long, CryptoError::KeyLength), "{long:?}");
+    }
+
+    #[test]
+    fn a_failing_read_is_reported_with_its_cause() {
+        // Before any byte, in the middle of the key, and right after it.
+        for good in [0, 10, 32] {
+            let error = MasterKey::from_reader(id(1), &mut Interrupted::new(vec![1; good], true))
+                .unwrap_err();
+
+            assert!(matches!(error, CryptoError::Read(_)), "{good}: {error:?}");
+            assert_eq!(error.to_string(), "reading an encryption key failed");
+            let source = std::error::Error::source(&error).unwrap().to_string();
+            assert_eq!(source, "disk gone");
+        }
     }
 
     #[test]

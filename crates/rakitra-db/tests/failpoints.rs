@@ -279,7 +279,7 @@ fn a_rotation_that_cannot_reseal_changes_nothing() {
 
         let error = {
             let _armed = failpoint::arm("crypto.random");
-            database.rekey_env(&actor, &rotated).await.unwrap_err()
+            database.rekey_env(&rotated).await.unwrap_err()
         };
 
         assert_random(&error);
