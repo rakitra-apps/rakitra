@@ -45,14 +45,16 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **1.1** ✅ Model domain di `rakitra-core`: newtype tervalidasi untuk nama project/app, hostname (IDNA, tanpa wildcard kecuali DNS-01), port (20000–29999), path rilis, nama env var, ukuran memori/CPU. Parse sekali di batas sistem, property test + fuzz target.
   - **1.1a** (#26): nama project/environment/app, hostname, dan wildcard ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)). Hanya ASCII: input Unicode ditolak dengan petunjuk punycode, tanpa dependensi IDNA (keputusan owner 2026-12-10).
   - **1.1b** (#27): port, path di dalam rilis, nama env var, memori, dan CPU, plus fuzz target `core_domain` untuk semua tipe di atas. Path juga menolak semua karakter kontrol, bukan hanya NUL.
-- [ ] **1.2** Migrasi `0002`: `users`, `credentials`, `sessions`, `projects`, `environments`, `apps`, `deployments`, `releases`, `domains`, `certificates`, `env_vars`, `servers`. Semua `STRICT` dengan `CHECK` yang cocok dengan validasi Rust. Repository + test migrasi dari `0001`.
+- [ ] **1.2** 🔄 Migrasi `0002`: `servers`, `projects`, `environments`, `apps`, `domains`. Semua `STRICT` dengan `CHECK` yang cocok dengan validasi Rust. Repository + test migrasi dari `0001`. Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri (keputusan owner 2026-12-10): `env_vars` di 1.4, `users`/`credentials`/`sessions` di 2.1–2.2, `deployments`/`releases` di 3.3, `certificates` di 5.3.
+  - **1.2a** (#28): ID baru (`ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`), `ServerName`, migrasi `0002` ([skema](../08-data.md#migrasi-0002-workload)), penghapusan `RESTRICT`, dan test bahwa `CHECK` SQL dan tipe Rust memberi jawaban yang sama.
+  - **1.2b**: repository (buat, baca, daftar, hapus) dengan audit log.
 - [ ] **1.3** 📝 Retensi `audit_log` dan backup pra-migrasi (ditunda dari fase 0, [08-data](../08-data.md#migrasi)): penghapusan hanya untuk entri di atas batas umur dan tercatat di log itu sendiri.
-- [ ] **1.4** 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key.
+- [ ] **1.4** 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
 
 ## M2 · Autentikasi & API
 
-- [ ] **2.1** 🔒 📦 Crate `rakitra-auth`: password Argon2id (parameter disesuaikan dengan RAM 512 MB), TOTP + recovery codes, pembanding waktu-konstan, respons login gagal identik untuk user ada/tidak ada.
-- [ ] **2.2** 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif.
+- [ ] **2.1** 🔒 📦 Crate `rakitra-auth`: password Argon2id (parameter disesuaikan dengan RAM 512 MB), TOTP + recovery codes, pembanding waktu-konstan, respons login gagal identik untuk user ada/tidak ada. Termasuk migrasi tabel `users` dan `credentials`.
+- [ ] **2.2** 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
 - [ ] **2.3** 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya.
 - [ ] **2.4** 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root.
 - [ ] **2.5** Endpoint API: auth, users (admin pertama), projects, apps, deployments, domains, env, audit. OpenAPI digenerate, error konsisten, batas ukuran body.
@@ -61,7 +63,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 - [ ] **3.1** 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart/status service, tulis env file `0600`. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru.
 - [ ] **3.2** 📝 📦 Crate `rakitra-runtime`: trait `ServiceManager` + implementasi systemd. Unit digenerate dengan semua direktif hardening di [02-runtime](../02-runtime.md#native-systemd-atau-openrc), `MemoryMax`/`CPUQuota`/`TasksMax`, `SocketBindAllow`. ADR: kontrol systemd lewat D-Bus (`zbus`) atau `systemctl` tanpa shell.
-- [ ] **3.3** Layout rilis `/var/lib/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start.
+- [ ] **3.3** Layout rilis `/var/lib/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start. Termasuk migrasi tabel `deployments` dan `releases` (state machine deploy dan port per instance).
 - [ ] **3.4** 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/var/lib/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build.
 - [ ] **3.5** 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran).
 - [ ] **3.6** 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang.
@@ -77,7 +79,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 - [ ] **5.1** 🔒 📦 Binary `rakitra-proxy`: hyper HTTP/1.1 + HTTP/2 + WebSocket, routing host + path prefix, config dari `rakitrad` lewat `/run/rakitra/proxy/proxy.sock`, *last known good config* di disk, reload atomik. Gate anggaran ≤ 15 MB RAM.
 - [ ] **5.2** 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser + test h2spec.
-- [ ] **5.3** 🔒 📦 TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default.
+- [ ] **5.3** 🔒 📦 TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default. Termasuk migrasi tabel `certificates`.
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.

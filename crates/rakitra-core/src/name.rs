@@ -149,6 +149,13 @@ define_name! {
 }
 
 define_name! {
+    /// The name of a server: the main server or a worker.
+    ServerName,
+    max = 63,
+    expecting = "a server name"
+}
+
+define_name! {
     /// The name of an app.
     ///
     /// At most 29 characters, because the app runs as the Linux user
@@ -205,6 +212,27 @@ mod tests {
         );
         let environment_back: EnvironmentName = serde_json::from_str("\"production\"").unwrap();
         assert_eq!(environment_back, environment);
+
+        let server: ServerName = "worker-a".parse().unwrap();
+        assert_eq!(server.as_str(), "worker-a");
+        assert_eq!(AsRef::<str>::as_ref(&server), "worker-a");
+        assert_eq!(server.to_string(), "worker-a");
+        assert_eq!(format!("{server:?}"), "ServerName(\"worker-a\")");
+        assert_eq!(serde_json::to_string(&server).unwrap(), "\"worker-a\"");
+        assert_eq!(
+            serde_json::from_str::<ServerName>("\"worker-a\"").unwrap(),
+            server
+        );
+        assert_eq!(
+            serde_json::from_str::<ServerName>("1")
+                .unwrap_err()
+                .to_string(),
+            "invalid type: integer `1`, expected a server name at line 1 column 1"
+        );
+        assert_eq!(
+            "a".repeat(64).parse::<ServerName>(),
+            Err(ParseNameError::TooLong { max: 63 })
+        );
     }
 
     #[test]
@@ -212,6 +240,7 @@ mod tests {
         assert_eq!(AppName::MAX_LEN, 29);
         assert_eq!(ProjectName::MAX_LEN, 63);
         assert_eq!(EnvironmentName::MAX_LEN, 63);
+        assert_eq!(ServerName::MAX_LEN, 63);
         // `rk-` and the app name fit a Linux user name.
         assert!("rk-".len().checked_add(AppName::MAX_LEN) <= Some(32));
     }

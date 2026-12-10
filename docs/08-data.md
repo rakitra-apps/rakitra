@@ -48,6 +48,22 @@ ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserI
 - Trigger menolak semua pernyataan baris yang mengubah atau menghapus entri `audit_log`: `UPDATE` dan `DELETE`, termasuk penghapusan tersirat dari `INSERT OR REPLACE` dan `UPDATE OR REPLACE` (karena `recursive_triggers=ON`). Pernyataan skema (`DROP TABLE`, `DROP TRIGGER`, `ALTER TABLE`) tidak dicegah trigger; hanya migrasi yang menjalankannya. Trigger ini melindungi dari bug dan query yang salah, bukan dari proses yang punya akses langsung ke file database.
 - Retensi `audit_log` (fase 1) butuh desain tersendiri, karena trigger saat ini menolak setiap `DELETE`. Misalnya: migrasi baru yang mengganti trigger dengan aturan yang hanya mengizinkan penghapusan entri di atas batas umur dan mencatat penghapusan itu di log.
 
+### Migrasi 0002 (workload)
+
+| Tabel | Kolom | Aturan |
+|---|---|---|
+| `servers` | `id`, `name`, `role`, `created_at` | `name` unik. `role` berisi `main` atau `worker`, dan paling banyak ada satu `main` (unique index parsial). |
+| `projects` | `id`, `name`, `created_at` | `name` unik di seluruh instalasi. |
+| `environments` | `id`, `project_id`, `name`, `created_at` | `name` unik per project. |
+| `apps` | `id`, `environment_id`, `server_id`, `name`, `memory_bytes`, `cpu_percent`, `created_at` | `name` unik di seluruh instalasi, karena app berjalan sebagai user Linux `rk-<app>` di server mana pun. Batas memori dan CPU boleh `NULL` (tanpa batas sendiri). |
+| `domains` | `id`, `app_id`, `host`, `wildcard`, `created_at` | `host` berisi hostname kanonik. Untuk wildcard, `host` berisi hostname di bawah `*.` dan `wildcard` bernilai 1. Pasangan `(host, wildcard)` unik, jadi satu host hanya milik satu app. Hostname persis dan wildcard di atasnya boleh ada bersamaan; yang persis menang saat routing. |
+
+- Setiap `CHECK` menuliskan aturan yang sama dengan tipe di `rakitra-core` ([aturan nama dan nilai](06-interfaces.md#aturan-nama-dan-nilai)): ID UUIDv7 kanonik, nama, hostname, batas memori, dan CPU. Jadi database tetap menolak nilai yang salah walaupun ada bug di Rust. Test mencoba nilai yang sama ke keduanya, termasuk lewat property test, dan memastikan jawabannya sama. Test dijalankan di koneksi writer yang sudah di-hardening, sehingga `CHECK` terbukti berjalan dengan `trusted_schema=OFF`.
+- `length(x) = length(CAST(x AS BLOB))` di `CHECK` berarti ASCII tanpa NUL: `length()` menghitung karakter sampai NUL pertama, sedangkan panjang blob menghitung setiap byte.
+- Penghapusan selalu `RESTRICT`: project yang masih punya environment, environment yang masih punya app, server yang masih menjalankan app, dan app yang masih punya domain tidak bisa dihapus. Tidak ada yang terhapus berantai.
+- Port app belum disimpan. Port milik instance yang sedang berjalan, dan ikut tabel deploy di langkah 3.3.
+- Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri ([rencana Fase 1](roadmap/fase-1.md#m1--domain-data-dan-crypto)).
+
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
 
 ## Backup

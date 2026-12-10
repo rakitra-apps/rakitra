@@ -19,6 +19,8 @@ mod error;
 mod files;
 mod migrate;
 mod model;
+#[cfg(test)]
+mod schema_tests;
 mod sql;
 
 pub use database::{Database, MAX_AUDIT_PAGE};
