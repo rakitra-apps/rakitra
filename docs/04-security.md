@@ -58,8 +58,11 @@ RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environm
 Di systemd (yang nanti dipasang installer di M6):
 
 ```sh
-# Sekali, sebagai root: buat key acak 32 byte lalu enkripsi ke TPM2 atau host key.
-head -c 32 /dev/urandom | systemd-creds encrypt --name=master-1.key - /etc/rakitra/keys/master-1.cred
+# Sekali, sebagai root: buat key acak 32 byte, lalu enkripsi ke TPM2 atau host key.
+umask 077
+head -c 32 /dev/urandom > /root/master-1.key
+systemd-creds encrypt --name=master-1.key /root/master-1.key /etc/rakitra/keys/master-1.cred
+# Pindahkan /root/master-1.key ke tempat aman di luar server (lihat di bawah), lalu hapus dari server.
 ```
 
 ```ini
@@ -83,7 +86,7 @@ Aturan yang diperiksa setiap start:
 
 Rotasi: tambahkan `master-<id terbesar + 1>.key` di samping key lama, lalu restart `rakitrad`. Setelah listening, `rakitrad` menyegel ulang di latar belakang setiap env var yang masih memakai key lama, dan mencatat `re-sealed env vars with the active key` di log. Kalau rotasi berhenti di batasnya, gagal, atau terpotong karena `rakitrad` dihentikan, log berisi peringatan, dan rotasi dilanjutkan saat start berikutnya. Jadi key lama harus tetap ada sampai saat itu. Env var yang nilainya tidak bisa dibuka dilewati, dicatat dengan peringatan `env vars that do not open with their key stay on it`, dan tetap memakai key lama. Env var itu perlu di-set ulang sebelum key lama dibuang.
 
-Simpan salinan setiap key (bukan file `.cred`, yang hanya bisa dibuka di server itu) di tempat terpisah dari backup database. Tanpa key, env var tidak bisa dipulihkan.
+Simpan salinan setiap key (bukan file `.cred`, yang hanya bisa dibuka di server itu) di tempat terpisah dari backup database. Kalau salinan mentahnya sudah terhapus, `systemd-creds decrypt` di server yang sama masih bisa mengeluarkannya. Tanpa key, env var tidak bisa dipulihkan. Selama env var yang disegel dengan key yang hilang masih ada, `rakitrad` menolak start. Cara membuang env var itu tanpa key belum ada di 1.4c.
 
 ## Supply chain
 

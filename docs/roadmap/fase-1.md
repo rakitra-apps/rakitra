@@ -56,6 +56,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - ADR [0008](../adr/0008-secret-encryption.md) diterima (2026-12-11): XChaCha20-Poly1305 dengan AAD terikat ke app + nama, HKDF-SHA256 per tujuan, key dari systemd credential (`LoadCredentialEncrypted`), rotasi dengan key id di header, dan 6 dependensi langsung RustCrypto/iqlusion.
   - **1.4a** (#34): crate `rakitra-crypto` (`MasterKey`, `Keyring` dengan key aktif dan key lama, `seal_env`/`open_env` format v1, error tanpa isi secret), failpoint untuk sumber acak, HKDF, dan enkripsi, serta fuzz target `crypto_env`.
   - **1.4b** (#36): migrasi `0004` (`env_vars`: `CHECK` bentuk nilai tersegel dan key id, paling banyak 256 per app, baris tidak bisa pindah app/nama, `RESTRICT`), repository set/baca/daftar/hapus dengan audit tanpa nilai, jumlah baris per key, dan rotasi `rekey_env` per batch ([env var](../08-data.md#env-var-migrasi-0004)).
+  - [Amandemen kedua ADR 0008](../adr/0008-secret-encryption.md#amandemen-14c) (aturan jalur dan mode file key, penolakan start untuk key aktif yang salah, rotasi yang melewati baris rusak) diterapkan di 1.4c dan menunggu konfirmasi owner.
   - **1.4c** (#37): `rakitrad --key-dir` (default `$CREDENTIALS_DIRECTORY`), pemeriksaan direktori dan file key, start ditolak tanpa key atau saat key yang dipakai tabel hilang, dan rotasi saat start ([memuat master key](../04-security.md#memuat-master-key)).
 
 ## M2 · Autentikasi & API
