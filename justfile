@@ -57,14 +57,16 @@ mutants-all:
 
 # Every fuzz target builds (docs/dev/testing.md#fuzzing). fuzz/ pins its
 # own nightly; debug assertions stay on, as rakitrad's fuzzing feature needs.
+# The target is the host's: cargo-fuzz otherwise builds for whatever it was
+# itself built for, and a musl cargo-fuzz cannot use the address sanitizer.
 fuzz-build:
-    cd fuzz && cargo fuzz build --debug-assertions
+    cd fuzz && cargo fuzz build --debug-assertions --target "$(rustc -vV | sed -n 's/^host: //p')"
 
 # One fuzz target for `seconds`. New inputs go to a corpus under target/, so
 # the seeds in fuzz/corpus stay the ones chosen on purpose.
 fuzz target seconds="300":
     mkdir -p target/fuzz-corpus/{{target}}
-    cd fuzz && cargo fuzz run --debug-assertions {{target}} ../target/fuzz-corpus/{{target}} corpus/{{target}} -- -max_total_time={{seconds}}
+    cd fuzz && cargo fuzz run --debug-assertions --target "$(rustc -vV | sed -n 's/^host: //p')" {{target}} ../target/fuzz-corpus/{{target}} corpus/{{target}} -- -max_total_time={{seconds}}
 
 # Licences, advisories, bans, sources, for the workspace and fuzz/. And
 # rakitra-testkit stays a dev-dependency: nothing may need it to build.
