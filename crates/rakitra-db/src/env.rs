@@ -77,25 +77,54 @@ fn stored_key_id(stored: i64) -> Result<KeyId, DbError> {
         })
 }
 
-/// A row to re-seal: where it is, the sealed value read and its nonce,
-/// which tells whether the row still holds that value when it is written.
+/// A row to re-seal or to sample: where it is, as stored, the sealed value
+/// read and its nonce, which tells whether the row still holds that value
+/// when it is written. The app id and name stay as stored, so a row
+/// changed outside Rakitra so that they no longer decode is still found
+/// and passed, never a reason to stop.
 struct Stale {
-    app_id: AppId,
-    name: EnvVarName,
+    app_id: String,
+    name: String,
     sealed: Vec<u8>,
     nonce: Vec<u8>,
 }
 
-/// Decodes a row of `ENV_STALE`.
-fn stale(
-    (app_id, name, sealed, nonce): (String, String, Vec<u8>, Vec<u8>),
-) -> Result<Stale, DbError> {
-    Ok(Stale {
-        app_id: parse(&app_id, "env var app id")?,
-        name: parse(&name, "env var name")?,
+impl Stale {
+    /// The row's app, name and opened value, or `None` when any of them
+    /// does not decode or open.
+    fn open(&self, keyring: &Keyring) -> Option<(AppId, EnvVarName, SecretString)> {
+        let app_id: AppId = self.app_id.parse().ok()?;
+        let name: EnvVarName = self.name.parse().ok()?;
+        let value = keyring.open_env(app_id, &name, &self.sealed).ok()?;
+        Some((app_id, name, value))
+    }
+}
+
+/// The columns of `ENV_STALE`.
+type StaleRow = (String, String, Vec<u8>, Vec<u8>);
+
+impl From<StaleRow> for Stale {
+    fn from((app_id, name, sealed, nonce): StaleRow) -> Self {
+        Self {
+            app_id,
+            name,
+            sealed,
+            nonce,
+        }
+    }
+}
+
+/// Reads a row of `ENV_KEY_SAMPLES`: its key, and the row (no nonce).
+fn sample(
+    (app_id, name, key_id, sealed): (String, String, i64, Vec<u8>),
+) -> Result<(KeyId, Stale), DbError> {
+    let row = Stale {
+        app_id,
+        name,
         sealed,
-        nonce,
-    })
+        nonce: Vec::new(),
+    };
+    Ok((stored_key_id(key_id)?, row))
 }
 
 /// What a rotation did.
@@ -103,10 +132,14 @@ fn stale(
 pub struct Rekeyed {
     /// Rows re-sealed with the active key.
     pub resealed: usize,
-    /// Whether it stopped because no row was left on another key. `false`
-    /// means it reached its batch limit and rows may be left: run it again,
-    /// and never throw a key away before [`Database::env_key_counts`] stops
-    /// listing it.
+    /// Rows left on their old key because their value did not open
+    /// (changed outside Rakitra, or its key missing or wrong). They keep
+    /// that key in use, so it must not be thrown away.
+    pub unopened: usize,
+    /// Whether it went through every row on another key. `false` means it
+    /// reached its batch limit and rows may be left: run it again, and never
+    /// throw a key away before [`Database::env_key_counts`] stops listing
+    /// it.
     pub complete: bool,
 }
 
@@ -283,72 +316,108 @@ impl Database {
         .await
     }
 
-    /// Re-seals with the keyring's active key every env var sealed with
-    /// another key. Each batch (100 rows or about 1 MiB of values, whichever
-    /// comes first) is one transaction with an `env.rekey` audit event that
-    /// gives the count and the key, never names or values. A value set or
-    /// deleted while this runs is kept as it is, not overwritten with the
-    /// older one.
+    /// The keys, lowest id first, that open none of the env vars sampled
+    /// for them. For each key that seals any env var, up to three of them
+    /// are opened with `keyring` and dropped at once, so one value changed
+    /// outside Rakitra does not condemn a good key. A key missing from the
+    /// keyring is listed, and so is a key held under the right id but with
+    /// other bytes, such as a wrong key file restored: better found at
+    /// start than at the next deploy.
     ///
     /// # Errors
     ///
-    /// [`DbError::Crypto`] when a value cannot be opened (a key missing
-    /// from the keyring, or a value changed outside Rakitra); batches
+    /// [`DbError::Corrupt`] for a key id out of range, and the errors of
+    /// reading. A row whose app id, name or value does not decode counts
+    /// as one that does not open.
+    pub async fn env_keys_that_fail(&self, keyring: &Keyring) -> Result<Vec<KeyId>, DbError> {
+        let samples = self
+            .read(|conn| rows(conn, sql::ENV_KEY_SAMPLES, [], sample))
+            .await?;
+        // Samples come by key: (key, whether any of its samples opened).
+        let mut keys: Vec<(KeyId, bool)> = Vec::new();
+        for (key, row) in samples {
+            let opened = row.open(keyring).is_some();
+            match keys.last_mut() {
+                Some((last, any)) if *last == key => *any |= opened,
+                _ => keys.push((key, opened)),
+            }
+        }
+        Ok(keys
+            .into_iter()
+            .filter_map(|(key, any)| (!any).then_some(key))
+            .collect())
+    }
+
+    /// Re-seals with the keyring's active key every env var sealed with
+    /// another key. Each batch (100 rows or about 1 MiB of values, whichever
+    /// comes first) is one transaction with an `env.rekey` audit event
+    /// (actor `rakitrad`, source `rotation`) that gives the count and the
+    /// key, never names or values. A value set or deleted while this runs
+    /// is kept as it is, not overwritten with the older one. A row that
+    /// does not open (a key missing from the keyring, or a value, app id or
+    /// name changed outside Rakitra) is left as it is and counted in
+    /// [`Rekeyed::unopened`], so one bad row never holds back the rest.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Crypto`] when a value cannot be sealed again; batches
     /// already done stay done. Also the errors of reading and writing.
-    pub async fn rekey_env(&self, actor: &Actor, keyring: &Keyring) -> Result<Rekeyed, DbError> {
-        self.rekey_env_in(
-            actor,
-            keyring,
-            (REKEY_BATCH, REKEY_BATCH_BYTES),
-            MAX_REKEY_BATCHES,
-        )
-        .await
+    pub async fn rekey_env(&self, keyring: &Keyring) -> Result<Rekeyed, DbError> {
+        self.rekey_env_in(keyring, (REKEY_BATCH, REKEY_BATCH_BYTES), MAX_REKEY_BATCHES)
+            .await
     }
 
     /// [`Self::rekey_env`] with batches of at most `rows` rows and about
     /// `bytes` bytes, and at most `max_batches` of them.
     pub(crate) async fn rekey_env_in(
         &self,
-        actor: &Actor,
         keyring: &Keyring,
         (rows_per_batch, bytes): (usize, i64),
         max_batches: usize,
     ) -> Result<Rekeyed, DbError> {
         let active = keyring.active();
         let limit = i64::try_from(rows_per_batch).unwrap_or(i64::MAX);
-        let mut resealed: usize = 0;
+        let (mut resealed, mut unopened): (usize, usize) = (0, 0);
+        // The last row looked at; an app id is never empty, so this comes
+        // before every row.
+        let mut after = (String::new(), String::new());
         for _ in 0..max_batches {
+            let cursor = after.clone();
             let found = self
                 .read(move |conn| {
                     rows(
                         conn,
                         sql::ENV_STALE,
-                        params![active.get(), limit, bytes],
-                        stale,
+                        params![active.get(), limit, bytes, cursor.0, cursor.1],
+                        |row: StaleRow| Ok(Stale::from(row)),
                     )
                 })
                 .await?;
-            if found.is_empty() {
+            let Some(last) = found.last() else {
                 return Ok(Rekeyed {
                     resealed,
+                    unopened,
                     complete: true,
                 });
-            }
+            };
+            after = (last.app_id.clone(), last.name.clone());
             let mut batch = Vec::with_capacity(found.len());
             for row in found {
-                let value = keyring.open_env(row.app_id, &row.name, &row.sealed)?;
-                let sealed = keyring.seal_env(row.app_id, &row.name, &value)?;
-                batch.push((
-                    row.app_id.to_string(),
-                    row.name.to_string(),
-                    row.nonce,
-                    sealed,
-                ));
+                let Some((app_id, name, value)) = row.open(keyring) else {
+                    unopened = unopened.saturating_add(1);
+                    continue;
+                };
+                let sealed = keyring.seal_env(app_id, &name, &value)?;
+                // Written back where it was read, as stored.
+                batch.push((row.app_id, row.name, row.nonce, sealed));
                 // Up to 64 KiB of AEAD each way per row: give other tasks
                 // on this thread a turn.
                 tokio::task::yield_now().await;
             }
-            let (actor, now) = (actor.clone(), now_unix_ms());
+            if batch.is_empty() {
+                continue;
+            }
+            let now = now_unix_ms();
             let changed = self
                 .write(move |conn| {
                     let tx = conn.transaction()?;
@@ -361,7 +430,7 @@ impl Database {
                         .sum::<Result<usize, _>>()?;
                     if let Some(target) = rekey_target(changed, active) {
                         let id = AuditEventId::generate().to_string();
-                        let event = params![id, now, actor.name, "env.rekey", target, actor.source];
+                        let event = params![id, now, "rakitrad", "env.rekey", target, "rotation"];
                         tx.execute(sql::APPEND_AUDIT, event)?;
                     }
                     tx.commit()?;
@@ -370,9 +439,22 @@ impl Database {
                 .await?;
             resealed = resealed.saturating_add(changed);
         }
+        // The last batch allowed may have taken the last rows: look for one
+        // more before saying rows are left.
+        let left = self
+            .read(move |conn| {
+                rows(
+                    conn,
+                    sql::ENV_STALE,
+                    params![active.get(), 1, bytes, after.0, after.1],
+                    |row: StaleRow| Ok(Stale::from(row)),
+                )
+            })
+            .await?;
         Ok(Rekeyed {
             resealed,
-            complete: false,
+            unopened,
+            complete: left.is_empty(),
         })
     }
 }

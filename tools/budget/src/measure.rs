@@ -2,9 +2,9 @@
 //! and stops it.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, Permissions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -205,9 +205,28 @@ pub(crate) fn helper(
     })
 }
 
-/// Runs `program args… --data-dir … --socket-dir …` with a fresh database,
-/// waits up to `patience` for it to listen, and measures it. The socket
-/// directory is `socket_dir`, or a new one in a private temporary directory.
+/// Makes `parent/keys`, private, holding one throwaway encryption key,
+/// `master-1.key`: rakitrad does not start without a key, and the database
+/// it measures is fresh, so no secret is ever sealed with this one.
+fn key_dir(parent: &Path) -> Result<PathBuf, Fault> {
+    let dir = parent.join("keys");
+    fs::create_dir(&dir).map_err(Fault::io("creating the key directory"))?;
+    fs::set_permissions(&dir, Permissions::from_mode(0o700))
+        .map_err(Fault::io("making the key directory private"))?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(dir.join("master-1.key"))
+        .and_then(|mut file| file.write_all(&[0x5a; 32]))
+        .map_err(Fault::io("writing the encryption key"))?;
+    Ok(dir)
+}
+
+/// Runs `program args… --data-dir … --socket-dir … --key-dir …` with a fresh
+/// database and a throwaway key, waits up to `patience` for it to listen,
+/// and measures it. The socket directory is `socket_dir`, or a new one in a
+/// private temporary directory.
 pub(crate) fn rakitrad(
     program: &OsStr,
     args: &[OsString],
@@ -216,6 +235,7 @@ pub(crate) fn rakitrad(
 ) -> Result<Measurement, Fault> {
     let parent = private_parent()?;
     let dir = socket_dir.unwrap_or_else(|| parent.path().join("rakitrad"));
+    let keys = key_dir(parent.path())?;
     let (running, size) = start(
         program,
         Command::new(program)
@@ -223,7 +243,9 @@ pub(crate) fn rakitrad(
             .arg("--data-dir")
             .arg(parent.path().join("data"))
             .arg("--socket-dir")
-            .arg(&dir),
+            .arg(&dir)
+            .arg("--key-dir")
+            .arg(&keys),
         RAKITRAD_READY,
         patience,
     )?;

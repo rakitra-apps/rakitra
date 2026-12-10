@@ -668,7 +668,9 @@ name = "rakitra-db"
 version = "0.1.0"
 dependencies = [
  "rakitra-core",
+ "rakitra-crypto",
  "rusqlite",
+ "secrecy",
  "thiserror",
  "tokio",
 ]
@@ -723,6 +725,7 @@ dependencies = [
  "hyper-util",
  "rakitra-api",
  "rakitra-core",
+ "rakitra-crypto",
  "rakitra-db",
  "rakitra-ipc",
  "serde",

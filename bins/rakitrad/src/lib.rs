@@ -1,7 +1,8 @@
 //! `rakitrad`: Rakitra's control plane.
 //!
-//! It opens the database, keeps the audit log within its retention
-//! (ADR 0007), and serves the local API (ADR 0004) on a Unix socket that
+//! It loads the master keys that seal env vars (ADR 0008), opens the
+//! database, keeps the audit log within its retention (ADR 0007), and
+//! serves the local API (ADR 0004) on a Unix socket that
 //! only rakitrad's own user and root may use. There is no TCP
 //! listener. rakitrad refuses to run as root: the privileged work belongs
 //! to `rakitra-helper`.
@@ -17,8 +18,10 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
+use clap::error::ErrorKind;
 use clap::{Arg, ArgMatches, Command, value_parser};
 use rakitra_core::failpoint;
+use rakitra_crypto::Keyring;
 use rakitra_db::{AuditRetention, Database};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
@@ -27,6 +30,7 @@ mod api;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
+mod keys;
 mod retention;
 mod server;
 mod socket;
@@ -36,6 +40,7 @@ mod socket;
 #[cfg(all(feature = "fuzzing", not(debug_assertions)))]
 compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
 
+use keys::KeyDir;
 use socket::{ROOT_UID, SocketDir};
 
 /// Where the database lives unless `--data-dir` says otherwise.
@@ -78,6 +83,8 @@ struct Config {
     socket_dir: SocketDir,
     /// How long the audit log keeps an event.
     audit_retention: AuditRetention,
+    /// The directory that holds `master-<id>.key`.
+    key_dir: KeyDir,
 }
 
 fn command() -> Command {
@@ -108,25 +115,56 @@ fn command() -> Command {
                 .default_value("365")
                 .value_parser(|text: &str| text.parse::<AuditRetention>()),
         )
+        .arg(
+            Arg::new("key-dir")
+                .long("key-dir")
+                .value_name("DIR")
+                .help(
+                    "directory of master-<id>.key files: absolute, without . or ..; \
+                     defaults to $CREDENTIALS_DIRECTORY, set by systemd's LoadCredentialEncrypted=",
+                )
+                .value_parser(|text: &str| KeyDir::given(Path::new(text))),
+        )
 }
 
-/// Reads the settings from command-line arguments (without the program name).
+/// Reads the settings from command-line arguments (without the program
+/// name). `credentials` is `$CREDENTIALS_DIRECTORY`, the key directory
+/// when `--key-dir` is not given.
 ///
 /// # Errors
 ///
-/// clap's error for unknown or malformed arguments, and for `--help` and
-/// `--version`, which clap reports as errors that print and exit
-/// successfully.
-fn parse_args<I>(args: I) -> Result<Config, clap::Error>
+/// clap's error for unknown or malformed arguments, for no key directory,
+/// and for `--help` and `--version`, which clap reports as errors that
+/// print and exit successfully.
+fn parse_args<I>(args: I, credentials: Option<OsString>) -> Result<Config, clap::Error>
 where
     I: IntoIterator<Item = OsString>,
 {
     let matches =
         command().try_get_matches_from(std::iter::once(OsString::from("rakitrad")).chain(args))?;
-    Ok(config_from(&matches))
+    let key_dir = match (matches.get_one::<KeyDir>("key-dir"), credentials) {
+        (Some(dir), _) => dir.clone(),
+        (None, Some(dir)) => KeyDir::systemd(Path::new(&dir)).map_err(|problem| {
+            command().error(
+                ErrorKind::ValueValidation,
+                format!(
+                    "$CREDENTIALS_DIRECTORY ({}) {problem}",
+                    Path::new(&dir).display()
+                ),
+            )
+        })?,
+        (None, None) => {
+            return Err(command().error(
+                ErrorKind::MissingRequiredArgument,
+                "no key directory: give --key-dir <DIR>, or start rakitrad from systemd \
+                 with LoadCredentialEncrypted=, which sets $CREDENTIALS_DIRECTORY",
+            ));
+        }
+    };
+    Ok(config_from(&matches, key_dir))
 }
 
-fn config_from(matches: &ArgMatches) -> Config {
+fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
     // clap guarantees all three: each has a default.
     let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
     let socket_dir = matches.get_one::<SocketDir>("socket-dir").cloned();
@@ -137,6 +175,7 @@ fn config_from(matches: &ArgMatches) -> Config {
         data_dir: data_dir.unwrap_or_default(),
         socket_dir: socket_dir.unwrap_or_default(),
         audit_retention: audit_retention.unwrap_or_default(),
+        key_dir,
     }
 }
 
@@ -181,23 +220,41 @@ fn shutdown_signal() -> Result<Shutdown> {
     }))
 }
 
-/// Opens the database, keeps the audit log within its retention and serves
-/// the API until `shutdown` completes, then removes the socket and closes
-/// the database. `ready` runs once the socket accepts connections.
+/// Loads the keys, opens the database, keeps the audit log within its
+/// retention and serves the API until `shutdown` completes, then removes
+/// the socket and closes the database. `ready` runs once the socket accepts
+/// connections.
 ///
 /// # Errors
 ///
-/// When rakitrad runs as root, or the database, the socket directory or
-/// the socket cannot be set up or taken down.
+/// When rakitrad runs as root; when the keys cannot be loaded, or an env
+/// var is sealed with a key not loaded; or when the database, the socket
+/// directory or the socket cannot be set up or taken down.
 async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) -> Result<()> {
     refuse_root(uid)?;
+    let key_dir = config.key_dir.clone();
+    let keyring = tokio::task::spawn_blocking(move || keys::load(&key_dir, uid))
+        .await
+        .context("loading the encryption keys")??;
+    let ids: Vec<String> = keyring.ids().map(|id| id.to_string()).collect();
+    info!(
+        keys = ids.join(", "),
+        active = %keyring.active(),
+        "encryption keys loaded"
+    );
     let data_dir = config.data_dir.clone();
     let database = tokio::task::spawn_blocking(move || Database::open(&data_dir))
         .await
         .context("opening the database")?
         .with_context(|| format!("opening the database in {}", config.data_dir.display()))?;
     retention::report_backup_problems(database.backup_problems());
-    let served = serve(config, uid, database.clone(), ready, shutdown).await;
+    let served = match keys::check_in_use(&database, &keyring, config.key_dir.path()).await {
+        Ok(stale) => {
+            let rotate = stale.then_some(keyring);
+            serve(config, uid, database.clone(), rotate, ready, shutdown).await
+        }
+        Err(error) => Err(error),
+    };
     let closed = database.close().await.context("closing the database");
     // The first failure is the one to report; a failed close after a
     // failed serve is logged so it is not lost.
@@ -218,12 +275,15 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
 }
 
 /// Sets up the socket and, once it is bound, keeps the audit log within
-/// its retention and serves the API on it until `shutdown` completes. A
-/// start that fails before that never purges.
+/// its retention, re-seals env vars still on an older key with `rotate`
+/// (given only when there are some), and serves the API on it until
+/// `shutdown` completes. A start that fails before that
+/// never purges nor re-seals.
 async fn serve(
     config: &Config,
     uid: u32,
     database: Database,
+    rotate: Option<Keyring>,
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
@@ -236,6 +296,13 @@ async fn serve(
         config.audit_retention,
         retention::after_a_period,
     ));
+    let resealing = rotate.map(|keyring| {
+        let database = database.clone();
+        tokio::spawn(async move {
+            let outcome = database.rekey_env(&keyring).await;
+            keys::report_rekey(&outcome, keyring.active());
+        })
+    });
     let settings = server::Settings {
         allowed_uids: vec![uid, ROOT_UID],
         max_connections: MAX_CONNECTIONS,
@@ -250,12 +317,33 @@ async fn serve(
         shutdown,
     )
     .await;
-    // A purge already handed to the writer still finishes; closing the
-    // database waits for it. Cancelling is the task's only way to end, so
-    // its outcome holds nothing to report.
+    // A purge or a rotation batch already handed to the writer still
+    // finishes; closing the database waits for it. A batch is one
+    // transaction, so a rotation cut short leaves no row half done, and the
+    // next start goes on with the rest.
     retaining.abort();
+    // Retention only ends when cancelled. A panic in either task aborts
+    // the whole process in a release build (panic = "abort").
     let _ = retaining.await;
+    stop_resealing(resealing).await;
     bound.close()
+}
+
+/// Stops the rotation started at start, if any. One cancelled before it
+/// finished logs nothing itself, and env vars are left on an old key: say
+/// so, or the old keys could look free to throw away.
+async fn stop_resealing(resealing: Option<tokio::task::JoinHandle<()>>) {
+    let Some(resealing) = resealing else {
+        return;
+    };
+    resealing.abort();
+    if let Err(error) = resealing.await
+        && error.is_cancelled()
+    {
+        warn!(
+            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+        );
+    }
 }
 
 /// The whole program: parse arguments, set up logging, run.
@@ -263,7 +351,7 @@ pub fn main_with_args<I>(args: I) -> ExitCode
 where
     I: IntoIterator<Item = OsString>,
 {
-    let config = match parse_args(args) {
+    let config = match parse_args(args, std::env::var_os("CREDENTIALS_DIRECTORY")) {
         Ok(config) => config,
         Err(error) => {
             // Prints usage errors to stderr and --help/--version to stdout.
@@ -311,6 +399,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::keys::tests::{given, key_dir};
     use crate::server::tests::{PATIENCE, get, own_uid};
 
     fn nothing() -> Ready {
@@ -325,6 +414,14 @@ mod tests {
         list.iter().map(OsString::from).collect()
     }
 
+    /// What systemd sets `$CREDENTIALS_DIRECTORY` to for rakitrad.
+    const CREDENTIALS: &str = "/run/credentials/rakitrad.service";
+
+    /// [`parse_args`] as under systemd.
+    fn parse(args: Vec<OsString>) -> Result<Config, clap::Error> {
+        parse_args(args, Some(OsString::from(CREDENTIALS)))
+    }
+
     /// A private parent with `data` and `rakitrad` directories to be.
     fn fixture() -> (tempfile::TempDir, Config) {
         rakitra_testkit::log::init();
@@ -334,13 +431,14 @@ mod tests {
             data_dir: parent.path().join("data"),
             socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
             audit_retention: AuditRetention::default(),
+            key_dir: given(&key_dir(parent.path(), &[1])),
         };
         (parent, config)
     }
 
     #[test]
     fn defaults_are_the_installed_paths() {
-        let config = parse_args(args(&[])).unwrap();
+        let config = parse(args(&[])).unwrap();
 
         assert_eq!(
             config,
@@ -348,6 +446,7 @@ mod tests {
                 data_dir: PathBuf::from("/var/lib/rakitra"),
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
                 audit_retention: AuditRetention::default(),
+                key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
             }
         );
         assert_eq!(config.audit_retention.days(), 365);
@@ -356,7 +455,7 @@ mod tests {
     #[test]
     fn audit_retention_can_be_changed_within_its_range() {
         for (value, days) in [("90", 90), ("400", 400), ("3650", 3650)] {
-            let config = parse_args(args(&["--audit-retention-days", value])).unwrap();
+            let config = parse(args(&["--audit-retention-days", value])).unwrap();
             assert_eq!(config.audit_retention.days(), days, "{value}");
         }
     }
@@ -364,8 +463,7 @@ mod tests {
     #[test]
     fn audit_retention_outside_its_range_is_refused() {
         for value in ["89", "3651", "0", "", "+90", "90d", "-1", "١٠٠"] {
-            let error =
-                parse_args(args(&[&format!("--audit-retention-days={value}")])).unwrap_err();
+            let error = parse(args(&[&format!("--audit-retention-days={value}")])).unwrap_err();
             assert_eq!(
                 error.kind(),
                 clap::error::ErrorKind::ValueValidation,
@@ -382,7 +480,7 @@ mod tests {
 
     #[test]
     fn directories_can_be_changed() {
-        let config = parse_args(args(&[
+        let config = parse(args(&[
             "--data-dir",
             "/srv/data",
             "--socket-dir",
@@ -397,7 +495,7 @@ mod tests {
     #[test]
     fn socket_dir_must_be_absolute_and_clean() {
         for value in ["relative", "/run/../etc", "/", ""] {
-            let error = parse_args(args(&[&format!("--socket-dir={value}")])).unwrap_err();
+            let error = parse(args(&[&format!("--socket-dir={value}")])).unwrap_err();
             assert_eq!(
                 error.kind(),
                 clap::error::ErrorKind::ValueValidation,
@@ -407,9 +505,102 @@ mod tests {
     }
 
     #[test]
+    fn the_key_dir_is_given_or_comes_from_systemd() {
+        let given = parse(args(&["--key-dir", "/srv/keys"])).unwrap();
+        let alone = parse_args(args(&["--key-dir=/srv/keys"]), None).unwrap();
+
+        assert_eq!(
+            given.key_dir,
+            KeyDir::given(Path::new("/srv/keys")).unwrap()
+        );
+        assert_eq!(alone.key_dir, given.key_dir);
+        for value in ["keys", "", "./keys", "/srv/../keys", "/"] {
+            let error = parse(args(&[&format!("--key-dir={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_key_dir_at_all_is_a_usage_error() {
+        let error = parse_args(args(&[]), None).unwrap_err();
+
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert!(error.use_stderr());
+        assert!(
+            error
+                .to_string()
+                .contains("no key directory: give --key-dir <DIR>"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_bad_credentials_directory_is_reported_as_such() {
+        for (credentials, problem) in [
+            ("relative", "(relative) must be an absolute path"),
+            ("", "() must be an absolute path"),
+            (
+                "/run/../credentials",
+                "(/run/../credentials) must not contain `.` or `..`",
+            ),
+        ] {
+            let error = parse_args(args(&[]), Some(OsString::from(credentials))).unwrap_err();
+
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{credentials:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("$CREDENTIALS_DIRECTORY {problem}")),
+                "{error}"
+            );
+        }
+        // --key-dir wins over it.
+        let given = parse_args(
+            args(&["--key-dir=/srv/keys"]),
+            Some(OsString::from("relative")),
+        )
+        .unwrap();
+        assert_eq!(given.key_dir.path(), Path::new("/srv/keys"));
+    }
+
+    #[tokio::test]
+    async fn a_rotation_cut_short_by_shutdown_is_logged() {
+        let log = rakitra_testkit::log::capture();
+        let running = tokio::spawn(std::future::pending::<()>());
+        let done = tokio::spawn(async {});
+        while !done.is_finished() {
+            tokio::task::yield_now().await;
+        }
+
+        stop_resealing(None).await;
+        stop_resealing(Some(done)).await;
+        assert!(!log.text().contains("re-sealing"), "{}", log.text());
+        stop_resealing(Some(running)).await;
+
+        assert!(
+            log.text().contains(
+                "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+            ),
+            "{}",
+            log.text()
+        );
+    }
+
+    #[test]
     fn unknown_arguments_are_refused() {
         for list in [&["--listen", "0.0.0.0:80"][..], &["serve"][..]] {
-            let error = parse_args(args(list)).unwrap_err();
+            let error = parse(args(list)).unwrap_err();
             assert!(
                 matches!(
                     error.kind(),
@@ -425,7 +616,7 @@ mod tests {
     #[test]
     fn help_and_version_are_not_usage_errors() {
         for flag in ["--help", "--version"] {
-            let error = parse_args(args(&[flag])).unwrap_err();
+            let error = parse(args(&[flag])).unwrap_err();
             assert!(!error.use_stderr(), "{flag}");
         }
     }
@@ -539,6 +730,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_until_refuses_to_start_without_a_key_before_touching_anything() {
+        let (parent, mut config) = fixture();
+        let empty = parent.path().join("no-keys");
+        fs::create_dir(&empty).unwrap();
+        fs::set_permissions(&empty, fs::Permissions::from_mode(0o700)).unwrap();
+        config.key_dir = given(&empty);
+
+        let error = run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{error:#}").starts_with("no encryption key in "),
+            "{error:#}"
+        );
+        assert!(!config.data_dir.exists());
+        assert!(!config.socket_dir.as_path().exists());
+    }
+
+    #[tokio::test]
+    async fn run_until_refuses_an_env_var_sealed_with_a_key_it_lacks() {
+        let (parent, config) = fixture();
+        crate::keys::tests::database_with_env_var(parent.path(), 2)
+            .await
+            .close()
+            .await
+            .unwrap();
+
+        let error = run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{error:#}")
+                .starts_with("env vars are sealed with key 2 (1 env vars), not in "),
+            "{error:#}"
+        );
+        assert!(!config.socket_dir.as_path().exists());
+        // The database was closed: its lock is free again.
+        Database::open(&config.data_dir)
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
     async fn run_until_reports_a_database_that_cannot_open() {
         let (_parent, mut config) = fixture();
         config.data_dir = PathBuf::from("relative/data");
@@ -604,9 +842,10 @@ mod tests {
         let (_parent, config) = fixture();
         // A relative data directory fails before anything could serve.
         let socket = format!("--socket-dir={}", config.socket_dir.as_path().display());
+        let keys = format!("--key-dir={}", config.key_dir.path().display());
 
         assert_eq!(
-            main_with_args(args(&["--data-dir=relative", &socket])),
+            main_with_args(args(&["--data-dir=relative", &socket, &keys])),
             ExitCode::FAILURE
         );
         assert!(

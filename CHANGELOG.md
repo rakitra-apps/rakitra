@@ -5,9 +5,11 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 ## [Unreleased]
 
 ### Added
+- Env var disimpan terenkripsi dengan master key yang dimuat `rakitrad` dari `--key-dir <DIR>`, atau dari systemd credential (`LoadCredentialEncrypted=`) lewat `$CREDENTIALS_DIRECTORY`. Setelah key baru ditambahkan, `rakitrad` menyegel ulang env var lama dengan key itu saat start. Cara menyiapkan key ada di [docs/04-security.md](docs/04-security.md#memuat-master-key). (#37)
 - `rakitrad --audit-retention-days <hari>` (90–3650, default 365): saat start dan setiap 24 jam, `rakitrad` memangkas entri log audit yang lebih tua dari masa simpan itu. Setiap pemangkasan dicatat di log audit sebagai `audit.purge`. `rakitrad` juga mencatat peringatan untuk backup pra-migrasi yang tidak bisa dihapus dan untuk entri audit bertanggal di masa depan. (#32)
 
 ### Changed
+- **BREAKING** `rakitrad` menolak start tanpa master key, saat env var memakai key yang tidak dimuat, atau saat key aktif tidak bisa membuka env var yang disegel dengannya, misalnya karena salah salinan dikembalikan. Pesannya menyebut key yang bermasalah. Untuk key lama yang salah, `rakitrad` hanya memberi peringatan. (#37)
 - Setelah migrasi database berhasil, hanya 3 backup pra-migrasi (`rakitra-v<versi>-<waktu>.db`) yang disimpan di direktori data: yang baru dibuat dan 2 terbaru lainnya. Yang lebih lama dihapus. (#31)
 - Log audit sekarang boleh dipangkas, tetapi hanya dari entri tertua dan hanya untuk entri yang berumur minimal 90 hari. Entri tetap tidak bisa diubah, ditimpa, atau dihapus dari tengah. (#31)
 - Domain proyek pindah ke `rakitra.app`. Kerentanan kini dilaporkan ke `security@rakitra.app` atau lewat GitHub Security Advisories. (#23)
