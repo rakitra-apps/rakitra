@@ -44,6 +44,8 @@ Format **Conventional Commits 1.0**, dalam bahasa Inggris:
 - Commit tidak boleh berisi secret, file besar biner, atau file hasil build.
 - Body menjelaskan **kenapa**, bukan mengulang diff.
 
+**Pengecualian.** Riwayat `main` dan `develop` tidak pernah ditulis ulang. Commit yang melanggar aturan dan terlanjur masuk dicatat satu per satu, dengan id penuh dan alasannya, di daftar `EXEMPT` di `xtask/src/commits.rs`. `cargo xtask commits` tetap menampilkan commit itu beserta alasannya, tetapi tidak gagal karenanya. Menambah entri butuh persetujuan owner. Saat ini isinya satu: `c2f6682` (#7), yang subjeknya 77 karakter karena akhiran ` (#7)` dari squash merge.
+
 ## Alur feature / bugfix
 
 ```bash
@@ -60,7 +62,7 @@ git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
 
 - Branch feature diperbarui dengan **rebase**, bukan merge dari `develop`.
 - Force-push hanya ke branch milik sendiri, selalu dengan `--force-with-lease`.
-- Merge ke `develop` memakai **squash merge**. Judul PR harus berformat Conventional Commit, karena judul itu menjadi pesan commit di `develop`.
+- Merge ke `develop` memakai **squash merge**. Judul PR harus berformat Conventional Commit, karena judul itu menjadi pesan commit di `develop`. Bersama akhiran ` (#N)` yang ditambahkan GitHub, panjangnya tidak boleh lebih dari 72 karakter. Workflow [`pr-title.yml`](../../.github/workflows/pr-title.yml) memeriksanya dengan `cargo xtask title "<judul> (#N)"` setiap kali PR dibuka, diperbarui, atau judulnya diubah.
 - Setelah merge, branch feature dihapus.
 
 ## Rilis
