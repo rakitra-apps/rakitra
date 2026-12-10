@@ -40,7 +40,7 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
 
 ## Otorisasi
 
-RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environment. Pengecekan otorisasi terjadi di lapisan service (bukan hanya di handler HTTP), sehingga CLI lokal via socket pun melewati aturan yang sama. Semua aksi yang mengubah state dicatat di **audit log** (siapa, apa, kapan, dari mana: IP/VPN/SSH/socket lokal).
+RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environment. Pengecekan otorisasi terjadi di lapisan service (bukan hanya di handler HTTP), sehingga CLI lokal via socket pun melewati aturan yang sama. Semua aksi yang mengubah state dicatat di **audit log** (siapa, apa, kapan, dari mana: IP/VPN/SSH/socket lokal). Entri audit tidak bisa diubah atau ditimpa. Entri hanya bisa dihapus setelah berumur minimal 90 hari, dan hanya dari yang tertua, lewat retensi yang mencatat penghapusannya sendiri ([ADR 0007](adr/0007-audit-retention.md)).
 
 ## Secrets
 

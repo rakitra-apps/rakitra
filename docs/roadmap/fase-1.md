@@ -50,6 +50,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **1.2b** (#29): repository buat, baca, daftar, dan hapus, masing-masing satu transaksi dengan entri audit-nya ([repository](../08-data.md#repository-workload)). `DomainHost` (hostname atau wildcard) dan konversi batas memori/CPU dari angka yang disimpan ditambahkan di `rakitra-core`.
 - [ ] **1.3** 🔄 📝 Retensi `audit_log` dan backup pra-migrasi (ditunda dari fase 0, [08-data](../08-data.md#migrasi)): penghapusan hanya untuk entri di atas batas umur dan tercatat di log itu sendiri.
   - ADR [0007](../adr/0007-audit-retention.md) diterima (2026-12-10): lantai 90 hari di trigger, riwayat hanya dipotong dari awal, `--audit-retention-days` (default 365), 3 backup pra-migrasi terakhir disimpan.
+  - **1.3a** (#31): migrasi `0003` (trigger: lantai 90 hari, potong dari awal, tanpa `REPLACE`), `Database::purge_audit` per batch 5.000 dengan entri `audit.purge`, dan rotasi 3 backup pra-migrasi ([retensi](../08-data.md#retensi-audit_log-migrasi-0003)).
 - [ ] **1.4** 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
 
 ## M2 · Autentikasi & API

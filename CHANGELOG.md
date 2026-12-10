@@ -5,6 +5,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 ## [Unreleased]
 
 ### Changed
+- Setelah migrasi database berhasil, hanya 3 backup pra-migrasi terbaru (`rakitra-v<versi>-<waktu>.db`) yang disimpan di direktori data. Yang lebih lama dihapus. (#31)
 - Domain proyek pindah ke `rakitra.app`. Kerentanan kini dilaporkan ke `security@rakitra.app` atau lewat GitHub Security Advisories. (#23)
 
 ## [0.1.0] - 2026-12-10
