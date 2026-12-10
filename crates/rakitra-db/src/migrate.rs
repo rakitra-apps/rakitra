@@ -17,6 +17,10 @@ pub(crate) struct Migration {
     pub(crate) sql: &'static str,
 }
 
+/// The schema version of a database migrated by this build: the version of
+/// the last migration embedded in it (a test keeps the two equal).
+pub const SCHEMA_VERSION: u32 = 1;
+
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
     version: 1,
@@ -119,6 +123,11 @@ mod tests {
         }
         assert_eq!(latest(MIGRATIONS), i64::try_from(MIGRATIONS.len()).unwrap());
         assert_eq!(latest(&[]), 0);
+    }
+
+    #[test]
+    fn schema_version_is_the_last_migration() {
+        assert_eq!(i64::from(SCHEMA_VERSION), latest(MIGRATIONS));
     }
 
     #[test]

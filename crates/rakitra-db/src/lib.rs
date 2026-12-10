@@ -20,6 +20,7 @@ mod sql;
 
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use error::DbError;
+pub use migrate::SCHEMA_VERSION;
 pub use model::{
     AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN, NewAuditEvent,
     SettingKey,

@@ -42,10 +42,14 @@ mutants:
     CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --in-diff target/mutants.diff
 
 # RAM and size budgets (docs/02-runtime.md), measured on the static musl
-# release build that ships. Needs the target: rustup target add x86_64-unknown-linux-musl
+# release builds that ship. Needs the target (rustup target add
+# x86_64-unknown-linux-musl) and, for rakitrad's bundled SQLite, a musl C
+# compiler (Debian/Ubuntu: apt install musl-tools).
 budget:
     cargo build --locked --profile release-helper -p rakitra-helper --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper
+    cargo build --locked --release -p rakitrad --target x86_64-unknown-linux-musl
+    cargo run --locked -p rakitra-budget -- rakitrad target/x86_64-unknown-linux-musl/release/rakitrad
 
 # Mutation testing over the whole workspace (weekly in CI).
 mutants-all:

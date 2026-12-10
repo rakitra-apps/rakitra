@@ -23,7 +23,8 @@ Aturan ini **wajib**. Lint dan CI menegakkan sebanyak mungkin aturan secara otom
   | Binary | Profil | `opt-level` | Alasan (build musl statis, x86_64) |
   |---|---|---|---|
   | `rakitra-helper` | `release-helper` | `"z"` | Hanya melayani request jarang, jadi kecepatan tidak penting. Dibanding `3`: binary 1.058 → 874 KB, RSS idle 1.140 → 904 kB (dengan `overflow-checks`). Diukur 2026-12-10. |
-  | `rakitrad`, `rakitra-proxy` | – | – | Diputuskan saat binary-nya ada, dengan benchmark latensi. |
+  | `rakitrad` | `release` | `3` | Sementara, sampai ada endpoint nyata untuk benchmark latensi (fase 1). Build musl x86_64 di CI 2026-12-10: binary 3385 KiB, RSS idle 3740 KiB, puncak 3980 KiB (anggaran RSS 25 MiB, binary 4 MiB). |
+  | `rakitra-proxy` | – | – | Diputuskan saat binary-nya ada, dengan benchmark latensi. |
 
 ### Lint workspace
 

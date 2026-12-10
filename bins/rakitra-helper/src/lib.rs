@@ -168,11 +168,14 @@ where
         }
     };
     // Fails only when a subscriber is already installed (a test calling
-    // this twice); events then go to that one.
+    // this twice); events then go to that one. A log that cannot be written
+    // (its reader is gone) is dropped silently: reporting that on stderr
+    // would panic, and the release build aborts on panic.
     let _ = tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .with_target(false)
+        .log_internal_errors(false)
         .try_init();
     let outcome = tokio::runtime::Builder::new_current_thread()
         .enable_all()

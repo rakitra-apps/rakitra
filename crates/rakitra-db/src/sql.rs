@@ -17,10 +17,12 @@ pub(crate) const AUDIT_AFTER: &str = "SELECT seq, id, at, actor, action, target,
 
 pub(crate) const BACKUP: &str = "VACUUM INTO ?1";
 
+pub(crate) const SCHEMA_VERSION: &str = "PRAGMA user_version";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[SET_SETTING, APPEND_AUDIT, BACKUP];
 
 /// The statements the readers run.
 #[cfg(test)]
-pub(crate) const READS: &[&str] = &[GET_SETTING, AUDIT_AFTER];
+pub(crate) const READS: &[&str] = &[GET_SETTING, AUDIT_AFTER, SCHEMA_VERSION];

@@ -103,6 +103,13 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
           rustup show active-toolchain
+      # rakitrad bundles SQLite, which is C: the musl target needs musl-gcc.
+      # The package comes from the runner image's Ubuntu archive.
+      - name: musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          musl-gcc --version | head -n 1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:

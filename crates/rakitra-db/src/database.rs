@@ -14,6 +14,7 @@ use rakitra_core::AuditEventId;
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use crate::migrate::SCHEMA_VERSION;
 use crate::model::{AuditEvent, MAX_SETTING_VALUE_LEN, NewAuditEvent, SettingKey};
 use crate::{DbError, connection, files, migrate, sql};
 
@@ -308,6 +309,28 @@ impl Database {
         .await
     }
 
+    /// Reads the schema version through a read-only connection, which shows
+    /// that the database can still be read and is the one this process
+    /// migrated. Health checks call this.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::SchemaChanged`] when the file holds another schema
+    /// version, and the errors of reading.
+    pub async fn check(&self) -> Result<(), DbError> {
+        let found: i64 = self
+            .read(|conn| Ok(conn.query_row(sql::SCHEMA_VERSION, [], |row| row.get(0))?))
+            .await?;
+        if found == i64::from(SCHEMA_VERSION) {
+            Ok(())
+        } else {
+            Err(DbError::SchemaChanged {
+                found,
+                expected: SCHEMA_VERSION,
+            })
+        }
+    }
+
     /// Writes a consistent copy of the database to `target`, a new file
     /// with mode `0600`. Writes wait while the copy is made.
     ///
@@ -463,6 +486,50 @@ mod tests {
         })
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn check_passes_on_a_migrated_database() {
+        let f = fixture();
+
+        f.db.check().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn check_fails_when_the_schema_version_was_changed() {
+        let f = fixture();
+        for found in [0, 2, -1] {
+            f.db.write(move |conn| {
+                conn.pragma_update(None, "user_version", found)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+            let error = f.db.check().await.unwrap_err();
+
+            assert!(
+                matches!(error, DbError::SchemaChanged { found: f, expected: 1 } if f == found),
+                "{error:?}"
+            );
+        }
+        assert_eq!(
+            DbError::SchemaChanged {
+                found: 2,
+                expected: 1
+            }
+            .to_string(),
+            "the schema version is 2, not 1; the database was changed outside Rakitra"
+        );
+    }
+
+    #[tokio::test]
+    async fn check_fails_once_the_database_is_closed() {
+        let f = fixture();
+        let handle = f.db.clone();
+        f.db.close().await.unwrap();
+
+        assert!(matches!(handle.check().await, Err(DbError::Closed)));
     }
 
     #[tokio::test]

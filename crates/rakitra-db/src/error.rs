@@ -79,6 +79,17 @@ pub enum DbError {
         /// What did not decode.
         what: &'static str,
     },
+    /// The schema version in the file is not the one this process migrated
+    /// it to, so something else changed the file while it was open.
+    #[error(
+        "the schema version is {found}, not {expected}; the database was changed outside Rakitra"
+    )]
+    SchemaChanged {
+        /// The version found in the file.
+        found: i64,
+        /// The version this build migrates to.
+        expected: u32,
+    },
     /// The database was closed, or its writer thread is gone, so nothing
     /// more can be written.
     #[error("the database writer has stopped")]
