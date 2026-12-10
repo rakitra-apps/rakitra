@@ -34,11 +34,17 @@ const SYSTEMD_CREDENTIALS: &str = "/run/credentials";
 /// `O_NONBLOCK` on Linux `x86_64` and `aarch64`, the targets Rakitra builds for
 /// (docs/09-platform-support.md). std does not name the flag, and libc is
 /// not a dependency.
-#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 const O_NONBLOCK: i32 = 0o4000;
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-compile_error!("give O_NONBLOCK's value for this architecture");
+#[cfg(not(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+compile_error!("give O_NONBLOCK's value for this system");
 
 /// Where the keys are: an absolute path without `.` or `..`, and whether
 /// it is systemd's credential directory for this unit.
@@ -93,8 +99,9 @@ const SUFFIX: &str = ".key";
 /// The root group's id.
 const ROOT_GID: u32 = 0;
 
-/// Any permission for group or others.
-const SHARED: u32 = 0o077;
+/// Every mode bit but the owner's read and write: a key file is 0400 or
+/// 0600.
+const NOT_OWNER_RW: u32 = 0o7177;
 
 /// Group read. On a file with an ACL the group bits are the ACL mask, and
 /// systemd's credentials carry a mask of read: root grants rakitrad read
@@ -153,8 +160,8 @@ fn check_dir(path: &Path, meta: &Metadata, owner: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The permissions of a key file with `mode`, owned by `uid` and `gid`,
-/// that open it to others more than allowed: none, except group read on a
+/// The mode bits of a key file with `mode`, owned by `uid` and `gid`, past
+/// its owner's read and write: none are allowed, except group read on a
 /// file of root and the root group in systemd's credential directory (see
 /// [`GROUP_READ`]). Elsewhere such a file may lack the ACL and open the key
 /// to the whole root group, so it is refused.
@@ -164,7 +171,7 @@ fn too_open(mode: u32, uid: u32, gid: u32, systemd: bool) -> u32 {
     } else {
         0
     };
-    mode & SHARED & !allowed
+    mode & NOT_OWNER_RW & !allowed
 }
 
 /// A key file must be rakitrad's or root's alone and hold one key.
@@ -182,7 +189,7 @@ fn check_file(path: &Path, meta: &Metadata, owner: u32, systemd: bool) -> anyhow
     );
     ensure!(
         too_open(meta.mode(), meta.uid(), meta.gid(), systemd) == 0,
-        "{} has mode {:o}; a key file must be closed to group and others (0400 or 0600; systemd's own credentials may be 0440 root:root)",
+        "{} has mode {:o}; a key file must be 0400 or 0600 (systemd's own credentials may be 0440 root:root)",
         path.display(),
         meta.mode() & 0o7777
     );
@@ -311,7 +318,7 @@ pub(crate) async fn check_in_use(
     {
         ensure!(
             id != active,
-            "master-{id}.key in {} opens none of the env vars sealed with that key id; restore the key file that sealed them",
+            "master-{id}.key in {} opens none of the env vars sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
             dir.display()
         );
         warn!(
@@ -600,12 +607,17 @@ pub(crate) mod tests {
             (0o100_440, user, user, 0o040),
             (0o100_600, user, user, 0),
             (0o100_677, user, user, 0o077),
+            // Past group and others: execute, setuid, setgid and sticky.
+            (0o100_700, user, user, 0o100),
+            (0o104_600, user, user, 0o4000),
+            (0o102_400, ROOT_UID, ROOT_GID, 0o2000),
+            (0o101_440, ROOT_UID, ROOT_GID, 0o1000),
         ] {
             assert_eq!(too_open(mode, uid, gid, true), open, "{mode:o} {uid}:{gid}");
             // Outside systemd's directory nothing is shared.
             assert_eq!(
                 too_open(mode, uid, gid, false),
-                mode & SHARED,
+                mode & 0o7177,
                 "{mode:o} {uid}:{gid}"
             );
         }
@@ -822,7 +834,7 @@ pub(crate) mod tests {
         assert_eq!(
             wrong_active.to_string(),
             format!(
-                "master-2.key in {} opens none of the env vars sealed with that key id; restore the key file that sealed them",
+                "master-2.key in {} opens none of the env vars sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
                 dir.display()
             )
         );
