@@ -70,9 +70,13 @@ pub(crate) async fn serve(
                         warn!(max_connections = settings.max_connections, "too many connections, closing a new one");
                         continue;
                     };
-                    let (router, settings, stopping) = (router.clone(), settings.clone(), stopping.clone());
+                    let (router, stopping) = (router.clone(), stopping.clone());
+                    let deadlines = Deadlines {
+                        header: settings.header_timeout,
+                        connection: settings.connection_timeout,
+                    };
                     connections.spawn(async move {
-                        connection(stream, router, &settings, stopping).await;
+                        connection(stream, router, deadlines, stopping).await;
                         drop(permit);
                     });
                 }
@@ -137,22 +141,31 @@ fn check_peer(stream: &UnixStream, allowed: &[u32]) -> Result<(), Refusal> {
     }
 }
 
+/// The deadlines of one connection.
+#[derive(Debug, Clone, Copy)]
+struct Deadlines {
+    /// For the request headers.
+    header: Duration,
+    /// For the whole connection.
+    connection: Duration,
+}
+
 /// Serves one connection until it ends, its deadline passes, or shutdown
 /// lets its request finish.
 async fn connection(
     stream: UnixStream,
     router: Router,
-    settings: &Settings,
+    deadlines: Deadlines,
     mut stopping: watch::Receiver<bool>,
 ) {
     let served = http1::Builder::new()
         .timer(TokioTimer::new())
-        .header_read_timeout(settings.header_timeout)
+        .header_read_timeout(deadlines.header)
         .keep_alive(false)
         .max_buf_size(MAX_HEAD)
         .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router));
     tokio::pin!(served);
-    let deadline = tokio::time::sleep(settings.connection_timeout);
+    let deadline = tokio::time::sleep(deadlines.connection);
     tokio::pin!(deadline);
     let mut draining = false;
     loop {
@@ -164,7 +177,7 @@ async fn connection(
                 return;
             }
             () = &mut deadline => {
-                warn!(timeout_ms = settings.connection_timeout.as_millis(), "a connection stayed open too long; closing it");
+                warn!(timeout_ms = deadlines.connection.as_millis(), "a connection stayed open too long; closing it");
                 return;
             }
             // Fires once: after that `draining` keeps it out.
@@ -250,17 +263,55 @@ pub(crate) mod tests {
 
     /// A server on a temporary socket, with a database for its routes.
     pub(crate) struct Running {
-        _dir: tempfile::TempDir,
+        /// Holds the socket and the database until the server has stopped.
+        dir: tempfile::TempDir,
         pub(crate) path: PathBuf,
         pub(crate) database: rakitra_db::Database,
         stop: oneshot::Sender<()>,
+        observed: oneshot::Receiver<()>,
         task: tokio::task::JoinHandle<()>,
     }
 
     impl Running {
+        /// Stops the server and waits until it has finished.
         pub(crate) async fn stop(self) {
+            self.begin_stop().await.finish().await;
+        }
+
+        /// Asks the server to stop and returns once it has seen the request.
+        ///
+        /// `serve` tells the open connections to drain right after the
+        /// shutdown future completes, without awaiting in between, and the
+        /// test runtime has one thread: so by the time this returns, every
+        /// open connection has been told.
+        pub(crate) async fn begin_stop(self) -> Stopping {
             self.stop.send(()).unwrap();
-            self.task.await.unwrap();
+            tokio::time::timeout(PATIENCE, self.observed)
+                .await
+                .unwrap()
+                .unwrap();
+            Stopping {
+                dir: self.dir,
+                task: self.task,
+            }
+        }
+    }
+
+    /// A server that was asked to stop.
+    pub(crate) struct Stopping {
+        /// Removed only once the server has finished.
+        dir: tempfile::TempDir,
+        task: tokio::task::JoinHandle<()>,
+    }
+
+    impl Stopping {
+        /// Waits until the server has finished.
+        pub(crate) async fn finish(self) {
+            tokio::time::timeout(PATIENCE, self.task)
+                .await
+                .unwrap()
+                .unwrap();
+            drop(self.dir);
         }
     }
 
@@ -292,6 +343,7 @@ pub(crate) mod tests {
         let app = routes(database.clone());
         let listener = UnixListener::bind(&path).unwrap();
         let (stop, stopped) = oneshot::channel();
+        let (seen, observed) = oneshot::channel();
         let task = tokio::spawn(async move {
             serve(
                 &listener,
@@ -300,15 +352,18 @@ pub(crate) mod tests {
                 Box::pin(async {
                     // A dropped sender also means stop.
                     let _ = stopped.await;
+                    // Nobody waits when the test dropped its `Running`.
+                    let _ = seen.send(());
                 }),
             )
             .await;
         });
         Running {
-            _dir: dir,
+            dir,
             path,
             database,
             stop,
+            observed,
             task,
         }
     }
@@ -424,6 +479,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_connection_open_too_long_is_closed() {
         let mut short = settings(vec![own_uid()]);
+        // Only the connection deadline can close it.
+        short.header_timeout = Duration::from_secs(60);
         short.connection_timeout = Duration::from_millis(50);
         let running = start(short, Duration::from_secs(5));
         let mut stream = UnixStream::connect(&running.path).await.unwrap();
@@ -481,11 +538,14 @@ pub(crate) mod tests {
             .unwrap()
             .unwrap();
 
-        let stopping = tokio::spawn(running.stop());
-        tokio::task::yield_now().await;
+        // Shutdown has reached the connection before the route may finish.
+        let stopping = running.begin_stop().await;
         release.send(()).unwrap();
-        let answer = client.await.unwrap();
-        stopping.await.unwrap();
+        let answer = tokio::time::timeout(PATIENCE, client)
+            .await
+            .unwrap()
+            .unwrap();
+        stopping.finish().await;
 
         assert_eq!(answer.status, 200);
         assert_eq!(answer.body, "done");
@@ -494,23 +554,43 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn shutdown_drops_connections_after_the_drain_timeout() {
         let mut short = settings(vec![own_uid()]);
+        // Only the drain timeout can end the stuck request.
+        short.header_timeout = Duration::from_secs(60);
+        short.connection_timeout = Duration::from_secs(60);
         short.drain_timeout = Duration::from_millis(20);
-        let running = start(short, Duration::from_secs(5));
-        // Connected but silent: it would hold the drain until its own
-        // header timeout without the drain timeout.
-        let mut stream = UnixStream::connect(&running.path).await.unwrap();
-        stream
-            .write_all(b"GET /v1/version HTTP/1.1\r\n")
+        let (entered, entered_now) = oneshot::channel::<()>();
+        let entered = Arc::new(std::sync::Mutex::new(Some(entered)));
+        // The route tells the test it started, then never finishes.
+        let running = start_with(short, move |_| {
+            Router::new().route(
+                "/stuck",
+                axum::routing::get(move || {
+                    let entered = entered.lock().unwrap().take();
+                    async move {
+                        if let Some(entered) = entered {
+                            entered.send(()).unwrap();
+                        }
+                        std::future::pending::<&'static str>().await
+                    }
+                }),
+            )
+        });
+        let path = running.path.clone();
+        let client = tokio::spawn(async move {
+            exchange(&path, b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n").await
+        });
+        tokio::time::timeout(PATIENCE, entered_now)
             .await
+            .unwrap()
             .unwrap();
-        tokio::task::yield_now().await;
 
-        tokio::time::timeout(Duration::from_secs(5), running.stop())
+        running.stop().await;
+        let answer = tokio::time::timeout(PATIENCE, client)
             .await
+            .unwrap()
             .unwrap();
 
-        let mut bytes = Vec::new();
-        let _ = stream.read_to_end(&mut bytes).await;
-        assert!(parse(&bytes).is_none_or(|answer| answer.status != 200));
+        // The connection was dropped unanswered.
+        assert!(answer.is_none(), "{answer:?}");
     }
 }

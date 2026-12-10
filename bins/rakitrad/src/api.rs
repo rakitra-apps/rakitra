@@ -235,6 +235,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn head_answers_like_get_without_a_body() {
+        let running = start(settings(vec![own_uid()]), TIMEOUT);
+
+        for path in PATHS {
+            let request = format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
+            assert_eq!(answer.status, 200, "{path}");
+            assert_eq!(answer.body, "", "{path}");
+            assert_hardened(&answer);
+        }
+        running.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_query_string_does_not_change_the_route() {
         let running = start(settings(vec![own_uid()]), TIMEOUT);
 

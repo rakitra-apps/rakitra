@@ -9,7 +9,6 @@ mod support {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-    use std::thread::JoinHandle;
     use std::time::Duration;
 
     /// How long a test waits for rakitrad to log a line, answer or exit.
@@ -23,8 +22,9 @@ mod support {
     pub(crate) struct Rakitrad {
         child: Child,
         lines: Option<Receiver<String>>,
-        /// The thread that forwards the log; it ends once nobody reads.
-        reader: Option<JoinHandle<()>>,
+        /// Disconnects when the thread that forwards the log ends, which
+        /// it does once nobody reads.
+        reader_done: Receiver<()>,
         pub(crate) socket: PathBuf,
         pub(crate) data: PathBuf,
         _parent: Option<tempfile::TempDir>,
@@ -45,6 +45,17 @@ mod support {
         /// the forwarding thread to end on it.
         pub(crate) fn close_the_log(&mut self) {
             self.lines = None;
+            self.log_a_line();
+            assert_eq!(
+                self.reader_done.recv_timeout(PATIENCE),
+                Err(RecvTimeoutError::Disconnected),
+                "the log was not closed"
+            );
+        }
+
+        /// Makes rakitrad log one line: a connection over its cap, which it
+        /// closes unanswered.
+        pub(crate) fn log_a_line(&self) {
             let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
                 .map(|_| UnixStream::connect(&self.socket).unwrap())
                 .collect();
@@ -54,7 +65,6 @@ mod support {
             // Over the cap rakitrad closes the connection and logs why.
             extra.read_to_end(&mut nothing).unwrap();
             assert_eq!(nothing, b"");
-            self.reader.take().unwrap().join().unwrap();
             drop(held);
         }
 
@@ -138,7 +148,10 @@ mod support {
         let stderr = BufReader::new(child.stderr.take().unwrap());
         // A thread forwards the log, so waiting for a line can time out.
         let (send, lines) = mpsc::channel();
-        let reader = std::thread::spawn(move || {
+        let (done, reader_done) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            // Dropped when the thread ends, which the receiver sees.
+            let _done = done;
             for line in stderr.lines() {
                 let Ok(line) = line else { break };
                 if send.send(line + "\n").is_err() {
@@ -149,7 +162,7 @@ mod support {
         let rakitrad = Rakitrad {
             child,
             lines: Some(lines),
-            reader: Some(reader),
+            reader_done,
             socket: socket_dir.join("api.sock"),
             data: data.to_owned(),
             _parent: parent,
@@ -224,6 +237,8 @@ fn rakitrad_keeps_working_when_nothing_reads_its_log() {
     let mut rakitrad = start();
     rakitrad.close_the_log();
 
+    // This line goes to the closed pipe while rakitrad serves.
+    rakitrad.log_a_line();
     assert_eq!(get(&rakitrad.socket, "/v1/health").0, "HTTP/1.1 200 OK");
     // Stopping logs several lines into the closed pipe; rakitrad must still
     // stop cleanly and remove its socket.
