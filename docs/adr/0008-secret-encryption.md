@@ -5,7 +5,7 @@
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-11, termasuk keenam dependensi langsung dan angka default (64 KiB, 256 variabel per app, `RESTRICT`)
 - **Amandemen**: disetujui owner, 2026-12-11, setelah langkah 1.4a dibangun (PR #34). Lihat [Amandemen 2026-12-11](#amandemen-2026-12-11).
-- **Amandemen kedua**: diterapkan di langkah 1.4c (PR #37), di bawah persetujuan umum owner untuk langkah 1.4, dan menunggu konfirmasi owner. Lihat [Amandemen 1.4c](#amandemen-14c).
+- **Amandemen kedua**: disetujui owner, 2026-12-11, setelah langkah 1.4c dibangun (PR #37). Lihat [Amandemen 1.4c](#amandemen-14c).
 
 ## Konteks
 
@@ -156,7 +156,7 @@ Membangun dan me-review langkah 1.4a (PR #34) memperlihatkan bahwa jenis error u
 
 ## Amandemen 1.4c
 
-Review independen langkah 1.4c (PR #37) menghasilkan aturan yang lebih rinci daripada bagian [Pemuatan key di `rakitrad`](#pemuatan-key-di-rakitrad) dan [Rotasi](#rotasi). Aturan ini sudah diterapkan dan menunggu konfirmasi owner. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda. Rinciannya untuk operator ada di [04-security](../04-security.md#memuat-master-key).
+Review independen langkah 1.4c (PR #37) menghasilkan aturan yang lebih rinci daripada bagian [Pemuatan key di `rakitrad`](#pemuatan-key-di-rakitrad) dan [Rotasi](#rotasi). Owner menyetujui aturan ini pada 2026-12-11. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda. Rinciannya untuk operator ada di [04-security](../04-security.md#memuat-master-key).
 
 1. **Jalur ke key.** `--key-dir` dan `$CREDENTIALS_DIRECTORY` harus path absolut tanpa `..`. Setiap direktori di atasnya harus milik root atau `rakitrad` dan tidak bisa ditulis orang lain, kecuali ber-sticky bit, sama seperti direktori socket. File key dibuka dengan `O_NOFOLLOW | O_NONBLOCK`, lalu diperiksa ulang lewat `fstat`. Dengan begitu link atau FIFO yang ditukar setelah pemeriksaan tidak pernah dibaca.
 2. **Mode file key.** Hanya 0400 atau 0600. Pengecualiannya file root:root bermode 0440 di direktori credential systemd (tepat di bawah `/run/credentials/`). Di tmpfs, systemd memberi `rakitrad` akses baca lewat ACL, dan bit grup menunjukkan *mask* ACL itu.
