@@ -4,6 +4,8 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-10
+
 ### Added
 - `rakitrad` dengan API lokal di `/run/rakitra/rakitrad/api.sock`: `GET /v1/health` dan `GET /v1/version`. Hanya user `rakitrad` dan root yang bisa memakainya, jadi CLI lokal dijalankan dengan `sudo`. (#8)
 - Dokumen OpenAPI untuk API lokal di `docs/api/openapi.json`. (#8)
@@ -12,3 +14,6 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - Pemakaian resource dijaga di CI: `rakitrad` ≤ 25 MB RAM dan binary ≤ 4 MB, `rakitra-helper` ≤ 3 MB RAM dan binary ≤ 2 MB. (#6, #8)
 - Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
 - Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)
+
+[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/rakitra-apps/rakitra/releases/tag/v0.1.0
