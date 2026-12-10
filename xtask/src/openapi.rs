@@ -59,6 +59,7 @@ fn generate() -> Result<String, Error> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 

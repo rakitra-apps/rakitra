@@ -27,6 +27,7 @@ pub(crate) fn run(root: &Path, args: &[&str]) -> Result<String, Error> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
