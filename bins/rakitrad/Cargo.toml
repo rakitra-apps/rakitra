@@ -35,6 +35,8 @@ failpoints = ["rakitra-core/failpoints", "rakitra-db/failpoints"]
 rakitra-db = { workspace = true, features = ["testing"] }
 rakitra-testkit.workspace = true
 tempfile.workspace = true
+# Paused time, to test the 24-hour retention period without waiting.
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -12,6 +12,13 @@ use tracing::{info, warn};
 /// Time between two purges.
 pub(crate) const PERIOD: Duration = Duration::from_hours(24);
 
+/// Waits one [`PERIOD`], then asks for the next purge. This is the `next`
+/// rakitrad gives [`keep`].
+pub(crate) async fn after_a_period() -> bool {
+    tokio::time::sleep(PERIOD).await;
+    true
+}
+
 /// How far ahead of now the oldest event may be dated before it is worth a
 /// warning: more than any clock skew a working server has.
 const FUTURE_SLACK_MS: i64 = 24 * 60 * 60 * 1000;
@@ -107,6 +114,24 @@ mod tests {
     use super::*;
 
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_purge_comes_a_full_day_later_not_sooner() {
+        // A day, written out apart from PERIOD so a changed period fails.
+        let day = Duration::from_hours(24);
+        let start = tokio::time::Instant::now();
+        let early = day.checked_sub(Duration::from_millis(1)).unwrap();
+
+        let too_soon = tokio::time::timeout(early, after_a_period()).await;
+        let next = after_a_period().await;
+
+        assert!(
+            too_soon.is_err(),
+            "asked for a purge before a day had passed"
+        );
+        assert!(next);
+        assert_eq!(start.elapsed(), early.checked_add(day).unwrap());
+    }
 
     struct Fixture {
         _parent: tempfile::TempDir,

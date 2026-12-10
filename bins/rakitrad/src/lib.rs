@@ -234,10 +234,7 @@ async fn serve(
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
-        || async {
-            tokio::time::sleep(retention::PERIOD).await;
-            true
-        },
+        retention::after_a_period,
     ));
     let settings = server::Settings {
         allowed_uids: vec![uid, ROOT_UID],
