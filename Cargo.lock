@@ -658,8 +658,10 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "rakitra-core",
+ "rakitra-crypto",
  "rakitra-testkit",
  "rusqlite",
+ "secrecy",
  "tempfile",
  "thiserror",
  "tokio",

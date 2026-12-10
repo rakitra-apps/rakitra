@@ -10,14 +10,16 @@ publish.workspace = true
 
 [dependencies]
 rakitra-core.workspace = true
+rakitra-crypto.workspace = true
 rusqlite.workspace = true
+secrecy.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
 [features]
 # Failpoints on the I/O and SQLite error paths, for the tests in
 # tests/failpoints.rs (docs/dev/testing.md). Never in a release build.
-failpoints = ["rakitra-core/failpoints"]
+failpoints = ["rakitra-core/failpoints", "rakitra-crypto/failpoints"]
 
 # Test helpers for other crates' tests, such as dated audit events
 # (Database::append_audit_at). Only ever a dev-dependency feature; never in

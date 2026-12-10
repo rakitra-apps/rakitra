@@ -7,7 +7,7 @@
 
 use rakitra_core::failpoint;
 use rakitra_db::{Database, DbError};
-use support::{assert_io, assert_sqlite, block_on, open_failing};
+use support::{assert_io, assert_random, assert_sqlite, block_on, keyring, open_failing, with_app};
 
 #[cfg(test)]
 mod support {
@@ -54,6 +54,57 @@ mod support {
     pub(crate) fn assert_sqlite(error: &DbError) {
         assert!(
             matches!(error, DbError::Sqlite(rusqlite::Error::InvalidQuery)),
+            "{error:?}"
+        );
+    }
+
+    /// A database with one app, and a keyring of key 1.
+    pub(crate) async fn with_app(
+        parent: &rakitra_testkit::PrivateDir,
+    ) -> (Database, rakitra_core::AppId, rakitra_crypto::Keyring) {
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let server = database
+            .add_server(
+                &actor,
+                &"main".parse().unwrap(),
+                rakitra_db::ServerRole::Main,
+            )
+            .await
+            .unwrap();
+        let project = database
+            .create_project(&actor, &"shop".parse().unwrap())
+            .await
+            .unwrap();
+        let environment = database
+            .create_environment(&actor, project.id, &"production".parse().unwrap())
+            .await
+            .unwrap();
+        let new = rakitra_db::NewApp {
+            environment_id: environment.id,
+            server_id: server.id,
+            name: "web".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        let app = database.create_app(&actor, &new).await.unwrap();
+        (database, app.id, keyring(&[1]))
+    }
+
+    pub(crate) fn keyring(ids: &[u8]) -> rakitra_crypto::Keyring {
+        rakitra_crypto::Keyring::new(ids.iter().map(|&n| {
+            let id = rakitra_crypto::KeyId::new(u32::from(n)).unwrap();
+            rakitra_crypto::MasterKey::from_bytes(id, &[n; 32]).unwrap()
+        }))
+        .unwrap()
+    }
+
+    pub(crate) fn assert_random(error: &DbError) {
+        assert!(
+            matches!(
+                error,
+                DbError::Crypto(rakitra_crypto::CryptoError::Random(_))
+            ),
             "{error:?}"
         );
     }
@@ -183,5 +234,56 @@ fn an_audit_row_that_does_not_decode_fails_the_page() {
         assert_sqlite(&page.unwrap_err());
         assert_eq!(database.audit_events(0, 10).await.unwrap().len(), 1);
         database.close().await.unwrap();
+    });
+}
+
+#[test]
+fn an_env_var_that_cannot_be_sealed_is_not_stored() {
+    let _serial = failpoint::serial();
+    block_on(async {
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let (database, app, ring) = with_app(&parent).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let name = "TOKEN".parse().unwrap();
+        let value = secrecy::SecretString::from("v".to_owned());
+        let events = database.audit_events(0, 100).await.unwrap().len();
+
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            database
+                .set_env_var(&actor, &ring, app, &name, &value)
+                .await
+                .unwrap_err()
+        };
+
+        assert_random(&error);
+        assert_eq!(database.env_vars(app).await.unwrap(), []);
+        assert_eq!(database.audit_events(0, 100).await.unwrap().len(), events);
+    });
+}
+
+#[test]
+fn a_rotation_that_cannot_reseal_changes_nothing() {
+    let _serial = failpoint::serial();
+    block_on(async {
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let (database, app, ring) = with_app(&parent).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let name = "TOKEN".parse().unwrap();
+        let value = secrecy::SecretString::from("v".to_owned());
+        database
+            .set_env_var(&actor, &ring, app, &name, &value)
+            .await
+            .unwrap();
+        let rotated = keyring(&[1, 2]);
+
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            database.rekey_env(&actor, &rotated).await.unwrap_err()
+        };
+
+        assert_random(&error);
+        let one = rakitra_crypto::KeyId::new(1).unwrap();
+        assert_eq!(database.env_key_counts().await.unwrap(), [(one, 1)]);
     });
 }

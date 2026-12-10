@@ -154,7 +154,7 @@ pub(crate) type DomainRow = (String, String, String, i64, i64);
 
 /// Parses a stored text, reporting one that does not parse as
 /// [`DbError::Corrupt`].
-fn parse<T: FromStr>(text: &str, what: &'static str) -> Result<T, DbError> {
+pub(crate) fn parse<T: FromStr>(text: &str, what: &'static str) -> Result<T, DbError> {
     text.parse().map_err(|_| DbError::Corrupt { what })
 }
 
