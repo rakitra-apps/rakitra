@@ -334,6 +334,23 @@ mod tests {
 
     const ID: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
 
+    #[test]
+    fn the_bounded_buffer_has_nothing_to_flush() {
+        use std::io::Write as _;
+        let mut bounded = Bounded {
+            buf: Vec::new(),
+            max: 4,
+            reached: None,
+        };
+
+        bounded.write_all(b"abcd").unwrap();
+        bounded.flush().unwrap();
+
+        assert_eq!(bounded.buf, b"abcd");
+        assert!(bounded.write_all(b"e").is_err());
+        assert_eq!(bounded.reached, Some(5));
+    }
+
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "snake_case", deny_unknown_fields)]
     enum Message {
