@@ -1,0 +1,976 @@
+//! `rakitra-vm`: boots the pinned tier 1 cloud images in QEMU and runs
+//! Rakitra's system tests in them ([ADR 0006]).
+//!
+//! - `rakitra-vm list`: the pinned images.
+//! - `rakitra-vm fetch [IMAGE]...`: downloads and verifies images.
+//! - `rakitra-vm smoke IMAGE --rakitrad PATH --helper PATH`: boots the
+//!   image (1 vCPU, 512 MiB by default) and runs the `smoke` scenario.
+//!
+//! Everything goes under the work directory (`target/vm` by default):
+//! `images/` (the verified images), `runs/` (one private directory per
+//! run, removed afterwards) and `logs/<image>/` (console, QEMU and session
+//! logs of the last run).
+//!
+//! [ADR 0006]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0006-system-test-vm.md
+
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
+pub mod exec;
+pub mod guest;
+pub mod image;
+pub mod smoke;
+pub mod tools;
+
+#[cfg(test)]
+mod fake;
+
+use std::error::Error as _;
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::builder::PossibleValuesParser;
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
+use thiserror::Error;
+
+use exec::{Runner, System};
+use guest::{Accel, Boot, Spec, Timeouts, Vm, VmError};
+use image::{IMAGES, Image, ImageError};
+use smoke::{Binaries, SmokeError};
+use tools::Tools;
+
+/// The work directory when none is given.
+const DEFAULT_WORK_DIR: &str = "target/vm";
+
+/// The device KVM is used through.
+const KVM: &str = "/dev/kvm";
+
+/// Why a command failed.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// A binary under test is not a file.
+    #[error("{} is not a file; build it first (just build)", path.display())]
+    Binary {
+        /// The path given.
+        path: PathBuf,
+    },
+    /// KVM cannot be used.
+    #[error(
+        "cannot use {}: add your user to the kvm group (sudo usermod -aG kvm \"$USER\") and log in again, or pass --tcg to emulate (many times slower)",
+        device.display()
+    )]
+    Kvm {
+        /// The device.
+        device: PathBuf,
+        /// Why it cannot be opened.
+        #[source]
+        source: io::Error,
+    },
+    /// A directory under the work directory cannot be made.
+    #[error("cannot create {}", path.display())]
+    Dir {
+        /// The directory.
+        path: PathBuf,
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
+    /// An image cannot be fetched or verified.
+    #[error(transparent)]
+    Image(#[from] ImageError),
+    /// The VM cannot be booted or shut down.
+    #[error(transparent)]
+    Vm(#[from] VmError),
+    /// The scenario failed.
+    #[error(transparent)]
+    Smoke(#[from] SmokeError),
+}
+
+/// What `smoke` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SmokeRequest {
+    /// The image.
+    pub image: &'static Image,
+    /// The work directory, absolute.
+    pub work_dir: PathBuf,
+    /// The `rakitrad` build.
+    pub rakitrad: PathBuf,
+    /// The `rakitra-helper` build.
+    pub helper: PathBuf,
+    /// The VM's size and acceleration.
+    pub spec: Spec,
+    /// The KVM device to check, unless emulating.
+    pub kvm_device: PathBuf,
+}
+
+fn command() -> Command {
+    let work_dir = Arg::new("work-dir")
+        .long("work-dir")
+        .value_name("DIR")
+        .help("where images, runs and logs go")
+        .default_value(DEFAULT_WORK_DIR)
+        .value_parser(value_parser!(PathBuf));
+    let image = || {
+        Arg::new("image")
+            .value_name("IMAGE")
+            .value_parser(PossibleValuesParser::new(
+                IMAGES.iter().map(|image| image.name),
+            ))
+    };
+    let file = |name: &'static str, help: &'static str| {
+        Arg::new(name)
+            .long(name)
+            .value_name("PATH")
+            .help(help)
+            .required(true)
+            .value_parser(value_parser!(PathBuf))
+    };
+    Command::new("rakitra-vm")
+        .about("Boots official cloud images in QEMU and runs Rakitra's system tests in them")
+        .subcommand_required(true)
+        .subcommand(Command::new("list").about("Lists the pinned images"))
+        .subcommand(
+            Command::new("fetch")
+                .about("Downloads and verifies images (all when none is named)")
+                .arg(image().num_args(0..).help("images to fetch"))
+                .arg(work_dir.clone()),
+        )
+        .subcommand(
+            Command::new("smoke")
+                .about("Boots an image and runs the smoke scenario in it")
+                .arg(image().required(true).help("the image to boot"))
+                .arg(file("rakitrad", "the rakitrad release build"))
+                .arg(file("helper", "the rakitra-helper release build"))
+                .arg(work_dir)
+                .arg(
+                    Arg::new("tcg")
+                        .long("tcg")
+                        .help("emulate the CPU instead of using KVM (many times slower)")
+                        .action(ArgAction::SetTrue),
+                )
+                .arg(
+                    Arg::new("cpus")
+                        .long("cpus")
+                        .value_name("N")
+                        .help("virtual CPUs")
+                        .default_value("1")
+                        .value_parser(value_parser!(u8).range(1..=16)),
+                )
+                .arg(
+                    Arg::new("memory-mib")
+                        .long("memory-mib")
+                        .value_name("MIB")
+                        .help("RAM in MiB")
+                        .default_value("512")
+                        .value_parser(value_parser!(u32).range(256..=65536)),
+                )
+                .arg(
+                    Arg::new("kvm-device")
+                        .long("kvm-device")
+                        .value_name("PATH")
+                        .hide(true)
+                        .default_value(KVM)
+                        .value_parser(value_parser!(PathBuf)),
+                ),
+        )
+}
+
+/// The whole program: `args` without the program name; the report goes to
+/// `out`.
+pub fn main_with_args<I>(args: I, out: &mut dyn Write) -> ExitCode
+where
+    I: IntoIterator<Item = OsString>,
+{
+    cli(args, &mut System, &Tools::default(), out)
+}
+
+/// [`main_with_args`] with the processes it runs and the programs it finds
+/// passed in, so a test can make sure none of them reaches the network.
+fn cli<I>(args: I, runner: &mut dyn Runner, tools: &Tools, out: &mut dyn Write) -> ExitCode
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let matches = match command()
+        .try_get_matches_from(std::iter::once(OsString::from("rakitra-vm")).chain(args))
+    {
+        Ok(matches) => matches,
+        Err(error) => {
+            // If even that write fails there is nowhere left to report it;
+            // the exit code still tells.
+            let _ = error.print();
+            return if error.use_stderr() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+    let result = match matches.subcommand() {
+        Some(("fetch", sub)) => fetch(runner, tools, &chosen(sub), &work_dir(sub), out),
+        // clap requires a pinned image, so there is always a request.
+        Some(("smoke", sub)) => {
+            smoke_request(sub).map_or(Ok(()), |request| smoke(runner, tools, &request, out))
+        }
+        // `list`; clap allows no other subcommand.
+        _ => {
+            list(out);
+            Ok(())
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            let _ = writeln!(out, "error: {}", chain(&error));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `error` and its sources, separated by `: `.
+fn chain(error: &Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// The images named in `sub`, or all of them.
+fn chosen(sub: &ArgMatches) -> Vec<&'static Image> {
+    let named: Vec<&'static Image> = sub
+        .get_many::<String>("image")
+        .into_iter()
+        .flatten()
+        .filter_map(|name| image::find(name))
+        .collect();
+    if named.is_empty() {
+        IMAGES.iter().collect()
+    } else {
+        named
+    }
+}
+
+/// The work directory, made absolute against the current directory.
+fn work_dir(sub: &ArgMatches) -> PathBuf {
+    let dir = sub
+        .get_one::<PathBuf>("work-dir")
+        .map_or(Path::new(DEFAULT_WORK_DIR), PathBuf::as_path);
+    // Only an empty path cannot be made absolute; clap gives none.
+    match std::path::absolute(dir) {
+        Ok(absolute) => absolute,
+        Err(_) => dir.to_owned(),
+    }
+}
+
+/// The request in `sub`; `None` only for an image clap would not have let
+/// through.
+fn smoke_request(sub: &ArgMatches) -> Option<SmokeRequest> {
+    let image = image::find(sub.get_one::<String>("image")?)?;
+    let path = |name: &str| sub.get_one::<PathBuf>(name).cloned().unwrap_or_default();
+    Some(SmokeRequest {
+        image,
+        work_dir: work_dir(sub),
+        rakitrad: path("rakitrad"),
+        helper: path("helper"),
+        spec: Spec {
+            cpus: sub.get_one::<u8>("cpus").copied().unwrap_or(1),
+            memory_mib: sub.get_one::<u32>("memory-mib").copied().unwrap_or(512),
+            accel: if sub.get_flag("tcg") {
+                Accel::Tcg
+            } else {
+                Accel::Kvm
+            },
+        },
+        kvm_device: path("kvm-device"),
+    })
+}
+
+fn list(out: &mut dyn Write) {
+    for image in IMAGES {
+        let init = match image.init {
+            image::Init::Systemd => "systemd",
+            image::Init::OpenRc => "openrc",
+        };
+        let _ = writeln!(out, "{:<14} {init:<8} {}", image.name, image.url);
+    }
+}
+
+/// Downloads and verifies `images`, stopping at the first failure.
+///
+/// # Errors
+///
+/// [`Error::Image`] for the first image that fails.
+pub fn fetch(
+    runner: &mut dyn Runner,
+    tools: &Tools,
+    images: &[&'static Image],
+    work_dir: &Path,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let cache = work_dir.join("images");
+    for image in images {
+        let path = image::fetch(runner, tools, image, &cache)?;
+        let _ = writeln!(out, "{}: verified {}", image.name, path.display());
+    }
+    Ok(())
+}
+
+/// Checks that `device` can be opened for reading and writing.
+fn check_kvm(device: &Path) -> Result<(), Error> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(device)
+        .map(drop)
+        .map_err(|source| Error::Kvm {
+            device: device.to_owned(),
+            source,
+        })
+}
+
+fn create_dir(path: &Path) -> Result<(), Error> {
+    fs::create_dir_all(path).map_err(|source| Error::Dir {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Boots the image and runs the `smoke` scenario in it.
+///
+/// # Errors
+///
+/// [`enum@Error`] for whatever failed first; the logs under
+/// `<work>/logs/<image>/` tell more.
+pub fn smoke(
+    runner: &mut dyn Runner,
+    tools: &Tools,
+    request: &SmokeRequest,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    for path in [&request.rakitrad, &request.helper] {
+        if !path.is_file() {
+            return Err(Error::Binary { path: path.clone() });
+        }
+    }
+    if request.spec.accel == Accel::Kvm {
+        check_kvm(&request.kvm_device)?;
+    }
+    let name = request.image.name;
+    let image = image::fetch(
+        runner,
+        tools,
+        request.image,
+        &request.work_dir.join("images"),
+    )?;
+    let log_dir = request.work_dir.join("logs").join(name);
+    let runs = request.work_dir.join("runs");
+    create_dir(&log_dir)?;
+    create_dir(&runs)?;
+    // Private (0700) and removed when dropped: it holds this run's keys.
+    let run_dir = tempfile::Builder::new()
+        .prefix(name)
+        .tempdir_in(&runs)
+        .map_err(|source| Error::Dir {
+            path: runs.clone(),
+            source,
+        })?;
+    let boot = Boot {
+        image: &image,
+        run_dir: run_dir.path(),
+        log_dir: &log_dir,
+        spec: request.spec,
+        timeouts: Timeouts::for_accel(request.spec.accel),
+    };
+    let _ = writeln!(
+        out,
+        "{name}: booting ({} vCPU, {} MiB)",
+        request.spec.cpus, request.spec.memory_mib
+    );
+    let mut vm = Vm::boot(runner, tools, &boot)?;
+    let binaries = Binaries {
+        rakitrad: &request.rakitrad,
+        helper: &request.helper,
+    };
+    let report = smoke::run(&mut vm, request.image, binaries)?;
+    for line in report {
+        let _ = writeln!(out, "{name}: {line}");
+    }
+    vm.shutdown()?;
+    let _ = writeln!(out, "{name}: smoke passed");
+    Ok(())
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use crate::exec::{Cmd, ExecError, Output};
+    use crate::fake::{FakeRunner, Life, failed, fake_tools, ok};
+    use std::os::unix::fs::PermissionsExt;
+
+    const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+    /// Runs the program with real processes but no host programs, so even a
+    /// mutant that skips a check cannot download an image.
+    fn run(args: &[&str]) -> (ExitCode, String) {
+        run_with(args, &Tools::in_dirs(Vec::new()))
+    }
+
+    fn run_with(args: &[&str], tools: &Tools) -> (ExitCode, String) {
+        let mut out = Vec::new();
+        let code = cli(
+            args.iter().map(OsString::from),
+            &mut System,
+            tools,
+            &mut out,
+        );
+        (code, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn main_with_args_runs_the_program() {
+        let mut out = Vec::new();
+        let code = main_with_args([OsString::from("list")], &mut out);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            String::from_utf8(out).unwrap().lines().count(),
+            IMAGES.len()
+        );
+        assert_eq!(main_with_args([], &mut Vec::new()), ExitCode::from(2));
+    }
+
+    #[test]
+    fn smoke_stops_at_a_missing_host_program() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::write(&bin, "").unwrap();
+        let (code, out) = run(&[
+            "smoke",
+            "debian-12",
+            "--rakitrad",
+            bin.to_str().unwrap(),
+            "--helper",
+            bin.to_str().unwrap(),
+            "--work-dir",
+            dir.path().to_str().unwrap(),
+            "--tcg",
+        ]);
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(out.contains("curl is not installed in "), "{out}");
+    }
+
+    #[test]
+    fn list_prints_every_pinned_image() {
+        let (code, out) = run(&["list"]);
+        assert_eq!(code, ExitCode::SUCCESS);
+        let lines: Vec<_> = out.lines().collect();
+        assert_eq!(lines.len(), IMAGES.len());
+        assert!(
+            lines[0].starts_with("debian-12      systemd  https://cloud.debian.org/"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[4].starts_with("alpine-3.25    openrc   https://dl-cdn.alpinelinux.org/"),
+            "{}",
+            lines[4]
+        );
+    }
+
+    #[test]
+    fn usage_errors_exit_2_and_help_exits_0() {
+        assert_eq!(run(&[]).0, ExitCode::from(2));
+        assert_eq!(run(&["boot"]).0, ExitCode::from(2));
+        assert_eq!(
+            run(&["smoke", "debian-11", "--rakitrad", "/a", "--helper", "/b"]).0,
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            run(&["smoke", "debian-12", "--rakitrad", "/a"]).0,
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            run(&[
+                "smoke",
+                "debian-12",
+                "--rakitrad",
+                "/a",
+                "--helper",
+                "/b",
+                "--cpus",
+                "0"
+            ])
+            .0,
+            ExitCode::from(2)
+        );
+        assert_eq!(
+            run(&[
+                "smoke",
+                "debian-12",
+                "--rakitrad",
+                "/a",
+                "--helper",
+                "/b",
+                "--memory-mib",
+                "255"
+            ])
+            .0,
+            ExitCode::from(2)
+        );
+        assert_eq!(run(&["--help"]).0, ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn smoke_refuses_missing_binaries_before_anything_else() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let work = dir.path().join("work");
+        let (code, out) = run(&[
+            "smoke",
+            "debian-12",
+            "--rakitrad",
+            "/nonexistent/rakitrad",
+            "--helper",
+            "/nonexistent/helper",
+            "--work-dir",
+            work.to_str().unwrap(),
+        ]);
+        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(
+            out,
+            "error: /nonexistent/rakitrad is not a file; build it first (just build)\n"
+        );
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn smoke_explains_how_to_get_kvm() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::write(&bin, "").unwrap();
+        let (code, out) = run(&[
+            "smoke",
+            "alpine-3.25",
+            "--rakitrad",
+            bin.to_str().unwrap(),
+            "--helper",
+            bin.to_str().unwrap(),
+            "--work-dir",
+            dir.path().to_str().unwrap(),
+            "--kvm-device",
+            "/nonexistent/kvm",
+        ]);
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(
+            out.starts_with("error: cannot use /nonexistent/kvm: add your user to the kvm group"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with(": No such file or directory (os error 2)\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn fetch_deletes_a_cached_image_that_is_not_the_pinned_one() {
+        // Runs the real sha512sum, and only that: without curl, nothing
+        // downloads.
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/sha512sum", bin.join("sha512sum")).unwrap();
+        let cached = dir
+            .path()
+            .join("images")
+            .join(image::find("debian-12").unwrap().file_name());
+        fs::create_dir(dir.path().join("images")).unwrap();
+        fs::write(&cached, "not debian").unwrap();
+        let (code, out) = run_with(
+            &[
+                "fetch",
+                "debian-12",
+                "--work-dir",
+                dir.path().to_str().unwrap(),
+            ],
+            &Tools::in_dirs(vec![bin]),
+        );
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(
+            out.contains("does not match its pinned SHA-512 and was deleted"),
+            "{out}"
+        );
+        assert!(!cached.exists());
+    }
+
+    #[test]
+    fn chosen_defaults_to_every_image() {
+        let all = command()
+            .try_get_matches_from(["rakitra-vm", "fetch"])
+            .unwrap();
+        assert_eq!(chosen(all.subcommand().unwrap().1).len(), IMAGES.len());
+        let two = command()
+            .try_get_matches_from(["rakitra-vm", "fetch", "ubuntu-24.04", "debian-13"])
+            .unwrap();
+        let names: Vec<_> = chosen(two.subcommand().unwrap().1)
+            .iter()
+            .map(|image| image.name)
+            .collect();
+        assert_eq!(names, ["ubuntu-24.04", "debian-13"]);
+    }
+
+    #[test]
+    fn work_dir_is_made_absolute() {
+        let matches = command()
+            .try_get_matches_from(["rakitra-vm", "fetch"])
+            .unwrap();
+        let dir = work_dir(matches.subcommand().unwrap().1);
+        assert_eq!(dir, std::env::current_dir().unwrap().join("target/vm"));
+        let matches = command()
+            .try_get_matches_from(["rakitra-vm", "fetch", "--work-dir", "/w"])
+            .unwrap();
+        assert_eq!(
+            work_dir(matches.subcommand().unwrap().1),
+            PathBuf::from("/w")
+        );
+    }
+
+    #[test]
+    fn smoke_request_reads_every_option() {
+        let matches = command()
+            .try_get_matches_from([
+                "rakitra-vm",
+                "smoke",
+                "ubuntu-22.04",
+                "--rakitrad",
+                "/r",
+                "--helper",
+                "/h",
+                "--work-dir",
+                "/w",
+                "--tcg",
+                "--cpus",
+                "2",
+                "--memory-mib",
+                "1024",
+                "--kvm-device",
+                "/k",
+            ])
+            .unwrap();
+        assert_eq!(
+            smoke_request(matches.subcommand().unwrap().1).unwrap(),
+            SmokeRequest {
+                image: image::find("ubuntu-22.04").unwrap(),
+                work_dir: "/w".into(),
+                rakitrad: "/r".into(),
+                helper: "/h".into(),
+                spec: Spec {
+                    cpus: 2,
+                    memory_mib: 1024,
+                    accel: Accel::Tcg
+                },
+                kvm_device: "/k".into(),
+            }
+        );
+        let matches = command()
+            .try_get_matches_from([
+                "rakitra-vm",
+                "smoke",
+                "debian-13",
+                "--rakitrad",
+                "/r",
+                "--helper",
+                "/h",
+            ])
+            .unwrap();
+        let request = smoke_request(matches.subcommand().unwrap().1).unwrap();
+        assert_eq!(request.spec, Spec::default());
+        assert_eq!(request.kvm_device, PathBuf::from("/dev/kvm"));
+        assert_eq!(request.image.name, "debian-13");
+    }
+
+    #[test]
+    fn check_kvm_needs_read_and_write() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let device = dir.path().join("kvm");
+        fs::write(&device, "").unwrap();
+        check_kvm(&device).unwrap();
+        fs::set_permissions(&device, fs::Permissions::from_mode(0o400)).unwrap();
+        if rakitra_testkit::own_uid().unwrap() != 0 {
+            assert!(matches!(check_kvm(&device), Err(Error::Kvm { .. })));
+        }
+    }
+
+    /// A healthy fake host for `image`: the cache holds the pinned image,
+    /// the VM boots and the scenario passes. `ssh` may override answers.
+    fn healthy(
+        image: &'static Image,
+        mut ssh: impl FnMut(&str) -> Option<Output> + 'static,
+    ) -> FakeRunner {
+        FakeRunner::new(move |cmd: &Cmd| {
+            let program = cmd
+                .program()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            Ok(match program.as_str() {
+                "sha512sum" => ok(&format!("{}  -\n", image.sha512)),
+                "ssh-keygen" => {
+                    let path = PathBuf::from(cmd.argv().last().unwrap());
+                    fs::write(&path, "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n").unwrap();
+                    fs::write(path.with_extension("pub"), "ssh-ed25519 AAAA rakitra-vm\n").unwrap();
+                    ok("")
+                }
+                "ssh" => {
+                    let line = cmd.argv().last().unwrap().to_string_lossy().into_owned();
+                    if let Some(answer) = ssh(&line) {
+                        answer
+                    } else if line == "'uname' '-r'" {
+                        ok("6.1.0\n")
+                    } else if line == "'test' '-d' '/run/openrc'" {
+                        failed(1, "")
+                    } else if let Some(binary) = line.strip_suffix("' '--version'") {
+                        let name = binary.rsplit('/').next().unwrap();
+                        ok(&format!("{name} {VERSION}\n"))
+                    } else {
+                        ok("")
+                    }
+                }
+                _ => ok(""),
+            })
+        })
+    }
+
+    struct Setup {
+        _tools_dir: rakitra_testkit::PrivateDir,
+        tools: Tools,
+        dir: rakitra_testkit::PrivateDir,
+        request: SmokeRequest,
+    }
+
+    fn setup(image: &'static Image) -> Setup {
+        let (tools_dir, tools) = fake_tools();
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::write(&bin, "ELF").unwrap();
+        fs::create_dir(dir.path().join("images")).unwrap();
+        fs::write(dir.path().join("images").join(image.file_name()), "image").unwrap();
+        let request = SmokeRequest {
+            image,
+            work_dir: dir.path().to_owned(),
+            rakitrad: bin.clone(),
+            helper: bin,
+            spec: Spec {
+                accel: Accel::Tcg,
+                ..Spec::default()
+            },
+            kvm_device: "/nonexistent".into(),
+        };
+        Setup {
+            _tools_dir: tools_dir,
+            tools,
+            dir,
+            request,
+        }
+    }
+
+    #[test]
+    fn smoke_boots_runs_and_shuts_down() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        let mut runner = healthy(image, |_| None);
+        runner.process.borrow_mut().life = Life::PowersOff;
+        let mut out = Vec::new();
+        smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.starts_with("debian-12: booting (1 vCPU, 512 MiB)\ndebian-12: kernel 6.1.0: ok\n"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("debian-12: fact: nft installed\ndebian-12: smoke passed\n"),
+            "{out}"
+        );
+        assert!(s.dir.path().join("logs/debian-12/session.log").exists());
+        let runs: Vec<_> = fs::read_dir(s.dir.path().join("runs")).unwrap().collect();
+        assert!(
+            runs.is_empty(),
+            "the run directory with its keys is removed"
+        );
+        let qemu = &runner.started[0].0;
+        assert!(qemu.argv().iter().any(|arg| arg == "q35,accel=tcg"));
+        assert!(qemu.argv().iter().any(|arg| {
+            arg.to_str()
+                .unwrap()
+                .ends_with("debian-12-genericcloud-amd64-20261209-2687.qcow2")
+                || arg.to_str().unwrap().contains("disk.qcow2")
+        }));
+        assert_eq!(
+            runner.timeouts.last(),
+            Some(&Duration::from_mins(20)),
+            "emulation gets the long timeouts"
+        );
+    }
+
+    use std::time::Duration;
+
+    #[test]
+    fn smoke_reports_a_scenario_failure() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        let mut runner = healthy(image, |line| {
+            (line == "'uname' '-r'").then(|| ok("4.19.0\n"))
+        });
+        let mut out = Vec::new();
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap_err();
+        assert!(matches!(error, Error::Smoke(SmokeError::Kernel { .. })));
+        assert!(
+            runner.process.borrow().dropped,
+            "QEMU does not outlive a failed run"
+        );
+    }
+
+    #[test]
+    fn smoke_reports_a_vm_that_does_not_power_off() {
+        let image = image::find("alpine-3.25").unwrap();
+        let s = setup(image);
+        let mut runner = healthy(image, |line| match line {
+            "'test' '-d' '/run/openrc'" => Some(ok("")),
+            "'test' '-d' '/run/systemd/system'" => Some(failed(1, "")),
+            _ => None,
+        });
+        let mut out = Vec::new();
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap_err();
+        assert!(matches!(error, Error::Vm(VmError::Shutdown)));
+    }
+
+    #[test]
+    fn smoke_reports_a_boot_failure() {
+        let image = image::find("debian-13").unwrap();
+        let s = setup(image);
+        let mut runner = healthy(image, |line| {
+            (line == "'cloud-init' 'status' '--wait'").then(|| failed(1, "error"))
+        });
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut Vec::new()).unwrap_err();
+        assert!(matches!(error, Error::Vm(VmError::Remote { .. })));
+    }
+
+    #[test]
+    fn smoke_reports_an_image_that_cannot_be_verified() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        let mut runner = FakeRunner::new(|_| {
+            Err(ExecError::NotAbsolute {
+                program: "x".into(),
+            })
+        });
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut Vec::new()).unwrap_err();
+        assert!(matches!(error, Error::Image(ImageError::Exec(_))));
+    }
+
+    #[test]
+    fn smoke_reports_a_work_dir_it_cannot_use() {
+        let image = image::find("debian-12").unwrap();
+        for blocked in ["logs", "runs"] {
+            let s = setup(image);
+            fs::write(s.dir.path().join(blocked), "").unwrap();
+            let mut runner = healthy(image, |_| None);
+            let error = smoke(&mut runner, &s.tools, &s.request, &mut Vec::new()).unwrap_err();
+            assert!(
+                matches!(error, Error::Dir { ref path, .. } if path.starts_with(s.dir.path().join(blocked))),
+                "{blocked}"
+            );
+        }
+    }
+
+    #[test]
+    fn smoke_reports_a_run_dir_it_cannot_create() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        let runs = s.dir.path().join("runs");
+        fs::create_dir(&runs).unwrap();
+        fs::set_permissions(&runs, fs::Permissions::from_mode(0o500)).unwrap();
+        if rakitra_testkit::own_uid().unwrap() == 0 {
+            return; // root writes anywhere
+        }
+        let mut runner = healthy(image, |_| None);
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut Vec::new()).unwrap_err();
+        assert!(matches!(error, Error::Dir { ref path, .. } if *path == runs));
+    }
+
+    #[test]
+    fn smoke_with_kvm_checks_the_device_first() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        let request = SmokeRequest {
+            spec: Spec::default(),
+            ..s.request.clone()
+        };
+        let mut runner = healthy(image, |_| None);
+        let error = smoke(&mut runner, &s.tools, &request, &mut Vec::new()).unwrap_err();
+        assert!(
+            matches!(error, Error::Kvm { ref device, .. } if device == Path::new("/nonexistent"))
+        );
+        assert!(runner.calls.is_empty(), "nothing runs without KVM");
+        let device = s.dir.path().join("kvm");
+        fs::write(&device, "").unwrap();
+        let request = SmokeRequest {
+            kvm_device: device,
+            ..request
+        };
+        runner.process.borrow_mut().life = Life::PowersOff;
+        smoke(&mut runner, &s.tools, &request, &mut Vec::new()).unwrap();
+    }
+
+    #[test]
+    fn fetch_verifies_each_image_and_stops_at_the_first_failure() {
+        let (_tools_dir, tools) = fake_tools();
+        let dir = rakitra_testkit::private_dir().unwrap();
+        fs::create_dir(dir.path().join("images")).unwrap();
+        let first = image::find("debian-12").unwrap();
+        let second = image::find("debian-13").unwrap();
+        for image in [first, second] {
+            fs::write(dir.path().join("images").join(image.file_name()), "x").unwrap();
+        }
+        let mut runner = FakeRunner::new(move |_| Ok(ok(&format!("{}  -\n", first.sha512))));
+        let mut out = Vec::new();
+        let error = fetch(
+            &mut runner,
+            &tools,
+            &[first, second, first],
+            dir.path(),
+            &mut out,
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Image(ImageError::Mismatch { .. })));
+        assert_eq!(runner.calls.len(), 2);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(
+            out,
+            format!(
+                "debian-12: verified {}\n",
+                dir.path().join("images").join(first.file_name()).display()
+            )
+        );
+    }
+
+    #[test]
+    fn chain_joins_every_source() {
+        let error = Error::Kvm {
+            device: "/dev/kvm".into(),
+            source: io::Error::other("denied"),
+        };
+        assert!(chain(&error).ends_with("or pass --tcg to emulate (many times slower): denied"));
+        let error = Error::Binary { path: "/x".into() };
+        assert_eq!(
+            chain(&error),
+            "/x is not a file; build it first (just build)"
+        );
+    }
+}

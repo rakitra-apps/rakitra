@@ -565,6 +565,16 @@ name = "rakitra-tokens"
 version = "0.1.0"
 
 [[package]]
+name = "rakitra-vm"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rakitra-testkit",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "rakitrad"
 version = "0.1.0"
 dependencies = [
