@@ -1,0 +1,141 @@
+# Fase 1: MVP · rencana kerja dan checklist
+
+Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-native-end-to-end-multi-server). Dokumen ini diperbarui setiap kali sebuah langkah selesai di-merge ke `develop`, jadi statusnya selalu bisa dibaca di sini.
+
+**Target akhir** (kriteria roadmap): app Node dan static site bisa di-deploy ke main dan worker di Debian, Ubuntu, dan Alpine, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
+
+## Cara membaca
+
+- Satu langkah kira-kira satu PR ke `develop`. Langkah yang besar boleh dipecah lagi menjadi beberapa PR; nomornya tetap.
+- Urutan milestone mengikuti roadmap: single-server Debian/Ubuntu → proxy + ACME → multi-server → Alpine/OpenRC → DNS provider tambahan. Setelah setiap milestone, hasilnya sudah bisa dipakai sendiri.
+- Penanda:
+  - 🔒 kode sensitif: wajib review independen di konteks bersih ([code-review](../dev/code-review.md)).
+  - 📝 butuh ADR yang disetujui owner sebelum kode ditulis.
+  - 📦 menambah dependensi: butuh persetujuan owner.
+- Status: ✅ selesai (dengan nomor PR) · 🔄 sedang dikerjakan · ⬜ belum dimulai · ⏸️ menunggu keputusan owner.
+
+## Ringkasan progres
+
+| Milestone | Isi | Langkah | Status |
+|---|---|---|---|
+| M0 | Persiapan fase 1 | 4 | 🔄 1/4 |
+| M1 | Domain, data, dan crypto | 4 | ⬜ |
+| M2 | Autentikasi & API | 5 | ⬜ |
+| M3 | Runtime native systemd (single-server) | 7 | ⬜ |
+| M4 | CLI | 3 | ⬜ |
+| M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
+| M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
+| M7 | Web UI dasar | 4 | ⬜ |
+| M8 | Multi-server | 5 | ⬜ |
+| M9 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
+| M10 | DNS-01 | 4 | ⬜ |
+| M11 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
+
+## M0 · Persiapan fase 1
+
+Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa dites di lingkungan nyata.
+
+- [x] **0.1** ✅ Rencana ini disetujui owner, beserta [keputusannya](#keputusan-owner) (2026-12-10).
+- [ ] **0.2** 📝 ADR lingkungan test sistem: VM QEMU dari cloud image resmi Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+, dijalankan lewat `just vm <distro> <test>`. Dipakai untuk semua test yang butuh systemd/OpenRC, nftables, cgroup v2, user Linux, dan root. Image diverifikasi checksum-nya.
+- [ ] **0.3** Harness test sistem di `tools/`: menyalakan VM, memasang binary build musl, menjalankan skenario, mengumpulkan log, mematikan VM. Bisa membatasi VM ke 1 vCPU / 512 MB.
+- [ ] **0.4** Gate `just system` (subset cepat per PR yang menyentuh helper/runtime/installer) dan `just system-all` (semua distro, sebelum rilis), dicatat di [code-review](../dev/code-review.md#1-gate-otomatis-ci).
+
+## M1 · Domain, data, dan crypto
+
+- [ ] **1.1** Model domain di `rakitra-core`: newtype tervalidasi untuk nama project/app, hostname (IDNA, tanpa wildcard kecuali DNS-01), port (20000–29999), path rilis, nama env var, ukuran memori/CPU. Parse sekali di batas sistem, property test + fuzz target.
+- [ ] **1.2** Migrasi `0002`: `users`, `credentials`, `sessions`, `projects`, `environments`, `apps`, `deployments`, `releases`, `domains`, `certificates`, `env_vars`, `servers`. Semua `STRICT` dengan `CHECK` yang cocok dengan validasi Rust. Repository + test migrasi dari `0001`.
+- [ ] **1.3** 📝 Retensi `audit_log` dan backup pra-migrasi (ditunda dari fase 0, [08-data](../08-data.md#migrasi)): penghapusan hanya untuk entri di atas batas umur dan tercatat di log itu sendiri.
+- [ ] **1.4** 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key.
+
+## M2 · Autentikasi & API
+
+- [ ] **2.1** 🔒 📦 Crate `rakitra-auth`: password Argon2id (parameter disesuaikan dengan RAM 512 MB), TOTP + recovery codes, pembanding waktu-konstan, respons login gagal identik untuk user ada/tidak ada.
+- [ ] **2.2** 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif.
+- [ ] **2.3** 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya.
+- [ ] **2.4** 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root.
+- [ ] **2.5** Endpoint API: auth, users (admin pertama), projects, apps, deployments, domains, env, audit. OpenAPI digenerate, error konsisten, batas ukuran body.
+
+## M3 · Runtime native systemd (single-server)
+
+- [ ] **3.1** 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart/status service, tulis env file `0600`. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru.
+- [ ] **3.2** 📝 📦 Crate `rakitra-runtime`: trait `ServiceManager` + implementasi systemd. Unit digenerate dengan semua direktif hardening di [02-runtime](../02-runtime.md#native-systemd-atau-openrc), `MemoryMax`/`CPUQuota`/`TasksMax`, `SocketBindAllow`. ADR: kontrol systemd lewat D-Bus (`zbus`) atau `systemctl` tanpa shell.
+- [ ] **3.3** Layout rilis `/var/lib/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start.
+- [ ] **3.4** 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/var/lib/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build.
+- [ ] **3.5** 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran).
+- [ ] **3.6** 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang.
+- [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `0600` milik user app; log app dari journald, bisa di-stream (SSE).
+
+## M4 · CLI
+
+- [ ] **4.1** Binary `rakitra`: struktur `rakitra <resource> <aksi>`, output tabel + `--json`, exit code sesuai [06-interfaces](../06-interfaces.md#cli), secret dari stdin/`--from-file`, prompt hanya di TTY.
+- [ ] **4.2** Transport: socket lokal, HTTPS ke panel public, dan SSH tunnel (`ssh <host> rakitra bridge`, tanpa port forwarding TCP). Konfigurasi remote tersimpan dengan mode `0600`.
+- [ ] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya.
+
+## M5 · `rakitra-proxy` + ACME HTTP-01
+
+- [ ] **5.1** 🔒 📦 Binary `rakitra-proxy`: hyper HTTP/1.1 + HTTP/2 + WebSocket, routing host + path prefix, config dari `rakitrad` lewat `/run/rakitra/proxy/proxy.sock`, *last known good config* di disk, reload atomik. Gate anggaran ≤ 15 MB RAM.
+- [ ] **5.2** 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser + test h2spec.
+- [ ] **5.3** 🔒 📦 TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default.
+- [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli.
+- [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
+- [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
+- [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal.
+
+## M6 · Installer & `rakitra setup` (Debian/Ubuntu)
+
+- [ ] **6.1** Packaging: unit systemd untuk `rakitrad`, `rakitra-helper`, `rakitra-proxy` (dengan hardening), `tmpfiles.d` untuk `/run/rakitra`, pembuatan user sistem. Workflow rilis ikut membangun `rakitra-proxy` dan `rakitra`.
+- [ ] **6.2** 🔒 `install.sh` (POSIX sh, lolos shellcheck): deteksi distro & arsitektur, unduh rilis, verifikasi cosign + SHA-256 sebelum memasang, gagal tertutup bila verifikasi tidak bisa dilakukan.
+- [ ] **6.3** 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert).
+- [ ] **6.4** `rakitra setup`: wizard profil strict/standard/custom, admin pertama + TOTP, domain panel, mode panel. Bisa diulang tanpa merusak (idempoten) dan bisa non-interaktif.
+
+## M7 · Web UI dasar
+
+- [ ] **7.1** 📦 Scaffold SvelteKit `adapter-static` di `web/` sesuai [07-web-ui-design](../07-web-ui-design.md), client TypeScript digenerate dari OpenAPI, gate lint web + axe ditambahkan ke `just check`.
+- [ ] **7.2** 📦 Asset di-embed ke `rakitrad`, dengan CSP ketat dan tanpa asset dari pihak ketiga. Anggaran RAM/ukuran `rakitrad` diperiksa ulang.
+- [ ] **7.3** Halaman: login + TOTP, overview server, apps, deployments (log build live), domains & SSL, env & secrets.
+- [ ] **7.4** Halaman: servers, audit log, settings (akses panel), sesi aktif, tautan "Source" (AGPL pasal 13).
+
+## M8 · Multi-server
+
+- [ ] **8.1** 🔒 📝 📦 CA internal Rakitra, token join sekali pakai berumur pendek, `rakitra server add/remove`, keypair dibuat di worker (CSR), pencabutan sertifikat yang langsung berlaku.
+- [ ] **8.2** 🔒 📝 Koneksi agent: dari worker ke main lewat mTLS 443, kanal persisten berversi, terpisah dari route panel (tetap jalan walau panel private), reconnect dengan backoff.
+- [ ] **8.3** `rakitrad --role agent`: tanpa SQLite dan Web UI, desired state disimpan sebagai file berversi, app & proxy tetap jalan saat main mati. Gate anggaran RAM untuk role agent.
+- [ ] **8.4** 🔒 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
+- [ ] **8.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
+
+## M9 · Alpine/OpenRC + `rakitra-run`
+
+- [ ] **9.1** 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
+- [ ] **9.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
+- [ ] **9.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC; fitur yang tidak setara ditampilkan jelas di UI.
+- [ ] **9.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`).
+- [ ] **9.5** Uji sistem penuh di Alpine: main dan worker.
+
+## M10 · DNS-01
+
+- [ ] **10.1** 📦 Crate `rakitra-dns`: trait `DnsProvider`, alur ACME DNS-01 (termasuk wildcard), cek propagasi, kredensial terenkripsi.
+- [ ] **10.2** 🔒 Fallback universal: RFC 2136 (TSIG) dan acme-dns, dites dengan server DNS lokal di VM.
+- [ ] **10.3** Provider: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Test kontrak dengan rekaman HTTP + akun sandbox bila tersedia.
+- [ ] **10.4** `rakitra dns add/list/remove` + halaman Web UI, validasi scope token bila provider mendukung.
+
+## M11 · Uji akhir, dokumentasi, rilis `v0.2.0`
+
+- [ ] **11.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)).
+- [ ] **11.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
+- [ ] **11.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
+- [ ] **11.4** `just long`, `just mutants-all`, `just system-all`, dan audit keamanan menyeluruh (review independen atas seluruh kode sensitif fase 1).
+- [ ] **11.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
+
+## Keputusan owner
+
+Semua rekomendasi di bawah disetujui owner pada 2026-12-10. Keputusan yang mengubah arsitektur tetap dicatat sebagai ADR di langkah yang memakainya.
+
+| # | Topik | Keputusan |
+|---|---|---|
+| K1 | Lingkungan test sistem (systemd, OpenRC, nftables, root) | VM QEMU dari cloud image resmi. Container tidak cukup karena berbagi kernel dan init dengan host |
+| K2 | Uji penerimaan 512 MB | VM QEMU 1 vCPU / 512 MB untuk gate rutin, ditambah satu VPS sungguhan milik owner sebelum rilis |
+| K3 | Hosting `get.rakitra.app` sebelum situs Fase 5 ada | `install.sh` + signature diterbitkan di GitHub Releases; `get.rakitra.app` cukup redirect ke sana |
+| K4 | Akun sandbox provider DNS untuk test kontrak | Test utama pakai rekaman HTTP + RFC 2136/acme-dns lokal. Akun sandbox (token disimpan sebagai secret GitHub, tidak di repo) hanya untuk provider yang owner punya |
+| K5 | Dependensi baru fase 1 | Diajukan per langkah 📦 lewat ADR/PR, bukan sekaligus. Perkiraan: `rustls`, `tokio-rustls`, `instant-acme`, `rcgen`, `argon2`, `totp-rs`, `chacha20poly1305`, `secrecy`, `zeroize`, `rust-embed`, `landlock`, `seccompiler`, dan `zbus` atau tidak sama sekali |
+| K6 | Git di server | Binary `git` milik OS dijalankan tanpa shell, dengan argumen tetap dan timeout. Bukan `gix`, yang menambah banyak dependensi dan ukuran binary |
+| K7 | Rilis antara | `v0.2.0-alpha.N` setelah M6 (single-server Debian/Ubuntu sudah bisa dipakai), supaya bisa dicoba di VPS lebih awal |
