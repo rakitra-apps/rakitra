@@ -19,7 +19,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | Milestone | Isi | Langkah | Status |
 |---|---|---|---|
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
-| M1 | Domain, data, dan crypto | 4 | 🔄 2/4 |
+| M1 | Domain, data, dan crypto | 4 | 🔄 3/4 |
 | M2 | Autentikasi & API | 5 | ⬜ |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
 | M4 | CLI | 3 | ⬜ |
@@ -48,9 +48,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **1.2** ✅ Migrasi `0002`: `servers`, `projects`, `environments`, `apps`, `domains`. Semua `STRICT` dengan `CHECK` yang cocok dengan validasi Rust. Repository + test migrasi dari `0001`. Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri (keputusan owner 2026-12-10): `env_vars` di 1.4, `users`/`credentials`/`sessions` di 2.1–2.2, `deployments`/`releases` di 3.3, `certificates` di 5.3.
   - **1.2a** (#28): ID baru (`ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`), `ServerName`, migrasi `0002` ([skema](../08-data.md#migrasi-0002-workload)), penghapusan `RESTRICT`, dan test bahwa `CHECK` SQL dan tipe Rust memberi jawaban yang sama.
   - **1.2b** (#29): repository buat, baca, daftar, dan hapus, masing-masing satu transaksi dengan entri audit-nya ([repository](../08-data.md#repository-workload)). `DomainHost` (hostname atau wildcard) dan konversi batas memori/CPU dari angka yang disimpan ditambahkan di `rakitra-core`.
-- [ ] **1.3** 🔄 📝 Retensi `audit_log` dan backup pra-migrasi (ditunda dari fase 0, [08-data](../08-data.md#migrasi)): penghapusan hanya untuk entri di atas batas umur dan tercatat di log itu sendiri.
+- [x] **1.3** ✅ 📝 Retensi `audit_log` dan backup pra-migrasi (ditunda dari fase 0, [08-data](../08-data.md#migrasi)): penghapusan hanya untuk entri di atas batas umur dan tercatat di log itu sendiri.
   - ADR [0007](../adr/0007-audit-retention.md) diterima (2026-12-10): lantai 90 hari di trigger, riwayat hanya dipotong dari awal, `--audit-retention-days` (default 365), 3 backup pra-migrasi terakhir disimpan.
   - **1.3a** (#31): migrasi `0003` (trigger: lantai 90 hari, potong dari awal, tanpa `REPLACE`), `Database::purge_audit` per batch 5.000 dengan entri `audit.purge`, dan rotasi 3 backup pra-migrasi ([retensi](../08-data.md#retensi-audit_log-migrasi-0003)).
+  - **1.3b** (#32): `rakitrad --audit-retention-days` (90–3650, default 365), retensi saat start lalu setiap 24 jam, dan peringatan di log untuk backup yang tidak bisa dihapus serta entri audit bertanggal di masa depan.
 - [ ] **1.4** 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
 
 ## M2 · Autentikasi & API
