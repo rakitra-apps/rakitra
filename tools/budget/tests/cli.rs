@@ -557,6 +557,50 @@ fn rakitrad_that_answers_garbage_counts_as_closed() {
 }
 
 #[test]
+fn missing_rakitrad_program_fails() {
+    let result = run(&["rakitrad", "/nonexistent/rakitrad"]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: reading /nonexistent/rakitrad: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn rakitrad_that_exits_before_it_is_ready_fails_with_its_log() {
+    let result = run(&["rakitrad", "/bin/sh", "-c", "echo boom >&2; exit 3"]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: the measured process exited before it was ready; its log:\nboom\n\n"
+    );
+}
+
+#[test]
+fn rakitrad_that_is_ready_without_a_socket_fails() {
+    let result = run(&[
+        "rakitrad",
+        "/bin/sh",
+        "-c",
+        "echo 'rakitrad listening' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .starts_with("measurement failed: connecting to ")
+            && result
+                .stdout
+                .ends_with("api.sock: No such file or directory (os error 2)\n"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
 fn serve_rakitrad_runs_the_rakitrad_code() {
     let result = run(&["serve-rakitrad", "--version"]);
 

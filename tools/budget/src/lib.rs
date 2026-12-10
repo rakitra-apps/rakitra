@@ -173,12 +173,14 @@ where
         }
     };
     // clap guarantees a subcommand: it is required, and both are known.
-    let (target, sub) = match matches.subcommand() {
-        Some(("rakitrad", sub)) => (Target::Rakitrad, sub.clone()),
-        Some((_, sub)) => (Target::Helper, sub.clone()),
-        None => (Target::Helper, ArgMatches::default()),
+    let none = ArgMatches::default();
+    let (name, sub) = matches.subcommand().unwrap_or(("helper", &none));
+    let target = if name == "rakitrad" {
+        Target::Rakitrad
+    } else {
+        Target::Helper
     };
-    let (budget, patience) = settings(&sub);
+    let (budget, patience) = settings(sub);
     let program = sub
         .get_one::<OsString>("program")
         .cloned()

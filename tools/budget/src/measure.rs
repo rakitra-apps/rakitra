@@ -429,7 +429,11 @@ fn http_status(stream: &mut UnixStream, path: &str) -> Option<u16> {
     let mut answer = Vec::new();
     // rakitrad closes after one answer; a reset still leaves what arrived.
     let _ = stream.read_to_end(&mut answer);
-    let line = answer.split(|&byte| byte == b'\r').next()?;
+    // `split` always yields at least one piece.
+    let line = answer
+        .split(|&byte| byte == b'\r')
+        .next()
+        .unwrap_or_default();
     let line = std::str::from_utf8(line).ok()?;
     line.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()
 }
