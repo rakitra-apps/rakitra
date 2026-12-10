@@ -47,7 +47,7 @@ mod sql;
 mod workload;
 
 pub use database::{Database, MAX_AUDIT_PAGE};
-pub use env::{EnvVar, MAX_ENV_VARS_PER_APP};
+pub use env::{EnvVar, MAX_ENV_VARS_PER_APP, Rekeyed};
 pub use error::DbError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{

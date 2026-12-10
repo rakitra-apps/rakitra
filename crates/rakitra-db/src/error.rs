@@ -106,7 +106,7 @@ pub enum DbError {
     /// Sealing or opening a secret failed: a missing key, a value changed
     /// outside Rakitra, or the system's random source. The message never
     /// holds a key, value or sealed byte.
-    #[error("secret encryption failed")]
+    #[error("sealing or opening a secret failed")]
     Crypto(#[from] rakitra_crypto::CryptoError),
     /// A stored row does not decode, so the file was changed outside Rakitra.
     #[error("stored {what} does not decode; the database was changed outside Rakitra")]

@@ -268,17 +268,54 @@ fn a_row_never_moves_and_its_app_cannot_go_while_it_is_there() {
 fn rekeying_skips_a_row_whose_value_changed_since_it_was_read() {
     let s = schema();
     let conn = &s.conn;
+    // A value whose nonce (bytes 6 to 29) is 7, 7, 7, …
+    let mut value = blob(1, 45);
+    for byte in value.iter_mut().skip(5).take(24) {
+        *byte = 7;
+    }
     conn.execute(
         "INSERT INTO env_vars VALUES (?1, 'A', 1, ?2, 0, 0)",
-        params![APP, blob(1, 46)],
+        params![APP, value],
     )
     .unwrap();
+    let mut other = [7_u8; 24];
+    other[23] = 8;
 
-    let stale = params![APP, "A", blob(1, 45), 2, blob(2, 45)];
-    let current = params![APP, "A", blob(1, 46), 2, blob(2, 45)];
+    let stale = params![APP, "A", other, 2, blob(2, 45)];
+    let current = params![APP, "A", [7_u8; 24], 2, blob(2, 45)];
 
     assert_eq!(conn.execute(crate::sql::REKEY_ENV_VAR, stale).unwrap(), 0);
     assert_eq!(conn.execute(crate::sql::REKEY_ENV_VAR, current).unwrap(), 1);
+}
+
+#[test]
+fn a_rotation_batch_stops_at_its_byte_budget_but_takes_at_least_one_row() {
+    let s = schema();
+    let conn = &s.conn;
+    for (name, len) in [("A", 100), ("B", 100), ("C", 100)] {
+        let row = params![APP, name, blob(1, len)];
+        conn.execute("INSERT INTO env_vars VALUES (?1, ?2, 1, ?3, 0, 0)", row)
+            .unwrap();
+    }
+    let batch = |bytes: i64| -> Vec<String> {
+        let mut statement = conn.prepare(crate::sql::ENV_STALE).unwrap();
+        statement
+            .query_map(params![2, 10, bytes], |row| row.get(1))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+
+    // A row is taken when the rows before it hold less than the budget.
+    assert_eq!(batch(1), ["A"]);
+    assert_eq!(batch(100), ["A"]);
+    assert_eq!(batch(101), ["A", "B"]);
+    assert_eq!(batch(200), ["A", "B"]);
+    assert_eq!(batch(201), ["A", "B", "C"]);
+    // Rows on the active key are never read.
+    let mut statement = conn.prepare(crate::sql::ENV_STALE).unwrap();
+    let mut found = statement.query(params![1, 10, 1000]).unwrap();
+    assert!(found.next().unwrap().is_none());
 }
 
 // --- Repository -------------------------------------------------------------
@@ -689,10 +726,20 @@ async fn rotation_reseals_every_old_value_in_audited_batches() {
     let both = ring(&[1, 2]);
     let before = audit(&f.db).await.len();
 
-    let resealed = f.db.rekey_env_in(&owner(), &both, 2, 10).await.unwrap();
-    let again = f.db.rekey_env_in(&owner(), &both, 2, 10).await.unwrap();
+    let resealed =
+        f.db.rekey_env_in(&owner(), &both, (2, 1 << 20), 10)
+            .await
+            .unwrap();
+    let again =
+        f.db.rekey_env_in(&owner(), &both, (2, 1 << 20), 10)
+            .await
+            .unwrap();
 
-    assert_eq!((resealed, again), (5, 0));
+    let done = |resealed| crate::Rekeyed {
+        resealed,
+        complete: true,
+    };
+    assert_eq!((resealed, again), (done(5), done(0)));
     assert_eq!(f.db.env_key_counts().await.unwrap(), vec![(id(2), 5)]);
     let only_new = ring(&[2]);
     for n in 0..5 {
@@ -742,13 +789,28 @@ async fn rotation_stops_after_its_batch_limit_and_resumes_next_time() {
     }
     let both = ring(&[1, 2]);
 
-    let first = f.db.rekey_env_in(&owner(), &both, 2, 1).await.unwrap();
+    let first =
+        f.db.rekey_env_in(&owner(), &both, (2, 1 << 20), 1)
+            .await
+            .unwrap();
     let counts = f.db.env_key_counts().await.unwrap();
     let rest = f.db.rekey_env(&owner(), &both).await.unwrap();
 
-    assert_eq!(first, 2);
+    assert_eq!(
+        first,
+        crate::Rekeyed {
+            resealed: 2,
+            complete: false
+        }
+    );
     assert_eq!(counts, vec![(id(1), 3), (id(2), 2)]);
-    assert_eq!(rest, 3);
+    assert_eq!(
+        rest,
+        crate::Rekeyed {
+            resealed: 3,
+            complete: true
+        }
+    );
 }
 
 #[tokio::test]
@@ -770,7 +832,7 @@ async fn rotation_without_the_old_key_fails_and_keeps_what_it_did() {
     let without_3 = ring(&[1, 4]);
 
     let error =
-        f.db.rekey_env_in(&owner(), &without_3, 1, 10)
+        f.db.rekey_env_in(&owner(), &without_3, (1, 1 << 20), 10)
             .await
             .unwrap_err();
 
@@ -801,14 +863,9 @@ async fn key_counts_start_empty_and_follow_each_key() {
     );
     // Nothing to re-seal for the active key: no batch, no event.
     let before = audit(&f.db).await.len();
-    assert_eq!(
-        f.db.rekey_env(&owner(), &ring(&[1, 2, 3])).await.unwrap(),
-        3
-    );
-    assert_eq!(
-        f.db.rekey_env(&owner(), &ring(&[1, 2, 3])).await.unwrap(),
-        0
-    );
+    let all = f.db.rekey_env(&owner(), &ring(&[1, 2, 3])).await.unwrap();
+    let none = f.db.rekey_env(&owner(), &ring(&[1, 2, 3])).await.unwrap();
+    assert_eq!((all.resealed, none.resealed), (3, 0));
     assert_eq!(audit(&f.db).await.len().checked_sub(before), Some(1));
 }
 
@@ -825,7 +882,7 @@ fn errors_name_the_problem_never_the_value() {
         full.to_string(),
         "app already has 256 env vars, the most allowed"
     );
-    assert_eq!(crypto.to_string(), "secret encryption failed");
+    assert_eq!(crypto.to_string(), "sealing or opening a secret failed");
     let source = std::error::Error::source(&crypto).unwrap().to_string();
     assert_eq!(
         source,

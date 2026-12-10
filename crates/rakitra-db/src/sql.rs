@@ -148,14 +148,20 @@ pub(crate) const DELETE_ENV_VAR: &str = "DELETE FROM env_vars WHERE app_id = ?1 
 pub(crate) const ENV_KEY_COUNTS: &str =
     "SELECT key_id, count(*) FROM env_vars GROUP BY key_id ORDER BY key_id";
 
-// Rotation: up to ?2 rows sealed with a key other than ?1.
-pub(crate) const ENV_STALE: &str = "SELECT app_id, name, value FROM env_vars \
-     WHERE key_id <> ?1 ORDER BY app_id, name LIMIT ?2";
+// Rotation: rows sealed with a key other than ?1, at most ?2 of them, and
+// only those that start before ?3 bytes of values (always at least one),
+// with the value's nonce (bytes 6 to 29).
+pub(crate) const ENV_STALE: &str = "SELECT app_id, name, value, substr(value, 6, 24) FROM ( \
+         SELECT app_id, name, value, \
+             sum(length(value)) OVER (ORDER BY app_id, name) - length(value) AS before \
+         FROM env_vars WHERE key_id <> ?1) \
+     WHERE before < ?3 ORDER BY app_id, name LIMIT ?2";
 
-// Re-seals a row only if it still holds the value that was opened, so a
-// value set in between is never overwritten with an older one.
+// Re-seals a row only if it still holds the value that was opened: every
+// seal draws a fresh random nonce, so a value set in between has another
+// one and is never overwritten with the older value.
 pub(crate) const REKEY_ENV_VAR: &str = "UPDATE env_vars SET key_id = ?4, value = ?5 \
-     WHERE app_id = ?1 AND name = ?2 AND value = ?3";
+     WHERE app_id = ?1 AND name = ?2 AND substr(value, 6, 24) = ?3";
 
 /// The statements the writer runs.
 #[cfg(test)]
