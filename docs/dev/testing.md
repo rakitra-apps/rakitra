@@ -114,6 +114,7 @@ Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi 
 - Fixture, fake, dan generator proptest bersama ada di `rakitra-testkit`. Crate ini hanya boleh menjadi dev-dependency; `just deny` gagal bila ada crate yang membutuhkannya untuk build. Isinya:
   - `PATIENCE`, `private_dir()` (direktori temp `0700` beserta uid/gid-nya), `own_uid()`;
   - `process::Process`: menjalankan binary dan membaca log-nya dengan tenggat, mengirim sinyal, menunggu exit, dan menguji log yang tidak lagi dibaca;
+  - `log::capture()`: menangkap log thread itu selama test, sehingga test bisa memeriksa bahwa kegagalan memang dicatat. Tanpa subscriber, `tracing` tidak mengevaluasi argumen log sama sekali, sehingga argumen itu tidak teruji;
   - `strategy::WEIRD`, `weird_text()`, dan `around(batas)`: sampel dan generator dari katalog kasus aneh, serta teks yang panjangnya tepat di batas byte ±1.
 
 ## Katalog kasus aneh

@@ -564,6 +564,8 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

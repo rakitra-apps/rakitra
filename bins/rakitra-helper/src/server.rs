@@ -271,6 +271,7 @@ mod tests {
 
     #[tokio::test]
     async fn other_users_are_disconnected_without_an_answer() {
+        let log = rakitra_testkit::log::capture();
         let helper = start(own_uid().wrapping_add(1), 4);
 
         let result = ask(&helper.path, HelperRequest::Ping).await;
@@ -278,6 +279,16 @@ mod tests {
         assert!(
             matches!(&result, Err(IpcError::Closed | IpcError::Io(_))),
             "an unknown uid must get nothing back: {result:?}"
+        );
+        let text = log.text();
+        assert!(
+            text.contains(&format!(
+                "WARN rakitra_helper::server: refused a connection \
+                 error=ipc peer runs as uid {}, only uid {} is allowed",
+                own_uid(),
+                own_uid().wrapping_add(1)
+            )),
+            "{text}"
         );
     }
 
@@ -379,6 +390,7 @@ mod tests {
 
     #[tokio::test]
     async fn connections_beyond_the_limit_are_closed() {
+        let log = rakitra_testkit::log::capture();
         let helper = start(own_uid(), 1);
         // Accepted first (the backlog is in order), it holds the only slot
         // until the frame timeout.
@@ -389,6 +401,11 @@ mod tests {
         assert!(
             matches!(&result, Err(IpcError::Closed | IpcError::Io(_))),
             "{result:?}"
+        );
+        let text = log.text();
+        assert!(
+            text.contains("too many connections, closing a new one max_connections=1"),
+            "{text}"
         );
         drop(busy);
     }
@@ -419,15 +436,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_peer_that_hangs_up_at_once_gets_nothing_and_the_helper_goes_on() {
+        let log = rakitra_testkit::log::capture();
         let helper = start(own_uid(), 4);
 
         drop(UnixStream::connect(&helper.path).await.unwrap());
 
         still_serves(&helper.path).await;
+        let text = log.text();
+        assert!(text.contains("receiving a request failed"), "{text}");
+        // Nobody is left to read a refusal.
+        assert!(!text.contains("sending the refusal failed"), "{text}");
     }
 
     #[tokio::test]
     async fn a_peer_gone_before_its_answer_does_not_stop_the_helper() {
+        let log = rakitra_testkit::log::capture();
         let helper = start(own_uid(), 4);
         let mut stream = UnixStream::connect(&helper.path).await.unwrap();
         send(
@@ -442,10 +465,14 @@ mod tests {
         drop(stream);
 
         still_serves(&helper.path).await;
+        let text = log.text();
+        assert!(text.contains("sending the response failed"), "{text}");
+        assert!(text.contains("handled a request"), "{text}");
     }
 
     #[tokio::test]
     async fn a_peer_gone_before_its_refusal_does_not_stop_the_helper() {
+        let log = rakitra_testkit::log::capture();
         let helper = start(own_uid(), 4);
         let mut stream = UnixStream::connect(&helper.path).await.unwrap();
         let id = RequestId::generate();
@@ -461,6 +488,12 @@ mod tests {
         drop(stream);
 
         still_serves(&helper.path).await;
+        let text = log.text();
+        assert!(
+            text.contains("receiving a request failed")
+                && text.contains("sending the refusal failed"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -507,6 +540,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn shutdown_gives_up_on_a_connection_after_the_drain_timeout() {
+        let log = rakitra_testkit::log::capture();
         let drain_timeout = Duration::from_secs(1);
         let helper = start_with(Settings {
             allowed_uid: own_uid(),
@@ -533,6 +567,35 @@ mod tests {
             receive::<_, HelperResponse>(&mut silent, helper_limits()).await,
             Err(IpcError::Closed)
         ));
+        let text = log.text();
+        assert!(
+            text.contains("stopping; waiting for open connections open=1")
+                && text.contains(
+                    "connections still open after the drain timeout; dropping them open=1"
+                ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_formatter_that_fails_stops_the_chain() {
+        /// Refuses every write after `room` of them.
+        struct Full {
+            room: usize,
+        }
+        impl fmt::Write for Full {
+            fn write_str(&mut self, _: &str) -> fmt::Result {
+                self.room = self.room.checked_sub(1).ok_or(fmt::Error)?;
+                Ok(())
+            }
+        }
+        use std::fmt::Write as _;
+        let error = IpcError::Io(std::io::Error::other("broken pipe"));
+
+        // At the first part, then at a source.
+        assert!(write!(Full { room: 0 }, "{}", Chain(&error)).is_err());
+        assert!(write!(Full { room: 1 }, "{}", Chain(&error)).is_err());
+        assert!(write!(Full { room: 9 }, "{}", Chain(&error)).is_ok());
     }
 
     #[test]

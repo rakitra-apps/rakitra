@@ -3,6 +3,7 @@
 //! - [`PATIENCE`], [`private_dir`] and [`own_uid`]: what every test that
 //!   touches files, sockets or processes needs.
 //! - [`process::Process`]: runs a binary and reads its log with deadlines.
+//! - [`log::capture`]: captures what the code under test logs.
 //! - [`strategy`]: proptest strategies for the weird-input catalogue.
 //!
 //! This crate is a dev-dependency only; `just deny` fails when anything
@@ -12,6 +13,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+pub mod log;
 pub mod process;
 pub mod strategy;
 

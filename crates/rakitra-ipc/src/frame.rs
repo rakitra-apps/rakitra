@@ -513,6 +513,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_peer_that_leaves_after_the_prefix_fails_the_payload_write() {
+        let (mut client, mut server) = tokio::io::duplex(4);
+        // Takes the four-byte prefix, then hangs up.
+        let reader = tokio::spawn(async move {
+            let mut prefix = [0_u8; 4];
+            server.read_exact(&mut prefix).await.unwrap();
+            prefix
+        });
+
+        let result = write_frame(&mut client, &[b'x'; 16], largest()).await;
+
+        assert!(
+            matches!(&result, Err(IpcError::Io(e)) if e.kind() == ErrorKind::BrokenPipe),
+            "{result:?}"
+        );
+        assert_eq!(reader.await.unwrap(), 16_u32.to_be_bytes());
+    }
+
+    #[tokio::test]
     async fn writing_to_a_closed_peer_fails() {
         let (mut client, server) = tokio::io::duplex(64);
         drop(server);

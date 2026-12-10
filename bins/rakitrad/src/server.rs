@@ -398,6 +398,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_peer_that_is_not_allowed_gets_no_answer() {
+        let log = rakitra_testkit::log::capture();
         let running = start(
             settings(vec![own_uid().wrapping_add(1)]),
             Duration::from_secs(5),
@@ -410,6 +411,14 @@ pub(crate) mod tests {
         .await;
 
         assert!(answer.is_none(), "{answer:?}");
+        let text = log.text();
+        assert!(
+            text.contains(&format!(
+                "refused a connection refusal=the peer runs as uid {}, which may not use this API",
+                own_uid()
+            )),
+            "{text}"
+        );
         running.stop().await;
     }
 
@@ -496,6 +505,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn connections_beyond_the_limit_are_closed_unanswered() {
+        let log = rakitra_testkit::log::capture();
         let mut limited = settings(vec![own_uid()]);
         limited.max_connections = 1;
         let running = start(limited, Duration::from_secs(5));
@@ -517,6 +527,11 @@ pub(crate) mod tests {
         // The holder may or may not have been accepted first; at least the
         // later connections find the slot taken.
         assert!(answers.iter().skip(1).all(Option::is_none), "{answers:?}");
+        let text = log.text();
+        assert!(
+            text.contains("too many connections, closing a new one max_connections=1"),
+            "{text}"
+        );
         running.stop().await;
     }
 
@@ -542,6 +557,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_connection_open_too_long_is_closed() {
+        let log = rakitra_testkit::log::capture();
         let mut short = settings(vec![own_uid()]);
         // Only the connection deadline can close it.
         short.header_timeout = Duration::from_secs(60);
@@ -555,6 +571,11 @@ pub(crate) mod tests {
 
         assert!(read.is_ok(), "the connection was not closed");
         assert_eq!(bytes, b"");
+        let text = log.text();
+        assert!(
+            text.contains("a connection stayed open too long; closing it timeout_ms=50"),
+            "{text}"
+        );
         running.stop().await;
     }
 
@@ -617,6 +638,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn shutdown_drops_connections_after_the_drain_timeout() {
+        let log = rakitra_testkit::log::capture();
         let mut short = settings(vec![own_uid()]);
         // Only the drain timeout can end the stuck request.
         short.header_timeout = Duration::from_secs(60);
@@ -656,5 +678,13 @@ pub(crate) mod tests {
 
         // The connection was dropped unanswered.
         assert!(answer.is_none(), "{answer:?}");
+        let text = log.text();
+        assert!(
+            text.contains("stopping; waiting for open connections open=1")
+                && text.contains(
+                    "connections still open after the drain timeout; dropping them open=1"
+                ),
+            "{text}"
+        );
     }
 }

@@ -175,12 +175,20 @@ mod tests {
 
     #[tokio::test]
     async fn health_is_unavailable_once_the_database_is_closed() {
+        let log = rakitra_testkit::log::capture();
         let running = start(settings(vec![own_uid()]), TIMEOUT);
         running.database.clone().close().await.unwrap();
 
         let answer = get(&running.path, HEALTH_PATH).await;
 
         assert_error(&answer, ErrorCode::Unavailable);
+        // The reason goes to the log only, never to the client.
+        let text = log.text();
+        assert!(
+            text.contains("health check: the database cannot be read error=the database is closed"),
+            "{text}"
+        );
+        assert!(!answer.body.contains("closed"), "{}", answer.body);
         running.stop().await;
     }
 
@@ -288,6 +296,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_requests_get_no_route() {
+        let log = rakitra_testkit::log::capture();
         let running = start(settings(vec![own_uid()]), TIMEOUT);
 
         for request in [
@@ -303,6 +312,8 @@ mod tests {
                 "{request:?}: {answer:?}"
             );
         }
+        let text = log.text();
+        assert!(text.contains("a connection ended with an error"), "{text}");
         running.stop().await;
     }
 
@@ -335,11 +346,18 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_that_does_not_serialize_becomes_an_internal_error() {
+        let log = rakitra_testkit::log::capture();
         // JSON object keys must be strings; a tuple key cannot be written.
         let unwritable = HashMap::from([((1_u8, 2_u8), 3_u8)]);
 
         let response = answer(StatusCode::OK, &unwritable);
 
+        let text = log.text();
+        assert!(
+            text.contains("ERROR")
+                && text.contains("serializing an answer failed error=key must be a string"),
+            "{text}"
+        );
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(response.headers()[CONTENT_TYPE], JSON);
         let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
