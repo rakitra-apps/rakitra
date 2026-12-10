@@ -142,9 +142,10 @@ where
     if first == 0 {
         return Err(IpcError::Closed);
     }
-    if let Some(rest) = prefix.get_mut(first..) {
-        reader.read_exact(rest).await.map_err(eof_is_truncation)?;
-    }
+    // `read` never returns more than the buffer holds, so `first..` is in
+    // range; an empty rest reads nothing.
+    let rest = prefix.get_mut(first..).unwrap_or_default();
+    reader.read_exact(rest).await.map_err(eof_is_truncation)?;
     let mut payload = vec![0_u8; payload_len(prefix, limits)?];
     reader
         .read_exact(&mut payload)
@@ -190,6 +191,7 @@ where
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::io;
     use std::pin::Pin;
