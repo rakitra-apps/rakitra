@@ -124,6 +124,26 @@ fn commits_invalid_message_fails_and_names_commit() {
 }
 
 #[test]
+fn title_checks_the_squash_subject() {
+    let (dir, _) = repo();
+
+    let good = xtask(dir.path(), &["title", "fix(db): close pool (#3)"]);
+    assert_eq!(good.status.code(), Some(0), "{}", text(&good.stderr));
+    assert_eq!(
+        text(&good.stdout),
+        "title valid: fix(db): close pool (#3)\n"
+    );
+
+    let bad = xtask(dir.path(), &["title", "fix stuff (#3)"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(text(&bad.stdout).starts_with("fix stuff (#3)\n  - subject must be"));
+
+    let usage = xtask(dir.path(), &["title"]);
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(text(&usage.stderr).starts_with("error: title needs exactly one <subject>\n"));
+}
+
+#[test]
 fn commits_empty_range_passes() {
     let (dir, base) = repo();
 

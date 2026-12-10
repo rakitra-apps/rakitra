@@ -37,6 +37,9 @@ commands:
   commits <base>
       check every commit in <base>..HEAD for conventional commit format
       and a DCO sign-off
+  title <subject>
+      check one subject line, such as a pull request title with the
+      ` (#N)` a squash merge adds, for conventional commit format
   links
       check that relative links and #anchors in tracked Markdown files
       resolve (vendored .claude/ content is skipped)
@@ -106,6 +109,7 @@ fn dispatch(args: &[OsString], root: &Path, out: &mut dyn Write) -> Result<Outco
         ["coverage", rest @ ..] => coverage::command(rest, root, out),
         ["changelog", rest @ ..] => changelog::command(rest, root, out),
         ["commits", rest @ ..] => commits::command(rest, root, out),
+        ["title", rest @ ..] => commits::title(rest, out),
         ["links", rest @ ..] => links::command(rest, root, out),
         ["openapi", rest @ ..] => openapi::command(rest, root, out),
         ["tokens", rest @ ..] => tokens::command(rest, root, out),
