@@ -28,6 +28,9 @@ pub enum ParseMemorySizeError {
     /// Below 16 MiB or above 1 TiB.
     #[error("memory size must be between 16M and 1024G")]
     OutOfRange,
+    /// A byte count that is not a whole number of KiB.
+    #[error("memory size must be a whole number of KiB")]
+    NotWholeKib,
 }
 
 /// A memory limit from 16 MiB to 1 TiB, a whole number of KiB.
@@ -69,11 +72,28 @@ impl FromStr for MemorySize {
         let bytes = number
             .checked_mul(unit)
             .ok_or(ParseMemorySizeError::OutOfRange)?;
-        if (Self::MIN.0..=Self::MAX.0).contains(&bytes) {
+        Self::try_from(bytes)
+    }
+}
+
+impl TryFrom<u64> for MemorySize {
+    type Error = ParseMemorySizeError;
+
+    /// Checks a size given in bytes, as the database stores it.
+    fn try_from(bytes: u64) -> Result<Self, Self::Error> {
+        if !(Self::MIN.0..=Self::MAX.0).contains(&bytes) {
+            Err(ParseMemorySizeError::OutOfRange)
+        } else if bytes.is_multiple_of(KIB) {
             Ok(Self(bytes))
         } else {
-            Err(ParseMemorySizeError::OutOfRange)
+            Err(ParseMemorySizeError::NotWholeKib)
         }
+    }
+}
+
+impl From<MemorySize> for u64 {
+    fn from(size: MemorySize) -> Self {
+        size.0
     }
 }
 
@@ -151,11 +171,26 @@ impl FromStr for CpuQuota {
             DecimalError::TooLarge => ParseCpuQuotaError::OutOfRange,
         })?;
         let percent = u16::try_from(number).map_err(|_| ParseCpuQuotaError::OutOfRange)?;
+        Self::try_from(percent)
+    }
+}
+
+impl TryFrom<u16> for CpuQuota {
+    type Error = ParseCpuQuotaError;
+
+    /// Checks a quota given in percent, as the database stores it.
+    fn try_from(percent: u16) -> Result<Self, Self::Error> {
         if (Self::MIN.0..=Self::MAX.0).contains(&percent) {
             Ok(Self(percent))
         } else {
             Err(ParseCpuQuotaError::OutOfRange)
         }
+    }
+}
+
+impl From<CpuQuota> for u16 {
+    fn from(quota: CpuQuota) -> Self {
+        quota.0
     }
 }
 
@@ -337,11 +372,56 @@ mod tests {
     }
 
     #[test]
+    fn memory_from_bytes_takes_whole_kib_in_range() {
+        let cases = [
+            (16 << 20, Ok(16 << 20)),
+            ((16 << 20) + 1024, Ok((16 << 20) + 1024)),
+            (1 << 40, Ok(1 << 40)),
+            ((16 << 20) - 1024, Err(ParseMemorySizeError::OutOfRange)),
+            ((16 << 20) - 1, Err(ParseMemorySizeError::OutOfRange)),
+            ((1 << 40) + 1024, Err(ParseMemorySizeError::OutOfRange)),
+            ((1 << 40) + 1, Err(ParseMemorySizeError::OutOfRange)),
+            (0, Err(ParseMemorySizeError::OutOfRange)),
+            (u64::MAX, Err(ParseMemorySizeError::OutOfRange)),
+            ((16 << 20) + 1, Err(ParseMemorySizeError::NotWholeKib)),
+            ((16 << 20) + 512, Err(ParseMemorySizeError::NotWholeKib)),
+            ((1 << 40) - 1, Err(ParseMemorySizeError::NotWholeKib)),
+        ];
+        for (bytes, expected) in cases {
+            let size = MemorySize::try_from(bytes);
+            assert_eq!(size.map(u64::from), expected, "{bytes}");
+            if let Ok(size) = size {
+                assert_eq!(memory(&size.to_string()), Ok(size));
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_from_percent_takes_the_range() {
+        let cases = [
+            (1, Ok(1)),
+            (50, Ok(50)),
+            (10_000, Ok(10_000)),
+            (0, Err(ParseCpuQuotaError::OutOfRange)),
+            (10_001, Err(ParseCpuQuotaError::OutOfRange)),
+            (u16::MAX, Err(ParseCpuQuotaError::OutOfRange)),
+        ];
+        for (percent, expected) in cases {
+            assert_eq!(
+                CpuQuota::try_from(percent).map(u16::from),
+                expected,
+                "{percent}"
+            );
+        }
+    }
+
+    #[test]
     fn error_messages_are_lowercase_and_never_echo_input() {
         let memory = [
             ParseMemorySizeError::Malformed,
             ParseMemorySizeError::MissingUnit,
             ParseMemorySizeError::OutOfRange,
+            ParseMemorySizeError::NotWholeKib,
         ]
         .map(|error| error.to_string());
         assert_eq!(
@@ -350,6 +430,7 @@ mod tests {
                 "memory size must be a whole number followed by K, M or G, like 256M",
                 "memory size needs a unit: K, M or G, like 256M",
                 "memory size must be between 16M and 1024G",
+                "memory size must be a whole number of KiB",
             ]
         );
         let cpu = [
