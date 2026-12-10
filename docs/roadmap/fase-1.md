@@ -18,7 +18,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 
 | Milestone | Isi | Langkah | Status |
 |---|---|---|---|
-| M0 | Persiapan fase 1 | 4 | ⬜ |
+| M0 | Persiapan fase 1 | 4 | 🔄 1/4 |
 | M1 | Domain, data, dan crypto | 4 | ⬜ |
 | M2 | Autentikasi & API | 5 | ⬜ |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
@@ -35,7 +35,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 
 Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa dites di lingkungan nyata.
 
-- [ ] **0.1** Rencana ini disetujui owner, beserta keputusan di bagian [Butuh keputusan owner](#butuh-keputusan-owner).
+- [x] **0.1** ✅ Rencana ini disetujui owner, beserta [keputusannya](#keputusan-owner) (2026-12-10).
 - [ ] **0.2** 📝 ADR lingkungan test sistem: VM QEMU dari cloud image resmi Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+, dijalankan lewat `just vm <distro> <test>`. Dipakai untuk semua test yang butuh systemd/OpenRC, nftables, cgroup v2, user Linux, dan root. Image diverifikasi checksum-nya.
 - [ ] **0.3** Harness test sistem di `tools/`: menyalakan VM, memasang binary build musl, menjalankan skenario, mengumpulkan log, mematikan VM. Bisa membatasi VM ke 1 vCPU / 512 MB.
 - [ ] **0.4** Gate `just system` (subset cepat per PR yang menyentuh helper/runtime/installer) dan `just system-all` (semua distro, sebelum rilis), dicatat di [code-review](../dev/code-review.md#1-gate-otomatis-ci).
@@ -126,16 +126,16 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **11.4** `just long`, `just mutants-all`, `just system-all`, dan audit keamanan menyeluruh (review independen atas seluruh kode sensitif fase 1).
 - [ ] **11.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
 
-## Butuh keputusan owner
+## Keputusan owner
 
-Keputusan yang dibutuhkan sebelum atau selama fase ini. Rekomendasi Claude ada di kolom terakhir.
+Semua rekomendasi di bawah disetujui owner pada 2026-12-10. Keputusan yang mengubah arsitektur tetap dicatat sebagai ADR di langkah yang memakainya.
 
-| # | Topik | Dibutuhkan sebelum | Rekomendasi |
-|---|---|---|---|
-| K1 | Lingkungan test sistem (systemd, OpenRC, nftables, root) | M0 | VM QEMU dari cloud image resmi (QEMU sudah ada di mesin lokal). Container tidak cukup karena berbagi kernel dan init dengan host |
-| K2 | Uji penerimaan 512 MB | M11 | VM QEMU 1 vCPU / 512 MB untuk gate rutin, ditambah satu VPS sungguhan milik owner sebelum rilis |
-| K3 | Hosting `get.rakitra.org` sebelum situs Fase 5 ada | M6 | `install.sh` + signature diterbitkan di GitHub Releases; `get.rakitra.org` cukup redirect ke sana |
-| K4 | Akun sandbox provider DNS untuk test kontrak | M10 | Test utama pakai rekaman HTTP + RFC 2136/acme-dns lokal. Akun sandbox (token disimpan sebagai secret GitHub, tidak di repo) hanya untuk provider yang owner punya |
-| K5 | Daftar dependensi baru fase 1 | Per langkah 📦 | Diajukan per langkah lewat ADR/PR, bukan sekaligus. Perkiraan: `rustls`, `tokio-rustls`, `instant-acme`, `rcgen`, `argon2`, `totp-rs`, `chacha20poly1305`, `secrecy`, `zeroize`, `rust-embed`, `landlock`, `seccompiler`, dan `zbus` atau tidak sama sekali |
-| K6 | Git di server | M3 | Menjalankan binary `git` milik OS tanpa shell, dengan argumen tetap dan timeout. `gix` menambah banyak dependensi dan ukuran binary |
-| K7 | Rilis antara | M6 | `v0.2.0-alpha.N` setelah M6 (single-server Debian/Ubuntu sudah bisa dipakai), supaya bisa dicoba di VPS lebih awal |
+| # | Topik | Keputusan |
+|---|---|---|
+| K1 | Lingkungan test sistem (systemd, OpenRC, nftables, root) | VM QEMU dari cloud image resmi. Container tidak cukup karena berbagi kernel dan init dengan host |
+| K2 | Uji penerimaan 512 MB | VM QEMU 1 vCPU / 512 MB untuk gate rutin, ditambah satu VPS sungguhan milik owner sebelum rilis |
+| K3 | Hosting `get.rakitra.app` sebelum situs Fase 5 ada | `install.sh` + signature diterbitkan di GitHub Releases; `get.rakitra.app` cukup redirect ke sana |
+| K4 | Akun sandbox provider DNS untuk test kontrak | Test utama pakai rekaman HTTP + RFC 2136/acme-dns lokal. Akun sandbox (token disimpan sebagai secret GitHub, tidak di repo) hanya untuk provider yang owner punya |
+| K5 | Dependensi baru fase 1 | Diajukan per langkah 📦 lewat ADR/PR, bukan sekaligus. Perkiraan: `rustls`, `tokio-rustls`, `instant-acme`, `rcgen`, `argon2`, `totp-rs`, `chacha20poly1305`, `secrecy`, `zeroize`, `rust-embed`, `landlock`, `seccompiler`, dan `zbus` atau tidak sama sekali |
+| K6 | Git di server | Binary `git` milik OS dijalankan tanpa shell, dengan argumen tetap dan timeout. Bukan `gix`, yang menambah banyak dependensi dan ukuran binary |
+| K7 | Rilis antara | `v0.2.0-alpha.N` setelah M6 (single-server Debian/Ubuntu sudah bisa dipakai), supaya bisa dicoba di VPS lebih awal |
