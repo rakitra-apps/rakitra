@@ -68,11 +68,11 @@ git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
 1. Dari `develop` yang hijau: `git switch -c release/X.Y.Z`.
 2. Bump versi di `Cargo.toml` (workspace) dan `package.json` (web, site).
 3. Di `CHANGELOG.md`, pindahkan isi `[Unreleased]` ke `[X.Y.Z] - YYYY-MM-DD` dan perbarui tautan perbandingan.
-4. Jalankan matriks test penuh: semua distro tier 1 & 2, fuzzing panjang, uji anggaran resource.
+4. Jalankan matriks test penuh: semua distro tier 1 & 2, fuzzing panjang, uji anggaran resource. Fuzzing panjang, proptest 100 000 kasus, dan mutation testing penuh: `gh workflow run ci.yml --ref release/X.Y.Z -f long=true`. Uji anggaran berjalan di CI setiap PR. Matriks distro belum ada di CI (dicatat di [roadmap](../10-roadmap.md)).
 5. Di branch rilis hanya boleh: bump versi, changelog, dan perbaikan bug kecil. Tidak ada fitur baru.
-6. Owner menyetujui → merge `--no-ff` ke `main` → tag beranotasi & bertanda tangan `vX.Y.Z`.
+6. Owner menyetujui → merge `--no-ff` ke `main` → tag beranotasi & bertanda tangan `vX.Y.Z` (`git tag -s vX.Y.Z -m "Rakitra vX.Y.Z"` di commit merge itu, lalu push tag-nya).
 7. Merge `--no-ff` `main` kembali ke `develop`.
-8. CI membangun, menandatangani, dan menerbitkan artefak rilis.
+8. CI (`.github/workflows/release.yml`) membangun, menandatangani, dan menerbitkan artefak rilis: memeriksa bahwa tag sama dengan versi workspace dan ada di `main`, membangun `rakitrad` + `rakitra-helper` static musl untuk x86_64 dan aarch64 (arsip `.tar.gz` yang byte-nya sama untuk commit yang sama), menulis `SHA256SUMS`, menandatanganinya dengan cosign tanpa kunci, memverifikasi tanda tangan itu, lalu membuat GitHub release dengan isi bagian versi itu dari `CHANGELOG.md`. Cara pengguna memeriksa rilis ada di [keamanan](../04-security.md#supply-chain). PR yang mengubah `release.yml` menjalankan semua langkah itu kecuali penerbitan.
 
 ## Hotfix
 
