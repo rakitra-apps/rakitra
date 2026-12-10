@@ -37,7 +37,10 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 
 ### Coverage
 
-- Rust: `cargo llvm-cov --workspace --all-features` dengan `--fail-under-lines 95 --fail-under-regions 95 --fail-under-functions 95`, dicek per crate dan total. Branch coverage (`--branch`, toolchain nightly) diukur di job terpisah dengan target yang sama.
+- Rust: `cargo llvm-cov --workspace --all-features`, lalu `cargo xtask coverage` mengecek line, region, dan function ≥ 95 % per crate dan total (`just coverage`).
+- Branch coverage ≥ 95 % per crate dan total diukur di job terpisah di setiap PR (`just branch-coverage`). Hanya nightly yang menghitung branch, jadi job ini memakai nightly yang di-pin di `fuzz/rust-toolchain.toml` dan `cargo xtask coverage --only branches`.
+  - Yang diukur hanya **kode produksi**. Setiap modul `#[cfg(test)]` di `src/` diberi `#[cfg_attr(coverage_nightly, coverage(off))]`, dan crate root-nya `#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]`. Kode test penuh branch satu arah (cabang "kalau test gagal") yang tidak menambah jaminan apa pun untuk kode yang dirilis. `coverage_nightly` hanya dipasang `cargo llvm-cov` di nightly, jadi build lain tidak terpengaruh. Modul test baru wajib memakai atribut yang sama.
+  - Line dan region di `just coverage` masih ikut menghitung kode test, dan tanpa kode test beberapa crate masih di bawah 95 % region (diukur 2026-12-10: `rakitra-helper` 90,3 %, `rakitra-db` 91,0 %, `rakitrad` 93,8 %, `rakitra-ipc` 94,6 %). Langkah berikutnya menutup celah itu, lalu semua gate coverage beralih ke kode produksi saja.
 - Web: Vitest coverage (v8) dengan threshold 95 % di `vitest.config.ts`.
 - Pengecualian coverage hanya boleh untuk kode yang benar-benar tidak bisa dites di proses test (mis. `main()` yang hanya memanggil `run()`). Daftarnya ada di `coverage-exclusions.toml` beserta alasan, dan setiap tambahan butuh persetujuan owner.
 - Threshold tidak boleh diturunkan untuk meloloskan PR.

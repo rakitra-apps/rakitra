@@ -91,6 +91,7 @@ fn of_length(length: usize, wide: char) -> String {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::HashSet;
 

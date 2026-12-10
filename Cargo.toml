@@ -54,7 +54,8 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 unreachable_pub = "warn"
 unused_must_use = "deny"
-unexpected_cfgs = "deny"
+# `coverage_nightly` is set by cargo-llvm-cov on nightly (branch coverage).
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(coverage_nightly)"] }
 
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }

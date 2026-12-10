@@ -18,6 +18,8 @@
 //! The decoding functions take plain byte slices, so fuzz targets and tests
 //! can drive them without a socket.
 
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
 mod envelope;

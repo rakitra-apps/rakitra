@@ -65,6 +65,29 @@ jobs:
           tool: ${{ env.TOOLS }}
       - run: just test coverage
 
+  # Branch coverage of the code that ships, test modules left out
+  # (docs/dev/testing.md#coverage). Only nightly counts branches: this uses
+  # the nightly fuzz/ pins.
+  branch-coverage:
+    name: branch coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, and fuzz/'s nightly with llvm-tools
+        run: |
+          rustup toolchain install
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)" \
+            --profile minimal --component llvm-tools
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - run: just branch-coverage
+
   # The tests again on aarch64, the other architecture Rakitra ships for:
   # socket credentials, open flags and struct layouts can differ.
   test-aarch64:

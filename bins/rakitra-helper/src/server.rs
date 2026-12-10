@@ -144,6 +144,7 @@ impl fmt::Display for Chain<'_> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::path::Path;
 
@@ -405,6 +406,89 @@ mod tests {
                 HelperResponse::Pong
             );
         }
+    }
+
+    /// Pings until a fresh connection is answered, which shows the helper
+    /// still serves.
+    async fn still_serves(path: &Path) {
+        assert_eq!(
+            ask(path, HelperRequest::Ping).await.unwrap().into_body(),
+            HelperResponse::Pong
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_hangs_up_at_once_gets_nothing_and_the_helper_goes_on() {
+        let helper = start(own_uid(), 4);
+
+        drop(UnixStream::connect(&helper.path).await.unwrap());
+
+        still_serves(&helper.path).await;
+    }
+
+    #[tokio::test]
+    async fn a_peer_gone_before_its_answer_does_not_stop_the_helper() {
+        let helper = start(own_uid(), 4);
+        let mut stream = UnixStream::connect(&helper.path).await.unwrap();
+        send(
+            &mut stream,
+            &Envelope::new(RequestId::generate(), HelperRequest::Ping),
+            helper_limits(),
+        )
+        .await
+        .unwrap();
+
+        // Closed before the helper writes the answer: that write fails.
+        drop(stream);
+
+        still_serves(&helper.path).await;
+    }
+
+    #[tokio::test]
+    async fn a_peer_gone_before_its_refusal_does_not_stop_the_helper() {
+        let helper = start(own_uid(), 4);
+        let mut stream = UnixStream::connect(&helper.path).await.unwrap();
+        let id = RequestId::generate();
+        write_frame(
+            &mut stream,
+            format!(r#"{{"v":1,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            helper_limits(),
+        )
+        .await
+        .unwrap();
+
+        // Closed before the helper writes the refusal: that write fails.
+        drop(stream);
+
+        still_serves(&helper.path).await;
+    }
+
+    #[tokio::test]
+    async fn a_request_still_coming_at_shutdown_is_answered() {
+        let helper = start(own_uid(), 4);
+        let mut stream = UnixStream::connect(&helper.path).await.unwrap();
+        // Connections are accepted in order, so once this one is answered
+        // the first has a handler waiting for its request.
+        still_serves(&helper.path).await;
+
+        helper.stop.send(()).unwrap();
+        // The single-threaded test runtime runs the woken helper first: it
+        // stops accepting and starts to drain while the handler waits.
+        tokio::task::yield_now().await;
+        send(
+            &mut stream,
+            &Envelope::new(RequestId::generate(), HelperRequest::Ping),
+            helper_limits(),
+        )
+        .await
+        .unwrap();
+        let answer = receive::<_, HelperResponse>(&mut stream, helper_limits()).await;
+
+        assert_eq!(answer.unwrap().into_body(), HelperResponse::Pong);
+        tokio::time::timeout(Duration::from_secs(5), helper.task)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
