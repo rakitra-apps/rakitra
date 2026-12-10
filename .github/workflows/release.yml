@@ -1,0 +1,192 @@
+# Release artefacts (docs/dev/gitflow.md#rilis): a signed tag vX.Y.Z on
+# main builds the static musl binaries for x86_64 and aarch64, lists their
+# SHA-256 in SHA256SUMS, signs that list with cosign (keyless: the
+# certificate names this workflow and the tag, no key to keep), and
+# publishes them as a GitHub release with the version's CHANGELOG section.
+#
+# A pull request that changes this file runs everything but the publishing,
+# and verifies the signature it made, so the workflow is tried before a tag
+# depends on it.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    branches: [develop, main]
+    paths: [.github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  # The tag names the workspace version and points at a commit on main.
+  check:
+    name: tag and version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Version
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "no workspace version in Cargo.toml"; exit 1 ;;
+          esac
+          if [ "$EVENT" = push ]; then
+            if [ "$TAG" != "v$version" ]; then
+              echo "tag $TAG does not name the workspace version $version"; exit 1
+            fi
+            # fetch-depth 0 brought every branch.
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "tag $TAG is not on main"; exit 1
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # The version's section, without its heading and the link list.
+          awk -v heading="## [$VERSION] - " '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## \[/ { exit }
+            found && /^\[[^]]*\]: / { next }
+            found { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > notes.md
+          if ! grep -q '^- ' notes.md; then
+            if [ "$EVENT" = push ]; then
+              echo "CHANGELOG.md has no entries for $VERSION"; exit 1
+            fi
+            echo "(dry run: CHANGELOG.md has no section for $VERSION yet)" > notes.md
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          retention-days: 7
+
+  build:
+    name: build ${{ matrix.arch }} musl
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, with the musl target
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          rustup toolchain install
+          rustup target add "$ARCH-unknown-linux-musl"
+          rustup show active-toolchain
+      - name: musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          musl-gcc --version | head -n 1
+      # No build cache: what ships is built from the lockfile alone.
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just build ${{ matrix.arch }}
+      - name: Archive
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          name="rakitra-$VERSION-$ARCH-linux-musl"
+          mkdir -p "dist/$name"
+          cp "target/$ARCH-unknown-linux-musl/release/rakitrad" \
+             "target/$ARCH-unknown-linux-musl/release-helper/rakitra-helper" \
+             LICENSE CHANGELOG.md "dist/$name/"
+          # The same bytes from the same commit: fixed order, owner and time.
+          epoch="$(git log -1 --format=%ct)"
+          tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+            -C dist -cf - "$name" | gzip -n -9 > "dist/$name.tar.gz"
+          tar -tzvf "dist/$name.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  # Checksums and their signature; published only for a tag.
+  publish:
+    name: sign and publish
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      # The release, for a tag only (the step checks the event).
+      contents: write
+      # The OIDC token cosign trades for a short-lived signing certificate.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 2
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Sign
+        working-directory: dist
+        run: cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - name: Verify the signature as a user would
+        working-directory: dist
+        env:
+          IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          cosign verify-blob \
+            --bundle SHA256SUMS.sigstore.json \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish
+        if: github.event_name == 'push'
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" --repo "$REPO" --verify-tag \
+            --title "Rakitra $TAG" --notes-file notes.md \
+            ./*.tar.gz SHA256SUMS SHA256SUMS.sigstore.json

@@ -11,3 +11,4 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - Penyimpanan SQLite di direktori data privat, dengan log audit yang tidak bisa diubah atau dihapus dan backup otomatis sebelum migrasi. (#7)
 - Pemakaian resource dijaga di CI: `rakitrad` ≤ 25 MB RAM dan binary ≤ 4 MB, `rakitra-helper` ≤ 3 MB RAM dan binary ≤ 2 MB. (#6, #8)
 - Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
+- Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)

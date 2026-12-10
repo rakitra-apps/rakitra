@@ -86,7 +86,7 @@ just fuzz <target> [detik]      # satu target, default 300 detik
 
 Input baru masuk ke `target/fuzz-corpus/<target>`, sehingga korpus di repo hanya berisi seed pilihan. Input yang menarik ditambahkan dengan sengaja, bukan semua hasil run.
 
-Di CI (job `fuzz`), setiap PR mem-build semua target. Sebuah target dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`, dan 1 jam setiap malam. Jadwal GitHub berjalan di branch default (`main`), jadi run malam aktif setelah rilis pertama. Run malam yang sama menjalankan proptest dengan 100 000 kasus (`PROPTEST_CASES`).
+Di CI (job `fuzz`), setiap PR mem-build semua target. Sebuah target dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`, dan 1 jam setiap malam. Jadwal GitHub dimulai dari branch default (`main`), tetapi job-nya men-checkout `develop`, jadi yang diuji tiap malam adalah kode yang sedang dikerjakan. Jadwal itu baru berlaku setelah workflow-nya ada di `main` (rilis pertama). Run malam yang sama menjalankan proptest dengan 100 000 kasus (`PROPTEST_CASES`). Run yang sama bisa dijalankan manual di branch mana pun, misalnya branch rilis: `gh workflow run ci.yml --ref <branch> -f long=true` (fuzz 1 jam per target, proptest 100 000, dan mutation testing penuh).
 
 ### Fault injection
 
