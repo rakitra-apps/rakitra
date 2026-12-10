@@ -62,13 +62,14 @@ Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-
 |---|---|
 | Koneksi sekaligus (lebihnya langsung ditutup) | 64 |
 | Request per koneksi (tanpa keep-alive) | 1 |
-| Ukuran kepala request (minimum hyper) | 16 KiB |
+| Buffer kepala request (minimum hyper 8 KiB) | 16 KiB |
 | Waktu mengirim header | 5 detik |
 | Waktu menjawab satu request | 10 detik (lalu `503 unavailable`) |
 | Umur satu koneksi | 30 detik |
 | Waktu menunggu koneksi terbuka saat berhenti | 10 detik |
 
 - Request yang menyatakan body (`Transfer-Encoding` atau `Content-Length` bukan `0`) ditolak dengan `413 payload_too_large` sebelum routing. Body-nya tidak pernah dibaca.
+- Request yang rusak atau kepalanya terlalu besar tidak pernah sampai ke route. hyper sendiri yang menjawab `400` atau `431`, atau langsung menutup koneksi. Jawaban itu tidak membawa body JSON maupun header pengaman di bawah. Client harus siap menerima status tersebut tanpa body `ErrorBody`.
 
 **Bentuk API**:
 - Semua path diawali versi mayor (`/v1/...`). Perubahan yang merusak = versi baru.
@@ -80,6 +81,7 @@ Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-
   - `code` bersifat stabil dan menentukan status HTTP: `not_found` 404, `method_not_allowed` 405, `payload_too_large` 413, `internal` 500, `unavailable` 503.
   - `message` tetap per kode dan tidak pernah membawa detail internal. Detailnya hanya masuk log.
 - Tipe jawaban menerima field yang tidak dikenal, sehingga client tetap jalan saat server `v1` yang lebih baru menambah field. Tipe request (belum ada) akan memakai `deny_unknown_fields`.
+- Enum di jawaban (`status`, `code`) boleh mendapat nilai baru di dalam `v1`. Client membaca nilai yang tidak dikenalnya sebagai `Unknown` dan berpegang pada status HTTP. Server tidak pernah mengirim `Unknown`, dan dokumen OpenAPI tidak mencantumkannya.
 
 **OpenAPI**: pilihan 2, `utoipa` 5.5.
 - Skema diturunkan dari tipe di `rakitra-api`, sedangkan daftar path ditulis di sana juga.
