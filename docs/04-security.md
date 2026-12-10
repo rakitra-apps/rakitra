@@ -31,7 +31,7 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
 
 - **Username + password**: Argon2id, cek panjang minimal, dan opsional cek terhadap daftar password bocor (k-anonymity, bisa dimatikan agar offline).
   - Password baru minimal 12 karakter dan maksimal 1024 byte UTF-8, tanpa aturan komposisi (NIST SP 800-63B). Password di-hash persis seperti diketik, tanpa normalisasi Unicode.
-  - Argon2id dengan m = 12 MiB, t = 3, p = 1, supaya muat di anggaran RAM `rakitrad`. `rakitra-auth` sendiri menjamin hanya satu hash berjalan pada satu waktu, dan pemanggil menjalankannya di luar runtime async.
+  - Argon2id dengan m = 12 MiB, t = 3, p = 1, supaya muat di anggaran RAM `rakitrad`. `rakitra-auth` sendiri menjamin hanya satu hash berjalan pada satu waktu. Paling banyak 8 pemanggilan boleh menunggu; selebihnya langsung ditolak sebagai sibuk, jadi antreannya tidak pernah tak terbatas. Memori kerja 12 MiB-nya dihapus setelah setiap hash, dan pemanggil menjalankannya di luar runtime async.
   - Hash disimpan 49 byte: versi, salt acak 16 byte, dan tag 32 byte. Versi menentukan parameternya, jadi hash yang diubah di luar Rakitra tidak bisa memaksa verifikasi memakai memori atau waktu lebih.
   - Tag dibandingkan dalam waktu konstan. Login untuk akun yang tidak ada tetap memverifikasi terhadap hash dummy, supaya waktunya sama.
 - **MFA**: TOTP + recovery codes. Bisa diwajibkan per role.
