@@ -14,8 +14,9 @@
 //!
 //! This crate does no I/O except reading the system's random source. Hashing
 //! a password takes 12 MiB and a noticeable time: one hash runs at a time
-//! in the whole process, at most 8 calls wait for it ([`AuthError::Busy`]
-//! beyond that), and callers run it off the async runtime.
+//! in the whole process, at most 8 calls are let in at once, the running
+//! one included ([`AuthError::Busy`] beyond that), and callers run it off
+//! the async runtime.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]

@@ -692,6 +692,7 @@ name = "rakitra-auth"
 version = "0.1.0"
 dependencies = [
  "argon2",
+ "blake2",
  "ctutils",
  "getrandom",
  "hmac",

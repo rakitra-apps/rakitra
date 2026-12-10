@@ -96,8 +96,9 @@ impl PasswordHash {
     ///
     /// # Errors
     ///
-    /// [`AuthError::Random`] when the random source fails, and
-    /// [`AuthError::Hash`] when Argon2id fails (out of memory).
+    /// [`AuthError::Random`] when the random source fails,
+    /// [`AuthError::Busy`] when too many calls already wait for Argon2id,
+    /// and [`AuthError::Hash`] when Argon2id fails (out of memory).
     pub fn new(password: &NewPassword) -> Result<Self, AuthError> {
         let mut bytes = [0_u8; PASSWORD_HASH_LEN];
         let (version, rest) = bytes.split_at_mut(1);
@@ -142,7 +143,8 @@ impl PasswordHash {
     ///
     /// # Errors
     ///
-    /// [`AuthError::Hash`] when Argon2id fails (out of memory).
+    /// [`AuthError::Busy`] when too many calls already wait for Argon2id,
+    /// and [`AuthError::Hash`] when Argon2id fails (out of memory).
     pub fn verify(&self, guess: &SecretString) -> Result<bool, AuthError> {
         let guess = guess.expose_secret().as_bytes();
         if guess.len() > MAX_PASSWORD_LEN {
@@ -159,8 +161,10 @@ impl PasswordHash {
 /// its 12 MiB are taken once however many sign-ins arrive together.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// The most calls waiting for or running Argon2id; more are turned away
-/// with [`AuthError::Busy`], so the queue for it never grows unbounded.
+/// The most calls at once, the one running and those waiting; more are
+/// turned away with [`AuthError::Busy`], so the queue never grows
+/// unbounded. A flood of sign-ins can fill it: step 2.3's limits per
+/// address and account sit in front of it before sign-in is reachable.
 const MAX_WAITING: usize = 8;
 
 /// Calls waiting for or running Argon2id now.
@@ -175,14 +179,17 @@ impl Drop for Place<'_> {
     }
 }
 
-/// A place among at most `max` in `waiting`.
+/// A place among at most `max` calls in `waiting`, running included.
 fn admit(waiting: &AtomicUsize, max: usize) -> Result<Place<'_>, AuthError> {
     let before = waiting.fetch_add(1, Ordering::AcqRel);
     // Taken first, so a refused call gives its place back too.
     let place = Place(waiting);
-    if before >= max {
-        return Err(AuthError::Busy);
-    }
+    let room = if before < max {
+        Ok(())
+    } else {
+        Err(AuthError::Busy)
+    };
+    failpoint::inject("auth.busy", room, || AuthError::Busy)?;
     Ok(place)
 }
 

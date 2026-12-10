@@ -63,7 +63,8 @@ impl fmt::Debug for RecoveryHash {
 impl RecoveryHash {
     /// The hash of a code as typed, or `None` when it cannot be a code.
     #[must_use]
-    pub fn of(typed: &str) -> Option<Self> {
+    pub fn of(typed: &SecretString) -> Option<Self> {
+        let typed = typed.expose_secret();
         if typed.len() > MAX_INPUT_LEN {
             return None;
         }
@@ -142,6 +143,10 @@ pub fn generate_recovery_codes() -> Result<Vec<(RecoveryCode, RecoveryHash)>, Au
 mod tests {
     use super::*;
 
+    fn of(typed: &str) -> Option<RecoveryHash> {
+        RecoveryHash::of(&SecretString::from(typed.to_owned()))
+    }
+
     #[test]
     fn ten_codes_of_four_groups_each_open_by_their_own_hash() {
         let codes = generate_recovery_codes().unwrap();
@@ -158,13 +163,10 @@ mod tests {
                 "{index}"
             );
             assert_eq!(
-                RecoveryHash::of(shown).map(|typed| *typed.as_bytes()),
+                of(shown).map(|typed| *typed.as_bytes()),
                 Some(*hash.as_bytes())
             );
-            assert_eq!(
-                RecoveryHash::of(shown).unwrap().find_in(&hashes),
-                Some(index)
-            );
+            assert_eq!(of(shown).unwrap().find_in(&hashes), Some(index));
         }
         let mut shown: Vec<&str> = codes.iter().map(|(code, _)| code.expose_secret()).collect();
         shown.sort_unstable();
@@ -193,11 +195,7 @@ mod tests {
             "0I23-4567-89AB-CDEF",
             "0l23-4567-89AB-CDEF",
         ] {
-            assert_eq!(
-                RecoveryHash::of(typed).map(hex).as_deref(),
-                Some(expected),
-                "{typed:?}"
-            );
+            assert_eq!(of(typed).map(hex).as_deref(), Some(expected), "{typed:?}");
         }
     }
 
@@ -212,18 +210,18 @@ mod tests {
             "0123-4567-89AB-CDÉF",
             &format!("0123456789ABCDEF{}", " ".repeat(49)),
         ] {
-            assert!(RecoveryHash::of(typed).is_none(), "{typed:?}");
+            assert!(of(typed).is_none(), "{typed:?}");
         }
         // Exactly 64 bytes of input is still read.
         let padded = format!("0123456789ABCDEF{}", " ".repeat(48));
-        assert!(RecoveryHash::of(&padded).is_some());
+        assert!(of(&padded).is_some());
     }
 
     #[test]
     fn a_hash_not_stored_is_not_found() {
         let codes = generate_recovery_codes().unwrap();
         let stored: Vec<RecoveryHash> = codes.iter().map(|(_, hash)| hash.clone()).collect();
-        let other = RecoveryHash::of("0000-0000-0000-0000").unwrap();
+        let other = of("0000-0000-0000-0000").unwrap();
 
         assert_eq!(other.find_in(&stored), None);
         assert_eq!(other.find_in(&[]), None);

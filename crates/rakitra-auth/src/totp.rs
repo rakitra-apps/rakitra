@@ -5,7 +5,6 @@
 //! replayed.
 
 use std::fmt;
-use std::str::FromStr;
 
 use ctutils::{Choice, CtEq};
 use hmac::{Hmac, KeyInit, Mac};
@@ -133,10 +132,12 @@ impl TotpSecret {
     }
 }
 
-/// A code as typed: exactly six ASCII digits, wiped on drop. It has no
-/// `==`: a code is only ever checked with [`TotpSecret::verify`], in
-/// constant time.
+/// A code as typed: six ASCII digits, wiped on drop. It has no `==`: a
+/// code is only ever checked with [`TotpSecret::verify`], in constant time.
 pub struct TotpCode(Zeroizing<[u8; TOTP_DIGITS]>);
+
+/// The longest input read as a code: six digits and some spacing.
+const MAX_TYPED_LEN: usize = 16;
 
 impl fmt::Debug for TotpCode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -144,14 +145,31 @@ impl fmt::Debug for TotpCode {
     }
 }
 
-impl FromStr for TotpCode {
-    type Err = AuthError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        match <[u8; TOTP_DIGITS]>::try_from(text.as_bytes()) {
-            Ok(digits) if digits.iter().all(u8::is_ascii_digit) => Ok(Self(Zeroizing::new(digits))),
-            _ => Err(AuthError::MalformedTotpCode),
+impl TotpCode {
+    /// Reads a typed code: six ASCII digits, with ASCII whitespace allowed
+    /// anywhere (apps show `123 456`, and a paste may end in a newline).
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::MalformedTotpCode`] for anything else, or more than 16
+    /// bytes.
+    pub fn new(typed: &SecretString) -> Result<Self, AuthError> {
+        let typed = typed.expose_secret();
+        if typed.len() > MAX_TYPED_LEN {
+            return Err(AuthError::MalformedTotpCode);
         }
+        let mut digits = Zeroizing::new([0_u8; TOTP_DIGITS]);
+        let mut slots = digits.iter_mut();
+        for byte in typed.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
+            match slots.next() {
+                Some(slot) if byte.is_ascii_digit() => *slot = byte,
+                _ => return Err(AuthError::MalformedTotpCode),
+            }
+        }
+        if slots.next().is_some() {
+            return Err(AuthError::MalformedTotpCode);
+        }
+        Ok(Self(digits))
     }
 }
 
@@ -214,8 +232,12 @@ mod tests {
         TotpSecret::from_bytes(RFC_SECRET).unwrap()
     }
 
+    fn typed(text: &str) -> Result<TotpCode, AuthError> {
+        TotpCode::new(&SecretString::from(text.to_owned()))
+    }
+
     fn code(text: &str) -> TotpCode {
-        text.parse().unwrap()
+        typed(text).unwrap()
     }
 
     #[test]
@@ -291,24 +313,28 @@ mod tests {
     }
 
     #[test]
-    fn a_code_is_exactly_six_ascii_digits() {
-        assert_eq!(*code("000000").0, *b"000000");
-        assert_eq!(*code("999999").0, *b"999999");
+    fn a_code_is_six_ascii_digits_with_any_spacing() {
+        for text in ["000000", "999999", "123 456", " 123456\n", "1 2 3\t4 5 6"] {
+            let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+            assert_eq!(code(text).0.as_slice(), digits.as_bytes(), "{text:?}");
+        }
         for bad in [
             "",
             "12345",
             "1234567",
             "12345a",
-            " 123456",
-            "12 456",
+            "123-456",
             "١٢٣٤٥٦",
             "+12345",
+            "123 456          ",
         ] {
             assert!(
-                matches!(bad.parse::<TotpCode>(), Err(AuthError::MalformedTotpCode)),
+                matches!(typed(bad), Err(AuthError::MalformedTotpCode)),
                 "{bad:?}"
             );
         }
+        // Up to 16 bytes are read.
+        assert!(typed("123 456         ").is_ok());
     }
 
     #[test]

@@ -5,10 +5,10 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum AuthError {
-    /// A new password is shorter than allowed.
-    #[error("a password needs at least {min} bytes")]
+    /// A new password has fewer characters than allowed.
+    #[error("a password needs at least {min} characters")]
     PasswordTooShort {
-        /// The fewest bytes allowed.
+        /// The fewest characters allowed.
         min: usize,
     },
     /// A new password is longer than allowed.
@@ -53,7 +53,7 @@ mod tests {
         let cases = [
             (
                 AuthError::PasswordTooShort { min: 12 },
-                "a password needs at least 12 bytes",
+                "a password needs at least 12 characters",
             ),
             (
                 AuthError::PasswordTooLong { max: 1024 },

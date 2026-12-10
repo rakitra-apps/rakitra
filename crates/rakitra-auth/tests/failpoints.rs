@@ -60,10 +60,25 @@ fn a_failing_argon2id_neither_hashes_nor_verifies() {
 }
 
 #[test]
+fn a_full_queue_for_argon2id_is_reported_as_busy() {
+    let _serial = failpoint::serial();
+    let new = password();
+    let hash = PasswordHash::new(&new).unwrap();
+    let _armed = failpoint::arm("auth.busy");
+
+    let hashed = PasswordHash::new(&new).unwrap_err();
+    let verified = hash.verify(&secret()).unwrap_err();
+
+    for error in [hashed, verified] {
+        assert!(matches!(error, AuthError::Busy), "{error:?}");
+    }
+}
+
+#[test]
 fn a_failing_hmac_checks_no_code() {
     let _serial = failpoint::serial();
     let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
-    let code: TotpCode = "287082".parse().unwrap();
+    let code = TotpCode::new(&SecretString::from("287082".to_owned())).unwrap();
     let _armed = failpoint::arm("auth.hmac");
 
     let error = totp.verify(&code, 59, None).unwrap_err();

@@ -31,18 +31,20 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    let secret = |text: &str| SecretString::from(text.to_owned());
+    let digits: Vec<u8> = text.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
     assert_eq!(
-        text.parse::<TotpCode>().is_ok(),
-        text.len() == 6 && text.bytes().all(|byte| byte.is_ascii_digit())
+        TotpCode::new(&secret(text)).is_ok(),
+        text.len() <= 16 && digits.len() == 6 && digits.iter().all(u8::is_ascii_digit)
     );
     // A recovery code reads the same in any ASCII case, and with dashes
     // between its characters or not.
     let bytes = |hash: Option<RecoveryHash>| hash.map(|hash| *hash.as_bytes());
-    let recovery = bytes(RecoveryHash::of(text));
+    let recovery = bytes(RecoveryHash::of(&secret(text)));
     if text.len() <= 32 {
-        assert_eq!(bytes(RecoveryHash::of(&text.to_ascii_lowercase())), recovery);
+        assert_eq!(bytes(RecoveryHash::of(&secret(&text.to_ascii_lowercase()))), recovery);
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
-        assert_eq!(bytes(RecoveryHash::of(&undashed)), recovery);
+        assert_eq!(bytes(RecoveryHash::of(&secret(&undashed))), recovery);
     }
     // At least 12 characters, at most 1024 bytes.
     assert_eq!(
