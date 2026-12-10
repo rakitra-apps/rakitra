@@ -193,6 +193,7 @@ jobs:
           - { target: api_answer, paths: crates/rakitra-api }
           - { target: api_request, paths: "bins/rakitrad crates/rakitra-api crates/rakitra-db" }
           - { target: crypto_env, paths: "crates/rakitra-crypto crates/rakitra-core" }
+          - { target: auth_input, paths: "crates/rakitra-auth crates/rakitra-core" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
