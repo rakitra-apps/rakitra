@@ -65,11 +65,11 @@ jobs:
           tool: ${{ env.TOOLS }}
       - run: just test coverage
 
-  # Branch coverage of the code that ships, test modules left out
-  # (docs/dev/testing.md#coverage). Only nightly counts branches: this uses
-  # the nightly fuzz/ pins.
-  branch-coverage:
-    name: branch coverage
+  # Line, region, function and branch coverage of the code that ships, test
+  # modules left out (docs/dev/testing.md#coverage). Only nightly counts
+  # branches and honours coverage(off): this uses the nightly fuzz/ pins.
+  shipped-coverage:
+    name: coverage of shipped code
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -86,7 +86,7 @@ jobs:
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: ${{ env.TOOLS }}
-      - run: just branch-coverage
+      - run: just shipped-coverage
 
   # The tests again on aarch64, the other architecture Rakitra ships for:
   # socket credentials, open flags and struct layouts can differ.

@@ -11,7 +11,7 @@ export RUSTDOCFLAGS := "-D warnings"
 base := "develop"
 
 # Run every gate.
-check: fmt clippy test doc coverage mutants build budget deny audit commits changelog links
+check: fmt clippy test doc coverage shipped-coverage mutants build budget deny audit commits changelog links
 
 # Formatting.
 fmt:
@@ -34,12 +34,14 @@ coverage:
     cargo llvm-cov --workspace --all-features --locked --json --output-path target/llvm-cov.json
     cargo xtask coverage target/llvm-cov.json
 
-# Branch coverage >= 95 % per crate and in total. Only nightly counts
-# branches: this uses the one fuzz/ pins, which needs its llvm-tools
+# Line, region, function and branch coverage >= 95 % per crate and in
+# total, of the code that ships: test modules are left out (coverage(off)
+# under cfg(coverage_nightly)). Only nightly counts branches and honours
+# coverage(off): this uses the one fuzz/ pins, which needs its llvm-tools
 # component (rustup component add llvm-tools --toolchain <it>).
-branch-coverage:
-    cargo +"$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)" llvm-cov --workspace --all-features --locked --branch --json --output-path target/llvm-cov-branch.json
-    cargo xtask coverage target/llvm-cov-branch.json --only branches
+shipped-coverage:
+    cargo +"$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)" llvm-cov --workspace --all-features --locked --branch --json --output-path target/llvm-cov-shipped.json
+    cargo xtask coverage target/llvm-cov-shipped.json
 
 # No surviving mutant in code changed since `base`. Warnings are allowed here:
 # a mutant that only triggers a warning must be tested, not skipped as unviable.
