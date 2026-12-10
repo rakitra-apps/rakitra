@@ -51,7 +51,17 @@ RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environm
 
 ## Supply chain
 
-- Rilis ditandatangani (minisign/cosign) + checksum SHA-256. Installer memverifikasi sebelum memasang.
+- Rilis ditandatangani + checksum SHA-256. Workflow `release.yml` membangun binary static musl dari tag di `main`, menulis `SHA256SUMS`, lalu menandatanganinya dengan cosign tanpa kunci (*keyless*): sertifikatnya menyebut workflow dan tag yang membuatnya, jadi tidak ada kunci privat yang perlu dijaga. Cara memeriksa rilis `vX.Y.Z` (cosign ≥ 2.4):
+
+  ```sh
+  cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+    --certificate-identity https://github.com/rakitra-apps/rakitra/.github/workflows/release.yml@refs/tags/vX.Y.Z \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    SHA256SUMS
+  sha256sum --check --ignore-missing SHA256SUMS
+  ```
+
+  Installer (Fase 1) melakukan pemeriksaan yang sama sebelum memasang.
 - Build reproducible di CI, SBOM disertakan, `cargo audit` + `cargo deny` di CI.
 - `unsafe` dilarang di semua crate milik sendiri (`unsafe_code = "forbid"`); pengecualian butuh ADR.
 - Sesuai AGPL-3.0 pasal 13, Web UI menampilkan tautan "Source" ke kode sumber versi yang sedang berjalan.
