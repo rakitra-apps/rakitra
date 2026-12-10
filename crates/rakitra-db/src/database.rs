@@ -70,8 +70,8 @@ impl Database {
     /// absolute path without links, and migrates it to this build's schema.
     /// Before migrating a database that has data, it copies it to
     /// `rakitra-v<version>-<unix ms>.db` in `dir`. After the migration
-    /// succeeds, only the newest 3 such copies stay; what went wrong
-    /// removing the others is in [`Database::backup_problems`].
+    /// succeeds, that copy and the newest 2 others stay; what went wrong
+    /// removing the rest is in [`Database::backup_problems`].
     ///
     /// `dir` becomes mode `0700` and the files `0600`; existing ones must
     /// already be like that, belong to this process, and not be links. The
@@ -99,20 +99,18 @@ impl Database {
     ) -> Result<Self, DbError> {
         let files::Prepared { database, lock } = files::prepare(dir, owner)?;
         let mut writer = connection::open_writer(&database)?;
-        let mut copied = false;
+        let mut copied = None;
         migrate::run(&mut writer, migrations, |conn, found| {
-            let name = backups::upgrade_backup_name(found, now_unix_ms());
-            copy_into(conn, &dir.join(name))?;
-            copied = true;
+            let path = dir.join(backups::upgrade_backup_name(found, now_unix_ms()));
+            copy_into(conn, &path)?;
+            copied = Some(path);
             Ok(())
         })?;
         // Only after a migration that succeeded: a failed one may need any
         // of the copies.
-        let backup_problems = if copied {
-            backups::rotate(dir, owner, backups::KEEP_UPGRADE_BACKUPS)
-        } else {
-            Vec::new()
-        };
+        let backup_problems = copied.map_or_else(Vec::new, |fresh| {
+            backups::rotate(dir, owner, backups::KEEP_UPGRADE_BACKUPS, &fresh)
+        });
         let connections = (0..READERS)
             .map(|_| connection::open_reader(&database).map(|conn| Mutex::new(Some(conn))))
             .collect::<Result<Vec<_>, _>>()?;
@@ -136,7 +134,7 @@ impl Database {
     }
 
     /// What went wrong, when this database was opened, removing the
-    /// pre-migration copies past the newest 3: a file named like a copy
+    /// older pre-migration copies: a file named like a copy
     /// that is not a private regular file of this process (kept), or one
     /// that could not be removed. Empty when there was no migration. None
     /// of it stops the database from working; callers log it.

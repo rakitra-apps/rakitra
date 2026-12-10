@@ -19,6 +19,10 @@ use crate::{Database, DbError, sql};
 /// between batches.
 pub(crate) const PURGE_BATCH: u32 = 5000;
 
+/// The most batches one purge runs (5 million events); the rest waits for
+/// the next run, so a purge always ends.
+pub(crate) const MAX_PURGE_BATCHES: u32 = 1000;
+
 /// Milliseconds in a day.
 const DAY_MS: i64 = 86_400_000;
 
@@ -46,9 +50,9 @@ impl AuditRetention {
         self.0
     }
 
-    /// The cutoff for `now`: events at or before it are old enough to go.
-    fn cutoff(self, now_unix_ms: i64) -> i64 {
-        now_unix_ms.saturating_sub(i64::from(self.0).saturating_mul(DAY_MS))
+    /// The retention in milliseconds.
+    fn as_ms(self) -> i64 {
+        i64::from(self.0).saturating_mul(DAY_MS)
     }
 }
 
@@ -75,7 +79,8 @@ impl FromStr for AuditRetention {
 
     /// ASCII digits only: no sign, space or unit.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        // Empty text passes this and fails to parse.
+        if !text.bytes().all(|byte| byte.is_ascii_digit()) {
             return Err(ParseAuditRetentionError);
         }
         let days: u16 = text.parse().map_err(|_| ParseAuditRetentionError)?;
@@ -97,33 +102,44 @@ impl Database {
     /// `1234 events, seq 1-1234`. Nothing to remove writes nothing.
     ///
     /// Stops at the first event that is still too young, so a clock that
-    /// once went back delays removal instead of leaving a hole.
+    /// once went back delays removal instead of leaving a hole. Age is
+    /// measured with the database's clock, the one migration 0003's
+    /// 90-day floor uses. One call runs at most 1000 batches; the rest
+    /// waits for the next call.
     ///
     /// # Errors
     ///
     /// The errors of writing. Batches already done stay done.
     pub async fn purge_audit(&self, retention: AuditRetention) -> Result<u64, DbError> {
-        self.purge_audit_in(retention, PURGE_BATCH).await
+        let (removed, _) = self
+            .purge_audit_in(retention, PURGE_BATCH, MAX_PURGE_BATCHES)
+            .await?;
+        Ok(removed)
     }
 
-    /// [`Database::purge_audit`] with batches of `batch`; 0 counts as 1.
+    /// [`Database::purge_audit`] with batches of `batch` (0 counts as 1),
+    /// at most `max_batches` of them. Returns the events removed and the
+    /// batches run, the last one included even when it removed nothing.
     pub(crate) async fn purge_audit_in(
         &self,
         retention: AuditRetention,
         batch: u32,
-    ) -> Result<u64, DbError> {
-        // A batch of 0 would never finish.
+        max_batches: u32,
+    ) -> Result<(u64, u32), DbError> {
         let batch = batch.max(1);
         let mut total: u64 = 0;
-        loop {
+        let mut batches: u32 = 0;
+        while batches < max_batches {
             let removed = self
                 .write(move |conn| purge_batch(conn, retention, batch))
                 .await?;
+            batches = batches.saturating_add(1);
             total = total.saturating_add(removed);
             if removed < u64::from(batch) {
-                return Ok(total);
+                break;
             }
         }
+        Ok((total, batches))
     }
 }
 
@@ -138,7 +154,7 @@ fn purge_batch(
     let tx = conn.transaction()?;
     let (count, first, last): (i64, Option<i64>, Option<i64>) = tx.query_row(
         sql::AUDIT_PURGE_RANGE,
-        params![retention.cutoff(now), batch],
+        params![retention.as_ms(), batch],
         |row| row.try_into(),
     )?;
     let (Some(first), Some(last)) = (first, last) else {
@@ -305,10 +321,9 @@ mod tests {
     }
 
     #[test]
-    fn the_cutoff_is_that_many_days_back_and_saturates() {
-        assert_eq!(days(90).cutoff(100 * DAY_MS), 10 * DAY_MS);
-        assert_eq!(days(365).cutoff(0), -365 * DAY_MS);
-        assert_eq!(days(3650).cutoff(i64::MIN), i64::MIN);
+    fn retention_is_counted_in_whole_days() {
+        assert_eq!(days(90).as_ms(), 90 * DAY_MS);
+        assert_eq!(days(3650).as_ms(), 315_360_000_000);
     }
 
     #[test]
@@ -478,7 +493,7 @@ mod tests {
         let f = fixture();
         events_at(&f.db, &[days_ago(400); 7]).await;
 
-        assert_eq!(f.db.purge_audit_in(days(90), 3).await.unwrap(), 7);
+        assert_eq!(f.db.purge_audit_in(days(90), 3, 10).await.unwrap(), (7, 3));
 
         assert_eq!(
             purges(&events(&f.db).await),
@@ -491,7 +506,7 @@ mod tests {
         let f = fixture();
         events_at(&f.db, &[days_ago(400), days_ago(400)]).await;
 
-        assert_eq!(f.db.purge_audit_in(days(90), 0).await.unwrap(), 2);
+        assert_eq!(f.db.purge_audit_in(days(90), 0, 10).await.unwrap(), (2, 3));
 
         assert_eq!(
             purges(&events(&f.db).await),
@@ -514,7 +529,7 @@ mod tests {
         )
         .await;
 
-        assert_eq!(f.db.purge_audit_in(days(90), 4).await.unwrap(), 2);
+        assert_eq!(f.db.purge_audit_in(days(90), 4, 10).await.unwrap(), (2, 1));
 
         let seqs: Vec<i64> = events(&f.db).await.iter().map(|event| event.seq).collect();
         assert_eq!(seqs, [3, 4, 5, 6]);
@@ -525,12 +540,35 @@ mod tests {
         let f = fixture();
         events_at(&f.db, &[days_ago(400); 6]).await;
 
-        assert_eq!(f.db.purge_audit_in(days(90), 3).await.unwrap(), 6);
+        assert_eq!(f.db.purge_audit_in(days(90), 3, 10).await.unwrap(), (6, 3));
 
         assert_eq!(
             purges(&events(&f.db).await),
             ["3 events, seq 1-3", "3 events, seq 4-6"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_purge_ends_after_its_last_allowed_batch() {
+        let f = fixture();
+        events_at(&f.db, &[days_ago(400); 7]).await;
+
+        assert_eq!(f.db.purge_audit_in(days(90), 3, 0).await.unwrap(), (0, 0));
+        assert_eq!(f.db.purge_audit_in(days(90), 3, 2).await.unwrap(), (6, 2));
+        assert_eq!(f.db.purge_audit_in(days(90), 3, 2).await.unwrap(), (1, 1));
+
+        assert_eq!(
+            purges(&events(&f.db).await),
+            ["3 events, seq 1-3", "3 events, seq 4-6", "1 event, seq 7-7"]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_purge_is_one_batch() {
+        let f = fixture();
+        events_at(&f.db, &[days_ago(10)]).await;
+
+        assert_eq!(f.db.purge_audit_in(days(90), 3, 10).await.unwrap(), (0, 1));
     }
 
     #[tokio::test]
