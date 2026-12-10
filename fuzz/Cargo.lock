@@ -505,7 +505,7 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "rakitra-api"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -514,7 +514,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-db"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rakitra-core",
  "rusqlite",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-ipc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rakitra-core",
  "serde",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "rakitra-testkit"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "proptest",
  "tempfile",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "rakitrad"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",

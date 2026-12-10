@@ -18,7 +18,7 @@ PR tidak bisa di-merge kalau salah satu gagal:
 | Anggaran resource | RSS & ukuran binary dalam batas |
 | Changelog | format `CHANGELOG.md` sesuai [kebijakan](changelog.md); entri bila perubahan perlu diketahui pengguna |
 | Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |
-| Commit | format Conventional Commits, ada `Signed-off-by` |
+| Commit | format Conventional Commits, ada `Signed-off-by`; judul PR ke `develop` beserta akhiran ` (#N)` lolos aturan subjek ([`pr-title.yml`](../../.github/workflows/pr-title.yml)) |
 
 CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) menjalankan gate ini dengan resep `just` yang sama seperti di lokal, jadi keduanya tidak bisa berbeda. Mutation testing di PR hanya untuk kode yang berubah; seluruh workspace diuji setiap minggu. Build musl dan test berjalan di runner x86_64 dan aarch64 (ARM asli GitHub), sehingga binary kedua arsitektur juga dijalankan, bukan hanya di-compile. Anggaran resource diukur pada build musl x86_64.
 

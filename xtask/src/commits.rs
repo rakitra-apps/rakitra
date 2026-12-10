@@ -38,6 +38,22 @@ const MAX_SUBJECT: usize = 72;
 /// Separates commits in the `git log` output (ASCII record separator).
 const RECORD: char = '\u{1e}';
 
+/// A commit on a shared branch that breaks a rule but cannot be rewritten:
+/// `develop` and `main` are never force-pushed.
+struct Exemption {
+    /// The full commit id.
+    id: &'static str,
+    /// Why the commit is let through, printed with it.
+    reason: &'static str,
+}
+
+/// Commits let through by id. Add one only with the owner's approval.
+const EXEMPT: &[Exemption] = &[Exemption {
+    id: "c2f66825760e92df3c452b31e78a2b71ae192fbd",
+    reason: "squash merge of #7, whose ` (#7)` suffix took the subject past 72 \
+             characters before pull request titles were checked",
+}];
+
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -74,34 +90,73 @@ pub(crate) fn command(args: &[&str], root: &Path, out: &mut dyn Write) -> Result
         ));
     }
     let commits = parse_log(&git_log(root, base)?);
+    let (lines, outcome) = review(&commits, EXEMPT);
+    writeln!(out, "{}", lines.join("\n")).map_err(|e| Error::io("writing output", e))?;
+    Ok(outcome)
+}
+
+/// Runs `title <subject>`: checks the subject line a squash merge will write,
+/// the pull request title followed by ` (#N)`.
+pub(crate) fn title(args: &[&str], out: &mut dyn Write) -> Result<Outcome, Error> {
+    let [subject] = args else {
+        return Err(Error::Usage("title needs exactly one <subject>".into()));
+    };
+    let mut violations = Vec::new();
+    // The body, the sign-off and any `BREAKING CHANGE` footer are written
+    // when the pull request is merged, so only the subject is checked here.
+    check_subject(subject, &mut violations);
+    let (text, outcome) = if violations.is_empty() {
+        (format!("title valid: {subject}"), Outcome::Passed)
+    } else {
+        let mut lines = vec![(*subject).to_owned()];
+        lines.extend(violations.iter().map(|v| format!("  - {v}")));
+        (lines.join("\n"), Outcome::Failed)
+    };
+    writeln!(out, "{text}").map_err(|e| Error::io("writing output", e))?;
+    Ok(outcome)
+}
+
+/// Checks `commits` and returns the report lines and the verdict. A commit
+/// named in `exempt` is still reported, with its reason, but does not fail.
+fn review(commits: &[Commit], exempt: &[Exemption]) -> (Vec<String>, Outcome) {
     let mut lines = Vec::new();
     let mut bad = 0_usize;
-    for commit in &commits {
+    let mut excused = 0_usize;
+    for commit in commits {
         let violations = check_message(&commit.message);
         if violations.is_empty() {
             continue;
         }
-        bad = bad.saturating_add(1);
         let short = commit.id.get(..12).unwrap_or(&commit.id);
         let subject = commit.message.lines().next().unwrap_or_default();
         lines.push(format!("{short} {subject}"));
         lines.extend(violations.iter().map(|v| format!("  - {v}")));
+        if let Some(exemption) = exempt.iter().find(|e| e.id == commit.id) {
+            excused = excused.saturating_add(1);
+            lines.push(format!("  exempt: {}", exemption.reason));
+        } else {
+            bad = bad.saturating_add(1);
+        }
     }
     let checked = commits.len();
+    let note = if excused == 0 {
+        String::new()
+    } else {
+        format!(" ({excused} exempt)")
+    };
     let (summary, outcome) = if bad == 0 {
         (
-            format!("{checked} commits checked, all valid"),
+            format!("{checked} commits checked, all valid{note}"),
             Outcome::Passed,
         )
     } else {
         (
-            format!("{checked} commits checked, {bad} with problems"),
+            format!("{checked} commits checked, {bad} with problems{note}"),
             Outcome::Failed,
         )
     };
     lines.push(summary);
-    writeln!(out, "{}", lines.join("\n")).map_err(|e| Error::io("writing output", e))?;
-    Ok(outcome)
+    (lines, outcome)
 }
 
 fn git_log(root: &Path, base: &str) -> Result<String, Error> {
@@ -132,18 +187,7 @@ pub(crate) fn check_message(message: &str) -> Vec<Violation> {
     let mut lines = message.lines();
     let subject = lines.next().unwrap_or_default();
     let mut violations = Vec::new();
-
-    let len = subject.chars().count();
-    if len > MAX_SUBJECT {
-        violations.push(Violation::SubjectTooLong(len));
-    }
-    let breaking = if let Some(header) = parse_header(subject) {
-        check_header(&header, &mut violations);
-        header.breaking
-    } else {
-        violations.push(Violation::BadHeader);
-        false
-    };
+    let breaking = check_subject(subject, &mut violations);
     if lines.next().is_some_and(|line| !line.is_empty()) {
         violations.push(Violation::MissingBlankLine);
     }
@@ -159,6 +203,24 @@ pub(crate) fn check_message(message: &str) -> Vec<Violation> {
         violations.push(Violation::MissingBreakingFooter);
     }
     violations
+}
+
+/// Checks one subject line and returns whether it marks a breaking change.
+fn check_subject(subject: &str, violations: &mut Vec<Violation>) -> bool {
+    let len = subject.chars().count();
+    if len > MAX_SUBJECT {
+        violations.push(Violation::SubjectTooLong(len));
+    }
+    // A subject from `git log` is one line already; a title given on the
+    // command line might not be.
+    let header = parse_header(subject).filter(|_| !subject.contains(['\n', '\r']));
+    if let Some(header) = header {
+        check_header(&header, violations);
+        header.breaking
+    } else {
+        violations.push(Violation::BadHeader);
+        false
+    }
 }
 
 struct Header<'a> {
@@ -519,6 +581,211 @@ mod tests {
         );
 
         assert!(matches!(&result, Err(Error::Io { context, .. }) if context == "running git log"));
+    }
+
+    // review
+
+    fn bad(id: &str) -> Commit {
+        Commit {
+            id: id.to_owned(),
+            message: "Update stuff.".to_owned(),
+        }
+    }
+
+    fn good(id: &str) -> Commit {
+        Commit {
+            id: id.to_owned(),
+            message: msg("fix(db): close pool"),
+        }
+    }
+
+    const FAKE: &[Exemption] = &[Exemption {
+        id: "1111111111111111111111111111111111111111",
+        reason: "merged before the check existed",
+    }];
+
+    #[test]
+    fn review_valid_commits_pass_without_lines() {
+        let (lines, outcome) = review(&[good("a"), good("b")], FAKE);
+
+        assert_eq!(outcome, Outcome::Passed);
+        assert_eq!(lines, ["2 commits checked, all valid"]);
+    }
+
+    #[test]
+    fn review_exempt_commit_passes_but_is_still_shown() {
+        let id = FAKE[0].id;
+        let (lines, outcome) = review(&[good("a"), bad(id)], FAKE);
+
+        assert_eq!(outcome, Outcome::Passed);
+        assert_eq!(
+            lines.first().map(String::as_str),
+            Some("111111111111 Update stuff.")
+        );
+        assert!(lines.contains(&"  - missing `Signed-off-by: Name <email>` trailer".to_owned()));
+        assert_eq!(
+            lines.get(lines.len() - 2).map(String::as_str),
+            Some("  exempt: merged before the check existed")
+        );
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("2 commits checked, all valid (1 exempt)")
+        );
+    }
+
+    #[test]
+    fn review_exemption_does_not_cover_other_bad_commits() {
+        let (lines, outcome) = review(&[bad(FAKE[0].id), bad("2222")], FAKE);
+
+        assert_eq!(outcome, Outcome::Failed);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("2 commits checked, 1 with problems (1 exempt)")
+        );
+    }
+
+    #[test]
+    fn review_bad_commit_without_exemptions_fails() {
+        let (lines, outcome) = review(&[bad("abc")], &[]);
+
+        assert_eq!(outcome, Outcome::Failed);
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("1 commits checked, 1 with problems")
+        );
+        assert!(!lines.iter().any(|line| line.contains("exempt")));
+    }
+
+    #[test]
+    fn review_exemption_needs_the_full_id() {
+        // A shortened or longer id is a different commit.
+        let short = &FAKE[0].id[..12];
+        let long = format!("{}0", FAKE[0].id);
+        for id in [short, long.as_str()] {
+            let (_, outcome) = review(&[bad(id)], FAKE);
+            assert_eq!(outcome, Outcome::Failed, "{id}");
+        }
+    }
+
+    #[test]
+    fn review_exemption_of_a_valid_commit_adds_nothing() {
+        let (lines, outcome) = review(&[good(FAKE[0].id)], FAKE);
+
+        assert_eq!(outcome, Outcome::Passed);
+        assert_eq!(lines, ["1 commits checked, all valid"]);
+    }
+
+    #[test]
+    fn exemptions_name_full_ids_with_a_reason() {
+        assert!(!EXEMPT.is_empty());
+        for exemption in EXEMPT {
+            assert_eq!(exemption.id.len(), 40, "{}", exemption.id);
+            assert!(
+                exemption
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{}",
+                exemption.id
+            );
+            assert!(!exemption.reason.trim().is_empty(), "{}", exemption.id);
+        }
+    }
+
+    #[test]
+    fn exemption_of_the_squash_merge_of_7_is_the_only_one() {
+        let ids: Vec<&str> = EXEMPT.iter().map(|e| e.id).collect();
+        assert_eq!(ids, ["c2f66825760e92df3c452b31e78a2b71ae192fbd"]);
+    }
+
+    // title
+
+    fn title_of(args: &[&str]) -> (Result<Outcome, Error>, String) {
+        let mut out = Vec::new();
+        let result = title(args, &mut out);
+        (result, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn title_valid_subject_passes() {
+        let (result, out) = title_of(&["feat(db): add migrations (#7)"]);
+
+        assert_eq!(result.unwrap(), Outcome::Passed);
+        assert_eq!(out, "title valid: feat(db): add migrations (#7)\n");
+    }
+
+    #[test]
+    fn title_of_exactly_72_chars_passes_and_73_fails() {
+        let at = format!("fix(db): {} (#1)", "a".repeat(72 - "fix(db):  (#1)".len()));
+        assert_eq!(at.chars().count(), 72);
+        assert_eq!(title_of(&[&at]).0.unwrap(), Outcome::Passed);
+
+        let over = format!("fix(db): {} (#1)", "a".repeat(73 - "fix(db):  (#1)".len()));
+        let (result, out) = title_of(&[&over]);
+        assert_eq!(result.unwrap(), Outcome::Failed);
+        assert_eq!(
+            out,
+            format!("{over}\n  - subject is 73 characters, maximum is 72\n")
+        );
+    }
+
+    #[test]
+    fn title_the_squash_subject_of_7_fails() {
+        let subject =
+            "feat(db): add rakitra-db on rusqlite with hardened sqlite and migrations (#7)";
+        let (result, out) = title_of(&[subject]);
+
+        assert_eq!(result.unwrap(), Outcome::Failed);
+        assert!(out.contains("subject is 77 characters"), "{out}");
+    }
+
+    #[test]
+    fn title_needs_no_body_or_sign_off_but_checks_the_header() {
+        let (result, out) = title_of(&["Release 0.1.0 (#18)"]);
+
+        assert_eq!(result.unwrap(), Outcome::Failed);
+        assert_eq!(
+            out,
+            "Release 0.1.0 (#18)\n  - subject must be `<type>(<scope>): <summary>` \
+             or `<type>(<scope>)!: <summary>`\n"
+        );
+    }
+
+    #[test]
+    fn title_breaking_marker_needs_no_footer_yet() {
+        // The footer is written into the squash message at merge time.
+        let (result, _) = title_of(&["feat(ipc)!: bump protocol (#9)"]);
+        assert_eq!(result.unwrap(), Outcome::Passed);
+    }
+
+    #[test]
+    fn title_with_a_line_break_is_bad_header() {
+        for subject in ["fix(db): one\ntwo (#1)", "fix(db): one\r (#1)"] {
+            let (result, out) = title_of(&[subject]);
+            assert_eq!(result.unwrap(), Outcome::Failed, "{subject:?}");
+            assert!(out.contains("  - subject must be"), "{out}");
+        }
+    }
+
+    #[test]
+    fn title_needs_exactly_one_argument() {
+        for args in [&[][..], &["a", "b"][..]] {
+            let (result, out) = title_of(args);
+            assert!(
+                matches!(&result, Err(Error::Usage(m)) if m == "title needs exactly one <subject>"),
+                "{result:?}"
+            );
+            assert_eq!(out, "");
+        }
+    }
+
+    #[test]
+    fn title_output_that_cannot_be_written_is_io_error() {
+        let result = title(
+            &["fix(db): close pool (#1)"],
+            &mut crate::test_support::BrokenPipe,
+        );
+        assert!(matches!(&result, Err(Error::Io { context, .. }) if context == "writing output"));
     }
 
     // Violation display
