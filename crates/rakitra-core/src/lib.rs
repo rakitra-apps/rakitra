@@ -19,8 +19,10 @@ mod text;
 
 pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
-pub use id::{AuditEventId, ParseIdError, RequestId};
-pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName};
+pub use id::{
+    AppId, AuditEventId, DomainId, EnvironmentId, ParseIdError, ProjectId, RequestId, ServerId,
+};
+pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName};
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};
 pub use resource::{CpuQuota, MemorySize, ParseCpuQuotaError, ParseMemorySizeError};
