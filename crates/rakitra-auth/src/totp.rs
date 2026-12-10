@@ -139,7 +139,7 @@ impl TotpSecret {
         let steps = [now.saturating_sub(1), now, now.saturating_add(1)];
         let mut matches = [Choice::FALSE; 3];
         for (step, matched) in steps.iter().zip(&mut matches) {
-            *matched = hotp(self.0.expose_secret(), *step)?.ct_eq(&*code.0);
+            *matched = hotp(self.0.expose_secret(), *step)?.ct_eq(code.0.expose_secret());
         }
         Ok(steps
             .iter()
@@ -154,7 +154,7 @@ impl TotpSecret {
 
 /// A code as typed: six ASCII digits, wiped on drop. It has no `==`: a
 /// code is only ever checked with [`TotpSecret::verify`], in constant time.
-pub struct TotpCode(Zeroizing<[u8; TOTP_DIGITS]>);
+pub struct TotpCode(SecretBox<[u8; TOTP_DIGITS]>);
 
 /// The longest input read as a code: six digits and some spacing.
 const MAX_TYPED_LEN: usize = 16;
@@ -167,7 +167,8 @@ impl fmt::Debug for TotpCode {
 
 impl TotpCode {
     /// Reads a typed code: six ASCII digits, with ASCII whitespace allowed
-    /// anywhere (apps show `123 456`, and a paste may end in a newline).
+    /// anywhere (apps show `123 456`, some with a non-breaking space, and a
+    /// paste may end in a newline).
     ///
     /// # Errors
     ///
@@ -178,11 +179,11 @@ impl TotpCode {
         if typed.len() > MAX_TYPED_LEN {
             return Err(AuthError::MalformedTotpCode);
         }
-        let mut digits = Zeroizing::new([0_u8; TOTP_DIGITS]);
-        let mut slots = digits.iter_mut();
-        for byte in typed.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
-            match slots.next() {
-                Some(slot) if byte.is_ascii_digit() => *slot = byte,
+        let mut digits = SecretBox::new(Box::new([0_u8; TOTP_DIGITS]));
+        let mut slots = digits.expose_secret_mut().iter_mut();
+        for character in typed.chars().filter(|character| !character.is_whitespace()) {
+            match (slots.next(), u8::try_from(character)) {
+                (Some(slot), Ok(byte)) if byte.is_ascii_digit() => *slot = byte,
                 _ => return Err(AuthError::MalformedTotpCode),
             }
         }
@@ -209,14 +210,18 @@ fn hotp(key: &[u8], counter: u64) -> Result<Zeroizing<[u8; TOTP_DIGITS]>, AuthEr
     for (slot, byte) in window.iter_mut().zip(digest.iter().skip(offset)) {
         *slot = *byte;
     }
-    let value = u32::from_be_bytes(*window) & 0x7fff_ffff;
+    let mut value = u32::from_be_bytes(*window) & 0x7fff_ffff;
     let mut code = value.wrapping_rem(MODULUS);
+    value.zeroize();
     let mut digits = Zeroizing::new([b'0'; TOTP_DIGITS]);
     for digit in digits.iter_mut().rev() {
         // A remainder by 10 always fits a digit.
         *digit = b'0'.wrapping_add(u8::try_from(code.wrapping_rem(10)).unwrap_or_default());
         code = code.wrapping_div(10);
     }
+    // Six divisions by ten leave nothing of a code below a million, but say
+    // so plainly.
+    code.zeroize();
     Ok(digits)
 }
 
@@ -331,9 +336,21 @@ mod tests {
 
     #[test]
     fn a_code_is_six_ascii_digits_with_any_spacing() {
-        for text in ["000000", "999999", "123 456", " 123456\n", "1 2 3\t4 5 6"] {
+        for text in [
+            "000000",
+            "999999",
+            "123 456",
+            " 123456\n",
+            "1 2 3\t4 5 6",
+            "123\u{a0}456",
+            "123\u{2009}456",
+        ] {
             let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-            assert_eq!(code(text).0.as_slice(), digits.as_bytes(), "{text:?}");
+            assert_eq!(
+                code(text).0.expose_secret().as_slice(),
+                digits.as_bytes(),
+                "{text:?}"
+            );
         }
         for bad in [
             "",

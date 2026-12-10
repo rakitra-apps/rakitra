@@ -32,24 +32,26 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let secret = |text: &str| SecretString::from(text.to_owned());
-    let digits: Vec<u8> = text.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
+    let kept: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
     assert_eq!(
         TotpCode::new(&secret(text)).is_ok(),
-        text.len() <= 16 && digits.len() == 6 && digits.iter().all(u8::is_ascii_digit)
+        text.len() <= 16 && kept.len() == 6 && kept.iter().all(char::is_ascii_digit)
     );
     // A recovery code reads the same in any ASCII case, and with dashes
     // between its characters or not.
     let bytes = |hash: Option<RecoveryHash>| hash.map(|hash| *hash.as_bytes());
     let recovery = bytes(RecoveryHash::of(&secret(text)));
     // Exactly when, at most 64 bytes, it is 16 Crockford characters once
-    // dashes and spaces are gone and O, I and L are read as 0, 1 and 1.
+    // dashes and whitespace are gone and O, I and L are read as 0, 1 and 1.
     let canonical: Option<Vec<u8>> = text
-        .bytes()
-        .filter(|byte| !matches!(byte, b'-' | b' '))
-        .map(|byte| match byte.to_ascii_uppercase() {
-            b'O' => Some(b'0'),
-            b'I' | b'L' => Some(b'1'),
-            other => b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&other).then_some(other),
+        .chars()
+        .filter(|&c| c != '-' && !c.is_whitespace())
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => Some(b'0'),
+            'I' | 'L' => Some(b'1'),
+            other => u8::try_from(other)
+                .ok()
+                .filter(|byte| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(byte)),
         })
         .collect();
     let shaped = text.len() <= 64 && canonical.is_some_and(|chars| chars.len() == 16);

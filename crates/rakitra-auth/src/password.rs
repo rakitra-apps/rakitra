@@ -378,7 +378,7 @@ mod tests {
         let refused = admit(&waiting, 3);
 
         assert!(matches!(refused, Err(AuthError::Busy)));
-        // The refused call gave its place back; a freed place is taken again.
+        // A refused call takes no place; a freed place is taken again.
         assert_eq!(waiting.load(Ordering::Acquire), 3);
         places.pop();
         assert_eq!(waiting.load(Ordering::Acquire), 2);

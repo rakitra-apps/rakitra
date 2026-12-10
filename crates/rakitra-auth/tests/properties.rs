@@ -18,12 +18,14 @@ const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 fn is_recovery_code(text: &str) -> bool {
     let canonical: Option<Vec<u8>> = text
-        .bytes()
-        .filter(|byte| !matches!(byte, b'-' | b' '))
-        .map(|byte| match byte.to_ascii_uppercase() {
-            b'O' => Some(b'0'),
-            b'I' | b'L' => Some(b'1'),
-            other => CROCKFORD.contains(&other).then_some(other),
+        .chars()
+        .filter(|&c| c != '-' && !c.is_whitespace())
+        .map(|c| match c.to_ascii_uppercase() {
+            'O' => Some(b'0'),
+            'I' | 'L' => Some(b'1'),
+            other => u8::try_from(other)
+                .ok()
+                .filter(|byte| CROCKFORD.contains(byte)),
         })
         .collect();
     text.len() <= 64 && canonical.is_some_and(|chars| chars.len() == 16)
@@ -35,15 +37,19 @@ fn hash_bytes(text: &str) -> Option<[u8; 32]> {
 
 proptest! {
     #[test]
-    fn a_totp_code_is_six_digits_with_any_whitespace(text in "[0-9 \\t\\na-z+-]{0,18}|\\PC{0,8}") {
-        let digits: Vec<u8> = text.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect();
-        let shaped = text.len() <= 16 && digits.len() == 6 && digits.iter().all(u8::is_ascii_digit);
+    fn a_totp_code_is_six_digits_with_any_whitespace(
+        text in "[0-9 \\t\\na-z+\u{a0}-]{0,18}|\\PC{0,8}",
+    ) {
+        let kept: Vec<char> = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let shaped = text.len() <= 16 && kept.len() == 6 && kept.iter().all(char::is_ascii_digit);
 
         prop_assert_eq!(TotpCode::new(&secret(&text)).is_ok(), shaped);
     }
 
     #[test]
-    fn a_recovery_code_is_read_by_its_shape(text in "[0-9A-Za-z -]{0,24}|\\PC{0,20}") {
+    fn a_recovery_code_is_read_by_its_shape(
+        text in "[0-9A-Za-z \\t\\n\u{a0}-]{0,24}|\\PC{0,20}",
+    ) {
         prop_assert_eq!(hash_bytes(&text).is_some(), is_recovery_code(&text));
     }
 

@@ -4,7 +4,7 @@
 //! once as `XXXX-XXXX-XXXX-XXXX` in Crockford's base32 and stored only as
 //! SHA-256 hashes. 80 bits leave nothing to guess, so a fast hash is
 //! enough. A code typed back is read leniently (any case, dashes and
-//! spaces anywhere, `O` for `0`, `I` or `L` for `1`), and each code opens
+//! whitespace anywhere, `O` for `0`, `I` or `L` for `1`), and each code opens
 //! one sign-in: the caller deletes its hash once used.
 
 use std::fmt;
@@ -72,9 +72,14 @@ impl RecoveryHash {
             return None;
         }
         let mut canonical = Zeroizing::new(String::with_capacity(CODE_CHARS));
-        for byte in typed.bytes() {
+        for character in typed.chars() {
+            if character == '-' || character.is_whitespace() {
+                continue;
+            }
+            let Ok(byte) = u8::try_from(character) else {
+                return None;
+            };
             let byte = match byte.to_ascii_uppercase() {
-                b'-' | b' ' => continue,
                 b'O' => b'0',
                 b'I' | b'L' => b'1',
                 other => other,
@@ -202,6 +207,8 @@ mod tests {
             "O123-4567-89AB-CDEF",
             "0I23-4567-89AB-CDEF",
             "0l23-4567-89AB-CDEF",
+            "0123-4567-89AB-CDEF\n",
+            "\t0123\u{a0}4567 89AB-CDEF",
         ] {
             assert_eq!(of(typed).map(hex).as_deref(), Some(expected), "{typed:?}");
         }
@@ -216,6 +223,7 @@ mod tests {
             "0123-4567-89AB-CDEU",
             "0123_4567_89AB_CDEF",
             "0123-4567-89AB-CDÉF",
+            "0123-4567-89AB-CDE\u{2160}",
             &format!("0123456789ABCDEF{}", " ".repeat(49)),
         ] {
             assert!(of(typed).is_none(), "{typed:?}");
