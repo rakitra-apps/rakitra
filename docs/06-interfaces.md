@@ -6,7 +6,7 @@ CLI, TUI, dan Web UI memakai API yang sama. Fitur baru belum dianggap selesai se
 
 ```bash
 # Instalasi (1 baris)
-curl -fsSL https://get.rakitra.org | sh
+curl -fsSL https://get.rakitra.app | sh
 
 # Setup interaktif (wizard TUI): domain panel, admin, profil hardening, runtime, akses remote
 sudo rakitra setup
