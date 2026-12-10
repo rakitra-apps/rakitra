@@ -135,6 +135,12 @@ fn failed<'a>(action: &'a str, path: &'a Path) -> impl FnOnce() -> String + 'a {
 
 /// The uid this process runs as, read from its own `/proc` entry.
 ///
+/// The kernel shows a non-dumpable process's `/proc/self` as owned by root.
+/// rakitrad is started as its own user, never changes uids and never
+/// clears the dumpable flag, so it stays dumpable. Should that change, this
+/// reads 0 and rakitrad refuses to start as if it ran as root: it fails
+/// closed instead of serving with the wrong identity.
+///
 /// # Errors
 ///
 /// When `/proc/self` cannot be read.
@@ -260,8 +266,22 @@ pub(crate) fn bind(dir: &SocketDir) -> Result<Bound> {
 }
 
 /// Takes the directory's lock file.
+///
+/// Only a regular file is opened: a link could point the lock anywhere,
+/// and opening a FIFO for writing would block until someone reads it. The
+/// directory is private, so nobody else can swap the entry between this
+/// check and the open.
 fn lock(dir: &Path) -> Result<File> {
     let path = dir.join(LOCK_NAME);
+    // Any error here other than "not found" makes the open below fail too,
+    // with its own message.
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        ensure!(
+            meta.file_type().is_file(),
+            "{} exists and is not a regular file",
+            path.display()
+        );
+    }
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -584,6 +604,26 @@ mod tests {
         };
         fs::remove_file(&socket).unwrap();
         assert!(message(bound.close()).starts_with("reading "));
+    }
+
+    #[tokio::test]
+    async fn anything_but_a_regular_file_at_the_lock_path_is_left_alone() {
+        let (parent, dir) = fixture();
+        prepare_dir(&dir, own()).unwrap();
+        let lock = dir.as_path().join(LOCK_NAME);
+        let target = parent.path().join("target");
+        fs::write(&target, "keep").unwrap();
+        symlink(&target, &lock).unwrap();
+
+        assert!(message(bind(&dir)).ends_with("exists and is not a regular file"));
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+
+        fs::remove_file(&lock).unwrap();
+        let _listener = StdListener::bind(&lock).unwrap();
+
+        assert!(message(bind(&dir)).ends_with("exists and is not a regular file"));
+        assert!(fs::symlink_metadata(&lock).unwrap().file_type().is_socket());
+        assert!(!dir.as_path().join(SOCKET_NAME).exists());
     }
 
     #[test]
