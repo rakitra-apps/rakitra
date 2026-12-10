@@ -100,6 +100,11 @@ impl RecoveryHash {
 
     /// Where this hash is among `stored`, comparing against every one of
     /// them in constant time.
+    ///
+    /// A code opens one sign-in only if the caller deletes its stored hash
+    /// in the same step that accepts it (a `DELETE` that must report one
+    /// row) and treats losing that race as a failed sign-in: two requests
+    /// with the same code may both find it here.
     #[must_use]
     pub fn find_in(&self, stored: &[Self]) -> Option<usize> {
         let mut found = 0_usize;

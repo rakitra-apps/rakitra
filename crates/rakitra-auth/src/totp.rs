@@ -75,8 +75,15 @@ impl TotpSecret {
     /// The `otpauth://` URI an authenticator app reads, usually as a QR
     /// code. `issuer` and `account` are percent-encoded. It holds the
     /// secret, so it is a secret too.
-    #[must_use]
-    pub fn otpauth_uri(&self, issuer: &str, account: &str) -> SecretString {
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::MissingLabel`] when `issuer` or `account` is empty: an
+    /// app would show an entry it cannot name, or refuse it.
+    pub fn otpauth_uri(&self, issuer: &str, account: &str) -> Result<SecretString, AuthError> {
+        if issuer.is_empty() || account.is_empty() {
+            return Err(AuthError::MissingLabel);
+        }
         let issuer = percent_encode(issuer);
         let account = percent_encode(account);
         let secret = encode(self.0.expose_secret(), RFC4648);
@@ -96,13 +103,19 @@ impl TotpSecret {
         for part in parts {
             uri.push_str(part);
         }
-        SecretString::from(uri)
+        Ok(SecretString::from(uri))
     }
 
     /// The step `code` is good for, if it is good now: for the step before
     /// `now_unix_secs`'s, its own, or the one after, and later than
     /// `last_used`. The candidates are all computed and compared in
     /// constant time; the latest that matches wins.
+    ///
+    /// A code is single use only if the caller stores the step returned
+    /// with a compare-and-set (`UPDATE … SET last_used = ? WHERE last_used
+    /// IS NULL OR last_used < ?`, one row changed) and treats losing that
+    /// race as a failed sign-in: two requests with the same code may both
+    /// get the step from here.
     ///
     /// # Errors
     ///
@@ -356,7 +369,15 @@ mod tests {
 
     #[test]
     fn the_uri_holds_the_secret_in_base32_and_encodes_names() {
-        let uri = rfc_secret().otpauth_uri("Rakitra", "ops admin@example");
+        let uri = rfc_secret()
+            .otpauth_uri("Rakitra", "ops admin@example")
+            .unwrap();
+        for (issuer, account) in [("", "admin"), ("Rakitra", ""), ("", "")] {
+            assert!(matches!(
+                rfc_secret().otpauth_uri(issuer, account),
+                Err(AuthError::MissingLabel)
+            ));
+        }
 
         assert_eq!(
             uri.expose_secret(),

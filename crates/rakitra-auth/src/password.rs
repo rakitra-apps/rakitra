@@ -217,6 +217,14 @@ fn argon2id(password: &[u8], salt: &[u8], tag: &mut [u8]) -> Result<(), AuthErro
 mod tests {
     use super::*;
 
+    /// Tests that run Argon2id take turns, so the process-wide limit of 8
+    /// calls at once never turns one of them away, however many run.
+    static HASHING: Mutex<()> = Mutex::new(());
+
+    fn hashing() -> std::sync::MutexGuard<'static, ()> {
+        HASHING.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn secret(text: &str) -> SecretString {
         SecretString::from(text.to_owned())
     }
@@ -233,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_password_has_12_to_1024_bytes() {
+    fn a_new_password_has_12_characters_to_1024_bytes() {
         let at = |len: usize| NewPassword::new(secret(&"a".repeat(len)));
 
         assert!(matches!(
@@ -270,6 +278,7 @@ mod tests {
 
     #[test]
     fn a_hash_opens_for_its_password_only() {
+        let _turn = hashing();
         let hash = PasswordHash::new(&new_password("correct horse battery")).unwrap();
 
         assert!(hash.verify(&secret("correct horse battery")).unwrap());
@@ -285,6 +294,7 @@ mod tests {
 
     #[test]
     fn each_hash_has_its_own_salt() {
+        let _turn = hashing();
         let password = new_password("the same password");
 
         let one = PasswordHash::new(&password).unwrap();
@@ -297,6 +307,7 @@ mod tests {
 
     #[test]
     fn the_tag_is_argon2id_with_version_1_parameters() {
+        let _turn = hashing();
         // Computed independently with OpenSSL (which gives RFC 9106's
         // Argon2id vector): openssl kdf -keylen 32 -kdfopt pass:password12345
         // -kdfopt salt:saltsaltsaltsalt -kdfopt iter:3 -kdfopt memcost:12288
@@ -311,6 +322,7 @@ mod tests {
 
     #[test]
     fn stored_bytes_must_be_a_version_1_hash() {
+        let _turn = hashing();
         let hash = PasswordHash::new(&new_password("stored and read back")).unwrap();
 
         let read = PasswordHash::from_bytes(hash.as_bytes()).unwrap();
@@ -330,6 +342,7 @@ mod tests {
 
     #[test]
     fn the_dummy_hash_takes_no_password() {
+        let _turn = hashing();
         let dummy = PasswordHash::dummy();
 
         assert_eq!(dummy.as_bytes().len(), PASSWORD_HASH_LEN);
@@ -346,6 +359,7 @@ mod tests {
 
     #[test]
     fn an_overlong_guess_is_refused_without_hashing() {
+        let _turn = hashing();
         let hash = PasswordHash::new(&new_password(&"x".repeat(1024))).unwrap();
 
         assert!(hash.verify(&secret(&"x".repeat(1024))).unwrap());
@@ -371,6 +385,7 @@ mod tests {
 
     #[test]
     fn debug_shows_no_hash_or_password() {
+        let _turn = hashing();
         let password = new_password("do not print me");
         let hash = PasswordHash::new(&password).unwrap();
 

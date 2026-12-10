@@ -41,6 +41,19 @@ fuzz_target!(|data: &[u8]| {
     // between its characters or not.
     let bytes = |hash: Option<RecoveryHash>| hash.map(|hash| *hash.as_bytes());
     let recovery = bytes(RecoveryHash::of(&secret(text)));
+    // Exactly when, at most 64 bytes, it is 16 Crockford characters once
+    // dashes and spaces are gone and O, I and L are read as 0, 1 and 1.
+    let canonical: Option<Vec<u8>> = text
+        .bytes()
+        .filter(|byte| !matches!(byte, b'-' | b' '))
+        .map(|byte| match byte.to_ascii_uppercase() {
+            b'O' => Some(b'0'),
+            b'I' | b'L' => Some(b'1'),
+            other => b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&other).then_some(other),
+        })
+        .collect();
+    let shaped = text.len() <= 64 && canonical.is_some_and(|chars| chars.len() == 16);
+    assert_eq!(recovery.is_some(), shaped, "{text:?}");
     if text.len() <= 32 {
         assert_eq!(bytes(RecoveryHash::of(&secret(&text.to_ascii_lowercase()))), recovery);
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
