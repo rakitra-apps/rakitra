@@ -145,9 +145,10 @@ impl Process {
     /// When `kill` cannot run or fails, for example because the process
     /// has exited or the name is unknown.
     pub fn signal(&self, name: &str) -> io::Result<()> {
+        // From the child itself, so the signal can only reach this process.
         let status = Command::new("kill")
             .arg(format!("-{name}"))
-            .arg(self.id().to_string())
+            .arg(self.child.id().to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()?;
@@ -165,7 +166,8 @@ impl Process {
     ///
     /// When waiting for the process fails.
     pub fn exit_status(&mut self, patience: Duration) -> io::Result<Option<ExitStatus>> {
-        let pid = self.id().to_string();
+        // From the child itself: the kill below must reach this process.
+        let pid = self.child.id().to_string();
         let child = &mut self.child;
         std::thread::scope(|scope| {
             let (send, exited) = mpsc::sync_channel(1);
