@@ -502,6 +502,7 @@ name = "rakitra-core"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "rakitra-testkit",
  "serde",
  "serde_json",
  "thiserror",
@@ -512,7 +513,9 @@ dependencies = [
 name = "rakitra-db"
 version = "0.0.0"
 dependencies = [
+ "proptest",
  "rakitra-core",
+ "rakitra-testkit",
  "rusqlite",
  "tempfile",
  "thiserror",
@@ -527,6 +530,7 @@ dependencies = [
  "clap",
  "rakitra-core",
  "rakitra-ipc",
+ "rakitra-testkit",
  "tempfile",
  "tokio",
  "tracing",
@@ -539,11 +543,19 @@ version = "0.0.0"
 dependencies = [
  "proptest",
  "rakitra-core",
+ "rakitra-testkit",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "rakitra-testkit"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "tempfile",
 ]
 
 [[package]]
@@ -558,6 +570,7 @@ dependencies = [
  "rakitra-api",
  "rakitra-db",
  "rakitra-ipc",
+ "rakitra-testkit",
  "serde",
  "serde_json",
  "tempfile",
