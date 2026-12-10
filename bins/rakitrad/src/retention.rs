@@ -1,0 +1,284 @@
+//! Keeping the audit log within its retention (ADR 0007): a purge when
+//! rakitrad starts and every 24 hours after, each logged. Nothing here
+//! stops rakitrad: a purge that fails leaves the events in place and runs
+//! again at the next turn.
+
+use std::future::Future;
+use std::time::{Duration, SystemTime};
+
+use rakitra_db::{AuditRetention, Database, DbError};
+use tracing::{info, warn};
+
+/// Time between two purges.
+pub(crate) const PERIOD: Duration = Duration::from_hours(24);
+
+/// How far ahead of now the oldest event may be dated before it is worth a
+/// warning: more than any clock skew a working server has.
+const FUTURE_SLACK_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Purges now, then each time `next` completes with `true`, until it
+/// completes with `false`.
+pub(crate) async fn keep<F, Fut>(database: Database, retention: AuditRetention, mut next: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    loop {
+        purge(&database, retention).await;
+        if !next().await {
+            return;
+        }
+    }
+}
+
+/// Waits `period`; the next purge is always due.
+pub(crate) async fn wait(period: Duration) -> bool {
+    tokio::time::sleep(period).await;
+    true
+}
+
+/// One purge, logged, followed by a look at the oldest event left.
+async fn purge(database: &Database, retention: AuditRetention) {
+    match database.purge_audit(retention).await {
+        Ok(0) => {}
+        Ok(removed) => info!(removed, %retention, "removed audit events past their retention"),
+        Err(error) => warn!(
+            error = chain(&error),
+            "audit retention failed; the events stay until the next run"
+        ),
+    }
+    match database.audit_events(0, 1).await {
+        Ok(oldest) => {
+            if let Some(event) = oldest.first()
+                && event.at_unix_ms > now_unix_ms().saturating_add(FUTURE_SLACK_MS)
+            {
+                warn!(
+                    seq = event.seq,
+                    at_unix_ms = event.at_unix_ms,
+                    "the oldest audit event is dated in the future; no event can be removed before that date (was the clock ahead?)"
+                );
+            }
+        }
+        Err(error) => warn!(
+            error = chain(&error),
+            "reading the oldest audit event failed"
+        ),
+    }
+}
+
+/// Logs each problem met removing old pre-migration copies
+/// ([`Database::backup_problems`]).
+pub(crate) fn report_backup_problems(problems: &[DbError]) {
+    for problem in problems {
+        warn!(
+            error = chain(problem),
+            "an old pre-migration copy of the database was not removed"
+        );
+    }
+}
+
+/// `error` and its sources, as `a: b: c`.
+fn chain(error: &DbError) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+/// The current time in Unix milliseconds; 0 if the clock is before 1970.
+fn now_unix_ms() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::path::Path;
+
+    use rakitra_db::NewAuditEvent;
+
+    use super::*;
+
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+    struct Fixture {
+        _parent: tempfile::TempDir,
+        database: Database,
+    }
+
+    fn fixture() -> Fixture {
+        rakitra_testkit::log::init();
+        let parent = tempfile::tempdir().unwrap();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        Fixture {
+            _parent: parent,
+            database,
+        }
+    }
+
+    async fn event_at(database: &Database, at_unix_ms: i64) {
+        let event = NewAuditEvent::new("owner", "settings.update", None, "socket").unwrap();
+        database.append_audit_at(event, at_unix_ms).await.unwrap();
+    }
+
+    async fn once(database: &Database) {
+        keep(database.clone(), AuditRetention::default(), || async {
+            false
+        })
+        .await;
+    }
+
+    fn actions(events: &[rakitra_db::AuditEvent]) -> Vec<&str> {
+        events.iter().map(|event| event.action.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn old_events_are_removed_and_the_removal_is_logged() {
+        let f = fixture();
+        let log = rakitra_testkit::log::capture();
+        let now = now_unix_ms();
+        event_at(&f.database, now - 400 * DAY_MS).await;
+        event_at(&f.database, now - 366 * DAY_MS).await;
+        event_at(&f.database, now - 364 * DAY_MS).await;
+
+        once(&f.database).await;
+
+        let events = f.database.audit_events(0, 10).await.unwrap();
+        assert_eq!(actions(&events), ["settings.update", "audit.purge"]);
+        assert!(
+            log.text()
+                .contains("removed audit events past their retention removed=2 retention=365 days"),
+            "{}",
+            log.text()
+        );
+        assert!(!log.text().contains("WARN"), "{}", log.text());
+    }
+
+    #[tokio::test]
+    async fn nothing_to_remove_logs_nothing() {
+        let f = fixture();
+        let log = rakitra_testkit::log::capture();
+        event_at(&f.database, now_unix_ms()).await;
+
+        once(&f.database).await;
+
+        assert_eq!(f.database.audit_events(0, 10).await.unwrap().len(), 1);
+        assert_eq!(log.text(), "");
+    }
+
+    #[tokio::test]
+    async fn an_oldest_event_dated_in_the_future_is_reported() {
+        let f = fixture();
+        let log = rakitra_testkit::log::capture();
+        let at = now_unix_ms() + 2 * DAY_MS;
+        event_at(&f.database, at).await;
+
+        once(&f.database).await;
+
+        assert!(
+            log.text().contains(&format!(
+                "the oldest audit event is dated in the future; no event can be removed before that date (was the clock ahead?) seq=1 at_unix_ms={at}"
+            )),
+            "{}",
+            log.text()
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oldest_event_within_a_day_ahead_is_clock_skew_not_a_warning() {
+        let f = fixture();
+        let log = rakitra_testkit::log::capture();
+        event_at(&f.database, now_unix_ms() + DAY_MS - 60_000).await;
+
+        once(&f.database).await;
+
+        assert_eq!(log.text(), "");
+    }
+
+    #[tokio::test]
+    async fn failures_are_logged_and_each_turn_runs_again() {
+        let f = fixture();
+        let log = rakitra_testkit::log::capture();
+        f.database.clone().close().await.unwrap();
+        let mut turns = 0;
+
+        keep(f.database.clone(), AuditRetention::default(), || {
+            turns += 1;
+            let again = turns < 3;
+            async move { again }
+        })
+        .await;
+
+        assert_eq!(turns, 3);
+        let text = log.text();
+        assert_eq!(
+            text.matches("audit retention failed; the events stay until the next run error=\"the database writer has stopped\"").count(),
+            3,
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("reading the oldest audit event failed error=\"the database is closed\"")
+                .count(),
+            3,
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn waiting_says_the_next_purge_is_due() {
+        assert!(wait(Duration::ZERO).await);
+    }
+
+    #[test]
+    fn the_period_is_a_day() {
+        assert_eq!(PERIOD.as_secs(), 86_400);
+    }
+
+    #[test]
+    fn backup_problems_are_each_logged_with_their_causes() {
+        let log = rakitra_testkit::log::capture();
+        let parent = tempfile::tempdir().unwrap();
+        let missing = parent.path().join("missing").join("data");
+        let first = Database::open(&missing).unwrap_err();
+        let second = Database::open(Path::new("relative")).unwrap_err();
+
+        report_backup_problems(&[first, second]);
+        report_backup_problems(&[]);
+
+        let text = log.text();
+        assert_eq!(
+            text.matches("an old pre-migration copy of the database was not removed")
+                .count(),
+            2,
+            "{text}"
+        );
+        assert!(text.contains(": No such file or directory"), "{text}");
+    }
+
+    #[test]
+    fn a_chain_lists_every_cause() {
+        let parent = tempfile::tempdir().unwrap();
+        let error = Database::open(&parent.path().join("missing").join("data")).unwrap_err();
+
+        let text = chain(&error);
+
+        assert!(text.starts_with(&error.to_string()), "{text}");
+        assert!(
+            text.ends_with("No such file or directory (os error 2)"),
+            "{text}"
+        );
+        assert_eq!(
+            chain(&Database::open(Path::new("relative")).unwrap_err()),
+            Database::open(Path::new("relative"))
+                .unwrap_err()
+                .to_string()
+        );
+    }
+}
