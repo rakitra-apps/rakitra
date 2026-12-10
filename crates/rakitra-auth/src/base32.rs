@@ -1,0 +1,62 @@
+//! Base32 without padding, for whole groups of 5 bytes only: TOTP secrets
+//! (20 bytes, RFC 4648 alphabet, as authenticator apps read them) and
+//! recovery codes (10 bytes, Crockford's alphabet, easy to read aloud).
+
+/// RFC 4648's alphabet.
+pub(crate) const RFC4648: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// Crockford's alphabet: no I, L, O or U.
+pub(crate) const CROCKFORD: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/// Encodes `bytes`, whose length is a multiple of 5, as 8 characters per
+/// 5 bytes. A shorter tail is left out; no caller has one.
+pub(crate) fn encode(bytes: &[u8], alphabet: &[u8; 32]) -> String {
+    let mut text = String::new();
+    for group in bytes.as_chunks::<5>().0 {
+        let bits = group
+            .iter()
+            .fold(0_u64, |bits, &byte| bits.wrapping_shl(8) | u64::from(byte));
+        for shift in [35_u32, 30, 25, 20, 15, 10, 5, 0] {
+            // Five bits, so always an index into the 32 characters.
+            let index = usize::try_from(bits.wrapping_shr(shift) & 0x1f).unwrap_or_default();
+            text.push(char::from(alphabet.get(index).copied().unwrap_or_default()));
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rfc_4648_vectors_encode_as_the_rfc_gives_them() {
+        // RFC 4648 section 10, at the lengths without padding.
+        assert_eq!(encode(b"", RFC4648), "");
+        assert_eq!(encode(b"fooba", RFC4648), "MZXW6YTB");
+        // Checked independently with Python's base64.b32encode.
+        assert_eq!(encode(b"foobarbazq", RFC4648), "MZXW6YTBOJRGC6TR");
+        assert_eq!(
+            encode(b"12345678901234567890", RFC4648),
+            "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        );
+    }
+
+    #[test]
+    fn crockford_uses_its_own_alphabet_for_the_same_bits() {
+        assert_eq!(encode(&[0; 5], CROCKFORD), "00000000");
+        assert_eq!(encode(&[0xff; 5], CROCKFORD), "ZZZZZZZZ");
+        // 0x00443214C7 is 0 1 2 3 4 5 6 7 in groups of five bits.
+        assert_eq!(
+            encode(&[0x00, 0x44, 0x32, 0x14, 0xc7], CROCKFORD),
+            "01234567"
+        );
+        assert_eq!(encode(&[0x00, 0x44, 0x32, 0x14, 0xc7], RFC4648), "ABCDEFGH");
+    }
+
+    #[test]
+    fn a_tail_short_of_five_bytes_is_left_out() {
+        assert_eq!(encode(b"foobar", RFC4648), "MZXW6YTB");
+    }
+}

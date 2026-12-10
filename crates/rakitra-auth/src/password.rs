@@ -1,0 +1,290 @@
+//! Passwords: checked when set, hashed with Argon2id, verified in constant
+//! time.
+//!
+//! A stored hash is 49 bytes: a version byte, a 16-byte random salt and a
+//! 32-byte Argon2id tag. Version 1 means m = 12 MiB, t = 3, p = 1, the
+//! parameters chosen for rakitrad's 25 MB budget (owner decision
+//! 2026-12-11). The parameters are not stored, so bytes changed outside
+//! Rakitra can never make a verification take more memory or time.
+
+use std::fmt;
+
+use argon2::{Algorithm, Argon2, Params, Version};
+use ctutils::CtEq;
+use rakitra_core::failpoint;
+use secrecy::{ExposeSecret, SecretString};
+use zeroize::Zeroizing;
+
+use crate::AuthError;
+use crate::random::fill_random;
+
+/// The fewest bytes a new password has.
+pub const MIN_PASSWORD_LEN: usize = 12;
+
+/// The most bytes a password has: plenty for a passphrase, and a bound on
+/// what a sign-in hashes.
+pub const MAX_PASSWORD_LEN: usize = 1024;
+
+/// The first byte of a version 1 hash.
+const VERSION: u8 = 1;
+
+/// Random salt per hash.
+const SALT_LEN: usize = 16;
+
+/// Argon2id's output.
+const TAG_LEN: usize = 32;
+
+/// The length of a stored [`PasswordHash`].
+pub const PASSWORD_HASH_LEN: usize = 1 + SALT_LEN + TAG_LEN;
+
+/// Version 1's memory, in KiB.
+const M_COST_KIB: u32 = 12 * 1024;
+
+/// Version 1's passes over the memory.
+const T_COST: u32 = 3;
+
+/// Version 1's lanes: rakitrad has one CPU to spare.
+const P_COST: u32 = 1;
+
+/// A new password, checked: from [`MIN_PASSWORD_LEN`] to
+/// [`MAX_PASSWORD_LEN`] bytes of UTF-8. No other rule: length is what makes
+/// a password hard to guess (NIST SP 800-63B).
+#[derive(Debug)]
+pub struct NewPassword(SecretString);
+
+impl NewPassword {
+    /// Checks `password`'s length.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::PasswordTooShort`] or [`AuthError::PasswordTooLong`].
+    pub fn new(password: SecretString) -> Result<Self, AuthError> {
+        let len = password.expose_secret().len();
+        if len < MIN_PASSWORD_LEN {
+            return Err(AuthError::PasswordTooShort {
+                min: MIN_PASSWORD_LEN,
+            });
+        }
+        if len > MAX_PASSWORD_LEN {
+            return Err(AuthError::PasswordTooLong {
+                max: MAX_PASSWORD_LEN,
+            });
+        }
+        Ok(Self(password))
+    }
+}
+
+/// A stored password hash: version 1, salt and Argon2id tag.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PasswordHash([u8; PASSWORD_HASH_LEN]);
+
+impl fmt::Debug for PasswordHash {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("PasswordHash(..)")
+    }
+}
+
+impl PasswordHash {
+    /// Hashes `password` with a fresh random salt.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::Random`] when the random source fails, and
+    /// [`AuthError::Hash`] when Argon2id fails (out of memory).
+    pub fn new(password: &NewPassword) -> Result<Self, AuthError> {
+        let mut bytes = [0_u8; PASSWORD_HASH_LEN];
+        let (version, rest) = bytes.split_at_mut(1);
+        let (salt, tag) = rest.split_at_mut(SALT_LEN);
+        version.fill(VERSION);
+        fill_random(salt)?;
+        argon2id(password.0.expose_secret().as_bytes(), salt, tag)?;
+        Ok(Self(bytes))
+    }
+
+    /// Reads a stored hash.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::MalformedHash`] when `bytes` is not 49 bytes starting
+    /// with version 1.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, AuthError> {
+        match <[u8; PASSWORD_HASH_LEN]>::try_from(bytes) {
+            Ok(array) if array[0] == VERSION => Ok(Self(array)),
+            _ => Err(AuthError::MalformedHash),
+        }
+    }
+
+    /// The bytes to store.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// A hash no password matches, to verify against when a sign-in names
+    /// no account, so that it takes as long as one that does.
+    #[must_use]
+    pub fn dummy() -> Self {
+        let mut bytes = [0_u8; PASSWORD_HASH_LEN];
+        bytes[0] = VERSION;
+        Self(bytes)
+    }
+
+    /// Whether `guess` is the password, compared in constant time. A guess
+    /// longer than [`MAX_PASSWORD_LEN`] is no password, and is refused
+    /// without hashing: that says nothing about the account.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::Hash`] when Argon2id fails (out of memory).
+    pub fn verify(&self, guess: &SecretString) -> Result<bool, AuthError> {
+        let guess = guess.expose_secret().as_bytes();
+        if guess.len() > MAX_PASSWORD_LEN {
+            return Ok(false);
+        }
+        let (salt, stored) = self.0[1..].split_at(SALT_LEN);
+        let mut tag = Zeroizing::new([0_u8; TAG_LEN]);
+        argon2id(guess, salt, tag.as_mut_slice())?;
+        Ok(tag.as_slice().ct_eq(stored).to_bool())
+    }
+}
+
+/// Argon2id with version 1's parameters, into `tag`.
+fn argon2id(password: &[u8], salt: &[u8], tag: &mut [u8]) -> Result<(), AuthError> {
+    let hashed = Params::new(M_COST_KIB, T_COST, P_COST, Some(TAG_LEN)).and_then(|params| {
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+            .hash_password_into(password, salt, tag)
+    });
+    failpoint::inject("auth.hash", hashed, || argon2::Error::OutOfMemory).map_err(AuthError::Hash)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn secret(text: &str) -> SecretString {
+        SecretString::from(text.to_owned())
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().fold(String::new(), |mut text, byte| {
+            std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}")).unwrap();
+            text
+        })
+    }
+
+    fn new_password(text: &str) -> NewPassword {
+        NewPassword::new(secret(text)).unwrap()
+    }
+
+    #[test]
+    fn a_new_password_has_12_to_1024_bytes() {
+        let at = |len: usize| NewPassword::new(secret(&"a".repeat(len)));
+
+        assert!(matches!(
+            at(11),
+            Err(AuthError::PasswordTooShort { min: 12 })
+        ));
+        assert!(at(12).is_ok());
+        assert!(at(1024).is_ok());
+        assert!(matches!(
+            at(1025),
+            Err(AuthError::PasswordTooLong { max: 1024 })
+        ));
+        assert!(matches!(
+            NewPassword::new(secret("")),
+            Err(AuthError::PasswordTooShort { .. })
+        ));
+        // Bytes, not characters: four 3-byte characters are 12 bytes.
+        assert!(NewPassword::new(secret("ááá€€€€")).is_ok());
+        assert!(NewPassword::new(secret("€€€")).is_err());
+    }
+
+    #[test]
+    fn a_hash_opens_for_its_password_only() {
+        let hash = PasswordHash::new(&new_password("correct horse battery")).unwrap();
+
+        assert!(hash.verify(&secret("correct horse battery")).unwrap());
+        for guess in [
+            "correct horse batterY",
+            "correct horse battery ",
+            "",
+            "correct horse",
+        ] {
+            assert!(!hash.verify(&secret(guess)).unwrap(), "{guess:?}");
+        }
+    }
+
+    #[test]
+    fn each_hash_has_its_own_salt() {
+        let password = new_password("the same password");
+
+        let one = PasswordHash::new(&password).unwrap();
+        let two = PasswordHash::new(&password).unwrap();
+
+        assert_ne!(one, two);
+        assert_eq!(one.as_bytes()[0], 1);
+        assert!(two.verify(&secret("the same password")).unwrap());
+    }
+
+    #[test]
+    fn the_tag_is_argon2id_with_version_1_parameters() {
+        // Computed independently with OpenSSL (which gives RFC 9106's
+        // Argon2id vector): openssl kdf -keylen 32 -kdfopt pass:password12345
+        // -kdfopt salt:saltsaltsaltsalt -kdfopt iter:3 -kdfopt memcost:12288
+        // -kdfopt lanes:1 ARGON2ID
+        let expected = "5ba01ff2f84acbaac5c53ba439fcffb1854dbd974ef170387502562646c6ec24";
+        let mut tag = [0_u8; TAG_LEN];
+
+        argon2id(b"password12345", b"saltsaltsaltsalt", &mut tag).unwrap();
+
+        assert_eq!(hex(&tag), expected);
+    }
+
+    #[test]
+    fn stored_bytes_must_be_a_version_1_hash() {
+        let hash = PasswordHash::new(&new_password("stored and read back")).unwrap();
+
+        let read = PasswordHash::from_bytes(hash.as_bytes()).unwrap();
+
+        assert_eq!(read, hash);
+        assert!(read.verify(&secret("stored and read back")).unwrap());
+        let mut other = hash.as_bytes().to_vec();
+        other[0] = 2;
+        for bad in [&other[..], &hash.as_bytes()[..48], &[], &[1; 50][..]] {
+            assert!(
+                matches!(PasswordHash::from_bytes(bad), Err(AuthError::MalformedHash)),
+                "{} bytes",
+                bad.len()
+            );
+        }
+    }
+
+    #[test]
+    fn the_dummy_hash_takes_no_password() {
+        let dummy = PasswordHash::dummy();
+
+        assert_eq!(dummy.as_bytes().len(), PASSWORD_HASH_LEN);
+        assert_eq!(PasswordHash::from_bytes(dummy.as_bytes()).unwrap(), dummy);
+        for guess in ["", "password1234", "dummy"] {
+            assert!(!dummy.verify(&secret(guess)).unwrap(), "{guess:?}");
+        }
+    }
+
+    #[test]
+    fn an_overlong_guess_is_refused_without_hashing() {
+        let hash = PasswordHash::new(&new_password(&"x".repeat(1024))).unwrap();
+
+        assert!(hash.verify(&secret(&"x".repeat(1024))).unwrap());
+        assert!(!hash.verify(&secret(&"x".repeat(1025))).unwrap());
+    }
+
+    #[test]
+    fn debug_shows_no_hash_or_password() {
+        let password = new_password("do not print me");
+        let hash = PasswordHash::new(&password).unwrap();
+
+        assert_eq!(format!("{hash:?}"), "PasswordHash(..)");
+        assert!(!format!("{password:?}").contains("print"));
+    }
+}
