@@ -31,33 +31,24 @@ use crate::socket::{ROOT_UID, SocketDir, check_ancestor};
 /// unit.
 const SYSTEMD_CREDENTIALS: &str = "/run/credentials";
 
-// `O_NONBLOCK` and `O_NOFOLLOW` on Linux `x86_64` and `aarch64`, the targets
-// Rakitra builds for (docs/09-platform-support.md). std does not name the
-// flags, and libc is not a dependency. `O_NOFOLLOW` differs between the two.
-
-/// Open without waiting, even for a FIFO.
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86_64", target_arch = "aarch64")
-))]
-const O_NONBLOCK: i32 = 0o4000;
-
-/// Fail on a link instead of following it.
+/// How a key file is opened: `O_NONBLOCK | O_NOFOLLOW`, so without waiting
+/// (even for a FIFO) and never through a link. The values are Linux's on
+/// `x86_64` and `aarch64`, the targets Rakitra builds for
+/// (docs/09-platform-support.md); `O_NOFOLLOW` differs between the two. std
+/// does not name the flags, and libc is not a dependency. A test checks
+/// each against its two flags.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const O_NOFOLLOW: i32 = 0o400_000;
+const OPEN_FLAGS: i32 = 0o404_000;
 
-/// Fail on a link instead of following it.
+/// See the `x86_64` value.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const O_NOFOLLOW: i32 = 0o100_000;
-
-/// How a key file is opened: without waiting, and never through a link.
-const OPEN_FLAGS: i32 = O_NONBLOCK | O_NOFOLLOW;
+const OPEN_FLAGS: i32 = 0o104_000;
 
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-compile_error!("give O_NONBLOCK's and O_NOFOLLOW's values for this system");
+compile_error!("give OPEN_FLAGS's value for this system");
 
 /// Where the keys are: an absolute path without `.` or `..`, and whether
 /// it is systemd's credential directory for this unit.
@@ -729,6 +720,17 @@ pub(crate) mod tests {
             chain(&error).starts_with(&format!("reading {}: ", inner.display())),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn the_open_flags_are_o_nonblock_and_o_nofollow() {
+        const O_NONBLOCK: i32 = 0o4000;
+        #[cfg(target_arch = "x86_64")]
+        const O_NOFOLLOW: i32 = 0o400_000;
+        #[cfg(target_arch = "aarch64")]
+        const O_NOFOLLOW: i32 = 0o100_000;
+
+        assert_eq!(OPEN_FLAGS, O_NONBLOCK | O_NOFOLLOW);
     }
 
     #[test]
