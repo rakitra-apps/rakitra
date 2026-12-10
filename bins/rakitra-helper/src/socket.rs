@@ -309,6 +309,7 @@ fn restrict(path: &Path, gid: u32) -> Result<(u64, u64)> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::os::unix::fs::symlink;
 
@@ -326,6 +327,27 @@ mod tests {
     /// (locally and in CI), so neither root nor the test's own uid.
     fn stranger() -> u32 {
         own().wrapping_add(1)
+    }
+
+    #[test]
+    fn a_directory_swapped_after_its_check_is_refused() {
+        let (dir, _) = parent();
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+
+        // Another inode on the same device, and another device.
+        for checked in [other.as_path(), Path::new("/proc")] {
+            let error = open_checked(dir.path(), &fs::metadata(checked).unwrap()).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "{} changed while it was being checked",
+                    dir.path().display()
+                ),
+                "{checked:?}"
+            );
+        }
+        assert!(open_checked(dir.path(), &fs::metadata(dir.path()).unwrap()).is_ok());
     }
 
     /// A private parent directory and this process's own group.
