@@ -698,7 +698,7 @@ async fn a_row_changed_outside_rakitra_is_reported_as_corrupt() {
     )
     .await;
     let bad_name = f.db.env_vars(f.app.id).await;
-    let bad_stale = f.db.rekey_env(&owner(), &self::ring(&[1, 2])).await;
+    let bad_stale = f.db.rekey_env(&self::ring(&[1, 2])).await;
 
     assert_eq!(corrupt(mismatched), "env var value");
     assert_eq!(corrupt(zero), "env var key id");
@@ -726,14 +726,8 @@ async fn rotation_reseals_every_old_value_in_audited_batches() {
     let both = ring(&[1, 2]);
     let before = audit(&f.db).await.len();
 
-    let resealed =
-        f.db.rekey_env_in(&owner(), &both, (2, 1 << 20), 10)
-            .await
-            .unwrap();
-    let again =
-        f.db.rekey_env_in(&owner(), &both, (2, 1 << 20), 10)
-            .await
-            .unwrap();
+    let resealed = f.db.rekey_env_in(&both, (2, 1 << 20), 10).await.unwrap();
+    let again = f.db.rekey_env_in(&both, (2, 1 << 20), 10).await.unwrap();
 
     let done = |resealed| crate::Rekeyed {
         resealed,
@@ -749,6 +743,14 @@ async fn rotation_reseals_every_old_value_in_audited_batches() {
             format!("value {n}")
         );
     }
+    let events = audit(&f.db).await;
+    assert!(
+        events
+            .iter()
+            .skip(before)
+            .all(|event| event.actor == "rakitrad" && event.source == "rotation"),
+        "{events:?}"
+    );
     let batches: Vec<_> = audit(&f.db)
         .await
         .into_iter()
@@ -789,12 +791,9 @@ async fn rotation_stops_after_its_batch_limit_and_resumes_next_time() {
     }
     let both = ring(&[1, 2]);
 
-    let first =
-        f.db.rekey_env_in(&owner(), &both, (2, 1 << 20), 1)
-            .await
-            .unwrap();
+    let first = f.db.rekey_env_in(&both, (2, 1 << 20), 1).await.unwrap();
     let counts = f.db.env_key_counts().await.unwrap();
-    let rest = f.db.rekey_env(&owner(), &both).await.unwrap();
+    let rest = f.db.rekey_env(&both).await.unwrap();
 
     assert_eq!(
         first,
@@ -832,7 +831,7 @@ async fn rotation_without_the_old_key_fails_and_keeps_what_it_did() {
     let without_3 = ring(&[1, 4]);
 
     let error =
-        f.db.rekey_env_in(&owner(), &without_3, (1, 1 << 20), 10)
+        f.db.rekey_env_in(&without_3, (1, 1 << 20), 10)
             .await
             .unwrap_err();
 
@@ -863,8 +862,8 @@ async fn key_counts_start_empty_and_follow_each_key() {
     );
     // Nothing to re-seal for the active key: no batch, no event.
     let before = audit(&f.db).await.len();
-    let all = f.db.rekey_env(&owner(), &ring(&[1, 2, 3])).await.unwrap();
-    let none = f.db.rekey_env(&owner(), &ring(&[1, 2, 3])).await.unwrap();
+    let all = f.db.rekey_env(&ring(&[1, 2, 3])).await.unwrap();
+    let none = f.db.rekey_env(&ring(&[1, 2, 3])).await.unwrap();
     assert_eq!((all.resealed, none.resealed), (3, 0));
     assert_eq!(audit(&f.db).await.len().checked_sub(before), Some(1));
 }

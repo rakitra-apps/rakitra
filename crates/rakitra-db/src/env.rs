@@ -285,8 +285,9 @@ impl Database {
 
     /// Re-seals with the keyring's active key every env var sealed with
     /// another key. Each batch (100 rows or about 1 MiB of values, whichever
-    /// comes first) is one transaction with an `env.rekey` audit event that
-    /// gives the count and the key, never names or values. A value set or
+    /// comes first) is one transaction with an `env.rekey` audit event
+    /// (actor `rakitrad`, source `rotation`) that gives the count and the
+    /// key, never names or values. A value set or
     /// deleted while this runs is kept as it is, not overwritten with the
     /// older one.
     ///
@@ -295,21 +296,15 @@ impl Database {
     /// [`DbError::Crypto`] when a value cannot be opened (a key missing
     /// from the keyring, or a value changed outside Rakitra); batches
     /// already done stay done. Also the errors of reading and writing.
-    pub async fn rekey_env(&self, actor: &Actor, keyring: &Keyring) -> Result<Rekeyed, DbError> {
-        self.rekey_env_in(
-            actor,
-            keyring,
-            (REKEY_BATCH, REKEY_BATCH_BYTES),
-            MAX_REKEY_BATCHES,
-        )
-        .await
+    pub async fn rekey_env(&self, keyring: &Keyring) -> Result<Rekeyed, DbError> {
+        self.rekey_env_in(keyring, (REKEY_BATCH, REKEY_BATCH_BYTES), MAX_REKEY_BATCHES)
+            .await
     }
 
     /// [`Self::rekey_env`] with batches of at most `rows` rows and about
     /// `bytes` bytes, and at most `max_batches` of them.
     pub(crate) async fn rekey_env_in(
         &self,
-        actor: &Actor,
         keyring: &Keyring,
         (rows_per_batch, bytes): (usize, i64),
         max_batches: usize,
@@ -348,7 +343,7 @@ impl Database {
                 // on this thread a turn.
                 tokio::task::yield_now().await;
             }
-            let (actor, now) = (actor.clone(), now_unix_ms());
+            let now = now_unix_ms();
             let changed = self
                 .write(move |conn| {
                     let tx = conn.transaction()?;
@@ -361,7 +356,7 @@ impl Database {
                         .sum::<Result<usize, _>>()?;
                     if let Some(target) = rekey_target(changed, active) {
                         let id = AuditEventId::generate().to_string();
-                        let event = params![id, now, actor.name, "env.rekey", target, actor.source];
+                        let event = params![id, now, "rakitrad", "env.rekey", target, "rotation"];
                         tx.execute(sql::APPEND_AUDIT, event)?;
                     }
                     tx.commit()?;
