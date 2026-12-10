@@ -148,24 +148,32 @@ pub(crate) const DELETE_ENV_VAR: &str = "DELETE FROM env_vars WHERE app_id = ?1 
 pub(crate) const ENV_KEY_COUNTS: &str =
     "SELECT key_id, count(*) FROM env_vars GROUP BY key_id ORDER BY key_id";
 
-// Rotation: rows sealed with a key other than ?1, at most ?2 of them, and
-// only those that start before ?3 bytes of values (always at least one),
-// with the value's nonce (bytes 6 to 29). The running total reads only the
-// lengths, which SQLite takes from the record header; a value itself is
-// read only for the rows chosen.
+// Rotation: rows sealed with a key other than ?1 that come after the row
+// (?4, ?5) in (app_id, name) order, at most ?2 of them, and only those that
+// start before ?3 bytes of values (always at least one), with the value's
+// nonce (bytes 6 to 29). The cursor keeps each batch to its own rows, so a
+// row left behind (one that does not open) is not read again, and the
+// running total covers at most ?2 lengths, which SQLite takes from the
+// record header; a value itself is read only for the rows chosen.
 pub(crate) const ENV_STALE: &str = "SELECT e.app_id, e.name, e.value, substr(e.value, 6, 24) \
      FROM ( \
-         SELECT app_id, name, \
-             sum(length(value)) OVER (ORDER BY app_id, name) - length(value) AS before \
-         FROM env_vars WHERE key_id <> ?1) AS s \
+         SELECT app_id, name, sum(len) OVER (ORDER BY app_id, name) - len AS before \
+         FROM ( \
+             SELECT app_id, name, length(value) AS len FROM env_vars \
+             WHERE key_id <> ?1 AND (app_id, name) > (?4, ?5) \
+             ORDER BY app_id, name LIMIT ?2)) AS s \
      JOIN env_vars AS e ON e.app_id = s.app_id AND e.name = s.name \
-     WHERE s.before < ?3 ORDER BY s.app_id, s.name LIMIT ?2";
+     WHERE s.before < ?3 ORDER BY s.app_id, s.name";
 
-// One env var per key that seals any, read from the key index: the row
-// with the lowest rowid, and its nonce so that `stale` decodes it.
+// Up to three env vars per key that seals any, the lowest rowids, found
+// from the key index; with the nonce so that `stale` decodes them.
 pub(crate) const ENV_KEY_SAMPLES: &str = "SELECT app_id, name, value, substr(value, 6, 24) \
-     FROM env_vars WHERE rowid IN (SELECT min(rowid) FROM env_vars GROUP BY key_id) \
-     ORDER BY key_id";
+     FROM env_vars WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM env_vars) \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
 
 // Re-seals a row only if it still holds the value that was opened: every
 // seal draws a fresh random nonce, so a value set in between has another

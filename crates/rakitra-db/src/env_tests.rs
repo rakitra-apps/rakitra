@@ -297,14 +297,15 @@ fn a_rotation_batch_stops_at_its_byte_budget_but_takes_at_least_one_row() {
         conn.execute("INSERT INTO env_vars VALUES (?1, ?2, 1, ?3, 0, 0)", row)
             .unwrap();
     }
-    let batch = |bytes: i64| -> Vec<String> {
+    let after = |bytes: i64, last: (&str, &str)| -> Vec<String> {
         let mut statement = conn.prepare(crate::sql::ENV_STALE).unwrap();
         statement
-            .query_map(params![2, 10, bytes], |row| row.get(1))
+            .query_map(params![2, 10, bytes, last.0, last.1], |row| row.get(1))
             .unwrap()
             .map(Result::unwrap)
             .collect()
     };
+    let batch = |bytes: i64| after(bytes, ("", ""));
 
     // A row is taken when the rows before it hold less than the budget.
     assert_eq!(batch(1), ["A"]);
@@ -312,9 +313,12 @@ fn a_rotation_batch_stops_at_its_byte_budget_but_takes_at_least_one_row() {
     assert_eq!(batch(101), ["A", "B"]);
     assert_eq!(batch(200), ["A", "B"]);
     assert_eq!(batch(201), ["A", "B", "C"]);
+    // A batch starts after the last row the one before it looked at.
+    assert_eq!(after(1000, (APP, "A")), ["B", "C"]);
+    assert_eq!(after(1000, (APP, "C")), Vec::<String>::new());
     // Rows on the active key are never read.
     let mut statement = conn.prepare(crate::sql::ENV_STALE).unwrap();
-    let mut found = statement.query(params![1, 10, 1000]).unwrap();
+    let mut found = statement.query(params![1, 10, 1000, "", ""]).unwrap();
     assert!(found.next().unwrap().is_none());
 }
 
@@ -410,6 +414,17 @@ async fn tamper(db: &Database, sql: String) {
     })
     .await
     .unwrap();
+}
+
+/// SQL that changes byte 45 (in the ciphertext) of env var `name`'s value,
+/// as an edit outside Rakitra could.
+fn flip_byte_45(name: &str) -> String {
+    format!(
+        "UPDATE env_vars SET value = CAST(substr(value, 1, 44) \
+             || CASE WHEN substr(value, 45, 1) = x'00' THEN x'01' ELSE x'00' END \
+             || substr(value, 46) AS BLOB) \
+         WHERE name = '{name}'"
+    )
 }
 
 /// Every byte of the database's files, to search for plaintext.
@@ -731,6 +746,7 @@ async fn rotation_reseals_every_old_value_in_audited_batches() {
 
     let done = |resealed| crate::Rekeyed {
         resealed,
+        unopened: 0,
         complete: true,
     };
     assert_eq!((resealed, again), (done(5), done(0)));
@@ -799,6 +815,7 @@ async fn rotation_stops_after_its_batch_limit_and_resumes_next_time() {
         first,
         crate::Rekeyed {
             resealed: 2,
+            unopened: 0,
             complete: false
         }
     );
@@ -807,15 +824,16 @@ async fn rotation_stops_after_its_batch_limit_and_resumes_next_time() {
         rest,
         crate::Rekeyed {
             resealed: 3,
+            unopened: 0,
             complete: true
         }
     );
 }
 
 #[tokio::test]
-async fn rotation_without_the_old_key_fails_and_keeps_what_it_did() {
+async fn rotation_leaves_a_value_it_cannot_open_and_reseals_the_rest() {
     let f = fixture().await;
-    for (n, key) in [(0, 1), (1, 3)] {
+    for (n, key) in [(0, 1), (1, 3), (2, 1), (3, 1)] {
         f.db.set_env_var(
             &owner(),
             &ring(&[key]),
@@ -826,23 +844,43 @@ async fn rotation_without_the_old_key_fails_and_keeps_what_it_did() {
         .await
         .unwrap();
     }
-    // Key 3 is missing: V0 (key 1) is re-sealed in the first batch, then
-    // V1 cannot be opened.
+    // V2 was changed outside Rakitra: it no longer opens with key 1.
+    tamper(&f.db, flip_byte_45("V2")).await;
+    // Key 3 is missing, so V1 does not open either. One row per batch:
+    // the two batches left with nothing to write write nothing.
     let without_3 = ring(&[1, 4]);
+    let before = audit(&f.db).await.len();
 
-    let error =
+    let first =
         f.db.rekey_env_in(&without_3, (1, 1 << 20), 10)
             .await
-            .unwrap_err();
+            .unwrap();
+    let again =
+        f.db.rekey_env_in(&without_3, (1, 1 << 20), 10)
+            .await
+            .unwrap();
 
-    assert!(
-        matches!(error, DbError::Crypto(CryptoError::UnknownKey { id: found }) if found == id(3)),
-        "{error:?}"
+    assert_eq!(
+        (first, again),
+        (
+            crate::Rekeyed {
+                resealed: 2,
+                unopened: 2,
+                complete: true
+            },
+            crate::Rekeyed {
+                resealed: 0,
+                unopened: 2,
+                complete: true
+            }
+        )
     );
     assert_eq!(
         f.db.env_key_counts().await.unwrap(),
-        vec![(id(3), 1), (id(4), 1)]
+        vec![(id(1), 1), (id(3), 1), (id(4), 2)]
     );
+    assert_eq!(open(&f, &ring(&[4]), "V3").await.unwrap(), "v");
+    assert_eq!(audit(&f.db).await.len().checked_sub(before), Some(2));
 }
 
 #[tokio::test]
@@ -890,6 +928,18 @@ async fn a_key_that_does_not_open_its_env_vars_is_found() {
     assert_eq!(
         f.db.env_keys_that_fail(&ring(&[3])).await.unwrap(),
         [id(1), id(2)]
+    );
+    // One value of key 2 changed outside Rakitra: the other still opens,
+    // so the key is good. Once both are changed it is reported.
+    tamper(&f.db, flip_byte_45("B")).await;
+    assert_eq!(
+        f.db.env_keys_that_fail(&ring(&[1, 2, 3])).await.unwrap(),
+        []
+    );
+    tamper(&f.db, flip_byte_45("C")).await;
+    assert_eq!(
+        f.db.env_keys_that_fail(&ring(&[1, 2, 3])).await.unwrap(),
+        [id(2)]
     );
     tamper(
         &f.db,

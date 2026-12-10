@@ -103,10 +103,14 @@ fn stale(
 pub struct Rekeyed {
     /// Rows re-sealed with the active key.
     pub resealed: usize,
-    /// Whether it stopped because no row was left on another key. `false`
-    /// means it reached its batch limit and rows may be left: run it again,
-    /// and never throw a key away before [`Database::env_key_counts`] stops
-    /// listing it.
+    /// Rows left on their old key because their value did not open
+    /// (changed outside Rakitra, or its key missing or wrong). They keep
+    /// that key in use, so it must not be thrown away.
+    pub unopened: usize,
+    /// Whether it went through every row on another key. `false` means it
+    /// reached its batch limit and rows may be left: run it again, and never
+    /// throw a key away before [`Database::env_key_counts`] stops listing
+    /// it.
     pub complete: bool,
 }
 
@@ -283,12 +287,13 @@ impl Database {
         .await
     }
 
-    /// The keys, lowest id first, that do not open the env vars they seal.
-    /// For each key that seals any env var, one of them is opened with
-    /// `keyring` and dropped at once. A key missing from the keyring is
-    /// listed, and so is a key held under the right id but with other
-    /// bytes, such as a wrong key file restored: better found at start than
-    /// at the next deploy.
+    /// The keys, lowest id first, that open none of the env vars sampled
+    /// for them. For each key that seals any env var, up to three of them
+    /// are opened with `keyring` and dropped at once, so one value changed
+    /// outside Rakitra does not condemn a good key. A key missing from the
+    /// keyring is listed, and so is a key held under the right id but with
+    /// other bytes, such as a wrong key file restored: better found at
+    /// start than at the next deploy.
     ///
     /// # Errors
     ///
@@ -298,33 +303,39 @@ impl Database {
         let samples = self
             .read(|conn| rows(conn, sql::ENV_KEY_SAMPLES, [], stale))
             .await?;
-        let mut failing = Vec::new();
+        // Samples come by key: (key, whether any of its samples opened).
+        let mut keys: Vec<(KeyId, bool)> = Vec::new();
         for sample in samples {
             let key = sealed_key_id(&sample.sealed).map_err(|_| DbError::Corrupt {
                 what: "env var value",
             })?;
-            if keyring
+            let opened = keyring
                 .open_env(sample.app_id, &sample.name, &sample.sealed)
-                .is_err()
-            {
-                failing.push(key);
+                .is_ok();
+            match keys.last_mut() {
+                Some((last, any)) if *last == key => *any |= opened,
+                _ => keys.push((key, opened)),
             }
         }
-        Ok(failing)
+        Ok(keys
+            .into_iter()
+            .filter_map(|(key, any)| (!any).then_some(key))
+            .collect())
     }
 
     /// Re-seals with the keyring's active key every env var sealed with
     /// another key. Each batch (100 rows or about 1 MiB of values, whichever
     /// comes first) is one transaction with an `env.rekey` audit event
     /// (actor `rakitrad`, source `rotation`) that gives the count and the
-    /// key, never names or values. A value set or
-    /// deleted while this runs is kept as it is, not overwritten with the
-    /// older one.
+    /// key, never names or values. A value set or deleted while this runs
+    /// is kept as it is, not overwritten with the older one. A value that
+    /// does not open (a key missing from the keyring, or a value changed
+    /// outside Rakitra) is left as it is and counted in
+    /// [`Rekeyed::unopened`], so one bad row never holds back the rest.
     ///
     /// # Errors
     ///
-    /// [`DbError::Crypto`] when a value cannot be opened (a key missing
-    /// from the keyring, or a value changed outside Rakitra); batches
+    /// [`DbError::Crypto`] when a value cannot be sealed again; batches
     /// already done stay done. Also the errors of reading and writing.
     pub async fn rekey_env(&self, keyring: &Keyring) -> Result<Rekeyed, DbError> {
         self.rekey_env_in(keyring, (REKEY_BATCH, REKEY_BATCH_BYTES), MAX_REKEY_BATCHES)
@@ -341,27 +352,36 @@ impl Database {
     ) -> Result<Rekeyed, DbError> {
         let active = keyring.active();
         let limit = i64::try_from(rows_per_batch).unwrap_or(i64::MAX);
-        let mut resealed: usize = 0;
+        let (mut resealed, mut unopened): (usize, usize) = (0, 0);
+        // The last row looked at; an app id is never empty, so this comes
+        // before every row.
+        let mut after = (String::new(), String::new());
         for _ in 0..max_batches {
+            let cursor = after.clone();
             let found = self
                 .read(move |conn| {
                     rows(
                         conn,
                         sql::ENV_STALE,
-                        params![active.get(), limit, bytes],
+                        params![active.get(), limit, bytes, cursor.0, cursor.1],
                         stale,
                     )
                 })
                 .await?;
-            if found.is_empty() {
+            let Some(last) = found.last() else {
                 return Ok(Rekeyed {
                     resealed,
+                    unopened,
                     complete: true,
                 });
-            }
+            };
+            after = (last.app_id.to_string(), last.name.to_string());
             let mut batch = Vec::with_capacity(found.len());
             for row in found {
-                let value = keyring.open_env(row.app_id, &row.name, &row.sealed)?;
+                let Ok(value) = keyring.open_env(row.app_id, &row.name, &row.sealed) else {
+                    unopened = unopened.saturating_add(1);
+                    continue;
+                };
                 let sealed = keyring.seal_env(row.app_id, &row.name, &value)?;
                 batch.push((
                     row.app_id.to_string(),
@@ -372,6 +392,9 @@ impl Database {
                 // Up to 64 KiB of AEAD each way per row: give other tasks
                 // on this thread a turn.
                 tokio::task::yield_now().await;
+            }
+            if batch.is_empty() {
+                continue;
             }
             let now = now_unix_ms();
             let changed = self
@@ -397,6 +420,7 @@ impl Database {
         }
         Ok(Rekeyed {
             resealed,
+            unopened,
             complete: false,
         })
     }
