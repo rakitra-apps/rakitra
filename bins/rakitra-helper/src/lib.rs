@@ -336,6 +336,7 @@ mod tests {
     }
 
     fn private_parent() -> (rakitra_testkit::PrivateDir, Config) {
+        rakitra_testkit::log::init();
         let parent = rakitra_testkit::private_dir().unwrap();
         let config = Config {
             socket_dir: SocketDir::new(&parent.path().join("helper")).unwrap(),
