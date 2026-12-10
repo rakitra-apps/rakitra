@@ -15,15 +15,15 @@ pub(crate) const APPEND_AUDIT: &str = "INSERT INTO audit_log (id, at, actor, act
 pub(crate) const AUDIT_AFTER: &str = "SELECT seq, id, at, actor, action, target, source FROM audit_log \
      WHERE seq > ?1 ORDER BY seq LIMIT ?2";
 
-// Retention (migration 0003). The oldest events up to the first one newer
-// than the cutoff ?1, at most ?2 of them: count, first and last seq. Rows
-// are walked in seq order, so this stops at the first young event and never
-// leaves a hole even when the clock once went back.
-pub(crate) const AUDIT_PURGE_RANGE: &str = "SELECT count(*), min(seq), max(seq) FROM ( \
-     SELECT seq FROM audit_log WHERE seq < coalesce( \
-         (SELECT seq FROM audit_log WHERE at > ?1 ORDER BY seq LIMIT 1), \
-         9223372036854775807) \
-     ORDER BY seq LIMIT ?2)";
+// Retention (migration 0003). Among the ?2 oldest events, those before the
+// first one newer than the cutoff ?1: count, first and last seq. Only that
+// window is read, so a batch costs the same however long the log is, and
+// stopping at the first young event never leaves a hole even when the clock
+// once went back.
+pub(crate) const AUDIT_PURGE_RANGE: &str = "WITH head AS ( \
+         SELECT seq, at FROM audit_log ORDER BY seq LIMIT ?2) \
+     SELECT count(*), min(seq), max(seq) FROM head \
+     WHERE seq < coalesce((SELECT min(seq) FROM head WHERE at > ?1), 9223372036854775807)";
 
 pub(crate) const AUDIT_PURGE: &str = "DELETE FROM audit_log WHERE seq BETWEEN ?1 AND ?2";
 

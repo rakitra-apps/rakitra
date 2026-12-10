@@ -106,12 +106,14 @@ impl Database {
         self.purge_audit_in(retention, PURGE_BATCH).await
     }
 
-    /// [`Database::purge_audit`] with batches of `batch` (at least 1).
+    /// [`Database::purge_audit`] with batches of `batch`; 0 counts as 1.
     pub(crate) async fn purge_audit_in(
         &self,
         retention: AuditRetention,
         batch: u32,
     ) -> Result<u64, DbError> {
+        // A batch of 0 would never finish.
+        let batch = batch.max(1);
         let mut total: u64 = 0;
         loop {
             let removed = self
@@ -482,6 +484,40 @@ mod tests {
             purges(&events(&f.db).await),
             ["3 events, seq 1-3", "3 events, seq 4-6", "1 event, seq 7-7"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_batch_of_zero_counts_as_one() {
+        let f = fixture();
+        events_at(&f.db, &[days_ago(400), days_ago(400)]).await;
+
+        assert_eq!(f.db.purge_audit_in(days(90), 0).await.unwrap(), 2);
+
+        assert_eq!(
+            purges(&events(&f.db).await),
+            ["1 event, seq 1-1", "1 event, seq 2-2"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_young_event_inside_the_batch_ends_it_there() {
+        let f = fixture();
+        events_at(
+            &f.db,
+            &[
+                days_ago(400),
+                days_ago(400),
+                days_ago(10),
+                days_ago(400),
+                days_ago(400),
+            ],
+        )
+        .await;
+
+        assert_eq!(f.db.purge_audit_in(days(90), 4).await.unwrap(), 2);
+
+        let seqs: Vec<i64> = events(&f.db).await.iter().map(|event| event.seq).collect();
+        assert_eq!(seqs, [3, 4, 5, 6]);
     }
 
     #[tokio::test]
