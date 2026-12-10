@@ -320,10 +320,11 @@ async fn serve(
     // A purge or a rotation batch already handed to the writer still
     // finishes; closing the database waits for it. A batch is one
     // transaction, so a rotation cut short leaves no row half done, and the
-    // next start goes on with the rest. Retention only ends when cancelled,
-    // and a rotation logs its own outcome, so only a panic is left to report.
+    // next start goes on with the rest.
     retaining.abort();
-    log_panic("audit retention", retaining.await);
+    // Retention only ends when cancelled. A panic in either task aborts
+    // the whole process in a release build (panic = "abort").
+    let _ = retaining.await;
     stop_resealing(resealing).await;
     bound.close()
 }
@@ -336,23 +337,11 @@ async fn stop_resealing(resealing: Option<tokio::task::JoinHandle<()>>) {
         return;
     };
     resealing.abort();
-    match resealing.await {
-        Err(error) if error.is_cancelled() => warn!(
-            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
-        ),
-        joined => log_panic("re-sealing env vars", joined),
-    }
-}
-
-/// Logs a background task that panicked: its own log never says so. A
-/// task cancelled or finished needs nothing.
-fn log_panic(task: &str, joined: Result<(), tokio::task::JoinError>) {
-    if let Err(error) = joined
-        && error.is_panic()
+    if let Err(error) = resealing.await
+        && error.is_cancelled()
     {
         warn!(
-            task,
-            "a background task panicked; the next start runs it again"
+            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
         );
     }
 }
@@ -533,27 +522,6 @@ mod tests {
                 "{value:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn only_a_background_task_that_panicked_is_logged() {
-        let log = rakitra_testkit::log::capture();
-        let panicked = tokio::spawn(async { panic!("injected") }).await;
-        let pending = tokio::spawn(std::future::pending::<()>());
-        pending.abort();
-        let cancelled = pending.await;
-
-        log_panic("first", panicked);
-        log_panic("second", cancelled);
-        log_panic("third", Ok(()));
-
-        let text = log.text();
-        let lines: Vec<&str> = text
-            .lines()
-            .filter(|line| line.contains("a background task panicked"))
-            .collect();
-        assert_eq!(lines.len(), 1, "{text}");
-        assert!(lines[0].contains("first"), "{text}");
     }
 
     #[test]

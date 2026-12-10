@@ -31,20 +31,30 @@ use crate::socket::{ROOT_UID, SocketDir, check_ancestor};
 /// unit.
 const SYSTEMD_CREDENTIALS: &str = "/run/credentials";
 
-/// `O_NONBLOCK` on Linux `x86_64` and `aarch64`, the targets Rakitra builds for
-/// (docs/09-platform-support.md). std does not name the flag, and libc is
-/// not a dependency.
+// `O_NONBLOCK` and `O_NOFOLLOW` on Linux `x86_64` and `aarch64`, the targets
+// Rakitra builds for (docs/09-platform-support.md). std does not name the
+// flags, and libc is not a dependency. `O_NOFOLLOW` differs between the two.
+
+/// Open without waiting, even for a FIFO.
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 const O_NONBLOCK: i32 = 0o4000;
 
+/// Fail on a link instead of following it.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const O_NOFOLLOW: i32 = 0o400_000;
+
+/// Fail on a link instead of following it.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const O_NOFOLLOW: i32 = 0o100_000;
+
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-compile_error!("give O_NONBLOCK's value for this system");
+compile_error!("give O_NONBLOCK's and O_NOFOLLOW's values for this system");
 
 /// Where the keys are: an absolute path without `.` or `..`, and whether
 /// it is systemd's credential directory for this unit.
@@ -202,12 +212,14 @@ fn check_file(path: &Path, meta: &Metadata, owner: u32, systemd: bool) -> anyhow
     Ok(())
 }
 
-/// Opens `path` to read without waiting: a FIFO swapped in for a key file
-/// after its check opens at once, and the check after opening refuses it.
+/// Opens `path` to read without waiting and without following a link: a
+/// link swapped in for a key file after its check fails to open, so no
+/// device behind it is ever opened, and a FIFO opens at once for the check
+/// after opening to refuse.
 fn open(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(O_NONBLOCK)
+        .custom_flags(O_NONBLOCK | O_NOFOLLOW)
         .open(path)
 }
 
@@ -697,6 +709,20 @@ pub(crate) mod tests {
             chain(&error).starts_with(&format!("reading {}: ", inner.display())),
             "{error:#}"
         );
+    }
+
+    #[test]
+    fn a_link_is_not_opened() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[1]);
+        let link = dir.join("master-2.key");
+        symlink(dir.join("master-1.key"), &link).unwrap();
+
+        let error = open(&link).unwrap_err();
+
+        // ELOOP: the link itself was not followed.
+        assert_eq!(error.raw_os_error(), Some(40), "{error}");
+        assert!(open(&dir.join("master-1.key")).is_ok());
     }
 
     #[test]
