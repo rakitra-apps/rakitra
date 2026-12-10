@@ -20,9 +20,11 @@ Dokumen ini mengubah ketiga referensi itu menjadi aturan implementasi. Kalau PDF
 
 ## Design token
 
-Satu sumber: `design/tokens.json`. Dari file itu digenerate:
-- `web/src/lib/styles/tokens.css`: CSS variable dengan nama peran shadcn (`--primary`, `--background`, …) + token status, untuk `:root` dan `.dark`, ditambah `@theme` Tailwind
-- modul Rust untuk TUI
+Satu sumber: `design/tokens.json`. Dari file itu, `cargo xtask tokens` membuat:
+- `web/src/lib/styles/tokens.css`: CSS variable dengan nama peran shadcn (`--primary`, `--background`, …) + token status, untuk `:root` dan `.dark`, ditambah `@theme inline` Tailwind v4 (warna, font, ukuran teks, spasi, radius)
+- `crates/rakitra-tokens/src/lib.rs`: konstanta warna untuk TUI (lihat [TUI](#tui))
+
+Kedua file itu tidak diedit dengan tangan. `just tokens` (juga di CI) memeriksa `design/tokens.json`: semua peran wajib ada, nama token berupa kata huruf kecil yang disambung `-`, teks `use` satu baris, nama font hanya huruf/angka/spasi/`-` (semuanya ditulis apa adanya ke CSS dan Rust), nilai berbentuk `#RRGGBB` atau `oklch(L C H)`, peran turunan (`same-as`) tidak berputar, kontras setiap pasangan memenuhi minimum WCAG, skala spasi dan radius valid. Pemeriksaan itu juga gagal kalau file hasilnya tidak sama dengan yang dibuat ulang dari `design/tokens.json`.
 
 Komponen **dilarang** memakai nilai warna, ukuran font, spasi, atau radius secara langsung. Semuanya lewat token. Lint (stylelint + ESLint) menolak hex atau `px` mentah di komponen.
 
@@ -53,6 +55,7 @@ Peran turunan yang dibutuhkan shadcn-svelte tetapi tidak tercantum di PDF. Nilai
 | `destructive` | = `status-offline` |
 | `destructive-foreground` | Terang: `#FFFFFF` · Gelap: `#1F2024` |
 | `sidebar`, `sidebar-foreground`, `sidebar-primary`, `sidebar-border`, `sidebar-ring` | = `card`, `foreground`, `primary`, `border`, `ring` |
+| `sidebar-primary-foreground`, `sidebar-accent`, `sidebar-accent-foreground` | = `primary-foreground`, `accent`, `accent-foreground` |
 
 Hover, pressed, disabled, dan overlay modal mengikuti konvensi bawaan shadcn-svelte (variasi opacity dari peran di atas), bukan warna baru.
 
@@ -77,7 +80,7 @@ Dari Foundations dan Sistem logo. Bukan bagian peran shadcn, jadi ditambahkan se
 3. **Teks/link oranye di tema terang memakai `#A64B00`**, bukan `#FF9100`.
 4. **Status terpisah dari oranye merek.** Oranye tidak pernah dipakai untuk menandai masalah.
 5. **Status selalu memakai label**, bukan warna saja: titik/ikon + teks ("Online", "Perlu perhatian", "Offline", "Info").
-6. Semua pasangan teks/latar diuji otomatis di CI terhadap WCAG 2.2 AA.
+6. Semua pasangan teks/latar diuji otomatis di CI terhadap WCAG 2.2 AA (`just tokens`). Pasangan yang diuji tercatat di bagian `contrast` pada `design/tokens.json`.
 
 ### Kontras terukur
 
@@ -167,12 +170,14 @@ TUI memakai token semantik yang sama:
 
 Status selalu ditulis sebagai teks (`● online`), sehingga tetap terbaca dengan `NO_COLOR=1` atau terminal monokrom.
 
+Konstanta ini ada di crate `rakitra-tokens` (dibuat oleh `cargo xtask tokens`): setiap token berupa `Color { rgb, ansi }`, misalnya `rakitra_tokens::STATUS_ONLINE`. Pemetaan fallback 16 warna ada di bagian `terminal` pada `design/tokens.json`.
+
 ## Standar shadcn/ui
 
 Keputusan owner: **UI mengikuti standar shadcn/ui + Tailwind CSS.** Yang ditetapkan Rakitra hanyalah nilai peran warna di Panduan identitas, token status, tipografi, spasi, dan radius. Selebihnya memakai bawaan shadcn-svelte tanpa diubah:
 
 - **Input**: `input` = `border`, sesuai konvensi shadcn. Agar tetap aksesibel, setiap input wajib punya label yang terlihat (bukan hanya placeholder), dan focus ring tidak boleh dihilangkan.
-- **Warna grafik**: `chart-1` … `chart-5` memakai nilai bawaan tema shadcn-svelte untuk light & dark, apa adanya. Nilainya diambil dari tema yang digenerate shadcn-svelte saat Fase 0, lalu dicatat di `design/tokens.json`. Grafik tidak pernah menjadi satu-satunya penanda status: status tetap ditampilkan lewat StatusBadge berlabel.
+- **Warna grafik**: `chart-1` … `chart-5` memakai nilai bawaan tema shadcn-svelte untuk light & dark, apa adanya. Nilainya diambil dari [dokumentasi theming shadcn-svelte](https://www.shadcn-svelte.com/docs/theming) (dibaca 2026-12-10; sama untuk setiap base color), lalu dicatat di `design/tokens.json` dalam bentuk `oklch(…)`. Karena bukan pasangan teks/latar, warna grafik tidak masuk uji kontras. Grafik tidak pernah menjadi satu-satunya penanda status: status tetap ditampilkan lewat StatusBadge berlabel.
 - **Varian komponen, hover, disabled, overlay, animasi**: bawaan shadcn-svelte.
 - Menyimpang dari bawaan shadcn hanya lewat PR berlabel `design` yang disetujui owner.
 
