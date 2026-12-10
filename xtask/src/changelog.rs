@@ -1,6 +1,7 @@
-//! Changelog gate: every change is recorded under `[Unreleased]` in the
-//! documented shape, and released entries never change
-//! (docs/dev/changelog.md#penegakan).
+//! Changelog gate: entries are in the documented shape, new ones go under
+//! `[Unreleased]`, and released entries never change
+//! (docs/dev/changelog.md#penegakan). Whether a change needs an entry at all
+//! is decided in review: only what users need to know is recorded.
 
 use std::fmt;
 use std::io::Write;
@@ -9,12 +10,11 @@ use std::path::Path;
 use crate::Outcome;
 use crate::error::Error;
 use crate::git;
-use crate::policy::{CATEGORIES, SCOPES};
+use crate::policy::CATEGORIES;
 
 /// A rule the changelog breaks; `line` is 1-based in the new file.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Problem {
-    NotChanged,
     MissingUnreleased,
     BadVersionHeading { line: usize },
     ReleasedChanged(String),
@@ -25,7 +25,6 @@ pub(crate) enum Problem {
     EmptyCategory { line: usize, name: String },
     EntryOutsideCategory { line: usize },
     BadEntry { line: usize },
-    UnknownScope { line: usize, scope: String },
     UnexpectedText { line: usize },
 }
 
@@ -38,12 +37,6 @@ const UNRELEASED: &str = "[Unreleased]";
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotChanged => {
-                write!(
-                    f,
-                    "{FILE}: not changed; every change needs an entry under {UNRELEASED}"
-                )
-            }
             Self::MissingUnreleased => {
                 write!(
                     f,
@@ -79,14 +72,14 @@ impl fmt::Display for Problem {
                 )
             }
             Self::BadEntry { line } => {
-                write!(f, "{FILE}:{line}: entry must be `- **<scope>**: <text>`")
-            }
-            Self::UnknownScope { line, scope } => {
-                write!(f, "{FILE}:{line}: unknown scope `{scope}`")
+                write!(
+                    f,
+                    "{FILE}:{line}: entry must be one line `- <text> (#<PR>)`"
+                )
             }
             Self::UnexpectedText { line } => write!(
                 f,
-                "{FILE}:{line}: unexpected text; only entries and their indented continuation lines belong here"
+                "{FILE}:{line}: unexpected text; only `### <category>` headings and one-line entries belong here"
             ),
         }
     }
@@ -110,16 +103,11 @@ pub(crate) fn command(args: &[&str], root: &Path, out: &mut dyn Write) -> Result
     }
     let merge_base = git::run(root, &["merge-base", "--end-of-options", base, "HEAD"])?;
     let merge_base = merge_base.trim();
-    let changed = git::run(root, &["diff", "--name-only", merge_base, "--", FILE])?;
     let old = git::run(root, &["show", &format!("{merge_base}:{FILE}")])?;
     let new = std::fs::read_to_string(root.join(FILE))
         .map_err(|e| Error::io(format!("reading {FILE}"), e))?;
 
-    let mut problems = Vec::new();
-    if changed.trim().is_empty() {
-        problems.push(Problem::NotChanged);
-    }
-    problems.extend(check(&old, &new, release));
+    let problems = check(&old, &new, release);
 
     let mut lines: Vec<String> = problems.iter().map(ToString::to_string).collect();
     let outcome = if problems.is_empty() {
@@ -224,7 +212,6 @@ fn lint<'a>(section: &Section<'a>, problems: &mut Vec<Problem>) {
     }
     let mut seen: Vec<&str> = Vec::new();
     let mut open: Option<Category<'a>> = None;
-    let mut in_entry = false;
     for &(line, text) in &section.body {
         if let Some(name) = text.strip_prefix("### ") {
             close(open.take(), problems);
@@ -245,20 +232,17 @@ fn lint<'a>(section: &Section<'a>, problems: &mut Vec<Problem>) {
                 name,
                 has_entries: false,
             });
-            in_entry = false;
-        } else if text.starts_with("- ") {
+        } else if let Some(entry) = text.strip_prefix("- ") {
             if let Some(category) = open.as_mut() {
                 category.has_entries = true;
-                check_entry(line, text, problems);
+                if !is_entry(entry) {
+                    problems.push(Problem::BadEntry { line });
+                }
             } else {
                 problems.push(Problem::EntryOutsideCategory { line });
             }
-            in_entry = true;
-        } else if text.trim().is_empty() {
-            in_entry = false;
-        } else if !(in_entry && text.starts_with("  ")) {
+        } else if !text.trim().is_empty() {
             problems.push(Problem::UnexpectedText { line });
-            in_entry = false;
         }
     }
     close(open, problems);
@@ -273,22 +257,38 @@ fn close(category: Option<Category<'_>>, problems: &mut Vec<Problem>) {
     }
 }
 
-/// Checks `- **<scope>**: <text>` with a known scope and non-empty text.
-fn check_entry(line: usize, text: &str, problems: &mut Vec<Problem>) {
-    let parsed = text
-        .strip_prefix("- **")
-        .and_then(|rest| rest.split_once("**: "))
-        .filter(|(scope, rest)| !scope.is_empty() && !rest.trim().is_empty());
-    match parsed {
-        None => problems.push(Problem::BadEntry { line }),
-        Some((scope, _)) if !SCOPES.contains(&scope) => {
-            problems.push(Problem::UnknownScope {
-                line,
-                scope: scope.to_owned(),
-            });
-        }
-        Some(_) => {}
+/// Whether `entry` (after the `- `) is text followed by ` (<references>)`:
+/// PR numbers, commit hashes for changes merged before pull requests, and
+/// security advisory IDs, separated by `, `.
+fn is_entry(entry: &str) -> bool {
+    let Some((text, references)) = entry
+        .strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+    else {
+        return false;
+    };
+    !text.trim().is_empty() && references.split(", ").all(is_reference)
+}
+
+/// `#<PR>`, a lower-case commit hash of 7 to 40 digits, or `GHSA-xxxx-xxxx-xxxx`.
+fn is_reference(reference: &str) -> bool {
+    if let Some(number) = reference.strip_prefix('#') {
+        return !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
     }
+    if let Some(advisory) = reference.strip_prefix("GHSA-") {
+        let groups: Vec<&str> = advisory.split('-').collect();
+        return groups.len() == 3
+            && groups.iter().all(|group| {
+                group.len() == 4
+                    && group
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            });
+    }
+    (7..=40).contains(&reference.len())
+        && reference
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// Released sections must stay byte-for-byte the same, apart from trailing
@@ -344,8 +344,7 @@ mod tests {
             .saturating_add(1)
     }
 
-    const RELEASED: &str =
-        "## [0.1.0] - 2026-12-20\n\n### Added\n- **ipc**: protokol berversi. (#1)\n";
+    const RELEASED: &str = "## [0.1.0] - 2026-12-20\n\n### Added\n- Protokol berversi. (#1)\n";
 
     // positive
 
@@ -353,7 +352,7 @@ mod tests {
     fn check_valid_unreleased_entry_passes() {
         let old = file(&format!("## [Unreleased]\n\n{RELEASED}"));
         let new = file(&format!(
-            "## [Unreleased]\n\n### Added\n- **proxy**: dukungan DNS-01. (#2)\n\n{RELEASED}"
+            "## [Unreleased]\n\n### Added\n- dukungan DNS-01. (#2)\n\n{RELEASED}"
         ));
         assert_eq!(check(&old, &new, false), []);
     }
@@ -367,21 +366,32 @@ mod tests {
             "Removed",
             "Fixed",
             "Security",
-            "Internal",
         ] {
-            let new = file(&format!(
-                "## [Unreleased]\n\n### {category}\n- **db**: x. (#1)\n"
-            ));
+            let new = file(&format!("## [Unreleased]\n\n### {category}\n- x. (#1)\n"));
             assert_eq!(check("", &new, false), [], "{category}");
         }
     }
 
     #[test]
-    fn check_continuation_lines_and_blank_lines_are_accepted() {
-        let new = file(
-            "## [Unreleased]\n\n### Added\n- **db**: first line\n  continues here. (#1)\n\n- **db**: second. (#2)\n",
-        );
+    fn check_blank_lines_between_entries_are_accepted() {
+        let new = file("## [Unreleased]\n\n### Added\n- First. (#1)\n\n- Second. (#2)\n");
         assert_eq!(check("", &new, false), []);
+    }
+
+    #[test]
+    fn check_every_reference_form_is_accepted() {
+        for reference in [
+            "(#8)",
+            "(#5, #8)",
+            "(deea72f)",
+            "(deea72f6a1b2c3d4e5f60718293a4b5c6d7e8f90)",
+            "(GHSA-abcd-efgh-2345, #61)",
+        ] {
+            let new = file(&format!(
+                "## [Unreleased]\n\n### Added\n- Something. {reference}\n"
+            ));
+            assert_eq!(check("", &new, false), [], "{reference}");
+        }
     }
 
     #[test]
@@ -396,14 +406,14 @@ mod tests {
             "## [Unreleased]\n\n{RELEASED}\n[Unreleased]: https://x/compare/v0.1.0...HEAD\n"
         ));
         let new = file(&format!(
-            "## [Unreleased]\n\n### Fixed\n- **db**: y. (#3)\n\n{RELEASED}\n[Unreleased]: https://x/compare/v0.1.1...HEAD\n[0.1.0]: https://x/v0.1.0\n"
+            "## [Unreleased]\n\n### Fixed\n- y. (#3)\n\n{RELEASED}\n[Unreleased]: https://x/compare/v0.1.1...HEAD\n[0.1.0]: https://x/v0.1.0\n"
         ));
         assert_eq!(check(&old, &new, false), []);
     }
 
     #[test]
     fn check_release_mode_allows_moving_entries_into_a_version() {
-        let old = file("## [Unreleased]\n\n### Added\n- **ipc**: protokol berversi. (#1)\n");
+        let old = file("## [Unreleased]\n\n### Added\n- Protokol berversi. (#1)\n");
         let new = file(&format!("## [Unreleased]\n\n{RELEASED}"));
         assert_eq!(check(&old, &new, true), []);
     }
@@ -452,12 +462,12 @@ mod tests {
 
     #[test]
     fn check_release_mode_still_lints_structure() {
-        let new = file("## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n### Misc\n- **db**: x.\n");
+        let new = file("## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n### Misc\n- x. (#1)\n");
         assert_eq!(
             check("", &new, true),
             [Problem::UnknownCategory {
                 line: line_of(
-                    "## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n### Misc\n- **db**: x.\n",
+                    "## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n### Misc\n- x. (#1)\n",
                     "### Misc"
                 ),
                 name: "Misc".into()
@@ -509,7 +519,7 @@ mod tests {
 
     #[test]
     fn check_unknown_category_is_reported() {
-        let body = "## [Unreleased]\n\n### Misc\n- **db**: x.\n";
+        let body = "## [Unreleased]\n\n### Misc\n- x. (#1)\n";
         assert_eq!(
             check("", &file(body), false),
             [Problem::UnknownCategory {
@@ -520,8 +530,20 @@ mod tests {
     }
 
     #[test]
+    fn check_internal_is_no_longer_a_category() {
+        let body = "## [Unreleased]\n\n### Internal\n- x. (#1)\n";
+        assert_eq!(
+            check("", &file(body), false),
+            [Problem::UnknownCategory {
+                line: line_of(body, "### Internal"),
+                name: "Internal".into()
+            }]
+        );
+    }
+
+    #[test]
     fn check_category_is_case_sensitive() {
-        let body = "## [Unreleased]\n\n### added\n- **db**: x.\n";
+        let body = "## [Unreleased]\n\n### added\n- x. (#1)\n";
         assert_eq!(
             check("", &file(body), false),
             [Problem::UnknownCategory {
@@ -533,7 +555,7 @@ mod tests {
 
     #[test]
     fn check_duplicate_category_in_one_version_is_reported() {
-        let body = "## [Unreleased]\n\n### Added\n- **db**: x.\n\n### Fixed\n- **db**: y.\n\n### Added\n- **db**: z.\n";
+        let body = "## [Unreleased]\n\n### Added\n- x. (#1)\n\n### Fixed\n- y. (#2)\n\n### Added\n- z. (#3)\n";
         let line = file(body)
             .lines()
             .collect::<Vec<_>>()
@@ -554,14 +576,14 @@ mod tests {
     fn check_same_category_in_different_versions_is_fine() {
         let old = file(&format!("## [Unreleased]\n\n{RELEASED}"));
         let new = file(&format!(
-            "## [Unreleased]\n\n### Added\n- **db**: x.\n\n{RELEASED}"
+            "## [Unreleased]\n\n### Added\n- x. (#1)\n\n{RELEASED}"
         ));
         assert_eq!(check(&old, &new, false), []);
     }
 
     #[test]
     fn check_empty_category_is_reported() {
-        let body = "## [Unreleased]\n\n### Added\n\n### Fixed\n- **db**: y.\n\n### Internal\n";
+        let body = "## [Unreleased]\n\n### Added\n\n### Fixed\n- y. (#2)\n\n### Security\n";
         assert_eq!(
             check("", &file(body), false),
             [
@@ -570,8 +592,8 @@ mod tests {
                     name: "Added".into()
                 },
                 Problem::EmptyCategory {
-                    line: line_of(body, "### Internal"),
-                    name: "Internal".into()
+                    line: line_of(body, "### Security"),
+                    name: "Security".into()
                 },
             ]
         );
@@ -579,11 +601,11 @@ mod tests {
 
     #[test]
     fn check_entry_before_any_category_is_reported() {
-        let body = "## [Unreleased]\n\n- **db**: x.\n";
+        let body = "## [Unreleased]\n\n- x. (#1)\n";
         assert_eq!(
             check("", &file(body), false),
             [Problem::EntryOutsideCategory {
-                line: line_of(body, "- **db**")
+                line: line_of(body, "- x.")
             }]
         );
     }
@@ -591,17 +613,31 @@ mod tests {
     #[test]
     fn check_malformed_entries_are_reported() {
         for entry in [
-            "- db: x.",
-            "- **db** x.",
-            "- **db**:x.",
-            "- **db**: ",
-            "- ****: x.",
-            "- **db: x.",
-            "-**db**: x.",
-            "* **db**: x.",
+            "- No reference.",
+            "- No space before it.(#1)",
+            "- Empty reference. ()",
+            "- Bare hash. (#)",
+            "- Not a number. (#1a)",
+            "- Not a list. (#1,#2)",
+            "- Trailing comma. (#1, )",
+            "- Unclosed. (#1",
+            "- Text after it. (#1) more",
+            "- Number without hash. (1)",
+            "- Short hash. (deea72)",
+            "- Upper-case hash. (DEEA72F)",
+            "- Too long a hash. (deea72f6a1b2c3d4e5f60718293a4b5c6d7e8f901)",
+            "- Bad advisory. (GHSA-abcd-efgh)",
+            "- Advisory with bad letters. (GHSA-ABCD-efgh-2345)",
+            "- Words. (see #1)",
+            "- (#1)",
+            "-  (#1)",
+            "- ",
+            "-No space. (#1)",
+            "* Star. (#1)",
         ] {
-            let body = format!("## [Unreleased]\n\n### Added\n- **ipc**: ok.\n{entry}\n");
-            let line = line_of(&body, entry);
+            let body = format!("## [Unreleased]\n\n### Added\n- Fine. (#1)\n{entry}\n");
+            // The line after the valid entry.
+            let line = line_of(&body, "- Fine.").saturating_add(1);
             let expected = if entry.starts_with("- ") {
                 Problem::BadEntry { line }
             } else {
@@ -612,20 +648,25 @@ mod tests {
     }
 
     #[test]
-    fn check_unknown_scope_is_reported() {
-        let body = "## [Unreleased]\n\n### Added\n- **database**: x.\n";
+    fn check_continuation_lines_are_unexpected() {
+        let body = "## [Unreleased]\n\n### Added\n- First line\n  continues here. (#1)\n";
+        let problems = check("", &file(body), false);
         assert_eq!(
-            check("", &file(body), false),
-            [Problem::UnknownScope {
-                line: line_of(body, "- **database**"),
-                scope: "database".into()
-            }]
+            problems,
+            [
+                Problem::BadEntry {
+                    line: line_of(body, "- First line")
+                },
+                Problem::UnexpectedText {
+                    line: line_of(body, "  continues")
+                },
+            ]
         );
     }
 
     #[test]
     fn check_continuation_without_entry_is_unexpected() {
-        let body = "## [Unreleased]\n\n### Added\n  dangling text\n- **db**: x.\n";
+        let body = "## [Unreleased]\n\n### Added\n  dangling text\n- x. (#1)\n";
         assert_eq!(
             check("", &file(body), false),
             [Problem::UnexpectedText {
@@ -636,7 +677,7 @@ mod tests {
 
     #[test]
     fn check_continuation_after_blank_line_is_unexpected() {
-        let body = "## [Unreleased]\n\n### Added\n- **db**: x.\n\n  orphan\n";
+        let body = "## [Unreleased]\n\n### Added\n- x. (#1)\n\n  orphan\n";
         assert_eq!(
             check("", &file(body), false),
             [Problem::UnexpectedText {
@@ -647,7 +688,7 @@ mod tests {
 
     #[test]
     fn check_free_text_inside_version_is_unexpected() {
-        let body = "## [Unreleased]\n\nSome prose.\n\n### Added\n- **db**: x.\n";
+        let body = "## [Unreleased]\n\nSome prose.\n\n### Added\n- x. (#1)\n";
         assert_eq!(
             check("", &file(body), false),
             [Problem::UnexpectedText {
@@ -658,7 +699,7 @@ mod tests {
 
     #[test]
     fn check_bracketed_text_that_is_not_a_link_reference_is_unexpected() {
-        let body = "## [Unreleased]\n\n### Added\n- **db**: x.\n[draft] note\n";
+        let body = "## [Unreleased]\n\n### Added\n- x. (#1)\n[draft] note\n";
         assert_eq!(
             check("", &file(body), false),
             [Problem::UnexpectedText {
@@ -675,7 +716,7 @@ mod tests {
 
     #[test]
     fn check_crlf_file_is_handled_like_lf() {
-        let new = file("## [Unreleased]\n\n### Added\n- **db**: x. (#1)\n").replace('\n', "\r\n");
+        let new = file("## [Unreleased]\n\n### Added\n- x. (#1)\n").replace('\n', "\r\n");
         assert_eq!(check("", &new, false), []);
     }
 
@@ -684,10 +725,6 @@ mod tests {
     #[test]
     fn problem_messages_name_line_and_rule() {
         let cases = [
-            (
-                Problem::NotChanged,
-                "CHANGELOG.md: not changed; every change needs an entry under [Unreleased]",
-            ),
             (
                 Problem::MissingUnreleased,
                 "CHANGELOG.md: the first version section must be `## [Unreleased]`",
@@ -735,18 +772,11 @@ mod tests {
             ),
             (
                 Problem::BadEntry { line: 8 },
-                "CHANGELOG.md:8: entry must be `- **<scope>**: <text>`",
-            ),
-            (
-                Problem::UnknownScope {
-                    line: 9,
-                    scope: "x".into(),
-                },
-                "CHANGELOG.md:9: unknown scope `x`",
+                "CHANGELOG.md:8: entry must be one line `- <text> (#<PR>)`",
             ),
             (
                 Problem::UnexpectedText { line: 10 },
-                "CHANGELOG.md:10: unexpected text; only entries and their indented continuation lines belong here",
+                "CHANGELOG.md:10: unexpected text; only `### <category>` headings and one-line entries belong here",
             ),
         ];
         for (problem, text) in cases {

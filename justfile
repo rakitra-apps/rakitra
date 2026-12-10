@@ -67,7 +67,7 @@ audit:
 commits:
     cargo xtask commits {{base}}
 
-# CHANGELOG.md updated under [Unreleased] in the documented shape.
+# CHANGELOG.md in the documented shape, released sections untouched.
 changelog:
     cargo xtask changelog {{base}}
 

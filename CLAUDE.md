@@ -28,7 +28,7 @@ Ikuti [docs/dev/gitflow.md](docs/dev/gitflow.md):
 1. Branch `feature/*` atau `bugfix/*` dari `develop` (hotfix dari `main`).
 2. **Test dulu**: tulis test yang gagal (positif, negatif, batas, kasus aneh dari [katalog](docs/dev/testing.md#katalog-kasus-aneh)), lalu implementasi.
 3. Commit kecil dan atomik, format Conventional Commits.
-4. Perbarui `CHANGELOG.md` ([kebijakan](docs/dev/changelog.md)) dan `docs/` yang terdampak di branch yang sama.
+4. Perbarui `docs/` yang terdampak di branch yang sama, dan `CHANGELOG.md` bila ada perubahan yang perlu diketahui pengguna ([kebijakan](docs/dev/changelog.md)).
 5. Jalankan semua gate lokal ([code-review](docs/dev/code-review.md#1-gate-otomatis-ci)).
 6. Review mandiri memakai skill `code-review-guide` + `rust-rules`, lalu perbaiki semua temuan 🔴 dan 🟡.
 7. Untuk kode sensitif: review independen di konteks bersih (sub-agent baru, `/code-review`, `/security-review`).
@@ -102,7 +102,7 @@ Sebuah tugas baru boleh disebut selesai kalau **semua** ini benar dan sudah bena
 
 - [ ] Semua gate lokal hijau: fmt, clippy, test, coverage ≥ 95 %, mutation, `cargo deny`, lint web
 - [ ] Test positif, negatif, batas, dan kasus aneh yang relevan ada dan bermakna
-- [ ] `CHANGELOG.md` diperbarui di `[Unreleased]`
+- [ ] `CHANGELOG.md` diperbarui bila ada perubahan yang perlu diketahui pengguna
 - [ ] `docs/` diperbarui bila perilaku/konfigurasi/arsitektur berubah; ADR bila ada keputusan baru
 - [ ] Review mandiri selesai, temuan 🔴 dan 🟡 sudah ditangani
 - [ ] Review independen selesai (untuk kode sensitif)

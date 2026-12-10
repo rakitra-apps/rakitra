@@ -51,7 +51,7 @@ Closes #
 
 ## Checklist
 
-- [ ] `CHANGELOG.md` diperbarui di `[Unreleased]`
+- [ ] `CHANGELOG.md` diperbarui bila ada perubahan yang perlu diketahui pengguna
 - [ ] `docs/` diperbarui / ADR dibuat bila perlu
 - [ ] Commit berformat Conventional Commits dan punya `Signed-off-by`
 - [ ] Fitur tersedia di CLI, TUI, dan Web UI (atau dicatat di roadmap)

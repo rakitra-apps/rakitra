@@ -65,7 +65,7 @@ mod support {
     }
 
     pub(super) const CHANGELOG: &str =
-        "# Changelog\n\n## [Unreleased]\n\n### Added\n- **ipc**: protokol. (#1)\n";
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n- Protokol. (#1)\n";
 
     pub(super) fn changelog_repo() -> (tempfile::TempDir, String) {
         let (dir, _) = repo();
@@ -230,7 +230,7 @@ fn changelog_with_new_entry_passes() {
     let (dir, base) = changelog_repo();
     std::fs::write(
         dir.path().join("CHANGELOG.md"),
-        format!("{CHANGELOG}- **db**: skema awal. (#2)\n"),
+        format!("{CHANGELOG}- Skema awal. (#2)\n"),
     )
     .unwrap();
 
@@ -241,18 +241,15 @@ fn changelog_with_new_entry_passes() {
 }
 
 #[test]
-fn changelog_unchanged_fails() {
+fn changelog_unchanged_passes() {
+    // Only changes users need to know about get an entry.
     let (dir, base) = changelog_repo();
-    commit(dir.path(), &format!("fix(db): something\n\n{SIGN_OFF}"));
+    commit(dir.path(), &format!("ci(ci): something\n\n{SIGN_OFF}"));
 
     let output = xtask(dir.path(), &["changelog", &base]);
 
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        text(&output.stdout),
-        "CHANGELOG.md: not changed; every change needs an entry under [Unreleased]\n\
-         1 problems in CHANGELOG.md\n"
-    );
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+    assert_eq!(text(&output.stdout), "CHANGELOG.md ok\n");
 }
 
 #[test]
@@ -260,7 +257,7 @@ fn changelog_change_committed_on_branch_counts() {
     let (dir, base) = changelog_repo();
     std::fs::write(
         dir.path().join("CHANGELOG.md"),
-        format!("{CHANGELOG}- **db**: skema awal. (#2)\n"),
+        format!("{CHANGELOG}- Skema awal. (#2)\n"),
     )
     .unwrap();
     git(dir.path(), &["commit", "-q", "-am", "x"]);
@@ -273,7 +270,7 @@ fn changelog_change_committed_on_branch_counts() {
 #[test]
 fn changelog_release_flag_allows_new_version_section() {
     let (dir, base) = changelog_repo();
-    let released = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n### Added\n- **ipc**: protokol. (#1)\n";
+    let released = "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-12-20\n\n### Added\n- Protokol. (#1)\n";
     std::fs::write(dir.path().join("CHANGELOG.md"), released).unwrap();
 
     let without = xtask(dir.path(), &["changelog", &base]);
