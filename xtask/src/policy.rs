@@ -42,5 +42,4 @@ pub(crate) const CATEGORIES: &[&str] = &[
     "Removed",
     "Fixed",
     "Security",
-    "Internal",
 ];

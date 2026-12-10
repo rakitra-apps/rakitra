@@ -24,7 +24,7 @@ The process, gates and severity rules for this repository are defined in `docs/d
 ## Review flow
 
 1. **Context.** Read the PR description, the linked issue/ADR and the relevant `docs/` pages. Check the diff size: above 400 changed lines (excluding tests, snapshots, lockfiles and generated code), ask to split.
-2. **Gates.** Confirm CI is green: fmt, clippy, tests, coverage ≥ 95 %, mutation testing, `cargo deny`, CHANGELOG updated. Never review around a red gate.
+2. **Gates.** Confirm CI is green: fmt, clippy, tests, coverage ≥ 95 %, mutation testing, `cargo deny`, changelog check. CHANGELOG has an entry when users need to know about the change (docs/dev/changelog.md). Never review around a red gate.
 3. **High level.** Does the design fit `docs/01-architecture.md`? Privilege boundaries kept (`rakitrad` unprivileged, only `rakitra-helper` is root)? See [Architecture Review Guide](reference/architecture-review-guide.md) and [Performance Review Guide](reference/performance-review-guide.md).
 4. **Line by line.** Logic and edge cases, security, error handling, resource use, naming, reuse. For Rust, also apply the `rust-rules` skill and cite rule ids.
 5. **Tests.** Every behaviour change has positive, negative and edge-case tests that would fail without the change (see `docs/dev/testing.md`).
