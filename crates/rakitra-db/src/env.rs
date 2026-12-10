@@ -77,25 +77,54 @@ fn stored_key_id(stored: i64) -> Result<KeyId, DbError> {
         })
 }
 
-/// A row to re-seal: where it is, the sealed value read and its nonce,
-/// which tells whether the row still holds that value when it is written.
+/// A row to re-seal or to sample: where it is, as stored, the sealed value
+/// read and its nonce, which tells whether the row still holds that value
+/// when it is written. The app id and name stay as stored, so a row
+/// changed outside Rakitra so that they no longer decode is still found
+/// and passed, never a reason to stop.
 struct Stale {
-    app_id: AppId,
-    name: EnvVarName,
+    app_id: String,
+    name: String,
     sealed: Vec<u8>,
     nonce: Vec<u8>,
 }
 
-/// Decodes a row of `ENV_STALE` or `ENV_KEY_SAMPLES`.
-fn stale(
-    (app_id, name, sealed, nonce): (String, String, Vec<u8>, Vec<u8>),
-) -> Result<Stale, DbError> {
-    Ok(Stale {
-        app_id: parse(&app_id, "env var app id")?,
-        name: parse(&name, "env var name")?,
+impl Stale {
+    /// The row's app, name and opened value, or `None` when any of them
+    /// does not decode or open.
+    fn open(&self, keyring: &Keyring) -> Option<(AppId, EnvVarName, SecretString)> {
+        let app_id: AppId = self.app_id.parse().ok()?;
+        let name: EnvVarName = self.name.parse().ok()?;
+        let value = keyring.open_env(app_id, &name, &self.sealed).ok()?;
+        Some((app_id, name, value))
+    }
+}
+
+/// The columns of `ENV_STALE`.
+type StaleRow = (String, String, Vec<u8>, Vec<u8>);
+
+impl From<StaleRow> for Stale {
+    fn from((app_id, name, sealed, nonce): StaleRow) -> Self {
+        Self {
+            app_id,
+            name,
+            sealed,
+            nonce,
+        }
+    }
+}
+
+/// Reads a row of `ENV_KEY_SAMPLES`: its key, and the row (no nonce).
+fn sample(
+    (app_id, name, key_id, sealed): (String, String, i64, Vec<u8>),
+) -> Result<(KeyId, Stale), DbError> {
+    let row = Stale {
+        app_id,
+        name,
         sealed,
-        nonce,
-    })
+        nonce: Vec::new(),
+    };
+    Ok((stored_key_id(key_id)?, row))
 }
 
 /// What a rotation did.
@@ -297,21 +326,17 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
-    /// of reading.
+    /// [`DbError::Corrupt`] for a key id out of range, and the errors of
+    /// reading. A row whose app id, name or value does not decode counts
+    /// as one that does not open.
     pub async fn env_keys_that_fail(&self, keyring: &Keyring) -> Result<Vec<KeyId>, DbError> {
         let samples = self
-            .read(|conn| rows(conn, sql::ENV_KEY_SAMPLES, [], stale))
+            .read(|conn| rows(conn, sql::ENV_KEY_SAMPLES, [], sample))
             .await?;
         // Samples come by key: (key, whether any of its samples opened).
         let mut keys: Vec<(KeyId, bool)> = Vec::new();
-        for sample in samples {
-            let key = sealed_key_id(&sample.sealed).map_err(|_| DbError::Corrupt {
-                what: "env var value",
-            })?;
-            let opened = keyring
-                .open_env(sample.app_id, &sample.name, &sample.sealed)
-                .is_ok();
+        for (key, row) in samples {
+            let opened = row.open(keyring).is_some();
             match keys.last_mut() {
                 Some((last, any)) if *last == key => *any |= opened,
                 _ => keys.push((key, opened)),
@@ -328,9 +353,9 @@ impl Database {
     /// comes first) is one transaction with an `env.rekey` audit event
     /// (actor `rakitrad`, source `rotation`) that gives the count and the
     /// key, never names or values. A value set or deleted while this runs
-    /// is kept as it is, not overwritten with the older one. A value that
-    /// does not open (a key missing from the keyring, or a value changed
-    /// outside Rakitra) is left as it is and counted in
+    /// is kept as it is, not overwritten with the older one. A row that
+    /// does not open (a key missing from the keyring, or a value, app id or
+    /// name changed outside Rakitra) is left as it is and counted in
     /// [`Rekeyed::unopened`], so one bad row never holds back the rest.
     ///
     /// # Errors
@@ -364,7 +389,7 @@ impl Database {
                         conn,
                         sql::ENV_STALE,
                         params![active.get(), limit, bytes, cursor.0, cursor.1],
-                        stale,
+                        |row: StaleRow| Ok(Stale::from(row)),
                     )
                 })
                 .await?;
@@ -375,20 +400,16 @@ impl Database {
                     complete: true,
                 });
             };
-            after = (last.app_id.to_string(), last.name.to_string());
+            after = (last.app_id.clone(), last.name.clone());
             let mut batch = Vec::with_capacity(found.len());
             for row in found {
-                let Ok(value) = keyring.open_env(row.app_id, &row.name, &row.sealed) else {
+                let Some((app_id, name, value)) = row.open(keyring) else {
                     unopened = unopened.saturating_add(1);
                     continue;
                 };
-                let sealed = keyring.seal_env(row.app_id, &row.name, &value)?;
-                batch.push((
-                    row.app_id.to_string(),
-                    row.name.to_string(),
-                    row.nonce,
-                    sealed,
-                ));
+                let sealed = keyring.seal_env(app_id, &name, &value)?;
+                // Written back where it was read, as stored.
+                batch.push((row.app_id, row.name, row.nonce, sealed));
                 // Up to 64 KiB of AEAD each way per row: give other tasks
                 // on this thread a turn.
                 tokio::task::yield_now().await;
@@ -426,7 +447,7 @@ impl Database {
                     conn,
                     sql::ENV_STALE,
                     params![active.get(), 1, bytes, after.0, after.1],
-                    stale,
+                    |row: StaleRow| Ok(Stale::from(row)),
                 )
             })
             .await?;

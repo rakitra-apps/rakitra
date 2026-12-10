@@ -166,8 +166,8 @@ pub(crate) const ENV_STALE: &str = "SELECT e.app_id, e.name, e.value, substr(e.v
      WHERE s.before < ?3 ORDER BY s.app_id, s.name";
 
 // Up to three env vars per key that seals any, the lowest rowids, found
-// from the key index; with the nonce so that `stale` decodes them.
-pub(crate) const ENV_KEY_SAMPLES: &str = "SELECT app_id, name, value, substr(value, 6, 24) \
+// from the key index.
+pub(crate) const ENV_KEY_SAMPLES: &str = "SELECT app_id, name, key_id, value \
      FROM env_vars WHERE rowid IN ( \
          SELECT rowid FROM ( \
              SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \

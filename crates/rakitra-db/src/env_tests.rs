@@ -719,7 +719,15 @@ async fn a_row_changed_outside_rakitra_is_reported_as_corrupt() {
     assert_eq!(corrupt(zero), "env var key id");
     assert_eq!(corrupt(zero_read), "env var key id");
     assert_eq!(corrupt(bad_name), "env var name");
-    assert_eq!(corrupt(bad_stale), "env var name");
+    // Rotation passes the row it cannot decode and re-seals the rest.
+    assert_eq!(
+        bad_stale.unwrap(),
+        crate::Rekeyed {
+            resealed: 1,
+            unopened: 1,
+            complete: true
+        }
+    );
 }
 
 #[tokio::test]
@@ -855,8 +863,16 @@ async fn rotation_leaves_a_value_it_cannot_open_and_reseals_the_rest() {
         .await
         .unwrap();
     }
-    // V2 was changed outside Rakitra: it no longer opens with key 1.
+    // V2 was changed outside Rakitra: it no longer opens with key 1. A
+    // row with a name Rakitra never accepts comes first, and is passed.
     tamper(&f.db, flip_byte_45("V2")).await;
+    tamper(
+        &f.db,
+        "INSERT INTO env_vars SELECT app_id, '1BAD', key_id, value, 0, 0 \
+         FROM env_vars WHERE name = 'V0'"
+            .to_owned(),
+    )
+    .await;
     // Key 3 is missing, so V1 does not open either. One row per batch:
     // the two batches left with nothing to write write nothing.
     let without_3 = ring(&[1, 4]);
@@ -876,19 +892,19 @@ async fn rotation_leaves_a_value_it_cannot_open_and_reseals_the_rest() {
         (
             crate::Rekeyed {
                 resealed: 2,
-                unopened: 2,
+                unopened: 3,
                 complete: true
             },
             crate::Rekeyed {
                 resealed: 0,
-                unopened: 2,
+                unopened: 3,
                 complete: true
             }
         )
     );
     assert_eq!(
         f.db.env_key_counts().await.unwrap(),
-        vec![(id(1), 1), (id(3), 1), (id(4), 2)]
+        vec![(id(1), 2), (id(3), 1), (id(4), 2)]
     );
     assert_eq!(open(&f, &ring(&[4]), "V3").await.unwrap(), "v");
     assert_eq!(audit(&f.db).await.len().checked_sub(before), Some(2));
@@ -952,14 +968,32 @@ async fn a_key_that_does_not_open_its_env_vars_is_found() {
         f.db.env_keys_that_fail(&ring(&[1, 2, 3])).await.unwrap(),
         [id(2)]
     );
+    // A row changed so that its header or its name no longer decodes
+    // does not open either; it does not stop the check.
     tamper(
         &f.db,
         "UPDATE env_vars SET value = zeroblob(45) WHERE name = 'A'".to_owned(),
     )
     .await;
+    tamper(
+        &f.db,
+        "INSERT INTO env_vars SELECT app_id, '1D', key_id, value, 0, 0 \
+         FROM env_vars WHERE name = 'D'; DELETE FROM env_vars WHERE name = 'D'"
+            .to_owned(),
+    )
+    .await;
+    assert_eq!(
+        f.db.env_keys_that_fail(&ring(&[1, 2, 3])).await.unwrap(),
+        [id(1), id(2), id(3)]
+    );
+    tamper(
+        &f.db,
+        "UPDATE env_vars SET key_id = 0 WHERE name = 'A'".to_owned(),
+    )
+    .await;
     assert_eq!(
         corrupt(f.db.env_keys_that_fail(&ring(&[1, 2, 3])).await),
-        "env var value"
+        "env var key id"
     );
 }
 
