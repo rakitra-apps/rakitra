@@ -68,7 +68,7 @@ ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserI
 
 - Setiap `CHECK` menuliskan aturan yang sama dengan tipe di `rakitra-core` ([aturan nama dan nilai](06-interfaces.md#aturan-nama-dan-nilai)): ID UUIDv7 kanonik, nama, hostname, batas memori, dan CPU. Jadi database tetap menolak nilai yang salah walaupun ada bug di Rust. Test mencoba nilai yang sama ke keduanya, termasuk lewat property test, dan memastikan jawabannya sama. Test dijalankan di koneksi writer yang sudah di-hardening, sehingga `CHECK` terbukti berjalan dengan `trusted_schema=OFF`.
 - `length(x) = length(CAST(x AS BLOB))` di `CHECK` berarti ASCII tanpa NUL: `length()` menghitung karakter sampai NUL pertama, sedangkan panjang blob menghitung setiap byte.
-- Penghapusan selalu `RESTRICT`: project yang masih punya environment, environment yang masih punya app, server yang masih menjalankan app, dan app yang masih punya domain tidak bisa dihapus. Tidak ada yang terhapus berantai.
+- Penghapusan selalu `RESTRICT`: project yang masih punya environment, environment yang masih punya app, server yang masih menjalankan app, dan app yang masih punya domain (atau, sejak migrasi `0004`, env var) tidak bisa dihapus. Tidak ada yang terhapus berantai.
 - Port app belum disimpan. Port milik instance yang sedang berjalan, dan ikut tabel deploy di langkah 3.3.
 - Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri ([rencana Fase 1](roadmap/fase-1.md#m1--domain-data-dan-crypto)).
 
@@ -83,6 +83,28 @@ ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserI
 - Server `main` tidak bisa dihapus. Server `worker` hanya bisa dihapus kalau tidak ada app yang berjalan di sana.
 - Setiap baris yang dibaca di-decode kembali menjadi tipe `rakitra-core`. Baris yang tidak lolos, misalnya karena file database diubah di luar Rakitra, dilaporkan sebagai `Corrupt` dan tidak diteruskan. Host domain juga harus sudah dalam bentuk kanonik, supaya dua baris tidak bisa menunjuk host yang sama.
 - Daftar (`servers`, `projects`, `environments`, `apps`, `domains`) diurutkan menurut nama atau host (hostname persis sebelum wildcard di atasnya) dan belum memakai paging. Daftar anak dan pengecekan induknya dibaca dalam satu snapshot, sehingga induk yang baru dihapus dilaporkan `NotFound`, bukan daftar kosong. Jumlah baris per instalasi diperkirakan kecil; paging ditambahkan bersama API yang memakainya bila dibutuhkan.
+
+### Env var (migrasi 0004)
+
+Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryption.md)) sebelum sampai ke writer, dan dibuka setelah keluar dari reader. Jadi SQLite tidak pernah menyimpan plaintext, dan `rakitra-db` tidak memegang key: setiap operasi menerima `Keyring` dari pemanggil.
+
+| Kolom | Aturan |
+|---|---|
+| `app_id`, `name` | Primary key. `name` mengikuti `EnvVarName`: huruf ASCII, angka, dan `_`, tidak diawali angka, 1–128 karakter, bukan `PORT` atau `RAKITRA_*`. |
+| `key_id` | 1–4294967295, dan harus sama dengan key id di header `value`. |
+| `value` | Nilai tersegel versi 1: 45–65.581 byte, diawali `0x01`. |
+| `created_at`, `updated_at` | Milidetik Unix. Rotasi key tidak mengubah `updated_at`. |
+
+- Paling banyak 256 env var per app (`MAX_ENV_VARS_PER_APP`). Batas ini dicek di Rust (`Full`) dan oleh trigger. Mengganti nilai variabel yang sudah ada tetap boleh saat app penuh.
+- Sebuah baris tidak pernah pindah app atau nama (trigger), karena nilainya terikat ke keduanya lewat AAD.
+- App yang masih punya env var tidak bisa dihapus (`InUse`, dan `RESTRICT` di skema).
+- Operasi: `set_env_var` (buat atau ganti), `env_var` (buka satu nilai), `env_vars` (daftar menurut nama, tanpa nilai), `delete_env_var`, `env_key_counts` (jumlah baris per key), dan `rekey_env`.
+- `env.set` dan `env.delete` dicatat di audit dengan target `NAMA (app)`, tanpa nilai. Membaca nilai tidak dicatat di sini; melihat secret lewat API dicatat di M2.
+- `rekey_env` menyegel ulang dengan key aktif setiap baris yang masih memakai key lain. Satu batch berisi paling banyak 100 baris atau sekitar 1 MiB nilai, mana yang lebih dulu tercapai, sehingga nilai besar tidak memakan anggaran RAM `rakitrad`. Setiap batch adalah satu transaksi dengan entri `env.rekey` (misalnya `100 env vars to key 2`, tanpa nama atau nilai).
+  - Baris yang nilainya diubah atau dihapus selama rotasi tidak ditimpa dengan nilai lama: baris hanya ditulis kalau nonce-nya masih sama dengan yang dibuka. Batch yang karena itu tidak mengubah apa pun tidak menulis entri audit.
+  - Satu pemanggilan menjalankan paling banyak 1.000 batch, lalu melaporkan `complete: false`. Key lama baru boleh dibuang setelah `env_key_counts` tidak lagi menyebutnya.
+  - Kalau sebuah nilai tidak bisa dibuka (key hilang atau data diubah), rotasi berhenti dengan error, dan batch yang sudah selesai tetap tersimpan.
+- Baris yang diubah di luar Rakitra dilaporkan sebagai `Corrupt` (nama, key id, atau key id yang tidak cocok dengan header) atau `Crypto` (nilai dipindah antar-baris atau diubah).
 
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
 

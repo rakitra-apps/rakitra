@@ -11,8 +11,12 @@
 //!   event can only go once it is 90 days old and the oldest left
 //!   (`Database::purge_audit`, ADR 0007).
 //! - SQL is a fixed set of statements with bound parameters only.
-//! - Every change to servers, projects, environments, apps and domains is
-//!   stored in one transaction with the audit event that records it.
+//! - Every change to servers, projects, environments, apps, domains and env
+//!   vars is stored in one transaction with the audit event that records
+//!   it.
+//! - Env var values are sealed by `rakitra-crypto` before they are written
+//!   and opened after they are read: no plaintext in SQLite, and no key in
+//!   the database layer (ADR 0008).
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
@@ -24,6 +28,10 @@ compile_error!("the `testing` feature is for tests only and must not be in a rel
 mod backups;
 mod connection;
 mod database;
+mod env;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod env_tests;
 mod error;
 mod files;
 mod migrate;
@@ -39,6 +47,7 @@ mod sql;
 mod workload;
 
 pub use database::{Database, MAX_AUDIT_PAGE};
+pub use env::{EnvVar, MAX_ENV_VARS_PER_APP, Rekeyed};
 pub use error::DbError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
