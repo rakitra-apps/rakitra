@@ -11,7 +11,7 @@ export RUSTDOCFLAGS := "-D warnings"
 base := "develop"
 
 # Run every gate.
-check: fmt clippy test doc coverage mutants budget deny audit commits changelog links
+check: fmt clippy test doc coverage mutants build budget deny audit commits changelog links
 
 # Formatting.
 fmt:
@@ -40,6 +40,20 @@ mutants:
     mkdir -p target
     git diff "$(git merge-base {{base}} HEAD)" -- '*.rs' > target/mutants.diff
     CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features --in-diff target/mutants.diff
+
+# The binaries that ship, as release builds for `arch`'s static musl target
+# (docs/09-platform-support.md): each must ask for no program interpreter
+# (no dynamic loader, so no glibc) and must run. Needs the target
+# (rustup target add <arch>-unknown-linux-musl) and musl-gcc (musl-tools).
+build arch=`uname -m`:
+    cargo build --locked --release -p rakitrad --target {{arch}}-unknown-linux-musl
+    cargo build --locked --profile release-helper -p rakitra-helper --target {{arch}}-unknown-linux-musl
+    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper; do \
+        if readelf --program-headers --wide "$bin" | grep -q INTERP; then \
+            echo "$bin is not static: it needs a program interpreter"; exit 1; \
+        fi; \
+        "$bin" --version; \
+    done
 
 # RAM and size budgets (docs/02-runtime.md), measured on the static musl
 # release builds that ship. Needs the target (rustup target add

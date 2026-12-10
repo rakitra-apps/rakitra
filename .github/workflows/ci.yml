@@ -65,6 +65,61 @@ jobs:
           tool: ${{ env.TOOLS }}
       - run: just test coverage
 
+  # The tests again on aarch64, the other architecture Rakitra ships for:
+  # socket credentials, open flags and struct layouts can differ.
+  test-aarch64:
+    name: test aarch64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just test
+
+  # Every binary that ships, as a static musl release build for x86_64 and
+  # aarch64, each on a runner of its own architecture so it also runs
+  # (docs/09-platform-support.md).
+  build:
+    name: build ${{ matrix.arch }} musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, with the musl target
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          rustup toolchain install
+          rustup target add "$ARCH-unknown-linux-musl"
+          rustup show active-toolchain
+      # rakitrad bundles SQLite, which is C: the musl target needs musl-gcc.
+      # The package comes from the runner image's Ubuntu archive.
+      - name: musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          musl-gcc --version | head -n 1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just build ${{ matrix.arch }}
+
   mutants:
     name: mutation testing
     # Not on pushes, and not in the nightly run (the full run is weekly).

@@ -10,17 +10,17 @@ PR tidak bisa di-merge kalau salah satu gagal:
 |---|---|
 | Format | `cargo fmt --check`, `prettier --check` |
 | Lint | `cargo clippy --workspace --all-targets --all-features` (warning = gagal), `eslint`, `svelte-check`, `stylelint`, `shellcheck` |
-| Build | semua binary untuk x86_64 & aarch64 musl |
-| Test | semua lapisan di [testing](testing.md#lapisan-test) yang relevan |
+| Build | semua binary untuk x86_64 & aarch64 musl, statis dan bisa dijalankan (`just build <arch>`) |
+| Test | semua lapisan di [testing](testing.md#lapisan-test) yang relevan, juga di aarch64 |
 | Coverage | ≥ 95 % (per crate dan total) |
 | Mutation | tidak ada mutant selamat di kode yang berubah |
 | Dependensi | `cargo deny check`, `cargo audit`, audit pnpm |
 | Anggaran resource | RSS & ukuran binary dalam batas |
-| Changelog | `CHANGELOG.md` diubah sesuai [kebijakan](changelog.md) |
+| Changelog | format `CHANGELOG.md` sesuai [kebijakan](changelog.md); entri bila perubahan perlu diketahui pengguna |
 | Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |
 | Commit | format Conventional Commits, ada `Signed-off-by` |
 
-CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) menjalankan gate ini dengan resep `just` yang sama seperti di lokal, jadi keduanya tidak bisa berbeda. Mutation testing di PR hanya untuk kode yang berubah; seluruh workspace diuji setiap minggu. Build musl x86_64/aarch64 dan uji anggaran resource ditambahkan ke CI saat binary pertama ada.
+CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) menjalankan gate ini dengan resep `just` yang sama seperti di lokal, jadi keduanya tidak bisa berbeda. Mutation testing di PR hanya untuk kode yang berubah; seluruh workspace diuji setiap minggu. Build musl dan test berjalan di runner x86_64 dan aarch64 (ARM asli GitHub), sehingga binary kedua arsitektur juga dijalankan, bukan hanya di-compile. Anggaran resource diukur pada build musl x86_64.
 
 Gate yang sama dijalankan secara lokal sebelum PR dibuka dengan `just check` ([justfile](../../justfile)). Setiap gate juga bisa dijalankan sendiri, mis. `just coverage` atau `just mutants`. Pemeriksaan yang tidak tersedia sebagai alat siap pakai (coverage per crate, format commit, isi changelog, tautan dokumentasi) ada di crate `xtask` dan dipanggil lewat `cargo xtask <perintah>`.
 
