@@ -53,7 +53,7 @@ RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environm
 
 ### Memuat master key
 
-`rakitrad` tidak mau start tanpa master key. Key dibaca dari direktori `--key-dir <DIR>` (path absolut). Kalau argumen itu tidak ada, `rakitrad` memakai `$CREDENTIALS_DIRECTORY` yang di-set systemd. Kalau keduanya tidak ada, `rakitrad` berhenti dengan status 2.
+`rakitrad` tidak mau start tanpa master key. Key dibaca dari direktori `--key-dir <DIR>` (path absolut tanpa `..`). Kalau argumen itu tidak ada, `rakitrad` memakai `$CREDENTIALS_DIRECTORY` yang di-set systemd. Kalau keduanya tidak ada, `rakitrad` berhenti dengan status 2.
 
 Di systemd (yang nanti dipasang installer di M6):
 
@@ -71,11 +71,13 @@ MemorySwapMax=0
 
 Aturan yang diperiksa setiap start:
 
-- Direktori key harus direktori sungguhan (bukan symlink), milik root atau user `rakitrad`, dan tidak bisa ditulis grup atau user lain.
+- Direktori key harus direktori sungguhan (bukan symlink), milik root atau user `rakitrad`, dan tidak bisa ditulis grup atau user lain. Setiap direktori di atasnya juga harus milik root atau `rakitrad` dan tidak bisa ditulis orang lain, kecuali ber-sticky bit seperti `/tmp`. Dengan begitu tidak ada user lain yang bisa menukar direktori atau file key di tengah pembacaan.
 - Setiap file bernama `master-<id>.key` adalah key. Id-nya 1–4294967295 tanpa nol di depan. Nama seperti `master-01.key` ditolak, dan file dengan nama lain diabaikan.
-- File key harus file biasa (bukan symlink), milik root atau `rakitrad`, berisi tepat 32 byte, dan bermode 0400 atau 0600. Pengecualiannya file milik root dengan grup root boleh bermode 0440. Di tmpfs, systemd memberi `rakitrad` akses baca lewat ACL, dan bit grup menunjukkan *mask* ACL itu. File juga diperiksa ulang setelah dibuka, sehingga file yang diganti di tengah pembacaan ditolak.
+- File key harus file biasa (bukan symlink), milik root atau `rakitrad`, berisi tepat 32 byte, dan bermode 0400 atau 0600. File juga diperiksa ulang setelah dibuka, sehingga file yang diganti di tengah pembacaan ditolak.
+- Pengecualiannya hanya untuk direktori dari systemd (`$CREDENTIALS_DIRECTORY`): di sana file milik root dengan grup root boleh bermode 0440. Di tmpfs, systemd memberi `rakitrad` akses baca lewat ACL, dan bit grup menunjukkan *mask* ACL itu. Di direktori `--key-dir`, mode 0440 tetap ditolak, karena tanpa ACL mode itu membuka key ke seluruh grup root. Karena itu, di systemd jangan isi `--key-dir`; biarkan `rakitrad` memakai `$CREDENTIALS_DIRECTORY`.
 - Key dengan id terbesar menjadi key aktif.
-- Kalau `env_vars` memakai key yang tidak dimuat, `rakitrad` menolak start dan menyebut id serta jumlah barisnya. Kembalikan file key yang hilang. Membuang key lama hanya aman setelah tidak ada env var yang memakainya.
+- Kalau `env_vars` memakai key yang tidak dimuat, `rakitrad` menolak start dan menyebut id serta jumlah barisnya. Kembalikan file key yang hilang.
+- Untuk setiap key yang dipakai, satu env var dibuka saat start. Kalau `master-<id>.key` berisi key lain dengan id yang sama, misalnya karena salah salinan dikembalikan, `rakitrad` menolak start dan menyebut file itu. Membuang key lama hanya aman setelah tidak ada env var yang memakainya.
 
 Rotasi: tambahkan `master-<id terbesar + 1>.key` di samping key lama, lalu restart `rakitrad`. Setelah listening, `rakitrad` menyegel ulang di latar belakang setiap env var yang masih memakai key lama, dan mencatat `re-sealed env vars with the active key` di log. Kalau rotasi berhenti di batasnya atau gagal, log berisi peringatan dan rotasi dilanjutkan saat start berikutnya, jadi key lama harus tetap ada sampai saat itu.
 
