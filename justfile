@@ -89,7 +89,8 @@ system image: (build "x86_64")
 # System tests on every tier 1 image (before a release), stopping at the
 # first that fails.
 system-all: (build "x86_64")
-    for image in $(cargo run --locked --quiet -p rakitra-vm -- list | cut -d' ' -f1); do \
+    images="$(cargo run --locked --quiet -p rakitra-vm -- list | cut -d' ' -f1)"; \
+    for image in $images; do \
         cargo run --locked --quiet -p rakitra-vm -- smoke "$image" \
             --rakitrad target/x86_64-unknown-linux-musl/release/rakitrad \
             --helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper; \
