@@ -25,9 +25,16 @@ mod support {
         let socket = parent.path().join("rakitrad");
         std::fs::create_dir(&socket).unwrap();
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(socket_mode)).unwrap();
+        let keys = parent.path().join("keys");
+        std::fs::create_dir(&keys).unwrap();
+        std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let key = keys.join("master-1.key");
+        std::fs::write(&key, [1_u8; 32]).unwrap();
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
         let args = [
             format!("--data-dir={}", parent.path().join("data").display()),
             format!("--socket-dir={}", socket.display()),
+            format!("--key-dir={}", keys.display()),
         ];
         let log = rakitra_testkit::log::capture();
         let _armed = failpoint::arm(name);

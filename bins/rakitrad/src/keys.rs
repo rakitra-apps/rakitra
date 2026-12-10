@@ -1,0 +1,605 @@
+//! Loading the master keys that seal env vars (ADR 0008).
+//!
+//! Under systemd the keys come from `LoadCredentialEncrypted=`: systemd
+//! decrypts them into a private, read-only tmpfs (ramfs on older systems)
+//! and points `$CREDENTIALS_DIRECTORY` there. `--key-dir` names another directory. Every file in it named
+//! `master-<id>.key` is a key; other names are left alone.
+//!
+//! The directory must belong to root or rakitrad and be closed to writes
+//! by others, so nobody else can add, swap or remove a key. Each key file
+//! must be a regular file (not a link) of rakitrad or root that nobody
+//! else can read or change, and hold exactly 32 bytes. One exception: a
+//! file of root and the root group may show group read, because that is
+//! how systemd's credentials look on tmpfs. There systemd gives rakitrad
+//! read access with an ACL entry, and the group bits show the ACL mask. Anything else stops
+//! the start: a key that might be wrong is worse than no start.
+
+use std::ffi::OsStr;
+use std::fs::{self, File, Metadata};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use anyhow::{Context, bail, ensure};
+use rakitra_crypto::{KeyId, Keyring, MASTER_KEY_LEN, MasterKey};
+use rakitra_db::{Database, DbError, Rekeyed};
+use tracing::{info, warn};
+
+use crate::socket::ROOT_UID;
+
+/// The start of a key file's name.
+const PREFIX: &str = "master-";
+
+/// The end of a key file's name.
+const SUFFIX: &str = ".key";
+
+/// The root group's id.
+const ROOT_GID: u32 = 0;
+
+/// Any permission for group or others.
+const SHARED: u32 = 0o077;
+
+/// Group read. On a file with an ACL the group bits are the ACL mask, and
+/// systemd's credentials carry a mask of read: root grants rakitrad read
+/// and nobody else anything.
+const GROUP_READ: u32 = 0o040;
+
+/// Write permission for group or others.
+const SHARED_WRITE: u32 = 0o022;
+
+/// What a directory entry's name says it is.
+#[derive(Debug, PartialEq, Eq)]
+enum Name {
+    /// `master-<id>.key` with a valid id.
+    Key(KeyId),
+    /// `master-….key` whose id is not a whole number from 1 to 4294967295
+    /// written without leading zeros.
+    BadKey,
+    /// Anything else, which is not a key.
+    Other,
+}
+
+/// Reads an entry's name.
+fn name(file_name: &OsStr) -> Name {
+    let Some(id) = file_name
+        .to_str()
+        .and_then(|text| text.strip_prefix(PREFIX))
+        .and_then(|rest| rest.strip_suffix(SUFFIX))
+    else {
+        return Name::Other;
+    };
+    let canonical = !id.starts_with('0') && id.bytes().all(|byte| byte.is_ascii_digit());
+    match id.parse::<u32>().ok().and_then(KeyId::new) {
+        Some(key) if canonical => Name::Key(key),
+        _ => Name::BadKey,
+    }
+}
+
+/// The directory must be one nobody else can change.
+fn check_dir(path: &Path, meta: &Metadata, owner: u32) -> anyhow::Result<()> {
+    ensure!(
+        meta.file_type().is_dir(),
+        "{} is not a directory (a link is not followed)",
+        path.display()
+    );
+    ensure!(
+        meta.uid() == ROOT_UID || meta.uid() == owner,
+        "{} belongs to uid {}; the key directory must belong to root or rakitrad",
+        path.display(),
+        meta.uid()
+    );
+    ensure!(
+        meta.mode() & SHARED_WRITE == 0,
+        "{} is writable by group or others; only its owner may change the key directory",
+        path.display()
+    );
+    Ok(())
+}
+
+/// The permissions of a key file with `mode`, owned by `uid` and `gid`,
+/// that open it to others more than allowed: none, except group read on a
+/// file of root and the root group (see [`GROUP_READ`]). Only root can make
+/// such a file, and without an ACL it opens the file to the root group alone.
+fn too_open(mode: u32, uid: u32, gid: u32) -> u32 {
+    let allowed = if uid == ROOT_UID && gid == ROOT_GID {
+        GROUP_READ
+    } else {
+        0
+    };
+    mode & SHARED & !allowed
+}
+
+/// A key file must be rakitrad's or root's alone and hold one key.
+fn check_file(path: &Path, meta: &Metadata, owner: u32) -> anyhow::Result<()> {
+    ensure!(
+        meta.file_type().is_file(),
+        "{} is not a regular file (a link is not followed)",
+        path.display()
+    );
+    ensure!(
+        meta.uid() == ROOT_UID || meta.uid() == owner,
+        "{} belongs to uid {}; a key file must belong to root or rakitrad",
+        path.display(),
+        meta.uid()
+    );
+    ensure!(
+        too_open(meta.mode(), meta.uid(), meta.gid()) == 0,
+        "{} has mode {:o}; a key file must be closed to group and others (0400 or 0600; 0440 only for root:root, as systemd's credentials are)",
+        path.display(),
+        meta.mode() & 0o7777
+    );
+    ensure!(
+        meta.len() == u64::try_from(MASTER_KEY_LEN).unwrap_or(u64::MAX),
+        "{} holds {} bytes; a key file holds exactly {MASTER_KEY_LEN}",
+        path.display(),
+        meta.len()
+    );
+    Ok(())
+}
+
+/// Reads key `id` from `path`, checked before and after it is opened: the
+/// file read is the file checked.
+fn read_key(path: &Path, id: KeyId, owner: u32) -> anyhow::Result<MasterKey> {
+    let checked =
+        fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    check_file(path, &checked, owner)?;
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let opened = file
+        .metadata()
+        .with_context(|| format!("reading {}", path.display()))?;
+    ensure!(
+        (opened.dev(), opened.ino()) == (checked.dev(), checked.ino()),
+        "{} was replaced while it was read",
+        path.display()
+    );
+    check_file(path, &opened, owner)?;
+    MasterKey::from_reader(id, &mut file)
+        .with_context(|| format!("reading key {id} from {}", path.display()))
+}
+
+/// Loads every key in `dir`, as uid `owner`.
+///
+/// # Errors
+///
+/// When the directory or a key file breaks a rule above, a name looks like
+/// a key's but has no valid id, two files hold the same key id, a file
+/// cannot be read, or there is no key at all.
+pub(crate) fn load(dir: &Path, owner: u32) -> anyhow::Result<Keyring> {
+    let meta = fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
+    check_dir(dir, &meta, owner)?;
+    let mut keys = Vec::new();
+    let entries = fs::read_dir(dir).with_context(|| format!("listing {}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| format!("listing {}", dir.display()))?;
+        let path = entry.path();
+        match name(&entry.file_name()) {
+            Name::Other => {}
+            Name::BadKey => bail!(
+                "{} is not a valid key file name: use master-<id>.key, id from 1 to 4294967295 without leading zeros",
+                path.display()
+            ),
+            Name::Key(id) => keys.push(read_key(&path, id, owner)?),
+        }
+    }
+    ensure!(
+        !keys.is_empty(),
+        "no encryption key in {}; give rakitrad a master-<id>.key (docs/04-security.md#secrets)",
+        dir.display()
+    );
+    Keyring::new(keys).with_context(|| format!("loading the keys in {}", dir.display()))
+}
+
+/// Refuses to go on when an env var is sealed with a key `keyring` does
+/// not hold: such a value could never be opened, and finding that out at
+/// deploy time is worse than at start.
+///
+/// # Errors
+///
+/// When a key is missing, naming every missing id, or when the counts
+/// cannot be read.
+pub(crate) async fn check_in_use(
+    database: &Database,
+    keyring: &Keyring,
+    dir: &Path,
+) -> anyhow::Result<()> {
+    let counts = database
+        .env_key_counts()
+        .await
+        .context("counting env vars per key")?;
+    let missing: Vec<String> = counts
+        .iter()
+        .filter(|(id, _)| keyring.ids().all(|held| held != *id))
+        .map(|(id, count)| format!("key {id} ({count} env vars)"))
+        .collect();
+    ensure!(
+        missing.is_empty(),
+        "env vars are sealed with {}, not in {}; restore the missing master-<id>.key",
+        missing.join(", "),
+        dir.display()
+    );
+    for (id, count) in counts {
+        info!(key = %id, env_vars = count, "env vars sealed with this key");
+    }
+    Ok(())
+}
+
+/// Logs how a rotation ended.
+pub(crate) fn report_rekey(outcome: &Result<Rekeyed, DbError>, active: KeyId) {
+    match outcome {
+        Ok(Rekeyed {
+            resealed: 0,
+            complete: true,
+        }) => {}
+        Ok(Rekeyed {
+            resealed,
+            complete: true,
+        }) => info!(resealed, key = %active, "re-sealed env vars with the active key"),
+        Ok(Rekeyed {
+            resealed,
+            complete: false,
+        }) => warn!(
+            resealed,
+            key = %active,
+            "re-sealing stopped at its limit; the rest is re-sealed at the next start, so keep the old keys until then"
+        ),
+        Err(error) => warn!(
+            error = crate::retention::chain(error),
+            "re-sealing env vars with the active key failed; the next start tries again, so keep the old keys"
+        ),
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod tests {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::PathBuf;
+
+    use rakitra_core::EnvVarName;
+    use secrecy::SecretString;
+
+    use super::*;
+    use crate::server::tests::own_uid;
+
+    /// Key `n` is 32 bytes of `n`.
+    pub(crate) fn key_bytes(n: u8) -> [u8; MASTER_KEY_LEN] {
+        [n; MASTER_KEY_LEN]
+    }
+
+    /// Writes key file `n` (mode 0600) into `dir`.
+    pub(crate) fn write_key(dir: &Path, n: u8) -> PathBuf {
+        let path = dir.join(format!("master-{n}.key"));
+        fs::write(&path, key_bytes(n)).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    /// A private `keys` directory in `parent` holding keys `ids`.
+    pub(crate) fn key_dir(parent: &Path, ids: &[u8]) -> PathBuf {
+        let dir = parent.join("keys");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        for &n in ids {
+            write_key(&dir, n);
+        }
+        dir
+    }
+
+    /// A keyring of keys `ids`, as [`key_dir`] writes them.
+    pub(crate) fn keyring(ids: &[u8]) -> Keyring {
+        Keyring::new(ids.iter().map(|&n| {
+            let id = KeyId::new(u32::from(n)).unwrap();
+            MasterKey::from_bytes(id, &key_bytes(n)).unwrap()
+        }))
+        .unwrap()
+    }
+
+    fn private() -> tempfile::TempDir {
+        let parent = tempfile::tempdir().unwrap();
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        parent
+    }
+
+    fn id(n: u32) -> KeyId {
+        KeyId::new(n).unwrap()
+    }
+
+    fn chain(error: &anyhow::Error) -> String {
+        format!("{error:#}")
+    }
+
+    #[test]
+    fn key_file_names_are_master_id_key_with_a_canonical_id() {
+        let cases = [
+            ("master-1.key", Name::Key(id(1))),
+            ("master-42.key", Name::Key(id(42))),
+            ("master-4294967295.key", Name::Key(id(u32::MAX))),
+            ("master-0.key", Name::BadKey),
+            ("master-01.key", Name::BadKey),
+            ("master-4294967296.key", Name::BadKey),
+            ("master-.key", Name::BadKey),
+            ("master-+1.key", Name::BadKey),
+            ("master--1.key", Name::BadKey),
+            ("master-1a.key", Name::BadKey),
+            ("master- 1.key", Name::BadKey),
+            ("master-1.key.bak", Name::Other),
+            ("Master-1.key", Name::Other),
+            ("master-1.cred", Name::Other),
+            ("key", Name::Other),
+            (".master-1.key", Name::Other),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(name(OsStr::new(text)), expected, "{text}");
+        }
+        let not_utf8 = std::os::unix::ffi::OsStrExt::from_bytes(b"master-\xff.key");
+        assert_eq!(name(not_utf8), Name::Other);
+    }
+
+    #[test]
+    fn every_key_in_the_directory_is_loaded_and_the_highest_is_active() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[1, 3, 2]);
+        fs::write(dir.join("README"), "not a key").unwrap();
+
+        let ring = load(&dir, own_uid()).unwrap();
+
+        assert_eq!(ring.ids().collect::<Vec<_>>(), [id(1), id(2), id(3)]);
+        assert_eq!(ring.active(), id(3));
+    }
+
+    #[test]
+    fn a_file_read_only_by_its_owner_is_a_key() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[]);
+        let path = write_key(&dir, 1);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+
+        assert_eq!(load(&dir, own_uid()).unwrap().active(), id(1));
+    }
+
+    #[test]
+    fn a_directory_without_keys_is_refused() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[]);
+        fs::write(dir.join("master-1.cred"), key_bytes(1)).unwrap();
+
+        let error = load(&dir, own_uid()).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "no encryption key in {}; give rakitrad a master-<id>.key (docs/04-security.md#secrets)",
+                dir.display()
+            )
+        );
+    }
+
+    #[test]
+    fn a_name_that_looks_like_a_key_but_is_not_one_is_refused() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[1]);
+        fs::write(dir.join("master-01.key"), key_bytes(1)).unwrap();
+
+        let error = load(&dir, own_uid()).unwrap_err();
+
+        assert!(
+            chain(&error).contains("master-01.key is not a valid key file name"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn an_unsafe_directory_is_refused() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[1]);
+        let link = parent.path().join("link");
+        symlink(&dir, &link).unwrap();
+
+        let linked = load(&link, own_uid()).unwrap_err();
+        let missing = load(&parent.path().join("missing"), own_uid()).unwrap_err();
+        let someone_else = load(&dir, own_uid().wrapping_add(1)).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o720)).unwrap();
+        let group_writable = load(&dir, own_uid()).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o702)).unwrap();
+        let others_writable = load(&dir, own_uid()).unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let readable = load(&dir, own_uid());
+
+        assert!(chain(&linked).contains("is not a directory"), "{linked:#}");
+        assert!(chain(&missing).starts_with("reading "), "{missing:#}");
+        assert!(
+            chain(&someone_else).contains("the key directory must belong to root or rakitrad"),
+            "{someone_else:#}"
+        );
+        for error in [group_writable, others_writable] {
+            assert!(
+                chain(&error).contains("is writable by group or others"),
+                "{error:#}"
+            );
+        }
+        // Listing it is harmless: every file in it is still checked.
+        assert!(readable.is_ok(), "{readable:?}");
+    }
+
+    /// Spoils key file `key` in `dir`.
+    type Spoil = fn(&Path, &Path);
+
+    #[test]
+    fn an_unsafe_key_file_is_refused() {
+        let cases: [(&str, Spoil); 7] = [
+            ("is not a regular file", |dir, key| {
+                fs::remove_file(key).unwrap();
+                let real = dir.join("real");
+                fs::write(&real, key_bytes(1)).unwrap();
+                fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+                symlink(&real, key).unwrap();
+            }),
+            ("is not a regular file", |_, key| {
+                fs::remove_file(key).unwrap();
+                fs::create_dir(key).unwrap();
+            }),
+            ("has mode 640", |_, key| {
+                fs::set_permissions(key, fs::Permissions::from_mode(0o640)).unwrap();
+            }),
+            // Group read is for root:root files only, not for rakitrad's.
+            ("has mode 440", |_, key| {
+                fs::set_permissions(key, fs::Permissions::from_mode(0o440)).unwrap();
+            }),
+            ("has mode 604", |_, key| {
+                fs::set_permissions(key, fs::Permissions::from_mode(0o604)).unwrap();
+            }),
+            ("holds 31 bytes", |_, key| fs::write(key, [1; 31]).unwrap()),
+            ("holds 33 bytes", |_, key| fs::write(key, [1; 33]).unwrap()),
+        ];
+        for (problem, spoil) in cases {
+            let parent = private();
+            let dir = key_dir(parent.path(), &[1]);
+            spoil(&dir, &dir.join("master-1.key"));
+
+            let error = load(&dir, own_uid()).unwrap_err();
+
+            assert!(chain(&error).contains(problem), "{problem}: {error:#}");
+        }
+    }
+
+    #[test]
+    fn only_a_root_root_file_may_show_group_read() {
+        let user = 1000;
+        for (mode, uid, gid, open) in [
+            // A file of root and the root group: group read is the ACL
+            // mask systemd's credentials carry, and nothing more is allowed.
+            (0o100_440, ROOT_UID, ROOT_GID, 0),
+            (0o100_400, ROOT_UID, ROOT_GID, 0),
+            (0o100_460, ROOT_UID, ROOT_GID, 0o020),
+            (0o100_450, ROOT_UID, ROOT_GID, 0o010),
+            (0o100_444, ROOT_UID, ROOT_GID, 0o004),
+            (0o100_442, ROOT_UID, ROOT_GID, 0o002),
+            // Root's file in another group, or the root group's file of
+            // another user, shares nothing.
+            (0o100_440, ROOT_UID, user, 0o040),
+            (0o100_440, user, ROOT_GID, 0o040),
+            (0o100_440, user, user, 0o040),
+            (0o100_600, user, user, 0),
+            (0o100_677, user, user, 0o077),
+        ] {
+            assert_eq!(too_open(mode, uid, gid), open, "{mode:o} {uid}:{gid}");
+        }
+    }
+
+    #[test]
+    fn a_key_file_of_someone_else_or_all_zeros_is_refused() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[1]);
+        let path = dir.join("master-1.key");
+
+        let error = read_key(&path, id(1), own_uid().wrapping_add(1)).unwrap_err();
+        fs::write(&path, [0; 32]).unwrap();
+        let zeros = read_key(&path, id(1), own_uid()).unwrap_err();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = read_key(&path, id(1), own_uid()).unwrap_err();
+
+        assert!(
+            chain(&error).contains("a key file must belong to root or rakitrad"),
+            "{error:#}"
+        );
+        assert!(chain(&zeros).contains("must not be all zeros"), "{zeros:#}");
+        assert!(chain(&unreadable).starts_with("opening "), "{unreadable:#}");
+    }
+
+    pub(crate) async fn database_with_env_var(parent: &Path, key: u8) -> Database {
+        let database = Database::open(&parent.join("data")).unwrap();
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let server = database
+            .add_server(
+                &actor,
+                &"main".parse().unwrap(),
+                rakitra_db::ServerRole::Main,
+            )
+            .await
+            .unwrap();
+        let project = database
+            .create_project(&actor, &"shop".parse().unwrap())
+            .await
+            .unwrap();
+        let environment = database
+            .create_environment(&actor, project.id, &"production".parse().unwrap())
+            .await
+            .unwrap();
+        let new = rakitra_db::NewApp {
+            environment_id: environment.id,
+            server_id: server.id,
+            name: "web".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        let app = database.create_app(&actor, &new).await.unwrap();
+        let name: EnvVarName = "TOKEN".parse().unwrap();
+        let value = SecretString::from("v".to_owned());
+        database
+            .set_env_var(&actor, &keyring(&[key]), app.id, &name, &value)
+            .await
+            .unwrap();
+        database
+    }
+
+    #[tokio::test]
+    async fn keys_in_use_must_be_loaded() {
+        let parent = private();
+        let database = database_with_env_var(parent.path(), 2).await;
+        let dir = parent.path().join("keys");
+        let log = rakitra_testkit::log::capture();
+
+        let missing = check_in_use(&database, &keyring(&[1]), &dir)
+            .await
+            .unwrap_err();
+        let present = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        database.close().await.unwrap();
+
+        assert_eq!(
+            missing.to_string(),
+            format!(
+                "env vars are sealed with key 2 (1 env vars), not in {}; restore the missing master-<id>.key",
+                dir.display()
+            )
+        );
+        assert!(present.is_ok(), "{present:?}");
+        assert!(
+            log.text()
+                .contains("env vars sealed with this key key=2 env_vars=1"),
+            "{}",
+            log.text()
+        );
+    }
+
+    #[test]
+    fn each_rotation_outcome_is_logged_as_it_deserves() {
+        let log = rakitra_testkit::log::capture();
+        let done = |resealed, complete| Ok(Rekeyed { resealed, complete });
+
+        report_rekey(&done(0, true), id(2));
+        assert_eq!(log.text(), "");
+        report_rekey(&done(3, true), id(2));
+        report_rekey(&done(5, false), id(2));
+        report_rekey(
+            &Err(DbError::from(rakitra_crypto::CryptoError::UnknownKey {
+                id: id(1),
+            })),
+            id(2),
+        );
+
+        let text = log.text();
+        assert!(
+            text.contains(
+                "INFO rakitrad::keys: re-sealed env vars with the active key resealed=3 key=2"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("WARN rakitrad::keys: re-sealing stopped at its limit; the rest is re-sealed at the next start, so keep the old keys until then resealed=5 key=2"),
+            "{text}"
+        );
+        assert!(
+            text.contains("WARN rakitrad::keys: re-sealing env vars with the active key failed; the next start tries again, so keep the old keys error=\"sealing or opening a secret failed: encryption key 1 is not loaded\""),
+            "{text}"
+        );
+    }
+}
