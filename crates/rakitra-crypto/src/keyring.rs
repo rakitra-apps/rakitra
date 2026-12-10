@@ -291,22 +291,6 @@ pub(crate) mod tests {
     }
 
     /// Gives `good` bytes of 1, then fails.
-    struct Failing {
-        good: usize,
-    }
-
-    impl Read for Failing {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.good == 0 {
-                return Err(io::Error::other("disk gone"));
-            }
-            let n = buf.len().min(self.good);
-            buf[..n].fill(1);
-            self.good = self.good.saturating_sub(n);
-            Ok(n)
-        }
-    }
-
     #[test]
     fn a_key_is_read_from_exactly_32_bytes_and_nothing_more() {
         let bytes: Vec<u8> = (1..=32).collect();
@@ -325,10 +309,21 @@ pub(crate) mod tests {
     }
 
     /// Gives `data` one byte at a time, each after a read cut short by a
-    /// signal.
+    /// signal; then the end, or an error when `fails`.
     struct Interrupted {
         data: Vec<u8>,
         cut: bool,
+        fails: bool,
+    }
+
+    impl Interrupted {
+        fn new(data: Vec<u8>, fails: bool) -> Self {
+            Self {
+                data,
+                cut: false,
+                fails,
+            }
+        }
     }
 
     impl Read for Interrupted {
@@ -336,6 +331,9 @@ pub(crate) mod tests {
             self.cut = !self.cut;
             if self.cut {
                 return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.data.is_empty() && self.fails {
+                return Err(io::Error::other("disk gone"));
             }
             if self.data.is_empty() || buf.is_empty() {
                 return Ok(0);
@@ -347,22 +345,9 @@ pub(crate) mod tests {
 
     #[test]
     fn a_read_cut_short_by_a_signal_is_tried_again() {
-        let key = MasterKey::from_reader(
-            id(1),
-            &mut Interrupted {
-                data: vec![5; 32],
-                cut: false,
-            },
-        )
-        .unwrap();
-        let long = MasterKey::from_reader(
-            id(1),
-            &mut Interrupted {
-                data: vec![5; 33],
-                cut: false,
-            },
-        )
-        .unwrap_err();
+        let key = MasterKey::from_reader(id(1), &mut Interrupted::new(vec![5; 32], false)).unwrap();
+        let long =
+            MasterKey::from_reader(id(1), &mut Interrupted::new(vec![5; 33], false)).unwrap_err();
 
         assert_eq!(key.expose_secret().as_slice(), [5; 32].as_slice());
         assert!(matches!(long, CryptoError::KeyLength), "{long:?}");
@@ -372,7 +357,8 @@ pub(crate) mod tests {
     fn a_failing_read_is_reported_with_its_cause() {
         // Before any byte, in the middle of the key, and right after it.
         for good in [0, 10, 32] {
-            let error = MasterKey::from_reader(id(1), &mut Failing { good }).unwrap_err();
+            let error = MasterKey::from_reader(id(1), &mut Interrupted::new(vec![1; good], true))
+                .unwrap_err();
 
             assert!(matches!(error, CryptoError::Read(_)), "{good}: {error:?}");
             assert_eq!(error.to_string(), "reading an encryption key failed");
