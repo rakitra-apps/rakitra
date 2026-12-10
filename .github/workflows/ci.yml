@@ -187,6 +187,7 @@ jobs:
           - { target: ipc_frame, paths: crates/rakitra-ipc }
           - { target: helper_request, paths: crates/rakitra-ipc }
           - { target: core_id, paths: crates/rakitra-core }
+          - { target: core_domain, paths: crates/rakitra-core }
           - { target: db_setting_key, paths: crates/rakitra-db }
           - { target: db_audit_event, paths: crates/rakitra-db }
           - { target: api_answer, paths: crates/rakitra-api }
