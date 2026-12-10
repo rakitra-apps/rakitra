@@ -14,6 +14,7 @@ use rakitra_core::{
 };
 
 use crate::DbError;
+use crate::model::MAX_AUDIT_TEXT_LEN;
 
 /// What a server does in the installation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -252,6 +253,25 @@ pub(crate) fn domain((id, app_id, host, wildcard, created): DomainRow) -> Result
     })
 }
 
+/// The audit target of a domain: `host (app)`. A host too long to fit
+/// beside the app name in [`MAX_AUDIT_TEXT_LEN`] bytes loses its leftmost
+/// characters to `…`; the app and the end of the host, which names the
+/// zone it belongs to, always stay.
+pub(crate) fn domain_target(host: &DomainHost, app: &AppName) -> String {
+    let host = host.to_string();
+    let app = format!(" ({app})");
+    let room = MAX_AUDIT_TEXT_LEN.saturating_sub(app.len());
+    if host.len() <= room {
+        return format!("{host}{app}");
+    }
+    // Hosts are ASCII, so every byte offset is a character boundary.
+    let keep = room.saturating_sub('…'.len_utf8());
+    let tail = host
+        .get(host.len().saturating_sub(keep)..)
+        .unwrap_or_default();
+    format!("…{tail}{app}")
+}
+
 /// The text of an audit target for a named row: `name (id)`.
 pub(crate) fn target(name: &str, id: &impl std::fmt::Display) -> String {
     format!("{name} ({id})")
@@ -266,6 +286,34 @@ mod tests {
     fn roles_are_stored_as_lowercase_words() {
         assert_eq!(ServerRole::Main.as_str(), "main");
         assert_eq!(ServerRole::Worker.as_str(), "worker");
+    }
+
+    #[test]
+    fn domain_targets_name_the_app_and_fit_the_audit_limit() {
+        let web: AppName = "web".parse().unwrap();
+        let host: DomainHost = "*.example.com".parse().unwrap();
+        assert_eq!(domain_target(&host, &web), "*.example.com (web)");
+
+        let longest: AppName = "a".repeat(AppName::MAX_LEN).parse().unwrap();
+        let suffix = format!(" ({longest})");
+        // The longest host that still fits whole, and one character more.
+        let labels = format!("{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63));
+        let fits: DomainHost = format!("{labels}.{}", "d".repeat(32)).parse().unwrap();
+        assert_eq!(fits.to_string().len(), 224);
+        assert_eq!(domain_target(&fits, &longest), format!("{fits}{suffix}"));
+        let over: DomainHost = format!("{labels}.{}", "d".repeat(33)).parse().unwrap();
+        let target = domain_target(&over, &longest);
+        assert_eq!(target.len(), MAX_AUDIT_TEXT_LEN);
+        assert!(target.starts_with('…'));
+        assert!(target.ends_with(&format!(".{}{suffix}", "d".repeat(33))));
+
+        let widest: DomainHost = format!("*.{labels}.{}", "d".repeat(59)).parse().unwrap();
+        let target = domain_target(&widest, &longest);
+        assert_eq!(target.len(), MAX_AUDIT_TEXT_LEN);
+        assert_eq!(
+            target,
+            format!("…{}{suffix}", widest.to_string().get(32..).unwrap())
+        );
     }
 
     #[test]

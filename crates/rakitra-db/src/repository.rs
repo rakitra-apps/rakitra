@@ -17,7 +17,7 @@ use rusqlite::{Connection, Params, Row, params};
 use crate::database::now_unix_ms;
 use crate::model::Actor;
 use crate::workload::{
-    self, App, Domain, Environment, NewApp, Project, Server, ServerRole, target,
+    self, App, Domain, Environment, NewApp, Project, Server, ServerRole, domain_target, target,
 };
 use crate::{Database, DbError, sql};
 
@@ -62,6 +62,20 @@ where
     R: for<'a> TryFrom<&'a Row<'a>, Error = rusqlite::Error>,
 {
     one(conn, sql, params, decode)?.ok_or(DbError::NotFound { what })
+}
+
+/// Runs `parent`, which fails when the parent is missing, then `list`,
+/// both on one snapshot: a parent deleted in between cannot pass for one
+/// without children.
+fn children<T>(
+    conn: &Connection,
+    parent: impl FnOnce(&Connection) -> Result<(), DbError>,
+    list: impl FnOnce(&Connection) -> Result<Vec<T>, DbError>,
+) -> Result<Vec<T>, DbError> {
+    // Only reads; dropping it ends it.
+    let snapshot = conn.unchecked_transaction()?;
+    parent(&snapshot)?;
+    list(&snapshot)
 }
 
 /// `error` when the `SELECT EXISTS (…)` in `sql` answers yes.
@@ -337,8 +351,11 @@ impl Database {
     pub async fn environments(&self, project_id: ProjectId) -> Result<Vec<Environment>, DbError> {
         let project = project_id.to_string();
         self.read(move |conn| {
-            find(conn, sql::PROJECT, [&project], workload::project, "project")?;
-            rows(conn, sql::ENVIRONMENTS, [&project], workload::environment)
+            children(
+                conn,
+                |c| find(c, sql::PROJECT, [&project], workload::project, "project").map(drop),
+                |c| rows(c, sql::ENVIRONMENTS, [&project], workload::environment),
+            )
         })
         .await
     }
@@ -450,14 +467,11 @@ impl Database {
         let environment = environment_id.to_string();
         self.read(move |conn| {
             let decode = workload::environment;
-            find(
+            children(
                 conn,
-                sql::ENVIRONMENT,
-                [&environment],
-                decode,
-                "environment",
-            )?;
-            rows(conn, sql::APPS, [&environment], workload::app)
+                |c| find(c, sql::ENVIRONMENT, [&environment], decode, "environment").map(drop),
+                |c| rows(c, sql::APPS, [&environment], workload::app),
+            )
         })
         .await
     }
@@ -510,7 +524,7 @@ impl Database {
             let now = domain.created_at_unix_ms;
             change(conn, &actor, "domain.add", now, |tx| {
                 let app = app_id.to_string();
-                find(tx, sql::APP, [&app], workload::app, "app")?;
+                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
                 let hostname = domain.host.hostname().as_str();
                 let wildcard = domain.host.is_wildcard();
                 let taken = DbError::Duplicate { what: "domain" };
@@ -518,7 +532,7 @@ impl Database {
                 let id = domain.id.to_string();
                 let row = params![id, app, hostname, wildcard, now];
                 tx.execute(sql::INSERT_DOMAIN, row)?;
-                let target = domain.host.to_string();
+                let target = domain_target(&domain.host, &owner.name);
                 Ok((domain, target))
             })
         })
@@ -546,8 +560,11 @@ impl Database {
     pub async fn domains(&self, app_id: AppId) -> Result<Vec<Domain>, DbError> {
         let app = app_id.to_string();
         self.read(move |conn| {
-            find(conn, sql::APP, [&app], workload::app, "app")?;
-            rows(conn, sql::DOMAINS, [&app], workload::domain)
+            children(
+                conn,
+                |c| find(c, sql::APP, [&app], workload::app, "app").map(drop),
+                |c| rows(c, sql::DOMAINS, [&app], workload::domain),
+            )
         })
         .await
     }
@@ -564,8 +581,10 @@ impl Database {
             change(conn, &actor, "domain.remove", now, |tx| {
                 let key = id.to_string();
                 let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
+                let app = domain.app_id.to_string();
+                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
                 tx.execute(sql::DELETE_DOMAIN, [&key])?;
-                Ok(((), domain.host.to_string()))
+                Ok(((), domain_target(&domain.host, &owner.name)))
             })
         })
         .await

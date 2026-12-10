@@ -26,7 +26,10 @@ pub enum ParseDomainHostError {
 
 /// The host of an app domain: exactly one hostname, or every hostname one
 /// label under a base.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+///
+/// Domains sort by hostname, each hostname before the wildcard over it, as
+/// the database lists them.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum DomainHost {
     /// One hostname, such as `app.example.com`.
     Exact(Hostname),
@@ -49,6 +52,20 @@ impl DomainHost {
     #[must_use]
     pub const fn is_wildcard(&self) -> bool {
         matches!(self, Self::Wildcard(_))
+    }
+}
+
+impl Ord for DomainHost {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.hostname()
+            .cmp(other.hostname())
+            .then(self.is_wildcard().cmp(&other.is_wildcard()))
+    }
+}
+
+impl PartialOrd for DomainHost {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -152,6 +169,23 @@ mod tests {
         let wildcard = domain("*.example.com").unwrap();
         assert_ne!(exact, wildcard);
         assert_eq!(exact.hostname(), wildcard.hostname());
+    }
+
+    #[test]
+    fn sorts_by_hostname_with_each_wildcard_after_its_base() {
+        let mut hosts =
+            ["*.b.com", "b.com", "*.a.com", "a.b.com", "a.com"].map(|t| domain(t).unwrap());
+        hosts.sort();
+        assert_eq!(
+            hosts.map(|host| host.to_string()),
+            ["a.b.com", "a.com", "*.a.com", "b.com", "*.b.com"]
+        );
+        let exact = domain("a.com").unwrap();
+        assert_eq!(exact.cmp(&exact.clone()), std::cmp::Ordering::Equal);
+        assert_eq!(
+            exact.partial_cmp(&domain("*.a.com").unwrap()),
+            Some(std::cmp::Ordering::Less)
+        );
     }
 
     #[test]

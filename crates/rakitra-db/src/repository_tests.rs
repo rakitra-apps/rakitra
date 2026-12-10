@@ -637,9 +637,13 @@ async fn domains_are_added_read_listed_and_removed() {
     );
 
     let events = audit(&f.db).await;
-    assert_event(&events[4], "domain.add", "*.example.com");
-    assert_event(&events[5], "domain.add", "example.com");
-    assert_event(events.last().unwrap(), "domain.remove", "*.example.com");
+    assert_event(&events[4], "domain.add", "*.example.com (web)");
+    assert_event(&events[5], "domain.add", "example.com (web)");
+    assert_event(
+        events.last().unwrap(),
+        "domain.remove",
+        "*.example.com (web)",
+    );
 }
 
 #[tokio::test]
