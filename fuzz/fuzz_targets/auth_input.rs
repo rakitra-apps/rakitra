@@ -37,15 +37,16 @@ fuzz_target!(|data: &[u8]| {
     );
     // A recovery code reads the same in any ASCII case, and with dashes
     // between its characters or not.
-    let recovery = RecoveryHash::of(text);
+    let bytes = |hash: Option<RecoveryHash>| hash.map(|hash| *hash.as_bytes());
+    let recovery = bytes(RecoveryHash::of(text));
     if text.len() <= 32 {
-        assert_eq!(RecoveryHash::of(&text.to_ascii_lowercase()), recovery);
+        assert_eq!(bytes(RecoveryHash::of(&text.to_ascii_lowercase())), recovery);
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
-        assert_eq!(RecoveryHash::of(&undashed), recovery);
+        assert_eq!(bytes(RecoveryHash::of(&undashed)), recovery);
     }
-    let length = text.len();
+    // At least 12 characters, at most 1024 bytes.
     assert_eq!(
         NewPassword::new(SecretString::from(text.to_owned())).is_ok(),
-        (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&length)
+        text.chars().count() >= MIN_PASSWORD_LEN && text.len() <= MAX_PASSWORD_LEN
     );
 });

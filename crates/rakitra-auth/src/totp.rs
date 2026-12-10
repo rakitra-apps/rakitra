@@ -12,6 +12,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rakitra_core::failpoint;
 use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox, SecretString};
 use sha1::Sha1;
+use zeroize::Zeroizing;
 
 use crate::AuthError;
 use crate::base32::{RFC4648, encode};
@@ -78,11 +79,25 @@ impl TotpSecret {
     #[must_use]
     pub fn otpauth_uri(&self, issuer: &str, account: &str) -> SecretString {
         let issuer = percent_encode(issuer);
-        SecretString::from(format!(
-            "otpauth://totp/{issuer}:{}?secret={}&issuer={issuer}&algorithm=SHA1&digits=6&period=30",
-            percent_encode(account),
-            encode(self.0.expose_secret(), RFC4648)
-        ))
+        let account = percent_encode(account);
+        let secret = encode(self.0.expose_secret(), RFC4648);
+        let parts = [
+            "otpauth://totp/",
+            &issuer,
+            ":",
+            &account,
+            "?secret=",
+            &secret,
+            "&issuer=",
+            &issuer,
+            "&algorithm=SHA1&digits=6&period=30",
+        ];
+        // Sized up front, so the secret is never left in a freed buffer.
+        let mut uri = String::with_capacity(parts.iter().map(|part| part.len()).sum());
+        for part in parts {
+            uri.push_str(part);
+        }
+        SecretString::from(uri)
     }
 
     /// The step `code` is good for, if it is good now: for the step before
@@ -105,7 +120,7 @@ impl TotpSecret {
         let steps = [now.saturating_sub(1), now, now.saturating_add(1)];
         let mut matches = [Choice::FALSE; 3];
         for (step, matched) in steps.iter().zip(&mut matches) {
-            *matched = hotp(self.0.expose_secret(), *step)?.ct_eq(&code.0);
+            *matched = hotp(self.0.expose_secret(), *step)?.ct_eq(&*code.0);
         }
         Ok(steps
             .iter()
@@ -118,9 +133,10 @@ impl TotpSecret {
     }
 }
 
-/// A code as typed: exactly six ASCII digits.
-#[derive(Clone, PartialEq, Eq)]
-pub struct TotpCode([u8; TOTP_DIGITS]);
+/// A code as typed: exactly six ASCII digits, wiped on drop. It has no
+/// `==`: a code is only ever checked with [`TotpSecret::verify`], in
+/// constant time.
+pub struct TotpCode(Zeroizing<[u8; TOTP_DIGITS]>);
 
 impl fmt::Debug for TotpCode {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -133,14 +149,14 @@ impl FromStr for TotpCode {
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match <[u8; TOTP_DIGITS]>::try_from(text.as_bytes()) {
-            Ok(digits) if digits.iter().all(u8::is_ascii_digit) => Ok(Self(digits)),
+            Ok(digits) if digits.iter().all(u8::is_ascii_digit) => Ok(Self(Zeroizing::new(digits))),
             _ => Err(AuthError::MalformedTotpCode),
         }
     }
 }
 
-/// HOTP (RFC 4226) for `counter`, as six ASCII digits.
-fn hotp(key: &[u8], counter: u64) -> Result<[u8; TOTP_DIGITS], AuthError> {
+/// HOTP (RFC 4226) for `counter`, as six ASCII digits, wiped on drop.
+fn hotp(key: &[u8], counter: u64) -> Result<Zeroizing<[u8; TOTP_DIGITS]>, AuthError> {
     let mac = <Hmac<Sha1> as KeyInit>::new_from_slice(key);
     let mut mac = failpoint::inject("auth.hmac", mac, || hmac::digest::InvalidLength)
         .map_err(|_| AuthError::Hmac)?;
@@ -158,7 +174,7 @@ fn hotp(key: &[u8], counter: u64) -> Result<[u8; TOTP_DIGITS], AuthError> {
         })
         & 0x7fff_ffff;
     let mut code = value.wrapping_rem(MODULUS);
-    let mut digits = [b'0'; TOTP_DIGITS];
+    let mut digits = Zeroizing::new([b'0'; TOTP_DIGITS]);
     for digit in digits.iter_mut().rev() {
         // A remainder by 10 always fits a digit.
         *digit = b'0'.wrapping_add(u8::try_from(code.wrapping_rem(10)).unwrap_or_default());
@@ -209,7 +225,7 @@ mod tests {
         ];
         for (counter, want) in (0_u64..).zip(expected) {
             assert_eq!(
-                hotp(RFC_SECRET, counter).unwrap(),
+                hotp(RFC_SECRET, counter).unwrap().as_slice(),
                 want.as_bytes(),
                 "{counter}"
             );
@@ -274,8 +290,8 @@ mod tests {
 
     #[test]
     fn a_code_is_exactly_six_ascii_digits() {
-        assert_eq!(code("000000"), "000000".parse().unwrap());
-        assert!("999999".parse::<TotpCode>().is_ok());
+        assert_eq!(*code("000000").0, *b"000000");
+        assert_eq!(*code("999999").0, *b"999999");
         for bad in [
             "",
             "12345",

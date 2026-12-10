@@ -8,6 +8,7 @@
 //! Rakitra can never make a verification take more memory or time.
 
 use std::fmt;
+use std::sync::{Mutex, PoisonError};
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use ctutils::CtEq;
@@ -18,7 +19,7 @@ use zeroize::Zeroizing;
 use crate::AuthError;
 use crate::random::fill_random;
 
-/// The fewest bytes a new password has.
+/// The fewest characters (Unicode scalar values) a new password has.
 pub const MIN_PASSWORD_LEN: usize = 12;
 
 /// The most bytes a password has: plenty for a passphrase, and a bound on
@@ -46,9 +47,10 @@ const T_COST: u32 = 3;
 /// Version 1's lanes: rakitrad has one CPU to spare.
 const P_COST: u32 = 1;
 
-/// A new password, checked: from [`MIN_PASSWORD_LEN`] to
-/// [`MAX_PASSWORD_LEN`] bytes of UTF-8. No other rule: length is what makes
-/// a password hard to guess (NIST SP 800-63B).
+/// A new password, checked: at least [`MIN_PASSWORD_LEN`] characters and at
+/// most [`MAX_PASSWORD_LEN`] bytes of UTF-8. No other rule: length is what
+/// makes a password hard to guess (NIST SP 800-63B, which counts
+/// characters). It is hashed as typed, without Unicode normalization.
 #[derive(Debug)]
 pub struct NewPassword(SecretString);
 
@@ -59,13 +61,13 @@ impl NewPassword {
     ///
     /// [`AuthError::PasswordTooShort`] or [`AuthError::PasswordTooLong`].
     pub fn new(password: SecretString) -> Result<Self, AuthError> {
-        let len = password.expose_secret().len();
-        if len < MIN_PASSWORD_LEN {
+        let text = password.expose_secret();
+        if text.chars().count() < MIN_PASSWORD_LEN {
             return Err(AuthError::PasswordTooShort {
                 min: MIN_PASSWORD_LEN,
             });
         }
-        if len > MAX_PASSWORD_LEN {
+        if text.len() > MAX_PASSWORD_LEN {
             return Err(AuthError::PasswordTooLong {
                 max: MAX_PASSWORD_LEN,
             });
@@ -75,7 +77,10 @@ impl NewPassword {
 }
 
 /// A stored password hash: version 1, salt and Argon2id tag.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// It has no `==`: a hash is only ever checked with [`Self::verify`], in
+/// constant time.
+#[derive(Clone)]
 pub struct PasswordHash([u8; PASSWORD_HASH_LEN]);
 
 impl fmt::Debug for PasswordHash {
@@ -148,8 +153,14 @@ impl PasswordHash {
     }
 }
 
-/// Argon2id with version 1's parameters, into `tag`.
+/// Held while Argon2id runs: one hash at a time in the whole process, so
+/// its 12 MiB are taken once however many sign-ins arrive together.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Argon2id with version 1's parameters, into `tag`, one call at a time.
 fn argon2id(password: &[u8], salt: &[u8], tag: &mut [u8]) -> Result<(), AuthError> {
+    // A panic while hashing leaves nothing half done to protect.
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let hashed = Params::new(M_COST_KIB, T_COST, P_COST, Some(TAG_LEN)).and_then(|params| {
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
             .hash_password_into(password, salt, tag)
@@ -185,6 +196,7 @@ mod tests {
             at(11),
             Err(AuthError::PasswordTooShort { min: 12 })
         ));
+        let chars = |text: &str| NewPassword::new(secret(text));
         assert!(at(12).is_ok());
         assert!(at(1024).is_ok());
         assert!(matches!(
@@ -195,9 +207,21 @@ mod tests {
             NewPassword::new(secret("")),
             Err(AuthError::PasswordTooShort { .. })
         ));
-        // Bytes, not characters: four 3-byte characters are 12 bytes.
-        assert!(NewPassword::new(secret("ááá€€€€")).is_ok());
-        assert!(NewPassword::new(secret("€€€")).is_err());
+        // The minimum counts characters, the maximum bytes.
+        assert!(matches!(
+            chars("€€€€"),
+            Err(AuthError::PasswordTooShort { .. })
+        ));
+        assert!(matches!(
+            chars("密码密码密码密码密码密"),
+            Err(AuthError::PasswordTooShort { .. })
+        ));
+        assert!(chars("密码密码密码密码密码密码").is_ok());
+        assert!(chars(&"€".repeat(341)).is_ok());
+        assert!(matches!(
+            chars(&"€".repeat(342)),
+            Err(AuthError::PasswordTooLong { .. })
+        ));
     }
 
     #[test]
@@ -222,7 +246,7 @@ mod tests {
         let one = PasswordHash::new(&password).unwrap();
         let two = PasswordHash::new(&password).unwrap();
 
-        assert_ne!(one, two);
+        assert_ne!(one.as_bytes(), two.as_bytes());
         assert_eq!(one.as_bytes()[0], 1);
         assert!(two.verify(&secret("the same password")).unwrap());
     }
@@ -247,7 +271,7 @@ mod tests {
 
         let read = PasswordHash::from_bytes(hash.as_bytes()).unwrap();
 
-        assert_eq!(read, hash);
+        assert_eq!(read.as_bytes(), hash.as_bytes());
         assert!(read.verify(&secret("stored and read back")).unwrap());
         let mut other = hash.as_bytes().to_vec();
         other[0] = 2;
@@ -265,7 +289,12 @@ mod tests {
         let dummy = PasswordHash::dummy();
 
         assert_eq!(dummy.as_bytes().len(), PASSWORD_HASH_LEN);
-        assert_eq!(PasswordHash::from_bytes(dummy.as_bytes()).unwrap(), dummy);
+        assert_eq!(
+            PasswordHash::from_bytes(dummy.as_bytes())
+                .unwrap()
+                .as_bytes(),
+            dummy.as_bytes()
+        );
         for guess in ["", "password1234", "dummy"] {
             assert!(!dummy.verify(&secret(guess)).unwrap(), "{guess:?}");
         }

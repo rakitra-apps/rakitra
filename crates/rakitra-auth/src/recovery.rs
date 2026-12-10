@@ -9,7 +9,7 @@
 
 use std::fmt;
 
-use ctutils::{Choice, CtEq};
+use ctutils::{Choice, CtAssign, CtEq};
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -48,7 +48,10 @@ impl RecoveryCode {
 }
 
 /// The stored SHA-256 hash of a code.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// It has no `==`: a hash is only ever looked for with [`Self::find_in`],
+/// in constant time.
+#[derive(Clone)]
 pub struct RecoveryHash([u8; 32]);
 
 impl fmt::Debug for RecoveryHash {
@@ -72,7 +75,9 @@ impl RecoveryHash {
                 b'I' | b'L' => b'1',
                 other => other,
             };
-            if !CROCKFORD.contains(&byte) {
+            // Never past the 16 characters it was sized for: a longer input
+            // is no code, and a grown buffer would leave a copy behind.
+            if !CROCKFORD.contains(&byte) || canonical.len() == CODE_CHARS {
                 return None;
             }
             canonical.push(char::from(byte));
@@ -96,14 +101,14 @@ impl RecoveryHash {
     /// them in constant time.
     #[must_use]
     pub fn find_in(&self, stored: &[Self]) -> Option<usize> {
-        let mut found = None;
+        let mut found = 0_usize;
+        let mut any = Choice::FALSE;
         for (index, hash) in stored.iter().enumerate() {
-            let matched: Choice = hash.0.ct_eq(&self.0);
-            if matched.to_bool() {
-                found = Some(index);
-            }
+            let matched = hash.0.ct_eq(&self.0);
+            found.ct_assign(&index, matched);
+            any |= matched;
         }
-        found
+        any.to_bool().then_some(found)
     }
 }
 
@@ -118,7 +123,7 @@ pub fn generate_recovery_codes() -> Result<Vec<(RecoveryCode, RecoveryHash)>, Au
     for _ in 0..RECOVERY_CODE_COUNT {
         let mut bytes = Zeroizing::new([0_u8; CODE_BYTES]);
         fill_random(bytes.as_mut_slice())?;
-        let plain = Zeroizing::new(encode(bytes.as_slice(), CROCKFORD));
+        let plain = encode(bytes.as_slice(), CROCKFORD);
         let mut shown = String::with_capacity(CODE_CHARS.saturating_add(3));
         for (index, character) in plain.chars().enumerate() {
             if index != 0 && index.is_multiple_of(4) {
@@ -152,7 +157,10 @@ mod tests {
                     .all(|group| group.len() == 4 && group.bytes().all(|b| CROCKFORD.contains(&b))),
                 "{index}"
             );
-            assert_eq!(RecoveryHash::of(shown).as_ref(), Some(hash));
+            assert_eq!(
+                RecoveryHash::of(shown).map(|typed| *typed.as_bytes()),
+                Some(*hash.as_bytes())
+            );
             assert_eq!(
                 RecoveryHash::of(shown).unwrap().find_in(&hashes),
                 Some(index)
