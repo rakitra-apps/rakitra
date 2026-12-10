@@ -339,6 +339,7 @@ pub(crate) mod tests {
         settings: Settings,
         routes: impl FnOnce(rakitra_db::Database) -> Router,
     ) -> Running {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("api.sock");
         let database = rakitra_db::Database::open(&dir.path().join("data")).unwrap();
@@ -443,6 +444,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_client_that_closes_its_write_side_is_still_answered() {
+        rakitra_testkit::log::init();
         let (mut client, server) = UnixStream::pair().unwrap();
         // The request and the end of the client's writes are both waiting
         // before the server reads anything, so it sees them in one read.
@@ -475,6 +477,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_head_cut_short_by_the_clients_eof_ends_the_connection() {
+        rakitra_testkit::log::init();
         let (mut client, server) = UnixStream::pair().unwrap();
         client
             .write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\n")

@@ -176,6 +176,7 @@ mod tests {
     }
 
     fn start_with(settings: Settings) -> Running {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("helper.sock");
         let listener = UnixListener::bind(&path).unwrap();
