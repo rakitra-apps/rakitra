@@ -308,11 +308,13 @@ pub(crate) mod tests {
     }
 
     /// Gives `data` one byte at a time, each after a read cut short by a
-    /// signal; then the end, or an error when `fails`.
+    /// signal; then the end, or an error when `fails`. Reading on after
+    /// that error is a bug, and panics rather than loop for ever.
     struct Interrupted {
         data: Vec<u8>,
         cut: bool,
         fails: bool,
+        failed: bool,
     }
 
     impl Interrupted {
@@ -321,17 +323,20 @@ pub(crate) mod tests {
                 data,
                 cut: false,
                 fails,
+                failed: false,
             }
         }
     }
 
     impl Read for Interrupted {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            assert!(!self.failed, "read again after a failed read");
             self.cut = !self.cut;
             if self.cut {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             if self.data.is_empty() && self.fails {
+                self.failed = true;
                 return Err(io::Error::other("disk gone"));
             }
             if self.data.is_empty() || buf.is_empty() {

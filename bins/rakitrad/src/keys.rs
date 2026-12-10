@@ -50,6 +50,9 @@ const O_NOFOLLOW: i32 = 0o400_000;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 const O_NOFOLLOW: i32 = 0o100_000;
 
+/// How a key file is opened: without waiting, and never through a link.
+const OPEN_FLAGS: i32 = O_NONBLOCK | O_NOFOLLOW;
+
 #[cfg(not(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
@@ -219,7 +222,7 @@ fn check_file(path: &Path, meta: &Metadata, owner: u32, systemd: bool) -> anyhow
 fn open(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .read(true)
-        .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+        .custom_flags(OPEN_FLAGS)
         .open(path)
 }
 
