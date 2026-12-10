@@ -343,7 +343,10 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           # A pull request into main is a release: entries move into a version.
-          RELEASE: ${{ github.base_ref == 'main' && '--release' || '' }}
+          # So is main merged back into develop (docs/dev/gitflow.md#rilis),
+          # which brings the version section that release added; only main of
+          # this repository counts, not a fork's branch that is called main.
+          RELEASE: ${{ (github.base_ref == 'main' || (github.head_ref == 'main' && github.event.pull_request.head.repo.full_name == github.repository)) && '--release' || '' }}
         run: |
           just base="$BASE" commits
           cargo xtask changelog "$BASE" $RELEASE
