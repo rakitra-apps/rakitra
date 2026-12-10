@@ -226,6 +226,15 @@ impl FromStr for WildcardHost {
             .strip_prefix("*.")
             .ok_or(ParseWildcardError::NotWildcard)?;
         let base: Hostname = base.parse().map_err(ParseWildcardError::Base)?;
+        Self::try_from(base)
+    }
+}
+
+impl TryFrom<Hostname> for WildcardHost {
+    type Error = ParseWildcardError;
+
+    /// Puts `*.` in front of `base`, which must leave room for it.
+    fn try_from(base: Hostname) -> Result<Self, Self::Error> {
         // `*.` takes two of the 253 characters.
         if base.as_str().len() > MAX_LEN.saturating_sub(2) {
             return Err(ParseWildcardError::TooLong);
@@ -547,6 +556,24 @@ mod tests {
         assert_eq!(
             wildcard(&format!("*.{}", of_length(254))),
             Err(ParseWildcardError::Base(ParseHostnameError::TooLong))
+        );
+    }
+
+    #[test]
+    fn wildcard_from_a_base_leaves_room_for_the_star() {
+        let base = host(&of_length(251)).unwrap();
+        let name = WildcardHost::try_from(base.clone()).unwrap();
+        assert_eq!(name.base(), &base);
+        assert_eq!(name.to_string().len(), 253);
+        let base = host(&of_length(252)).unwrap();
+        assert_eq!(
+            WildcardHost::try_from(base),
+            Err(ParseWildcardError::TooLong)
+        );
+        let base = host("example.com").unwrap();
+        assert_eq!(
+            WildcardHost::try_from(base).unwrap(),
+            wildcard("*.example.com").unwrap()
         );
     }
 

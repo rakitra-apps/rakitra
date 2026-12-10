@@ -73,6 +73,26 @@ pub enum DbError {
         /// The rule it broke.
         rule: &'static str,
     },
+    /// The row an operation names does not exist.
+    #[error("{what} not found")]
+    NotFound {
+        /// What was looked for, such as "project".
+        what: &'static str,
+    },
+    /// A name or host that must be unique is already taken.
+    #[error("{what} already exists")]
+    Duplicate {
+        /// What is taken, such as "project name".
+        what: &'static str,
+    },
+    /// A row cannot be deleted while other rows still belong to it.
+    #[error("{what} still has {by}")]
+    InUse {
+        /// What was to be deleted, such as "project".
+        what: &'static str,
+        /// What still belongs to it, such as "environments".
+        by: &'static str,
+    },
     /// A stored row does not decode, so the file was changed outside Rakitra.
     #[error("stored {what} does not decode; the database was changed outside Rakitra")]
     Corrupt {

@@ -9,6 +9,8 @@
 //! - The schema comes from forward-only migrations embedded in the binary.
 //! - `audit_log` is append-only, enforced by triggers in the database.
 //! - SQL is a fixed set of statements with bound parameters only.
+//! - Every change to servers, projects, environments, apps and domains is
+//!   stored in one transaction with the audit event that records it.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
@@ -19,14 +21,20 @@ mod error;
 mod files;
 mod migrate;
 mod model;
+mod repository;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod repository_tests;
 #[cfg(test)]
 mod schema_tests;
 mod sql;
+mod workload;
 
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use error::DbError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
-    AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN, NewAuditEvent,
-    SettingKey,
+    Actor, AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN,
+    NewAuditEvent, SettingKey,
 };
+pub use workload::{App, Domain, Environment, NewApp, Project, Server, ServerRole};

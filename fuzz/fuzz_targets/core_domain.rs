@@ -1,6 +1,6 @@
 //! Parses arbitrary text as every domain value type. Whatever parses must
 //! have one spelling: names, paths, ports and quotas print back as the
-//! text they came from, and hostnames and memory sizes, which have a
+//! text they came from, and hostnames, domains and memory sizes, which have a
 //! canonical form, parse again to the same value.
 
 #![no_main]
@@ -9,8 +9,8 @@ use std::path::Component;
 
 use libfuzzer_sys::fuzz_target;
 use rakitra_core::{
-    AppName, AppPort, CpuQuota, EnvVarName, EnvironmentName, Hostname, MemorySize, ProjectName,
-    ReleasePath, ServerName, WildcardHost,
+    AppName, AppPort, CpuQuota, DomainHost, EnvVarName, EnvironmentName, Hostname, MemorySize,
+    ProjectName, ReleasePath, ServerName, WildcardHost,
 };
 
 /// Asserts that `text` parses as `T` only when it prints back unchanged.
@@ -28,6 +28,9 @@ fuzz_target!(|text: &str| {
     exact::<EnvVarName>(text);
     exact::<AppPort>(text);
     exact::<CpuQuota>(text);
+    if let Ok(quota) = text.parse::<CpuQuota>() {
+        assert_eq!(CpuQuota::try_from(quota.percent()), Ok(quota));
+    }
     exact::<ReleasePath>(text);
     if let Ok(path) = text.parse::<ReleasePath>() {
         assert!(path.as_path().components().all(|c| matches!(c, Component::Normal(_))));
@@ -41,7 +44,16 @@ fuzz_target!(|text: &str| {
         assert!(wildcard.to_string().len() <= 253);
         assert_eq!(wildcard.to_string().parse::<WildcardHost>().ok(), Some(wildcard));
     }
+    if let Ok(domain) = text.parse::<DomainHost>() {
+        assert_eq!(domain.is_wildcard(), text.starts_with("*."));
+        assert_eq!(domain.to_string().parse::<DomainHost>().ok(), Some(domain.clone()));
+        if let DomainHost::Wildcard(wildcard) = &domain {
+            let base = wildcard.base().clone();
+            assert_eq!(WildcardHost::try_from(base).ok().as_ref(), Some(wildcard));
+        }
+    }
     if let Ok(size) = text.parse::<MemorySize>() {
+        assert_eq!(MemorySize::try_from(size.bytes()), Ok(size));
         assert!((MemorySize::MIN..=MemorySize::MAX).contains(&size));
         assert_eq!(size.to_string().parse::<MemorySize>().ok(), Some(size));
     }

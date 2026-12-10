@@ -52,6 +52,7 @@ Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, 
 **Wildcard**
 - Hanya `*.` diikuti hostname yang valid, misalnya `*.example.com`. `*` mewakili tepat satu label dan hanya di posisi paling kiri. `*.*.example.com`, `app.*.example.com`, dan `*.com` ditolak.
 - Wildcard butuh challenge DNS-01. Syarat itu dicek saat domain ditambahkan, bukan saat nama di-parse.
+- Domain app ditulis sebagai hostname atau wildcard. Teks yang diawali `*.` dibaca sebagai wildcard, selain itu sebagai hostname. `example.com` dan `*.example.com` adalah dua domain yang berbeda dan boleh dipakai bersamaan.
 
 **Port app**
 - Port yang dialokasikan Rakitra untuk app di `127.0.0.1` selalu di rentang 20000–29999 ([runtime](02-runtime.md#native-systemd-atau-openrc)).
