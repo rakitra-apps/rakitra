@@ -197,17 +197,7 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
         .context("opening the database")?
         .with_context(|| format!("opening the database in {}", config.data_dir.display()))?;
     retention::report_backup_problems(database.backup_problems());
-    let retaining = tokio::spawn(retention::keep(
-        database.clone(),
-        config.audit_retention,
-        || retention::wait(retention::PERIOD),
-    ));
     let served = serve(config, uid, database.clone(), ready, shutdown).await;
-    // A purge already handed to the writer still finishes; close waits.
-    // The task's only outcome is this cancellation, so there is nothing to
-    // report from it.
-    retaining.abort();
-    let _ = retaining.await;
     let closed = database.close().await.context("closing the database");
     // The first failure is the one to report; a failed close after a
     // failed serve is logged so it is not lost.
@@ -227,7 +217,9 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
     }
 }
 
-/// Sets up the socket and serves the API on it until `shutdown` completes.
+/// Sets up the socket and, once it is bound, keeps the audit log within
+/// its retention and serves the API on it until `shutdown` completes. A
+/// start that fails before that never purges.
 async fn serve(
     config: &Config,
     uid: u32,
@@ -239,6 +231,14 @@ async fn serve(
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
     ready();
+    let retaining = tokio::spawn(retention::keep(
+        database.clone(),
+        config.audit_retention,
+        || async {
+            tokio::time::sleep(retention::PERIOD).await;
+            true
+        },
+    ));
     let settings = server::Settings {
         allowed_uids: vec![uid, ROOT_UID],
         max_connections: MAX_CONNECTIONS,
@@ -253,6 +253,11 @@ async fn serve(
         shutdown,
     )
     .await;
+    // A purge already handed to the writer still finishes; closing the
+    // database waits for it. Cancelling is the task's only way to end, so
+    // its outcome holds nothing to report.
+    retaining.abort();
+    let _ = retaining.await;
     bound.close()
 }
 
@@ -555,6 +560,11 @@ mod tests {
     #[tokio::test]
     async fn run_until_closes_the_database_when_the_socket_fails() {
         let (_parent, config) = fixture();
+        let database = Database::open(&config.data_dir).unwrap();
+        let event =
+            rakitra_db::NewAuditEvent::new("owner", "settings.update", None, "socket").unwrap();
+        database.append_audit_at(event, 0).await.unwrap();
+        database.close().await.unwrap();
         fs::create_dir(config.socket_dir.as_path()).unwrap();
         fs::set_permissions(
             config.socket_dir.as_path(),
@@ -572,11 +582,12 @@ mod tests {
                 .ends_with("only rakitrad may use it (0700)"),
             "{error}"
         );
-        Database::open(&config.data_dir)
-            .unwrap()
-            .close()
-            .await
-            .unwrap();
+        let database = Database::open(&config.data_dir).unwrap();
+        let events = database.audit_events(0, 10).await.unwrap();
+        database.close().await.unwrap();
+        // A start that failed never purged.
+        let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
+        assert_eq!(actions, ["settings.update"]);
     }
 
     #[test]

@@ -31,12 +31,6 @@ where
     }
 }
 
-/// Waits `period`; the next purge is always due.
-pub(crate) async fn wait(period: Duration) -> bool {
-    tokio::time::sleep(period).await;
-    true
-}
-
 /// One purge, logged, followed by a look at the oldest event left.
 async fn purge(database: &Database, retention: AuditRetention) {
     match database.purge_audit(retention).await {
@@ -44,13 +38,13 @@ async fn purge(database: &Database, retention: AuditRetention) {
         Ok(removed) => info!(removed, %retention, "removed audit events past their retention"),
         Err(error) => warn!(
             error = chain(&error),
-            "audit retention failed; the events stay until the next run"
+            "audit retention stopped on an error; batches already done stay done, the rest waits for the next run"
         ),
     }
     match database.audit_events(0, 1).await {
         Ok(oldest) => {
             if let Some(event) = oldest.first()
-                && event.at_unix_ms > now_unix_ms().saturating_add(FUTURE_SLACK_MS)
+                && dated_in_future(event.at_unix_ms, now_unix_ms())
             {
                 warn!(
                     seq = event.seq,
@@ -64,6 +58,12 @@ async fn purge(database: &Database, retention: AuditRetention) {
             "reading the oldest audit event failed"
         ),
     }
+}
+
+/// Whether an event at `at_unix_ms` is dated further ahead of `now` than
+/// clock skew explains.
+fn dated_in_future(at_unix_ms: i64, now: i64) -> bool {
+    at_unix_ms > now.saturating_add(FUTURE_SLACK_MS)
 }
 
 /// Logs each problem met removing old pre-migration copies
@@ -128,9 +128,13 @@ mod tests {
         database.append_audit_at(event, at_unix_ms).await.unwrap();
     }
 
+    /// One turn; asking `next` again after it said stop fails the test.
     async fn once(database: &Database) {
-        keep(database.clone(), AuditRetention::default(), || async {
-            false
+        let mut asked = false;
+        keep(database.clone(), AuditRetention::default(), move || {
+            assert!(!asked, "asked for another turn after being told to stop");
+            asked = true;
+            async { false }
         })
         .await;
     }
@@ -211,6 +215,10 @@ mod tests {
 
         keep(f.database.clone(), AuditRetention::default(), || {
             turns += 1;
+            assert!(
+                turns <= 3,
+                "asked for another turn after being told to stop"
+            );
             let again = turns < 3;
             async move { again }
         })
@@ -219,7 +227,7 @@ mod tests {
         assert_eq!(turns, 3);
         let text = log.text();
         assert_eq!(
-            text.matches("audit retention failed; the events stay until the next run error=\"the database writer has stopped\"").count(),
+            text.matches("audit retention stopped on an error; batches already done stay done, the rest waits for the next run error=\"the database writer has stopped\"").count(),
             3,
             "{text}"
         );
@@ -231,14 +239,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn waiting_says_the_next_purge_is_due() {
-        assert!(wait(Duration::ZERO).await);
-    }
-
     #[test]
-    fn the_period_is_a_day() {
-        assert_eq!(PERIOD.as_secs(), 86_400);
+    fn only_more_than_a_day_ahead_counts_as_the_future() {
+        let now = 1_000 * DAY_MS;
+        assert!(!dated_in_future(now, now));
+        assert!(!dated_in_future(now + DAY_MS, now));
+        assert!(dated_in_future(now + DAY_MS + 1, now));
+        assert!(!dated_in_future(i64::MAX, i64::MAX));
+        assert!(dated_in_future(i64::MIN + DAY_MS + 1, i64::MIN));
     }
 
     #[test]
