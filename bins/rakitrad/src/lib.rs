@@ -41,6 +41,7 @@ mod socket;
 #[cfg(all(feature = "fuzzing", not(debug_assertions)))]
 compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
 
+use keys::KeyDir;
 use socket::{ROOT_UID, SocketDir};
 
 /// Where the database lives unless `--data-dir` says otherwise.
@@ -84,7 +85,7 @@ struct Config {
     /// How long the audit log keeps an event.
     audit_retention: AuditRetention,
     /// The directory that holds `master-<id>.key`.
-    key_dir: PathBuf,
+    key_dir: KeyDir,
 }
 
 fn command() -> Command {
@@ -120,17 +121,10 @@ fn command() -> Command {
                 .long("key-dir")
                 .value_name("DIR")
                 .help(
-                    "directory of master-<id>.key files: absolute; \
+                    "directory of master-<id>.key files: absolute, without . or ..; \
                      defaults to $CREDENTIALS_DIRECTORY, set by systemd's LoadCredentialEncrypted=",
                 )
-                .value_parser(|text: &str| {
-                    let path = PathBuf::from(text);
-                    if path.is_absolute() {
-                        Ok(path)
-                    } else {
-                        Err("must be an absolute path")
-                    }
-                }),
+                .value_parser(|text: &str| KeyDir::given(Path::new(text))),
         )
 }
 
@@ -149,11 +143,10 @@ where
 {
     let matches =
         command().try_get_matches_from(std::iter::once(OsString::from("rakitrad")).chain(args))?;
-    let key_dir = match matches.get_one::<PathBuf>("key-dir") {
+    let key_dir = match matches.get_one::<KeyDir>("key-dir") {
         Some(dir) => dir.clone(),
         None => credentials
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
+            .and_then(|dir| KeyDir::systemd(Path::new(&dir)).ok())
             .ok_or_else(|| {
                 command().error(
                     ErrorKind::MissingRequiredArgument,
@@ -165,7 +158,7 @@ where
     Ok(config_from(&matches, key_dir))
 }
 
-fn config_from(matches: &ArgMatches, key_dir: PathBuf) -> Config {
+fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
     // clap guarantees all three: each has a default.
     let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
     let socket_dir = matches.get_one::<SocketDir>("socket-dir").cloned();
@@ -250,7 +243,7 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
         .context("opening the database")?
         .with_context(|| format!("opening the database in {}", config.data_dir.display()))?;
     retention::report_backup_problems(database.backup_problems());
-    let served = match keys::check_in_use(&database, &keyring, &config.key_dir).await {
+    let served = match keys::check_in_use(&database, &keyring, config.key_dir.path()).await {
         Ok(()) => serve(config, uid, database.clone(), keyring, ready, shutdown).await,
         Err(error) => Err(error),
     };
@@ -319,13 +312,25 @@ async fn serve(
     // finishes; closing the database waits for it. A batch is one
     // transaction, so a rotation cut short leaves no row half done, and the
     // next start goes on with the rest. Retention only ends when cancelled,
-    // and a rotation has logged its own outcome, so neither join holds
-    // anything to report.
+    // and a rotation logs its own outcome, so only a panic is left to report.
     retaining.abort();
-    let _ = retaining.await;
+    log_panic("audit retention", retaining.await);
     resealing.abort();
-    let _ = resealing.await;
+    log_panic("re-sealing env vars", resealing.await);
     bound.close()
+}
+
+/// Logs a background task that panicked: its own log never says so. A
+/// task cancelled or finished needs nothing.
+fn log_panic(task: &str, joined: Result<(), tokio::task::JoinError>) {
+    if let Err(error) = joined
+        && error.is_panic()
+    {
+        warn!(
+            task,
+            "a background task panicked; the next start runs it again"
+        );
+    }
 }
 
 /// The whole program: parse arguments, set up logging, run.
@@ -381,6 +386,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::keys::tests::{given, key_dir};
     use crate::server::tests::{PATIENCE, get, own_uid};
 
     fn nothing() -> Ready {
@@ -412,7 +418,7 @@ mod tests {
             data_dir: parent.path().join("data"),
             socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
             audit_retention: AuditRetention::default(),
-            key_dir: crate::keys::tests::key_dir(parent.path(), &[1]),
+            key_dir: given(&key_dir(parent.path(), &[1])),
         };
         (parent, config)
     }
@@ -427,7 +433,7 @@ mod tests {
                 data_dir: PathBuf::from("/var/lib/rakitra"),
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
                 audit_retention: AuditRetention::default(),
-                key_dir: PathBuf::from(CREDENTIALS),
+                key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
             }
         );
         assert_eq!(config.audit_retention.days(), 365);
@@ -490,9 +496,12 @@ mod tests {
         let given = parse(args(&["--key-dir", "/srv/keys"])).unwrap();
         let alone = parse_args(args(&["--key-dir=/srv/keys"]), None).unwrap();
 
-        assert_eq!(given.key_dir, Path::new("/srv/keys"));
-        assert_eq!(alone.key_dir, Path::new("/srv/keys"));
-        for value in ["keys", "", "./keys"] {
+        assert_eq!(
+            given.key_dir,
+            KeyDir::given(Path::new("/srv/keys")).unwrap()
+        );
+        assert_eq!(alone.key_dir, given.key_dir);
+        for value in ["keys", "", "./keys", "/srv/../keys", "/"] {
             let error = parse(args(&[&format!("--key-dir={value}")])).unwrap_err();
             assert_eq!(
                 error.kind(),
@@ -502,12 +511,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn only_a_background_task_that_panicked_is_logged() {
+        let log = rakitra_testkit::log::capture();
+        let panicked = tokio::spawn(async { panic!("injected") }).await;
+        let pending = tokio::spawn(std::future::pending::<()>());
+        pending.abort();
+        let cancelled = pending.await;
+
+        log_panic("first", panicked);
+        log_panic("second", cancelled);
+        log_panic("third", Ok(()));
+
+        let text = log.text();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("a background task panicked"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains("first"), "{text}");
+    }
+
     #[test]
     fn no_key_dir_at_all_is_a_usage_error() {
         for credentials in [
             None,
             Some(OsString::from("relative")),
             Some(OsString::new()),
+            Some(OsString::from("/run/../credentials")),
         ] {
             let error = parse_args(args(&[]), credentials.clone()).unwrap_err();
 
@@ -661,9 +692,10 @@ mod tests {
     #[tokio::test]
     async fn run_until_refuses_to_start_without_a_key_before_touching_anything() {
         let (parent, mut config) = fixture();
-        config.key_dir = parent.path().join("no-keys");
-        fs::create_dir(&config.key_dir).unwrap();
-        fs::set_permissions(&config.key_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let empty = parent.path().join("no-keys");
+        fs::create_dir(&empty).unwrap();
+        fs::set_permissions(&empty, fs::Permissions::from_mode(0o700)).unwrap();
+        config.key_dir = given(&empty);
 
         let error = run_until(&config, own_uid(), nothing(), now())
             .await
@@ -770,7 +802,7 @@ mod tests {
         let (_parent, config) = fixture();
         // A relative data directory fails before anything could serve.
         let socket = format!("--socket-dir={}", config.socket_dir.as_path().display());
-        let keys = format!("--key-dir={}", config.key_dir.display());
+        let keys = format!("--key-dir={}", config.key_dir.path().display());
 
         assert_eq!(
             main_with_args(args(&["--data-dir=relative", &socket, &keys])),

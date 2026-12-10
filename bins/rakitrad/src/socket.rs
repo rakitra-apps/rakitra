@@ -165,7 +165,7 @@ pub(crate) fn prepare_dir(dir: &SocketDir, owner: u32) -> Result<()> {
     let dir = dir.as_path();
     for ancestor in dir.ancestors().skip(1) {
         let meta = fs::symlink_metadata(ancestor).with_context(failed("reading", ancestor))?;
-        check_ancestor(ancestor, &meta, owner)?;
+        check_ancestor(ancestor, &meta, owner, "socket directory")?;
     }
     // mkdir never follows a symlink: one in the way is "already exists",
     // and the check below then refuses it.
@@ -178,22 +178,23 @@ pub(crate) fn prepare_dir(dir: &SocketDir, owner: u32) -> Result<()> {
     check_socket_dir(dir, &meta, owner)
 }
 
-/// A directory above the socket directory must be one nobody else can change.
-fn check_ancestor(path: &Path, meta: &Metadata, owner: u32) -> Result<()> {
+/// A directory above the `of` (the socket or the key directory) must be
+/// one nobody else can change.
+pub(crate) fn check_ancestor(path: &Path, meta: &Metadata, owner: u32, of: &str) -> Result<()> {
     ensure!(
         meta.file_type().is_dir(),
-        "{} is not a directory; the path to the socket directory must not contain links",
+        "{} is not a directory; the path to the {of} must not contain links",
         path.display()
     );
     ensure!(
         meta.uid() == ROOT_UID || meta.uid() == owner,
-        "{} belongs to uid {}; every directory above the socket directory must belong to root or rakitrad",
+        "{} belongs to uid {}; every directory above the {of} must belong to root or rakitrad",
         path.display(),
         meta.uid()
     );
     ensure!(
         meta.mode() & SHARED_WRITE == 0 || meta.mode() & STICKY != 0,
-        "{} is writable by group or others; every directory above the socket directory must be changeable by its owner only",
+        "{} is writable by group or others; every directory above the {of} must be changeable by its owner only",
         path.display()
     );
     Ok(())
@@ -488,7 +489,12 @@ mod tests {
         let (parent, _) = fixture();
         let meta = fs::symlink_metadata(parent.path()).unwrap();
 
-        let text = message(check_ancestor(parent.path(), &meta, stranger()));
+        let text = message(check_ancestor(
+            parent.path(),
+            &meta,
+            stranger(),
+            "socket directory",
+        ));
 
         assert!(
             text.ends_with(&format!(
@@ -500,7 +506,7 @@ mod tests {
         // Root's directories are fine whoever rakitrad is.
         let root = fs::symlink_metadata("/").unwrap();
         assert_eq!(root.uid(), ROOT_UID);
-        check_ancestor(Path::new("/"), &root, stranger()).unwrap();
+        check_ancestor(Path::new("/"), &root, stranger(), "socket directory").unwrap();
     }
 
     #[test]

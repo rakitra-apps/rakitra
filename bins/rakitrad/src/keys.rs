@@ -5,26 +5,68 @@
 //! and points `$CREDENTIALS_DIRECTORY` there. `--key-dir` names another directory. Every file in it named
 //! `master-<id>.key` is a key; other names are left alone.
 //!
-//! The directory must belong to root or rakitrad and be closed to writes
-//! by others, so nobody else can add, swap or remove a key. Each key file
-//! must be a regular file (not a link) of rakitrad or root that nobody
-//! else can read or change, and hold exactly 32 bytes. One exception: a
-//! file of root and the root group may show group read, because that is
-//! how systemd's credentials look on tmpfs. There systemd gives rakitrad
-//! read access with an ACL entry, and the group bits show the ACL mask. Anything else stops
+//! The directory, and every directory above it, must belong to root or
+//! rakitrad and be closed to writes by others (unless sticky, above it), so
+//! nobody else can add, swap or remove a key. Each key file must be a
+//! regular file (not a link) of rakitrad or root that nobody else can read
+//! or change, and hold exactly 32 bytes. One exception, in systemd's
+//! credential directory only: a file of root and the root group may show
+//! group read. On tmpfs systemd gives rakitrad read access with an ACL
+//! entry, and the group bits then show the ACL mask. Anything else stops
 //! the start: a key that might be wrong is worse than no start.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use rakitra_crypto::{KeyId, Keyring, MASTER_KEY_LEN, MasterKey};
 use rakitra_db::{Database, DbError, Rekeyed};
 use tracing::{info, warn};
 
-use crate::socket::ROOT_UID;
+use crate::socket::{ROOT_UID, SocketDir, check_ancestor};
+
+/// Where the keys are: an absolute path without `.` or `..`, and whether
+/// systemd made it (`$CREDENTIALS_DIRECTORY`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KeyDir {
+    path: PathBuf,
+    systemd: bool,
+}
+
+impl KeyDir {
+    /// The directory given with `--key-dir`.
+    ///
+    /// # Errors
+    ///
+    /// When the path is relative, contains `.` or `..`, or is `/`.
+    pub(crate) fn given(path: &Path) -> Result<Self, &'static str> {
+        Self::new(path, false)
+    }
+
+    /// The directory systemd gives in `$CREDENTIALS_DIRECTORY`.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::given`].
+    pub(crate) fn systemd(path: &Path) -> Result<Self, &'static str> {
+        Self::new(path, true)
+    }
+
+    /// Paths follow the socket directory's rules.
+    fn new(path: &Path, systemd: bool) -> Result<Self, &'static str> {
+        SocketDir::new(path).map(|dir| Self {
+            path: dir.as_path().to_owned(),
+            systemd,
+        })
+    }
+
+    /// The checked path.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
 
 /// The start of a key file's name.
 const PREFIX: &str = "master-";
@@ -97,10 +139,11 @@ fn check_dir(path: &Path, meta: &Metadata, owner: u32) -> anyhow::Result<()> {
 
 /// The permissions of a key file with `mode`, owned by `uid` and `gid`,
 /// that open it to others more than allowed: none, except group read on a
-/// file of root and the root group (see [`GROUP_READ`]). Only root can make
-/// such a file, and without an ACL it opens the file to the root group alone.
-fn too_open(mode: u32, uid: u32, gid: u32) -> u32 {
-    let allowed = if uid == ROOT_UID && gid == ROOT_GID {
+/// file of root and the root group in systemd's credential directory (see
+/// [`GROUP_READ`]). Elsewhere such a file may lack the ACL and open the key
+/// to the whole root group, so it is refused.
+fn too_open(mode: u32, uid: u32, gid: u32, systemd: bool) -> u32 {
+    let allowed = if systemd && uid == ROOT_UID && gid == ROOT_GID {
         GROUP_READ
     } else {
         0
@@ -109,7 +152,7 @@ fn too_open(mode: u32, uid: u32, gid: u32) -> u32 {
 }
 
 /// A key file must be rakitrad's or root's alone and hold one key.
-fn check_file(path: &Path, meta: &Metadata, owner: u32) -> anyhow::Result<()> {
+fn check_file(path: &Path, meta: &Metadata, owner: u32, systemd: bool) -> anyhow::Result<()> {
     ensure!(
         meta.file_type().is_file(),
         "{} is not a regular file (a link is not followed)",
@@ -122,8 +165,8 @@ fn check_file(path: &Path, meta: &Metadata, owner: u32) -> anyhow::Result<()> {
         meta.uid()
     );
     ensure!(
-        too_open(meta.mode(), meta.uid(), meta.gid()) == 0,
-        "{} has mode {:o}; a key file must be closed to group and others (0400 or 0600; 0440 only for root:root, as systemd's credentials are)",
+        too_open(meta.mode(), meta.uid(), meta.gid(), systemd) == 0,
+        "{} has mode {:o}; a key file must be closed to group and others (0400 or 0600; systemd's own credentials may be 0440 root:root)",
         path.display(),
         meta.mode() & 0o7777
     );
@@ -138,10 +181,10 @@ fn check_file(path: &Path, meta: &Metadata, owner: u32) -> anyhow::Result<()> {
 
 /// Reads key `id` from `path`, checked before and after it is opened: the
 /// file read is the file checked.
-fn read_key(path: &Path, id: KeyId, owner: u32) -> anyhow::Result<MasterKey> {
+fn read_key(path: &Path, id: KeyId, owner: u32, systemd: bool) -> anyhow::Result<MasterKey> {
     let checked =
         fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
-    check_file(path, &checked, owner)?;
+    check_file(path, &checked, owner, systemd)?;
     let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let opened = file
         .metadata()
@@ -151,7 +194,7 @@ fn read_key(path: &Path, id: KeyId, owner: u32) -> anyhow::Result<MasterKey> {
         "{} was replaced while it was read",
         path.display()
     );
-    check_file(path, &opened, owner)?;
+    check_file(path, &opened, owner, systemd)?;
     MasterKey::from_reader(id, &mut file)
         .with_context(|| format!("reading key {id} from {}", path.display()))
 }
@@ -160,10 +203,16 @@ fn read_key(path: &Path, id: KeyId, owner: u32) -> anyhow::Result<MasterKey> {
 ///
 /// # Errors
 ///
-/// When the directory or a key file breaks a rule above, a name looks like
-/// a key's but has no valid id, two files hold the same key id, a file
-/// cannot be read, or there is no key at all.
-pub(crate) fn load(dir: &Path, owner: u32) -> anyhow::Result<Keyring> {
+/// When the directory, a directory above it or a key file breaks a rule
+/// above, a name looks like a key's but has no valid id, two files hold the
+/// same key id, a file cannot be read, or there is no key at all.
+pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
+    let dir = key_dir.path();
+    for ancestor in dir.ancestors().skip(1) {
+        let meta = fs::symlink_metadata(ancestor)
+            .with_context(|| format!("reading {}", ancestor.display()))?;
+        check_ancestor(ancestor, &meta, owner, "key directory")?;
+    }
     let meta = fs::symlink_metadata(dir).with_context(|| format!("reading {}", dir.display()))?;
     check_dir(dir, &meta, owner)?;
     let mut keys = Vec::new();
@@ -177,7 +226,7 @@ pub(crate) fn load(dir: &Path, owner: u32) -> anyhow::Result<Keyring> {
                 "{} is not a valid key file name: use master-<id>.key, id from 1 to 4294967295 without leading zeros",
                 path.display()
             ),
-            Name::Key(id) => keys.push(read_key(&path, id, owner)?),
+            Name::Key(id) => keys.push(read_key(&path, id, owner, key_dir.systemd)?),
         }
     }
     ensure!(
@@ -189,13 +238,14 @@ pub(crate) fn load(dir: &Path, owner: u32) -> anyhow::Result<Keyring> {
 }
 
 /// Refuses to go on when an env var is sealed with a key `keyring` does
-/// not hold: such a value could never be opened, and finding that out at
-/// deploy time is worse than at start.
+/// not hold, or holds under the right id with other bytes (one env var per
+/// key is opened to tell): such a value could never be opened, and finding
+/// that out at deploy time is worse than at start.
 ///
 /// # Errors
 ///
-/// When a key is missing, naming every missing id, or when the counts
-/// cannot be read.
+/// When a key is missing or wrong, naming every such id, or when the env
+/// vars cannot be read.
 pub(crate) async fn check_in_use(
     database: &Database,
     keyring: &Keyring,
@@ -214,6 +264,19 @@ pub(crate) async fn check_in_use(
         missing.is_empty(),
         "env vars are sealed with {}, not in {}; restore the missing master-<id>.key",
         missing.join(", "),
+        dir.display()
+    );
+    let wrong: Vec<String> = database
+        .env_keys_that_fail(keyring)
+        .await
+        .context("opening one env var per key")?
+        .iter()
+        .map(|id| format!("master-{id}.key"))
+        .collect();
+    ensure!(
+        wrong.is_empty(),
+        "{} in {} does not open the env vars sealed with that key id; restore the key file that sealed them",
+        wrong.join(", "),
         dir.display()
     );
     for (id, count) in counts {
@@ -284,6 +347,11 @@ pub(crate) mod tests {
         dir
     }
 
+    /// `dir` as given with `--key-dir`.
+    pub(crate) fn given(dir: &Path) -> KeyDir {
+        KeyDir::given(dir).unwrap()
+    }
+
     /// A keyring of keys `ids`, as [`key_dir`] writes them.
     pub(crate) fn keyring(ids: &[u8]) -> Keyring {
         Keyring::new(ids.iter().map(|&n| {
@@ -340,7 +408,7 @@ pub(crate) mod tests {
         let dir = key_dir(parent.path(), &[1, 3, 2]);
         fs::write(dir.join("README"), "not a key").unwrap();
 
-        let ring = load(&dir, own_uid()).unwrap();
+        let ring = load(&given(&dir), own_uid()).unwrap();
 
         assert_eq!(ring.ids().collect::<Vec<_>>(), [id(1), id(2), id(3)]);
         assert_eq!(ring.active(), id(3));
@@ -353,7 +421,7 @@ pub(crate) mod tests {
         let path = write_key(&dir, 1);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
 
-        assert_eq!(load(&dir, own_uid()).unwrap().active(), id(1));
+        assert_eq!(load(&given(&dir), own_uid()).unwrap().active(), id(1));
     }
 
     #[test]
@@ -362,7 +430,7 @@ pub(crate) mod tests {
         let dir = key_dir(parent.path(), &[]);
         fs::write(dir.join("master-1.cred"), key_bytes(1)).unwrap();
 
-        let error = load(&dir, own_uid()).unwrap_err();
+        let error = load(&given(&dir), own_uid()).unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -379,7 +447,7 @@ pub(crate) mod tests {
         let dir = key_dir(parent.path(), &[1]);
         fs::write(dir.join("master-01.key"), key_bytes(1)).unwrap();
 
-        let error = load(&dir, own_uid()).unwrap_err();
+        let error = load(&given(&dir), own_uid()).unwrap_err();
 
         assert!(
             chain(&error).contains("master-01.key is not a valid key file name"),
@@ -394,15 +462,15 @@ pub(crate) mod tests {
         let link = parent.path().join("link");
         symlink(&dir, &link).unwrap();
 
-        let linked = load(&link, own_uid()).unwrap_err();
-        let missing = load(&parent.path().join("missing"), own_uid()).unwrap_err();
-        let someone_else = load(&dir, own_uid().wrapping_add(1)).unwrap_err();
+        let linked = load(&given(&link), own_uid()).unwrap_err();
+        let missing = load(&given(&parent.path().join("missing")), own_uid()).unwrap_err();
+        let someone_else = load(&given(&dir), own_uid().wrapping_add(1)).unwrap_err();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o720)).unwrap();
-        let group_writable = load(&dir, own_uid()).unwrap_err();
+        let group_writable = load(&given(&dir), own_uid()).unwrap_err();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o702)).unwrap();
-        let others_writable = load(&dir, own_uid()).unwrap_err();
+        let others_writable = load(&given(&dir), own_uid()).unwrap_err();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let readable = load(&dir, own_uid());
+        let readable = load(&given(&dir), own_uid());
 
         assert!(chain(&linked).contains("is not a directory"), "{linked:#}");
         assert!(chain(&missing).starts_with("reading "), "{missing:#}");
@@ -455,14 +523,14 @@ pub(crate) mod tests {
             let dir = key_dir(parent.path(), &[1]);
             spoil(&dir, &dir.join("master-1.key"));
 
-            let error = load(&dir, own_uid()).unwrap_err();
+            let error = load(&given(&dir), own_uid()).unwrap_err();
 
             assert!(chain(&error).contains(problem), "{problem}: {error:#}");
         }
     }
 
     #[test]
-    fn only_a_root_root_file_may_show_group_read() {
+    fn only_a_root_root_file_from_systemd_may_show_group_read() {
         let user = 1000;
         for (mode, uid, gid, open) in [
             // A file of root and the root group: group read is the ACL
@@ -481,8 +549,61 @@ pub(crate) mod tests {
             (0o100_600, user, user, 0),
             (0o100_677, user, user, 0o077),
         ] {
-            assert_eq!(too_open(mode, uid, gid), open, "{mode:o} {uid}:{gid}");
+            assert_eq!(too_open(mode, uid, gid, true), open, "{mode:o} {uid}:{gid}");
+            // Outside systemd's directory nothing is shared.
+            assert_eq!(
+                too_open(mode, uid, gid, false),
+                mode & SHARED,
+                "{mode:o} {uid}:{gid}"
+            );
         }
+    }
+
+    #[test]
+    fn a_key_dir_is_absolute_without_dot_or_dot_dot() {
+        // `.` inside a path is dropped when it is read, like `//`.
+        let given = KeyDir::given(Path::new("/srv//./keys/")).unwrap();
+        let systemd = KeyDir::systemd(Path::new("/run/credentials/rakitrad.service")).unwrap();
+
+        assert_eq!(
+            (given.path(), given.systemd),
+            (Path::new("/srv/keys"), false)
+        );
+        assert_eq!(
+            (systemd.path(), systemd.systemd),
+            (Path::new("/run/credentials/rakitrad.service"), true)
+        );
+        for (path, problem) in [
+            ("keys", "must be an absolute path"),
+            ("", "must be an absolute path"),
+            ("/srv/../keys", "must not contain `.` or `..`"),
+            ("/", "must not be `/`"),
+        ] {
+            assert_eq!(KeyDir::given(Path::new(path)), Err(problem), "{path}");
+            assert_eq!(KeyDir::systemd(Path::new(path)), Err(problem), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_key_dir_under_a_directory_others_may_change_is_refused() {
+        let parent = private();
+        let open = parent.path().join("open");
+        fs::create_dir(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o777)).unwrap();
+        let dir = key_dir(&open, &[1]);
+
+        let error = load(&given(&dir), own_uid()).unwrap_err();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o1777)).unwrap();
+        let sticky = load(&given(&dir), own_uid());
+
+        assert_eq!(
+            chain(&error),
+            format!(
+                "{} is writable by group or others; every directory above the key directory must be changeable by its owner only",
+                open.display()
+            )
+        );
+        assert!(sticky.is_ok(), "{sticky:?}");
     }
 
     #[test]
@@ -491,11 +612,11 @@ pub(crate) mod tests {
         let dir = key_dir(parent.path(), &[1]);
         let path = dir.join("master-1.key");
 
-        let error = read_key(&path, id(1), own_uid().wrapping_add(1)).unwrap_err();
+        let error = read_key(&path, id(1), own_uid().wrapping_add(1), false).unwrap_err();
         fs::write(&path, [0; 32]).unwrap();
-        let zeros = read_key(&path, id(1), own_uid()).unwrap_err();
+        let zeros = read_key(&path, id(1), own_uid(), false).unwrap_err();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        let unreadable = read_key(&path, id(1), own_uid()).unwrap_err();
+        let unreadable = read_key(&path, id(1), own_uid(), false).unwrap_err();
 
         assert!(
             chain(&error).contains("a key file must belong to root or rakitrad"),
@@ -552,6 +673,11 @@ pub(crate) mod tests {
             .await
             .unwrap_err();
         let present = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        // Key 2 under its id but with other bytes: a wrong file restored.
+        let other = MasterKey::from_bytes(KeyId::new(2).unwrap(), &key_bytes(9)).unwrap();
+        let wrong = check_in_use(&database, &Keyring::new([other]).unwrap(), &dir)
+            .await
+            .unwrap_err();
         database.close().await.unwrap();
 
         assert_eq!(
@@ -562,6 +688,13 @@ pub(crate) mod tests {
             )
         );
         assert!(present.is_ok(), "{present:?}");
+        assert_eq!(
+            wrong.to_string(),
+            format!(
+                "master-2.key in {} does not open the env vars sealed with that key id; restore the key file that sealed them",
+                dir.display()
+            )
+        );
         assert!(
             log.text()
                 .contains("env vars sealed with this key key=2 env_vars=1"),
