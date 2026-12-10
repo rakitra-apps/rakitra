@@ -7,7 +7,7 @@ Semua pekerjaan, termasuk perubahan dokumentasi, memakai Gitflow. Kolaborator (k
 | Branch | Dibuat dari | Digabung ke | Isi |
 |---|---|---|---|
 | `main` | — | — | Kode yang sudah dirilis. Setiap commit di `main` punya tag `vX.Y.Z` |
-| `develop` | `main` (sekali, di awal) | — | Integrasi. Harus selalu hijau semua gate CI |
+| `develop` | `main` (sekali, di awal) | — | Integrasi. Harus selalu hijau semua gate (`just check`) |
 | `feature/<id>-<slug>` | `develop` | `develop` | Fitur baru, refactor, dokumentasi, CI, dependensi |
 | `bugfix/<id>-<slug>` | `develop` | `develop` | Perbaikan bug yang belum dirilis atau tidak mendesak |
 | `release/X.Y.Z` | `develop` | `main` **dan** `develop` | Persiapan rilis: bump versi, finalisasi changelog, perbaikan kecil |
@@ -62,7 +62,8 @@ git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
 
 - Branch feature diperbarui dengan **rebase**, bukan merge dari `develop`.
 - Force-push hanya ke branch milik sendiri, selalu dengan `--force-with-lease`.
-- Merge ke `develop` memakai **squash merge**. Judul PR harus berformat Conventional Commit, karena judul itu menjadi pesan commit di `develop`. Bersama akhiran ` (#N)` yang ditambahkan GitHub, panjangnya tidak boleh lebih dari 72 karakter. Workflow [`pr-title.yml`](../../.github/workflows/pr-title.yml) memeriksanya dengan `cargo xtask title "<judul> (#N)"` setiap kali PR dibuka, diperbarui, atau judulnya diubah.
+- CI GitHub tidak berjalan untuk PR ke `develop` ([alasannya](#ci-hanya-untuk-main)). Sebelum merge, `just check` harus hijau di lokal pada commit terakhir branch. PR yang menyentuh yang di-parse sebuah target fuzz, `fuzz/`, atau `Cargo.lock` juga menjalankan `just fuzz-all` (5 menit per target, semua sekaligus). Hasilnya dicantumkan di laporan dan deskripsi PR.
+- Merge ke `develop` memakai **squash merge**. Judul PR harus berformat Conventional Commit, karena judul itu menjadi pesan commit di `develop`. Bersama akhiran ` (#N)` yang ditambahkan GitHub, panjangnya tidak boleh lebih dari 72 karakter. Periksa sebelum merge dengan `cargo xtask title "<judul> (#N)"`.
 - Setelah merge, branch feature dihapus.
 
 ## Rilis
@@ -70,10 +71,10 @@ git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
 1. Dari `develop` yang hijau: `git switch -c release/X.Y.Z`.
 2. Bump versi di `Cargo.toml` (workspace) dan `package.json` (web, site).
 3. Di `CHANGELOG.md`, pindahkan isi `[Unreleased]` ke `[X.Y.Z] - YYYY-MM-DD` dan perbarui tautan perbandingan.
-4. Jalankan matriks test penuh: semua distro tier 1 & 2, fuzzing panjang, uji anggaran resource. Fuzzing panjang, proptest 100 000 kasus, dan mutation testing penuh: `gh workflow run ci.yml --ref release/X.Y.Z -f long=true`. Uji anggaran berjalan di CI setiap PR. Matriks distro belum ada di CI (dicatat di [roadmap](../10-roadmap.md)).
+4. Jalankan matriks test penuh di lokal: `just check`, `just long` (fuzz 1 jam per target, semua sekaligus, lalu proptest 100 000 kasus), dan `just mutants-all` (mutation testing seluruh workspace). Semua distro tier 1 & 2 juga, setelah matriksnya ada (dicatat di [roadmap](../10-roadmap.md)). PR rilis ke `main` lalu menjalankan semua gate di CI, termasuk test dan build di aarch64. Run panjang yang sama juga bisa dijalankan di GitHub bila perlu: `gh workflow run ci.yml --ref release/X.Y.Z -f long=true`.
 5. Di branch rilis hanya boleh: bump versi, changelog, dan perbaikan bug kecil. Tidak ada fitur baru.
 6. Owner menyetujui → merge `--no-ff` ke `main` → tag beranotasi & bertanda tangan `vX.Y.Z` (`git tag -s vX.Y.Z -m "Rakitra vX.Y.Z"` di commit merge itu, lalu push tag-nya).
-7. Merge `--no-ff` `main` kembali ke `develop` lewat PR dari `main`. CI memeriksa changelog PR itu seperti PR rilis (`--release`), karena PR itu membawa bagian versi yang ditambahkan rilis.
+7. Merge `--no-ff` `main` kembali ke `develop` lewat PR dari `main`. Changelog-nya diperiksa di lokal seperti PR rilis, karena PR itu membawa bagian versi yang ditambahkan rilis: `cargo xtask changelog origin/develop --release`.
 8. CI (`.github/workflows/release.yml`) membangun, menandatangani, dan menerbitkan artefak rilis: memeriksa bahwa tag sama dengan versi workspace dan ada di `main`, membangun `rakitrad` + `rakitra-helper` static musl untuk x86_64 dan aarch64 (arsip `.tar.gz` yang byte-nya sama untuk commit yang sama), menulis `SHA256SUMS`, menandatanganinya dengan cosign tanpa kunci, memverifikasi tanda tangan itu, lalu membuat GitHub release dengan isi bagian versi itu dari `CHANGELOG.md`. Cara pengguna memeriksa rilis ada di [keamanan](../04-security.md#supply-chain). PR yang mengubah `release.yml` menjalankan semua langkah itu kecuali penerbitan.
 
 ## Hotfix
@@ -108,7 +109,17 @@ Default branch repository adalah `main`.
 
 Ruleset tidak mewajibkan approval PR. Claude Code bekerja dengan akun GitHub owner, dan GitHub tidak mengizinkan seseorang meng-approve PR-nya sendiri. Kewajiban approval di GitHub hanya akan memaksa bypass admin di setiap merge (diputuskan owner, 2026-12-10). Penggantinya:
 - persetujuan merge diberikan owner secara eksplisit (di chat atau review), sesuai [CLAUDE.md](../../CLAUDE.md#izin);
-- Claude Code hanya me-merge PR yang semua status check CI-nya hijau, dengan `gh pr merge --squash`.
+- Claude Code hanya me-merge PR ke `develop` bila `just check` hijau di lokal pada commit terakhirnya, dengan `gh pr merge --squash`. PR ke `main` hanya di-merge bila semua status check CI-nya hijau.
+
+### CI hanya untuk `main`
+
+CI GitHub ([`ci.yml`](../../.github/workflows/ci.yml)) hanya berjalan untuk PR ke `main` (rilis dan hotfix), dan saat dijalankan manual. Tidak ada CI untuk PR atau push ke `develop`, dan tidak ada jadwal malam atau mingguan. Gate yang sama dijalankan di lokal dengan `just check` sebelum setiap merge ke `develop`, dan run panjang (`just long`, `just mutants-all`) sebelum setiap rilis (diputuskan owner, 2026-12-10, supaya tidak menunggu CI di setiap PR).
+
+Akibatnya:
+- Test dan build aarch64 baru berjalan di PR ke `main`, karena mesin lokal x86_64. Masalah khusus aarch64 baru terlihat saat rilis.
+- Build musl dan uji anggaran di lokal butuh `musl-gcc` (paket `musl-tools`).
+- Tidak ada bukti independen di GitHub untuk PR ke `develop`; buktinya adalah output gate lokal yang dicantumkan di laporan.
+- PR dari kontributor luar tidak boleh dijalankan begitu saja di mesin lokal, karena build dan test-nya menjalankan kode mereka. Baca diff-nya dulu, atau jalankan di VM/container sekali pakai.
 
 Aturan asal branch ("`main` hanya dari `develop`", "`develop` tidak dari `main`") juga dijaga lewat persetujuan owner, karena ruleset GitHub tidak bisa membatasinya.
 

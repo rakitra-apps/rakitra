@@ -14,14 +14,16 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 
 ## Lapisan test
 
+"Setiap PR" berarti dijalankan di lokal (`just check`) sebelum merge ke `develop`, dan di CI untuk PR ke `main` ([gitflow](gitflow.md#ci-hanya-untuk-main)).
+
 | Lapisan | Alat | Lokasi | Kapan jalan |
 |---|---|---|---|
 | Unit | `cargo test`, `#[tokio::test]` | `#[cfg(test)] mod tests` di setiap modul | Setiap PR |
-| Property-based | `proptest` | di modul test / `tests/` | Setiap PR (256 kasus), nightly (100 000 kasus) |
+| Property-based | `proptest` | di modul test / `tests/` | Setiap PR (256 kasus), sebelum rilis (100 000 kasus, `just long`) |
 | Snapshot | `insta` | di modul test | Setiap PR |
 | Integrasi crate | `cargo test` | `crates/*/tests/` | Setiap PR |
-| Fuzzing | `cargo-fuzz` (libFuzzer) | `fuzz/` | PR yang menyentuh parser: 5 menit per target. Nightly: 1 jam per target |
-| Mutation | `cargo-mutants` | — | Setiap PR (kode yang berubah). Mingguan: seluruh workspace |
+| Fuzzing | `cargo-fuzz` (libFuzzer) | `fuzz/` | PR yang menyentuh parser: 5 menit per target (`just fuzz-all`). Sebelum rilis: 1 jam per target (`just long`) |
+| Mutation | `cargo-mutants` | — | Setiap PR (kode yang berubah). Sebelum rilis: seluruh workspace (`just mutants-all`) |
 | Konkurensi | `loom`, `tokio::time::pause` | di modul test | Setiap PR |
 | Simulasi jaringan | `turmoil` | `crates/*/tests/` | Setiap PR |
 | Fault injection | `rakitra_core::failpoint` (fitur `failpoints`, hanya di build test; [cara pakai](#fault-injection)) | `tests/failpoints.rs` per crate | Setiap PR |
@@ -50,7 +52,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 
 - `cargo mutants --in-diff` untuk setiap PR.
 - **Tidak boleh ada mutant yang selamat** di kode yang berubah. Mutant yang memang ekuivalen (tidak bisa dibedakan secara perilaku) dicatat di `.cargo/mutants.toml` dengan alasan.
-- Crate keamanan (`rakitra-auth`, `rakitra-crypto`, `rakitra-ipc`, `rakitra-helper`, parser di `rakitra-proxy`, `rakitra-dns`): mingguan dijalankan untuk seluruh crate dengan target 100 % mutant tertangkap.
+- Crate keamanan (`rakitra-auth`, `rakitra-crypto`, `rakitra-ipc`, `rakitra-helper`, parser di `rakitra-proxy`, `rakitra-dns`): sebelum setiap rilis dijalankan untuk seluruh crate (`just mutants-all`) dengan target 100 % mutant tertangkap.
 
 ### Fuzzing
 
@@ -80,13 +82,17 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 Butuh `cargo-fuzz` dan nightly di atas. Debug assertions wajib menyala (`--debug-assertions`), karena feature `fuzzing` milik `rakitrad` menolak build tanpanya. Resepnya:
 
 ```sh
-just fuzz-build                 # build semua target
+just fuzz-build                 # build semua target (bagian dari `just check`)
 just fuzz <target> [detik]      # satu target, default 300 detik
+just fuzz-all [detik]           # semua target sekaligus, default 300 detik
+just long [detik]               # semua target 1 jam, lalu proptest 100 000 kasus
 ```
 
 Input baru masuk ke `target/fuzz-corpus/<target>`, sehingga korpus di repo hanya berisi seed pilihan. Input yang menarik ditambahkan dengan sengaja, bukan semua hasil run.
 
-Di CI (job `fuzz`), setiap PR mem-build semua target. Sebuah target dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`, dan 1 jam setiap malam. Jadwal GitHub dimulai dari branch default (`main`), tetapi job-nya men-checkout `develop`, jadi yang diuji tiap malam adalah kode yang sedang dikerjakan. Jadwal itu baru berlaku setelah workflow-nya ada di `main` (rilis pertama). Run malam yang sama menjalankan proptest dengan 100 000 kasus (`PROPTEST_CASES`). Run yang sama bisa dijalankan manual di branch mana pun, misalnya branch rilis: `gh workflow run ci.yml --ref <branch> -f long=true` (fuzz 1 jam per target, proptest 100 000, dan mutation testing penuh).
+Di lokal, `just check` mem-build semua target. PR yang menyentuh yang di-parse sebuah target, `fuzz/`, atau `Cargo.lock` menjalankan `just fuzz-all` (5 menit per target, semua sekaligus, jadi sekitar 5 menit total). Sebelum rilis, `just long` menjalankan setiap target 1 jam lalu proptest dengan 100 000 kasus (`PROPTEST_CASES`). Durasi harus angka bulat di atas 0: libFuzzer membaca nilai lain sebagai 0, yang berarti tanpa batas.
+
+Di CI (job `fuzz`, hanya untuk PR ke `main`), setiap target di-build dan dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`. Run panjang bisa juga dijalankan manual di GitHub, misalnya di branch rilis: `gh workflow run ci.yml --ref <branch> -f long=true` (fuzz 1 jam per target, proptest 100 000, dan mutation testing penuh).
 
 ### Fault injection
 

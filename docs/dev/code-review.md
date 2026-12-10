@@ -4,7 +4,7 @@ Setiap perubahan, sekecil apa pun, melewati tiga lapis: **gate otomatis → revi
 
 ## 1. Gate otomatis (CI)
 
-PR tidak bisa di-merge kalau salah satu gagal:
+PR tidak bisa di-merge kalau salah satu gagal. Untuk PR ke `develop`, gate ini dijalankan di lokal dengan `just check`; CI GitHub hanya menjalankannya untuk PR ke `main` ([alasannya](gitflow.md#ci-hanya-untuk-main)).
 
 | Gate | Perintah / alat |
 |---|---|
@@ -18,13 +18,13 @@ PR tidak bisa di-merge kalau salah satu gagal:
 | Anggaran resource | RSS & ukuran binary dalam batas |
 | Changelog | format `CHANGELOG.md` sesuai [kebijakan](changelog.md); entri bila perubahan perlu diketahui pengguna |
 | Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |
-| Commit | format Conventional Commits, ada `Signed-off-by`; judul PR ke `develop` beserta akhiran ` (#N)` lolos aturan subjek ([`pr-title.yml`](../../.github/workflows/pr-title.yml)) |
+| Commit | format Conventional Commits, ada `Signed-off-by`; judul PR ke `develop` beserta akhiran ` (#N)` lolos aturan subjek (`cargo xtask title`) |
 
-CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) menjalankan gate ini dengan resep `just` yang sama seperti di lokal, jadi keduanya tidak bisa berbeda. Mutation testing di PR hanya untuk kode yang berubah; seluruh workspace diuji setiap minggu. Build musl dan test berjalan di runner x86_64 dan aarch64 (ARM asli GitHub), sehingga binary kedua arsitektur juga dijalankan, bukan hanya di-compile. Anggaran resource diukur pada build musl x86_64.
+CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) menjalankan gate ini dengan resep `just` yang sama seperti di lokal, jadi keduanya tidak bisa berbeda. Mutation testing di PR hanya untuk kode yang berubah; seluruh workspace diuji sebelum setiap rilis (`just mutants-all`). Di CI, build musl dan test berjalan di runner x86_64 dan aarch64 (ARM asli GitHub), sehingga binary kedua arsitektur juga dijalankan, bukan hanya di-compile. Anggaran resource diukur pada build musl x86_64.
 
-Gate yang sama dijalankan secara lokal sebelum PR dibuka dengan `just check` ([justfile](../../justfile)). Setiap gate juga bisa dijalankan sendiri, mis. `just coverage` atau `just mutants`. Pemeriksaan yang tidak tersedia sebagai alat siap pakai (coverage per crate, format commit, isi changelog, tautan dokumentasi) ada di crate `xtask` dan dipanggil lewat `cargo xtask <perintah>`.
+Di lokal, semua gate dijalankan dengan `just check` ([justfile](../../justfile)), sebelum setiap merge ke `develop`. Setiap gate juga bisa dijalankan sendiri, mis. `just coverage` atau `just mutants`. Pemeriksaan yang tidak tersedia sebagai alat siap pakai (coverage per crate, format commit, isi changelog, tautan dokumentasi) ada di crate `xtask` dan dipanggil lewat `cargo xtask <perintah>`.
 
-Alat yang dibutuhkan: [`just`](https://github.com/casey/just), `cargo-llvm-cov`, `cargo-mutants`, `cargo-deny`, dan `cargo-audit` (`cargo install --locked <nama>`). Toolchain Rust dipin di `rust-toolchain.toml` dan dipasang otomatis oleh `rustup`.
+Alat yang dibutuhkan: [`just`](https://github.com/casey/just), `cargo-llvm-cov`, `cargo-mutants`, `cargo-deny`, `cargo-audit`, dan `cargo-fuzz` (`cargo install --locked <nama>`), ditambah `musl-gcc` (paket `musl-tools`) dan target `x86_64-unknown-linux-musl` (`rustup target add`) untuk build dan uji anggaran. Toolchain Rust dipin di `rust-toolchain.toml` dan `fuzz/rust-toolchain.toml`, dan dipasang otomatis oleh `rustup`.
 
 ## 2. Review mandiri
 

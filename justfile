@@ -1,5 +1,6 @@
 # Local gates: the same checks CI runs (docs/dev/code-review.md#1-gate-otomatis-ci).
-# `just check` before every pull request.
+# `just check` before every merge into develop: CI runs only for pull
+# requests into main.
 
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
@@ -11,7 +12,7 @@ export RUSTDOCFLAGS := "-D warnings"
 base := "develop"
 
 # Run every gate.
-check: fmt clippy test doc coverage shipped-coverage mutants build budget deny audit commits changelog links tokens
+check: fmt clippy test doc coverage shipped-coverage mutants build budget fuzz-build deny audit commits changelog links tokens
 
 # Formatting.
 fmt:
@@ -74,7 +75,7 @@ budget:
     cargo build --locked --release -p rakitrad --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- rakitrad target/x86_64-unknown-linux-musl/release/rakitrad
 
-# Mutation testing over the whole workspace (weekly in CI).
+# Mutation testing over the whole workspace (before a release).
 mutants-all:
     CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features
 
@@ -87,9 +88,48 @@ fuzz-build:
 
 # One fuzz target for `seconds`. New inputs go to a corpus under target/, so
 # the seeds in fuzz/corpus stay the ones chosen on purpose.
-fuzz target seconds="300":
+# libFuzzer reads anything that is not a number as 0, which means no limit.
+fuzz target $seconds="300":
+    @[[ "$seconds" =~ ^[1-9][0-9]*$ ]] || { echo "seconds must be a whole number above 0, not '$seconds'" >&2; exit 2; }
     mkdir -p target/fuzz-corpus/{{target}}
-    cd fuzz && cargo fuzz run --debug-assertions --target "$(rustc -vV | sed -n 's/^host: //p')" {{target}} ../target/fuzz-corpus/{{target}} corpus/{{target}} -- -max_total_time={{seconds}}
+    cd fuzz && cargo fuzz run --debug-assertions --target "$(rustc -vV | sed -n 's/^host: //p')" {{target}} ../target/fuzz-corpus/{{target}} corpus/{{target}} -- -max_total_time="$seconds"
+
+# A pull request that touches what a target parses, fuzz/ or Cargo.lock runs
+# this with the default 5 minutes. A failing target's output is kept in
+# target/fuzz-logs/.
+# Every fuzz target at once, for `seconds` each.
+fuzz-all $seconds="300":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! [[ "$seconds" =~ ^[1-9][0-9]*$ ]]; then
+        echo "seconds must be a whole number above 0, not '$seconds'" >&2
+        exit 2
+    fi
+    {{just_executable()}} fuzz-build
+    mkdir -p target/fuzz-logs
+    targets=$(cd fuzz && cargo fuzz list)
+    pids=()
+    for target in $targets; do
+        {{just_executable()}} fuzz "$target" "$seconds" > "target/fuzz-logs/$target.log" 2>&1 &
+        pids+=("$!")
+    done
+    failed=0
+    i=0
+    for target in $targets; do
+        if ! wait "${pids[$i]}"; then
+            echo "fuzz $target failed: target/fuzz-logs/$target.log"
+            failed=1
+        fi
+        i=$((i + 1))
+    done
+    if [ "$failed" -ne 0 ]; then exit 1; fi
+    echo "fuzz: every target ran $seconds s without a finding"
+
+# Before a release (docs/dev/gitflow.md#rilis), with `just mutants-all`.
+# Long runs: an hour of fuzzing per target, then 100 000 proptest cases.
+long $seconds="3600":
+    {{just_executable()}} fuzz-all "$seconds"
+    PROPTEST_CASES=100000 cargo test --workspace --all-features --locked
 
 # Licences, advisories, bans, sources, for the workspace and fuzz/. And
 # rakitra-testkit stays a dev-dependency: nothing may need it to build.
