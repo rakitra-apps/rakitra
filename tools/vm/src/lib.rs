@@ -184,6 +184,15 @@ pub fn main_with_args<I>(args: I, out: &mut dyn Write) -> ExitCode
 where
     I: IntoIterator<Item = OsString>,
 {
+    cli(args, &mut System, &Tools::default(), out)
+}
+
+/// [`main_with_args`] with the processes it runs and the programs it finds
+/// passed in, so a test can make sure none of them reaches the network.
+fn cli<I>(args: I, runner: &mut dyn Runner, tools: &Tools, out: &mut dyn Write) -> ExitCode
+where
+    I: IntoIterator<Item = OsString>,
+{
     let matches = match command()
         .try_get_matches_from(std::iter::once(OsString::from("rakitra-vm")).chain(args))
     {
@@ -199,12 +208,11 @@ where
             };
         }
     };
-    let tools = Tools::default();
     let result = match matches.subcommand() {
-        Some(("fetch", sub)) => fetch(&mut System, &tools, &chosen(sub), &work_dir(sub), out),
+        Some(("fetch", sub)) => fetch(runner, tools, &chosen(sub), &work_dir(sub), out),
         // clap requires a pinned image, so there is always a request.
         Some(("smoke", sub)) => {
-            smoke_request(sub).map_or(Ok(()), |request| smoke(&mut System, &tools, &request, out))
+            smoke_request(sub).map_or(Ok(()), |request| smoke(runner, tools, &request, out))
         }
         // `list`; clap allows no other subcommand.
         _ => {
@@ -408,10 +416,53 @@ mod tests {
 
     const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+    /// Runs the program with real processes but no host programs, so even a
+    /// mutant that skips a check cannot download an image.
     fn run(args: &[&str]) -> (ExitCode, String) {
+        run_with(args, &Tools::in_dirs(Vec::new()))
+    }
+
+    fn run_with(args: &[&str], tools: &Tools) -> (ExitCode, String) {
         let mut out = Vec::new();
-        let code = main_with_args(args.iter().map(OsString::from), &mut out);
+        let code = cli(
+            args.iter().map(OsString::from),
+            &mut System,
+            tools,
+            &mut out,
+        );
         (code, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn main_with_args_runs_the_program() {
+        let mut out = Vec::new();
+        let code = main_with_args([OsString::from("list")], &mut out);
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            String::from_utf8(out).unwrap().lines().count(),
+            IMAGES.len()
+        );
+        assert_eq!(main_with_args([], &mut Vec::new()), ExitCode::from(2));
+    }
+
+    #[test]
+    fn smoke_stops_at_a_missing_host_program() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::write(&bin, "").unwrap();
+        let (code, out) = run(&[
+            "smoke",
+            "debian-12",
+            "--rakitrad",
+            bin.to_str().unwrap(),
+            "--helper",
+            bin.to_str().unwrap(),
+            "--work-dir",
+            dir.path().to_str().unwrap(),
+            "--tcg",
+        ]);
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(out.contains("curl is not installed in "), "{out}");
     }
 
     #[test]
@@ -527,20 +578,27 @@ mod tests {
 
     #[test]
     fn fetch_deletes_a_cached_image_that_is_not_the_pinned_one() {
-        // Runs the real sha512sum.
+        // Runs the real sha512sum, and only that: without curl, nothing
+        // downloads.
         let dir = rakitra_testkit::private_dir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/sha512sum", bin.join("sha512sum")).unwrap();
         let cached = dir
             .path()
             .join("images")
             .join(image::find("debian-12").unwrap().file_name());
         fs::create_dir(dir.path().join("images")).unwrap();
         fs::write(&cached, "not debian").unwrap();
-        let (code, out) = run(&[
-            "fetch",
-            "debian-12",
-            "--work-dir",
-            dir.path().to_str().unwrap(),
-        ]);
+        let (code, out) = run_with(
+            &[
+                "fetch",
+                "debian-12",
+                "--work-dir",
+                dir.path().to_str().unwrap(),
+            ],
+            &Tools::in_dirs(vec![bin]),
+        );
         assert_eq!(code, ExitCode::FAILURE);
         assert!(
             out.contains("does not match its pinned SHA-512 and was deleted"),

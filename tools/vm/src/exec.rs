@@ -259,8 +259,12 @@ impl Runner for System {
         let stdout = thread::spawn(move || read_capped(stdout));
         let stderr = thread::spawn(move || read_capped(stderr));
         let status = wait_for(&mut child, timeout, &cmd.program);
-        // The readers end when the program's end of the pipes closes, which
-        // it has once it exited or was killed.
+        // The readers end when the program's end of the pipes closes. It has
+        // once the program exited or was killed, which `wait_for` saw to
+        // unless it failed. Make sure either way rather than wait forever:
+        // neither call signals a child that was already reaped.
+        let _ = child.kill();
+        let _ = child.wait();
         let stdout = io(&cmd.program, joined(stdout))?;
         let stderr = io(&cmd.program, joined(stderr))?;
         Ok(Output {
