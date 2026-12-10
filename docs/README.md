@@ -17,6 +17,7 @@ Dokumen di folder ini adalah sumber kebenaran untuk desain Rakitra. Kode harus m
 | 08 | [Data](08-data.md) | SQLite, skema, migrasi, backup |
 | 09 | [Dukungan platform](09-platform-support.md) | Distro, init system, arsitektur CPU |
 | 10 | [Roadmap](10-roadmap.md) | Fase 0–5 |
+| — | [Rencana Fase 1](roadmap/fase-1.md) | Langkah, checklist, dan progres Fase 1 |
 | 11 | [Risiko](11-risks.md) | Risiko dan mitigasinya |
 | — | [ADR](adr/README.md) | Catatan keputusan arsitektur |
 
