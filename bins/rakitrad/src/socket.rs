@@ -145,7 +145,10 @@ fn failed<'a>(action: &'a str, path: &'a Path) -> impl FnOnce() -> String + 'a {
 ///
 /// When `/proc/self` cannot be read.
 pub(crate) fn own_uid() -> Result<u32> {
-    Ok(fs::metadata("/proc/self")
+    let read = rakitra_core::failpoint::inject("rakitrad.proc", fs::metadata("/proc/self"), || {
+        std::io::Error::other("injected failure")
+    });
+    Ok(read
         .with_context(failed("reading", Path::new("/proc/self")))?
         .uid())
 }
