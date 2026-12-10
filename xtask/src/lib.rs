@@ -27,8 +27,8 @@ commands:
       check line, region and function coverage per crate and in total
       (default minimum 95)
   changelog <base> [--release]
-      check that CHANGELOG.md changed since <base>, that entries follow
-      docs/dev/changelog.md, and that released sections are untouched
+      check that CHANGELOG.md follows docs/dev/changelog.md and that
+      sections released before <base> are untouched
       (--release allows moving entries into a new version)
   commits <base>
       check every commit in <base>..HEAD for conventional commit format
