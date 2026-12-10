@@ -47,7 +47,7 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
 
 - **Unix Domain Socket** untuk semua komunikasi lokal, dengan pengecekan `SO_PEERCRED` (UID pemanggil harus sesuai). Tidak ada port TCP internal yang terbuka.
   - `/run/rakitra` milik `root:root` dengan mode `0755`, dibuat installer (tmpfiles.d). Tidak ada proses Rakitra yang bisa menulis langsung di sana. Setiap proses punya subdirektori sendiri, sehingga proses yang dibobol tidak bisa menukar socket milik proses lain.
-  - `/run/rakitra/rakitrad/api.sock`: API `rakitrad` (dipakai CLI lokal), aturannya di [ADR 0004](adr/0004-local-api.md).
+  - `/run/rakitra/rakitrad/api.sock`: API `rakitrad` (dipakai CLI lokal), aturannya di [ADR 0004](adr/0004-local-api.md). Client yang menutup sisi tulisnya setelah mengirim request tetap mendapat jawaban ([ADR 0005](adr/0005-fuzzing-harness.md#konsekuensi)).
     - Direktorinya dibuat installer, milik `rakitrad`, mode `0700`. `rakitrad` menolak start kalau direktori itu bukan miliknya, terbuka untuk user lain, atau dicapai lewat symlink.
     - Socket bermode `0600`. Selama fase 0, hanya uid `rakitrad` dan root yang diterima, karena autentikasi baru ada di fase 1. CLI lokal dipakai lewat `sudo`. `rakitrad` sendiri menolak berjalan sebagai root.
     - Skemanya ada di [docs/api/openapi.json](api/openapi.json), digenerate dari `rakitra-api` dengan `cargo xtask openapi`.
