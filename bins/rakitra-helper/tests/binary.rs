@@ -2,90 +2,22 @@
 
 #[cfg(test)]
 mod support {
-    use std::fs::{self, Permissions};
-    use std::io::{BufRead, BufReader};
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, ExitStatus, Stdio};
-    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-    use std::time::Duration;
+    use std::process::{Command, Stdio};
 
     use rakitra_core::RequestId;
     use rakitra_ipc::helper::{HelperRequest, HelperResponse, helper_limits};
     use rakitra_ipc::{Envelope, receive, send};
+    use rakitra_testkit::process::Process;
+    use rakitra_testkit::{PATIENCE, PrivateDir, private_dir};
     use tokio::net::UnixStream;
 
-    /// How long a test waits for the helper to log a line or exit.
-    const PATIENCE: Duration = Duration::from_secs(10);
-
-    /// A running helper. Dropping it kills the process, so a failed test
-    /// leaves nothing behind.
+    /// A running helper. Dropping it kills the process first, then removes
+    /// its private parent directory.
     pub(crate) struct Helper {
-        child: Child,
-        lines: Option<Receiver<String>>,
-        /// Disconnects when the thread that forwards the log ends, which
-        /// it does once nobody reads.
-        reader_done: Receiver<()>,
+        pub(crate) process: Process,
         pub(crate) socket: PathBuf,
-        _parent: tempfile::TempDir,
-    }
-
-    impl Helper {
-        /// Sends a signal by name with the system's `kill`.
-        pub(crate) fn signal(&self, name: &str) {
-            let status = Command::new("kill")
-                .args([format!("-{name}"), self.child.id().to_string()])
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
-
-        /// Stops reading the log, so the helper's stderr pipe closes at its
-        /// next line.
-        pub(crate) fn stop_reading_the_log(&mut self) {
-            self.lines = None;
-        }
-
-        /// Waits until the forwarding thread has ended, which closes the
-        /// read end of the helper's stderr pipe.
-        pub(crate) fn wait_for_the_log_to_close(&self) {
-            assert_eq!(
-                self.reader_done.recv_timeout(PATIENCE),
-                Err(RecvTimeoutError::Disconnected),
-                "the log was not closed"
-            );
-        }
-
-        /// Waits for the helper to exit and returns its status and the rest
-        /// of its log.
-        pub(crate) fn finish(&mut self) -> (ExitStatus, String) {
-            let mut log = String::new();
-            let lines = self.lines.as_ref().unwrap();
-            loop {
-                match lines.recv_timeout(PATIENCE) {
-                    Ok(line) => log.push_str(&line),
-                    Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => panic!("the helper did not exit: {log}"),
-                }
-            }
-            (self.child.wait().unwrap(), log)
-        }
-    }
-
-    impl Drop for Helper {
-        fn drop(&mut self) {
-            // Fails only when the helper has exited already, which is fine.
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    /// A private parent directory and this process's uid and gid.
-    pub(crate) fn parent() -> (tempfile::TempDir, u32, u32) {
-        let dir = tempfile::tempdir().unwrap();
-        fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
-        let meta = fs::metadata(dir.path()).unwrap();
-        (dir, meta.uid(), meta.gid())
+        _parent: PrivateDir,
     }
 
     pub(crate) fn command(args: &[String]) -> Command {
@@ -111,40 +43,16 @@ mod support {
 
     /// Starts the helper and returns once it logs that it is listening.
     pub(crate) fn start() -> Helper {
-        let (parent, uid, gid) = parent();
+        let parent = private_dir().unwrap();
         let dir = parent.path().join("helper");
-        let mut child = command(&ids(uid, gid, &dir)).spawn().unwrap();
-        let stderr = BufReader::new(child.stderr.take().unwrap());
-        // A thread forwards the log, so waiting for a line can time out.
-        let (send, lines) = mpsc::channel();
-        let (done, reader_done) = mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            // Dropped when the thread ends, which the receiver sees.
-            let _done = done;
-            for line in stderr.lines() {
-                let Ok(line) = line else { break };
-                if send.send(line + "\n").is_err() {
-                    break;
-                }
-            }
-        });
-        let helper = Helper {
-            child,
-            lines: Some(lines),
-            reader_done,
+        let process = Process::spawn(&mut command(&ids(parent.uid(), parent.gid(), &dir))).unwrap();
+        process
+            .wait_for("rakitra-helper listening", PATIENCE)
+            .unwrap();
+        Helper {
+            process,
             socket: dir.join("helper.sock"),
             _parent: parent,
-        };
-        loop {
-            let line = helper
-                .lines
-                .as_ref()
-                .unwrap()
-                .recv_timeout(PATIENCE)
-                .expect("the helper exited or stalled before listening");
-            if line.contains("rakitra-helper listening") {
-                return helper;
-            }
         }
     }
 
@@ -167,7 +75,8 @@ mod support {
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 use rakitra_ipc::helper::HelperResponse;
-use support::{command, ids, parent, ping, start};
+use rakitra_testkit::{PATIENCE, private_dir};
+use support::{command, ids, ping, start};
 
 #[tokio::test]
 async fn helper_answers_and_stops_cleanly_on_sigterm() {
@@ -180,8 +89,8 @@ async fn helper_answers_and_stops_cleanly_on_sigterm() {
         std::fs::metadata(&helper.socket).unwrap().mode() & 0o7777,
         0o660
     );
-    helper.signal("TERM");
-    let (status, log) = helper.finish();
+    helper.process.signal("TERM").unwrap();
+    let (status, log) = helper.process.finish(PATIENCE).unwrap();
 
     assert!(status.success(), "{status}: {log}");
     assert!(!helper.socket.exists(), "the socket must be removed");
@@ -195,8 +104,8 @@ async fn helper_answers_and_stops_cleanly_on_sigterm() {
 async fn helper_stops_cleanly_on_sigint() {
     let mut helper = start();
 
-    helper.signal("INT");
-    let (status, log) = helper.finish();
+    helper.process.signal("INT").unwrap();
+    let (status, log) = helper.process.finish(PATIENCE).unwrap();
 
     assert!(status.success(), "{status}: {log}");
     assert!(!helper.socket.exists());
@@ -206,10 +115,13 @@ async fn helper_stops_cleanly_on_sigint() {
 #[tokio::test]
 async fn helper_keeps_serving_when_nothing_reads_its_log() {
     let mut helper = start();
-    helper.stop_reading_the_log();
+    helper.process.stop_reading_the_log();
     // The helper logs each request, so this answer's line closes the pipe.
     assert_eq!(ping(&helper.socket).await, HelperResponse::Pong);
-    helper.wait_for_the_log_to_close();
+    assert!(
+        helper.process.wait_for_the_log_to_close(PATIENCE),
+        "the log was not closed"
+    );
 
     // These lines go to a closed pipe, which must not stop the helper.
     for _ in 0..2 {
@@ -219,12 +131,16 @@ async fn helper_keeps_serving_when_nothing_reads_its_log() {
 
 #[test]
 fn unsafe_parent_directory_fails_with_status_1() {
-    let (parent, uid, gid) = parent();
+    let parent = private_dir().unwrap();
     std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o777)).unwrap();
 
-    let output = command(&ids(uid, gid, &parent.path().join("helper")))
-        .output()
-        .unwrap();
+    let output = command(&ids(
+        parent.uid(),
+        parent.gid(),
+        &parent.path().join("helper"),
+    ))
+    .output()
+    .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     let log = String::from_utf8(output.stderr).unwrap();
@@ -276,8 +192,8 @@ async fn second_helper_on_the_same_directory_fails_and_leaves_the_first_alone() 
         "{log}"
     );
     assert_eq!(ping(&first.socket).await, HelperResponse::Pong);
-    first.signal("TERM");
-    let (status, log) = first.finish();
+    first.process.signal("TERM").unwrap();
+    let (status, log) = first.process.finish(PATIENCE).unwrap();
     assert!(status.success(), "{status}: {log}");
 }
 

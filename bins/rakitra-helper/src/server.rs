@@ -145,7 +145,6 @@ impl fmt::Display for Chain<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::MetadataExt;
     use std::path::Path;
 
     use rakitra_core::RequestId;
@@ -164,7 +163,7 @@ mod tests {
     }
 
     fn own_uid() -> u32 {
-        std::fs::metadata("/proc/self").unwrap().uid()
+        rakitra_testkit::own_uid().unwrap()
     }
 
     fn start(allowed_uid: u32, max_connections: usize) -> Running {

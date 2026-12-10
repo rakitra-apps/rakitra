@@ -26,14 +26,11 @@ pub fn require_peer_uid(stream: &UnixStream, allowed: u32) -> Result<(), IpcErro
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::MetadataExt;
 
     use super::*;
 
-    /// The uid of this test process, read from a directory it just created.
     fn own_uid() -> u32 {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::metadata(dir.path()).unwrap().uid()
+        rakitra_testkit::own_uid().unwrap()
     }
 
     #[tokio::test]

@@ -200,7 +200,7 @@ pub(crate) mod tests {
 
     /// The test process's uid.
     pub(crate) fn own_uid() -> u32 {
-        crate::socket::own_uid().unwrap()
+        rakitra_testkit::own_uid().unwrap()
     }
 
     /// A parsed HTTP/1.1 answer.
@@ -224,9 +224,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// How long a test waits for anything; a broken server fails the test
-    /// instead of hanging it.
-    pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+    pub(crate) use rakitra_testkit::PATIENCE;
 
     /// Sends `raw` on a new connection and reads until the server closes.
     pub(crate) async fn exchange(path: &Path, raw: &[u8]) -> Option<Answer> {
