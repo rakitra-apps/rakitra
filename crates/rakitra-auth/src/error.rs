@@ -32,9 +32,10 @@ pub enum AuthError {
         /// The length a secret has.
         len: usize,
     },
-    /// An `otpauth://` URI needs an issuer and an account to show.
-    #[error("a TOTP issuer and account must not be empty")]
-    MissingLabel,
+    /// An `otpauth://` URI needs an issuer and an account to show, without
+    /// the `:` that separates them.
+    #[error("a TOTP issuer and account must be non-empty and free of ':'")]
+    BadLabel,
     /// HMAC refused its key.
     #[error("computing a TOTP code failed")]
     Hmac,
@@ -76,8 +77,8 @@ mod tests {
                 "a TOTP secret is exactly 20 bytes",
             ),
             (
-                AuthError::MissingLabel,
-                "a TOTP issuer and account must not be empty",
+                AuthError::BadLabel,
+                "a TOTP issuer and account must be non-empty and free of ':'",
             ),
             (AuthError::Hmac, "computing a TOTP code failed"),
             (

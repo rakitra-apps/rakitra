@@ -181,16 +181,14 @@ impl Drop for Place<'_> {
 
 /// A place among at most `max` calls in `waiting`, running included.
 fn admit(waiting: &AtomicUsize, max: usize) -> Result<Place<'_>, AuthError> {
-    let before = waiting.fetch_add(1, Ordering::AcqRel);
-    // Taken first, so a refused call gives its place back too.
-    let place = Place(waiting);
-    let room = if before < max {
-        Ok(())
-    } else {
-        Err(AuthError::Busy)
-    };
-    failpoint::inject("auth.busy", room, || AuthError::Busy)?;
-    Ok(place)
+    // A refused call never takes a place, even for a moment.
+    let taken = waiting
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |now| {
+            (now < max).then(|| now.saturating_add(1))
+        })
+        .map(|_| Place(waiting))
+        .map_err(|_| AuthError::Busy);
+    failpoint::inject("auth.busy", taken, || AuthError::Busy)
 }
 
 /// Argon2id with version 1's parameters, into `tag`, one call at a time.
@@ -201,7 +199,13 @@ fn argon2id(password: &[u8], salt: &[u8], tag: &mut [u8]) -> Result<(), AuthErro
     // A panic while hashing leaves nothing half done to protect.
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let hashed = Params::new(M_COST_KIB, T_COST, P_COST, Some(TAG_LEN)).and_then(|params| {
-        let mut blocks = Zeroizing::new(vec![Block::default(); params.block_count()]);
+        // Allocated so that a failure is an error, not an abort.
+        let count = params.block_count();
+        let mut blocks = Zeroizing::new(Vec::new());
+        blocks
+            .try_reserve_exact(count)
+            .map_err(|_| argon2::Error::OutOfMemory)?;
+        blocks.resize(count, Block::default());
         Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into_with_memory(
             password,
             salt,

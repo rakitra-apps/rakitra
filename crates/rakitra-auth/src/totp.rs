@@ -20,6 +20,9 @@ use crate::random::fill_random;
 /// A TOTP secret's length: 160 bits, as RFC 4226 recommends for SHA-1.
 pub const TOTP_SECRET_LEN: usize = 20;
 
+// Base32 here encodes whole groups of 5 bytes only.
+const _: () = assert!(TOTP_SECRET_LEN.is_multiple_of(5));
+
 /// The length of a step, in seconds.
 pub const TOTP_STEP_SECS: u64 = 30;
 
@@ -78,11 +81,15 @@ impl TotpSecret {
     ///
     /// # Errors
     ///
-    /// [`AuthError::MissingLabel`] when `issuer` or `account` is empty: an
-    /// app would show an entry it cannot name, or refuse it.
+    /// [`AuthError::BadLabel`] when `issuer` or `account` is empty or holds
+    /// `:`, which the Key URI format reads as their separator even when
+    /// percent-encoded: an app would show a wrong or nameless entry.
     pub fn otpauth_uri(&self, issuer: &str, account: &str) -> Result<SecretString, AuthError> {
-        if issuer.is_empty() || account.is_empty() {
-            return Err(AuthError::MissingLabel);
+        if [issuer, account]
+            .iter()
+            .any(|label| label.is_empty() || label.contains(':'))
+        {
+            return Err(AuthError::BadLabel);
         }
         let issuer = percent_encode(issuer);
         let account = percent_encode(account);
@@ -369,10 +376,16 @@ mod tests {
         let uri = rfc_secret()
             .otpauth_uri("Rakitra", "ops admin@example")
             .unwrap();
-        for (issuer, account) in [("", "admin"), ("Rakitra", ""), ("", "")] {
+        for (issuer, account) in [
+            ("", "admin"),
+            ("Rakitra", ""),
+            ("", ""),
+            ("Rakitra", "ops:admin"),
+            ("Rak:itra", "admin"),
+        ] {
             assert!(matches!(
                 rfc_secret().otpauth_uri(issuer, account),
-                Err(AuthError::MissingLabel)
+                Err(AuthError::BadLabel)
             ));
         }
 

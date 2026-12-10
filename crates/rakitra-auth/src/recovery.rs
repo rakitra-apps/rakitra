@@ -24,6 +24,9 @@ pub const RECOVERY_CODE_COUNT: usize = 10;
 /// Random bytes per code: 80 bits.
 const CODE_BYTES: usize = 10;
 
+// Base32 here encodes whole groups of 5 bytes only.
+const _: () = assert!(CODE_BYTES.is_multiple_of(5));
+
 /// Characters per code, without dashes.
 const CODE_CHARS: usize = 16;
 
