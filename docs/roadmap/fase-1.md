@@ -52,7 +52,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - ADR [0007](../adr/0007-audit-retention.md) diterima (2026-12-10): lantai 90 hari di trigger, riwayat hanya dipotong dari awal, `--audit-retention-days` (default 365), 3 backup pra-migrasi terakhir disimpan.
   - **1.3a** (#31): migrasi `0003` (trigger: lantai 90 hari, potong dari awal, tanpa `REPLACE`), `Database::purge_audit` per batch 5.000 dengan entri `audit.purge`, dan rotasi 3 backup pra-migrasi ([retensi](../08-data.md#retensi-audit_log-migrasi-0003)).
   - **1.3b** (#32): `rakitrad --audit-retention-days` (90–3650, default 365), retensi saat start lalu setiap 24 jam, dan peringatan di log untuk backup yang tidak bisa dihapus serta entri audit bertanggal di masa depan.
-- [ ] **1.4** 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
+- [ ] **1.4** 🔄 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
+  - ADR [0008](../adr/0008-secret-encryption.md) diterima (2026-12-11): XChaCha20-Poly1305 dengan AAD terikat ke app + nama, HKDF-SHA256 per tujuan, key dari systemd credential (`LoadCredentialEncrypted`), rotasi dengan key id di header, dan 6 dependensi langsung RustCrypto/iqlusion.
 
 ## M2 · Autentikasi & API
 

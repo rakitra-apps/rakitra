@@ -1,0 +1,141 @@
+# 0008 · Enkripsi secret: format, master key, dan rotasi
+
+- **Status**: Diterima
+- **Tanggal**: 2026-12-11
+- **Pengusul**: Claude Code
+- **Disetujui oleh**: owner, 2026-12-11, termasuk keenam dependensi langsung dan angka default (64 KiB, 256 variabel per app, `RESTRICT`)
+
+## Konteks
+
+Env var app (`DATABASE_URL`, token API, dan sejenisnya) disimpan di SQLite dan harus terenkripsi at-rest ([04-security](../04-security.md#secrets)). File database bisa bocor tanpa server ikut ditembus, misalnya lewat:
+- backup pra-migrasi di direktori data;
+- backup S3 (fase 2);
+- disk lama;
+- salinan untuk debugging.
+
+Langkah [1.4](../roadmap/fase-1.md#m1--domain-data-dan-crypto) meminta keputusan tentang empat hal: lokasi dan pemuatan master key, rotasinya, bentuk ciphertext, dan dependensi crypto-nya.
+
+Batasan:
+- Tidak ada kriptografi buatan sendiri. Hanya crate RustCrypto/`ring`/`rustls` dan crate yang disetujui lewat ADR ([coding-standards](../dev/coding-standards.md)).
+- `unsafe` dilarang di crate milik sendiri.
+- RAM `rakitrad` ≤ 25 MB, dan binary-nya ≤ 4 MB (sekarang 3,5 MB).
+- `rakitrad` berjalan sebagai user biasa. Hanya `rakitra-helper` yang root.
+- Distro tier 1 memakai systemd (Debian, Ubuntu) dan OpenRC (Alpine, M9).
+- Tanpa versi crate ganda (`deny.toml`).
+
+## Pilihan yang dipertimbangkan
+
+**Algoritma**
+1. **XChaCha20-Poly1305** (`chacha20poly1305`, RustCrypto). Nonce 192-bit boleh acak tanpa risiko tabrakan yang berarti. Algoritma ini cepat tanpa AES-NI, cocok untuk VPS kecil dan ARM. Sudah tercatat di 04-security.
+2. **AES-256-GCM.** Nonce 96-bit butuh penghitung atau batas jumlah pesan per key. Algoritma ini juga lambat dan rawan timing tanpa akselerasi hardware.
+
+**Dari mana `rakitrad` mendapat master key**
+1. **File yang bisa dibaca user `rakitrad`.** Ini cara paling sederhana. Kelemahannya, bug pembacaan file sembarang di `rakitrad`, misalnya path traversal, langsung membocorkan key.
+2. **Helper membaca file milik root lalu mengirim key lewat IPC.** Cara ini seragam untuk systemd dan OpenRC. Kelemahannya, protokol IPC helper harus berubah, dan proses mana pun yang berjalan sebagai user `rakitrad` bisa meminta key yang sama.
+3. **systemd credential** (`LoadCredentialEncrypted=`). Key at-rest dienkripsi dengan `systemd-creds`, terikat ke TPM2 kalau tersedia, atau ke host key milik root. systemd hanya memberikan isinya ke service `rakitrad`, lewat `$CREDENTIALS_DIRECTORY` (ramfs privat yang tidak masuk swap). Tidak ada kode helper yang dibutuhkan, dan user `rakitrad` tidak bisa membaca sumbernya di disk. Kelemahannya, cara ini hanya ada di systemd.
+
+## Keputusan
+
+XChaCha20-Poly1305. Untuk master key: pilihan 3 di systemd, dengan antarmuka yang netral sehingga OpenRC bisa memakai cara lain di M9.
+
+### Crate `rakitra-crypto`
+
+- Library murni. Input-nya byte key dan plaintext. Tidak ada I/O kecuali `getrandom` untuk nonce dan key baru. Tidak ada `unsafe`, dan lint `arithmetic_side_effects` = deny.
+- Semua plaintext masuk dan keluar sebagai `secrecy::SecretString`. Key disimpan dalam `SecretBox` dan di-*zeroize* saat dilepas. Buffer sementara berisi plaintext juga di-zeroize. Tipe yang memegang key tidak punya `Debug` yang menampilkan isi, dan tidak punya `Clone`.
+- Error tidak pernah memuat key, plaintext, atau ciphertext. Error hanya menyebut jenis kegagalan, misalnya `UnknownKey { id }`, `Tampered`, atau `Malformed`.
+
+### Hierarki key
+
+- **Master key:** 32 byte acak dari OS, diberi nomor `id` (u32, mulai 1).
+- **Key per tujuan:** diturunkan dengan HKDF-SHA256 (`ikm` = master key, `info` = `"rakitra env-var v1"`). Penggunaan berikutnya, misalnya backup terenkripsi atau token, memakai `info` lain dari master yang sama, tanpa pernah memakai satu key untuk dua algoritma.
+
+### Bentuk ciphertext (versi 1)
+
+```
+versi (1 byte, 0x01) ‖ key id (4 byte, big-endian) ‖ nonce (24 byte) ‖ ciphertext ‖ tag (16 byte)
+```
+
+- AAD berisi `header ‖ "rakitra env-var v1" ‖ 0x00 ‖ app id (36 byte teks) ‖ 0x00 ‖ nama variabel`. Ciphertext yang dipindah ke app atau ke nama variabel lain, atau header yang diubah, gagal didekripsi sebagai `Tampered`.
+- Plaintext berupa UTF-8 tanpa NUL, paling panjang 64 KiB (env var Linux maksimal 128 KiB per string).
+- Versi lain atau ukuran yang tidak masuk akal ditolak sebagai `Malformed` sebelum dekripsi dicoba.
+
+### Tabel `env_vars` (migrasi `0004`)
+
+- Kolom: `app_id`, `name`, `key_id`, `value` (BLOB ciphertext di atas), `created_at`, `updated_at`. Primary key-nya `(app_id, name)`.
+- `CHECK` mengatur ukuran BLOB (paling banyak 1 + 4 + 24 + 65.536 + 16 byte) dan aturan nama yang sama dengan `EnvVarName`.
+- `key_id` juga disimpan sebagai kolom, supaya rotasi bisa menghitung baris yang masih memakai key lama.
+- Paling banyak 256 variabel per app.
+- Menghapus app yang masih punya env var ditolak (`RESTRICT`), konsisten dengan domain.
+- Setiap set dan hapus dicatat di `audit_log` dengan target nama variabelnya, **tanpa nilai**.
+
+### Pemuatan key di `rakitrad`
+
+- `rakitrad --key-dir <DIR>` membaca semua file `master-<id>.key` di direktori itu. Setiap file harus:
+  - berukuran tepat 32 byte;
+  - berupa file biasa, bukan symlink;
+  - milik user proses atau root;
+  - tidak bisa dibaca user lain.
+
+  Default `--key-dir` adalah `$CREDENTIALS_DIRECTORY` kalau di-set oleh systemd.
+- Installer (M6) membuat `master-1` dengan `systemd-creds encrypt` dan menulis `LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred` di unit `rakitrad`. Hasilnya, key at-rest terenkripsi ke TPM2 kalau ada, dan ke host key milik root kalau tidak. Cara memuat key di OpenRC diputuskan di M9. Kandidatnya: helper atau `rakitra-run` memberikan isinya lewat file descriptor saat start.
+- `rakitrad` **menolak start** dalam dua keadaan: tidak ada key sama sekali, atau `env_vars` memakai key id yang tidak dimuat. Pesannya menyebut id yang hilang. Secret yang tidak bisa dibuka lebih baik ketahuan saat start daripada saat deploy.
+- `rakitrad` tidak pernah menulis key ke disk, log, atau API.
+
+### Rotasi
+
+- Key baru mendapat id terbesar + 1 dan menjadi key **aktif**: semua enkripsi baru memakainya. Key lama tetap dipakai untuk membuka baris lama.
+- Setelah key baru dimuat, `rakitrad` mengenkripsi ulang baris yang masih memakai key lama. Prosesnya berjalan per batch dalam transaksi, masing-masing dengan entri audit `env.rekey` (jumlah dan key id, tanpa nama atau nilai).
+- Key lama boleh dibuang setelah tidak ada lagi baris yang memakainya. API menunjukkan jumlah baris per key id.
+- Membuat dan memasang key baru butuh root, jadi dilakukan lewat installer atau CLI root (M4/M6), bukan lewat API.
+
+### Yang dilindungi dan yang tidak
+
+- **Dilindungi:**
+  - file database dan semua salinannya (backup, salinan pra-migrasi) yang bocor tanpa key;
+  - ciphertext yang ditukar antar-app atau antar-nama;
+  - header yang diubah;
+  - key yang terbaca lewat bug pembacaan file di `rakitrad`, karena di systemd sumber key tidak bisa dibaca user `rakitrad`.
+- **Tidak dilindungi:**
+  - eksekusi kode di dalam `rakitrad`. `rakitrad` memegang key di memori, karena dibutuhkan untuk menulis env file app dan menampilkan secret setelah re-auth;
+  - root di server;
+  - memori `rakitrad` yang masuk swap. Mitigasinya `MemorySwapMax=0` di unit, yang ditulis installer (M6). `mlock` butuh `unsafe` dan tidak dipakai.
+- **Kehilangan key berarti secret hilang.** Backup database tanpa key tidak bisa memulihkan env var. Installer dan dokumentasi meminta owner menyimpan salinan key di tempat terpisah.
+
+### Dependensi baru (butuh persetujuan owner)
+
+Semuanya berlisensi MIT atau Apache-2.0, dan tanpa versi ganda dengan isi `Cargo.lock` sekarang (dicek di proyek percobaan).
+
+**Langsung**
+
+| Crate | Versi | Dari | Untuk |
+|---|---|---|---|
+| `chacha20poly1305` | 0.11 | RustCrypto | AEAD; `chacha20` 0.10.2 sudah ada |
+| `hkdf` | 0.13 | RustCrypto | penurunan key |
+| `sha2` | 0.11 | RustCrypto | penurunan key |
+| `zeroize` | 1.9 | RustCrypto | menghapus isi key dan plaintext dari memori |
+| `secrecy` | 0.10 | iqlusion | `SecretString` dan `SecretBox` |
+| `getrandom` | 0.4 | rust-random | key dan nonce; sudah ada lewat `uuid` |
+
+**Transitif baru** (semuanya RustCrypto): `aead`, `poly1305`, `universal-hash`, `cipher`, `inout`, `crypto-common`, `hybrid-array`, `typenum`, `digest`, `hmac`, `block-buffer`, `cmov`, `ctutils`.
+
+## Konsekuensi
+
+- Langkah 1.4 dibagi menjadi dua PR. Keduanya 🔒 dan wajib review independen.
+  - **1.4a:** crate `rakitra-crypto`, berisi keyring, enkripsi/dekripsi env var, format v1, dan fuzz target untuk dekripsi data acak.
+  - **1.4b:** migrasi `0004` (`env_vars`), repository set/baca/daftar/hapus dengan audit, pemuatan key di `rakitrad` (`--key-dir`), dan rotasi ulang (`env.rekey`).
+- Test yang dibutuhkan:
+  - vektor uji tetap untuk format v1;
+  - tamper per byte header, nonce, ciphertext, dan tag;
+  - AAD yang ditukar;
+  - key id yang tidak dikenal;
+  - plaintext di batas 64 KiB;
+  - property test round-trip;
+  - fuzz target untuk ciphertext acak.
+- Dokumen yang diperbarui:
+  - [04-security](../04-security.md#secrets): sumber key dan batas perlindungan;
+  - [08-data](../08-data.md): tabel `env_vars`;
+  - [01-architecture](../01-architecture.md): crate baru;
+  - [coding-standards](../dev/coding-standards.md): daftar crate crypto yang disetujui;
+  - CHANGELOG, setelah 1.4b.
+- Perkiraan binary `rakitrad` bertambah sekitar 50–100 KiB. Angka ini diukur di 1.4a.
+- Mengganti algoritma atau bentuk ciphertext di kemudian hari berarti versi format baru (`0x02`) dan enkripsi ulang lewat mekanisme rotasi yang sama.
