@@ -9,6 +9,7 @@ mod coverage;
 mod error;
 mod git;
 mod links;
+mod openapi;
 mod policy;
 
 use std::ffi::OsString;
@@ -35,6 +36,9 @@ commands:
   links
       check that relative links and #anchors in tracked Markdown files
       resolve (vendored .claude/ content is skipped)
+  openapi [--check]
+      write docs/api/openapi.json from rakitra-api (--check only reports
+      whether the committed document is current)
   help
       show this text
 ";
@@ -96,6 +100,7 @@ fn dispatch(args: &[OsString], root: &Path, out: &mut dyn Write) -> Result<Outco
         ["changelog", rest @ ..] => changelog::command(rest, root, out),
         ["commits", rest @ ..] => commits::command(rest, root, out),
         ["links", rest @ ..] => links::command(rest, root, out),
+        ["openapi", rest @ ..] => openapi::command(rest, root, out),
         ["help" | "--help" | "-h"] => {
             out.write_all(USAGE.as_bytes())
                 .map_err(|e| Error::io("writing output", e))?;

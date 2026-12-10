@@ -47,7 +47,10 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
 
 - **Unix Domain Socket** untuk semua komunikasi lokal, dengan pengecekan `SO_PEERCRED` (UID pemanggil harus sesuai). Tidak ada port TCP internal yang terbuka.
   - `/run/rakitra` milik `root:root` dengan mode `0755`, dibuat installer (tmpfiles.d). Tidak ada proses Rakitra yang bisa menulis langsung di sana. Setiap proses punya subdirektori sendiri, sehingga proses yang dibobol tidak bisa menukar socket milik proses lain.
-  - `/run/rakitra/rakitrad/api.sock`: API `rakitrad` (dipakai CLI lokal). Direktorinya milik `rakitrad`.
+  - `/run/rakitra/rakitrad/api.sock`: API `rakitrad` (dipakai CLI lokal), aturannya di [ADR 0004](adr/0004-local-api.md).
+    - Direktorinya dibuat installer, milik `rakitrad`, mode `0700`. `rakitrad` menolak start kalau direktori itu bukan miliknya, terbuka untuk user lain, atau dicapai lewat symlink.
+    - Socket bermode `0600`. Selama fase 0, hanya uid `rakitrad` dan root yang diterima, karena autentikasi baru ada di fase 1. CLI lokal dipakai lewat `sudo`. `rakitrad` sendiri menolak berjalan sebagai root.
+    - Skemanya ada di [docs/api/openapi.json](api/openapi.json), digenerate dari `rakitra-api` dengan `cargo xtask openapi`.
   - `/run/rakitra/helper/helper.sock`: hanya `rakitrad` yang boleh bicara ke helper. Helper sendiri yang membuat direktori `helper/` (mode `0750`, grup `rakitrad`) dan socket-nya (`0660`), lalu memeriksa UID setiap koneksi. UID dan GID `rakitrad` diberikan lewat `--allowed-uid` dan `--allowed-gid` oleh unit service yang ditulis installer. Nilai `0` (root) ditolak, karena `rakitrad` yang berjalan sebagai root atau dengan grup root menghapus pemisahan privilege.
     - Helper berjalan sebagai root dan mengubah grup serta mode, jadi jalurnya harus aman. `--socket-dir` harus path absolut tanpa `.` atau `..`. Setiap direktori di atasnya harus direktori sungguhan (bukan symlink), milik root (atau helper), dan tidak bisa ditulis grup/user lain kecuali ber-sticky bit. Itulah sebabnya `/run/rakitra` milik root.
     - Grup dan mode direktori diubah lewat handle yang sudah dicek sama dengan direktori yang diperiksa.

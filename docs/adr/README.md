@@ -27,3 +27,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0001](0001-monorepo.md) | Satu repository (monorepo), tanpa submodule | Diterima |
 | [0002](0002-ipc-wire-format.md) | Format wire IPC: JSON dengan length prefix | Diterima |
 | [0003](0003-rusqlite.md) | Akses SQLite lewat `rusqlite`, bukan `sqlx` | Diterima |
+| [0004](0004-local-api.md) | API lokal `rakitrad` lewat Unix socket | Diterima |

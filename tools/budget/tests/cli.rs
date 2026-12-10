@@ -63,6 +63,39 @@ mod support {
         dir
     }
 
+    /// A stand-in for rakitrad's socket: it reads each request's head and
+    /// answers with `reply`, which may be empty.
+    pub(crate) fn fake_rakitrad(reply: &'static [u8]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let listener = UnixListener::bind(dir.path().join("api.sock")).unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                let mut head = Vec::new();
+                let mut byte = [0; 1];
+                // A client that gives up early is no concern of the fake.
+                while !head.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                    head.push(byte[0]);
+                }
+                let _ = stream.write_all(reply);
+            }
+        });
+        dir
+    }
+
+    /// Measures a process that only claims to be rakitrad, against `fake`.
+    pub(crate) fn run_against_rakitrad(fake: &tempfile::TempDir) -> Run {
+        run(&[
+            "rakitrad",
+            "--patience-ms",
+            PATIENCE_MS,
+            "--socket-dir",
+            fake.path().to_str().unwrap(),
+            "/bin/sh",
+            "-c",
+            "echo 'rakitrad listening' >&2; exec tail -f /dev/null",
+        ])
+    }
+
     /// Measures a process that only claims to be ready, against `fake`.
     pub(crate) fn run_against(fake: &tempfile::TempDir) -> Run {
         run(&[
@@ -91,7 +124,10 @@ mod support {
     }
 }
 
-use support::{PATIENCE_MS, ROOMY, TOOL, fake_helper, fixture_kib, load, run, run_against};
+use support::{
+    PATIENCE_MS, ROOMY, TOOL, fake_helper, fake_rakitrad, fixture_kib, load, run, run_against,
+    run_against_rakitrad,
+};
 
 #[test]
 fn real_helper_within_a_roomy_budget_passes() {
@@ -393,5 +429,207 @@ fn serve_helper_runs_the_helper_code() {
     assert_eq!(
         result.stdout,
         format!("rakitra-helper {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn real_rakitrad_within_a_roomy_budget_passes() {
+    let result = run(&[
+        "rakitrad",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        ROOMY,
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result
+            .stdout
+            .starts_with("rakitrad            used  budget (KiB)\n")
+    );
+    assert!(
+        result
+            .stdout
+            .contains(&format!("  binary size {:>8} {ROOMY:>7}\n", fixture_kib())),
+        "{}",
+        result.stdout
+    );
+    // 16 clients send 250 requests each; every tenth is for a missing path.
+    let [answered, missing, closed] = load(&result.stdout);
+    assert_eq!(answered + missing + closed, 16 * 250, "{}", result.stdout);
+    assert!(answered > 0 && answered <= 16 * 225, "{}", result.stdout);
+    assert!(missing > 0 && missing <= 16 * 25, "{}", result.stdout);
+    assert!(
+        result.stdout.ends_with("within budget\n"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn rakitrad_over_its_size_budget_fails() {
+    let below = (fixture_kib() - 1).to_string();
+
+    let result = run(&[
+        "rakitrad",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        &below,
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.ends_with(&format!(
+            "over budget: binary size {} KiB > {below} KiB\n",
+            fixture_kib()
+        )),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn rakitrad_default_budgets_are_25_and_4_mib() {
+    let result = run(&["rakitrad", "--help"]);
+
+    assert_eq!(result.code, Some(0));
+    assert!(
+        result.stdout.contains("[default: 25600]"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("[default: 4096]"),
+        "{}",
+        result.stdout
+    );
+
+    // A debug build of the fixture is far larger than 4 MiB.
+    let result = run(&[
+        "rakitrad",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.ends_with(&format!(
+            "over budget: binary size {} KiB > 4096 KiB\n",
+            fixture_kib()
+        )),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn rakitrad_that_closes_without_answering_fails() {
+    let fake = fake_rakitrad(b"");
+
+    let result = run_against_rakitrad(&fake);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: the API answered none of the requests\n"
+    );
+}
+
+#[test]
+fn rakitrad_that_answers_an_unexpected_status_fails() {
+    let fake = fake_rakitrad(b"HTTP/1.1 500 Internal Server Error\r\n\r\n");
+
+    let result = run_against_rakitrad(&fake);
+
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .starts_with("measurement failed: unexpected answer from the API: status 500 for "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn rakitrad_that_answers_garbage_counts_as_closed() {
+    for reply in [&b"garbage"[..], b"HTTP/1.1 2", b"\xff\xfe\r\n"] {
+        let fake = fake_rakitrad(reply);
+
+        let result = run_against_rakitrad(&fake);
+
+        assert_eq!(
+            result.stdout, "measurement failed: the API answered none of the requests\n",
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
+fn missing_rakitrad_program_fails() {
+    let result = run(&["rakitrad", "/nonexistent/rakitrad"]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: reading /nonexistent/rakitrad: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn rakitrad_that_exits_before_it_is_ready_fails_with_its_log() {
+    let result = run(&["rakitrad", "/bin/sh", "-c", "echo boom >&2; exit 3"]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: the measured process exited before it was ready; its log:\nboom\n\n"
+    );
+}
+
+#[test]
+fn rakitrad_that_is_ready_without_a_socket_fails() {
+    let result = run(&[
+        "rakitrad",
+        "/bin/sh",
+        "-c",
+        "echo 'rakitrad listening' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result
+            .stdout
+            .starts_with("measurement failed: connecting to ")
+            && result
+                .stdout
+                .ends_with("api.sock: No such file or directory (os error 2)\n"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn serve_rakitrad_runs_the_rakitrad_code() {
+    let result = run(&["serve-rakitrad", "--version"]);
+
+    assert_eq!(result.code, Some(0));
+    assert_eq!(
+        result.stdout,
+        format!("rakitrad {}\n", env!("CARGO_PKG_VERSION"))
     );
 }
