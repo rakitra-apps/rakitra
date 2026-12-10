@@ -6,6 +6,9 @@
 //!   is fixed per [`ErrorCode`] and never carries internal details.
 //! - Response types do not reject unknown fields, so a client keeps working
 //!   when a later `v1` server adds one. Request types (none yet) will.
+//! - Enums in answers may gain values within `v1`. A client reads a value
+//!   it does not know as `Unknown` and goes by the HTTP status; the server
+//!   never sends `Unknown`, and the `OpenAPI` document does not list it.
 //!
 //! [`openapi`] builds the document: the schemas are derived from these
 //! types, the paths are listed by hand. Tests check the schemas against what
@@ -52,9 +55,14 @@ impl Health {
 /// The state in a health answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum HealthStatus {
     /// rakitrad is serving and its database can be read.
     Ok,
+    /// A state this build does not know, sent by a later server.
+    /// Never sent: serializing it fails.
+    #[serde(other, skip_serializing)]
+    Unknown,
 }
 
 /// The answer of `GET /v1/version`.
@@ -102,6 +110,7 @@ pub struct ErrorDetail {
 /// Why a request failed. Each code has one HTTP status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ErrorCode {
     /// No such path (404).
     NotFound,
@@ -114,10 +123,14 @@ pub enum ErrorCode {
     /// rakitrad cannot serve right now, for example because its database
     /// cannot be read or the answer took too long (503).
     Unavailable,
+    /// A code this build does not know, sent by a later server; go by the
+    /// HTTP status. Never sent: serializing it fails.
+    #[serde(other, skip_serializing)]
+    Unknown,
 }
 
 impl ErrorCode {
-    /// Every code, in the order of their statuses.
+    /// Every code the server sends, in the order of their statuses.
     pub const ALL: [Self; 5] = [
         Self::NotFound,
         Self::MethodNotAllowed,
@@ -133,7 +146,7 @@ impl ErrorCode {
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::PayloadTooLarge => 413,
-            Self::Internal => 500,
+            Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
         }
     }
@@ -147,6 +160,7 @@ impl ErrorCode {
             Self::PayloadTooLarge => "payload_too_large",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -159,6 +173,7 @@ impl ErrorCode {
             Self::PayloadTooLarge => "this API does not accept request bodies",
             Self::Internal => "rakitrad failed to answer; see its log",
             Self::Unavailable => "rakitrad cannot serve right now; see its log",
+            Self::Unknown => "an error this client does not know; see the HTTP status",
         }
     }
 }
@@ -425,11 +440,37 @@ mod tests {
     }
 
     #[test]
-    fn unknown_states_and_codes_are_not_mistaken_for_known_ones() {
-        assert!(serde_json::from_str::<Health>(r#"{"status":"OK"}"#).is_err());
-        assert!(serde_json::from_str::<Health>(r#"{"status":"degraded"}"#).is_err());
-        assert!(serde_json::from_str::<ErrorCode>(r#""NotFound""#).is_err());
+    fn values_a_later_server_adds_are_read_as_unknown() {
+        let health: Health = serde_json::from_str(r#"{"status":"degraded"}"#).unwrap();
+        assert_eq!(health.status, HealthStatus::Unknown);
+        let body: ErrorBody =
+            serde_json::from_str(r#"{"error":{"code":"unauthorized","message":"log in"}}"#)
+                .unwrap();
+        assert_eq!(body.error.code, ErrorCode::Unknown);
+        assert_eq!(body.error.code.status(), 500);
+        // Other spellings of known values are not those values.
+        for text in [r#""NotFound""#, r#""not-found""#, r#""unknown""#] {
+            assert_eq!(
+                serde_json::from_str::<ErrorCode>(text).unwrap(),
+                ErrorCode::Unknown
+            );
+        }
         assert!(serde_json::from_str::<Health>("{}").is_err());
+        assert!(serde_json::from_str::<ErrorCode>("1").is_err());
+    }
+
+    #[test]
+    fn unknown_values_are_never_sent_or_documented() {
+        assert!(serde_json::to_string(&ErrorCode::Unknown).is_err());
+        assert!(serde_json::to_string(&HealthStatus::Unknown).is_err());
+        assert!(!ErrorCode::ALL.contains(&ErrorCode::Unknown));
+        assert!(!enum_values("ErrorCode").contains(&"unknown".to_owned()));
+        assert!(!enum_values("HealthStatus").contains(&"unknown".to_owned()));
+        assert_eq!(ErrorCode::Unknown.as_str(), "unknown");
+        assert_eq!(
+            ErrorCode::Unknown.message(),
+            "an error this client does not know; see the HTTP status"
+        );
     }
 
     #[test]
