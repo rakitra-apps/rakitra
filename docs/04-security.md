@@ -36,6 +36,7 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
   - Tag dibandingkan dalam waktu konstan. `rakitra-auth` menyediakan hash dummy untuk akun yang tidak ada; alur login di 2.1b memverifikasi terhadapnya supaya waktunya sama.
 - **MFA**: TOTP + recovery codes. Bisa diwajibkan per role.
   - TOTP mengikuti RFC 6238: HMAC-SHA1, 6 digit, langkah 30 detik, secret acak 160 bit. Kode boleh diketik dengan spasi (`123 456`). Kode diterima untuk satu langkah sebelum dan sesudah sekarang, dan langkah yang sudah dipakai tidak diterima lagi, sehingga kode yang terlihat orang lain tidak bisa diputar ulang.
+  - Sekali pakai berarti langkah TOTP terakhir disimpan dengan *compare-and-set*, dan hash recovery code dihapus dengan `DELETE` yang harus mengenai tepat satu baris, pada langkah yang sama dengan penerimaannya. Request yang kalah dalam perlombaan itu dianggap gagal login, jadi dua request dengan kode yang sama tidak bisa sama-sama masuk (diterapkan di 2.1b).
   - 10 recovery code berentropi 80 bit, ditampilkan sekali sebagai `XXXX-XXXX-XXXX-XXXX` (base32 Crockford) dan disimpan sebagai hash SHA-256. Setiap code hanya bisa dipakai sekali.
   - Password, kode, dan secret dibandingkan dalam waktu konstan. Tipe yang memuatnya tidak punya `==` dan dihapus dari memori setelah dipakai.
 - **Passkey/WebAuthn** (`webauthn-rs`): bisa jadi faktor utama (passwordless) atau faktor kedua.

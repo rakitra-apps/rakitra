@@ -66,7 +66,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - Argon2id m = 12 MiB, t = 3, p = 1, hash satu per satu;
     - TOTP ditulis sendiri di atas `hmac` + `sha1` (RustCrypto), bukan `totp-rs`;
     - secret TOTP disegel `rakitra-crypto` dengan key HKDF tersendiri dan AAD user id (amandemen ADR 0008 di 2.1b);
-    - dependensi `argon2`, `sha1`, `hmac`, `ctutils`.
+    - dependensi `argon2` (beserta `blake2` dan `base64ct` yang ditariknya; `blake2` dicantumkan langsung hanya untuk fitur `zeroize`), `sha1`, `hmac`, `ctutils`, dengan fitur `zeroize` di `argon2`, `blake2`, `hmac`, dan `sha1`.
   - **2.1a** (#39): crate `rakitra-auth` (password minimal 12 karakter dan maksimal 1024 byte, hash Argon2id berversi 49 byte, hash dummy; TOTP RFC 6238 dengan jendela ±1 langkah dan tanpa pemakaian ulang; 10 recovery code 80 bit, hash SHA-256), failpoint untuk sumber acak, Argon2id, dan HMAC, serta fuzz target `auth_input`.
   - **2.1b**: migrasi `0005` (`users`, `credentials`), repository dengan audit, dan login dengan respons dan waktu identik.
 - [ ] **2.2** 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
