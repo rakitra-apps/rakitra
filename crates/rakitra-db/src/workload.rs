@@ -1,0 +1,255 @@
+//! Servers, projects, environments, apps and domains as stored, and how a
+//! row turns back into them.
+//!
+//! A row only fails to decode when the file was changed outside Rakitra:
+//! the CHECKs of migration 0002 hold every column to the rules the
+//! `rakitra_core` types parse with. Such a row is reported as
+//! [`DbError::Corrupt`], never passed on.
+
+use std::str::FromStr;
+
+use rakitra_core::{
+    AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
+    MemorySize, ProjectId, ProjectName, ServerId, ServerName, WildcardHost,
+};
+use rusqlite::Row;
+
+use crate::DbError;
+
+/// What a server does in the installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ServerRole {
+    /// The server that runs the control plane. There is at most one.
+    Main,
+    /// A server that only runs apps.
+    Worker,
+}
+
+impl ServerRole {
+    /// The role as stored: `main` or `worker`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Worker => "worker",
+        }
+    }
+}
+
+/// A server apps can run on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Server {
+    /// Its id.
+    pub id: ServerId,
+    /// Its name, unique in the installation.
+    pub name: ServerName,
+    /// What it does.
+    pub role: ServerRole,
+    /// When it was added, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+}
+
+/// A project: a group of environments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Project {
+    /// Its id.
+    pub id: ProjectId,
+    /// Its name, unique in the installation.
+    pub name: ProjectName,
+    /// When it was created, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+}
+
+/// An environment of a project, such as `production`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Environment {
+    /// Its id.
+    pub id: EnvironmentId,
+    /// The project it belongs to.
+    pub project_id: ProjectId,
+    /// Its name, unique in its project.
+    pub name: EnvironmentName,
+    /// When it was created, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+}
+
+/// An app to create: where it lives, where it runs, and its own limits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewApp {
+    /// The environment it belongs to.
+    pub environment_id: EnvironmentId,
+    /// The server it runs on.
+    pub server_id: ServerId,
+    /// Its name, unique in the installation.
+    pub name: AppName,
+    /// Its memory limit; `None` for no limit of its own.
+    pub memory: Option<MemorySize>,
+    /// Its CPU limit; `None` for no limit of its own.
+    pub cpu: Option<CpuQuota>,
+}
+
+/// An app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct App {
+    /// Its id.
+    pub id: AppId,
+    /// The environment it belongs to.
+    pub environment_id: EnvironmentId,
+    /// The server it runs on.
+    pub server_id: ServerId,
+    /// Its name, unique in the installation: it names the app's Linux user.
+    pub name: AppName,
+    /// Its memory limit; `None` for no limit of its own.
+    pub memory: Option<MemorySize>,
+    /// Its CPU limit; `None` for no limit of its own.
+    pub cpu: Option<CpuQuota>,
+    /// When it was created, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+}
+
+/// A domain an app answers for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Domain {
+    /// Its id.
+    pub id: DomainId,
+    /// The app it belongs to.
+    pub app_id: AppId,
+    /// The hostname or wildcard, unique in the installation.
+    pub host: DomainHost,
+    /// When it was added, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+}
+
+/// Parses a stored column, reporting a value that does not parse as
+/// [`DbError::Corrupt`].
+fn parse<T: FromStr>(row: &Row<'_>, column: usize, what: &'static str) -> Result<T, DbError> {
+    let text: String = row.get(column)?;
+    text.parse().map_err(|_| DbError::Corrupt { what })
+}
+
+/// Decodes `SELECT id, name, role, created_at FROM servers`.
+pub(crate) fn server(row: &Row<'_>) -> Result<Server, DbError> {
+    let role = match row.get::<_, String>(2)?.as_str() {
+        "main" => ServerRole::Main,
+        "worker" => ServerRole::Worker,
+        _ => {
+            return Err(DbError::Corrupt {
+                what: "server role",
+            });
+        }
+    };
+    Ok(Server {
+        id: parse(row, 0, "server id")?,
+        name: parse(row, 1, "server name")?,
+        role,
+        created_at_unix_ms: row.get(3)?,
+    })
+}
+
+/// Decodes `SELECT id, name, created_at FROM projects`.
+pub(crate) fn project(row: &Row<'_>) -> Result<Project, DbError> {
+    Ok(Project {
+        id: parse(row, 0, "project id")?,
+        name: parse(row, 1, "project name")?,
+        created_at_unix_ms: row.get(2)?,
+    })
+}
+
+/// Decodes `SELECT id, project_id, name, created_at FROM environments`.
+pub(crate) fn environment(row: &Row<'_>) -> Result<Environment, DbError> {
+    Ok(Environment {
+        id: parse(row, 0, "environment id")?,
+        project_id: parse(row, 1, "environment project id")?,
+        name: parse(row, 2, "environment name")?,
+        created_at_unix_ms: row.get(3)?,
+    })
+}
+
+/// Decodes `SELECT id, environment_id, server_id, name, memory_bytes,
+/// cpu_percent, created_at FROM apps`.
+pub(crate) fn app(row: &Row<'_>) -> Result<App, DbError> {
+    let memory = row
+        .get::<_, Option<i64>>(4)?
+        .map(|bytes| {
+            u64::try_from(bytes)
+                .ok()
+                .and_then(|bytes| MemorySize::try_from(bytes).ok())
+                .ok_or(DbError::Corrupt { what: "app memory" })
+        })
+        .transpose()?;
+    let cpu = row
+        .get::<_, Option<i64>>(5)?
+        .map(|percent| {
+            u16::try_from(percent)
+                .ok()
+                .and_then(|percent| CpuQuota::try_from(percent).ok())
+                .ok_or(DbError::Corrupt { what: "app cpu" })
+        })
+        .transpose()?;
+    Ok(App {
+        id: parse(row, 0, "app id")?,
+        environment_id: parse(row, 1, "app environment id")?,
+        server_id: parse(row, 2, "app server id")?,
+        name: parse(row, 3, "app name")?,
+        memory,
+        cpu,
+        created_at_unix_ms: row.get(6)?,
+    })
+}
+
+/// Decodes `SELECT id, app_id, host, wildcard, created_at FROM domains`.
+pub(crate) fn domain(row: &Row<'_>) -> Result<Domain, DbError> {
+    let corrupt = || DbError::Corrupt {
+        what: "domain host",
+    };
+    let text: String = row.get(2)?;
+    let hostname: Hostname = text.parse().map_err(|_| corrupt())?;
+    // Parsing folds case and drops a trailing dot; what is stored must
+    // already be the canonical form, or two rows could name one host.
+    if hostname.as_str() != text {
+        return Err(corrupt());
+    }
+    let host = match row.get::<_, i64>(3)? {
+        0 => DomainHost::Exact(hostname),
+        1 => DomainHost::Wildcard(WildcardHost::try_from(hostname).map_err(|_| corrupt())?),
+        _ => return Err(corrupt()),
+    };
+    Ok(Domain {
+        id: parse(row, 0, "domain id")?,
+        app_id: parse(row, 1, "domain app id")?,
+        host,
+        created_at_unix_ms: row.get(4)?,
+    })
+}
+
+/// The text of an audit target for a named row: `name (id)`.
+pub(crate) fn target(name: &str, id: &impl std::fmt::Display) -> String {
+    format!("{name} ({id})")
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_are_stored_as_lowercase_words() {
+        assert_eq!(ServerRole::Main.as_str(), "main");
+        assert_eq!(ServerRole::Worker.as_str(), "worker");
+    }
+
+    #[test]
+    fn targets_name_the_row_and_its_id() {
+        let id: ProjectId = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e01".parse().unwrap();
+        assert_eq!(
+            target("web", &id),
+            "web (0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e01)"
+        );
+    }
+}

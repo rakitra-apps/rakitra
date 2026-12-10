@@ -394,7 +394,7 @@ fn copy_into(conn: &Connection, target: &Path) -> Result<(), DbError> {
 }
 
 /// The current time in Unix milliseconds; 0 if the clock is before 1970.
-fn now_unix_ms() -> i64 {
+pub(crate) fn now_unix_ms() -> i64 {
     let since = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO);

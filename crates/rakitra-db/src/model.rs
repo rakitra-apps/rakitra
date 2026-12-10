@@ -93,6 +93,30 @@ impl NewAuditEvent {
     }
 }
 
+/// Who changes something, and through which source: the actor and source
+/// of the audit event every change records. Both follow the rules of
+/// [`NewAuditEvent`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Actor {
+    pub(crate) name: String,
+    pub(crate) source: String,
+}
+
+impl Actor {
+    /// `name` acting through `source` (for example `socket`, `ssh` or an IP
+    /// address).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Invalid`] naming the field that breaks the rules.
+    pub fn new(name: &str, source: &str) -> Result<Self, DbError> {
+        Ok(Self {
+            name: audit_text("audit actor", name)?,
+            source: audit_text("audit source", source)?,
+        })
+    }
+}
+
 fn audit_text(what: &'static str, text: &str) -> Result<String, DbError> {
     if text.is_empty() || text.len() > MAX_AUDIT_TEXT_LEN {
         return Err(DbError::Invalid {
