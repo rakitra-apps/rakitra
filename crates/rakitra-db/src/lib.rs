@@ -17,6 +17,10 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+// The test helpers never ship: a release build has debug assertions off.
+#[cfg(all(feature = "testing", not(debug_assertions)))]
+compile_error!("the `testing` feature is for tests only and must not be in a release build");
+
 mod backups;
 mod connection;
 mod database;

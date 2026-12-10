@@ -32,6 +32,7 @@ fuzzing = ["tokio/io-util"]
 failpoints = ["rakitra-core/failpoints", "rakitra-db/failpoints"]
 
 [dev-dependencies]
+rakitra-db = { workspace = true, features = ["testing"] }
 rakitra-testkit.workspace = true
 tempfile.workspace = true
 
