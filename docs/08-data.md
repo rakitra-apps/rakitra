@@ -100,7 +100,10 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
 - App yang masih punya env var tidak bisa dihapus (`InUse`, dan `RESTRICT` di skema).
 - Operasi: `set_env_var` (buat atau ganti), `env_var` (buka satu nilai), `env_vars` (daftar menurut nama, tanpa nilai), `delete_env_var`, `env_key_counts` (jumlah baris per key), dan `rekey_env`.
 - `env.set` dan `env.delete` dicatat di audit dengan target `NAMA (app)`, tanpa nilai. Membaca nilai tidak dicatat di sini; melihat secret lewat API dicatat di M2.
-- `rekey_env` menyegel ulang dengan key aktif setiap baris yang masih memakai key lain, 100 baris per transaksi, masing-masing dengan entri `env.rekey` (misalnya `100 env vars to key 2`, tanpa nama atau nilai). Baris yang nilainya diubah selama rotasi tidak ditimpa dengan nilai lama. Satu pemanggilan menjalankan paling banyak 1.000 batch. Kalau sebuah nilai tidak bisa dibuka (key hilang atau data diubah), rotasi berhenti dengan error, dan batch yang sudah selesai tetap tersimpan.
+- `rekey_env` menyegel ulang dengan key aktif setiap baris yang masih memakai key lain. Satu batch berisi paling banyak 100 baris atau sekitar 1 MiB nilai, mana yang lebih dulu tercapai, sehingga nilai besar tidak memakan anggaran RAM `rakitrad`. Setiap batch adalah satu transaksi dengan entri `env.rekey` (misalnya `100 env vars to key 2`, tanpa nama atau nilai).
+  - Baris yang nilainya diubah atau dihapus selama rotasi tidak ditimpa dengan nilai lama: baris hanya ditulis kalau nonce-nya masih sama dengan yang dibuka. Batch yang karena itu tidak mengubah apa pun tidak menulis entri audit.
+  - Satu pemanggilan menjalankan paling banyak 1.000 batch, lalu melaporkan `complete: false`. Key lama baru boleh dibuang setelah `env_key_counts` tidak lagi menyebutnya.
+  - Kalau sebuah nilai tidak bisa dibuka (key hilang atau data diubah), rotasi berhenti dengan error, dan batch yang sudah selesai tetap tersimpan.
 - Baris yang diubah di luar Rakitra dilaporkan sebagai `Corrupt` (nama, key id, atau key id yang tidak cocok dengan header) atau `Crypto` (nilai dipindah antar-baris atau diubah).
 
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
