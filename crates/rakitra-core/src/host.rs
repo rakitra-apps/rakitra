@@ -181,6 +181,9 @@ pub enum ParseWildcardError {
     #[error("wildcard is longer than 253 characters")]
     TooLong,
     /// What follows `*.` is not a valid hostname.
+    ///
+    /// The hostname error is part of the message rather than a `source`, so
+    /// a caller that prints the error chain does not show it twice.
     #[error("wildcard base: {0}")]
     Base(ParseHostnameError),
 }

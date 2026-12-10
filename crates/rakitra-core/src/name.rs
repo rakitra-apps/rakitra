@@ -180,6 +180,34 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_reads_back_as_the_text_it_was_parsed_from() {
+        let project: ProjectName = "shop".parse().unwrap();
+        let environment: EnvironmentName = "production".parse().unwrap();
+
+        assert_eq!(
+            [project.as_str(), environment.as_str()],
+            ["shop", "production"]
+        );
+        assert_eq!(
+            [AsRef::<str>::as_ref(&project), environment.as_ref()],
+            ["shop", "production"]
+        );
+        assert_eq!(
+            [project.to_string(), environment.to_string()],
+            ["shop", "production"]
+        );
+        assert_eq!(
+            [
+                serde_json::to_string(&project).unwrap(),
+                serde_json::to_string(&environment).unwrap()
+            ],
+            ["\"shop\"", "\"production\""]
+        );
+        let environment_back: EnvironmentName = serde_json::from_str("\"production\"").unwrap();
+        assert_eq!(environment_back, environment);
+    }
+
+    #[test]
     fn each_kind_has_its_own_limit() {
         assert_eq!(AppName::MAX_LEN, 29);
         assert_eq!(ProjectName::MAX_LEN, 63);
