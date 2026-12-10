@@ -1,7 +1,7 @@
 # 00 · Ringkasan
 
 > Rakitra adalah platform self-hosted PaaS (sekelas Dokploy/Coolify) yang ringan, aman secara default, dan **tidak mewajibkan Docker**.
-> Lisensi: **AGPL-3.0** · Situs: **rakitra.org** · Status konsep: v0.3
+> Lisensi: **AGPL-3.0** · Situs: **rakitra.app** · Status konsep: v0.3
 
 ## Visi
 
@@ -39,7 +39,7 @@ Keputusan produk yang sudah disetujui owner. Keputusan baru dicatat sebagai [ADR
 | 2 | Multi-server | **Masuk MVP** ([01-architecture](01-architecture.md#multi-server)) |
 | 3 | DNS-01 provider | **Masuk MVP** ([03-proxy](03-proxy.md#acme--sertifikat)) |
 | 4 | Distro | **Lintas distro**, termasuk Alpine/OpenRC ([09-platform-support](09-platform-support.md)) |
-| 5 | Domain | **rakitra.org**: `get.rakitra.org` (installer), `docs.rakitra.org` (dokumentasi), `releases.rakitra.org` (binary + signature) |
+| 5 | Domain | **rakitra.app** (menggantikan rakitra.org sejak 2026-12-10, DNS di Cloudflare): `get.rakitra.app` (installer), `docs.rakitra.app` (dokumentasi), `releases.rakitra.app` (binary + signature) |
 | 6 | Mode panel | **public & private didukung**, dipilih saat setup dan bisa diubah kapan saja. Default: strict → private, standard → public + MFA ([04-security](04-security.md#mode-panel-public--private)) |
 | 7 | Proses kerja | Semua implementasi dikerjakan Claude Code dengan aturan di [CLAUDE.md](../CLAUDE.md); owner menyetujui merge dan rilis ([CONTRIBUTING](../CONTRIBUTING.md)) |
 | 8 | Branching | **Gitflow** ([dev/gitflow](dev/gitflow.md)) |

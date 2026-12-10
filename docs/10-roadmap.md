@@ -16,7 +16,7 @@ Setiap fase punya kriteria selesai. Fase berikutnya baru dimulai setelah kriteri
 
 ## Fase 1: MVP (deploy native end-to-end, multi-server)
 
-- Installer 1 baris (`get.rakitra.org`) + `rakitra setup` (profil strict/standard, nftables)
+- Installer 1 baris (`get.rakitra.app`) + `rakitra setup` (profil strict/standard, nftables)
 - Distro tier 1: Debian, Ubuntu, Alpine → `ServiceManager` systemd **dan** OpenRC + `rakitra-run`, dengan matriks test CI per distro (syarat rilis di [gitflow](dev/gitflow.md#rilis))
 - `rakitra-proxy`: routing, ACME HTTP-01 + **DNS-01 (semua provider MVP + RFC 2136 + acme-dns)**, redirect, static file
 - Deploy native: static, Node, Go, binary. Deploy via Git (webhook GitHub/GitLab) & upload
@@ -56,9 +56,9 @@ Rincian langkah dan progresnya: [roadmap/fase-1.md](roadmap/fase-1.md).
 
 ## Fase 5: Landing page & situs dokumentasi
 
-Situs publik di **rakitra.org**, dibangun dengan stack yang sama (SvelteKit `adapter-static`) di folder `site/`, dan di-deploy memakai Rakitra sendiri sebagai static site (dogfooding).
+Situs publik di **rakitra.app**, dibangun dengan stack yang sama (SvelteKit `adapter-static`) di folder `site/`, dan di-deploy memakai Rakitra sendiri sebagai static site (dogfooding).
 
-**Landing page (`rakitra.org`)**
+**Landing page (`rakitra.app`)**
 - Hero: apa itu Rakitra + perintah instalasi 1 baris yang bisa disalin
 - Masalah & perbandingan (Dokploy/Coolify) secara jujur: hanya angka yang terukur dan bisa direproduksi, disertai cara mengukurnya
 - Fitur utama: tanpa Docker wajib, keamanan, multi-server, mode panel, VPN
@@ -67,7 +67,7 @@ Situs publik di **rakitra.org**, dibangun dengan stack yang sama (SvelteKit `ada
 - Open source AGPL-3.0, tautan repo, changelog terbaru
 - Mengikuti [07-web-ui-design](07-web-ui-design.md) dan sistem logo
 
-**Situs dokumentasi (`docs.rakitra.org`)**
+**Situs dokumentasi (`docs.rakitra.app`)**
 - Sumber konten: Markdown di repo (mdsvex), jadi dokumentasi ikut di-review di PR yang sama dengan kodenya
 - Bagian: Mulai cepat, Instalasi per distro, Konsep, Panduan (deploy, domain, DNS-01, database, backup, multi-server, VPN), Referensi CLI (digenerate dari `clap`), Referensi API (digenerate dari OpenAPI), Referensi `rakitra.toml`, Keamanan, Troubleshooting, Changelog
 - Versi dokumentasi per rilis (`/v0.2/`, `/latest/`)
@@ -76,7 +76,7 @@ Situs publik di **rakitra.org**, dibangun dengan stack yang sama (SvelteKit `ada
 - Tanpa tracker pihak ketiga; analytics (kalau ada) self-hosted dan tanpa cookie
 
 **Installer & rilis**
-- `get.rakitra.org` menyajikan `install.sh` + signature-nya
-- `releases.rakitra.org` menyajikan binary, checksum, signature, dan SBOM
+- `get.rakitra.app` menyajikan `install.sh` + signature-nya
+- `releases.rakitra.app` menyajikan binary, checksum, signature, dan SBOM
 
 **Selesai bila**: Lighthouse ≥ 95 di semua kategori, lolos axe tanpa pelanggaran, semua contoh perintah di dokumentasi diuji otomatis di CI (doc-test), dan tidak ada tautan mati.
