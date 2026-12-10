@@ -24,7 +24,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 | Mutation | `cargo-mutants` | — | Setiap PR (kode yang berubah). Mingguan: seluruh workspace |
 | Konkurensi | `loom`, `tokio::time::pause` | di modul test | Setiap PR |
 | Simulasi jaringan | `turmoil` | `crates/*/tests/` | Setiap PR |
-| Fault injection | crate `fail` (fitur `failpoints`, hanya di build test) | di modul test | Setiap PR |
+| Fault injection | `rakitra_core::failpoint` (fitur `failpoints`, hanya di build test; [cara pakai](#fault-injection)) | `tests/failpoints.rs` per crate | Setiap PR |
 | ACME | Pebble + `pebble-challtestsrv` | `tests/e2e/` | Setiap PR yang menyentuh proxy/dns |
 | API | Schemathesis (property-based dari OpenAPI), matriks otorisasi | `tests/api/` | Setiap PR |
 | Proxy | `h2spec`, Autobahn (WebSocket), test request smuggling, `testssl.sh` | `tests/proxy/` | Setiap PR yang menyentuh proxy |
@@ -37,10 +37,11 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 
 ### Coverage
 
-- Rust: `cargo llvm-cov --workspace --all-features`, lalu `cargo xtask coverage` mengecek line, region, dan function ≥ 95 % per crate dan total (`just coverage`).
-- Branch coverage ≥ 95 % per crate dan total diukur di job terpisah di setiap PR (`just branch-coverage`). Hanya nightly yang menghitung branch, jadi job ini memakai nightly yang di-pin di `fuzz/rust-toolchain.toml` dan `cargo xtask coverage --only branches`.
-  - Yang diukur hanya **kode produksi**. Setiap modul `#[cfg(test)]` di `src/` diberi `#[cfg_attr(coverage_nightly, coverage(off))]`, dan crate root-nya `#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]`. Kode test penuh branch satu arah (cabang "kalau test gagal") yang tidak menambah jaminan apa pun untuk kode yang dirilis. `coverage_nightly` hanya dipasang `cargo llvm-cov` di nightly, jadi build lain tidak terpengaruh. Modul test baru wajib memakai atribut yang sama.
-  - Line dan region di `just coverage` masih ikut menghitung kode test, dan tanpa kode test beberapa crate masih di bawah 95 % region (diukur 2026-12-10: `rakitra-helper` 90,3 %, `rakitra-db` 91,0 %, `rakitrad` 93,8 %, `rakitra-ipc` 94,6 %). Langkah berikutnya menutup celah itu, lalu semua gate coverage beralih ke kode produksi saja.
+- Rust, dua gate di setiap PR, keduanya ≥ 95 % per crate dan total:
+  - `just shipped-coverage`: line, region, function, dan **branch** untuk **kode yang dirilis saja**. Ini gate utama. Hanya nightly yang menghitung branch dan menghormati `coverage(off)`, jadi gate ini memakai nightly yang di-pin di `fuzz/rust-toolchain.toml`.
+  - `just coverage`: line, region, dan function di toolchain stable, dengan kode test ikut terhitung. Gate ini tetap ada sebagai cek tambahan.
+- Kode test tidak dihitung di `just shipped-coverage`. Setiap modul `#[cfg(test)]` di `src/` diberi `#[cfg_attr(coverage_nightly, coverage(off))]`, dan crate root-nya `#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]`. Kode test penuh branch satu arah (cabang "kalau test gagal") yang tidak menambah jaminan apa pun untuk kode yang dirilis. `coverage_nightly` hanya dipasang `cargo llvm-cov` di nightly, jadi build lain tidak terpengaruh. Modul test baru wajib memakai atribut yang sama.
+- Argumen log (`warn!`, `info!`, dst.) hanya dievaluasi kalau ada subscriber. Test yang melewati jalur log memakai `rakitra_testkit::log::capture()` dan memeriksa isi log-nya.
 - Web: Vitest coverage (v8) dengan threshold 95 % di `vitest.config.ts`.
 - Pengecualian coverage hanya boleh untuk kode yang benar-benar tidak bisa dites di proses test (mis. `main()` yang hanya memanggil `run()`). Daftarnya ada di `coverage-exclusions.toml` beserta alasan, dan setiap tambahan butuh persetujuan owner.
 - Threshold tidak boleh diturunkan untuk meloloskan PR.
@@ -86,6 +87,17 @@ just fuzz <target> [detik]      # satu target, default 300 detik
 Input baru masuk ke `target/fuzz-corpus/<target>`, sehingga korpus di repo hanya berisi seed pilihan. Input yang menarik ditambahkan dengan sengaja, bukan semua hasil run.
 
 Di CI (job `fuzz`), setiap PR mem-build semua target. Sebuah target dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`, dan 1 jam setiap malam. Jadwal GitHub berjalan di branch default (`main`), jadi run malam aktif setelah rilis pertama. Run malam yang sama menjalankan proptest dengan 100 000 kasus (`PROPTEST_CASES`).
+
+### Fault injection
+
+Jalur error yang tidak bisa dipicu dengan kegagalan nyata (pragma yang ditolak SQLite, `/proc/self` yang tidak terbaca, thread yang gagal dibuat) dites lewat failpoint buatan sendiri di `rakitra_core::failpoint`. Kegagalan yang **bisa** dipicu dengan nyata (tabel yang di-`DROP`, migrasi dengan SQL rusak, peer yang menutup koneksi) dites secara nyata, bukan dengan failpoint.
+
+- `failpoint::inject(nama, hasil, buat_error)` diletakkan di antara panggilan dan `?`-nya. Hasilnya adalah hasil asli, kecuali failpoint itu sedang dinyalakan; kalau menyala, hasilnya error dengan tipe asli operasi itu. Dengan begitu yang teruji adalah jalur `?` dan `map_err` yang sebenarnya.
+- Failpoint hanya bisa dinyalakan dengan feature `failpoints` (`rakitra-core`, `rakitra-db`, `rakitrad`), yang mati secara default. Tanpa feature, `inject` mengembalikan hasilnya apa adanya. Build release dengan feature ini ditolak `compile_error!`.
+- Failpoint berlaku global untuk satu proses. Karena itu test-nya berada di binary sendiri (`tests/failpoints.rs` per crate) dan setiap test memegang `failpoint::serial()`, sehingga tidak bisa saling mengganggu atau mengenai test lain.
+- Nama failpoint berbentuk `<crate>.<bagian>.<titik>`, misalnya `db.writer.wal` atau `rakitrad.sigterm`.
+
+Crate `fail` tidak dipakai, karena ia menarik `rand` 0.8, `rand_core` 0.6, dan `getrandom` 0.2. Versi itu duplikat dari yang sudah dipakai workspace, sehingga ditolak `deny.toml`.
 
 ### Determinisme
 

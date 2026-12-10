@@ -14,6 +14,11 @@ rusqlite.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 
+[features]
+# Failpoints on the I/O and SQLite error paths, for the tests in
+# tests/failpoints.rs (docs/dev/testing.md). Never in a release build.
+failpoints = ["rakitra-core/failpoints"]
+
 [dev-dependencies]
 proptest.workspace = true
 rakitra-testkit.workspace = true

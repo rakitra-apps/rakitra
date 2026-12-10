@@ -2,9 +2,11 @@
 //! moment they exist.
 
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, TryLockError};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+
+use rakitra_core::failpoint;
 
 use crate::DbError;
 
@@ -23,12 +25,19 @@ pub(crate) const FILE_MODE: u32 = 0o600;
 /// Any permission for group or others.
 const SHARED: u32 = 0o077;
 
+/// The error a failpoint stands in for an I/O failure with.
+fn injected() -> io::Error {
+    io::Error::other("injected failure")
+}
+
 /// The uid this process runs as, read from its own `/proc` entry.
 pub(crate) fn own_uid() -> Result<u32, DbError> {
     let proc = Path::new("/proc/self");
-    Ok(fs::metadata(proc)
-        .map_err(DbError::io("reading", proc))?
-        .uid())
+    Ok(
+        failpoint::inject("db.files.proc", fs::metadata(proc), injected)
+            .map_err(DbError::io("reading", proc))?
+            .uid(),
+    )
 }
 
 /// The checked data directory, held for one process.
@@ -65,7 +74,8 @@ pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<Prepared, DbError> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(error) => return Err(DbError::io("creating", dir)(error)),
     }
-    let meta = fs::symlink_metadata(dir).map_err(DbError::io("reading", dir))?;
+    let meta = failpoint::inject("db.files.dir", fs::symlink_metadata(dir), injected)
+        .map_err(DbError::io("reading", dir))?;
     check(dir, &meta, owner, Kind::Directory)?;
     real_path(dir)?;
     // Only this user can add entries to `dir` now, so nobody else can plant
@@ -84,7 +94,8 @@ pub(crate) fn prepare(dir: &Path, owner: u32) -> Result<Prepared, DbError> {
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(error) => return Err(DbError::io("creating", &file)(error)),
     }
-    let meta = fs::symlink_metadata(&file).map_err(DbError::io("reading", &file))?;
+    let meta = failpoint::inject("db.files.file", fs::symlink_metadata(&file), injected)
+        .map_err(DbError::io("reading", &file))?;
     check(&file, &meta, owner, Kind::File)?;
     Ok(Prepared {
         database: file,
@@ -126,7 +137,8 @@ fn lock(path: &Path, owner: u32) -> Result<File, DbError> {
                 .write(true)
                 .open(path)
                 .map_err(DbError::io("opening", path))?;
-            let opened = file.metadata().map_err(DbError::io("reading", path))?;
+            let opened = failpoint::inject("db.files.lock_metadata", file.metadata(), injected)
+                .map_err(DbError::io("reading", path))?;
             if (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
                 return Err(DbError::UnsafePath {
                     path: path.to_owned(),
@@ -136,9 +148,13 @@ fn lock(path: &Path, owner: u32) -> Result<File, DbError> {
             file
         }
     };
-    let meta = file.metadata().map_err(DbError::io("reading", path))?;
+    let meta = failpoint::inject("db.files.lock_metadata", file.metadata(), injected)
+        .map_err(DbError::io("reading", path))?;
     check(path, &meta, owner, Kind::File)?;
-    match file.try_lock() {
+    let locked = failpoint::inject("db.files.lock", file.try_lock(), || {
+        TryLockError::Error(injected())
+    });
+    match locked {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(DbError::Locked {
             path: path.to_owned(),
