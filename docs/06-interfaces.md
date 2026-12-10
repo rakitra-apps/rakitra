@@ -34,6 +34,25 @@ rakitra tui                                     # dashboard interaktif
 - Exit code konsisten: `0` sukses, `1` error umum, `2` argumen salah, `3` tidak terautentikasi, `4` tidak berwenang, `5` tidak ditemukan.
 - Secret tidak pernah diterima lewat argumen di riwayat shell bila bisa dihindari: dukung `--from-file` dan stdin.
 
+## Aturan nama dan nilai
+
+Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, dan `rakitra.toml`, karena semuanya di-parse oleh tipe yang sama di `rakitra-core`. Pesan error menyebut aturan yang dilanggar, tetapi tidak mengulang nilai yang ditolak.
+
+**Nama project, environment, dan app**
+- Hanya huruf kecil `a-z`, angka `0-9`, dan `-`. Diawali huruf, tidak diakhiri `-`, dan tanpa `--`.
+- Huruf besar ditolak, tidak diubah diam-diam: `Web` adalah error, bukan ejaan lain dari `web`. Jadi satu nama selalu punya satu ejaan.
+- Panjang: nama app 1–29 karakter, karena app berjalan sebagai user Linux `rk-<app>` dan nama user Linux paling panjang 32 karakter. Nama project dan environment 1–63 karakter.
+
+**Hostname (domain app)**
+- Hanya ASCII. Nama domain internasional dimasukkan dalam bentuk punycode (`xn--…`) dan disimpan apa adanya. Rakitra tidak mengonversi Unicode, sehingga dua nama yang hanya *terlihat* mirip (homoglyph) tidak pernah dianggap sama.
+- Setiap label 1–63 karakter berupa huruf, angka, dan `-`, dan tidak diawali atau diakhiri `-`. Label dengan `--` di karakter ketiga dan keempat hanya boleh berupa punycode (`xn--`).
+- Total paling panjang 253 karakter, minimal dua label (`localhost` ditolak), dan label terakhir tidak boleh seluruhnya angka (alamat IP bukan hostname). Underscore, port, path, dan karakter lain ditolak.
+- Huruf besar diubah menjadi huruf kecil dan titik di akhir dibuang: `Example.COM.` disimpan sebagai `example.com`.
+
+**Wildcard**
+- Hanya `*.` diikuti hostname yang valid, misalnya `*.example.com`. `*` mewakili tepat satu label dan hanya di posisi paling kiri. `*.*.example.com`, `app.*.example.com`, dan `*.com` ditolak.
+- Wildcard butuh challenge DNS-01. Syarat itu dicek saat domain ditambahkan, bukan saat nama di-parse.
+
 ## TUI (`ratatui`)
 
 Dashboard: daftar app + status, CPU/RAM per app, log streaming, deploy/rollback, serta manajemen domain & env. Bisa dipakai langsung di server (via socket lokal) atau dari laptop (via remote mana pun).
