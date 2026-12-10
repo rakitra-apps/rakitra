@@ -329,11 +329,9 @@ mod tests {
     }
 
     /// A private parent directory and this process's own group.
-    fn parent() -> (tempfile::TempDir, u32) {
-        let dir = tempfile::tempdir().unwrap();
-        // The umask decides tempdir's mode; the helper needs a private parent.
-        fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
-        let gid = fs::metadata(dir.path()).unwrap().gid();
+    fn parent() -> (rakitra_testkit::PrivateDir, u32) {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let gid = dir.gid();
         (dir, gid)
     }
 
@@ -342,7 +340,7 @@ mod tests {
     }
 
     /// A prepared socket directory.
-    fn prepared() -> (tempfile::TempDir, SocketDir, u32) {
+    fn prepared() -> (rakitra_testkit::PrivateDir, SocketDir, u32) {
         let (parent, gid) = parent();
         let dir = socket_dir(&parent.path().join("helper"));
         prepare_dir(&dir, gid).unwrap();

@@ -10,6 +10,9 @@ on:
   schedule:
     # Weekly full mutation run (docs/dev/testing.md#mutation-testing).
     - cron: "17 3 * * 1"
+    # Nightly: an hour per fuzz target and 100 000 proptest cases
+    # (docs/dev/testing.md#lapisan-test).
+    - cron: "41 1 * * *"
   workflow_dispatch:
 
 permissions:
@@ -26,6 +29,8 @@ env:
   BASE: origin/${{ github.base_ref || github.ref_name }}
   # Tool versions, pinned like dependencies.
   TOOLS: just@1.59.0,cargo-llvm-cov@0.9.4,cargo-mutants@27.1.0,cargo-deny@0.22.3,cargo-audit@0.23.0
+  # The schedule that runs the long jobs each night.
+  NIGHTLY: "41 1 * * *"
 
 jobs:
   lint:
@@ -62,7 +67,8 @@ jobs:
 
   mutants:
     name: mutation testing
-    if: github.event_name != 'push'
+    # Not on pushes, and not in the nightly run (the full run is weekly).
+    if: github.event_name != 'push' && github.event.schedule != '41 1 * * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -88,6 +94,86 @@ jobs:
           name: mutants-out
           path: mutants.out
           retention-days: 14
+
+  # Every target builds on every pull request. A target runs 5 minutes when
+  # the pull request touches what it parses (or fuzz/, or Cargo.lock), and
+  # an hour each night (docs/dev/testing.md#fuzzing).
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: ipc_envelope, paths: crates/rakitra-ipc }
+          - { target: ipc_frame, paths: crates/rakitra-ipc }
+          - { target: helper_request, paths: crates/rakitra-ipc }
+          - { target: core_id, paths: crates/rakitra-core }
+          - { target: db_setting_key, paths: crates/rakitra-db }
+          - { target: db_audit_event, paths: crates/rakitra-db }
+          - { target: api_answer, paths: crates/rakitra-api }
+          - { target: api_request, paths: "bins/rakitrad crates/rakitra-api crates/rakitra-db" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Nightly from fuzz/rust-toolchain.toml
+        working-directory: fuzz
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0,cargo-fuzz@0.13.2
+      - name: How long to fuzz
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          PATHS: ${{ matrix.paths }}
+        run: |
+          if [ "$EVENT" = schedule ] && [ "$SCHEDULE" = "$NIGHTLY" ]; then
+            echo "seconds=3600" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = pull_request ] \
+            && git diff --quiet "$(git merge-base "$BASE" HEAD)" HEAD -- fuzz Cargo.lock $PATHS; then
+            echo "Nothing this target parses changed: build only."
+            echo "seconds=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "seconds=300" >> "$GITHUB_OUTPUT"
+          fi
+      - run: just fuzz-build
+      - if: steps.plan.outputs.seconds != '0'
+        run: just fuzz ${{ matrix.target }} ${{ steps.plan.outputs.seconds }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          retention-days: 30
+
+  # Property tests with 100 000 cases instead of 256, each night.
+  proptest:
+    name: proptest 100 000
+    if: github.event_name == 'schedule' && github.event.schedule == '41 1 * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just test
+        env:
+          PROPTEST_CASES: "100000"
 
   # RAM and size budgets on the static musl release build (docs/02-runtime.md).
   budget:

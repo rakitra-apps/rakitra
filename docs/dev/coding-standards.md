@@ -160,7 +160,7 @@ Setiap dependensi baru adalah permukaan serangan dan beban memori.
 
 - PR yang menambah dependensi wajib menjelaskan: kenapa dibutuhkan, alternatif yang dipertimbangkan, ukuran (jumlah transitive deps), lisensi, status pemeliharaan.
 - `cargo deny` di CI:
-  - **licenses**: hanya yang kompatibel dengan AGPL-3.0: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0, (OFL-1.1 untuk font). Lisensi lain butuh ADR.
+  - **licenses**: hanya yang kompatibel dengan AGPL-3.0: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0, (OFL-1.1 untuk font). Lisensi lain butuh ADR. Satu pengecualian: NCSA untuk `libfuzzer-sys` 0.4.13, yang hanya boleh dipakai `fuzz/` ([ADR 0005](../adr/0005-fuzzing-harness.md)).
   - **advisories**: deny untuk kerentanan & crate yang tidak dipelihara.
   - **bans**: tolak duplikasi versi crate besar; `openssl` dilarang (pakai `rustls`).
   - **sources**: hanya crates.io; dependensi git dilarang.

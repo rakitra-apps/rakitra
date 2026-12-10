@@ -300,4 +300,83 @@ mod tests {
             assert_eq!(rule(error), expected, "{args:?}");
         }
     }
+
+    /// The catalogue samples audit text must refuse: empty text, controls,
+    /// line breaks, and invisible or reordering format characters. Written
+    /// out here rather than derived from `forbidden`.
+    const REFUSED_AUDIT_SAMPLES: &[&str] = &[
+        "",
+        "\n",
+        "\r\n",
+        "\r",
+        "\t",
+        "\0",
+        "\u{1}",
+        "\u{1b}[31m",
+        "\u{7f}",
+        "\u{85}",
+        "\u{2028}",
+        "\u{2029}",
+        "\u{feff}",
+        "\u{200b}",
+        "\u{2060}",
+        "\u{202e}",
+        "\u{2066}",
+    ];
+
+    #[test]
+    fn audit_text_refuses_exactly_the_hidden_and_breaking_samples() {
+        for sample in rakitra_testkit::strategy::WEIRD {
+            let accepted = NewAuditEvent::new(sample, "a", None, "s").is_ok();
+            assert_eq!(
+                accepted,
+                !REFUSED_AUDIT_SAMPLES.contains(sample),
+                "{sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_weird_sample_is_a_setting_key() {
+        for sample in rakitra_testkit::strategy::WEIRD {
+            assert!(sample.parse::<SettingKey>().is_err(), "{sample:?}");
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn audit_text_length_is_counted_in_bytes(text in rakitra_testkit::strategy::around(MAX_AUDIT_TEXT_LEN)) {
+            let accepted = NewAuditEvent::new(&text, "a", None, "s").is_ok();
+            proptest::prop_assert_eq!(accepted, text.len() <= MAX_AUDIT_TEXT_LEN);
+        }
+
+        #[test]
+        fn setting_key_length_is_counted_in_bytes(text in rakitra_testkit::strategy::around(MAX_SETTING_KEY_LEN)) {
+            let accepted = text.parse::<SettingKey>().is_ok();
+            proptest::prop_assert_eq!(
+                accepted,
+                text.len() <= MAX_SETTING_KEY_LEN && text.bytes().all(|b| b == b'a')
+            );
+        }
+
+        #[test]
+        fn accepted_audit_text_has_nothing_hidden_or_breaking(text in rakitra_testkit::strategy::weird_text()) {
+            if NewAuditEvent::new(&text, "a", None, "s").is_ok() {
+                proptest::prop_assert!(!text.is_empty() && text.len() <= MAX_AUDIT_TEXT_LEN);
+                proptest::prop_assert!(!text.chars().any(char::is_control));
+                for sample in REFUSED_AUDIT_SAMPLES.iter().filter(|s| !s.is_empty()) {
+                    proptest::prop_assert!(!text.contains(sample), "{sample:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn accepted_setting_keys_stay_in_the_alphabet(text in rakitra_testkit::strategy::weird_text()) {
+            if let Ok(key) = text.parse::<SettingKey>() {
+                proptest::prop_assert_eq!(key.as_str(), text.as_str());
+                proptest::prop_assert!(text.starts_with(|c: char| c.is_ascii_lowercase()));
+                proptest::prop_assert!(text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)));
+            }
+        }
+    }
 }

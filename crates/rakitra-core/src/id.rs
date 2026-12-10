@@ -349,5 +349,24 @@ mod tests {
                 prop_assert_eq!(id.to_string(), text);
             }
         }
+
+        #[test]
+        fn weird_text_is_refused_or_canonical(text in rakitra_testkit::strategy::weird_text()) {
+            if let Ok(id) = text.parse::<RequestId>() {
+                prop_assert_eq!(id.to_string(), text);
+            }
+        }
+    }
+
+    #[test]
+    fn no_weird_sample_is_an_id() {
+        for sample in rakitra_testkit::strategy::WEIRD {
+            assert!(sample.parse::<RequestId>().is_err(), "{sample:?}");
+            if !sample.is_empty() {
+                // Also not after a valid id.
+                let after = format!("{SAMPLE}{sample}");
+                assert!(after.parse::<RequestId>().is_err(), "{after:?}");
+            }
+        }
     }
 }

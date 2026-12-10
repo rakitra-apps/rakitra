@@ -143,16 +143,16 @@ fn check_peer(stream: &UnixStream, allowed: &[u32]) -> Result<(), Refusal> {
 
 /// The deadlines of one connection.
 #[derive(Debug, Clone, Copy)]
-struct Deadlines {
+pub(crate) struct Deadlines {
     /// For the request headers.
-    header: Duration,
+    pub(crate) header: Duration,
     /// For the whole connection.
-    connection: Duration,
+    pub(crate) connection: Duration,
 }
 
 /// Serves one connection until it ends, its deadline passes, or shutdown
 /// lets its request finish.
-async fn connection(
+pub(crate) async fn connection(
     stream: UnixStream,
     router: Router,
     deadlines: Deadlines,
@@ -162,6 +162,9 @@ async fn connection(
         .timer(TokioTimer::new())
         .header_read_timeout(deadlines.header)
         .keep_alive(false)
+        // A client may close its side once the request is sent; it still
+        // gets the answer. The deadlines bound the wait either way.
+        .half_close(true)
         .max_buf_size(MAX_HEAD)
         .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router));
     tokio::pin!(served);
@@ -200,7 +203,7 @@ pub(crate) mod tests {
 
     /// The test process's uid.
     pub(crate) fn own_uid() -> u32 {
-        crate::socket::own_uid().unwrap()
+        rakitra_testkit::own_uid().unwrap()
     }
 
     /// A parsed HTTP/1.1 answer.
@@ -224,9 +227,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// How long a test waits for anything; a broken server fails the test
-    /// instead of hanging it.
-    pub(crate) const PATIENCE: Duration = Duration::from_secs(10);
+    pub(crate) use rakitra_testkit::PATIENCE;
 
     /// Sends `raw` on a new connection and reads until the server closes.
     pub(crate) async fn exchange(path: &Path, raw: &[u8]) -> Option<Answer> {
@@ -428,6 +429,68 @@ pub(crate) mod tests {
         assert_eq!(answer.body.matches("HTTP/1.1").count(), 0);
         assert!(answer.json()["version"].is_string());
         running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_client_that_closes_its_write_side_is_still_answered() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        // The request and the end of the client's writes are both waiting
+        // before the server reads anything, so it sees them in one read.
+        client
+            .write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let database = rakitra_db::Database::open(&dir.path().join("data")).unwrap();
+        let (_stop, stopping) = watch::channel(false);
+        let deadlines = Deadlines {
+            header: PATIENCE,
+            connection: PATIENCE,
+        };
+
+        let serving = tokio::spawn(connection(
+            server,
+            crate::api::router(database, PATIENCE),
+            deadlines,
+            stopping,
+        ));
+        let mut bytes = Vec::new();
+        let read = tokio::time::timeout(PATIENCE, client.read_to_end(&mut bytes)).await;
+
+        assert!(read.is_ok(), "the server neither answered nor closed");
+        assert_eq!(parse(&bytes).map(|answer| answer.status), Some(200));
+        serving.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_head_cut_short_by_the_clients_eof_ends_the_connection() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client
+            .write_all(b"GET /v1/version HTTP/1.1\r\nHost: x\r\n")
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        let (_stop, stopping) = watch::channel(false);
+        // Only the end of the client's input can end it in time.
+        let deadlines = Deadlines {
+            header: Duration::from_secs(3600),
+            connection: Duration::from_secs(3600),
+        };
+
+        let serving = tokio::spawn(connection(server, Router::new(), deadlines, stopping));
+        let mut bytes = Vec::new();
+        let read = tokio::time::timeout(PATIENCE, client.read_to_end(&mut bytes)).await;
+
+        assert!(read.is_ok(), "the connection waited for a deadline");
+        assert!(
+            parse(&bytes).is_none_or(|answer| answer.status == 400),
+            "{bytes:?}"
+        );
+        tokio::time::timeout(PATIENCE, serving)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
