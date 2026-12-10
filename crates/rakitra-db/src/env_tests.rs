@@ -809,7 +809,10 @@ async fn rotation_stops_after_its_batch_limit_and_resumes_next_time() {
 
     let first = f.db.rekey_env_in(&both, (2, 1 << 20), 1).await.unwrap();
     let counts = f.db.env_key_counts().await.unwrap();
-    let rest = f.db.rekey_env(&both).await.unwrap();
+    // Two batches of two leave one row; three batches take the last one,
+    // and say so though no fourth batch looked.
+    let second = f.db.rekey_env_in(&both, (2, 1 << 20), 1).await.unwrap();
+    let rest = f.db.rekey_env_in(&both, (1, 1 << 20), 1).await.unwrap();
 
     assert_eq!(
         first,
@@ -821,9 +824,17 @@ async fn rotation_stops_after_its_batch_limit_and_resumes_next_time() {
     );
     assert_eq!(counts, vec![(id(1), 3), (id(2), 2)]);
     assert_eq!(
+        second,
+        crate::Rekeyed {
+            resealed: 2,
+            unopened: 0,
+            complete: false
+        }
+    );
+    assert_eq!(
         rest,
         crate::Rekeyed {
-            resealed: 3,
+            resealed: 1,
             unopened: 0,
             complete: true
         }

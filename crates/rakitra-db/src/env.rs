@@ -418,10 +418,22 @@ impl Database {
                 .await?;
             resealed = resealed.saturating_add(changed);
         }
+        // The last batch allowed may have taken the last rows: look for one
+        // more before saying rows are left.
+        let left = self
+            .read(move |conn| {
+                rows(
+                    conn,
+                    sql::ENV_STALE,
+                    params![active.get(), 1, bytes, after.0, after.1],
+                    stale,
+                )
+            })
+            .await?;
         Ok(Rekeyed {
             resealed,
             unopened,
-            complete: false,
+            complete: left.is_empty(),
         })
     }
 }
