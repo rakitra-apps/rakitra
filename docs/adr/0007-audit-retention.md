@@ -4,6 +4,7 @@
 - **Tanggal**: 2026-12-10
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-10
+- **Amandemen**: disetujui owner, 2026-12-10, setelah langkah 1.3a dibangun (PR #31). Lihat [Amandemen 2026-12-10](#amandemen-2026-12-10).
 
 ## Konteks
 
@@ -90,3 +91,18 @@ Semua ini sudah dicoba di SQLite 3.54 dengan `trusted_schema=OFF`. `unixepoch()`
   - roadmap fase 1;
   - CHANGELOG, karena retensi mengubah perilaku yang terlihat pengguna.
 - Mengubah lantai 90 hari, atau aturan potong-dari-awal, di kemudian hari butuh ADR dan migrasi baru.
+
+## Amandemen 2026-12-10
+
+Membangun dan me-review langkah 1.3a (PR #31) memperlihatkan beberapa hal yang tidak sesuai dengan rincian di atas. Owner menyetujui perubahan ini. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda.
+
+1. **Batas jaminan pencatatan.** Database memaksakan tiga aturan:
+   - lantai 90 hari;
+   - potong dari awal;
+   - larangan `UPDATE` dan `REPLACE`.
+
+   Entri `audit.purge` ditulis oleh `Database::purge_audit` di transaksi yang sama, tetapi **tidak** dipaksakan database. Jadi poin "Dijamin" tentang pencatatan hanya berlaku untuk penghapusan lewat retensi. `DELETE` lain yang lolos kedua aturan trigger, misalnya akibat bug, tidak meninggalkan jejak. Mitigasinya: tidak ada kode lain yang menghapus dari `audit_log`, semua SQL berupa konstanta di `sql.rs`, dan setiap `DELETE` baru terlihat saat review. Memaksakan pencatatan di database butuh kolom atau tabel baru, dan baru dipertimbangkan lewat ADR baru bila diperlukan.
+2. **Jam yang dipakai purge.** Umur entri diukur dengan ekspresi jam SQLite yang sama dengan trigger (`CAST(unixepoch('subsec') * 1000 AS INTEGER)`), bukan dengan jam Rust. Dengan begitu, pembulatan atau selisih antar-pembacaan jam tidak bisa membuat satu batch ditolak trigger.
+3. **Batas per pemanggilan.** Satu pemanggilan `purge_audit` menjalankan paling banyak 1.000 batch (5 juta entri). Sisanya menunggu jadwal berikutnya, sehingga pemanggilan selalu selesai.
+4. **Backup yang baru dibuat selalu disimpan.** Dari 3 backup pra-migrasi yang disimpan, satu adalah backup yang dibuat oleh migrasi barusan. Dua lainnya adalah yang terbaru. Backup lama yang waktunya di masa depan, karena jam pernah terlalu maju, tidak bisa menggeser backup yang baru.
+5. **Entri dari masa depan.** Satu entri yang ditulis saat jam terlalu maju menahan semua penghapusan di belakangnya. Langkah 1.3b mencatat peringatan untuk kasus ini.

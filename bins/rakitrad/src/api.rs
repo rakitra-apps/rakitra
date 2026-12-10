@@ -205,7 +205,7 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
                 "ipc": 1,
-                "schema": 2,
+                "schema": 3,
             })
         );
         assert_hardened(&answer);
