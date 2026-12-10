@@ -675,6 +675,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_directory_or_file_of_root_passes_the_owner_check() {
+        let stranger = own_uid().wrapping_add(1);
+        let root_dir = fs::symlink_metadata("/").unwrap();
+        let passwd = fs::symlink_metadata("/etc/passwd").unwrap();
+        assert_eq!((root_dir.uid(), passwd.uid()), (ROOT_UID, ROOT_UID));
+
+        check_dir(Path::new("/"), &root_dir, stranger).unwrap();
+        let error = check_file(Path::new("/etc/passwd"), &passwd, stranger, false).unwrap_err();
+
+        // Past the owner check, its mode is what is refused.
+        assert!(
+            chain(&error).starts_with("/etc/passwd has mode "),
+            "{error:#}"
+        );
+    }
+
+    #[test]
     fn a_key_file_swapped_after_its_check_is_refused() {
         let parent = private();
         let dir = key_dir(parent.path(), &[1, 2]);
