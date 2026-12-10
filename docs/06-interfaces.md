@@ -53,6 +53,27 @@ Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, 
 - Hanya `*.` diikuti hostname yang valid, misalnya `*.example.com`. `*` mewakili tepat satu label dan hanya di posisi paling kiri. `*.*.example.com`, `app.*.example.com`, dan `*.com` ditolak.
 - Wildcard butuh challenge DNS-01. Syarat itu dicek saat domain ditambahkan, bukan saat nama di-parse.
 
+**Port app**
+- Port yang dialokasikan Rakitra untuk app di `127.0.0.1` selalu di rentang 20000–29999 ([runtime](02-runtime.md#native-systemd-atau-openrc)).
+- Ditulis sebagai angka biasa: tanpa tanda `+`, spasi, nol di depan, atau notasi lain.
+
+**Path di dalam rilis** (misalnya folder hasil build static site)
+- Relatif terhadap direktori rilis dan tidak diawali `/`. Dipisah dengan `/`, tanpa komponen kosong (`//` atau `/` di akhir), dan tanpa komponen `.` atau `..`.
+- Tanpa karakter kontrol (NUL, newline, tab, dan sejenisnya). Setiap komponen paling panjang 255 byte, dan seluruh path paling panjang 1024 byte.
+- Teksnya dibaca apa adanya: `%2e%2e` adalah nama file, bukan `..`. Symlink di dalam rilis dicek saat file dibuka, bukan dari teks path.
+
+**Nama env var**
+- Huruf ASCII, angka, dan `_`, tidak diawali angka, dan 1–128 karakter. Huruf besar dan kecil dibedakan: `API_KEY` dan `api_key` adalah dua variabel.
+- `PORT` dan semua nama yang diawali `RAKITRA_` diisi oleh Rakitra, jadi tidak bisa diisi pengguna.
+
+**Memori**
+- Bilangan bulat diikuti `K`, `M`, atau `G`, dalam pangkat 1024 (sama dengan systemd), misalnya `256M`. Rentangnya 16M sampai 1024G.
+- Ditolak: tanpa satuan (`512`), desimal (`0.5G`), satuan lain atau huruf kecil (`512MB`, `512m`), dan spasi (`512 M`).
+- Ditampilkan dengan satuan terbesar yang pas: `1024M` ditampilkan sebagai `1G`.
+
+**CPU**
+- Persen bilangan bulat dari satu core, sama dengan `CPUQuota` systemd: `50%` berarti setengah core, `200%` dua core. Rentangnya `1%` sampai `10000%`.
+
 ## TUI (`ratatui`)
 
 Dashboard: daftar app + status, CPU/RAM per app, log streaming, deploy/rollback, serta manajemen domain & env. Bisa dipakai langsung di server (via socket lokal) atau dari laptop (via remote mana pun).
