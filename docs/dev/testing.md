@@ -79,6 +79,7 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 | `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
 | `api_answer` | jawaban API, seperti dibaca client |
 | `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |
+| `crypto_env` | byte apa pun sebagai nilai env var tersegel: tidak pernah terbuka tanpa key dan AAD yang benar, dan teks valid tersegel lalu terbuka kembali utuh ([ADR 0008](../adr/0008-secret-encryption.md)) |
 
 Butuh `cargo-fuzz` dan nightly di atas. Debug assertions wajib menyala (`--debug-assertions`), karena feature `fuzzing` milik `rakitrad` menolak build tanpanya. Resepnya:
 

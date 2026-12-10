@@ -54,6 +54,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **1.3b** (#32): `rakitrad --audit-retention-days` (90–3650, default 365), retensi saat start lalu setiap 24 jam, dan peringatan di log untuk backup yang tidak bisa dihapus serta entri audit bertanggal di masa depan.
 - [ ] **1.4** 🔄 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key (`/etc/rakitra/master.key` dibaca helper, atau `systemd-creds`/TPM2), rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
   - ADR [0008](../adr/0008-secret-encryption.md) diterima (2026-12-11): XChaCha20-Poly1305 dengan AAD terikat ke app + nama, HKDF-SHA256 per tujuan, key dari systemd credential (`LoadCredentialEncrypted`), rotasi dengan key id di header, dan 6 dependensi langsung RustCrypto/iqlusion.
+  - **1.4a** (#34): crate `rakitra-crypto` (`MasterKey`, `Keyring` dengan key aktif dan key lama, `seal_env`/`open_env` format v1, error tanpa isi secret), failpoint untuk sumber acak, HKDF, dan enkripsi, serta fuzz target `crypto_env`.
 
 ## M2 · Autentikasi & API
 
