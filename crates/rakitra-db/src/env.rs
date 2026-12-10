@@ -86,7 +86,7 @@ struct Stale {
     nonce: Vec<u8>,
 }
 
-/// Decodes a row of `ENV_STALE`.
+/// Decodes a row of `ENV_STALE` or `ENV_KEY_SAMPLES`.
 fn stale(
     (app_id, name, sealed, nonce): (String, String, Vec<u8>, Vec<u8>),
 ) -> Result<Stale, DbError> {
@@ -281,6 +281,36 @@ impl Database {
             )
         })
         .await
+    }
+
+    /// The keys, lowest id first, that do not open the env vars they seal.
+    /// For each key that seals any env var, one of them is opened with
+    /// `keyring` and dropped at once. A key missing from the keyring is
+    /// listed, and so is a key held under the right id but with other
+    /// bytes, such as a wrong key file restored: better found at start than
+    /// at the next deploy.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn env_keys_that_fail(&self, keyring: &Keyring) -> Result<Vec<KeyId>, DbError> {
+        let samples = self
+            .read(|conn| rows(conn, sql::ENV_KEY_SAMPLES, [], stale))
+            .await?;
+        let mut failing = Vec::new();
+        for sample in samples {
+            let key = sealed_key_id(&sample.sealed).map_err(|_| DbError::Corrupt {
+                what: "env var value",
+            })?;
+            if keyring
+                .open_env(sample.app_id, &sample.name, &sample.sealed)
+                .is_err()
+            {
+                failing.push(key);
+            }
+        }
+        Ok(failing)
     }
 
     /// Re-seals with the keyring's active key every env var sealed with

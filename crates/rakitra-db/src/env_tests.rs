@@ -868,6 +868,40 @@ async fn key_counts_start_empty_and_follow_each_key() {
     assert_eq!(audit(&f.db).await.len().checked_sub(before), Some(1));
 }
 
+#[tokio::test]
+async fn a_key_that_does_not_open_its_env_vars_is_found() {
+    let f = fixture().await;
+    assert_eq!(f.db.env_keys_that_fail(&ring(&[1])).await.unwrap(), []);
+    for (text, key) in [("A", 1), ("B", 2), ("C", 2), ("D", 3)] {
+        f.db.set_env_var(&owner(), &ring(&[key]), f.app.id, &name(text), &secret("v"))
+            .await
+            .unwrap();
+    }
+    // Key 2 under its own id but with other bytes, as a wrong key file
+    // restored would be.
+    let wrong = MasterKey::from_bytes(id(2), &[9; 32]).unwrap();
+    let wrong_two = Keyring::new([key(1), wrong, key(3)]).unwrap();
+
+    assert_eq!(
+        f.db.env_keys_that_fail(&ring(&[1, 2, 3])).await.unwrap(),
+        []
+    );
+    assert_eq!(f.db.env_keys_that_fail(&wrong_two).await.unwrap(), [id(2)]);
+    assert_eq!(
+        f.db.env_keys_that_fail(&ring(&[3])).await.unwrap(),
+        [id(1), id(2)]
+    );
+    tamper(
+        &f.db,
+        "UPDATE env_vars SET value = zeroblob(45) WHERE name = 'A'".to_owned(),
+    )
+    .await;
+    assert_eq!(
+        corrupt(f.db.env_keys_that_fail(&ring(&[1, 2, 3])).await),
+        "env var value"
+    );
+}
+
 #[test]
 fn errors_name_the_problem_never_the_value() {
     let full = DbError::Full {

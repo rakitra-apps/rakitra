@@ -150,12 +150,22 @@ pub(crate) const ENV_KEY_COUNTS: &str =
 
 // Rotation: rows sealed with a key other than ?1, at most ?2 of them, and
 // only those that start before ?3 bytes of values (always at least one),
-// with the value's nonce (bytes 6 to 29).
-pub(crate) const ENV_STALE: &str = "SELECT app_id, name, value, substr(value, 6, 24) FROM ( \
-         SELECT app_id, name, value, \
+// with the value's nonce (bytes 6 to 29). The running total reads only the
+// lengths, which SQLite takes from the record header; a value itself is
+// read only for the rows chosen.
+pub(crate) const ENV_STALE: &str = "SELECT e.app_id, e.name, e.value, substr(e.value, 6, 24) \
+     FROM ( \
+         SELECT app_id, name, \
              sum(length(value)) OVER (ORDER BY app_id, name) - length(value) AS before \
-         FROM env_vars WHERE key_id <> ?1) \
-     WHERE before < ?3 ORDER BY app_id, name LIMIT ?2";
+         FROM env_vars WHERE key_id <> ?1) AS s \
+     JOIN env_vars AS e ON e.app_id = s.app_id AND e.name = s.name \
+     WHERE s.before < ?3 ORDER BY s.app_id, s.name LIMIT ?2";
+
+// One env var per key that seals any, read from the key index: the row
+// with the lowest rowid, and its nonce so that `stale` decodes it.
+pub(crate) const ENV_KEY_SAMPLES: &str = "SELECT app_id, name, value, substr(value, 6, 24) \
+     FROM env_vars WHERE rowid IN (SELECT min(rowid) FROM env_vars GROUP BY key_id) \
+     ORDER BY key_id";
 
 // Re-seals a row only if it still holds the value that was opened: every
 // seal draws a fresh random nonce, so a value set in between has another
@@ -226,4 +236,5 @@ pub(crate) const READS: &[&str] = &[
     ENV_VALUE,
     ENV_KEY_COUNTS,
     ENV_STALE,
+    ENV_KEY_SAMPLES,
 ];
