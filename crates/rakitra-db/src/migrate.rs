@@ -21,13 +21,19 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Every migration, in order. A released one never changes.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("../migrations/0001_initial.sql"),
-}];
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("../migrations/0001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        sql: include_str!("../migrations/0002_workload.sql"),
+    },
+];
 
 /// The schema version a database has when every migration in `list` ran.
 pub(crate) fn latest(list: &[Migration]) -> i64 {
@@ -150,7 +156,19 @@ mod tests {
         assert_eq!(run(&mut conn, MIGRATIONS, none).unwrap(), 0);
 
         assert_eq!(version(&conn), latest(MIGRATIONS));
-        assert_eq!(tables(&conn), ["audit_log", "settings", "sqlite_sequence"]);
+        assert_eq!(
+            tables(&conn),
+            [
+                "apps",
+                "audit_log",
+                "domains",
+                "environments",
+                "projects",
+                "servers",
+                "settings",
+                "sqlite_sequence"
+            ]
+        );
     }
 
     #[test]
