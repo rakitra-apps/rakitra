@@ -16,6 +16,7 @@ PR tidak bisa di-merge kalau salah satu gagal. Untuk PR ke `develop`, gate ini d
 | Mutation | tidak ada mutant selamat di kode yang berubah |
 | Dependensi | `cargo deny check`, `cargo audit`, audit pnpm |
 | Anggaran resource | RSS & ukuran binary dalam batas |
+| Test sistem | `just system <image>` untuk PR yang menyentuh `rakitra-helper`, runtime, proxy, installer, atau `rakitra-run`, di distro yang terdampak ([test sistem](testing.md#test-sistem)). Di luar `just check` karena butuh KVM dan image distro |
 | Changelog | format `CHANGELOG.md` sesuai [kebijakan](changelog.md); entri bila perubahan perlu diketahui pengguna |
 | Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |
 | Commit | format Conventional Commits, ada `Signed-off-by`; judul PR ke `develop` beserta akhiran ` (#N)` lolos aturan subjek (`cargo xtask title`) |
@@ -24,7 +25,7 @@ CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) menjalankan ga
 
 Di lokal, semua gate dijalankan dengan `just check` ([justfile](../../justfile)), sebelum setiap merge ke `develop`. Setiap gate juga bisa dijalankan sendiri, mis. `just coverage` atau `just mutants`. Pemeriksaan yang tidak tersedia sebagai alat siap pakai (coverage per crate, format commit, isi changelog, tautan dokumentasi) ada di crate `xtask` dan dipanggil lewat `cargo xtask <perintah>`.
 
-Alat yang dibutuhkan: [`just`](https://github.com/casey/just), `cargo-llvm-cov`, `cargo-mutants`, `cargo-deny`, `cargo-audit`, dan `cargo-fuzz` (`cargo install --locked <nama>`), ditambah `musl-gcc` (paket `musl-tools`) dan target `x86_64-unknown-linux-musl` (`rustup target add`) untuk build dan uji anggaran. Toolchain Rust dipin di `rust-toolchain.toml` dan `fuzz/rust-toolchain.toml`, dan dipasang otomatis oleh `rustup`.
+Alat yang dibutuhkan: [`just`](https://github.com/casey/just), `cargo-llvm-cov`, `cargo-mutants`, `cargo-deny`, `cargo-audit`, dan `cargo-fuzz` (`cargo install --locked <nama>`), ditambah `musl-gcc` (paket `musl-tools`) dan target `x86_64-unknown-linux-musl` (`rustup target add`) untuk build dan uji anggaran. Test sistem juga butuh QEMU, `qemu-img`, OpenSSH client, `curl`, dan akses ke `/dev/kvm` ([tools/vm](../../tools/vm/README.md#kebutuhan)). Toolchain Rust dipin di `rust-toolchain.toml` dan `fuzz/rust-toolchain.toml`, dan dipasang otomatis oleh `rustup`.
 
 ## 2. Review mandiri
 

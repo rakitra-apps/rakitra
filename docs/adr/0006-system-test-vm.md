@@ -4,6 +4,7 @@
 - **Tanggal**: 2026-12-10
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-10. Pilihan VM QEMU sendiri sudah disetujui owner sebagai keputusan K1 di [rencana Fase 1](../roadmap/fase-1.md#keputusan-owner); ADR ini mengatur rinciannya.
+- **Amandemen**: disetujui owner, 2026-12-10, setelah harness dibangun (PR #25). Lihat [Amandemen 2026-12-10](#amandemen-2026-12-10).
 
 ## Konteks
 
@@ -55,3 +56,14 @@ Batasan:
 - Test sistem lebih lambat dari unit test, jadi skenario dibuat untuk hal yang memang butuh sistem sungguhan. Logika lain tetap diuji dengan unit test dan property test.
 - Image siap pakai menjadi bagian dari rantai kepercayaan test. Script persiapannya ada di repo dan di-review seperti kode.
 - Langkah [0.3 dan 0.4](../roadmap/fase-1.md#m0--persiapan-fase-1) membangun harness dan gate ini. Dokumen yang diperbarui di langkah itu: [testing](../dev/testing.md), [code-review](../dev/code-review.md#1-gate-otomatis-ci), [gitflow](../dev/gitflow.md#rilis).
+
+## Amandemen 2026-12-10
+
+Membangun harness ([`tools/vm`](../../tools/vm/README.md), PR #25) memperlihatkan beberapa hal yang tidak sesuai dengan rincian di atas. Owner menyetujui perubahan ini. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda.
+
+1. **Checksum Debian tidak bertanda tangan.** Debian tidak menerbitkan tanda tangan GPG untuk checksum cloud image (`SHA512SUMS.sign` tidak ada). Image Debian karena itu dipin dari `SHA512SUMS` yang diunduh lewat HTTPS dari `cloud.debian.org`, dicocokkan dengan hash file yang diunduh, lalu di-review di PR yang mengganti image. Ubuntu dan Alpine tetap diverifikasi dengan GPG terhadap kunci distro. Langkahnya per distro ada di [README harness](../../tools/vm/README.md#mengganti-image).
+2. **Manifest image ditulis di kode Rust** ([`tools/vm/src/image.rs`](../../tools/vm/src/image.rs)), bukan di `tools/vm/images.toml`, supaya harness tidak butuh dependensi `toml`. Isinya tetap sama: nama, URL bertanggal, SHA-512, dan init system. Mengganti image tetap berarti PR yang mengubah URL dan checksum.
+3. **Fake proses ada di dalam crate harness** (`tools/vm/src/fake.rs`, hanya untuk `cfg(test)`), bukan di `rakitra-testkit`, karena hanya harness yang memakainya. Fake dipindah ke `rakitra-testkit` bila crate lain membutuhkannya.
+4. **Cek cgroup.** OpenRC di Alpine memasang hierarki cgroup *hybrid* secara default. Karena itu skenario `smoke` mewajibkan kernel *mendukung* cgroup v2 (`/proc/filesystems`), dan mencatat apakah cgroup v2 sudah ter-mount di `/sys/fs/cgroup` sebagai fakta. Setup Rakitra di Alpine wajib menyetel `rc_cgroup_mode="unified"` ([langkah 9.4](../roadmap/fase-1.md#m9--alpineopenrc--rakitra-run)).
+5. **Cakupan awal.** Hanya x86_64 yang dipin. aarch64 menyusul di [langkah 11.1](../roadmap/fase-1.md#m11--uji-akhir-dokumentasi-rilis-v020). Untuk Alpine, hanya rilis terbaru (3.25) yang dipin. Image siap pakai dibangun bersama skenario pertama yang membutuhkannya, di [langkah 5.4](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01).
+6. **QEMU** memakai `-vga std` di samping `-nodefaults`: GRUB Debian 13 me-reboot terus tanpa perangkat VGA. `-no-reboot` ditambahkan agar reboot yang tak terduga langsung menggagalkan run, bukan menunggu timeout boot.

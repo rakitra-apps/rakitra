@@ -18,7 +18,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 
 | Milestone | Isi | Langkah | Status |
 |---|---|---|---|
-| M0 | Persiapan fase 1 | 4 | 🔄 2/4 |
+| M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ⬜ |
 | M2 | Autentikasi & API | 5 | ⬜ |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
@@ -37,8 +37,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 - [x] **0.1** ✅ Rencana ini disetujui owner, beserta [keputusannya](#keputusan-owner) (2026-12-10).
 - [x] **0.2** ✅ 📝 [ADR 0006](../adr/0006-system-test-vm.md) (diterima, #24): lingkungan test sistem: VM QEMU dari cloud image resmi Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+, dijalankan lewat `just vm <distro> <test>`. Dipakai untuk semua test yang butuh systemd/OpenRC, nftables, cgroup v2, user Linux, dan root. Image diverifikasi checksum-nya.
-- [ ] **0.3** Harness test sistem di `tools/`: menyalakan VM, memasang binary build musl, menjalankan skenario, mengumpulkan log, mematikan VM. Bisa membatasi VM ke 1 vCPU / 512 MB.
-- [ ] **0.4** Gate `just system` (subset cepat per PR yang menyentuh helper/runtime/installer) dan `just system-all` (semua distro, sebelum rilis), dicatat di [code-review](../dev/code-review.md#1-gate-otomatis-ci).
+- [x] **0.3** ✅ Harness test sistem [`tools/vm`](../../tools/vm/README.md) (`rakitra-vm`, #25): menyalakan VM, memasang binary build musl, menjalankan skenario `smoke`, mengumpulkan log, mematikan VM. Default 1 vCPU / 512 MB. Lima image tier 1 dipin dan lulus.
+- [x] **0.4** ✅ Gate `just system <image>` (PR yang menyentuh helper/runtime/proxy/installer/`rakitra-run`) dan `just system-all` (semua distro, sebelum rilis), dicatat di [code-review](../dev/code-review.md#1-gate-otomatis-ci) dan [testing](../dev/testing.md#test-sistem) (#25).
 
 ## M1 · Domain, data, dan crypto
 
@@ -76,7 +76,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **5.1** 🔒 📦 Binary `rakitra-proxy`: hyper HTTP/1.1 + HTTP/2 + WebSocket, routing host + path prefix, config dari `rakitrad` lewat `/run/rakitra/proxy/proxy.sock`, *last known good config* di disk, reload atomik. Gate anggaran ≤ 15 MB RAM.
 - [ ] **5.2** 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser + test h2spec.
 - [ ] **5.3** 🔒 📦 TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default.
-- [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli.
+- [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal.
@@ -108,7 +108,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **9.1** 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
 - [ ] **9.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
 - [ ] **9.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC; fitur yang tidak setara ditampilkan jelas di UI.
-- [ ] **9.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`).
+- [ ] **9.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
 - [ ] **9.5** Uji sistem penuh di Alpine: main dan worker.
 
 ## M10 · DNS-01
@@ -120,7 +120,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M11 · Uji akhir, dokumentasi, rilis `v0.2.0`
 
-- [ ] **11.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)).
+- [ ] **11.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`, yang saat M0 baru x86_64.
 - [ ] **11.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
 - [ ] **11.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
 - [ ] **11.4** `just long`, `just mutants-all`, `just system-all`, dan audit keamanan menyeluruh (review independen atas seluruh kode sensitif fase 1).

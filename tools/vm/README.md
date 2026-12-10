@@ -1,0 +1,65 @@
+# rakitra-vm · test sistem di VM
+
+`rakitra-vm` menyalakan cloud image resmi distro tier 1 di QEMU dan menjalankan test sistem Rakitra di dalamnya. Keputusannya ada di [ADR 0006](../../docs/adr/0006-system-test-vm.md); cara memakainya dalam alur kerja ada di [testing](../../docs/dev/testing.md#test-sistem).
+
+## Kebutuhan
+
+- `qemu-system-x86_64` dan `qemu-img` (Debian/Ubuntu: `apt install qemu-system-x86 qemu-utils`)
+- OpenSSH client: `ssh` dan `ssh-keygen`
+- `curl` dan `sha512sum` (coreutils)
+- Akses baca-tulis ke `/dev/kvm`. Biasanya lewat grup `kvm`: `sudo usermod -aG kvm "$USER"`, lalu login ulang. Tanpa KVM, `--tcg` mengemulasi CPU, tetapi jauh lebih lambat dan hanya untuk keadaan darurat.
+
+Program dicari hanya di `/usr/local/bin`, `/usr/bin`, dan `/bin`, tidak lewat `PATH`.
+
+## Pemakaian
+
+```sh
+just system debian-12        # build musl x86_64, lalu skenario smoke di Debian 12
+just system-all              # semua image tier 1, berhenti di kegagalan pertama
+
+cargo run -p rakitra-vm -- list            # image yang dipin
+cargo run -p rakitra-vm -- fetch           # unduh & verifikasi semua image
+cargo run -p rakitra-vm -- smoke alpine-3.25 --rakitrad <path> --helper <path> [--cpus N] [--memory-mib N] [--tcg]
+```
+
+Semua file ada di `target/vm/`:
+
+| Path | Isi |
+|---|---|
+| `images/` | image yang sudah diverifikasi. Dicek ulang SHA-512-nya setiap kali dipakai; yang tidak cocok dihapus |
+| `runs/<image>XXXX/` | direktori privat (`0700`) satu run: kunci SSH, seed cloud-init, disk overlay. Dihapus setelah run |
+| `logs/<image>/` | log run terakhir: `console.log` (serial VM), `qemu.log`, `session.log` (setiap perintah di VM beserta exit code dan outputnya) |
+
+## Skenario `smoke`
+
+Memastikan image memenuhi [kebutuhan minimum](../../docs/09-platform-support.md#kebutuhan-minimum) dan binary rilis berjalan di sana:
+
+- kernel ≥ 5.15;
+- init system sesuai pin (systemd atau OpenRC, tidak keduanya);
+- kernel mendukung cgroup v2 (`/proc/filesystems`);
+- `rakitrad` dan `rakitra-helper` build musl statis berjalan dan melaporkan versi build ini.
+
+Fakta yang dibutuhkan langkah berikutnya juga dicatat tanpa menggagalkan run: apakah cgroup v2 sudah menjadi hierarki di `/sys/fs/cgroup`, LSM yang aktif (Landlock), dan ada tidaknya `nft`. Cgroup v2 tidak diwajibkan ter-mount karena OpenRC di Alpine memasang hierarki hybrid secara default. `rakitra setup` yang akan mengubahnya menjadi `unified` (langkah 9.4).
+
+## Isolasi
+
+- QEMU berjalan sebagai user biasa dengan sandbox seccomp-nya (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).
+- Jaringan user-mode dengan `restrict=on`: VM tidak bisa menghubungi host maupun internet. Satu-satunya jalur adalah SSH yang diteruskan ke `127.0.0.1` pada port acak.
+- Image dasar tidak pernah ditulis. Setiap run memakai disk overlay baru.
+- Kunci SSH client **dan** host dibuat baru setiap run. Kunci host dipasang lewat cloud-init dan dipin di `known_hosts` run itu (`StrictHostKeyChecking=yes`), jadi SSH tidak pernah menerima kunci host yang tidak dikenal. Konfigurasi SSH milik user diabaikan (`-F /dev/null`).
+- Seed cloud-init (`NoCloud`) diberikan sebagai disk FAT read-only berlabel `CIDATA` lewat driver `vvfat` QEMU, sehingga tidak butuh alat pembuat ISO.
+- Semua program host dijalankan tanpa shell dan dengan environment kosong. Perintah di VM melewati shell login VM, jadi setiap argumennya di-quote sebagai satu kata (`guest::quote`).
+
+## Mengganti image
+
+Image dipin di [`src/image.rs`](src/image.rs): URL bertanggal dan SHA-512. Mengganti image berarti PR yang mengubah keduanya, setelah langkah verifikasi di bawah dijalankan. Pakai keyring sementara (`GNUPGHOME=$(mktemp -d)`) agar keyring pribadi tidak tersentuh.
+
+| Distro | Sumber | Verifikasi | Kunci (sidik jari) |
+|---|---|---|---|
+| Debian | `cloud.debian.org/images/cloud/<codename>/<tanggal>/` | `SHA512SUMS` diambil lewat HTTPS. **Debian tidak menandatangani checksum cloud image**, jadi asal-usulnya hanya dijamin TLS `cloud.debian.org` | — |
+| Ubuntu | `cloud-images.ubuntu.com/releases/<codename>/release-<tanggal>/` | `gpg --verify SHA256SUMS.gpg SHA256SUMS`, cocokkan SHA-256 image, lalu catat `sha512sum` image yang sudah terverifikasi itu | UEC Image Automatic Signing Key, `D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81` |
+| Alpine | `dl-cdn.alpinelinux.org/alpine/v<versi>/releases/cloud/`, varian `cloudinit` (BIOS, x86_64) | `gpg --verify <image>.asc <image>`, lalu cocokkan dengan `<image>.sha512` | kunci di [alpinelinux.org/cloud](https://alpinelinux.org/cloud/) (`/keys/tomalok.asc`), `F26A DFAD BAE7 02EF 7AF6 3745 9DA7 EF23 BFFC DF22` |
+
+Sidik jari kunci harus sama dengan yang tertera di tabel ini dan di situs distro. Kalau berbeda, jangan ganti image dan laporkan ke owner.
+
+Image yang dipin saat ini (2026-12-10): Debian 12 & 13 `20261209-2687`, Ubuntu 22.04 `release-20261109`, Ubuntu 24.04 `release-20261017`, Alpine `3.25.0`.
