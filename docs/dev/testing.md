@@ -74,7 +74,7 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 |---|---|
 | `ipc_envelope`, `ipc_frame` | payload dan aliran frame IPC |
 | `helper_request` | request ke `rakitra-helper` (hanya allowlist yang lolos) |
-| `core_id` | ID domain (`RequestId`, `AuditEventId`) |
+| `core_id` | semua ID domain (`RequestId`, `AuditEventId`, `ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`) |
 | `core_domain` | nilai domain: nama, hostname, wildcard, port, path di dalam rilis, nama env var, memori, CPU ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)) |
 | `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
 | `api_answer` | jawaban API, seperti dibaca client |
