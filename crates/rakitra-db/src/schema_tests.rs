@@ -534,8 +534,48 @@ fn a_version_1_database_keeps_its_data_through_migration_2() {
             .unwrap();
         assert_eq!(rows, 0, "{table}");
     }
-    // The audit log is still append-only after the migration.
-    assert!(conn.execute("DELETE FROM audit_log", []).is_err());
+    // Events still cannot be changed after the migrations.
+    assert!(
+        conn.execute("UPDATE audit_log SET actor = 'forged'", [])
+            .is_err()
+    );
+}
+
+#[test]
+fn a_version_2_database_keeps_its_audit_log_through_migration_3() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = files::prepare(&dir.path().join("data"), files::own_uid().unwrap())
+        .unwrap()
+        .database;
+    let mut conn = connection::open_writer(&path).unwrap();
+    let (before, _) = migrate::MIGRATIONS.split_at(2);
+    migrate::run(&mut conn, before, |_, _| Ok(())).unwrap();
+    conn.execute_batch(
+        "INSERT INTO audit_log (id, at, actor, action, target, source)
+         VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f', 2, 'owner', 'setup', NULL, 'socket'),
+                ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8ea0', 3, 'owner', 'setup', NULL, 'socket');",
+    )
+    .unwrap();
+    assert!(
+        conn.execute("DELETE FROM audit_log", []).is_err(),
+        "version 2 refuses every delete"
+    );
+
+    assert_eq!(
+        migrate::run(&mut conn, migrate::MIGRATIONS, |_, _| Ok(())).unwrap(),
+        2
+    );
+
+    let kept: i64 = conn
+        .query_row("SELECT count(*) FROM audit_log", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(kept, 2);
+    // Both events are decades old, so they may now go, oldest first.
+    assert!(
+        conn.execute("DELETE FROM audit_log WHERE seq = 2", [])
+            .is_err()
+    );
+    assert_eq!(conn.execute("DELETE FROM audit_log", []).unwrap(), 2);
 }
 
 #[test]

@@ -7,7 +7,9 @@
 //! - Every connection is hardened: defensive mode, no double-quoted string
 //!   literals, `trusted_schema=OFF`, a busy timeout.
 //! - The schema comes from forward-only migrations embedded in the binary.
-//! - `audit_log` is append-only, enforced by triggers in the database.
+//! - `audit_log` is append-only, enforced by triggers in the database; an
+//!   event can only go once it is 90 days old and the oldest left
+//!   (`Database::purge_audit`, ADR 0007).
 //! - SQL is a fixed set of statements with bound parameters only.
 //! - Every change to servers, projects, environments, apps and domains is
 //!   stored in one transaction with the audit event that records it.
@@ -15,6 +17,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod backups;
 mod connection;
 mod database;
 mod error;
@@ -25,6 +28,7 @@ mod repository;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod repository_tests;
+mod retention;
 #[cfg(test)]
 mod schema_tests;
 mod sql;
@@ -37,4 +41,5 @@ pub use model::{
     Actor, AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN,
     NewAuditEvent, SettingKey,
 };
+pub use retention::{AuditRetention, ParseAuditRetentionError};
 pub use workload::{App, Domain, Environment, NewApp, Project, Server, ServerRole};
