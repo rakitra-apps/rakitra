@@ -16,7 +16,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{AuditEvent, MAX_SETTING_VALUE_LEN, NewAuditEvent, SettingKey};
-use crate::{DbError, connection, files, migrate, sql};
+use crate::{DbError, backups, connection, files, migrate, sql};
 
 /// Writes that may wait for the writer before callers have to wait too.
 pub(crate) const WRITE_QUEUE: usize = 64;
@@ -48,6 +48,8 @@ enum Message {
 pub struct Database {
     writer: mpsc::Sender<Message>,
     readers: Arc<Readers>,
+    /// What went wrong removing old pre-migration copies when opening.
+    backup_problems: Arc<[DbError]>,
 }
 
 #[derive(Debug)]
@@ -67,7 +69,9 @@ impl Database {
     /// Opens (creating if needed) the database in `dir`, which must be an
     /// absolute path without links, and migrates it to this build's schema.
     /// Before migrating a database that has data, it copies it to
-    /// `rakitra-v<version>-<unix ms>.db` in `dir`.
+    /// `rakitra-v<version>-<unix ms>.db` in `dir`. After the migration
+    /// succeeds, only the newest 3 such copies stay; what went wrong
+    /// removing the others is in [`Database::backup_problems`].
     ///
     /// `dir` becomes mode `0700` and the files `0600`; existing ones must
     /// already be like that, belong to this process, and not be links. The
@@ -95,12 +99,20 @@ impl Database {
     ) -> Result<Self, DbError> {
         let files::Prepared { database, lock } = files::prepare(dir, owner)?;
         let mut writer = connection::open_writer(&database)?;
+        let mut copied = false;
         migrate::run(&mut writer, migrations, |conn, found| {
-            copy_into(
-                conn,
-                &dir.join(format!("rakitra-v{found}-{}.db", now_unix_ms())),
-            )
+            let name = backups::upgrade_backup_name(found, now_unix_ms());
+            copy_into(conn, &dir.join(name))?;
+            copied = true;
+            Ok(())
         })?;
+        // Only after a migration that succeeded: a failed one may need any
+        // of the copies.
+        let backup_problems = if copied {
+            backups::rotate(dir, owner, backups::KEEP_UPGRADE_BACKUPS)
+        } else {
+            Vec::new()
+        };
         let connections = (0..READERS)
             .map(|_| connection::open_reader(&database).map(|conn| Mutex::new(Some(conn))))
             .collect::<Result<Vec<_>, _>>()?;
@@ -119,7 +131,18 @@ impl Database {
                 connections,
                 permits,
             }),
+            backup_problems: backup_problems.into(),
         })
+    }
+
+    /// What went wrong, when this database was opened, removing the
+    /// pre-migration copies past the newest 3: a file named like a copy
+    /// that is not a private regular file of this process (kept), or one
+    /// that could not be removed. Empty when there was no migration. None
+    /// of it stops the database from working; callers log it.
+    #[must_use]
+    pub fn backup_problems(&self) -> &[DbError] {
+        &self.backup_problems
     }
 
     /// Waits for the reads in progress and closes the readers, runs the
@@ -699,16 +722,13 @@ mod tests {
         let replace: &'static str = "INSERT OR REPLACE INTO audit_log (seq, id, at, actor, action, source) \
              SELECT seq, id, at, 'forged', action, source FROM audit_log";
 
-        for sql in [
-            "UPDATE audit_log SET actor = 'forged'",
-            "DELETE FROM audit_log",
-            replace,
+        for (sql, rule) in [
+            ("UPDATE audit_log SET actor = 'forged'", "append-only"),
+            ("DELETE FROM audit_log", "keeps events for at least 90 days"),
+            (replace, "append-only"),
         ] {
             let error = raw_write(&f.db, sql).await.unwrap_err();
-            assert!(
-                format!("{error:?}").contains("audit_log is append-only"),
-                "{sql}: {error:?}"
-            );
+            assert!(format!("{error:?}").contains(rule), "{sql}: {error:?}");
         }
 
         assert_eq!(f.db.audit_events(0, 10).await.unwrap(), kept);
@@ -980,6 +1000,136 @@ mod tests {
             .query_row("SELECT x FROM t", [], |row| row.get(0))
             .unwrap();
         assert_eq!(old, "old");
+    }
+
+    fn upgrade_copies(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("rakitra-v"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Migrations 1..=n, each adding a table.
+    fn steps(n: i64) -> Vec<Migration> {
+        const SQL: [&str; 5] = [
+            "CREATE TABLE t1 (x);",
+            "CREATE TABLE t2 (x);",
+            "CREATE TABLE t3 (x);",
+            "CREATE TABLE t4 (x);",
+            "CREATE TABLE t5 (x);",
+        ];
+        (1..=n)
+            .zip(SQL)
+            .map(|(version, sql)| Migration { version, sql })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn upgrades_keep_only_the_newest_three_copies() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        let uid = files::own_uid().unwrap();
+        Database::open_as(&dir, uid, &steps(1))
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+
+        for n in 2..=5 {
+            let db = Database::open_as(&dir, uid, &steps(n)).unwrap();
+            assert!(
+                db.backup_problems().is_empty(),
+                "{:?}",
+                db.backup_problems()
+            );
+            db.close().await.unwrap();
+            seen.push(upgrade_copies(&dir).len());
+        }
+
+        assert_eq!(seen, [1, 2, 3, 3]);
+        let versions: Vec<String> = upgrade_copies(&dir)
+            .iter()
+            .map(|name| name.split('-').nth(1).unwrap().to_owned())
+            .collect();
+        assert_eq!(versions, ["v2", "v3", "v4"]);
+    }
+
+    #[tokio::test]
+    async fn opening_without_a_migration_removes_no_copy() {
+        let f = fixture();
+        f.db.close().await.unwrap();
+        for unix_ms in 1..=5 {
+            files::create_private(&f.dir.join(format!("rakitra-v1-{unix_ms}.db"))).unwrap();
+        }
+
+        let db = Database::open(&f.dir).unwrap();
+
+        assert!(db.backup_problems().is_empty());
+        assert_eq!(upgrade_copies(&f.dir).len(), 5);
+        db.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_migration_removes_no_copy() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        let uid = files::own_uid().unwrap();
+        Database::open_as(&dir, uid, &steps(1))
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        for unix_ms in 1..=4 {
+            files::create_private(&dir.join(format!("rakitra-v1-{unix_ms}.db"))).unwrap();
+        }
+        let broken = [
+            steps(1)[0],
+            Migration {
+                version: 2,
+                sql: "CREATE TABLE t1 (x);",
+            },
+        ];
+
+        let error = Database::open_as(&dir, uid, &broken).unwrap_err();
+
+        assert!(
+            matches!(error, DbError::Migration { version: 2, .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            upgrade_copies(&dir).len(),
+            5,
+            "the four old ones and the new one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_is_not_ours_is_reported_after_an_upgrade() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        let uid = files::own_uid().unwrap();
+        Database::open_as(&dir, uid, &steps(1))
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let planted = dir.join("rakitra-v1-1.db");
+        std::os::unix::fs::symlink(parent.path(), &planted).unwrap();
+
+        let db = Database::open_as(&dir, uid, &steps(2)).unwrap();
+
+        assert!(
+            matches!(db.backup_problems(), [DbError::UnsafePath { .. }]),
+            "{:?}",
+            db.backup_problems()
+        );
+        assert_eq!(db.clone().backup_problems().len(), 1, "clones share it");
+        assert!(fs::symlink_metadata(&planted).is_ok());
+        db.close().await.unwrap();
     }
 
     #[tokio::test]
