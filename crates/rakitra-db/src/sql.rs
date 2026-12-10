@@ -83,6 +83,8 @@ pub(crate) const APP_BY_NAME: &str = "SELECT id, environment_id, server_id, name
 pub(crate) const APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
      cpu_percent, created_at FROM apps WHERE environment_id = ?1 ORDER BY name";
 
+pub(crate) const APP_NAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM apps WHERE name = ?1)";
+
 pub(crate) const APP_HAS_DOMAINS: &str = "SELECT EXISTS (SELECT 1 FROM domains WHERE app_id = ?1)";
 
 pub(crate) const DELETE_APP: &str = "DELETE FROM apps WHERE id = ?1";
@@ -125,7 +127,7 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_ENVIRONMENT,
     INSERT_APP,
     APP,
-    APP_BY_NAME,
+    APP_NAME_TAKEN,
     APP_HAS_DOMAINS,
     DELETE_APP,
     INSERT_DOMAIN,

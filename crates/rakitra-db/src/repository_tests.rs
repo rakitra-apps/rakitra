@@ -690,41 +690,42 @@ async fn domains_need_their_app_and_belong_to_one_app() {
     assert_eq!(audit(&f.db).await.len(), events);
 }
 
-#[tokio::test]
-async fn a_change_whose_audit_event_fails_is_not_stored() {
+/// Makes every change fail at the statements `refusals` creates, and
+/// asserts that each one reports SQLite's error and leaves no row and no
+/// audit event behind.
+async fn assert_every_change_is_undone(refusals: Vec<String>) {
     let f = fixture();
     let t = tree(&f.db).await;
+    let a = owner();
     let worker =
-        f.db.add_server(&owner(), &server_name("worker"), ServerRole::Worker)
+        f.db.add_server(&a, &server_name("worker"), ServerRole::Worker)
             .await
             .unwrap();
     let empty =
-        f.db.create_environment(&owner(), t.project.id, &environment_name("empty"))
+        f.db.create_environment(&a, t.project.id, &environment_name("empty"))
             .await
             .unwrap();
     let bare =
-        f.db.create_project(&owner(), &project_name("bare"))
+        f.db.create_project(&a, &project_name("bare"))
             .await
             .unwrap();
     let domain =
-        f.db.add_domain(&owner(), t.app.id, &host("example.com"))
+        f.db.add_domain(&a, t.app.id, &host("example.com"))
             .await
             .unwrap();
     let lone =
-        f.db.create_app(&owner(), &new_app(&t.environment, &t.server, "lone"))
+        f.db.create_app(&a, &new_app(&t.environment, &t.server, "lone"))
             .await
             .unwrap();
-    f.db.write(|conn| {
-        conn.execute_batch(
-            "CREATE TEMP TRIGGER refuse_audit BEFORE INSERT ON main.audit_log \
-             BEGIN SELECT RAISE(ABORT, 'audit refused'); END",
-        )?;
+    f.db.write(move |conn| {
+        for refusal in refusals {
+            conn.execute_batch(&refusal)?;
+        }
         Ok(())
     })
     .await
     .unwrap();
     let events = audit(&f.db).await;
-    let a = owner();
 
     let refused = [
         f.db.add_server(&a, &server_name("new"), ServerRole::Worker)
@@ -758,6 +759,32 @@ async fn a_change_whose_audit_event_fails_is_not_stored() {
     assert_eq!(f.db.apps(t.environment.id).await.unwrap().len(), 2);
     assert_eq!(f.db.domains(t.app.id).await.unwrap(), [domain]);
     assert_eq!(audit(&f.db).await, events);
+}
+
+#[tokio::test]
+async fn a_change_whose_audit_event_fails_is_not_stored() {
+    assert_every_change_is_undone(vec![
+        "CREATE TEMP TRIGGER refuse_audit BEFORE INSERT ON main.audit_log \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            .to_owned(),
+    ])
+    .await;
+}
+
+#[tokio::test]
+async fn a_change_the_database_refuses_leaves_no_row_and_no_event() {
+    // Stands in for any failure of the write itself: a full disk, an I/O
+    // error, a constraint added later.
+    let mut refusals = Vec::new();
+    for table in ["servers", "projects", "environments", "apps", "domains"] {
+        for event in ["INSERT", "DELETE"] {
+            refusals.push(format!(
+                "CREATE TEMP TRIGGER refuse_{table}_{event} BEFORE {event} ON main.{table} \
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            ));
+        }
+    }
+    assert_every_change_is_undone(refusals).await;
 }
 
 #[tokio::test]

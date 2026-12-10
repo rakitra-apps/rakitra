@@ -12,7 +12,6 @@ use rakitra_core::{
     AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
     MemorySize, ProjectId, ProjectName, ServerId, ServerName, WildcardHost,
 };
-use rusqlite::Row;
 
 use crate::DbError;
 
@@ -126,16 +125,41 @@ pub struct Domain {
     pub created_at_unix_ms: i64,
 }
 
-/// Parses a stored column, reporting a value that does not parse as
+/// The columns of `SELECT id, name, role, created_at FROM servers`.
+pub(crate) type ServerRow = (String, String, String, i64);
+
+/// The columns of `SELECT id, name, created_at FROM projects`.
+pub(crate) type ProjectRow = (String, String, i64);
+
+/// The columns of `SELECT id, project_id, name, created_at FROM
+/// environments`.
+pub(crate) type EnvironmentRow = (String, String, String, i64);
+
+/// The columns of `SELECT id, environment_id, server_id, name,
+/// memory_bytes, cpu_percent, created_at FROM apps`.
+pub(crate) type AppRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    i64,
+);
+
+/// The columns of `SELECT id, app_id, host, wildcard, created_at FROM
+/// domains`.
+pub(crate) type DomainRow = (String, String, String, i64, i64);
+
+/// Parses a stored text, reporting one that does not parse as
 /// [`DbError::Corrupt`].
-fn parse<T: FromStr>(row: &Row<'_>, column: usize, what: &'static str) -> Result<T, DbError> {
-    let text: String = row.get(column)?;
+fn parse<T: FromStr>(text: &str, what: &'static str) -> Result<T, DbError> {
     text.parse().map_err(|_| DbError::Corrupt { what })
 }
 
-/// Decodes `SELECT id, name, role, created_at FROM servers`.
-pub(crate) fn server(row: &Row<'_>) -> Result<Server, DbError> {
-    let role = match row.get::<_, String>(2)?.as_str() {
+/// Decodes a stored server.
+pub(crate) fn server((id, name, role, created): ServerRow) -> Result<Server, DbError> {
+    let role = match role.as_str() {
         "main" => ServerRole::Main,
         "worker" => ServerRole::Worker,
         _ => {
@@ -145,37 +169,39 @@ pub(crate) fn server(row: &Row<'_>) -> Result<Server, DbError> {
         }
     };
     Ok(Server {
-        id: parse(row, 0, "server id")?,
-        name: parse(row, 1, "server name")?,
+        id: parse(&id, "server id")?,
+        name: parse(&name, "server name")?,
         role,
-        created_at_unix_ms: row.get(3)?,
+        created_at_unix_ms: created,
     })
 }
 
-/// Decodes `SELECT id, name, created_at FROM projects`.
-pub(crate) fn project(row: &Row<'_>) -> Result<Project, DbError> {
+/// Decodes a stored project.
+pub(crate) fn project((id, name, created): ProjectRow) -> Result<Project, DbError> {
     Ok(Project {
-        id: parse(row, 0, "project id")?,
-        name: parse(row, 1, "project name")?,
-        created_at_unix_ms: row.get(2)?,
+        id: parse(&id, "project id")?,
+        name: parse(&name, "project name")?,
+        created_at_unix_ms: created,
     })
 }
 
-/// Decodes `SELECT id, project_id, name, created_at FROM environments`.
-pub(crate) fn environment(row: &Row<'_>) -> Result<Environment, DbError> {
+/// Decodes a stored environment.
+pub(crate) fn environment(
+    (id, project_id, name, created): EnvironmentRow,
+) -> Result<Environment, DbError> {
     Ok(Environment {
-        id: parse(row, 0, "environment id")?,
-        project_id: parse(row, 1, "environment project id")?,
-        name: parse(row, 2, "environment name")?,
-        created_at_unix_ms: row.get(3)?,
+        id: parse(&id, "environment id")?,
+        project_id: parse(&project_id, "environment project id")?,
+        name: parse(&name, "environment name")?,
+        created_at_unix_ms: created,
     })
 }
 
-/// Decodes `SELECT id, environment_id, server_id, name, memory_bytes,
-/// cpu_percent, created_at FROM apps`.
-pub(crate) fn app(row: &Row<'_>) -> Result<App, DbError> {
-    let memory = row
-        .get::<_, Option<i64>>(4)?
+/// Decodes a stored app.
+pub(crate) fn app(
+    (id, environment_id, server_id, name, memory, cpu, created): AppRow,
+) -> Result<App, DbError> {
+    let memory = memory
         .map(|bytes| {
             u64::try_from(bytes)
                 .ok()
@@ -183,8 +209,7 @@ pub(crate) fn app(row: &Row<'_>) -> Result<App, DbError> {
                 .ok_or(DbError::Corrupt { what: "app memory" })
         })
         .transpose()?;
-    let cpu = row
-        .get::<_, Option<i64>>(5)?
+    let cpu = cpu
         .map(|percent| {
             u16::try_from(percent)
                 .ok()
@@ -193,38 +218,37 @@ pub(crate) fn app(row: &Row<'_>) -> Result<App, DbError> {
         })
         .transpose()?;
     Ok(App {
-        id: parse(row, 0, "app id")?,
-        environment_id: parse(row, 1, "app environment id")?,
-        server_id: parse(row, 2, "app server id")?,
-        name: parse(row, 3, "app name")?,
+        id: parse(&id, "app id")?,
+        environment_id: parse(&environment_id, "app environment id")?,
+        server_id: parse(&server_id, "app server id")?,
+        name: parse(&name, "app name")?,
         memory,
         cpu,
-        created_at_unix_ms: row.get(6)?,
+        created_at_unix_ms: created,
     })
 }
 
-/// Decodes `SELECT id, app_id, host, wildcard, created_at FROM domains`.
-pub(crate) fn domain(row: &Row<'_>) -> Result<Domain, DbError> {
+/// Decodes a stored domain.
+pub(crate) fn domain((id, app_id, host, wildcard, created): DomainRow) -> Result<Domain, DbError> {
     let corrupt = || DbError::Corrupt {
         what: "domain host",
     };
-    let text: String = row.get(2)?;
-    let hostname: Hostname = text.parse().map_err(|_| corrupt())?;
+    let hostname: Hostname = host.parse().map_err(|_| corrupt())?;
     // Parsing folds case and drops a trailing dot; what is stored must
     // already be the canonical form, or two rows could name one host.
-    if hostname.as_str() != text {
+    if hostname.as_str() != host {
         return Err(corrupt());
     }
-    let host = match row.get::<_, i64>(3)? {
+    let host = match wildcard {
         0 => DomainHost::Exact(hostname),
         1 => DomainHost::Wildcard(WildcardHost::try_from(hostname).map_err(|_| corrupt())?),
         _ => return Err(corrupt()),
     };
     Ok(Domain {
-        id: parse(row, 0, "domain id")?,
-        app_id: parse(row, 1, "domain app id")?,
+        id: parse(&id, "domain id")?,
+        app_id: parse(&app_id, "domain app id")?,
         host,
-        created_at_unix_ms: row.get(4)?,
+        created_at_unix_ms: created,
     })
 }
 

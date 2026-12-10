@@ -21,58 +21,78 @@ use crate::workload::{
 };
 use crate::{Database, DbError, sql};
 
-/// The first row `sql` finds, decoded.
-fn one<T>(
+/// Every row `sql` finds, read as the columns `R` and decoded.
+fn rows<R, T>(
     conn: &Connection,
     sql: &str,
     params: impl Params,
-    decode: fn(&Row<'_>) -> Result<T, DbError>,
-) -> Result<Option<T>, DbError> {
+    decode: fn(R) -> Result<T, DbError>,
+) -> Result<Vec<T>, DbError>
+where
+    R: for<'a> TryFrom<&'a Row<'a>, Error = rusqlite::Error>,
+{
     let mut statement = conn.prepare(sql)?;
-    let mut rows = statement.query(params)?;
-    rows.next()?.map(decode).transpose()
+    statement
+        .query_and_then(params, |row| decode(R::try_from(row)?))?
+        .collect()
 }
 
-/// Every row `sql` finds, decoded.
-fn all<T>(
+/// The first row `sql` finds, if any.
+fn one<R, T>(
     conn: &Connection,
     sql: &str,
     params: impl Params,
-    decode: fn(&Row<'_>) -> Result<T, DbError>,
-) -> Result<Vec<T>, DbError> {
-    let mut statement = conn.prepare(sql)?;
-    let mut rows = statement.query(params)?;
-    let mut found = Vec::new();
-    while let Some(row) = rows.next()? {
-        found.push(decode(row)?);
-    }
-    Ok(found)
+    decode: fn(R) -> Result<T, DbError>,
+) -> Result<Option<T>, DbError>
+where
+    R: for<'a> TryFrom<&'a Row<'a>, Error = rusqlite::Error>,
+{
+    rows(conn, sql, params, decode).map(|found| found.into_iter().next())
 }
 
-/// The answer of a `SELECT EXISTS (…)`.
-fn exists(conn: &Connection, sql: &str, params: impl Params) -> Result<bool, DbError> {
-    Ok(conn.query_row(sql, params, |row| row.get(0))?)
-}
-
-/// Records that `actor` did `action` to `target` at `now`.
-fn audit(
+/// The first row `sql` finds, or [`DbError::NotFound`] for `what`.
+fn find<R, T>(
     conn: &Connection,
+    sql: &str,
+    params: impl Params,
+    decode: fn(R) -> Result<T, DbError>,
+    what: &'static str,
+) -> Result<T, DbError>
+where
+    R: for<'a> TryFrom<&'a Row<'a>, Error = rusqlite::Error>,
+{
+    one(conn, sql, params, decode)?.ok_or(DbError::NotFound { what })
+}
+
+/// `error` when the `SELECT EXISTS (…)` in `sql` answers yes.
+fn refuse_if(
+    conn: &Connection,
+    sql: &str,
+    params: impl Params,
+    error: DbError,
+) -> Result<(), DbError> {
+    let found = rows(conn, sql, params, |(exists,): (bool,)| Ok(exists))?;
+    if found == [true] { Err(error) } else { Ok(()) }
+}
+
+/// Runs `work` and records its audit event in one transaction. `work`
+/// returns its result and the audit target.
+fn change<T>(
+    conn: &mut Connection,
     actor: &Actor,
     action: &str,
-    target: &str,
     now: i64,
-) -> Result<(), DbError> {
+    work: impl FnOnce(&Connection) -> Result<(T, String), DbError>,
+) -> Result<T, DbError> {
+    let tx = conn.transaction()?;
+    let (done, target) = work(&tx)?;
     let id = AuditEventId::generate().to_string();
-    conn.execute(
+    tx.execute(
         sql::APPEND_AUDIT,
         params![id, now, actor.name, action, target, actor.source],
     )?;
-    Ok(())
-}
-
-/// [`DbError::NotFound`] for `what`.
-const fn not_found(what: &'static str) -> DbError {
-    DbError::NotFound { what }
+    tx.commit()?;
+    Ok(done)
 }
 
 impl Database {
@@ -96,36 +116,25 @@ impl Database {
         };
         let actor = actor.clone();
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            if exists(&tx, sql::SERVER_NAME_TAKEN, [server.name.as_str()])? {
-                return Err(DbError::Duplicate {
+            let now = server.created_at_unix_ms;
+            change(conn, &actor, "server.add", now, |tx| {
+                let name = server.name.as_str();
+                let taken = DbError::Duplicate {
                     what: "server name",
-                });
-            }
-            if role == ServerRole::Main && exists(&tx, sql::MAIN_SERVER_EXISTS, [])? {
-                return Err(DbError::Duplicate {
-                    what: "main server",
-                });
-            }
-            tx.execute(
-                sql::INSERT_SERVER,
-                params![
-                    server.id.to_string(),
-                    server.name.as_str(),
-                    role.as_str(),
-                    server.created_at_unix_ms
-                ],
-            )?;
-            let target = target(server.name.as_str(), &server.id);
-            audit(
-                &tx,
-                &actor,
-                "server.add",
-                &target,
-                server.created_at_unix_ms,
-            )?;
-            tx.commit()?;
-            Ok(server)
+                };
+                refuse_if(tx, sql::SERVER_NAME_TAKEN, [name], taken)?;
+                if role == ServerRole::Main {
+                    let taken = DbError::Duplicate {
+                        what: "main server",
+                    };
+                    refuse_if(tx, sql::MAIN_SERVER_EXISTS, [], taken)?;
+                }
+                let id = server.id.to_string();
+                let row = params![id, name, role.as_str(), now];
+                tx.execute(sql::INSERT_SERVER, row)?;
+                let target = target(name, &server.id);
+                Ok((server, target))
+            })
         })
         .await
     }
@@ -148,7 +157,7 @@ impl Database {
     /// [`DbError::Corrupt`] for a row that does not decode, and the errors
     /// of reading.
     pub async fn servers(&self) -> Result<Vec<Server>, DbError> {
-        self.read(|conn| all(conn, sql::SERVERS, [], workload::server))
+        self.read(|conn| rows(conn, sql::SERVERS, [], workload::server))
             .await
     }
 
@@ -162,27 +171,23 @@ impl Database {
     pub async fn remove_server(&self, actor: &Actor, id: ServerId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let key = id.to_string();
-            let server =
-                one(&tx, sql::SERVER, [&key], workload::server)?.ok_or(not_found("server"))?;
-            if server.role == ServerRole::Main {
-                return Err(DbError::Invalid {
-                    what: "server",
-                    rule: "the main server cannot be removed",
-                });
-            }
-            if exists(&tx, sql::SERVER_HAS_APPS, [&key])? {
-                return Err(DbError::InUse {
+            change(conn, &actor, "server.remove", now, |tx| {
+                let key = id.to_string();
+                let server = find(tx, sql::SERVER, [&key], workload::server, "server")?;
+                if server.role == ServerRole::Main {
+                    return Err(DbError::Invalid {
+                        what: "server",
+                        rule: "the main server cannot be removed",
+                    });
+                }
+                let used = DbError::InUse {
                     what: "server",
                     by: "apps",
-                });
-            }
-            tx.execute(sql::DELETE_SERVER, [&key])?;
-            let target = target(server.name.as_str(), &server.id);
-            audit(&tx, &actor, "server.remove", &target, now)?;
-            tx.commit()?;
-            Ok(())
+                };
+                refuse_if(tx, sql::SERVER_HAS_APPS, [&key], used)?;
+                tx.execute(sql::DELETE_SERVER, [&key])?;
+                Ok(((), target(server.name.as_str(), &server.id)))
+            })
         })
         .await
     }
@@ -205,30 +210,18 @@ impl Database {
         };
         let actor = actor.clone();
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            if exists(&tx, sql::PROJECT_NAME_TAKEN, [project.name.as_str()])? {
-                return Err(DbError::Duplicate {
+            let now = project.created_at_unix_ms;
+            change(conn, &actor, "project.create", now, |tx| {
+                let name = project.name.as_str();
+                let taken = DbError::Duplicate {
                     what: "project name",
-                });
-            }
-            tx.execute(
-                sql::INSERT_PROJECT,
-                params![
-                    project.id.to_string(),
-                    project.name.as_str(),
-                    project.created_at_unix_ms
-                ],
-            )?;
-            let target = target(project.name.as_str(), &project.id);
-            audit(
-                &tx,
-                &actor,
-                "project.create",
-                &target,
-                project.created_at_unix_ms,
-            )?;
-            tx.commit()?;
-            Ok(project)
+                };
+                refuse_if(tx, sql::PROJECT_NAME_TAKEN, [name], taken)?;
+                let id = project.id.to_string();
+                tx.execute(sql::INSERT_PROJECT, params![id, name, now])?;
+                let target = target(name, &project.id);
+                Ok((project, target))
+            })
         })
         .await
     }
@@ -251,7 +244,7 @@ impl Database {
     /// [`DbError::Corrupt`] for a row that does not decode, and the errors
     /// of reading.
     pub async fn projects(&self) -> Result<Vec<Project>, DbError> {
-        self.read(|conn| all(conn, sql::PROJECTS, [], workload::project))
+        self.read(|conn| rows(conn, sql::PROJECTS, [], workload::project))
             .await
     }
 
@@ -264,21 +257,17 @@ impl Database {
     pub async fn delete_project(&self, actor: &Actor, id: ProjectId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let key = id.to_string();
-            let project =
-                one(&tx, sql::PROJECT, [&key], workload::project)?.ok_or(not_found("project"))?;
-            if exists(&tx, sql::PROJECT_HAS_ENVIRONMENTS, [&key])? {
-                return Err(DbError::InUse {
+            change(conn, &actor, "project.delete", now, |tx| {
+                let key = id.to_string();
+                let project = find(tx, sql::PROJECT, [&key], workload::project, "project")?;
+                let used = DbError::InUse {
                     what: "project",
                     by: "environments",
-                });
-            }
-            tx.execute(sql::DELETE_PROJECT, [&key])?;
-            let target = target(project.name.as_str(), &project.id);
-            audit(&tx, &actor, "project.delete", &target, now)?;
-            tx.commit()?;
-            Ok(())
+                };
+                refuse_if(tx, sql::PROJECT_HAS_ENVIRONMENTS, [&key], used)?;
+                tx.execute(sql::DELETE_PROJECT, [&key])?;
+                Ok(((), target(project.name.as_str(), &project.id)))
+            })
         })
         .await
     }
@@ -304,31 +293,25 @@ impl Database {
         };
         let actor = actor.clone();
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let project = project_id.to_string();
-            if one(&tx, sql::PROJECT, [&project], workload::project)?.is_none() {
-                return Err(not_found("project"));
-            }
-            let name = environment.name.as_str();
-            if exists(&tx, sql::ENVIRONMENT_NAME_TAKEN, [project.as_str(), name])? {
-                return Err(DbError::Duplicate {
-                    what: "environment name",
-                });
-            }
-            tx.execute(
-                sql::INSERT_ENVIRONMENT,
-                params![
-                    environment.id.to_string(),
-                    project,
-                    name,
-                    environment.created_at_unix_ms
-                ],
-            )?;
-            let target = target(name, &environment.id);
             let now = environment.created_at_unix_ms;
-            audit(&tx, &actor, "environment.create", &target, now)?;
-            tx.commit()?;
-            Ok(environment)
+            change(conn, &actor, "environment.create", now, |tx| {
+                let project = project_id.to_string();
+                find(tx, sql::PROJECT, [&project], workload::project, "project")?;
+                let name = environment.name.as_str();
+                let taken = DbError::Duplicate {
+                    what: "environment name",
+                };
+                refuse_if(
+                    tx,
+                    sql::ENVIRONMENT_NAME_TAKEN,
+                    params![project, name],
+                    taken,
+                )?;
+                let id = environment.id.to_string();
+                tx.execute(sql::INSERT_ENVIRONMENT, params![id, project, name, now])?;
+                let target = target(name, &environment.id);
+                Ok((environment, target))
+            })
         })
         .await
     }
@@ -340,15 +323,9 @@ impl Database {
     /// [`DbError::Corrupt`] for a row that does not decode, and the errors
     /// of reading.
     pub async fn environment(&self, id: EnvironmentId) -> Result<Option<Environment>, DbError> {
-        self.read(move |conn| {
-            one(
-                conn,
-                sql::ENVIRONMENT,
-                [id.to_string()],
-                workload::environment,
-            )
-        })
-        .await
+        let key = id.to_string();
+        self.read(move |conn| one(conn, sql::ENVIRONMENT, [key], workload::environment))
+            .await
     }
 
     /// Every environment of a project, by name.
@@ -358,12 +335,10 @@ impl Database {
     /// [`DbError::NotFound`] for an unknown project, [`DbError::Corrupt`]
     /// for a row that does not decode, and the errors of reading.
     pub async fn environments(&self, project_id: ProjectId) -> Result<Vec<Environment>, DbError> {
+        let project = project_id.to_string();
         self.read(move |conn| {
-            let project = project_id.to_string();
-            if one(conn, sql::PROJECT, [&project], workload::project)?.is_none() {
-                return Err(not_found("project"));
-            }
-            all(conn, sql::ENVIRONMENTS, [&project], workload::environment)
+            find(conn, sql::PROJECT, [&project], workload::project, "project")?;
+            rows(conn, sql::ENVIRONMENTS, [&project], workload::environment)
         })
         .await
     }
@@ -381,21 +356,18 @@ impl Database {
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let key = id.to_string();
-            let environment = one(&tx, sql::ENVIRONMENT, [&key], workload::environment)?
-                .ok_or(not_found("environment"))?;
-            if exists(&tx, sql::ENVIRONMENT_HAS_APPS, [&key])? {
-                return Err(DbError::InUse {
+            change(conn, &actor, "environment.delete", now, |tx| {
+                let key = id.to_string();
+                let decode = workload::environment;
+                let environment = find(tx, sql::ENVIRONMENT, [&key], decode, "environment")?;
+                let used = DbError::InUse {
                     what: "environment",
                     by: "apps",
-                });
-            }
-            tx.execute(sql::DELETE_ENVIRONMENT, [&key])?;
-            let target = target(environment.name.as_str(), &environment.id);
-            audit(&tx, &actor, "environment.delete", &target, now)?;
-            tx.commit()?;
-            Ok(())
+                };
+                refuse_if(tx, sql::ENVIRONMENT_HAS_APPS, [&key], used)?;
+                tx.execute(sql::DELETE_ENVIRONMENT, [&key])?;
+                Ok(((), target(environment.name.as_str(), &environment.id)))
+            })
         })
         .await
     }
@@ -419,40 +391,28 @@ impl Database {
         };
         let actor = actor.clone();
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let environment = app.environment_id.to_string();
-            if one(&tx, sql::ENVIRONMENT, [&environment], workload::environment)?.is_none() {
-                return Err(not_found("environment"));
-            }
-            let server = app.server_id.to_string();
-            if one(&tx, sql::SERVER, [&server], workload::server)?.is_none() {
-                return Err(not_found("server"));
-            }
-            if one(&tx, sql::APP_BY_NAME, [app.name.as_str()], workload::app)?.is_some() {
-                return Err(DbError::Duplicate { what: "app name" });
-            }
-            // At most 2^40 bytes, which an i64 holds. Were it ever not, the
-            // CHECK on the column would refuse the saturated value.
-            let memory = app
-                .memory
-                .map(|size| i64::try_from(size.bytes()).unwrap_or(i64::MAX));
-            let cpu = app.cpu.map(u16::from);
-            tx.execute(
-                sql::INSERT_APP,
-                params![
-                    app.id.to_string(),
-                    environment,
-                    server,
-                    app.name.as_str(),
-                    memory,
-                    cpu,
-                    app.created_at_unix_ms
-                ],
-            )?;
-            let target = target(app.name.as_str(), &app.id);
-            audit(&tx, &actor, "app.create", &target, app.created_at_unix_ms)?;
-            tx.commit()?;
-            Ok(app)
+            let now = app.created_at_unix_ms;
+            change(conn, &actor, "app.create", now, |tx| {
+                let environment = app.environment_id.to_string();
+                let decode = workload::environment;
+                find(tx, sql::ENVIRONMENT, [&environment], decode, "environment")?;
+                let server = app.server_id.to_string();
+                find(tx, sql::SERVER, [&server], workload::server, "server")?;
+                let name = app.name.as_str();
+                let taken = DbError::Duplicate { what: "app name" };
+                refuse_if(tx, sql::APP_NAME_TAKEN, [name], taken)?;
+                // At most 2^40 bytes, which an i64 holds. Were it ever not,
+                // the CHECK on the column would refuse the saturated value.
+                let memory = app
+                    .memory
+                    .map(|size| i64::try_from(size.bytes()).unwrap_or(i64::MAX));
+                let cpu = app.cpu.map(u16::from);
+                let id = app.id.to_string();
+                let row = params![id, environment, server, name, memory, cpu, now];
+                tx.execute(sql::INSERT_APP, row)?;
+                let target = target(name, &app.id);
+                Ok((app, target))
+            })
         })
         .await
     }
@@ -487,19 +447,17 @@ impl Database {
     /// [`DbError::NotFound`] for an unknown environment, [`DbError::Corrupt`]
     /// for a row that does not decode, and the errors of reading.
     pub async fn apps(&self, environment_id: EnvironmentId) -> Result<Vec<App>, DbError> {
+        let environment = environment_id.to_string();
         self.read(move |conn| {
-            let environment = environment_id.to_string();
-            if one(
+            let decode = workload::environment;
+            find(
                 conn,
                 sql::ENVIRONMENT,
                 [&environment],
-                workload::environment,
-            )?
-            .is_none()
-            {
-                return Err(not_found("environment"));
-            }
-            all(conn, sql::APPS, [&environment], workload::app)
+                decode,
+                "environment",
+            )?;
+            rows(conn, sql::APPS, [&environment], workload::app)
         })
         .await
     }
@@ -513,20 +471,17 @@ impl Database {
     pub async fn delete_app(&self, actor: &Actor, id: AppId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let key = id.to_string();
-            let app = one(&tx, sql::APP, [&key], workload::app)?.ok_or(not_found("app"))?;
-            if exists(&tx, sql::APP_HAS_DOMAINS, [&key])? {
-                return Err(DbError::InUse {
+            change(conn, &actor, "app.delete", now, |tx| {
+                let key = id.to_string();
+                let app = find(tx, sql::APP, [&key], workload::app, "app")?;
+                let used = DbError::InUse {
                     what: "app",
                     by: "domains",
-                });
-            }
-            tx.execute(sql::DELETE_APP, [&key])?;
-            let target = target(app.name.as_str(), &app.id);
-            audit(&tx, &actor, "app.delete", &target, now)?;
-            tx.commit()?;
-            Ok(())
+                };
+                refuse_if(tx, sql::APP_HAS_DOMAINS, [&key], used)?;
+                tx.execute(sql::DELETE_APP, [&key])?;
+                Ok(((), target(app.name.as_str(), &app.id)))
+            })
         })
         .await
     }
@@ -552,36 +507,20 @@ impl Database {
         };
         let actor = actor.clone();
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let app = app_id.to_string();
-            if one(&tx, sql::APP, [&app], workload::app)?.is_none() {
-                return Err(not_found("app"));
-            }
-            let hostname = domain.host.hostname().as_str();
-            let wildcard = domain.host.is_wildcard();
-            if exists(&tx, sql::DOMAIN_TAKEN, params![hostname, wildcard])? {
-                return Err(DbError::Duplicate { what: "domain" });
-            }
-            tx.execute(
-                sql::INSERT_DOMAIN,
-                params![
-                    domain.id.to_string(),
-                    app,
-                    hostname,
-                    wildcard,
-                    domain.created_at_unix_ms
-                ],
-            )?;
-            let target = domain.host.to_string();
-            audit(
-                &tx,
-                &actor,
-                "domain.add",
-                &target,
-                domain.created_at_unix_ms,
-            )?;
-            tx.commit()?;
-            Ok(domain)
+            let now = domain.created_at_unix_ms;
+            change(conn, &actor, "domain.add", now, |tx| {
+                let app = app_id.to_string();
+                find(tx, sql::APP, [&app], workload::app, "app")?;
+                let hostname = domain.host.hostname().as_str();
+                let wildcard = domain.host.is_wildcard();
+                let taken = DbError::Duplicate { what: "domain" };
+                refuse_if(tx, sql::DOMAIN_TAKEN, params![hostname, wildcard], taken)?;
+                let id = domain.id.to_string();
+                let row = params![id, app, hostname, wildcard, now];
+                tx.execute(sql::INSERT_DOMAIN, row)?;
+                let target = domain.host.to_string();
+                Ok((domain, target))
+            })
         })
         .await
     }
@@ -605,12 +544,10 @@ impl Database {
     /// [`DbError::NotFound`] for an unknown app, [`DbError::Corrupt`] for a
     /// row that does not decode, and the errors of reading.
     pub async fn domains(&self, app_id: AppId) -> Result<Vec<Domain>, DbError> {
+        let app = app_id.to_string();
         self.read(move |conn| {
-            let app = app_id.to_string();
-            if one(conn, sql::APP, [&app], workload::app)?.is_none() {
-                return Err(not_found("app"));
-            }
-            all(conn, sql::DOMAINS, [&app], workload::domain)
+            find(conn, sql::APP, [&app], workload::app, "app")?;
+            rows(conn, sql::DOMAINS, [&app], workload::domain)
         })
         .await
     }
@@ -624,14 +561,12 @@ impl Database {
     pub async fn remove_domain(&self, actor: &Actor, id: DomainId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let key = id.to_string();
-            let domain =
-                one(&tx, sql::DOMAIN, [&key], workload::domain)?.ok_or(not_found("domain"))?;
-            tx.execute(sql::DELETE_DOMAIN, [&key])?;
-            audit(&tx, &actor, "domain.remove", &domain.host.to_string(), now)?;
-            tx.commit()?;
-            Ok(())
+            change(conn, &actor, "domain.remove", now, |tx| {
+                let key = id.to_string();
+                let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
+                tx.execute(sql::DELETE_DOMAIN, [&key])?;
+                Ok(((), domain.host.to_string()))
+            })
         })
         .await
     }
