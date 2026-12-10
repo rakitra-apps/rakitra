@@ -30,7 +30,15 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
 ## Autentikasi Web UI / API
 
 - **Username + password**: Argon2id, cek panjang minimal, dan opsional cek terhadap daftar password bocor (k-anonymity, bisa dimatikan agar offline).
+  - Password baru minimal 12 karakter dan maksimal 1024 byte UTF-8, tanpa aturan komposisi (NIST SP 800-63B). Password di-hash persis seperti diketik, tanpa normalisasi Unicode.
+  - Argon2id dengan m = 12 MiB, t = 3, p = 1, supaya muat di anggaran RAM `rakitrad`. `rakitra-auth` sendiri menjamin hanya satu hash berjalan pada satu waktu, dan paling banyak 8 pemanggilan sekaligus (yang berjalan dan yang menunggu). Selebihnya langsung ditolak sebagai sibuk, jadi antreannya tidak pernah tak terbatas. Banjir login bisa memenuhi batas ini, jadi rate limit per IP dan per akun (langkah 2.3) dipasang di depannya sebelum endpoint login dibuka (2.5). Memori kerja 12 MiB-nya dihapus setelah setiap hash, dan pemanggil menjalankannya di luar runtime async.
+  - Hash disimpan 49 byte: versi, salt acak 16 byte, dan tag 32 byte. Versi menentukan parameternya, jadi hash yang diubah di luar Rakitra tidak bisa memaksa verifikasi memakai memori atau waktu lebih.
+  - Tag dibandingkan dalam waktu konstan. `rakitra-auth` menyediakan hash dummy untuk akun yang tidak ada; alur login di 2.1b memverifikasi terhadapnya supaya waktunya sama.
 - **MFA**: TOTP + recovery codes. Bisa diwajibkan per role.
+  - TOTP mengikuti RFC 6238: HMAC-SHA1, 6 digit, langkah 30 detik, secret acak 160 bit. Kode dan recovery code boleh diketik dengan spasi atau whitespace lain (`123 456`, baris baru di akhir tempelan). Kode diterima untuk satu langkah sebelum dan sesudah sekarang, dan langkah yang sudah dipakai tidak diterima lagi, sehingga kode yang terlihat orang lain tidak bisa diputar ulang.
+  - Sekali pakai berarti langkah TOTP terakhir disimpan dengan *compare-and-set*, dan hash recovery code dihapus dengan `DELETE` yang harus mengenai tepat satu baris, pada langkah yang sama dengan penerimaannya. Request yang kalah dalam perlombaan itu dianggap gagal login, jadi dua request dengan kode yang sama tidak bisa sama-sama masuk (diterapkan di 2.1b).
+  - 10 recovery code berentropi 80 bit, ditampilkan sekali sebagai `XXXX-XXXX-XXXX-XXXX` (base32 Crockford) dan disimpan sebagai hash SHA-256. Setiap code hanya bisa dipakai sekali.
+  - Password, kode, dan secret dibandingkan dalam waktu konstan. Tipe yang memuatnya tidak punya `==` dan dihapus dari memori setelah dipakai.
 - **Passkey/WebAuthn** (`webauthn-rs`): bisa jadi faktor utama (passwordless) atau faktor kedua.
 - **SSO**: OIDC generik (Google, Microsoft, Keycloak, Authentik, Zitadel…) + GitHub OAuth. Mapping grup ke role.
 - **Sesi**: disimpan server-side di SQLite; cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`; token CSRF; idle & absolute timeout; daftar sesi aktif yang bisa di-revoke.
