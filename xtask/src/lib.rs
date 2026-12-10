@@ -14,6 +14,7 @@ mod git;
 mod links;
 mod openapi;
 mod policy;
+mod tokens;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -42,6 +43,9 @@ commands:
   openapi [--check]
       write docs/api/openapi.json from rakitra-api (--check only reports
       whether the committed document is current)
+  tokens [--check]
+      check design/tokens.json (roles, values, WCAG contrast) and write the
+      files made from it (--check only reports whether they are current)
   help
       show this text
 ";
@@ -104,6 +108,7 @@ fn dispatch(args: &[OsString], root: &Path, out: &mut dyn Write) -> Result<Outco
         ["commits", rest @ ..] => commits::command(rest, root, out),
         ["links", rest @ ..] => links::command(rest, root, out),
         ["openapi", rest @ ..] => openapi::command(rest, root, out),
+        ["tokens", rest @ ..] => tokens::command(rest, root, out),
         ["help" | "--help" | "-h"] => {
             out.write_all(USAGE.as_bytes())
                 .map_err(|e| Error::io("writing output", e))?;

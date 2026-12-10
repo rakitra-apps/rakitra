@@ -110,6 +110,7 @@ rakitra/
 │   ├── rakitra-crypto/       # enkripsi secret, signing
 │   ├── rakitra-dns/          # trait DnsProvider + implementasinya
 │   ├── rakitra-wg/           # util WireGuard (server & client)
+│   ├── rakitra-tokens/       # warna TUI, dibuat dari design/tokens.json oleh `cargo xtask tokens`
 │   └── rakitra-testkit/      # fixture, fake, generator proptest (khusus dev-dependency)
 ├── bins/
 │   ├── rakitrad/
