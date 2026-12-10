@@ -22,7 +22,7 @@ use crate::workload::{
 use crate::{Database, DbError, sql};
 
 /// Every row `sql` finds, read as the columns `R` and decoded.
-fn rows<R, T>(
+pub(crate) fn rows<R, T>(
     conn: &Connection,
     sql: &str,
     params: impl Params,
@@ -38,7 +38,7 @@ where
 }
 
 /// The first row `sql` finds, if any.
-fn one<R, T>(
+pub(crate) fn one<R, T>(
     conn: &Connection,
     sql: &str,
     params: impl Params,
@@ -51,7 +51,7 @@ where
 }
 
 /// The first row `sql` finds, or [`DbError::NotFound`] for `what`.
-fn find<R, T>(
+pub(crate) fn find<R, T>(
     conn: &Connection,
     sql: &str,
     params: impl Params,
@@ -67,7 +67,7 @@ where
 /// Runs `parent`, which fails when the parent is missing, then `list`,
 /// both on one snapshot: a parent deleted in between cannot pass for one
 /// without children.
-fn children<T>(
+pub(crate) fn children<T>(
     conn: &Connection,
     parent: impl FnOnce(&Connection) -> Result<(), DbError>,
     list: impl FnOnce(&Connection) -> Result<Vec<T>, DbError>,
@@ -79,7 +79,7 @@ fn children<T>(
 }
 
 /// `error` when the `SELECT EXISTS (…)` in `sql` answers yes.
-fn refuse_if(
+pub(crate) fn refuse_if(
     conn: &Connection,
     sql: &str,
     params: impl Params,
@@ -91,7 +91,7 @@ fn refuse_if(
 
 /// Runs `work` and records its audit event in one transaction. `work`
 /// returns its result and the audit target.
-fn change<T>(
+pub(crate) fn change<T>(
     conn: &mut Connection,
     actor: &Actor,
     action: &str,
@@ -476,12 +476,12 @@ impl Database {
         .await
     }
 
-    /// Deletes an app that has no domains left.
+    /// Deletes an app that has no domains or env vars left.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown app, [`DbError::InUse`] while
-    /// it has domains, and the errors of writing.
+    /// it has domains or env vars, and the errors of writing.
     pub async fn delete_app(&self, actor: &Actor, id: AppId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
@@ -493,6 +493,11 @@ impl Database {
                     by: "domains",
                 };
                 refuse_if(tx, sql::APP_HAS_DOMAINS, [&key], used)?;
+                let used = DbError::InUse {
+                    what: "app",
+                    by: "env vars",
+                };
+                refuse_if(tx, sql::APP_HAS_ENV_VARS, [&key], used)?;
                 tx.execute(sql::DELETE_APP, [&key])?;
                 Ok(((), target(app.name.as_str(), &app.id)))
             })

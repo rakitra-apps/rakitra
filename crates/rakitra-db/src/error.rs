@@ -93,6 +93,21 @@ pub enum DbError {
         /// What still belongs to it, such as "environments".
         by: &'static str,
     },
+    /// A row cannot get another child: it has as many as allowed.
+    #[error("{what} already has {max} {of}, the most allowed")]
+    Full {
+        /// What is full, such as "app".
+        what: &'static str,
+        /// What it has too many of, such as "env vars".
+        of: &'static str,
+        /// The most allowed.
+        max: usize,
+    },
+    /// Sealing or opening a secret failed: a missing key, a value changed
+    /// outside Rakitra, or the system's random source. The message never
+    /// holds a key, value or sealed byte.
+    #[error("secret encryption failed")]
+    Crypto(#[from] rakitra_crypto::CryptoError),
     /// A stored row does not decode, so the file was changed outside Rakitra.
     #[error("stored {what} does not decode; the database was changed outside Rakitra")]
     Corrupt {

@@ -119,6 +119,44 @@ pub(crate) const DOMAIN_TAKEN: &str =
 
 pub(crate) const DELETE_DOMAIN: &str = "DELETE FROM domains WHERE id = ?1";
 
+pub(crate) const APP_HAS_ENV_VARS: &str =
+    "SELECT EXISTS (SELECT 1 FROM env_vars WHERE app_id = ?1)";
+
+// Env vars (migration 0004). The SELECTs of rows list the columns the
+// decoder in `env.rs` reads, in its order.
+
+pub(crate) const ENV_VAR: &str = "SELECT app_id, name, key_id, created_at, updated_at \
+     FROM env_vars WHERE app_id = ?1 AND name = ?2";
+
+pub(crate) const ENV_VARS: &str = "SELECT app_id, name, key_id, created_at, updated_at \
+     FROM env_vars WHERE app_id = ?1 ORDER BY name";
+
+pub(crate) const ENV_VALUE: &str =
+    "SELECT key_id, value FROM env_vars WHERE app_id = ?1 AND name = ?2";
+
+// The same limit as migration 0004's trigger.
+pub(crate) const APP_ENV_VARS_FULL: &str = "SELECT count(*) >= 256 FROM env_vars WHERE app_id = ?1";
+
+pub(crate) const INSERT_ENV_VAR: &str = "INSERT INTO env_vars \
+     (app_id, name, key_id, value, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)";
+
+pub(crate) const UPDATE_ENV_VAR: &str = "UPDATE env_vars \
+     SET key_id = ?3, value = ?4, updated_at = ?5 WHERE app_id = ?1 AND name = ?2";
+
+pub(crate) const DELETE_ENV_VAR: &str = "DELETE FROM env_vars WHERE app_id = ?1 AND name = ?2";
+
+pub(crate) const ENV_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM env_vars GROUP BY key_id ORDER BY key_id";
+
+// Rotation: up to ?2 rows sealed with a key other than ?1.
+pub(crate) const ENV_STALE: &str = "SELECT app_id, name, value FROM env_vars \
+     WHERE key_id <> ?1 ORDER BY app_id, name LIMIT ?2";
+
+// Re-seals a row only if it still holds the value that was opened, so a
+// value set in between is never overwritten with an older one.
+pub(crate) const REKEY_ENV_VAR: &str = "UPDATE env_vars SET key_id = ?4, value = ?5 \
+     WHERE app_id = ?1 AND name = ?2 AND value = ?3";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
@@ -152,6 +190,13 @@ pub(crate) const WRITES: &[&str] = &[
     DOMAIN,
     DOMAIN_TAKEN,
     DELETE_DOMAIN,
+    APP_HAS_ENV_VARS,
+    ENV_VAR,
+    APP_ENV_VARS_FULL,
+    INSERT_ENV_VAR,
+    UPDATE_ENV_VAR,
+    DELETE_ENV_VAR,
+    REKEY_ENV_VAR,
 ];
 
 /// The statements the readers run.
@@ -171,4 +216,8 @@ pub(crate) const READS: &[&str] = &[
     APPS,
     DOMAIN,
     DOMAINS,
+    ENV_VARS,
+    ENV_VALUE,
+    ENV_KEY_COUNTS,
+    ENV_STALE,
 ];
