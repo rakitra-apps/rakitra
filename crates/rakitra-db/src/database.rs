@@ -507,7 +507,9 @@ mod tests {
     #[tokio::test]
     async fn check_fails_when_the_schema_version_was_changed() {
         let f = fixture();
-        for found in [0, 2, -1] {
+        let expected = SCHEMA_VERSION;
+        let next = i64::from(expected).checked_add(1).unwrap();
+        for found in [0, next, -1] {
             f.db.write(move |conn| {
                 conn.pragma_update(None, "user_version", found)?;
                 Ok(())
@@ -518,7 +520,7 @@ mod tests {
             let error = f.db.check().await.unwrap_err();
 
             assert!(
-                matches!(error, DbError::SchemaChanged { found: f, expected: 1 } if f == found),
+                matches!(error, DbError::SchemaChanged { found: f, expected: e } if f == found && e == expected),
                 "{error:?}"
             );
         }
@@ -1072,20 +1074,20 @@ mod tests {
     async fn a_database_from_a_newer_build_is_left_alone() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
-        let newer = [
-            migrate::MIGRATIONS[0],
-            Migration {
-                version: 2,
-                sql: "CREATE TABLE later (x);",
-            },
-        ];
+        let known = migrate::latest(migrate::MIGRATIONS);
+        let next = known.checked_add(1).unwrap();
+        let mut newer = migrate::MIGRATIONS.to_vec();
+        newer.push(Migration {
+            version: next,
+            sql: "CREATE TABLE later (x);",
+        });
         let db = Database::open_as(&dir, files::own_uid().unwrap(), &newer).unwrap();
         db.close().await.unwrap();
 
         let error = Database::open(&dir).unwrap_err();
 
         assert!(
-            matches!(error, DbError::NewerSchema { found: 2, known: 1 }),
+            matches!(error, DbError::NewerSchema { found, known: k } if found == next && k == known),
             "{error:?}"
         );
     }
