@@ -1,9 +1,9 @@
 # 0004 · API lokal `rakitrad` lewat Unix socket
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-10
 - **Pengusul**: Claude Code
-- **Disetujui oleh**: (diisi saat diterima)
+- **Disetujui oleh**: owner, 2026-12-10
 
 ## Konteks
 
@@ -96,6 +96,6 @@ Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-
   - [02-runtime](../02-runtime.md#anggaran-resource): cara mengukur `rakitrad`;
   - [08-data](../08-data.md): `Database::check`;
   - [coding-standards](../dev/coding-standards.md): profil `rakitrad`.
-- Gate anggaran `rakitra-budget` kini juga mengukur `rakitrad`. Bebannya 16 klien × 250 request lewat socket, sepersepuluhnya ke path yang tidak ada. Anggaran RAM ≤ 25 MB; ukuran binary dilaporkan dan belum menjadi gate sampai owner menetapkan angkanya.
+- Gate anggaran `rakitra-budget` kini juga mengukur `rakitrad`. Bebannya 16 klien × 250 request lewat socket, sepersepuluhnya ke path yang tidak ada. Anggarannya: RAM ≤ 25 MB dan binary ≤ 4 MiB (ditetapkan owner, 2026-12-10; build musl x86_64 pertama 3385 KiB).
 - Build musl `rakitrad` butuh `musl-gcc` (paket `musl-tools`) karena SQLite di-bundle. Job CI `resource budget` memasangnya.
 - Matriks otorisasi dari OpenAPI ([testing](../dev/testing.md#matriks-otorisasi)) dan Schemathesis mulai dipakai di fase 1, saat ada endpoint yang butuh sesi.
