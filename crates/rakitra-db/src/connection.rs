@@ -6,6 +6,8 @@ use std::time::Duration;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
+use rakitra_core::failpoint;
+
 use crate::DbError;
 
 /// How long a connection waits for a lock before giving up.
@@ -22,47 +24,98 @@ fn flags(access: OpenFlags) -> OpenFlags {
         .union(OpenFlags::SQLITE_OPEN_NOFOLLOW)
 }
 
-/// Opens the one connection that writes.
-///
-/// WAL lets readers work during a write; `synchronous=NORMAL` is durable
-/// in WAL mode except for the last commits on power loss.
-pub(crate) fn open_writer(path: &Path) -> Result<Connection, DbError> {
-    let conn = Connection::open_with_flags(path, flags(OpenFlags::SQLITE_OPEN_READ_WRITE))?;
-    harden(&conn)?;
-    let mode: String =
-        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
-    expect("journal_mode", "wal", &mode)?;
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
-    conn.pragma_update(None, "foreign_keys", true)?;
+/// One step in setting a connection up.
+type Step = fn(&Connection) -> rusqlite::Result<()>;
+
+/// Settings every connection needs, whatever it does.
+const HARDENING: [Step; 5] = [
+    // No writes to the schema or file header through SQL, even by mistake.
+    |conn| {
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
+            .map(drop)
+    },
+    // "text" is an identifier, never a string: typos fail instead of
+    // silently comparing with a constant.
+    |conn| {
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)
+            .map(drop)
+    },
+    |conn| {
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)
+            .map(drop)
+    },
+    // Functions in the schema (triggers, views) cannot reach anything
+    // outside the database.
+    |conn| conn.pragma_update(None, "trusted_schema", false),
+    |conn| conn.busy_timeout(BUSY_TIMEOUT),
+];
+
+/// What the writer also sets, once it is in WAL mode. `synchronous=NORMAL`
+/// is durable in WAL mode except for the last commits on power loss.
+const WRITER: [Step; 4] = [
+    |conn| conn.pragma_update(None, "synchronous", "NORMAL"),
+    |conn| conn.pragma_update(None, "foreign_keys", true),
     // Freed pages are overwritten, so deleted data does not linger.
-    conn.pragma_update(None, "secure_delete", true)?;
+    |conn| conn.pragma_update(None, "secure_delete", true),
     // Deletes made by INSERT OR REPLACE fire delete triggers too, which
     // keeps audit_log append-only.
-    conn.pragma_update(None, "recursive_triggers", true)?;
+    |conn| conn.pragma_update(None, "recursive_triggers", true),
+];
+
+/// What a reader also sets.
+const READER: [Step; 1] = [|conn| conn.pragma_update(None, "query_only", true)];
+
+/// Opens a connection to `path` with `access` and applies `steps` after the
+/// hardening. Each part has a failpoint, `<name>.open` and `<name>.setup`.
+fn open(
+    path: &Path,
+    access: OpenFlags,
+    name: [&'static str; 2],
+    steps: &[Step],
+) -> Result<Connection, DbError> {
+    let [opening, setting_up] = name;
+    let conn = failpoint::inject(
+        opening,
+        Connection::open_with_flags(path, flags(access)),
+        || rusqlite::Error::InvalidQuery,
+    )?;
+    for step in HARDENING.iter().chain(steps) {
+        failpoint::inject(setting_up, step(&conn), || rusqlite::Error::InvalidQuery)?;
+    }
+    Ok(conn)
+}
+
+/// Opens the one connection that writes, in WAL mode so readers work
+/// during a write.
+pub(crate) fn open_writer(path: &Path) -> Result<Connection, DbError> {
+    let conn = open(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE,
+        ["db.writer.open", "db.writer.setup"],
+        &[],
+    )?;
+    let mode: String = failpoint::inject(
+        "db.writer.wal",
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0)),
+        || rusqlite::Error::InvalidQuery,
+    )?;
+    expect("journal_mode", "wal", &mode)?;
+    for step in WRITER {
+        failpoint::inject("db.writer.setup", step(&conn), || {
+            rusqlite::Error::InvalidQuery
+        })?;
+    }
     Ok(conn)
 }
 
 /// Opens a connection that can only read.
 pub(crate) fn open_reader(path: &Path) -> Result<Connection, DbError> {
-    let conn = Connection::open_with_flags(path, flags(OpenFlags::SQLITE_OPEN_READ_ONLY))?;
-    harden(&conn)?;
-    conn.pragma_update(None, "query_only", true)?;
-    Ok(conn)
-}
-
-/// Settings every connection needs, whatever it does.
-fn harden(conn: &Connection) -> Result<(), DbError> {
-    // No writes to the schema or file header through SQL, even by mistake.
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-    // "text" is an identifier, never a string: typos fail instead of
-    // silently comparing with a constant.
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML, false)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL, false)?;
-    // Functions in the schema (triggers, views) cannot reach anything
-    // outside the database.
-    conn.pragma_update(None, "trusted_schema", false)?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
-    Ok(())
+    open(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+        ["db.reader.open", "db.reader.setup"],
+        &READER,
+    )
 }
 
 /// Fails unless a pragma reports the value it was set to.
