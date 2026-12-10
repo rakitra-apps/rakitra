@@ -75,6 +75,26 @@ budget:
     cargo build --locked --release -p rakitrad --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- rakitrad target/x86_64-unknown-linux-musl/release/rakitrad
 
+# System tests (ADR 0006): boots `image`'s pinned cloud image in QEMU (1 vCPU,
+# 512 MiB, KVM) and runs the smoke scenario on the x86_64 release builds.
+# Before merging a pull request that touches rakitra-helper, the runtime, the
+# proxy, the installer or rakitra-run, for the distros it affects. Downloads
+# and verifies the image on first use; logs go to target/vm/logs/<image>/.
+# Needs QEMU, qemu-img, OpenSSH, curl and /dev/kvm (tools/vm/README.md).
+system image: (build "x86_64")
+    cargo run --locked --quiet -p rakitra-vm -- smoke {{image}} \
+        --rakitrad target/x86_64-unknown-linux-musl/release/rakitrad \
+        --helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper
+
+# System tests on every tier 1 image (before a release), stopping at the
+# first that fails.
+system-all: (build "x86_64")
+    for image in $(cargo run --locked --quiet -p rakitra-vm -- list | cut -d' ' -f1); do \
+        cargo run --locked --quiet -p rakitra-vm -- smoke "$image" \
+            --rakitrad target/x86_64-unknown-linux-musl/release/rakitrad \
+            --helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper; \
+    done
+
 # Mutation testing over the whole workspace (before a release).
 mutants-all:
     CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features

@@ -30,7 +30,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 | ACME | Pebble + `pebble-challtestsrv` | `tests/e2e/` | Setiap PR yang menyentuh proxy/dns |
 | API | Schemathesis (property-based dari OpenAPI), matriks otorisasi | `tests/api/` | Setiap PR |
 | Proxy | `h2spec`, Autobahn (WebSocket), test request smuggling, `testssl.sh` | `tests/proxy/` | Setiap PR yang menyentuh proxy |
-| End-to-end | VM per distro (QEMU/incus), 1 vCPU / 512 MB | `tests/e2e/` | Tier 1: setiap PR ke `develop`. Tier 2: setiap rilis |
+| Sistem / end-to-end | VM QEMU per distro dari cloud image resmi, 1 vCPU / 512 MB ([ADR 0006](../adr/0006-system-test-vm.md), [cara pakai](#test-sistem)) | `tools/vm/` (`just system <image>`); bukan di `tests/`, karena coverage harness-nya ikut diukur | PR yang menyentuh `rakitra-helper`, runtime, proxy, installer, atau `rakitra-run`: distro yang terdampak. Sebelum rilis: semua tier 1 (`just system-all`) |
 | Anggaran resource | ukur RSS idle & under load, ukuran binary pada build release musl statis ([cara mengukur](../02-runtime.md#anggaran-resource)) | `tools/budget/` (`just budget`); bukan di `tests/`, karena `cargo llvm-cov` tidak mengukur coverage path di bawah `tests/` | Setiap PR |
 | Web unit/komponen | Vitest + Testing Library | `web/src/**/*.test.ts` | Setiap PR |
 | Web E2E | Playwright (light & dark, desktop & mobile) + axe | `web/tests/` | Setiap PR |
@@ -93,6 +93,17 @@ Input baru masuk ke `target/fuzz-corpus/<target>`, sehingga korpus di repo hanya
 Di lokal, `just check` mem-build semua target. PR yang menyentuh yang di-parse sebuah target, `fuzz/`, atau `Cargo.lock` menjalankan `just fuzz-all` (5 menit per target, semua sekaligus, jadi sekitar 5 menit total). Sebelum rilis, `just long` menjalankan setiap target 1 jam lalu proptest dengan 100 000 kasus (`PROPTEST_CASES`). Durasi harus angka bulat di atas 0: libFuzzer membaca nilai lain sebagai 0, yang berarti tanpa batas.
 
 Di CI (job `fuzz`, hanya untuk PR ke `main`), setiap target di-build dan dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`. Run panjang bisa juga dijalankan manual di GitHub, misalnya di branch rilis: `gh workflow run ci.yml --ref <branch> -f long=true` (fuzz 1 jam per target, proptest 100 000, dan mutation testing penuh).
+
+### Test sistem
+
+Kode yang butuh sistem sungguhan (init system, nftables, cgroup, user Linux, root) diuji di VM QEMU, bukan di `cargo test` ([ADR 0006](../adr/0006-system-test-vm.md)). Harness-nya `rakitra-vm` di [`tools/vm/`](../../tools/vm/README.md).
+
+- `just system <image>` mem-build binary musl x86_64, menyalakan image yang dipin (1 vCPU / 512 MB, KVM), lalu menjalankan skenario. Image yang tersedia: `cargo run -p rakitra-vm -- list` (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25).
+- `just system-all` menjalankan semua image tier 1, sebelum setiap rilis.
+- Saat ini skenarionya `smoke`: kebutuhan minimum platform (kernel ≥ 5.15, init system, cgroup v2) dan binary rilis berjalan. Skenario baru ditambahkan bersama fitur yang mengujinya (helper, runtime, proxy, installer).
+- Kebutuhan mesin: QEMU, `qemu-img`, OpenSSH client, `curl`, dan akses ke `/dev/kvm` (grup `kvm`). Detailnya di [README harness](../../tools/vm/README.md#kebutuhan).
+- Logika harness diuji dengan `cargo test` dan ikut gate coverage dan mutation seperti crate lain. Yang menjalankan QEMU dan SSH diganti runner palsu di dalam proses; eksekusi proses sungguhan diuji dengan program sistem kecil (`true`, `false`, `cat`, `tail`).
+- Gagal berarti gagal: log run terakhir ada di `target/vm/logs/<image>/` (`console.log`, `qemu.log`, `session.log`) dan disebut di laporan PR.
 
 ### Fault injection
 
