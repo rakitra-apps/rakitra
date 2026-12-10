@@ -29,4 +29,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0003](0003-rusqlite.md) | Akses SQLite lewat `rusqlite`, bukan `sqlx` | Diterima |
 | [0004](0004-local-api.md) | API lokal `rakitrad` lewat Unix socket | Diterima |
 | [0005](0005-fuzzing-harness.md) | Kerangka fuzzing: lisensi libFuzzer dan entry point `rakitrad` | Diterima |
-| [0006](0006-system-test-vm.md) | Lingkungan test sistem: VM QEMU dari cloud image resmi | Diusulkan |
+| [0006](0006-system-test-vm.md) | Lingkungan test sistem: VM QEMU dari cloud image resmi | Diterima |

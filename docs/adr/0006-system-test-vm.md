@@ -1,9 +1,9 @@
 # 0006 · Lingkungan test sistem: VM QEMU dari cloud image resmi
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-10
 - **Pengusul**: Claude Code
-- **Disetujui oleh**: (diisi saat diterima). Pilihan VM QEMU sendiri sudah disetujui owner sebagai keputusan K1 di [rencana Fase 1](../roadmap/fase-1.md#keputusan-owner); ADR ini mengatur rinciannya.
+- **Disetujui oleh**: owner, 2026-12-10. Pilihan VM QEMU sendiri sudah disetujui owner sebagai keputusan K1 di [rencana Fase 1](../roadmap/fase-1.md#keputusan-owner); ADR ini mengatur rinciannya.
 
 ## Konteks
 
