@@ -10,6 +10,9 @@
 //! - `audit_log` is append-only, enforced by triggers in the database.
 //! - SQL is a fixed set of statements with bound parameters only.
 
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
 mod connection;
 mod database;
 mod error;

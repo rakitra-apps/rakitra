@@ -79,6 +79,7 @@ impl From<serde_json::Error> for Error {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::error::Error as _;
 

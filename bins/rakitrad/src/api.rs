@@ -125,6 +125,7 @@ fn answer<T: Serialize>(status: StatusCode, body: &T) -> Response {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::HashMap;
 

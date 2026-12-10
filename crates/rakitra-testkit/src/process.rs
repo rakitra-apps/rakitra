@@ -212,6 +212,7 @@ impl Drop for Process {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;

@@ -5,6 +5,9 @@
 //! listener. rakitrad refuses to run as root: the privileged work belongs
 //! to `rakitra-helper`.
 
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -263,6 +266,7 @@ where
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

@@ -9,6 +9,9 @@
 //! depends on it otherwise. Nothing here panics: failures come back as
 //! errors, so the tests that call it decide how to fail.
 
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
 pub mod process;
 pub mod strategy;
 
@@ -77,6 +80,7 @@ pub fn own_uid() -> io::Result<u32> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

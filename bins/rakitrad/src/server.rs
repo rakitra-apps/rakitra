@@ -193,6 +193,7 @@ pub(crate) async fn connection(
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 

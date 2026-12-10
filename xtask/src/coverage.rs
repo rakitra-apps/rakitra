@@ -1,5 +1,8 @@
 //! Coverage gate: every crate, and the workspace as a whole, must reach the
-//! minimum line, region and function coverage (docs/dev/testing.md#coverage).
+//! minimum line, region, function and branch coverage
+//! (docs/dev/testing.md#coverage). Branches are counted only by
+//! `cargo llvm-cov --branch`, which needs a nightly compiler; without it the
+//! report has none, and the branch column reads `n/a`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -13,6 +16,9 @@ use crate::error::Error;
 /// Default minimum coverage, in percent.
 pub(crate) const DEFAULT_MIN: u8 = 95;
 
+/// The metrics a report holds, as `--only` names them.
+const METRICS: [&str; 4] = ["lines", "regions", "functions", "branches"];
+
 /// How many of a kind of thing exist and how many ran under test.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct Counts {
@@ -20,12 +26,16 @@ pub(crate) struct Counts {
     covered: u64,
 }
 
-/// Line, region and function counts for one crate or for the workspace.
+/// Line, region, function and branch counts for one crate or for the
+/// workspace.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct Totals {
     lines: Counts,
     regions: Counts,
     functions: Counts,
+    /// Missing from reports older than llvm-cov's branch support.
+    #[serde(default)]
+    branches: Counts,
 }
 
 #[derive(Deserialize)]
@@ -44,31 +54,56 @@ struct FileEntry {
     summary: Totals,
 }
 
-/// Runs `coverage <llvm-cov.json> [--min <percent>]`.
+/// Runs `coverage <llvm-cov.json> [--min <percent>] [--only <metric>]`.
+/// `--only` checks one metric; the table still shows them all.
 pub(crate) fn command(args: &[&str], root: &Path, out: &mut dyn Write) -> Result<Outcome, Error> {
-    let (path, min) = parse_args(args)?;
+    let (path, min, only) = parse_args(args)?;
     let json = std::fs::read_to_string(path)
         .map_err(|e| Error::io(format!("reading coverage report {path}"), e))?;
     let crates = per_crate(&json, root)?;
-    let (text, outcome) = render(&crates, min);
+    let (text, outcome) = render(&crates, min, only);
     out.write_all(text.as_bytes())
         .map_err(|e| Error::io("writing output", e))?;
     Ok(outcome)
 }
 
-fn parse_args<'a>(args: &[&'a str]) -> Result<(&'a str, u8), Error> {
-    match args {
-        [path] => Ok((path, DEFAULT_MIN)),
-        [path, "--min", min] => match min.parse::<u8>() {
-            Ok(min @ 1..=100) => Ok((path, min)),
-            _ => Err(Error::Usage(format!(
-                "--min must be a whole number from 1 to 100, got `{min}`"
-            ))),
-        },
-        _ => Err(Error::Usage(
-            "coverage needs <llvm-cov.json> [--min <percent>]".into(),
-        )),
-    }
+fn parse_args<'a>(args: &[&'a str]) -> Result<(&'a str, u8, Option<&'static str>), Error> {
+    let (path, min, only) = match args {
+        [path] => (*path, None, None),
+        [path, "--min", min] => (*path, Some(*min), None),
+        [path, "--only", only] => (*path, None, Some(*only)),
+        [path, "--min", min, "--only", only] => (*path, Some(*min), Some(*only)),
+        _ => {
+            return Err(Error::Usage(
+                "coverage needs <llvm-cov.json> [--min <percent>] [--only <metric>]".into(),
+            ));
+        }
+    };
+    let min = match min.map(str::parse::<u8>) {
+        None => DEFAULT_MIN,
+        Some(Ok(min @ 1..=100)) => min,
+        Some(_) => {
+            return Err(Error::Usage(format!(
+                "--min must be a whole number from 1 to 100, got `{}`",
+                min.unwrap_or_default()
+            )));
+        }
+    };
+    let only = match only {
+        None => None,
+        Some(name) => Some(
+            METRICS
+                .into_iter()
+                .find(|metric| *metric == name)
+                .ok_or_else(|| {
+                    Error::Usage(format!(
+                        "--only must be one of {}, got `{name}`",
+                        METRICS.join(", ")
+                    ))
+                })?,
+        ),
+    };
+    Ok((path, min, only))
 }
 
 /// Sums the per-file counts of an llvm-cov JSON export into one entry per crate.
@@ -136,20 +171,23 @@ impl Totals {
         self.lines.add(other.lines);
         self.regions.add(other.regions);
         self.functions.add(other.functions);
+        self.branches.add(other.branches);
     }
 
-    fn metrics(self) -> [(&'static str, Counts); 3] {
+    fn metrics(self) -> [(&'static str, Counts); 4] {
         [
             ("lines", self.lines),
             ("regions", self.regions),
             ("functions", self.functions),
+            ("branches", self.branches),
         ]
     }
 }
 
 /// Renders the coverage table and any failures. The outcome is `Failed` when
-/// a crate or the total is below `min`, or when the report lists no files.
-fn render(crates: &BTreeMap<String, Totals>, min: u8) -> (String, Outcome) {
+/// a crate or the total is below `min` in a checked metric (every one, or
+/// only `only`), or when the report lists no files.
+fn render(crates: &BTreeMap<String, Totals>, min: u8, only: Option<&str>) -> (String, Outcome) {
     if crates.is_empty() {
         return (
             "FAIL coverage report lists no workspace files\n".to_owned(),
@@ -165,10 +203,7 @@ fn render(crates: &BTreeMap<String, Totals>, min: u8) -> (String, Outcome) {
         .map(|(name, t)| (name.as_str(), *t))
         .chain([("total", total)]);
 
-    let mut lines = vec![row(
-        "crate",
-        ["lines", "regions", "functions"].map(str::to_owned),
-    )];
+    let mut lines = vec![row("crate", METRICS.map(str::to_owned))];
     let mut failures = Vec::new();
     for (name, totals) in rows {
         lines.push(row(name, totals.metrics().map(|(_, c)| percent(c))));
@@ -176,12 +211,15 @@ fn render(crates: &BTreeMap<String, Totals>, min: u8) -> (String, Outcome) {
             totals
                 .metrics()
                 .into_iter()
-                .filter(|(_, c)| !meets(*c, min))
+                .filter(|(metric, c)| only.is_none_or(|only| only == *metric) && !meets(*c, min))
                 .map(|(metric, c)| format!("FAIL {name}: {metric} {} % < {min} %", percent(c))),
         );
     }
     let outcome = if failures.is_empty() {
-        lines.push(format!("coverage ok (minimum {min} %)"));
+        lines.push(match only {
+            None => format!("coverage ok (minimum {min} %)"),
+            Some(metric) => format!("coverage ok (minimum {min} %, {metric} only)"),
+        });
         Outcome::Passed
     } else {
         lines.append(&mut failures);
@@ -190,11 +228,12 @@ fn render(crates: &BTreeMap<String, Totals>, min: u8) -> (String, Outcome) {
     (lines.join("\n") + "\n", outcome)
 }
 
-fn row(name: &str, [lines, regions, functions]: [String; 3]) -> String {
-    format!("{name:<36}{lines:>9}  {regions:>9}  {functions:>9}")
+fn row(name: &str, [lines, regions, functions, branches]: [String; 4]) -> String {
+    format!("{name:<36}{lines:>9}  {regions:>9}  {functions:>9}  {branches:>9}")
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
@@ -203,13 +242,33 @@ mod tests {
     }
 
     fn file(name: &str, lines: (u64, u64), regions: (u64, u64), functions: (u64, u64)) -> String {
+        file_with_branches(name, lines, regions, functions, (0, 0))
+    }
+
+    /// A file as `cargo llvm-cov --branch` reports it. Without `--branch`
+    /// the branch counts are zero.
+    fn file_with_branches(
+        name: &str,
+        lines: (u64, u64),
+        regions: (u64, u64),
+        functions: (u64, u64),
+        branches: (u64, u64),
+    ) -> String {
         format!(
             r#"{{"filename":"{name}","summary":{{
+                "branches":{{"count":{},"covered":{},"notcovered":0,"percent":0}},
                 "lines":{{"count":{},"covered":{},"percent":0}},
                 "regions":{{"count":{},"covered":{},"notcovered":0,"percent":0}},
                 "functions":{{"count":{},"covered":{},"percent":0}},
                 "instantiations":{{"count":0,"covered":0,"percent":0}}}}}}"#,
-            lines.0, lines.1, regions.0, regions.1, functions.0, functions.1
+            branches.0,
+            branches.1,
+            lines.0,
+            lines.1,
+            regions.0,
+            regions.1,
+            functions.0,
+            functions.1
         )
     }
 
@@ -375,7 +434,8 @@ mod tests {
             Totals {
                 lines: counts(15, 14),
                 regions: counts(24, 21),
-                functions: counts(3, 2)
+                functions: counts(3, 2),
+                branches: counts(0, 0)
             }
         );
         assert_eq!(
@@ -383,7 +443,8 @@ mod tests {
             Totals {
                 lines: counts(3, 3),
                 regions: counts(3, 3),
-                functions: counts(1, 1)
+                functions: counts(1, 1),
+                branches: counts(0, 0)
             }
         );
     }
@@ -457,10 +518,10 @@ mod tests {
         assert!(matches!(result, Ok(Outcome::Passed)));
         assert_eq!(
             out,
-            "crate                                   lines    regions  functions\n\
-             crates/c                                  n/a        n/a        n/a\n\
-             xtask                                   96.00      95.00     100.00\n\
-             total                                   96.00      95.00     100.00\n\
+            "crate                                   lines    regions  functions   branches\n\
+             crates/c                                  n/a        n/a        n/a        n/a\n\
+             xtask                                   96.00      95.00     100.00        n/a\n\
+             total                                   96.00      95.00     100.00        n/a\n\
              coverage ok (minimum 95 %)\n"
         );
     }
@@ -537,6 +598,83 @@ mod tests {
     }
 
     #[test]
+    fn command_branches_below_threshold_fail_per_crate_and_in_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let report_path = write_report(
+            root,
+            &[
+                file_with_branches(
+                    &format!("{}/xtask/src/a.rs", root.display()),
+                    (100, 100),
+                    (100, 100),
+                    (10, 10),
+                    (40, 40),
+                ),
+                file_with_branches(
+                    &format!("{}/crates/c/src/lib.rs", root.display()),
+                    (10, 10),
+                    (10, 10),
+                    (2, 2),
+                    (20, 18),
+                ),
+            ],
+        );
+
+        let (result, out) = run_command(&[&report_path], root);
+
+        assert!(matches!(result, Ok(Outcome::Failed)));
+        assert!(
+            out.contains(
+                "crates/c                               100.00     100.00     100.00      90.00\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("FAIL crates/c: branches 90.00 % < 95 %\n"),
+            "{out}"
+        );
+        // total branches: 58 of 60 = 96.66 %
+        assert!(
+            out.contains(
+                "total                                  100.00     100.00     100.00      96.66\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("FAIL total"), "{out}");
+        assert!(!out.contains("FAIL xtask"), "{out}");
+    }
+
+    #[test]
+    fn command_report_without_branch_counts_has_nothing_to_check() {
+        // A report made without `--branch` from before llvm-cov listed
+        // branches at all.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("cov.json");
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"data":[{{"files":[{{"filename":"{}/xtask/src/a.rs","summary":{{
+                    "lines":{{"count":1,"covered":1}},"regions":{{"count":1,"covered":1}},
+                    "functions":{{"count":1,"covered":1}}}}}}]}}]}}"#,
+                root.display()
+            ),
+        )
+        .unwrap();
+
+        let (result, out) = run_command(&[path.to_str().unwrap()], root);
+
+        assert!(matches!(result, Ok(Outcome::Passed)), "{out}");
+        assert!(
+            out.contains(
+                "xtask                                  100.00     100.00     100.00        n/a\n"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn command_custom_minimum_is_used() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -592,6 +730,11 @@ mod tests {
             &["a.json", "--min", "9x"][..],
             &["a.json", "--max", "90"][..],
             &["a.json", "--min", "90", "extra"][..],
+            &["a.json", "--only"][..],
+            &["a.json", "--only", "statements"][..],
+            &["a.json", "--only", "Branches"][..],
+            &["a.json", "--only", "branches", "--min", "90"][..],
+            &["a.json", "--min", "90", "--only", "branches", "extra"][..],
         ] {
             let (result, _) = run_command(args, root);
             assert!(
@@ -613,6 +756,59 @@ mod tests {
         );
 
         assert!(matches!(&result, Err(Error::Io { context, .. }) if context == "writing output"));
+    }
+
+    #[test]
+    fn command_only_checks_the_named_metric_but_shows_them_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let report_path = write_report(
+            root,
+            &[file_with_branches(
+                &format!("{}/xtask/src/a.rs", root.display()),
+                (100, 80),
+                (100, 90),
+                (10, 5),
+                (20, 19),
+            )],
+        );
+
+        let (result, out) = run_command(&[&report_path, "--only", "branches"], root);
+
+        assert!(matches!(result, Ok(Outcome::Passed)), "{out}");
+        assert!(
+            out.contains(
+                "xtask                                   80.00      90.00      50.00      95.00\n"
+            ),
+            "{out}"
+        );
+        assert!(!out.contains("FAIL"), "{out}");
+        assert!(
+            out.ends_with("coverage ok (minimum 95 %, branches only)\n"),
+            "{out}"
+        );
+
+        for (metric, low) in [
+            ("lines", "80.00"),
+            ("regions", "90.00"),
+            ("functions", "50.00"),
+        ] {
+            let (result, out) = run_command(&[&report_path, "--only", metric], root);
+            assert!(matches!(result, Ok(Outcome::Failed)), "{metric}: {out}");
+            assert!(
+                out.contains(&format!("FAIL xtask: {metric} {low} % < 95 %\n")),
+                "{metric}: {out}"
+            );
+            assert_eq!(out.matches("FAIL xtask").count(), 1, "{metric}: {out}");
+        }
+
+        let (result, out) =
+            run_command(&[&report_path, "--min", "50", "--only", "functions"], root);
+        assert!(matches!(result, Ok(Outcome::Passed)), "{out}");
+        assert!(
+            out.ends_with("coverage ok (minimum 50 %, functions only)\n"),
+            "{out}"
+        );
     }
 
     #[test]

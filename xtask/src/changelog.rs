@@ -326,6 +326,7 @@ fn content<'a>(section: &Section<'a>) -> Vec<&'a str> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

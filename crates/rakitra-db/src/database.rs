@@ -395,6 +395,7 @@ fn now_unix_ms() -> i64 {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::fs::{self, Permissions};
     use std::future::Future;

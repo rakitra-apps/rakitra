@@ -25,6 +25,7 @@ pub fn require_peer_uid(stream: &UnixStream, allowed: u32) -> Result<(), IpcErro
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
 
     use super::*;

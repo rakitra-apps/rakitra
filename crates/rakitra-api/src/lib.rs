@@ -14,6 +14,9 @@
 //! types, the paths are listed by hand. Tests check the schemas against what
 //! the types serialize to, and `docs/api/openapi.json` against [`openapi`].
 
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa::openapi::path::{HttpMethod, OperationBuilder, PathItem};
@@ -268,6 +271,7 @@ fn json_response(description: &str, name: &str) -> utoipa::openapi::Response {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::collections::BTreeSet;
 

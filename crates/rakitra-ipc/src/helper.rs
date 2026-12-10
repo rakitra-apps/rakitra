@@ -59,6 +59,7 @@ pub enum HelperResponse {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_core::RequestId;
 

@@ -3,6 +3,9 @@
 //! These are the gate checks behind `just check`. CI runs the same commands,
 //! so a green local run predicts a green pipeline.
 
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
 mod changelog;
 mod commits;
 mod coverage;
@@ -23,9 +26,9 @@ const USAGE: &str = "\
 usage: xtask <command>
 
 commands:
-  coverage <llvm-cov.json> [--min <percent>]
-      check line, region and function coverage per crate and in total
-      (default minimum 95)
+  coverage <llvm-cov.json> [--min <percent>] [--only <metric>]
+      check line, region, function and branch coverage per crate and in
+      total (default minimum 95); --only checks one of them
   changelog <base> [--release]
       check that CHANGELOG.md follows docs/dev/changelog.md and that
       sections released before <base> are untouched
@@ -112,6 +115,7 @@ fn dispatch(args: &[OsString], root: &Path, out: &mut dyn Write) -> Result<Outco
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod test_support {
     use std::io::{self, Write};
 
@@ -136,6 +140,7 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
