@@ -90,8 +90,9 @@ impl Keyring {
         name: &EnvVarName,
         sealed: &[u8],
     ) -> Result<SecretString, CryptoError> {
+        // Every size is checked before the key is looked up, so bytes that
+        // cannot be a sealed value are `Malformed` whatever key they name.
         let (id, header, rest) = split_header(sealed)?;
-        let cipher = self.env(id)?;
         let (nonce, rest) = rest
             .split_first_chunk::<NONCE_LEN>()
             .ok_or(CryptoError::Malformed)?;
@@ -101,6 +102,7 @@ impl Keyring {
         if body.len() > MAX_ENV_VALUE_LEN {
             return Err(CryptoError::Malformed);
         }
+        let cipher = self.env(id)?;
         let aad = associated_data(*header, app, name);
         let mut plain = Zeroizing::new(body.to_vec());
         cipher
@@ -421,6 +423,18 @@ mod tests {
             Err(CryptoError::Malformed)
         ));
         assert_eq!(sealed_key_id(&[1, 0, 0, 0, 7]).unwrap(), id(7));
+    }
+
+    #[test]
+    fn a_wrong_size_is_malformed_even_for_an_unknown_key() {
+        let ring = ring(&[1]);
+        let mut oversized = vec![0; plus(MAX_SEALED_LEN, 1)];
+        oversized.splice(..5, [1, 0, 0, 0, 9]);
+
+        for sealed in [&[1, 0, 0, 0, 9][..], &[1, 0, 0, 0, 9, 0, 0], &oversized] {
+            let error = open(&ring, sealed).unwrap_err();
+            assert!(matches!(error, CryptoError::Malformed), "{error:?}");
+        }
     }
 
     #[test]

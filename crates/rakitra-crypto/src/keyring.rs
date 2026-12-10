@@ -98,23 +98,26 @@ impl MasterKey {
         self.bytes.expose_secret()
     }
 
-    /// The env var key: HKDF-SHA256 of this key, without salt, with
-    /// [`ENV_CONTEXT`] as `info`.
-    fn env_key(&self) -> Result<Zeroizing<[u8; MASTER_KEY_LEN]>, CryptoError> {
-        let mut okm = Zeroizing::new([0_u8; MASTER_KEY_LEN]);
+    /// Writes the env var key into `okm`: HKDF-SHA256 of this key, without
+    /// salt, with [`ENV_CONTEXT`] as `info`. The caller owns the buffer, so
+    /// the key is never returned by value and left behind in a moved-from
+    /// slot.
+    fn derive_env_key(&self, okm: &mut [u8; MASTER_KEY_LEN]) -> Result<(), CryptoError> {
         let derived =
             Hkdf::<Sha256>::new(None, self.expose_secret()).expand(ENV_CONTEXT, okm.as_mut_slice());
         failpoint::inject("crypto.derive", derived, || hkdf::InvalidLength)
-            .map_err(|_| CryptoError::Derive)?;
-        Ok(okm)
+            .map_err(|_| CryptoError::Derive)
     }
 
-    /// The env var cipher derived from this key.
-    fn env_cipher(&self) -> Result<XChaCha20Poly1305, CryptoError> {
-        let okm = self.env_key()?;
+    /// The env var cipher derived from this key, on the heap so moving it
+    /// moves a pointer, never a copy of the key. The cipher wipes its key
+    /// when dropped.
+    fn env_cipher(&self) -> Result<Box<XChaCha20Poly1305>, CryptoError> {
+        let mut okm = Zeroizing::new([0_u8; MASTER_KEY_LEN]);
+        self.derive_env_key(&mut okm)?;
         // A view of `okm`, not a copy, so nothing is left unwiped.
         let key: &Key = (&*okm).into();
-        Ok(XChaCha20Poly1305::new(key))
+        Ok(Box::new(XChaCha20Poly1305::new(key)))
     }
 }
 
@@ -131,9 +134,9 @@ impl fmt::Debug for MasterKey {
 /// sealed with it. Not `Clone`, and `Debug` shows only ids.
 pub struct Keyring {
     /// The newest key, kept apart so a keyring always has one.
-    active: (KeyId, XChaCha20Poly1305),
+    active: (KeyId, Box<XChaCha20Poly1305>),
     /// The older keys, still used to open what they sealed.
-    older: BTreeMap<KeyId, XChaCha20Poly1305>,
+    older: BTreeMap<KeyId, Box<XChaCha20Poly1305>>,
 }
 
 impl Keyring {
@@ -173,15 +176,18 @@ impl Keyring {
 
     /// The active key and its env var cipher.
     pub(crate) const fn active_env(&self) -> (KeyId, &XChaCha20Poly1305) {
-        (self.active.0, &self.active.1)
+        (self.active.0, &*self.active.1)
     }
 
     /// The env var cipher of key `id`.
     pub(crate) fn env(&self, id: KeyId) -> Result<&XChaCha20Poly1305, CryptoError> {
         if id == self.active.0 {
-            return Ok(&self.active.1);
+            return Ok(&*self.active.1);
         }
-        self.older.get(&id).ok_or(CryptoError::UnknownKey { id })
+        self.older
+            .get(&id)
+            .map(Box::as_ref)
+            .ok_or(CryptoError::UnknownKey { id })
     }
 }
 
@@ -256,7 +262,8 @@ pub(crate) mod tests {
         // no salt, info "rakitra env-var v1").
         let expected = "3cc9aa5a42f3d9b1f37c6166479196ff270db37d46878a8b68ce3a62cbd39592";
 
-        let key = counting(1).env_key().unwrap();
+        let mut key = [0_u8; MASTER_KEY_LEN];
+        counting(1).derive_env_key(&mut key).unwrap();
 
         let hex = key.iter().fold(String::new(), |mut text, byte| {
             std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}")).unwrap();

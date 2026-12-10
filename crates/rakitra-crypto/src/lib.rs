@@ -7,8 +7,11 @@
 //! - A sealed value starts with a version byte and the id of the master key
 //!   that sealed it, so keys can be rotated: new values use the newest key,
 //!   older ones still open with theirs.
-//! - Keys and plaintext live in `secrecy` wrappers and are wiped on drop;
-//!   errors name what went wrong, never a key, value or sealed byte.
+//! - Keys and plaintext live in `secrecy` and `zeroize` wrappers and are
+//!   wiped on drop; derived keys are built in place and kept on the heap, so
+//!   no move leaves a copy behind. This is best effort: the compiler may
+//!   still spill a copy to the stack, which no safe Rust can wipe.
+//! - Errors name what went wrong, never a key, value or sealed byte.
 //!
 //! This crate does no I/O except reading the system's random source.
 
