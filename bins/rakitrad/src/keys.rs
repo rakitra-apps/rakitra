@@ -16,8 +16,8 @@
 //! the start: a key that might be wrong is worse than no start.
 
 use std::ffi::OsStr;
-use std::fs::{self, File, Metadata};
-use std::os::unix::fs::MetadataExt;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
@@ -27,8 +27,21 @@ use tracing::{info, warn};
 
 use crate::socket::{ROOT_UID, SocketDir, check_ancestor};
 
+/// Where systemd puts each system service's credentials, one directory per
+/// unit.
+const SYSTEMD_CREDENTIALS: &str = "/run/credentials";
+
+/// `O_NONBLOCK` on Linux `x86_64` and `aarch64`, the targets Rakitra builds for
+/// (docs/09-platform-support.md). std does not name the flag, and libc is
+/// not a dependency.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+const O_NONBLOCK: i32 = 0o4000;
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+compile_error!("give O_NONBLOCK's value for this architecture");
+
 /// Where the keys are: an absolute path without `.` or `..`, and whether
-/// systemd made it (`$CREDENTIALS_DIRECTORY`).
+/// it is systemd's credential directory for this unit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct KeyDir {
     path: PathBuf,
@@ -45,7 +58,9 @@ impl KeyDir {
         Self::new(path, false)
     }
 
-    /// The directory systemd gives in `$CREDENTIALS_DIRECTORY`.
+    /// The directory systemd gives in `$CREDENTIALS_DIRECTORY`. Only a
+    /// directory right under `/run/credentials` is taken for systemd's own;
+    /// any other is held to the rules of `--key-dir`.
     ///
     /// # Errors
     ///
@@ -55,10 +70,11 @@ impl KeyDir {
     }
 
     /// Paths follow the socket directory's rules.
-    fn new(path: &Path, systemd: bool) -> Result<Self, &'static str> {
-        SocketDir::new(path).map(|dir| Self {
-            path: dir.as_path().to_owned(),
-            systemd,
+    fn new(path: &Path, from_systemd: bool) -> Result<Self, &'static str> {
+        SocketDir::new(path).map(|dir| {
+            let path = dir.as_path().to_owned();
+            let systemd = from_systemd && path.parent() == Some(Path::new(SYSTEMD_CREDENTIALS));
+            Self { path, systemd }
         })
     }
 
@@ -179,21 +195,35 @@ fn check_file(path: &Path, meta: &Metadata, owner: u32, systemd: bool) -> anyhow
     Ok(())
 }
 
+/// Opens `path` to read without waiting: a FIFO swapped in for a key file
+/// after its check opens at once, and the check after opening refuses it.
+fn open(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+}
+
+/// The file opened must be the one checked: not one swapped in between.
+fn same_file(path: &Path, checked: &Metadata, opened: &Metadata) -> anyhow::Result<()> {
+    ensure!(
+        (opened.dev(), opened.ino()) == (checked.dev(), checked.ino()),
+        "{} was replaced while it was read",
+        path.display()
+    );
+    Ok(())
+}
+
 /// Reads key `id` from `path`, checked before and after it is opened: the
 /// file read is the file checked.
 fn read_key(path: &Path, id: KeyId, owner: u32, systemd: bool) -> anyhow::Result<MasterKey> {
     let checked =
         fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
     check_file(path, &checked, owner, systemd)?;
-    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let opened = file
-        .metadata()
-        .with_context(|| format!("reading {}", path.display()))?;
-    ensure!(
-        (opened.dev(), opened.ino()) == (checked.dev(), checked.ino()),
-        "{} was replaced while it was read",
-        path.display()
-    );
+    let (mut file, opened) = open(path)
+        .and_then(|file| file.metadata().map(|meta| (file, meta)))
+        .with_context(|| format!("opening {}", path.display()))?;
+    same_file(path, &checked, &opened)?;
     check_file(path, &opened, owner, systemd)?;
     MasterKey::from_reader(id, &mut file)
         .with_context(|| format!("reading key {id} from {}", path.display()))
@@ -285,43 +315,50 @@ pub(crate) async fn check_in_use(
     Ok(())
 }
 
-/// Logs how a rotation ended.
+/// Logs how a rotation ended: nothing when there was nothing to do.
 pub(crate) fn report_rekey(outcome: &Result<Rekeyed, DbError>, active: KeyId) {
-    match outcome {
-        Ok(Rekeyed {
-            resealed: 0,
-            complete: true,
-        }) => {}
-        Ok(Rekeyed {
-            resealed,
-            complete: true,
-        }) => info!(resealed, key = %active, "re-sealed env vars with the active key"),
-        Ok(Rekeyed {
-            resealed,
-            complete: false,
-        }) => warn!(
-            resealed,
+    let rekeyed = match outcome {
+        Ok(rekeyed) => rekeyed,
+        Err(error) => {
+            warn!(
+                error = crate::retention::chain(error),
+                "re-sealing env vars with the active key failed; the next start tries again, so keep the old keys"
+            );
+            return;
+        }
+    };
+    if !rekeyed.complete {
+        warn!(
+            resealed = rekeyed.resealed,
             key = %active,
             "re-sealing stopped at its limit; the rest is re-sealed at the next start, so keep the old keys until then"
-        ),
-        Err(error) => warn!(
-            error = crate::retention::chain(error),
-            "re-sealing env vars with the active key failed; the next start tries again, so keep the old keys"
-        ),
+        );
+    } else if rekeyed.resealed > 0 {
+        info!(
+            resealed = rekeyed.resealed,
+            key = %active,
+            "re-sealed env vars with the active key"
+        );
+    }
+    if rekeyed.unopened > 0 {
+        warn!(
+            unopened = rekeyed.unopened,
+            "env vars that do not open with their key stay on it; keep the old keys, and set those env vars again"
+        );
     }
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
     use std::path::PathBuf;
 
     use rakitra_core::EnvVarName;
     use secrecy::SecretString;
 
     use super::*;
-    use crate::server::tests::own_uid;
+    use crate::server::tests::{PATIENCE, own_uid};
 
     /// Key `n` is 32 bytes of `n`.
     pub(crate) fn key_bytes(n: u8) -> [u8; MASTER_KEY_LEN] {
@@ -464,7 +501,8 @@ pub(crate) mod tests {
 
         let linked = load(&given(&link), own_uid()).unwrap_err();
         let missing = load(&given(&parent.path().join("missing")), own_uid()).unwrap_err();
-        let someone_else = load(&given(&dir), own_uid().wrapping_add(1)).unwrap_err();
+        let meta = fs::symlink_metadata(&dir).unwrap();
+        let someone_else = check_dir(&dir, &meta, own_uid().wrapping_add(1)).unwrap_err();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o720)).unwrap();
         let group_writable = load(&given(&dir), own_uid()).unwrap_err();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o702)).unwrap();
@@ -474,9 +512,13 @@ pub(crate) mod tests {
 
         assert!(chain(&linked).contains("is not a directory"), "{linked:#}");
         assert!(chain(&missing).starts_with("reading "), "{missing:#}");
-        assert!(
-            chain(&someone_else).contains("the key directory must belong to root or rakitrad"),
-            "{someone_else:#}"
+        assert_eq!(
+            chain(&someone_else),
+            format!(
+                "{} belongs to uid {}; the key directory must belong to root or rakitrad",
+                dir.display(),
+                own_uid()
+            )
         );
         for error in [group_writable, others_writable] {
             assert!(
@@ -573,6 +615,20 @@ pub(crate) mod tests {
             (systemd.path(), systemd.systemd),
             (Path::new("/run/credentials/rakitrad.service"), true)
         );
+        // Only a unit's directory in /run/credentials is systemd's own.
+        for path in [
+            "/srv/keys",
+            "/run/credentials",
+            "/run/credentials/a/b",
+            "/run/credentialsx/a",
+        ] {
+            assert!(!KeyDir::systemd(Path::new(path)).unwrap().systemd, "{path}");
+        }
+        assert!(
+            !KeyDir::given(Path::new("/run/credentials/rakitrad.service"))
+                .unwrap()
+                .systemd
+        );
         for (path, problem) in [
             ("keys", "must be an absolute path"),
             ("", "must be an absolute path"),
@@ -582,6 +638,64 @@ pub(crate) mod tests {
             assert_eq!(KeyDir::given(Path::new(path)), Err(problem), "{path}");
             assert_eq!(KeyDir::systemd(Path::new(path)), Err(problem), "{path}");
         }
+    }
+
+    #[test]
+    fn a_key_file_swapped_after_its_check_is_refused() {
+        let parent = private();
+        let dir = key_dir(parent.path(), &[1, 2]);
+        let one = fs::symlink_metadata(dir.join("master-1.key")).unwrap();
+        let two = fs::symlink_metadata(dir.join("master-2.key")).unwrap();
+        let path = dir.join("master-1.key");
+
+        same_file(&path, &one, &one).unwrap();
+        let error = same_file(&path, &one, &two).unwrap_err();
+
+        assert_eq!(
+            chain(&error),
+            format!("{} was replaced while it was read", path.display())
+        );
+    }
+
+    #[test]
+    fn a_path_to_the_key_dir_that_cannot_be_read_is_refused() {
+        let parent = private();
+        let closed = parent.path().join("closed");
+        let inner = closed.join("inner");
+        fs::create_dir_all(&inner).unwrap();
+        let dir = key_dir(&inner, &[1]);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let error = load(&given(&dir), own_uid()).unwrap_err();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+
+        // `closed` itself can be read; the directories under it cannot,
+        // and the nearest one above the key directory is read first.
+        assert!(
+            chain(&error).starts_with(&format!("reading {}: ", inner.display())),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn a_fifo_opens_without_waiting_for_a_writer() {
+        let parent = private();
+        let fifo = parent.path().join("master-1.key");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (sent, opened) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || {
+            let is_fifo = open(&fifo)
+                .and_then(|file| file.metadata())
+                .is_ok_and(|meta| meta.file_type().is_fifo());
+            sent.send(is_fifo)
+        });
+
+        assert!(opened.recv_timeout(PATIENCE).unwrap());
     }
 
     #[test]
@@ -706,12 +820,19 @@ pub(crate) mod tests {
     #[test]
     fn each_rotation_outcome_is_logged_as_it_deserves() {
         let log = rakitra_testkit::log::capture();
-        let done = |resealed, complete| Ok(Rekeyed { resealed, complete });
+        let done = |resealed, unopened, complete| {
+            Ok(Rekeyed {
+                resealed,
+                unopened,
+                complete,
+            })
+        };
 
-        report_rekey(&done(0, true), id(2));
+        report_rekey(&done(0, 0, true), id(2));
         assert_eq!(log.text(), "");
-        report_rekey(&done(3, true), id(2));
-        report_rekey(&done(5, false), id(2));
+        report_rekey(&done(3, 0, true), id(2));
+        report_rekey(&done(5, 0, false), id(2));
+        report_rekey(&done(0, 4, true), id(2));
         report_rekey(
             &Err(DbError::from(rakitra_crypto::CryptoError::UnknownKey {
                 id: id(1),
@@ -730,6 +851,12 @@ pub(crate) mod tests {
             text.contains("WARN rakitrad::keys: re-sealing stopped at its limit; the rest is re-sealed at the next start, so keep the old keys until then resealed=5 key=2"),
             "{text}"
         );
+        assert!(
+            text.contains("WARN rakitrad::keys: env vars that do not open with their key stay on it; keep the old keys, and set those env vars again unopened=4"),
+            "{text}"
+        );
+        // Each outcome logs one line: 0 left none, 4 unopened only warns.
+        assert_eq!(text.lines().count(), 4, "{text}");
         assert!(
             text.contains("WARN rakitrad::keys: re-sealing env vars with the active key failed; the next start tries again, so keep the old keys error=\"sealing or opening a secret failed: encryption key 1 is not loaded\""),
             "{text}"

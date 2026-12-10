@@ -143,17 +143,24 @@ where
 {
     let matches =
         command().try_get_matches_from(std::iter::once(OsString::from("rakitrad")).chain(args))?;
-    let key_dir = match matches.get_one::<KeyDir>("key-dir") {
-        Some(dir) => dir.clone(),
-        None => credentials
-            .and_then(|dir| KeyDir::systemd(Path::new(&dir)).ok())
-            .ok_or_else(|| {
-                command().error(
-                    ErrorKind::MissingRequiredArgument,
-                    "no key directory: give --key-dir <DIR>, or start rakitrad from systemd \
-                     with LoadCredentialEncrypted= so $CREDENTIALS_DIRECTORY is an absolute path",
-                )
-            })?,
+    let key_dir = match (matches.get_one::<KeyDir>("key-dir"), credentials) {
+        (Some(dir), _) => dir.clone(),
+        (None, Some(dir)) => KeyDir::systemd(Path::new(&dir)).map_err(|problem| {
+            command().error(
+                ErrorKind::ValueValidation,
+                format!(
+                    "$CREDENTIALS_DIRECTORY ({}) {problem}",
+                    Path::new(&dir).display()
+                ),
+            )
+        })?,
+        (None, None) => {
+            return Err(command().error(
+                ErrorKind::MissingRequiredArgument,
+                "no key directory: give --key-dir <DIR>, or start rakitrad from systemd \
+                 with LoadCredentialEncrypted=, which sets $CREDENTIALS_DIRECTORY",
+            ));
+        }
     };
     Ok(config_from(&matches, key_dir))
 }
@@ -315,9 +322,21 @@ async fn serve(
     // and a rotation logs its own outcome, so only a panic is left to report.
     retaining.abort();
     log_panic("audit retention", retaining.await);
+    stop_resealing(resealing).await;
+    bound.close()
+}
+
+/// Stops the rotation started at start. One still running is cut short at
+/// the end of its batch, and logs nothing itself: say so, or the old keys
+/// could look free to throw away.
+async fn stop_resealing(resealing: tokio::task::JoinHandle<()>) {
+    if !resealing.is_finished() {
+        warn!(
+            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+        );
+    }
     resealing.abort();
     log_panic("re-sealing env vars", resealing.await);
-    bound.close()
 }
 
 /// Logs a background task that panicked: its own log never says so. A
@@ -534,27 +553,74 @@ mod tests {
 
     #[test]
     fn no_key_dir_at_all_is_a_usage_error() {
-        for credentials in [
-            None,
-            Some(OsString::from("relative")),
-            Some(OsString::new()),
-            Some(OsString::from("/run/../credentials")),
+        let error = parse_args(args(&[]), None).unwrap_err();
+
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        assert!(error.use_stderr());
+        assert!(
+            error
+                .to_string()
+                .contains("no key directory: give --key-dir <DIR>"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_bad_credentials_directory_is_reported_as_such() {
+        for (credentials, problem) in [
+            ("relative", "(relative) must be an absolute path"),
+            ("", "() must be an absolute path"),
+            (
+                "/run/../credentials",
+                "(/run/../credentials) must not contain `.` or `..`",
+            ),
         ] {
-            let error = parse_args(args(&[]), credentials.clone()).unwrap_err();
+            let error = parse_args(args(&[]), Some(OsString::from(credentials))).unwrap_err();
 
             assert_eq!(
                 error.kind(),
-                clap::error::ErrorKind::MissingRequiredArgument,
+                clap::error::ErrorKind::ValueValidation,
                 "{credentials:?}"
             );
-            assert!(error.use_stderr());
             assert!(
                 error
                     .to_string()
-                    .contains("no key directory: give --key-dir <DIR>"),
+                    .contains(&format!("$CREDENTIALS_DIRECTORY {problem}")),
                 "{error}"
             );
         }
+        // --key-dir wins over it.
+        let given = parse_args(
+            args(&["--key-dir=/srv/keys"]),
+            Some(OsString::from("relative")),
+        )
+        .unwrap();
+        assert_eq!(given.key_dir.path(), Path::new("/srv/keys"));
+    }
+
+    #[tokio::test]
+    async fn a_rotation_cut_short_by_shutdown_is_logged() {
+        let log = rakitra_testkit::log::capture();
+        let running = tokio::spawn(std::future::pending::<()>());
+        let done = tokio::spawn(async {});
+        while !done.is_finished() {
+            tokio::task::yield_now().await;
+        }
+
+        stop_resealing(done).await;
+        assert!(!log.text().contains("re-sealing"), "{}", log.text());
+        stop_resealing(running).await;
+
+        assert!(
+            log.text().contains(
+                "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+            ),
+            "{}",
+            log.text()
+        );
     }
 
     #[test]
