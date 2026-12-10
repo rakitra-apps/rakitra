@@ -3,7 +3,7 @@
 //! without a subscriber, `tracing` never evaluates them.
 
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use tracing::level_filters::LevelFilter;
 use tracing::subscriber::DefaultGuard;
@@ -29,8 +29,26 @@ impl Captured {
 }
 
 /// Starts capturing this thread's log.
+///
+/// The first call also gives the process a global subscriber that takes
+/// every event and drops it. `tracing` caches, per log site, whether any
+/// subscriber wants it: a site first reached while none did could stay
+/// cached as unwanted and miss a later capture on another thread. With a
+/// global subscriber that wants everything, no site is ever cached so.
+/// A test that runs code installing its own global subscriber (such as a
+/// binary's `main_with_args`) calls this first.
 #[must_use]
 pub fn capture() -> Captured {
+    static GLOBAL: OnceLock<()> = OnceLock::new();
+    GLOBAL.get_or_init(|| {
+        let everything = tracing_subscriber::fmt()
+            .with_max_level(LevelFilter::TRACE)
+            .with_writer(io::sink)
+            .finish();
+        // Fails only when the process already has one, installed before
+        // any capture.
+        let _ = tracing::subscriber::set_global_default(everything);
+    });
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let writer = Arc::clone(&buffer);
     let subscriber = tracing_subscriber::fmt()
