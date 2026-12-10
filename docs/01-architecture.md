@@ -107,7 +107,7 @@ rakitra/
 │   ├── rakitra-runtime/      # trait RuntimeDriver & ServiceManager: systemd, openrc, podman, docker
 │   ├── rakitra-build/        # deteksi & build per bahasa
 │   ├── rakitra-ipc/          # protokol UDS antar binary
-│   ├── rakitra-crypto/       # enkripsi secret, signing
+│   ├── rakitra-crypto/       # enkripsi secret (ADR 0008), signing
 │   ├── rakitra-dns/          # trait DnsProvider + implementasinya
 │   ├── rakitra-wg/           # util WireGuard (server & client)
 │   ├── rakitra-tokens/       # warna TUI, dibuat dari design/tokens.json oleh `cargo xtask tokens`

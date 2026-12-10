@@ -1,0 +1,68 @@
+//! The error paths no real failure can be provoked for, reached through the
+//! failpoints (docs/dev/testing.md#fault-injection). Failpoints are global
+//! to the process, so these tests have this binary to themselves and each
+//! holds `failpoint::serial()`.
+
+#![cfg(feature = "failpoints")]
+
+use rakitra_core::failpoint;
+use rakitra_crypto::{CryptoError, KeyId, Keyring, MasterKey};
+use secrecy::SecretString;
+use support::{app, key, name};
+
+#[cfg(test)]
+mod support {
+    use rakitra_core::{AppId, EnvVarName};
+    use rakitra_crypto::{KeyId, MasterKey};
+
+    pub(crate) fn key() -> MasterKey {
+        MasterKey::from_bytes(KeyId::new(1).unwrap(), &[7; 32]).unwrap()
+    }
+
+    pub(crate) fn app() -> AppId {
+        "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e04".parse().unwrap()
+    }
+
+    pub(crate) fn name() -> EnvVarName {
+        "DATABASE_URL".parse().unwrap()
+    }
+}
+
+#[test]
+fn a_failing_random_source_makes_no_key_and_seals_nothing() {
+    let _serial = failpoint::serial();
+    let ring = Keyring::new([key()]).unwrap();
+    let _armed = failpoint::arm("crypto.random");
+
+    let generated = MasterKey::generate(KeyId::new(2).unwrap()).unwrap_err();
+    let sealed = ring
+        .seal_env(app(), &name(), &SecretString::from("v".to_owned()))
+        .unwrap_err();
+
+    for error in [generated, sealed] {
+        assert!(matches!(error, CryptoError::Random(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn a_failing_derivation_makes_no_keyring() {
+    let _serial = failpoint::serial();
+    let _armed = failpoint::arm("crypto.derive");
+
+    let error = Keyring::new([key()]).unwrap_err();
+
+    assert!(matches!(error, CryptoError::Derive), "{error:?}");
+}
+
+#[test]
+fn a_failing_encryption_returns_no_bytes() {
+    let _serial = failpoint::serial();
+    let ring = Keyring::new([key()]).unwrap();
+    let _armed = failpoint::arm("crypto.encrypt");
+
+    let error = ring
+        .seal_env(app(), &name(), &SecretString::from("v".to_owned()))
+        .unwrap_err();
+
+    assert!(matches!(error, CryptoError::Encrypt), "{error:?}");
+}

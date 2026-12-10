@@ -17,9 +17,11 @@ cargo-fuzz = true
 libfuzzer-sys = { version = "0.4", default-features = false, features = ["link_libfuzzer"] }
 rakitra-api = { path = "../crates/rakitra-api" }
 rakitra-core = { path = "../crates/rakitra-core" }
+rakitra-crypto = { path = "../crates/rakitra-crypto" }
 rakitra-db = { path = "../crates/rakitra-db" }
 rakitra-ipc = { path = "../crates/rakitra-ipc" }
 rakitra-testkit = { path = "../crates/rakitra-testkit" }
+secrecy = { version = "0.10", default-features = false }
 # Its hidden entry points, built only for fuzzing (ADR 0005).
 rakitrad = { path = "../bins/rakitrad", features = ["fuzzing"] }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
@@ -85,6 +87,13 @@ bench = false
 [[bin]]
 name = "api_answer"
 path = "fuzz_targets/api_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_env"
+path = "fuzz_targets/crypto_env.rs"
 test = false
 doc = false
 bench = false
