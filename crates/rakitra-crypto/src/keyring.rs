@@ -91,9 +91,15 @@ impl MasterKey {
                 io::ErrorKind::UnexpectedEof => CryptoError::KeyLength,
                 _ => CryptoError::Read(error),
             })?;
-        // Nothing may follow the key.
+        // Nothing may follow the key. A read cut short by a signal is tried
+        // again, as read_exact does.
         let mut more = [0_u8; 1];
-        let extra = reader.read(&mut more);
+        let extra = loop {
+            match reader.read(&mut more) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                other => break other,
+            }
+        };
         more.zeroize();
         match extra {
             Ok(0) => Self::from_bytes(id, bytes.as_slice()),
@@ -316,6 +322,50 @@ pub(crate) mod tests {
         }
         let zeros = MasterKey::from_reader(id(1), &mut [0_u8; 32].as_slice()).unwrap_err();
         assert!(matches!(zeros, CryptoError::WeakKey), "{zeros:?}");
+    }
+
+    /// Gives `data` one byte at a time, each after a read cut short by a
+    /// signal.
+    struct Interrupted {
+        data: Vec<u8>,
+        cut: bool,
+    }
+
+    impl Read for Interrupted {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.cut = !self.cut;
+            if self.cut {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if self.data.is_empty() || buf.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.data.remove(0);
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn a_read_cut_short_by_a_signal_is_tried_again() {
+        let key = MasterKey::from_reader(
+            id(1),
+            &mut Interrupted {
+                data: vec![5; 32],
+                cut: false,
+            },
+        )
+        .unwrap();
+        let long = MasterKey::from_reader(
+            id(1),
+            &mut Interrupted {
+                data: vec![5; 33],
+                cut: false,
+            },
+        )
+        .unwrap_err();
+
+        assert_eq!(key.expose_secret().as_slice(), [5; 32].as_slice());
+        assert!(matches!(long, CryptoError::KeyLength), "{long:?}");
     }
 
     #[test]
