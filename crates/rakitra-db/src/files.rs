@@ -196,6 +196,7 @@ pub(crate) fn create_private(path: &Path) -> Result<(), DbError> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::fs::Permissions;
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -233,6 +234,17 @@ mod tests {
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&file), 0o600);
         assert_eq!(fs::metadata(&file).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn the_root_directory_is_refused_as_the_data_directory() {
+        // `/` has no parent to check first; it is refused as not ours.
+        let error = prepare(Path::new("/"), own()).unwrap_err();
+
+        assert_eq!(
+            problem(error),
+            format!("belongs to uid 0, not to this process (uid {})", own())
+        );
     }
 
     #[test]
