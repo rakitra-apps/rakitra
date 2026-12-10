@@ -36,7 +36,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa dites di lingkungan nyata.
 
 - [x] **0.1** ✅ Rencana ini disetujui owner, beserta [keputusannya](#keputusan-owner) (2026-12-10).
-- [ ] **0.2** 📝 ADR lingkungan test sistem: VM QEMU dari cloud image resmi Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+, dijalankan lewat `just vm <distro> <test>`. Dipakai untuk semua test yang butuh systemd/OpenRC, nftables, cgroup v2, user Linux, dan root. Image diverifikasi checksum-nya.
+- [ ] **0.2** 🔄 📝 [ADR 0006](../adr/0006-system-test-vm.md) (diusulkan): lingkungan test sistem: VM QEMU dari cloud image resmi Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+, dijalankan lewat `just vm <distro> <test>`. Dipakai untuk semua test yang butuh systemd/OpenRC, nftables, cgroup v2, user Linux, dan root. Image diverifikasi checksum-nya.
 - [ ] **0.3** Harness test sistem di `tools/`: menyalakan VM, memasang binary build musl, menjalankan skenario, mengumpulkan log, mematikan VM. Bisa membatasi VM ke 1 vCPU / 512 MB.
 - [ ] **0.4** Gate `just system` (subset cepat per PR yang menyentuh helper/runtime/installer) dan `just system-all` (semua distro, sebelum rilis), dicatat di [code-review](../dev/code-review.md#1-gate-otomatis-ci).
 
