@@ -179,7 +179,14 @@ mod tests {
         ] {
             assert_eq!(pragma(&conn, name), value, "{name}");
         }
+        assert_hardened(&conn);
+    }
+
+    /// Every step of `HARDENING` that `pragma` cannot show.
+    fn assert_hardened(conn: &Connection) {
         assert!(conn.db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE).unwrap());
+        assert!(!conn.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DML).unwrap());
+        assert!(!conn.db_config(DbConfig::SQLITE_DBCONFIG_DQS_DDL).unwrap());
     }
 
     #[test]
@@ -220,6 +227,7 @@ mod tests {
         assert_eq!(pragma(&reader, "query_only"), "1");
         assert_eq!(pragma(&reader, "trusted_schema"), "0");
         assert_eq!(pragma(&reader, "busy_timeout"), "5000");
+        assert_hardened(&reader);
         assert!(reader.execute("INSERT INTO t VALUES (1)", []).is_err());
     }
 
