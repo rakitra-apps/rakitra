@@ -1,0 +1,35 @@
+name: Permintaan fitur
+description: Kebutuhan baru atau perubahan perilaku
+labels: ["type:feature"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Masalah atau kebutuhan
+      description: Apa yang ingin dicapai, dan kenapa cara yang ada sekarang belum cukup.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Usulan
+      description: Perilaku yang diharapkan, di CLI, TUI, dan Web UI.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Kriteria selesai
+      description: Kapan fitur ini dianggap selesai dan bisa diuji.
+    validations:
+      required: true
+  - type: textarea
+    id: docs
+    attributes:
+      label: Dokumen terkait
+      description: Bagian `docs/`, ADR, atau issue lain yang berhubungan.
+  - type: textarea
+    id: security
+    attributes:
+      label: Dampak keamanan & resource
+      description: Apakah fitur ini menyentuh batas privilege, secret, jaringan, atau anggaran RAM (1 vCPU / 512 MB)?

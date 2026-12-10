@@ -1,0 +1,81 @@
+# cargo-deny policy (docs/dev/coding-standards.md#dependensi).
+# Loosening any rule here needs owner approval.
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    # The `rakitra` CLI also ships for macOS and Windows.
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = true
+
+[advisories]
+# Every advisory fails the check: vulnerabilities, unmaintained and unsound
+# crates, and yanked versions. Exceptions go in `ignore` with a reason.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Only licences compatible with AGPL-3.0. Anything else needs an ADR.
+allow = [
+    "AGPL-3.0-only",
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "CC0-1.0",
+    "OFL-1.1",
+]
+confidence-threshold = 0.93
+# The allow list is policy, wider than what today's dependencies use.
+unused-allowed-license = "allow"
+
+# libfuzzer-sys, used only by the fuzz/ workspace, declares
+# "(MIT OR Apache-2.0) AND NCSA": NCSA for the libFuzzer sources it bundles.
+# In 0.4.13 every one of those 55 files is in fact headed
+# "SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception" (LLVM relicensed);
+# both licences are permissive and compatible with AGPL-3.0, and the fuzz
+# binaries are never shipped (ADR 0005). Pinned to the version checked, so
+# an upgrade is checked again; `bans` keeps the crate out of every other graph.
+exceptions = [
+    { crate = "libfuzzer-sys@0.4.13", allow = ["NCSA"] },
+]
+
+[licenses.private]
+# Workspace crates are not published; they are checked against `allow` above.
+ignore = false
+
+[bans]
+# Duplicate versions cost binary size and RAM. Each unavoidable duplicate gets
+# a `skip` entry with a reason.
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    # TLS is rustls only.
+    { crate = "openssl", reason = "use rustls" },
+    { crate = "openssl-sys", reason = "use rustls" },
+    { crate = "native-tls", reason = "use rustls" },
+    # Only the fuzz targets may link libFuzzer (see the licence exception).
+    { crate = "libfuzzer-sys", wrappers = ["rakitra-fuzz"], reason = "fuzz/ only" },
+]
+skip = []
+
+[sources]
+# crates.io only: no git dependencies, no other registries.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

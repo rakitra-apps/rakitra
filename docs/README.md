@@ -34,10 +34,11 @@ Dokumen di folder ini adalah sumber kebenaran untuk desain Rakitra. Kode harus m
 
 ## Referensi desain
 
-- `referensi/Rakitra · Foundations.pdf`: warna, tipografi, spasi, radius
+- `referensi/Rakitra · Panduan identitas.pdf`: logo, tipografi, peran warna shadcn/ui (rujukan utama)
+- `referensi/Rakitra · Foundations.pdf`: warna status, tipografi, spasi, radius
 - `referensi/Rakitra · Sistem logo.pdf`: komposisi dan pemakaian logo
 
-Keduanya dirangkum menjadi aturan di [07-web-ui-design.md](07-web-ui-design.md).
+Ketiganya dirangkum menjadi aturan di [07-web-ui-design.md](07-web-ui-design.md).
 
 ## Bahasa
 

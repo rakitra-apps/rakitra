@@ -1,21 +1,19 @@
 # Changelog
 
-Semua perubahan pada Rakitra dicatat di file ini.
-
-Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0/) (ditambah kategori `Internal`) dan versi mengikuti [Semantic Versioning](https://semver.org/lang/id/). Aturan lengkap: [docs/dev/changelog.md](docs/dev/changelog.md).
+Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelog 1.1.0](https://keepachangelog.com/id-ID/1.1.0/) dan versi mengikuti [Semantic Versioning](https://semver.org/lang/id/). Aturan penulisan: [docs/dev/changelog.md](docs/dev/changelog.md).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-10
+
 ### Added
-- **docs**: konsep dan arsitektur Rakitra, dipecah per topik di `docs/00-overview.md` sampai `docs/11-risks.md` dengan indeks di `docs/README.md`, supaya setiap bagian bisa dirujuk dan diperbarui terpisah. (pra-git)
-- **design**: aturan desain Web UI dari referensi *Foundations* dan *Sistem logo* (`docs/07-web-ui-design.md`): token warna light/dark, tipografi, spasi, radius, pemakaian logo, aturan kontras, dan pemetaan ke TUI. (pra-git)
-- **docs**: Fase 5 di roadmap untuk landing page `rakitra.org` dan situs dokumentasi `docs.rakitra.org`. (pra-git)
-- **docs**: berkas `LICENSE` berisi teks resmi AGPL-3.0. (pra-git)
+- `rakitrad` dengan API lokal di `/run/rakitra/rakitrad/api.sock`: `GET /v1/health` dan `GET /v1/version`. Hanya user `rakitrad` dan root yang bisa memakainya, jadi CLI lokal dijalankan dengan `sudo`. (#8)
+- Dokumen OpenAPI untuk API lokal di `docs/api/openapi.json`. (#8)
+- `rakitra-helper`, proses root kecil yang hanya menjalankan perintah dari allowlist (`ping`, `version`) lewat `/run/rakitra/helper/helper.sock`. (#5)
+- Penyimpanan SQLite di direktori data privat, dengan log audit yang tidak bisa diubah atau dihapus dan backup otomatis sebelum migrasi. (#7)
+- Pemakaian resource dijaga di CI: `rakitrad` ≤ 25 MB RAM dan binary ≤ 4 MB, `rakitra-helper` ≤ 3 MB RAM dan binary ≤ 2 MB. (#6, #8)
+- Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
+- Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)
 
-### Removed
-- **docs**: `docs/CONCEPT.md` dihapus; seluruh isinya dipindah ke dokumen per topik di atas. (pra-git)
-
-### Internal
-- **docs**: aturan pengembangan: gitflow (`docs/dev/gitflow.md`), kebijakan changelog (`docs/dev/changelog.md`), standar kode (`docs/dev/coding-standards.md`), testing dengan coverage minimal 95 % dan katalog kasus aneh (`docs/dev/testing.md`), serta proses code review (`docs/dev/code-review.md`). (pra-git)
-- **docs**: `CLAUDE.md` (aturan wajib untuk Claude Code), `CONTRIBUTING.md` (aturan kolaborasi), template ADR, dan template PR. (pra-git)
-- **docs**: skill `rust-rules` (239 dari 268 aturan [leonardomso/rust-skills](https://github.com/leonardomso/rust-skills), MIT) dan `code-review-guide` (panduan Rust, Svelte, TypeScript, dan lintas-bahasa dari [awesome-skills/code-review-skill](https://github.com/awesome-skills/code-review-skill), MIT) di `.claude/skills/`, ditambah aturan khusus Rakitra. (pra-git)
+[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/rakitra-apps/rakitra/releases/tag/v0.1.0

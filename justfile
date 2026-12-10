@@ -1,0 +1,125 @@
+# Local gates: the same checks CI runs (docs/dev/code-review.md#1-gate-otomatis-ci).
+# `just check` before every pull request.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+# Every warning is an error, locally and in CI.
+export CARGO_BUILD_WARNINGS := "deny"
+export RUSTDOCFLAGS := "-D warnings"
+
+# Branch that pull requests target; diffs and commit ranges start here.
+base := "develop"
+
+# Run every gate.
+check: fmt clippy test doc coverage shipped-coverage mutants build budget deny audit commits changelog links tokens
+
+# Formatting.
+fmt:
+    cargo fmt --all --check
+
+# Lints, all targets and features.
+clippy:
+    cargo clippy --workspace --all-targets --all-features --locked
+
+# All tests.
+test:
+    cargo test --workspace --all-features --locked
+
+# API docs build without warnings.
+doc:
+    cargo doc --workspace --no-deps --all-features --locked
+
+# Line, region and function coverage >= 95 % per crate and in total.
+coverage:
+    cargo llvm-cov --workspace --all-features --locked --json --output-path target/llvm-cov.json
+    cargo xtask coverage target/llvm-cov.json
+
+# Line, region, function and branch coverage >= 95 % per crate and in
+# total, of the code that ships: test modules are left out (coverage(off)
+# under cfg(coverage_nightly)). Only nightly counts branches and honours
+# coverage(off): this uses the one fuzz/ pins, which needs its llvm-tools
+# component (rustup component add llvm-tools --toolchain <it>).
+shipped-coverage:
+    cargo +"$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)" llvm-cov --workspace --all-features --locked --branch --json --output-path target/llvm-cov-shipped.json
+    cargo xtask coverage target/llvm-cov-shipped.json
+
+# No surviving mutant in code changed since `base`. Warnings are allowed here:
+# a mutant that only triggers a warning must be tested, not skipped as unviable.
+mutants:
+    mkdir -p target
+    git diff "$(git merge-base {{base}} HEAD)" -- '*.rs' > target/mutants.diff
+    CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features --in-diff target/mutants.diff
+
+# The binaries that ship, as release builds for `arch`'s static musl target
+# (docs/09-platform-support.md): each must ask for no program interpreter
+# (no dynamic loader, so no glibc) and must run. Needs the target
+# (rustup target add <arch>-unknown-linux-musl) and musl-gcc (musl-tools).
+build arch=`uname -m`:
+    cargo build --locked --release -p rakitrad --target {{arch}}-unknown-linux-musl
+    cargo build --locked --profile release-helper -p rakitra-helper --target {{arch}}-unknown-linux-musl
+    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper; do \
+        if readelf --program-headers --wide "$bin" | grep -q INTERP; then \
+            echo "$bin is not static: it needs a program interpreter"; exit 1; \
+        fi; \
+        "$bin" --version; \
+    done
+
+# RAM and size budgets (docs/02-runtime.md), measured on the static musl
+# release builds that ship. Needs the target (rustup target add
+# x86_64-unknown-linux-musl) and, for rakitrad's bundled SQLite, a musl C
+# compiler (Debian/Ubuntu: apt install musl-tools).
+budget:
+    cargo build --locked --profile release-helper -p rakitra-helper --target x86_64-unknown-linux-musl
+    cargo run --locked -p rakitra-budget -- helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper
+    cargo build --locked --release -p rakitrad --target x86_64-unknown-linux-musl
+    cargo run --locked -p rakitra-budget -- rakitrad target/x86_64-unknown-linux-musl/release/rakitrad
+
+# Mutation testing over the whole workspace (weekly in CI).
+mutants-all:
+    CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features
+
+# Every fuzz target builds (docs/dev/testing.md#fuzzing). fuzz/ pins its
+# own nightly; debug assertions stay on, as rakitrad's fuzzing feature needs.
+# The target is the host's: cargo-fuzz otherwise builds for whatever it was
+# itself built for, and a musl cargo-fuzz cannot use the address sanitizer.
+fuzz-build:
+    cd fuzz && cargo fuzz build --debug-assertions --target "$(rustc -vV | sed -n 's/^host: //p')"
+
+# One fuzz target for `seconds`. New inputs go to a corpus under target/, so
+# the seeds in fuzz/corpus stay the ones chosen on purpose.
+fuzz target seconds="300":
+    mkdir -p target/fuzz-corpus/{{target}}
+    cd fuzz && cargo fuzz run --debug-assertions --target "$(rustc -vV | sed -n 's/^host: //p')" {{target}} ../target/fuzz-corpus/{{target}} corpus/{{target}} -- -max_total_time={{seconds}}
+
+# Licences, advisories, bans, sources, for the workspace and fuzz/. And
+# rakitra-testkit stays a dev-dependency: nothing may need it to build.
+deny:
+    cargo deny --locked check
+    cargo deny --locked --config deny.toml --manifest-path fuzz/Cargo.toml check
+    @if cargo tree --locked --workspace -e normal,build -i rakitra-testkit | grep -q '──'; then \
+        echo "rakitra-testkit must be a dev-dependency only:"; \
+        cargo tree --locked --workspace -e normal,build -i rakitra-testkit; \
+        exit 1; \
+    fi
+
+# Known vulnerabilities in Cargo.lock and fuzz/Cargo.lock.
+audit:
+    cargo audit --deny warnings
+    cargo audit --deny warnings --file fuzz/Cargo.lock
+
+# Conventional Commits and DCO sign-off on every commit since `base`.
+commits:
+    cargo xtask commits {{base}}
+
+# CHANGELOG.md in the documented shape, released sections untouched.
+changelog:
+    cargo xtask changelog {{base}}
+
+# Relative links and #anchors in Markdown resolve.
+links:
+    cargo xtask links
+
+# Design tokens pass their checks (WCAG contrast included) and the files made
+# from them are current; `cargo xtask tokens` rewrites those files.
+tokens:
+    cargo xtask tokens --check

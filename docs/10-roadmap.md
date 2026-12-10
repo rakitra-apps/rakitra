@@ -17,7 +17,7 @@ Setiap fase punya kriteria selesai. Fase berikutnya baru dimulai setelah kriteri
 ## Fase 1: MVP (deploy native end-to-end, multi-server)
 
 - Installer 1 baris (`get.rakitra.org`) + `rakitra setup` (profil strict/standard, nftables)
-- Distro tier 1: Debian, Ubuntu, Alpine → `ServiceManager` systemd **dan** OpenRC + `rakitra-run`
+- Distro tier 1: Debian, Ubuntu, Alpine → `ServiceManager` systemd **dan** OpenRC + `rakitra-run`, dengan matriks test CI per distro (syarat rilis di [gitflow](dev/gitflow.md#rilis))
 - `rakitra-proxy`: routing, ACME HTTP-01 + **DNS-01 (semua provider MVP + RFC 2136 + acme-dns)**, redirect, static file
 - Deploy native: static, Node, Go, binary. Deploy via Git (webhook GitHub/GitLab) & upload
 - **Multi-server**: role main/agent, join token, mTLS, desired state yang di-cache di worker

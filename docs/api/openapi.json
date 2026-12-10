@@ -1,0 +1,180 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Rakitra API",
+    "description": "rakitrad's local API. Phase 0 serves it on the Unix socket /run/rakitra/rakitrad/api.sock only, to root and to rakitrad's own user.",
+    "license": {
+      "name": "AGPL-3.0-only",
+      "identifier": "AGPL-3.0-only"
+    },
+    "version": "1"
+  },
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "summary": "Whether rakitrad is serving and its database can be read",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "rakitrad is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The database cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/version": {
+      "get": {
+        "summary": "The versions this rakitrad speaks",
+        "operationId": "version",
+        "responses": {
+          "200": {
+            "description": "The versions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VersionInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ErrorBody": {
+        "type": "object",
+        "description": "The body of every failed request.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorDetail",
+            "description": "What went wrong."
+          }
+        }
+      },
+      "ErrorCode": {
+        "type": "string",
+        "description": "Why a request failed. Each code has one HTTP status.",
+        "enum": [
+          "not_found",
+          "method_not_allowed",
+          "payload_too_large",
+          "internal",
+          "unavailable"
+        ]
+      },
+      "ErrorDetail": {
+        "type": "object",
+        "description": "What went wrong with a request.",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode",
+            "description": "A stable code to act on."
+          },
+          "message": {
+            "type": "string",
+            "description": "A sentence for people; it may change between releases."
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "description": "The answer of `GET /v1/health` when rakitrad is healthy.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/HealthStatus",
+            "description": "Always `ok`; an unhealthy rakitrad answers with the error code\n`unavailable` instead."
+          }
+        }
+      },
+      "HealthStatus": {
+        "type": "string",
+        "description": "The state in a health answer.",
+        "enum": [
+          "ok"
+        ]
+      },
+      "VersionInfo": {
+        "type": "object",
+        "description": "The answer of `GET /v1/version`.",
+        "required": [
+          "version",
+          "api",
+          "ipc",
+          "schema"
+        ],
+        "properties": {
+          "api": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The API's major version: the `1` in `/v1`.",
+            "minimum": 0
+          },
+          "ipc": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The IPC protocol version rakitrad speaks to the other binaries.",
+            "minimum": 0
+          },
+          "schema": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The database schema version rakitrad migrates to.",
+            "minimum": 0
+          },
+          "version": {
+            "type": "string",
+            "description": "The Rakitra release, such as `0.1.0`."
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+[package]
+name = "rakitra-db"
+description = "Rakitra's SQLite store: private files, one writer, read-only readers, forward-only migrations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rakitra-core.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[features]
+# Failpoints on the I/O and SQLite error paths, for the tests in
+# tests/failpoints.rs (docs/dev/testing.md). Never in a release build.
+failpoints = ["rakitra-core/failpoints"]
+
+[dev-dependencies]
+proptest.workspace = true
+rakitra-testkit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros"] }
+
+[lints]
+workspace = true

@@ -31,6 +31,18 @@ Rakitra dikembangkan oleh **owner** bersama **Claude Code** sebagai pelaksana ut
 
 Rincian: [gitflow](docs/dev/gitflow.md), [testing](docs/dev/testing.md), [code review](docs/dev/code-review.md), [changelog](docs/dev/changelog.md).
 
+## Aturan branch untuk kolaborator
+
+Aturan ini berlaku untuk kontributor eksternal dan Claude Code. Owner tidak terikat aturan ini, supaya tetap leluasa bekerja dari CLI lokal: commit, merge, rilis, dan hotfix langsung.
+
+- Default branch repository adalah `main`.
+- Tidak ada commit atau push langsung ke `main` maupun `develop`.
+- `develop` hanya menerima PR dari branch kerja (`feature/*`, `bugfix/*`), tidak pernah dari `main`.
+- `main` hanya menerima merge dari `develop`, dan merge itu dilakukan owner saat rilis.
+- Kolaborator tidak membuat `release/*`, `hotfix/*`, maupun tag. Kalau versi rilis butuh perbaikan mendesak, laporkan ke owner (untuk celah keamanan, lewat jalur di [Keamanan](#keamanan)); owner yang menangani hotfix.
+
+Di GitHub, ruleset hanya melarang force-push dan penghapusan `main`/`develop`; aturan lain dijaga lewat persetujuan owner sebelum merge. Rinciannya ada di [gitflow](docs/dev/gitflow.md#proteksi-branch).
+
 ## Komunikasi
 
 - Bahasa kerja dengan owner: Bahasa Indonesia.
@@ -65,7 +77,7 @@ Kode yang disalin dari sumber lain wajib memiliki lisensi yang kompatibel dengan
 
 ## Keamanan
 
-Jangan melaporkan kerentanan lewat issue publik. Ikuti `SECURITY.md` (dibuat di Fase 0): GitHub Security Advisories atau `security@rakitra.org`.
+Jangan melaporkan kerentanan lewat issue publik. Ikuti [SECURITY.md](SECURITY.md): GitHub Security Advisories atau `security@rakitra.org`.
 
 ## Perilaku
 

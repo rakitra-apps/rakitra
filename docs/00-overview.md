@@ -46,6 +46,7 @@ Keputusan produk yang sudah disetujui owner. Keputusan baru dicatat sebagai [ADR
 | 9 | Changelog | Setiap perubahan wajib tercatat di `CHANGELOG.md` ([dev/changelog](dev/changelog.md)) |
 | 10 | Kualitas | Coverage ≥ 95 %, semua test hijau, test positif + negatif + kasus aneh ([dev/testing](dev/testing.md)) |
 | 11 | Landing page & docs | Fase 5 ([10-roadmap](10-roadmap.md#fase-5-landing-page--situs-dokumentasi)) |
+| 12 | Struktur repository | **Monorepo tanpa submodule** ([ADR 0001](adr/0001-monorepo.md)) |
 
 ## Glosarium
 

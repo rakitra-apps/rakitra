@@ -1,0 +1,513 @@
+//! `rakitrad`: Rakitra's control plane.
+//!
+//! Phase 0 opens the database and serves the local API (ADR 0004) on a Unix
+//! socket that only rakitrad's own user and root may use. There is no TCP
+//! listener. rakitrad refuses to run as root: the privileged work belongs
+//! to `rakitra-helper`.
+
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
+use std::ffi::OsString;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Arg, ArgMatches, Command, value_parser};
+use rakitra_core::failpoint;
+use rakitra_db::Database;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::{error, info, warn};
+
+mod api;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
+mod server;
+mod socket;
+
+// The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
+// a release build has them off and stops here.
+#[cfg(all(feature = "fuzzing", not(debug_assertions)))]
+compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
+
+use socket::{ROOT_UID, SocketDir};
+
+/// Where the database lives unless `--data-dir` says otherwise.
+const DEFAULT_DATA_DIR: &str = "/var/lib/rakitra";
+
+/// Where the socket directory lives unless `--socket-dir` says otherwise.
+const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/rakitrad";
+
+/// Connections served at once; more are closed straight away.
+const MAX_CONNECTIONS: usize = 64;
+
+/// How long a client may take to send its request headers.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the routes may take to answer one request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long one connection may stay open in all.
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long open connections may still run once shutdown starts.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Threads for blocking work (database reads, file I/O). The database has
+/// four readers, so more would only wait.
+const BLOCKING_THREADS: usize = 8;
+
+/// Completes when rakitrad should stop.
+type Shutdown = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// Runs once the socket accepts connections.
+type Ready = Box<dyn FnOnce() + Send>;
+
+/// rakitrad's command-line settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Config {
+    /// The directory that holds `rakitra.db`.
+    data_dir: PathBuf,
+    /// The directory that holds `api.sock`.
+    socket_dir: SocketDir,
+}
+
+fn command() -> Command {
+    Command::new("rakitrad")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Rakitra's control plane; serves the local API on a Unix socket")
+        .arg(
+            Arg::new("data-dir")
+                .long("data-dir")
+                .value_name("DIR")
+                .help("directory for rakitra.db: absolute, without links")
+                .default_value(DEFAULT_DATA_DIR)
+                .value_parser(value_parser!(PathBuf)),
+        )
+        .arg(
+            Arg::new("socket-dir")
+                .long("socket-dir")
+                .value_name("DIR")
+                .help("directory for api.sock: absolute, without . or .., private to rakitrad")
+                .default_value(DEFAULT_SOCKET_DIR)
+                .value_parser(|text: &str| SocketDir::new(Path::new(text))),
+        )
+}
+
+/// Reads the settings from command-line arguments (without the program name).
+///
+/// # Errors
+///
+/// clap's error for unknown or malformed arguments, and for `--help` and
+/// `--version`, which clap reports as errors that print and exit
+/// successfully.
+fn parse_args<I>(args: I) -> Result<Config, clap::Error>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let matches =
+        command().try_get_matches_from(std::iter::once(OsString::from("rakitrad")).chain(args))?;
+    Ok(config_from(&matches))
+}
+
+fn config_from(matches: &ArgMatches) -> Config {
+    // clap guarantees both: each has a default.
+    let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
+    let socket_dir = matches.get_one::<SocketDir>("socket-dir").cloned();
+    Config {
+        data_dir: data_dir.unwrap_or_default(),
+        socket_dir: socket_dir.unwrap_or_default(),
+    }
+}
+
+/// Refuses to run as root.
+fn refuse_root(uid: u32) -> Result<()> {
+    if uid == ROOT_UID {
+        bail!(
+            "rakitrad must not run as root; run it as its own user (the installer creates `rakitrad`)"
+        );
+    }
+    Ok(())
+}
+
+/// Runs rakitrad until SIGTERM or SIGINT.
+///
+/// # Errors
+///
+/// When the signal handlers cannot be installed, or the errors of
+/// [`run_until`].
+async fn run(config: &Config) -> Result<()> {
+    let shutdown = shutdown_signal()?;
+    run_until(config, socket::own_uid()?, Box::new(|| {}), shutdown).await
+}
+
+/// A future that completes on SIGTERM or SIGINT.
+fn shutdown_signal() -> Result<Shutdown> {
+    let injected = || std::io::Error::other("injected failure");
+    let mut terminate = failpoint::inject(
+        "rakitrad.sigterm",
+        signal(SignalKind::terminate()),
+        injected,
+    )
+    .context("installing the SIGTERM handler")?;
+    let mut interrupt =
+        failpoint::inject("rakitrad.sigint", signal(SignalKind::interrupt()), injected)
+            .context("installing the SIGINT handler")?;
+    Ok(Box::pin(async move {
+        tokio::select! {
+            _ = terminate.recv() => info!("SIGTERM received"),
+            _ = interrupt.recv() => info!("SIGINT received"),
+        }
+    }))
+}
+
+/// Opens the database, serves the API until `shutdown` completes, then
+/// removes the socket and closes the database. `ready` runs once the socket
+/// accepts connections.
+///
+/// # Errors
+///
+/// When rakitrad runs as root, or the database, the socket directory or
+/// the socket cannot be set up or taken down.
+async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) -> Result<()> {
+    refuse_root(uid)?;
+    let data_dir = config.data_dir.clone();
+    let database = tokio::task::spawn_blocking(move || Database::open(&data_dir))
+        .await
+        .context("opening the database")?
+        .with_context(|| format!("opening the database in {}", config.data_dir.display()))?;
+    let served = serve(config, uid, database.clone(), ready, shutdown).await;
+    let closed = database.close().await.context("closing the database");
+    // The first failure is the one to report; a failed close after a
+    // failed serve is logged so it is not lost.
+    match (served, closed) {
+        (Err(error), Err(close)) => {
+            warn!(
+                error = format!("{close:#}"),
+                "closing the database also failed"
+            );
+            Err(error)
+        }
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => {
+            info!("rakitrad stopped");
+            Ok(())
+        }
+    }
+}
+
+/// Sets up the socket and serves the API on it until `shutdown` completes.
+async fn serve(
+    config: &Config,
+    uid: u32,
+    database: Database,
+    ready: Ready,
+    shutdown: Shutdown,
+) -> Result<()> {
+    socket::prepare_dir(&config.socket_dir, uid)?;
+    let bound = socket::bind(&config.socket_dir)?;
+    info!(socket = %bound.path().display(), "rakitrad listening");
+    ready();
+    let settings = server::Settings {
+        allowed_uids: vec![uid, ROOT_UID],
+        max_connections: MAX_CONNECTIONS,
+        header_timeout: HEADER_TIMEOUT,
+        connection_timeout: CONNECTION_TIMEOUT,
+        drain_timeout: DRAIN_TIMEOUT,
+    };
+    server::serve(
+        bound.listener(),
+        api::router(database, REQUEST_TIMEOUT),
+        settings,
+        shutdown,
+    )
+    .await;
+    bound.close()
+}
+
+/// The whole program: parse arguments, set up logging, run.
+pub fn main_with_args<I>(args: I) -> ExitCode
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let config = match parse_args(args) {
+        Ok(config) => config,
+        Err(error) => {
+            // Prints usage errors to stderr and --help/--version to stdout.
+            // If even that write fails there is nowhere left to report it;
+            // the exit code still tells.
+            let _ = error.print();
+            return if error.use_stderr() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+    // Fails only when a subscriber is already installed (a test calling
+    // this twice); events then go to that one. A log that cannot be written
+    // (its reader is gone) is dropped silently: reporting that on stderr
+    // would panic, and the release build aborts on panic.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_target(false)
+        .log_internal_errors(false)
+        .try_init();
+    let outcome = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(BLOCKING_THREADS)
+        .build()
+        .context("starting the async runtime")
+        .and_then(|runtime| runtime.block_on(run(&config)));
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            error!(error = format!("{error:#}"), "rakitrad failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use tokio::sync::oneshot;
+
+    use super::*;
+    use crate::server::tests::{PATIENCE, get, own_uid};
+
+    fn nothing() -> Ready {
+        Box::new(|| {})
+    }
+
+    fn now() -> Shutdown {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    /// A private parent with `data` and `rakitrad` directories to be.
+    fn fixture() -> (tempfile::TempDir, Config) {
+        rakitra_testkit::log::init();
+        let parent = tempfile::tempdir().unwrap();
+        fs::set_permissions(parent.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Config {
+            data_dir: parent.path().join("data"),
+            socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
+        };
+        (parent, config)
+    }
+
+    #[test]
+    fn defaults_are_the_installed_paths() {
+        let config = parse_args(args(&[])).unwrap();
+
+        assert_eq!(
+            config,
+            Config {
+                data_dir: PathBuf::from("/var/lib/rakitra"),
+                socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn directories_can_be_changed() {
+        let config = parse_args(args(&[
+            "--data-dir",
+            "/srv/data",
+            "--socket-dir",
+            "/srv/run/",
+        ]))
+        .unwrap();
+
+        assert_eq!(config.data_dir, Path::new("/srv/data"));
+        assert_eq!(config.socket_dir.as_path(), Path::new("/srv/run"));
+    }
+
+    #[test]
+    fn socket_dir_must_be_absolute_and_clean() {
+        for value in ["relative", "/run/../etc", "/", ""] {
+            let error = parse_args(args(&[&format!("--socket-dir={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_arguments_are_refused() {
+        for list in [&["--listen", "0.0.0.0:80"][..], &["serve"][..]] {
+            let error = parse_args(args(list)).unwrap_err();
+            assert!(
+                matches!(
+                    error.kind(),
+                    clap::error::ErrorKind::UnknownArgument
+                        | clap::error::ErrorKind::InvalidSubcommand
+                ),
+                "{list:?}: {:?}",
+                error.kind()
+            );
+        }
+    }
+
+    #[test]
+    fn help_and_version_are_not_usage_errors() {
+        for flag in ["--help", "--version"] {
+            let error = parse_args(args(&[flag])).unwrap_err();
+            assert!(!error.use_stderr(), "{flag}");
+        }
+    }
+
+    #[test]
+    fn root_is_refused() {
+        assert_eq!(
+            refuse_root(0).unwrap_err().to_string(),
+            "rakitrad must not run as root; run it as its own user (the installer creates `rakitrad`)"
+        );
+        refuse_root(1).unwrap();
+        refuse_root(own_uid()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_until_serves_then_removes_the_socket_and_closes_the_database() {
+        let (_parent, config) = fixture();
+        let socket = config.socket_dir.as_path().join("api.sock");
+        let (ready, listening) = oneshot::channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(
+                    &config,
+                    own_uid(),
+                    Box::new(move || ready.send(()).unwrap()),
+                    Box::pin(async {
+                        // A dropped sender also means stop.
+                        let _ = stopped.await;
+                    }),
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(PATIENCE, listening)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let answer = get(&socket, "/v1/health").await;
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+
+        assert_eq!(answer.status, 200);
+        assert!(!socket.exists());
+        // The data directory's lock is free again.
+        Database::open(&config.data_dir)
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_until_refuses_root_before_touching_anything() {
+        let (_parent, config) = fixture();
+
+        let error = run_until(&config, ROOT_UID, nothing(), now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .starts_with("rakitrad must not run as root")
+        );
+        assert!(!config.data_dir.exists());
+        assert!(!config.socket_dir.as_path().exists());
+    }
+
+    #[tokio::test]
+    async fn run_until_reports_a_database_that_cannot_open() {
+        let (_parent, mut config) = fixture();
+        config.data_dir = PathBuf::from("relative/data");
+
+        let error = run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{error:#}").starts_with("opening the database in relative/data: "),
+            "{error:#}"
+        );
+        assert!(!config.socket_dir.as_path().exists());
+    }
+
+    #[tokio::test]
+    async fn run_until_closes_the_database_when_the_socket_fails() {
+        let (_parent, config) = fixture();
+        fs::create_dir(config.socket_dir.as_path()).unwrap();
+        fs::set_permissions(
+            config.socket_dir.as_path(),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+
+        let error = run_until(&config, own_uid(), Box::new(|| panic!("not ready")), now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .ends_with("only rakitrad may use it (0700)"),
+            "{error}"
+        );
+        Database::open(&config.data_dir)
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn bad_arguments_exit_with_status_2() {
+        assert_eq!(main_with_args(args(&["--bogus"])), ExitCode::from(2));
+    }
+
+    #[test]
+    fn version_flag_exits_successfully() {
+        assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn a_failed_start_exits_with_status_1() {
+        // Before main installs its own global subscriber (see capture).
+        let log = rakitra_testkit::log::capture();
+        let (_parent, config) = fixture();
+        // A relative data directory fails before anything could serve.
+        let socket = format!("--socket-dir={}", config.socket_dir.as_path().display());
+
+        assert_eq!(
+            main_with_args(args(&["--data-dir=relative", &socket])),
+            ExitCode::FAILURE
+        );
+        assert!(
+            log.text()
+                .contains("rakitrad failed error=\"opening the database in relative: "),
+            "{}",
+            log.text()
+        );
+    }
+}
