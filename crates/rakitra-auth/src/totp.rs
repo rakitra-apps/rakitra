@@ -198,14 +198,11 @@ fn hotp(key: &[u8], counter: u64) -> Result<Zeroizing<[u8; TOTP_DIGITS]>, AuthEr
     // Dynamic truncation: the low four bits of the last byte pick where the
     // four bytes start, at most 15 of 20, and the top bit is dropped.
     let offset = usize::from(digest.last().copied().unwrap_or_default() & 0x0f);
-    let value = digest
-        .iter()
-        .skip(offset)
-        .take(4)
-        .fold(0_u32, |value, &byte| {
-            value.wrapping_shl(8) | u32::from(byte)
-        })
-        & 0x7fff_ffff;
+    let mut window = Zeroizing::new([0_u8; 4]);
+    for (slot, byte) in window.iter_mut().zip(digest.iter().skip(offset)) {
+        *slot = *byte;
+    }
+    let value = u32::from_be_bytes(*window) & 0x7fff_ffff;
     let mut code = value.wrapping_rem(MODULUS);
     let mut digits = Zeroizing::new([b'0'; TOTP_DIGITS]);
     for digit in digits.iter_mut().rev() {

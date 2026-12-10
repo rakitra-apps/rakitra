@@ -18,9 +18,12 @@ pub(crate) fn encode(bytes: &[u8], alphabet: &[u8; 32]) -> Zeroizing<String> {
     let groups = bytes.as_chunks::<5>().0;
     let mut text = Zeroizing::new(String::with_capacity(groups.len().saturating_mul(8)));
     for group in groups {
-        let bits = group
-            .iter()
-            .fold(0_u64, |bits, &byte| bits.wrapping_shl(8) | u64::from(byte));
+        // The five bytes, big-endian, in the low 40 bits.
+        let mut word = [0_u8; 8];
+        for (slot, byte) in word.iter_mut().skip(3).zip(group) {
+            *slot = *byte;
+        }
+        let bits = u64::from_be_bytes(word);
         for shift in [35_u32, 30, 25, 20, 15, 10, 5, 0] {
             // Five bits, so always an index into the 32 characters.
             let index = usize::try_from(bits.wrapping_shr(shift) & 0x1f).unwrap_or_default();
