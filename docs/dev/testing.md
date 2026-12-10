@@ -79,6 +79,7 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 | `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
 | `api_answer` | jawaban API, seperti dibaca client |
 | `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |
+| `crypto_env` | byte apa pun sebagai nilai env var tersegel: tidak pernah terbuka tanpa key dan AAD yang benar, dan teks valid tersegel lalu terbuka kembali utuh ([ADR 0008](../adr/0008-secret-encryption.md)) |
 
 Butuh `cargo-fuzz` dan nightly di atas. Debug assertions wajib menyala (`--debug-assertions`), karena feature `fuzzing` milik `rakitrad` menolak build tanpanya. Resepnya:
 
@@ -111,7 +112,7 @@ Kode yang butuh sistem sungguhan (init system, nftables, cgroup, user Linux, roo
 Jalur error yang tidak bisa dipicu dengan kegagalan nyata (pragma yang ditolak SQLite, `/proc/self` yang tidak terbaca, thread yang gagal dibuat) dites lewat failpoint buatan sendiri di `rakitra_core::failpoint`. Kegagalan yang **bisa** dipicu dengan nyata (tabel yang di-`DROP`, migrasi dengan SQL rusak, peer yang menutup koneksi) dites secara nyata, bukan dengan failpoint.
 
 - `failpoint::inject(nama, hasil, buat_error)` diletakkan di antara panggilan dan `?`-nya. Hasilnya adalah hasil asli, kecuali failpoint itu sedang dinyalakan; kalau menyala, hasilnya error dengan tipe asli operasi itu. Dengan begitu yang teruji adalah jalur `?` dan `map_err` yang sebenarnya.
-- Failpoint hanya bisa dinyalakan dengan feature `failpoints` (`rakitra-core`, `rakitra-db`, `rakitrad`), yang mati secara default. Tanpa feature, `inject` mengembalikan hasilnya apa adanya. Build release dengan feature ini ditolak `compile_error!`.
+- Failpoint hanya bisa dinyalakan dengan feature `failpoints` (`rakitra-core`, `rakitra-crypto`, `rakitra-db`, `rakitrad`), yang mati secara default. Tanpa feature, `inject` mengembalikan hasilnya apa adanya. Build release dengan feature ini ditolak `compile_error!`.
 - Test crate lain yang butuh data khusus dari `rakitra-db` memakai feature `testing`, yang juga hanya untuk build test dan ditolak `compile_error!` di build release. Isinya saat ini `Database::append_audit_at`, untuk membuat entri audit bertanggal lama atau di masa depan saat menguji retensi `rakitrad`. Feature ini hanya diaktifkan lewat `[dev-dependencies]`.
 - Failpoint berlaku global untuk satu proses. Karena itu test-nya berada di binary sendiri (`tests/failpoints.rs` per crate) dan setiap test memegang `failpoint::serial()`, sehingga tidak bisa saling mengganggu atau mengenai test lain.
 - Nama failpoint berbentuk `<crate>.<bagian>.<titik>`, misalnya `db.writer.wal` atau `rakitrad.sigterm`.

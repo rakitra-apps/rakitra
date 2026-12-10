@@ -1,0 +1,319 @@
+//! Master keys and the keyring of keys derived from them.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::num::NonZeroU32;
+
+use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305};
+use hkdf::Hkdf;
+use rakitra_core::failpoint;
+use secrecy::{ExposeSecret, SecretBox};
+use sha2::Sha256;
+use zeroize::Zeroizing;
+
+use crate::CryptoError;
+
+/// The length of a master key in bytes.
+pub const MASTER_KEY_LEN: usize = 32;
+
+/// The HKDF `info` for env var keys, also the start of their associated
+/// data: a key derived for one purpose is never used for another.
+pub(crate) const ENV_CONTEXT: &[u8] = b"rakitra env-var v1";
+
+/// The number of a master key: 1, 2, 3, … in the order they were made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct KeyId(NonZeroU32);
+
+impl KeyId {
+    /// The id `n`; there is no key 0.
+    #[must_use]
+    pub const fn new(n: u32) -> Option<Self> {
+        match NonZeroU32::new(n) {
+            Some(n) => Some(Self(n)),
+            None => None,
+        }
+    }
+
+    /// The number.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for KeyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A 32-byte master key and its id. The bytes are wiped when it is
+/// dropped, never cloned, and never shown by `Debug`.
+pub struct MasterKey {
+    id: KeyId,
+    bytes: SecretBox<[u8; MASTER_KEY_LEN]>,
+}
+
+impl MasterKey {
+    /// The key `bytes`, numbered `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::KeyLength`] unless `bytes` is exactly 32 bytes long,
+    /// and [`CryptoError::WeakKey`] when they are all zeros.
+    pub fn from_bytes(id: KeyId, bytes: &[u8]) -> Result<Self, CryptoError> {
+        let bytes: &[u8; MASTER_KEY_LEN] = bytes.try_into().map_err(|_| CryptoError::KeyLength)?;
+        if bytes.iter().all(|&byte| byte == 0) {
+            return Err(CryptoError::WeakKey);
+        }
+        Ok(Self {
+            id,
+            bytes: SecretBox::init_with_mut(|key: &mut [u8; MASTER_KEY_LEN]| {
+                key.copy_from_slice(bytes);
+            }),
+        })
+    }
+
+    /// A new key numbered `id`, from the system's random source.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::Random`] when the random source fails.
+    pub fn generate(id: KeyId) -> Result<Self, CryptoError> {
+        let mut bytes = Zeroizing::new([0_u8; MASTER_KEY_LEN]);
+        fill_random(bytes.as_mut_slice())?;
+        Self::from_bytes(id, bytes.as_slice())
+    }
+
+    /// The key's id.
+    #[must_use]
+    pub const fn id(&self) -> KeyId {
+        self.id
+    }
+
+    /// The key's bytes, for storing it where it belongs (a systemd
+    /// credential). Never log or send them.
+    #[must_use]
+    pub fn expose_secret(&self) -> &[u8; MASTER_KEY_LEN] {
+        self.bytes.expose_secret()
+    }
+
+    /// Writes the env var key into `okm`: HKDF-SHA256 of this key, without
+    /// salt, with [`ENV_CONTEXT`] as `info`. The caller owns the buffer, so
+    /// the key is never returned by value and left behind in a moved-from
+    /// slot.
+    fn derive_env_key(&self, okm: &mut [u8; MASTER_KEY_LEN]) -> Result<(), CryptoError> {
+        let derived =
+            Hkdf::<Sha256>::new(None, self.expose_secret()).expand(ENV_CONTEXT, okm.as_mut_slice());
+        failpoint::inject("crypto.derive", derived, || hkdf::InvalidLength)
+            .map_err(|_| CryptoError::Derive)
+    }
+
+    /// The env var cipher derived from this key, on the heap so moving it
+    /// moves a pointer, never a copy of the key. The cipher wipes its key
+    /// when dropped.
+    fn env_cipher(&self) -> Result<Box<XChaCha20Poly1305>, CryptoError> {
+        let mut okm = Zeroizing::new([0_u8; MASTER_KEY_LEN]);
+        self.derive_env_key(&mut okm)?;
+        // A view of `okm`, not a copy, so nothing is left unwiped.
+        let key: &Key = (&*okm).into();
+        Ok(Box::new(XChaCha20Poly1305::new(key)))
+    }
+}
+
+impl fmt::Debug for MasterKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MasterKey")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The keys `rakitrad` holds: one cipher per master key, derived for env
+/// vars. The newest key (highest id) is the active one: every new value is
+/// sealed with it. Not `Clone`, and `Debug` shows only ids.
+pub struct Keyring {
+    /// The newest key, kept apart so a keyring always has one.
+    active: (KeyId, Box<XChaCha20Poly1305>),
+    /// The older keys, still used to open what they sealed.
+    older: BTreeMap<KeyId, Box<XChaCha20Poly1305>>,
+}
+
+impl Keyring {
+    /// A keyring of `keys`, which are dropped (and so wiped) once the
+    /// ciphers are derived.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::NoKey`] for no keys, [`CryptoError::DuplicateKey`]
+    /// for two keys with one id, and [`CryptoError::Derive`].
+    pub fn new(keys: impl IntoIterator<Item = MasterKey>) -> Result<Self, CryptoError> {
+        let mut older = BTreeMap::new();
+        for key in keys {
+            let id = key.id();
+            if older.contains_key(&id) {
+                return Err(CryptoError::DuplicateKey { id });
+            }
+            older.insert(id, key.env_cipher()?);
+        }
+        let active = older.pop_last().ok_or(CryptoError::NoKey)?;
+        Ok(Self { active, older })
+    }
+
+    /// The key new values are sealed with: the highest id.
+    #[must_use]
+    pub const fn active(&self) -> KeyId {
+        self.active.0
+    }
+
+    /// Every key held, lowest id first.
+    pub fn ids(&self) -> impl Iterator<Item = KeyId> + '_ {
+        self.older
+            .keys()
+            .copied()
+            .chain(std::iter::once(self.active.0))
+    }
+
+    /// The active key and its env var cipher.
+    pub(crate) const fn active_env(&self) -> (KeyId, &XChaCha20Poly1305) {
+        (self.active.0, &*self.active.1)
+    }
+
+    /// The env var cipher of key `id`.
+    pub(crate) fn env(&self, id: KeyId) -> Result<&XChaCha20Poly1305, CryptoError> {
+        if id == self.active.0 {
+            return Ok(&*self.active.1);
+        }
+        self.older
+            .get(&id)
+            .map(Box::as_ref)
+            .ok_or(CryptoError::UnknownKey { id })
+    }
+}
+
+impl fmt::Debug for Keyring {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Keyring")
+            .field("ids", &self.ids().collect::<Vec<_>>())
+            .field("active", &self.active.0)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Fills `buffer` from the system's random source.
+pub(crate) fn fill_random(buffer: &mut [u8]) -> Result<(), CryptoError> {
+    let filled = getrandom::fill(buffer);
+    failpoint::inject("crypto.random", filled, || getrandom::Error::UNEXPECTED)
+        .map_err(CryptoError::Random)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn id(n: u32) -> KeyId {
+        KeyId::new(n).unwrap()
+    }
+
+    /// Bytes 1, 2, …, 32, numbered `n`.
+    pub(crate) fn counting(n: u32) -> MasterKey {
+        let bytes: Vec<u8> = (1..=32).collect();
+        MasterKey::from_bytes(id(n), &bytes).unwrap()
+    }
+
+    #[test]
+    fn key_ids_start_at_one() {
+        assert_eq!(KeyId::new(0), None);
+        assert_eq!(id(1).get(), 1);
+        assert_eq!(id(u32::MAX).get(), u32::MAX);
+        assert_eq!(id(7).to_string(), "7");
+        assert!(id(1) < id(2));
+    }
+
+    #[test]
+    fn a_master_key_is_exactly_32_bytes_not_all_zero() {
+        for len in [0, 1, 31, 33, 64] {
+            let error = MasterKey::from_bytes(id(1), &vec![7; len]).unwrap_err();
+            assert!(matches!(error, CryptoError::KeyLength), "{len}: {error:?}");
+        }
+        let error = MasterKey::from_bytes(id(1), &[0; 32]).unwrap_err();
+        assert!(matches!(error, CryptoError::WeakKey), "{error:?}");
+        let mut one = [0; 32];
+        one[31] = 1;
+        let key = MasterKey::from_bytes(id(3), &one).unwrap();
+        assert_eq!(key.expose_secret(), &one);
+        assert_eq!(key.id(), id(3));
+    }
+
+    #[test]
+    fn generated_keys_are_random() {
+        let a = MasterKey::generate(id(1)).unwrap();
+        let b = MasterKey::generate(id(2)).unwrap();
+
+        assert_ne!(a.expose_secret(), b.expose_secret());
+        assert_ne!(a.expose_secret(), &[0; 32]);
+        assert_eq!((a.id(), b.id()), (id(1), id(2)));
+    }
+
+    #[test]
+    fn the_env_key_is_hkdf_sha256_of_the_master_key() {
+        // Computed independently with Python's hmac and hashlib (RFC 5869,
+        // no salt, info "rakitra env-var v1").
+        let expected = "3cc9aa5a42f3d9b1f37c6166479196ff270db37d46878a8b68ce3a62cbd39592";
+
+        let mut key = [0_u8; MASTER_KEY_LEN];
+        counting(1).derive_env_key(&mut key).unwrap();
+
+        let hex = key.iter().fold(String::new(), |mut text, byte| {
+            std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}")).unwrap();
+            text
+        });
+        assert_eq!(hex, expected);
+    }
+
+    #[test]
+    fn debug_shows_ids_never_key_bytes() {
+        let key = counting(1);
+        assert_eq!(format!("{key:?}"), "MasterKey { id: KeyId(1), .. }");
+
+        let ring = Keyring::new([counting(2), counting(1)]).unwrap();
+        let shown = format!("{ring:?}");
+
+        assert_eq!(
+            shown,
+            "Keyring { ids: [KeyId(1), KeyId(2)], active: KeyId(2), .. }"
+        );
+    }
+
+    #[test]
+    fn a_keyring_needs_one_key_per_id() {
+        let error = Keyring::new([]).unwrap_err();
+        assert!(matches!(error, CryptoError::NoKey), "{error:?}");
+
+        let error = Keyring::new([counting(1), counting(2), counting(1)]).unwrap_err();
+        assert!(
+            matches!(error, CryptoError::DuplicateKey { id: found } if found == id(1)),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn the_newest_key_is_active_in_any_order() {
+        let ring = Keyring::new([counting(3), counting(9), counting(1)]).unwrap();
+
+        assert_eq!(ring.active(), id(9));
+        assert_eq!(ring.ids().collect::<Vec<_>>(), [id(1), id(3), id(9)]);
+        assert!(ring.env(id(3)).is_ok());
+        assert!(ring.env(id(9)).is_ok());
+        assert!(matches!(
+            ring.env(id(2)),
+            Err(CryptoError::UnknownKey { id: found }) if found == id(2)
+        ));
+
+        let single = Keyring::new([counting(4)]).unwrap();
+        assert_eq!(single.active(), id(4));
+        assert_eq!(single.ids().collect::<Vec<_>>(), [id(4)]);
+        assert_eq!(single.active_env().0, id(4));
+    }
+}

@@ -4,6 +4,7 @@
 - **Tanggal**: 2026-12-11
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-11, termasuk keenam dependensi langsung dan angka default (64 KiB, 256 variabel per app, `RESTRICT`)
+- **Amandemen**: disetujui owner, 2026-12-11, setelah langkah 1.4a dibangun (PR #34). Lihat [Amandemen 2026-12-11](#amandemen-2026-12-11).
 
 ## Konteks
 
@@ -139,3 +140,14 @@ Semuanya berlisensi MIT atau Apache-2.0, dan tanpa versi ganda dengan isi `Cargo
   - CHANGELOG, setelah 1.4b.
 - Perkiraan binary `rakitrad` bertambah sekitar 50–100 KiB. Angka ini diukur di 1.4a.
 - Mengganti algoritma atau bentuk ciphertext di kemudian hari berarti versi format baru (`0x02`) dan enkripsi ulang lewat mekanisme rotasi yang sama.
+
+## Amandemen 2026-12-11
+
+Membangun dan me-review langkah 1.4a (PR #34) memperlihatkan bahwa jenis error untuk header yang diubah lebih rinci daripada teks di atas. Owner menyetujui perubahan ini. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda.
+
+1. **Header yang diubah tidak pernah terbuka, tetapi jenis error-nya tergantung apa yang berubah:**
+   - versi bukan `0x01`, atau key id 0: `Malformed`;
+   - key id yang tidak dimuat: `UnknownKey { id }`;
+   - key id lain yang dimuat: `Tampered`, karena header ikut di AAD.
+2. **Ukuran dicek sebelum key dicari.** Byte yang tidak mungkin berupa nilai tersegel (lebih pendek dari 45 byte atau lebih panjang dari 65.581 byte) adalah `Malformed`, key apa pun yang disebut header-nya. Jadi `UnknownKey` hanya muncul untuk nilai yang ukurannya masuk akal, dan pemanggil bisa membacanya sebagai "key ini perlu dimuat", bukan "data rusak".
+3. **Penghapusan key dari memori bersifat *best effort*.** Key turunan dibuat langsung di buffer milik pemanggil dan cipher disimpan di heap, sehingga memindahkannya tidak meninggalkan salinan key. Salinan yang dibuat compiler di stack tetap tidak bisa dihapus dengan Rust yang aman.

@@ -44,7 +44,9 @@ RBAC: `owner`, `admin`, `developer`, `viewer`, dengan scope per project/environm
 
 ## Secrets
 
-- Environment variable & kredensial dienkripsi at-rest (XChaCha20-Poly1305). Master key ada di `/etc/rakitra/master.key` (0600, owner root, dibaca helper) atau `systemd-creds` / TPM2 bila tersedia.
+- Environment variable & kredensial dienkripsi at-rest dengan XChaCha20-Poly1305 di crate `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryption.md)). Setiap nilai terikat ke app dan nama variabelnya lewat AAD, jadi nilai yang dipindah ke app atau nama lain tidak bisa dibuka.
+- Master key (32 byte acak) diberikan ke `rakitrad` sebagai systemd credential (`LoadCredentialEncrypted`): at-rest terenkripsi ke TPM2 kalau ada, atau ke host key milik root, dan user `rakitrad` tidak bisa membaca sumbernya di disk. Key per tujuan diturunkan dengan HKDF-SHA256. Setiap ciphertext menyimpan id key-nya, sehingga key bisa dirotasi tanpa membuat nilai lama tak terbaca. Cara memuat key di OpenRC diputuskan di M9.
+- Batas perlindungannya: file database dan salinannya yang bocor tanpa key tetap aman, tetapi eksekusi kode di dalam `rakitrad` dan root di server bisa membaca secret, karena `rakitrad` memegang key di memori. Kehilangan key berarti secret hilang, jadi salinan key disimpan terpisah dari backup database.
 - Secrets tidak pernah ditampilkan ulang secara utuh di UI tanpa re-auth.
 - Secret disuntikkan ke aplikasi native lewat `LoadCredential`/env file 0600 milik user app, bukan lewat argumen command line.
 - Di dalam kode, secret selalu dibungkus `secrecy::SecretString` agar tidak bisa ter-log atau ter-`Debug` secara tidak sengaja.

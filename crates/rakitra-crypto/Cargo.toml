@@ -1,0 +1,30 @@
+[package]
+name = "rakitra-crypto"
+description = "Rakitra's secret encryption: XChaCha20-Poly1305 env vars bound to their app and name (ADR 0008)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+rakitra-core.workspace = true
+secrecy.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[features]
+# Failpoints on the random source, key derivation and encryption, for the
+# tests in tests/failpoints.rs (docs/dev/testing.md). Never in a release build.
+failpoints = ["rakitra-core/failpoints"]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
