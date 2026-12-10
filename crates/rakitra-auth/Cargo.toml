@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 argon2.workspace = true
+# Only for its zeroize feature: Argon2id's Blake2b state is wiped on drop.
+blake2.workspace = true
 ctutils.workspace = true
 getrandom.workspace = true
 hmac.workspace = true

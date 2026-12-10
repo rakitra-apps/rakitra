@@ -23,10 +23,12 @@ zeroize = { version = "1.9", default-features = false, features = ["std"] }
 # Passwords, TOTP and recovery codes in rakitra-auth (step 2.1, approved by
 # the owner 2026-12-11): Argon2id without the PHC string support, HMAC-SHA1
 # for RFC 6238, and constant-time comparison from RustCrypto.
+# blake2 is argon2's own, listed to wipe its state too.
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 ctutils = { version = "0.4", default-features = false }
-hmac = { version = "0.13", default-features = false }
-sha1 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
+sha1 = { version = "0.11", default-features = false, features = ["zeroize"] }
 # HTTP routing for rakitrad's API, without macros or extractors it does not use.
 axum = { version = "0.8", default-features = false }
 # The builder API only: clap_derive needs syn 3 (see thiserror below).

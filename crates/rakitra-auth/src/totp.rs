@@ -12,7 +12,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rakitra_core::failpoint;
 use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox, SecretString};
 use sha1::Sha1;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::AuthError;
 use crate::base32::{RFC4648, encode};
@@ -161,7 +161,9 @@ fn hotp(key: &[u8], counter: u64) -> Result<Zeroizing<[u8; TOTP_DIGITS]>, AuthEr
     let mut mac = failpoint::inject("auth.hmac", mac, || hmac::digest::InvalidLength)
         .map_err(|_| AuthError::Hmac)?;
     mac.update(&counter.to_be_bytes());
-    let digest = mac.finalize().into_bytes();
+    let mut output = mac.finalize().into_bytes();
+    let digest = Zeroizing::new(<[u8; 20]>::from(output));
+    output.as_mut_slice().zeroize();
     // Dynamic truncation: the low four bits of the last byte pick where the
     // four bytes start, at most 15 of 20, and the top bit is dropped.
     let offset = usize::from(digest.last().copied().unwrap_or_default() & 0x0f);

@@ -8,9 +8,10 @@
 //! Rakitra can never make a verification take more memory or time.
 
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, Block, Params, Version};
 use ctutils::CtEq;
 use rakitra_core::failpoint;
 use secrecy::{ExposeSecret, SecretString};
@@ -62,14 +63,15 @@ impl NewPassword {
     /// [`AuthError::PasswordTooShort`] or [`AuthError::PasswordTooLong`].
     pub fn new(password: SecretString) -> Result<Self, AuthError> {
         let text = password.expose_secret();
-        if text.chars().count() < MIN_PASSWORD_LEN {
-            return Err(AuthError::PasswordTooShort {
-                min: MIN_PASSWORD_LEN,
-            });
-        }
+        // The bound first: an overlong input is not walked through.
         if text.len() > MAX_PASSWORD_LEN {
             return Err(AuthError::PasswordTooLong {
                 max: MAX_PASSWORD_LEN,
+            });
+        }
+        if text.chars().count() < MIN_PASSWORD_LEN {
+            return Err(AuthError::PasswordTooShort {
+                min: MIN_PASSWORD_LEN,
             });
         }
         Ok(Self(password))
@@ -157,13 +159,48 @@ impl PasswordHash {
 /// its 12 MiB are taken once however many sign-ins arrive together.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+/// The most calls waiting for or running Argon2id; more are turned away
+/// with [`AuthError::Busy`], so the queue for it never grows unbounded.
+const MAX_WAITING: usize = 8;
+
+/// Calls waiting for or running Argon2id now.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// A place among the calls waiting for Argon2id, given back on drop.
+struct Place<'a>(&'a AtomicUsize);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// A place among at most `max` in `waiting`.
+fn admit(waiting: &AtomicUsize, max: usize) -> Result<Place<'_>, AuthError> {
+    let before = waiting.fetch_add(1, Ordering::AcqRel);
+    // Taken first, so a refused call gives its place back too.
+    let place = Place(waiting);
+    if before >= max {
+        return Err(AuthError::Busy);
+    }
+    Ok(place)
+}
+
 /// Argon2id with version 1's parameters, into `tag`, one call at a time.
+/// Its 12 MiB of working memory are allocated here and wiped on drop, so
+/// no block derived from the password is left in freed memory.
 fn argon2id(password: &[u8], salt: &[u8], tag: &mut [u8]) -> Result<(), AuthError> {
+    let _place = admit(&WAITING, MAX_WAITING)?;
     // A panic while hashing leaves nothing half done to protect.
     let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let hashed = Params::new(M_COST_KIB, T_COST, P_COST, Some(TAG_LEN)).and_then(|params| {
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(password, salt, tag)
+        let mut blocks = Zeroizing::new(vec![Block::default(); params.block_count()]);
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into_with_memory(
+            password,
+            salt,
+            tag,
+            blocks.as_mut_slice(),
+        )
     });
     failpoint::inject("auth.hash", hashed, || argon2::Error::OutOfMemory).map_err(AuthError::Hash)
 }
@@ -306,6 +343,23 @@ mod tests {
 
         assert!(hash.verify(&secret(&"x".repeat(1024))).unwrap());
         assert!(!hash.verify(&secret(&"x".repeat(1025))).unwrap());
+    }
+
+    #[test]
+    fn only_so_many_calls_wait_for_argon2id() {
+        let waiting = AtomicUsize::new(0);
+
+        let mut places: Vec<Place<'_>> = (0..3).map(|_| admit(&waiting, 3).unwrap()).collect();
+        let refused = admit(&waiting, 3);
+
+        assert!(matches!(refused, Err(AuthError::Busy)));
+        // The refused call gave its place back; a freed place is taken again.
+        assert_eq!(waiting.load(Ordering::Acquire), 3);
+        places.pop();
+        assert_eq!(waiting.load(Ordering::Acquire), 2);
+        assert!(admit(&waiting, 3).is_ok());
+        drop(places);
+        assert_eq!(waiting.load(Ordering::Acquire), 0);
     }
 
     #[test]

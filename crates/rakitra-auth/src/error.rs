@@ -35,6 +35,9 @@ pub enum AuthError {
     /// HMAC refused its key.
     #[error("computing a TOTP code failed")]
     Hmac,
+    /// Too many calls are already waiting to check a password.
+    #[error("too many passwords are being checked; try again shortly")]
+    Busy,
     /// The system's random source failed.
     #[error("the system's random source failed")]
     Random(#[source] getrandom::Error),
@@ -70,6 +73,10 @@ mod tests {
                 "a TOTP secret is exactly 20 bytes",
             ),
             (AuthError::Hmac, "computing a TOTP code failed"),
+            (
+                AuthError::Busy,
+                "too many passwords are being checked; try again shortly",
+            ),
             (
                 AuthError::Random(getrandom::Error::UNEXPECTED),
                 "the system's random source failed",
