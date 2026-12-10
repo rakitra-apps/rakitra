@@ -433,12 +433,14 @@ fn serve_helper_runs_the_helper_code() {
 }
 
 #[test]
-fn real_rakitrad_within_a_roomy_budget_passes_with_no_size_budget() {
+fn real_rakitrad_within_a_roomy_budget_passes() {
     let result = run(&[
         "rakitrad",
         "--patience-ms",
         PATIENCE_MS,
         "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
         ROOMY,
         TOOL,
         "serve-rakitrad",
@@ -453,7 +455,7 @@ fn real_rakitrad_within_a_roomy_budget_passes_with_no_size_budget() {
     assert!(
         result
             .stdout
-            .contains(&format!("  binary size {:>8}       -\n", fixture_kib())),
+            .contains(&format!("  binary size {:>8} {ROOMY:>7}\n", fixture_kib())),
         "{}",
         result.stdout
     );
@@ -470,7 +472,7 @@ fn real_rakitrad_within_a_roomy_budget_passes_with_no_size_budget() {
 }
 
 #[test]
-fn rakitrad_size_is_checked_once_a_budget_is_given() {
+fn rakitrad_over_its_size_budget_fails() {
     let below = (fixture_kib() - 1).to_string();
 
     let result = run(&[
@@ -497,7 +499,7 @@ fn rakitrad_size_is_checked_once_a_budget_is_given() {
 }
 
 #[test]
-fn rakitrad_rss_budget_defaults_to_25_mib() {
+fn rakitrad_default_budgets_are_25_and_4_mib() {
     let result = run(&["rakitrad", "--help"]);
 
     assert_eq!(result.code, Some(0));
@@ -507,7 +509,28 @@ fn rakitrad_rss_budget_defaults_to_25_mib() {
         result.stdout
     );
     assert!(
-        result.stdout.contains("none is set yet"),
+        result.stdout.contains("[default: 4096]"),
+        "{}",
+        result.stdout
+    );
+
+    // A debug build of the fixture is far larger than 4 MiB.
+    let result = run(&[
+        "rakitrad",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.ends_with(&format!(
+            "over budget: binary size {} KiB > 4096 KiB\n",
+            fixture_kib()
+        )),
         "{}",
         result.stdout
     );

@@ -4,8 +4,6 @@
 //! For `rakitra-helper` and `rakitrad` it measures the binary's size, the
 //! RSS once the process listens (idle), and the peak RSS after a burst of
 //! requests from many clients at once, including requests it must refuse.
-//! `rakitrad` has no size budget yet (docs/02-runtime.md), so its size is
-//! reported but not checked unless `--max-size-kib` is given.
 //!
 //! `rakitra-budget serve-helper <args>` and `serve-rakitrad <args>` run the
 //! binaries' own code. They exist so this crate's tests can measure real
@@ -35,6 +33,9 @@ const HELPER_MAX_SIZE_KIB: &str = "2048";
 /// `rakitrad`'s RSS budget in KiB, idle and under load: 25 MiB.
 const RAKITRAD_MAX_RSS_KIB: &str = "25600";
 
+/// `rakitrad`'s binary size budget in KiB: 4 MiB.
+const RAKITRAD_MAX_SIZE_KIB: &str = "4096";
+
 /// How long the measured process may take to start or to answer.
 const DEFAULT_PATIENCE_MS: &str = "10000";
 
@@ -48,8 +49,7 @@ const SERVE_RAKITRAD: &str = "serve-rakitrad";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Budget {
     max_rss_kib: u64,
-    /// `None` while the binary has no size budget: reported, not checked.
-    max_size_kib: Option<u64>,
+    max_size_kib: u64,
 }
 
 /// A binary this tool measures.
@@ -76,23 +76,22 @@ fn command() -> Command {
             "helper",
             "Measures rakitra-helper: binary size, idle RSS and peak RSS under load",
             HELPER_MAX_RSS_KIB,
-            Some(HELPER_MAX_SIZE_KIB),
+            HELPER_MAX_SIZE_KIB,
         ))
         .subcommand(target(
             "rakitrad",
             "Measures rakitrad: binary size, idle RSS and peak RSS under load",
             RAKITRAD_MAX_RSS_KIB,
-            None,
+            RAKITRAD_MAX_SIZE_KIB,
         ))
 }
 
-/// The subcommand for one binary, with its default budgets. Without a
-/// default size budget, the size is only checked when one is given.
+/// The subcommand for one binary, with its default budgets.
 fn target(
     name: &'static str,
     about: &'static str,
     rss: &'static str,
-    size: Option<&'static str>,
+    size: &'static str,
 ) -> Command {
     let kib = |name: &'static str, help: &'static str| {
         Arg::new(name)
@@ -101,15 +100,10 @@ fn target(
             .help(help)
             .value_parser(value_parser!(u64).range(1..))
     };
-    let size_arg = kib("max-size-kib", "binary size budget");
-    let size_arg = match size {
-        Some(default) => size_arg.default_value(default),
-        None => size_arg.help("binary size budget; none is set yet, so the size is only reported"),
-    };
     Command::new(name)
         .about(about)
         .arg(kib("max-rss-kib", "RSS budget, idle and under load").default_value(rss))
-        .arg(size_arg)
+        .arg(kib("max-size-kib", "binary size budget").default_value(size))
         .arg(
             Arg::new("patience-ms")
                 .long("patience-ms")
@@ -208,11 +202,11 @@ where
 }
 
 fn settings(sub: &ArgMatches) -> (Budget, Duration) {
-    // clap guarantees the RSS budget and the patience: each has a default.
+    // clap guarantees both budgets and the patience: each has a default.
     let get = |name: &str| sub.get_one::<u64>(name).copied();
     let budget = Budget {
         max_rss_kib: get("max-rss-kib").unwrap_or(1),
-        max_size_kib: get("max-size-kib"),
+        max_size_kib: get("max-size-kib").unwrap_or(1),
     };
     (
         budget,
@@ -224,11 +218,10 @@ fn settings(sub: &ArgMatches) -> (Budget, Duration) {
 fn violations(measurement: &Measurement, budget: Budget) -> Vec<String> {
     [
         ("binary size", measurement.size_kib, budget.max_size_kib),
-        ("idle RSS", measurement.idle_kib, Some(budget.max_rss_kib)),
-        ("peak RSS", measurement.peak_kib, Some(budget.max_rss_kib)),
+        ("idle RSS", measurement.idle_kib, budget.max_rss_kib),
+        ("peak RSS", measurement.peak_kib, budget.max_rss_kib),
     ]
     .into_iter()
-    .filter_map(|(name, used, max)| Some((name, used, max?)))
     .filter(|&(_, used, max)| used > max)
     .map(|(name, used, max)| format!("{name} {used} KiB > {max} KiB"))
     .collect()
@@ -247,9 +240,6 @@ fn report(
         format!("over budget: {}", over.join("; "))
     };
     let load = measurement.load;
-    let size_budget = budget
-        .max_size_kib
-        .map_or_else(|| "-".to_owned(), |max| max.to_string());
     let text = format!(
         "{:<20}used  budget (KiB)\n\
          \x20 binary size {:>8} {:>7}\n\
@@ -259,7 +249,7 @@ fn report(
          {verdict}\n",
         target.name(),
         measurement.size_kib,
-        size_budget,
+        budget.max_size_kib,
         measurement.idle_kib,
         budget.max_rss_kib,
         measurement.peak_kib,
