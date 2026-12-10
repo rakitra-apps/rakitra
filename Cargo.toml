@@ -21,6 +21,7 @@ rakitra-core = { path = "crates/rakitra-core" }
 rakitra-db = { path = "crates/rakitra-db" }
 rakitra-helper = { path = "bins/rakitra-helper" }
 rakitra-ipc = { path = "crates/rakitra-ipc" }
+rakitra-testkit = { path = "crates/rakitra-testkit" }
 rakitrad = { path = "bins/rakitrad" }
 # SQLite with the library bundled, so its version is pinned by Cargo.lock
 # (ADR 0003). No statement cache: fewer dependencies.

@@ -41,6 +41,17 @@ confidence-threshold = 0.93
 # The allow list is policy, wider than what today's dependencies use.
 unused-allowed-license = "allow"
 
+# libfuzzer-sys, used only by the fuzz/ workspace, declares
+# "(MIT OR Apache-2.0) AND NCSA": NCSA for the libFuzzer sources it bundles.
+# In 0.4.13 every one of those 55 files is in fact headed
+# "SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception" (LLVM relicensed);
+# both licences are permissive and compatible with AGPL-3.0, and the fuzz
+# binaries are never shipped (ADR 0005). Pinned to the version checked, so
+# an upgrade is checked again; `bans` keeps the crate out of every other graph.
+exceptions = [
+    { crate = "libfuzzer-sys@0.4.13", allow = ["NCSA"] },
+]
+
 [licenses.private]
 # Workspace crates are not published; they are checked against `allow` above.
 ignore = false
@@ -57,6 +68,8 @@ deny = [
     { crate = "openssl", reason = "use rustls" },
     { crate = "openssl-sys", reason = "use rustls" },
     { crate = "native-tls", reason = "use rustls" },
+    # Only the fuzz targets may link libFuzzer (see the licence exception).
+    { crate = "libfuzzer-sys", wrappers = ["rakitra-fuzz"], reason = "fuzz/ only" },
 ]
 skip = []
 

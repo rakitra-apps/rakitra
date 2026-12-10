@@ -2,53 +2,34 @@
 
 #[cfg(test)]
 mod support {
-    use std::fs::{self, Permissions};
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::os::unix::fs::PermissionsExt;
+    use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
-    use std::process::{Child, Command, ExitStatus, Stdio};
-    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-    use std::time::Duration;
+    use std::process::{Command, Stdio};
 
-    /// How long a test waits for rakitrad to log a line, answer or exit.
-    const PATIENCE: Duration = Duration::from_secs(10);
+    use rakitra_testkit::process::Process;
+    use rakitra_testkit::{PATIENCE, PrivateDir, private_dir};
 
     /// The connections rakitrad serves at once.
     const MAX_CONNECTIONS: usize = 64;
 
-    /// A running rakitrad. Dropping it kills the process, so a failed test
-    /// leaves nothing behind.
+    /// A running rakitrad. Dropping it kills the process first, then
+    /// removes its private parent directory, if it has one.
     pub(crate) struct Rakitrad {
-        child: Child,
-        lines: Option<Receiver<String>>,
-        /// Disconnects when the thread that forwards the log ends, which
-        /// it does once nobody reads.
-        reader_done: Receiver<()>,
+        pub(crate) process: Process,
         pub(crate) socket: PathBuf,
         pub(crate) data: PathBuf,
-        _parent: Option<tempfile::TempDir>,
+        _parent: Option<PrivateDir>,
     }
 
     impl Rakitrad {
-        /// Sends a signal by name with the system's `kill`.
-        pub(crate) fn signal(&self, name: &str) {
-            let status = Command::new("kill")
-                .args([format!("-{name}"), self.child.id().to_string()])
-                .status()
-                .unwrap();
-            assert!(status.success());
-        }
-
         /// Closes rakitrad's stderr pipe: stops reading the log, makes
-        /// rakitrad log one line (a connection over its cap), and waits for
-        /// the forwarding thread to end on it.
+        /// rakitrad log one line, and waits for the log to close on it.
         pub(crate) fn close_the_log(&mut self) {
-            self.lines = None;
+            self.process.stop_reading_the_log();
             self.log_a_line();
-            assert_eq!(
-                self.reader_done.recv_timeout(PATIENCE),
-                Err(RecvTimeoutError::Disconnected),
+            assert!(
+                self.process.wait_for_the_log_to_close(PATIENCE),
                 "the log was not closed"
             );
         }
@@ -67,51 +48,6 @@ mod support {
             assert_eq!(nothing, b"");
             drop(held);
         }
-
-        /// Waits up to the patience for rakitrad to exit.
-        pub(crate) fn exit_status(&mut self) -> ExitStatus {
-            let pid = self.child.id().to_string();
-            let child = &mut self.child;
-            std::thread::scope(|scope| {
-                let (send, exited) = mpsc::channel();
-                scope.spawn(move || send.send(child.wait().unwrap()));
-                exited.recv_timeout(PATIENCE).unwrap_or_else(|_| {
-                    // Unblocks the waiting thread before failing.
-                    let _ = Command::new("kill").args(["-KILL", &pid]).status();
-                    panic!("rakitrad did not exit");
-                })
-            })
-        }
-
-        /// Waits for rakitrad to exit and returns its status and the rest
-        /// of its log.
-        pub(crate) fn finish(&mut self) -> (ExitStatus, String) {
-            let mut log = String::new();
-            let lines = self.lines.as_ref().unwrap();
-            loop {
-                match lines.recv_timeout(PATIENCE) {
-                    Ok(line) => log.push_str(&line),
-                    Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => panic!("rakitrad did not exit: {log}"),
-                }
-            }
-            (self.child.wait().unwrap(), log)
-        }
-    }
-
-    impl Drop for Rakitrad {
-        fn drop(&mut self) {
-            // Fails only when rakitrad has exited already, which is fine.
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-
-    /// A private parent directory.
-    pub(crate) fn parent() -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
-        dir
     }
 
     pub(crate) fn command(args: &[String]) -> Command {
@@ -133,50 +69,20 @@ mod support {
 
     /// Starts rakitrad in a fresh parent and returns once it listens.
     pub(crate) fn start() -> Rakitrad {
-        let parent = parent();
+        let parent = private_dir().unwrap();
         let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
         start_in(&data, &socket, Some(parent))
     }
 
     /// Starts rakitrad with these directories and returns once it listens.
-    pub(crate) fn start_in(
-        data: &Path,
-        socket_dir: &Path,
-        parent: Option<tempfile::TempDir>,
-    ) -> Rakitrad {
-        let mut child = command(&dirs(data, socket_dir)).spawn().unwrap();
-        let stderr = BufReader::new(child.stderr.take().unwrap());
-        // A thread forwards the log, so waiting for a line can time out.
-        let (send, lines) = mpsc::channel();
-        let (done, reader_done) = mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            // Dropped when the thread ends, which the receiver sees.
-            let _done = done;
-            for line in stderr.lines() {
-                let Ok(line) = line else { break };
-                if send.send(line + "\n").is_err() {
-                    break;
-                }
-            }
-        });
-        let rakitrad = Rakitrad {
-            child,
-            lines: Some(lines),
-            reader_done,
+    pub(crate) fn start_in(data: &Path, socket_dir: &Path, parent: Option<PrivateDir>) -> Rakitrad {
+        let process = Process::spawn(&mut command(&dirs(data, socket_dir))).unwrap();
+        process.wait_for("rakitrad listening", PATIENCE).unwrap();
+        Rakitrad {
+            process,
             socket: socket_dir.join("api.sock"),
             data: data.to_owned(),
             _parent: parent,
-        };
-        loop {
-            let line = rakitrad
-                .lines
-                .as_ref()
-                .unwrap()
-                .recv_timeout(PATIENCE)
-                .expect("rakitrad exited or stalled before listening");
-            if line.contains("rakitrad listening") {
-                return rakitrad;
-            }
         }
     }
 
@@ -194,7 +100,8 @@ mod support {
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-use support::{command, dirs, get, parent, start, start_in};
+use rakitra_testkit::{PATIENCE, private_dir};
+use support::{command, dirs, get, start, start_in};
 
 #[test]
 fn rakitrad_answers_and_stops_cleanly_on_sigterm() {
@@ -209,8 +116,8 @@ fn rakitrad_answers_and_stops_cleanly_on_sigterm() {
         std::fs::metadata(&rakitrad.socket).unwrap().mode() & 0o7777,
         0o600
     );
-    rakitrad.signal("TERM");
-    let (exit, log) = rakitrad.finish();
+    rakitrad.process.signal("TERM").unwrap();
+    let (exit, log) = rakitrad.process.finish(PATIENCE).unwrap();
 
     assert!(exit.success(), "{exit}: {log}");
     assert!(!rakitrad.socket.exists(), "the socket must be removed");
@@ -224,8 +131,8 @@ fn rakitrad_answers_and_stops_cleanly_on_sigterm() {
 fn rakitrad_stops_cleanly_on_sigint() {
     let mut rakitrad = start();
 
-    rakitrad.signal("INT");
-    let (exit, log) = rakitrad.finish();
+    rakitrad.process.signal("INT").unwrap();
+    let (exit, log) = rakitrad.process.finish(PATIENCE).unwrap();
 
     assert!(exit.success(), "{exit}: {log}");
     assert!(!rakitrad.socket.exists());
@@ -242,8 +149,8 @@ fn rakitrad_keeps_working_when_nothing_reads_its_log() {
     assert_eq!(get(&rakitrad.socket, "/v1/health").0, "HTTP/1.1 200 OK");
     // Stopping logs several lines into the closed pipe; rakitrad must still
     // stop cleanly and remove its socket.
-    rakitrad.signal("TERM");
-    let exit = rakitrad.exit_status();
+    rakitrad.process.signal("TERM").unwrap();
+    let exit = rakitrad.process.exit_status(PATIENCE).unwrap().unwrap();
 
     assert!(exit.success(), "{exit}");
     assert!(!rakitrad.socket.exists());
@@ -251,7 +158,7 @@ fn rakitrad_keeps_working_when_nothing_reads_its_log() {
 
 #[test]
 fn an_open_socket_directory_fails_with_status_1() {
-    let parent = parent();
+    let parent = private_dir().unwrap();
     let socket = parent.path().join("rakitrad");
     std::fs::create_dir(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -271,7 +178,7 @@ fn an_open_socket_directory_fails_with_status_1() {
 #[test]
 fn a_second_rakitrad_fails_and_leaves_the_first_alone() {
     let mut first = start();
-    let other = parent();
+    let other = private_dir().unwrap();
 
     // The same database: refused by the data directory's lock.
     let same_data = command(&dirs(&first.data, &other.path().join("rakitrad")))
@@ -294,20 +201,20 @@ fn a_second_rakitrad_fails_and_leaves_the_first_alone() {
         assert!(log.contains(expected), "{log}");
     }
     assert_eq!(get(&first.socket, "/v1/health").0, "HTTP/1.1 200 OK");
-    first.signal("TERM");
-    let (exit, log) = first.finish();
+    first.process.signal("TERM").unwrap();
+    let (exit, log) = first.process.finish(PATIENCE).unwrap();
     assert!(exit.success(), "{exit}: {log}");
 }
 
 #[test]
 fn a_restart_reuses_the_database_and_the_directories() {
-    let parent = parent();
+    let parent = private_dir().unwrap();
     let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
     for _ in 0..2 {
         let mut rakitrad = start_in(&data, &socket, None);
         assert_eq!(get(&rakitrad.socket, "/v1/health").0, "HTTP/1.1 200 OK");
-        rakitrad.signal("TERM");
-        let (exit, log) = rakitrad.finish();
+        rakitrad.process.signal("TERM").unwrap();
+        let (exit, log) = rakitrad.process.finish(PATIENCE).unwrap();
         assert!(exit.success(), "{exit}: {log}");
     }
 }

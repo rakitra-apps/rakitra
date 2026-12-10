@@ -15,9 +15,16 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = { version = "0.4", default-features = false, features = ["link_libfuzzer"] }
+rakitra-api = { path = "../crates/rakitra-api" }
+rakitra-core = { path = "../crates/rakitra-core" }
+rakitra-db = { path = "../crates/rakitra-db" }
 rakitra-ipc = { path = "../crates/rakitra-ipc" }
+rakitra-testkit = { path = "../crates/rakitra-testkit" }
+# Its hidden entry points, built only for fuzzing (ADR 0005).
+rakitrad = { path = "../bins/rakitrad", features = ["fuzzing"] }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
-tokio = { version = "1.50", default-features = false, features = ["rt"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+tokio = { version = "1.50", default-features = false, features = ["net", "rt", "time"] }
 
 [[bin]]
 name = "ipc_envelope"
@@ -36,6 +43,41 @@ bench = false
 [[bin]]
 name = "helper_request"
 path = "fuzz_targets/helper_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_id"
+path = "fuzz_targets/core_id.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "db_setting_key"
+path = "fuzz_targets/db_setting_key.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "db_audit_event"
+path = "fuzz_targets/db_audit_event.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_request"
+path = "fuzz_targets/api_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_answer"
+path = "fuzz_targets/api_answer.rs"
 test = false
 doc = false
 bench = false

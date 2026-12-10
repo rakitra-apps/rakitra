@@ -62,15 +62,27 @@ Target fuzz wajib untuk setiap parser input yang tidak dipercaya:
 
 Korpus disimpan di repo. Setiap crash yang ditemukan diubah menjadi test regresi biasa sebelum diperbaiki.
 
-Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal di `fuzz/rust-toolchain.toml`. Untuk menjalankan satu target selama 5 menit tanpa menambah file ke korpus di repo:
+Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal di `fuzz/rust-toolchain.toml` ([ADR 0005](../adr/0005-fuzzing-harness.md)):
+
+| Target | Yang di-parse |
+|---|---|
+| `ipc_envelope`, `ipc_frame` | payload dan aliran frame IPC |
+| `helper_request` | request ke `rakitra-helper` (hanya allowlist yang lolos) |
+| `core_id` | ID domain (`RequestId`, `AuditEventId`) |
+| `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
+| `api_answer` | jawaban API, seperti dibaca client |
+| `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |
+
+Butuh `cargo-fuzz` dan nightly di atas. Debug assertions wajib menyala (`--debug-assertions`), karena feature `fuzzing` milik `rakitrad` menolak build tanpanya. Resepnya:
 
 ```sh
-cd fuzz
-mkdir -p /tmp/corpus-<target>
-cargo fuzz run <target> /tmp/corpus-<target> corpus/<target> -- -max_total_time=300
+just fuzz-build                 # build semua target
+just fuzz <target> [detik]      # satu target, default 300 detik
 ```
 
-Korpus di repo hanya berisi seed pilihan. Input baru yang menarik ditambahkan dengan sengaja, bukan semua hasil run.
+Input baru masuk ke `target/fuzz-corpus/<target>`, sehingga korpus di repo hanya berisi seed pilihan. Input yang menarik ditambahkan dengan sengaja, bukan semua hasil run.
+
+Di CI (job `fuzz`), setiap PR mem-build semua target. Sebuah target dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`, dan 1 jam setiap malam. Jadwal GitHub berjalan di branch default (`main`), jadi run malam aktif setelah rilis pertama. Run malam yang sama menjalankan proptest dengan 100 000 kasus (`PROPTEST_CASES`).
 
 ### Determinisme
 
@@ -96,7 +108,10 @@ Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi 
 - Pola Arrange–Act–Assert, satu perilaku per test.
 - Assertion membandingkan dengan nilai yang diketahui secara independen, bukan hasil memanggil kode yang sama.
 - Assertion error memeriksa **varian** error-nya, bukan hanya `is_err()`.
-- Fixture, fake, dan generator proptest bersama ada di `rakitra-testkit` (dev-dependency saja).
+- Fixture, fake, dan generator proptest bersama ada di `rakitra-testkit`. Crate ini hanya boleh menjadi dev-dependency; `just deny` gagal bila ada crate yang membutuhkannya untuk build. Isinya:
+  - `PATIENCE`, `private_dir()` (direktori temp `0700` beserta uid/gid-nya), `own_uid()`;
+  - `process::Process`: menjalankan binary dan membaca log-nya dengan tenggat, mengirim sinyal, menunggu exit, dan menguji log yang tidak lagi dibaca;
+  - `strategy::WEIRD`, `weird_text()`, dan `around(batas)`: sampel dan generator dari katalog kasus aneh, serta teks yang panjangnya tepat di batas byte ±1.
 
 ## Katalog kasus aneh
 

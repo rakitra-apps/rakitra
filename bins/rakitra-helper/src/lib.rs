@@ -331,15 +331,12 @@ mod tests {
         }
     }
 
-    fn private_parent() -> (tempfile::TempDir, Config) {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        let parent = tempfile::tempdir().unwrap();
-        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        let meta = std::fs::metadata(parent.path()).unwrap();
+    fn private_parent() -> (rakitra_testkit::PrivateDir, Config) {
+        let parent = rakitra_testkit::private_dir().unwrap();
         let config = Config {
             socket_dir: SocketDir::new(&parent.path().join("helper")).unwrap(),
-            allowed_uid: meta.uid(),
-            allowed_gid: meta.gid(),
+            allowed_uid: parent.uid(),
+            allowed_gid: parent.gid(),
         };
         (parent, config)
     }
