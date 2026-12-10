@@ -1,0 +1,123 @@
+//! Entry points for the fuzz targets in `fuzz/`. Compiled only with the
+//! `fuzzing` feature, which no release build has (see lib.rs).
+
+use std::io;
+
+use rakitra_db::Database;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
+
+use crate::server::{Deadlines, connection};
+use crate::{CONNECTION_TIMEOUT, HEADER_TIMEOUT, REQUEST_TIMEOUT};
+
+/// Sends `request` on one connection that is served exactly like one on
+/// the API socket (the same router, limits and deadlines), and returns
+/// every byte of the answer. The peer check is left out: both ends belong
+/// to this process.
+///
+/// # Errors
+///
+/// When the socket pair cannot be created.
+pub async fn answer(database: Database, request: &[u8]) -> io::Result<Vec<u8>> {
+    let (client, server) = UnixStream::pair()?;
+    let router = crate::api::router(database, REQUEST_TIMEOUT);
+    let deadlines = Deadlines {
+        header: HEADER_TIMEOUT,
+        connection: CONNECTION_TIMEOUT,
+    };
+    // Kept until the end: a dropped sender would start a shutdown.
+    let (_stop, stopping) = watch::channel(false);
+    let serving = tokio::spawn(connection(server, router, deadlines, stopping));
+    let (mut read, mut write) = client.into_split();
+    // Written and read at once: the server may answer, and close, before it
+    // has read everything. Errors on either side end the exchange.
+    let writing = async move {
+        let _ = write.write_all(request).await;
+        let _ = write.shutdown().await;
+    };
+    let reading = async move {
+        let mut bytes = Vec::new();
+        let _ = read.read_to_end(&mut bytes).await;
+        bytes
+    };
+    let ((), bytes) = tokio::join!(writing, reading);
+    // The connection task ends with the connection; it returns nothing.
+    let _ = serving.await;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+
+    async fn ask(request: &[u8]) -> String {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        let answer = answer(database.clone(), request).await.unwrap();
+        database.close().await.unwrap();
+        text(&answer)
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered_like_one_on_the_socket() {
+        let answer = ask(b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n").await;
+
+        assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+        assert!(answer.contains("cache-control: no-store\r\n"), "{answer}");
+        assert!(answer.ends_with(r#"{"status":"ok"}"#), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn the_api_limits_apply() {
+        let body = ask(b"POST /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx").await;
+        assert!(body.starts_with("HTTP/1.1 413 "), "{body}");
+
+        // One request per connection: the second is never answered.
+        let two = ask(
+            b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\nGET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n",
+        )
+        .await;
+        assert_eq!(two.matches("HTTP/1.1 ").count(), 1, "{two}");
+    }
+
+    #[tokio::test]
+    async fn an_http_1_0_request_is_answered_in_http_1_0() {
+        // Found by the api_request fuzz target, whose check expected 1.1.
+        let answer = ask(b"GET /v1/health HTTP/1.0\r\nHost: x\r\n\r\n").await;
+
+        assert!(answer.starts_with("HTTP/1.0 200 OK\r\n"), "{answer}");
+        assert!(answer.ends_with(r#"{"status":"ok"}"#), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn nothing_or_garbage_gets_no_route() {
+        assert_eq!(ask(b"").await, "");
+
+        let garbage = ask(b"\x00\xff\r\n\r\n").await;
+        assert!(
+            garbage.is_empty() || garbage.starts_with("HTTP/1.1 400 "),
+            "{garbage}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversized_head_is_cut_off() {
+        let request = format!(
+            "GET /v1/health HTTP/1.1\r\nHost: x\r\nX-Long: {}\r\n\r\n",
+            "a".repeat(64 * 1024)
+        );
+
+        let answer = ask(request.as_bytes()).await;
+
+        assert!(
+            answer.is_empty() || answer.starts_with("HTTP/1.1 431 "),
+            "{answer}"
+        );
+    }
+}

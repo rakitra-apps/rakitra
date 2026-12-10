@@ -1,0 +1,350 @@
+# Automated gates (docs/dev/code-review.md#1-gate-otomatis-ci). Every job runs
+# the same `just` recipe a developer runs locally, so the two cannot drift.
+name: ci
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  schedule:
+    # Weekly full mutation run (docs/dev/testing.md#mutation-testing).
+    - cron: "17 3 * * 1"
+    # Nightly: an hour per fuzz target and 100 000 proptest cases
+    # (docs/dev/testing.md#lapisan-test).
+    - cron: "41 1 * * *"
+  # By hand, on any branch: the full mutation run, and with `long` the
+  # nightly fuzzing and property tests too (before a release, see
+  # docs/dev/gitflow.md#rilis).
+  workflow_dispatch:
+    inputs:
+      long:
+        description: Fuzz an hour per target and run 100 000 proptest cases
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # The branch a pull request targets; pushes compare with themselves.
+  BASE: origin/${{ github.base_ref || github.ref_name }}
+  # Tool versions, pinned like dependencies.
+  TOOLS: just@1.59.0,cargo-llvm-cov@0.9.4,cargo-mutants@27.1.0,cargo-deny@0.22.3,cargo-audit@0.23.0
+  # The schedule that runs the long jobs each night.
+  NIGHTLY: "41 1 * * *"
+  # Scheduled runs start on the default branch (main, the last release);
+  # they test develop, where the work is. Empty: the event's own commit.
+  REF: ${{ github.event_name == 'schedule' && 'refs/heads/develop' || '' }}
+
+jobs:
+  lint:
+    name: fmt · clippy · doc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just fmt clippy doc
+
+  test:
+    name: test · coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - run: just test coverage
+
+  # Line, region, function and branch coverage of the code that ships, test
+  # modules left out (docs/dev/testing.md#coverage). Only nightly counts
+  # branches and honours coverage(off): this uses the nightly fuzz/ pins.
+  shipped-coverage:
+    name: coverage of shipped code
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, and fuzz/'s nightly with llvm-tools
+        run: |
+          rustup toolchain install
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' fuzz/rust-toolchain.toml)" \
+            --profile minimal --component llvm-tools
+          rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - run: just shipped-coverage
+
+  # The tests again on aarch64, the other architecture Rakitra ships for:
+  # socket credentials, open flags and struct layouts can differ.
+  test-aarch64:
+    name: test aarch64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just test
+
+  # Every binary that ships, as a static musl release build for x86_64 and
+  # aarch64, each on a runner of its own architecture so it also runs
+  # (docs/09-platform-support.md).
+  build:
+    name: build ${{ matrix.arch }} musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, with the musl target
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          rustup toolchain install
+          rustup target add "$ARCH-unknown-linux-musl"
+          rustup show active-toolchain
+      # rakitrad bundles SQLite, which is C: the musl target needs musl-gcc.
+      # The package comes from the runner image's Ubuntu archive.
+      - name: musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          musl-gcc --version | head -n 1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just build ${{ matrix.arch }}
+
+  mutants:
+    name: mutation testing
+    # Not on pushes, and not in the nightly run (the full run is weekly).
+    if: github.event_name != 'push' && github.event.schedule != '41 1 * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - name: Mutants in the diff (pull request)
+        if: github.event_name == 'pull_request'
+        run: just base="$BASE" mutants
+      - name: Mutants in the whole workspace (weekly, manual)
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: just mutants-all
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-out
+          path: mutants.out
+          retention-days: 14
+
+  # Every target builds on every pull request. A target runs 5 minutes when
+  # the pull request touches what it parses (or fuzz/, or Cargo.lock), and
+  # an hour each night or on a long run by hand (docs/dev/testing.md#fuzzing).
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    if: github.event_name != 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: ipc_envelope, paths: crates/rakitra-ipc }
+          - { target: ipc_frame, paths: crates/rakitra-ipc }
+          - { target: helper_request, paths: crates/rakitra-ipc }
+          - { target: core_id, paths: crates/rakitra-core }
+          - { target: db_setting_key, paths: crates/rakitra-db }
+          - { target: db_audit_event, paths: crates/rakitra-db }
+          - { target: api_answer, paths: crates/rakitra-api }
+          - { target: api_request, paths: "bins/rakitrad crates/rakitra-api crates/rakitra-db" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Nightly from fuzz/rust-toolchain.toml
+        working-directory: fuzz
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0,cargo-fuzz@0.13.2
+      - name: How long to fuzz
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+          LONG: ${{ inputs.long }}
+          PATHS: ${{ matrix.paths }}
+        run: |
+          if { [ "$EVENT" = schedule ] && [ "$SCHEDULE" = "$NIGHTLY" ]; } \
+            || { [ "$EVENT" = workflow_dispatch ] && [ "$LONG" = true ]; }; then
+            echo "seconds=3600" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = pull_request ] \
+            && git diff --quiet "$(git merge-base "$BASE" HEAD)" HEAD -- fuzz Cargo.lock $PATHS; then
+            echo "Nothing this target parses changed: build only."
+            echo "seconds=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "seconds=300" >> "$GITHUB_OUTPUT"
+          fi
+      - run: just fuzz-build
+      - if: steps.plan.outputs.seconds != '0'
+        run: just fuzz ${{ matrix.target }} ${{ steps.plan.outputs.seconds }}
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          retention-days: 30
+
+  # Property tests with 100 000 cases instead of 256, each night and on a
+  # long run by hand.
+  proptest:
+    name: proptest 100 000
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '41 1 * * *')
+      || (github.event_name == 'workflow_dispatch' && inputs.long)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just test
+        env:
+          PROPTEST_CASES: "100000"
+
+  # RAM and size budgets on the static musl release build (docs/02-runtime.md).
+  budget:
+    name: resource budget
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, with the musl target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          rustup show active-toolchain
+      # rakitrad bundles SQLite, which is C: the musl target needs musl-gcc.
+      # The package comes from the runner image's Ubuntu archive.
+      - name: musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          musl-gcc --version | head -n 1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just budget
+
+  supply-chain:
+    name: deny · audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: ${{ env.TOOLS }}
+      - run: just deny audit
+
+  policy:
+    name: commits · changelog · links · tokens
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request head, not GitHub's merge commit: the merge commit
+          # is not part of the branch and would fail the commit check.
+          ref: ${{ github.event.pull_request.head.sha || env.REF || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml
+        run: rustup toolchain install && rustup show active-toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - name: Commits and changelog (pull request)
+        if: github.event_name == 'pull_request'
+        env:
+          # A pull request into main is a release: entries move into a version.
+          RELEASE: ${{ github.base_ref == 'main' && '--release' || '' }}
+        run: |
+          just base="$BASE" commits
+          cargo xtask changelog "$BASE" $RELEASE
+      - run: just links tokens

@@ -1,0 +1,27 @@
+[package]
+name = "rakitra-budget"
+description = "Measures Rakitra binaries against their RAM and size budgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# All tests run the binary (tests/), so the library is built once and its
+# coverage is counted once.
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+clap.workspace = true
+rakitra-core.workspace = true
+rakitra-helper.workspace = true
+rakitra-ipc.workspace = true
+rakitrad.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,101 @@
+# 0004 · API lokal `rakitrad` lewat Unix socket
+
+- **Status**: Diterima
+- **Tanggal**: 2026-12-10
+- **Pengusul**: Claude Code
+- **Disetujui oleh**: owner, 2026-12-10
+
+## Konteks
+
+Fase 0 di [roadmap](../10-roadmap.md#fase-0-fondasi) meminta "API dasar". [01-architecture](../01-architecture.md#komunikasi-antar-binary) sudah menetapkan arahnya:
+- API publik berupa REST/JSON dengan axum.
+- Skema OpenAPI digenerate dari kode Rust (utoipa).
+- CLI lokal memakai `/run/rakitra/rakitrad/api.sock`.
+- Tidak ada port TCP internal.
+
+Beberapa hal belum ditetapkan dan menjadi bentuk API publik sejak rilis pertama:
+- siapa yang boleh memakai socket;
+- cara memberi versi;
+- format error;
+- batas sumber daya per koneksi.
+
+Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-satunya pengaman adalah identitas proses di ujung socket.
+
+## Pilihan yang dipertimbangkan
+
+**Siapa yang boleh memakai socket**
+1. **Hanya user `rakitrad` dan root, dicek lewat `SO_PEERCRED`.**
+   - Kelebihan: tanpa autentikasi pun tidak ada user lain yang bisa masuk. Root memang sudah bisa melakukan apa saja di server.
+   - Kekurangan: CLI lokal harus dijalankan dengan `sudo`.
+2. **Grup `rakitra-admin` boleh masuk.**
+   - Kelebihan: lebih nyaman untuk admin.
+   - Kekurangan: anggota grup mendapat akses penuh tanpa login, padahal fase 0 belum punya autentikasi atau audit per user.
+3. **TCP di `127.0.0.1`.**
+   - Kekurangan: setiap proses lokal, termasuk app pengguna, bisa menjangkaunya. Ini juga bertentangan dengan arsitektur.
+
+**Transport**
+1. **HTTP/1.1 dengan axum + hyper, memakai loop `accept` sendiri.** Peer dicek sebelum koneksi mendapat slot. Batas koneksi dan semua tenggat waktu diatur sendiri.
+2. **`axum::serve`.** Lebih singkat, tetapi tidak bisa mengecek peer sebelum membaca request, dan tidak punya batas koneksi.
+3. **Protokol frame IPC ([ADR 0002](0002-ipc-wire-format.md)).** Tidak cocok dengan REST/OpenAPI yang juga akan dipakai Web UI.
+
+**Dokumen OpenAPI**
+1. **`utoipa` 6.** `utoipa-gen` 6 memakai `syn` 3, sedangkan `serde_derive` masih `syn` 2, dan `deny.toml` menolak versi ganda. Tanpa fitur `macros`, `utoipa` 6 tidak bisa di-compile (diuji pada 6.0.0).
+2. **`utoipa` 5.5 dengan macro.** `utoipa-gen` 5.5 memakai `syn` 2. Ini alasan yang sama dengan `thiserror` yang ditahan di 2.0.18.
+3. **Ditulis tangan dengan `serde_json`.** Tanpa dependensi, tetapi skema bisa menyimpang dari tipe Rust.
+
+## Keputusan
+
+**Akses**: pilihan 1.
+- Peer harus berjalan sebagai uid `rakitrad` sendiri atau root (`0`). Ini dicek sebelum koneksi mendapat slot dan sebelum satu byte pun dibaca.
+- `rakitrad` menolak berjalan sebagai root.
+- Akses untuk user lain dibuka di fase 1, bersamaan dengan autentikasi, lewat ADR baru.
+
+**Socket**:
+- `/run/rakitra/rakitrad/` dibuat installer, milik `rakitrad`, mode `0700`.
+- `rakitrad` hanya memeriksa direktori itu dan tidak pernah melonggarkan atau memperbaikinya. Direktori yang bukan miliknya, terbuka untuk user lain, atau berupa symlink membuatnya menolak start.
+- Setiap direktori di atasnya harus milik root atau `rakitrad` dan tidak bisa ditulis user lain (kecuali ber-sticky bit).
+- `api.sock` dan `api.lock` bermode `0600`. `api.lock` mencegah `rakitrad` kedua mengambil alih socket yang masih hidup. Saat berhenti, socket hanya dihapus kalau masih file yang sama.
+
+**Transport**: pilihan 1, dengan batas berikut:
+
+| Batas | Nilai |
+|---|---|
+| Koneksi sekaligus (lebihnya langsung ditutup) | 64 |
+| Request per koneksi (tanpa keep-alive) | 1 |
+| Buffer kepala request (minimum hyper 8 KiB) | 16 KiB |
+| Waktu mengirim header | 5 detik |
+| Waktu menjawab satu request | 10 detik (lalu `503 unavailable`) |
+| Umur satu koneksi | 30 detik |
+| Waktu menunggu koneksi terbuka saat berhenti | 10 detik |
+
+- Request yang menyatakan body (`Transfer-Encoding` atau `Content-Length` bukan `0`) ditolak dengan `413 payload_too_large` sebelum routing. Body-nya tidak pernah dibaca.
+- Request yang rusak atau kepalanya terlalu besar tidak pernah sampai ke route. hyper sendiri yang menjawab `400` atau `431`, atau langsung menutup koneksi. Jawaban itu tidak membawa body JSON maupun header pengaman di bawah. Client harus siap menerima status tersebut tanpa body `ErrorBody`.
+
+**Bentuk API**:
+- Semua path diawali versi mayor (`/v1/...`). Perubahan yang merusak = versi baru.
+- Fase 0 hanya punya `GET /v1/health` dan `GET /v1/version`.
+  - `/v1/health` membaca versi skema lewat koneksi read-only. Jawabannya `200 {"status":"ok"}`, atau `503` bila database tidak bisa dibaca.
+  - axum juga menjawab `HEAD` untuk route `GET`.
+- Setiap jawaban berupa JSON dan membawa `Cache-Control: no-store` serta `X-Content-Type-Options: nosniff`.
+- Kegagalan selalu berbentuk `{"error":{"code","message"}}`:
+  - `code` bersifat stabil dan menentukan status HTTP: `not_found` 404, `method_not_allowed` 405, `payload_too_large` 413, `internal` 500, `unavailable` 503.
+  - `message` tetap per kode dan tidak pernah membawa detail internal. Detailnya hanya masuk log.
+- Tipe jawaban menerima field yang tidak dikenal, sehingga client tetap jalan saat server `v1` yang lebih baru menambah field. Tipe request (belum ada) akan memakai `deny_unknown_fields`.
+- Enum di jawaban (`status`, `code`) boleh mendapat nilai baru di dalam `v1`. Client membaca nilai yang tidak dikenalnya sebagai `Unknown` dan berpegang pada status HTTP. Server tidak pernah mengirim `Unknown`, dan dokumen OpenAPI tidak mencantumkannya.
+
+**OpenAPI**: pilihan 2, `utoipa` 5.5.
+- Skema diturunkan dari tipe di `rakitra-api`, sedangkan daftar path ditulis di sana juga.
+- Dokumennya di-commit di `docs/api/openapi.json` dan dibuat ulang dengan `cargo xtask openapi`. Test gagal bila file itu berbeda dari kode, juga bila tipe dan skemanya tidak cocok.
+- Pindah ke `utoipa` 6 setelah `serde_derive` memakai `syn` 3.
+
+## Konsekuensi
+
+- Di fase 0, CLI lokal dipakai lewat `sudo`. Unit service dan tmpfiles dari installer harus membuat `/run/rakitra/rakitrad` (`d /run/rakitra/rakitrad 0700 rakitrad rakitrad`).
+- Dokumen yang diperbarui:
+  - [01-architecture](../01-architecture.md): aturan socket API;
+  - [02-runtime](../02-runtime.md#anggaran-resource): cara mengukur `rakitrad`;
+  - [08-data](../08-data.md): `Database::check`;
+  - [coding-standards](../dev/coding-standards.md): profil `rakitrad`.
+- Gate anggaran `rakitra-budget` kini juga mengukur `rakitrad`. Bebannya 16 klien × 250 request lewat socket, sepersepuluhnya ke path yang tidak ada. Anggarannya: RAM ≤ 25 MB dan binary ≤ 4 MiB (ditetapkan owner, 2026-12-10; build musl x86_64 pertama 3385 KiB).
+- Build musl `rakitrad` butuh `musl-gcc` (paket `musl-tools`) karena SQLite di-bundle. Job CI `resource budget` memasangnya.
+- Matriks otorisasi dari OpenAPI ([testing](../dev/testing.md#matriks-otorisasi)) dan Schemathesis mulai dipakai di fase 1, saat ada endpoint yang butuh sesi.

@@ -18,7 +18,13 @@ Aturan ini **wajib**. Lint dan CI menegakkan sebanyak mungkin aturan secara otom
 - Edition 2024, `resolver = "3"`. Toolchain dipin di `rust-toolchain.toml`; `rust-version` (MSRV) dideklarasikan di workspace (minimal 1.100, agar dependency cooldown tersedia).
 - Dependensi dideklarasikan sekali di `[workspace.dependencies]`; crate anggota memakai `dep.workspace = true`.
 - `Cargo.lock` di-commit; CI selalu memakai `--locked`.
-- Profil release: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` untuk binary server, `strip = true`. `opt-level` (`3`, `"s"`, atau `"z"`) dipilih per binary berdasarkan benchmark RSS + latensi, dan keputusannya dicatat.
+- Profil release: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` untuk binary server, `strip = true`, dan `overflow-checks = true`, sehingga integer yang meluap menghentikan proses alih-alih membungkus diam-diam. `opt-level` (`3`, `"s"`, atau `"z"`) dipilih per binary berdasarkan benchmark RSS + latensi. Binary yang menyimpang dari `3` punya profil sendiri (`release-<nama>`, mewarisi `release`), dan keputusannya dicatat di tabel ini:
+
+  | Binary | Profil | `opt-level` | Alasan (build musl statis, x86_64) |
+  |---|---|---|---|
+  | `rakitra-helper` | `release-helper` | `"z"` | Hanya melayani request jarang, jadi kecepatan tidak penting. Dibanding `3`: binary 1.058 → 874 KB, RSS idle 1.140 → 904 kB (dengan `overflow-checks`). Diukur 2026-12-10. |
+  | `rakitrad` | `release` | `3` | Sementara, sampai ada endpoint nyata untuk benchmark latensi (fase 1). Build musl x86_64 di CI 2026-12-10: binary 3385 KiB, RSS idle 3740 KiB, puncak 3980 KiB (anggaran RSS 25 MiB, binary 4 MiB). |
+  | `rakitra-proxy` | – | – | Diputuskan saat binary-nya ada, dengan benchmark latensi. |
 
 ### Lint workspace
 
@@ -97,7 +103,7 @@ await_holding_lock = "deny"
 - **Tidak ada shell.** Proses eksternal dijalankan dengan `Command` + argumen terpisah, path absolut, environment yang dibersihkan. Interpolasi string ke perintah dilarang.
 - Path dari input harus dinormalisasi dan dicek tetap berada di direktori yang diizinkan (cegah `..`, symlink, null byte). Operasi file sensitif memakai pola `openat`/`O_NOFOLLOW` untuk mencegah race TOCTOU.
 - File berisi secret dibuat dengan mode 0600 sejak awal (bukan dibuat lalu di-`chmod`).
-- SQL hanya lewat query berparameter (`sqlx::query!`).
+- SQL hanya lewat konstanta di `rakitra-db/src/sql.rs` dengan parameter `?N` (`rusqlite`, [ADR 0003](../adr/0003-rusqlite.md)), dan setiap konstanta di-`prepare` oleh test terhadap skema hasil migrasi.
 - `rakitra-helper` menerima hanya enum request yang didefinisikan, memvalidasi ulang setiap field, dan tidak memiliki akses jaringan.
 
 ### Logging & observability
@@ -154,7 +160,7 @@ Setiap dependensi baru adalah permukaan serangan dan beban memori.
 
 - PR yang menambah dependensi wajib menjelaskan: kenapa dibutuhkan, alternatif yang dipertimbangkan, ukuran (jumlah transitive deps), lisensi, status pemeliharaan.
 - `cargo deny` di CI:
-  - **licenses**: hanya yang kompatibel dengan AGPL-3.0: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0, (OFL-1.1 untuk font). Lisensi lain butuh ADR.
+  - **licenses**: hanya yang kompatibel dengan AGPL-3.0: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0, (OFL-1.1 untuk font). Lisensi lain butuh ADR. Satu pengecualian: NCSA untuk `libfuzzer-sys` 0.4.13, yang hanya boleh dipakai `fuzz/` ([ADR 0005](../adr/0005-fuzzing-harness.md)).
   - **advisories**: deny untuk kerentanan & crate yang tidak dipelihara.
   - **bans**: tolak duplikasi versi crate besar; `openssl` dilarang (pakai `rustls`).
   - **sources**: hanya crates.io; dependensi git dilarang.

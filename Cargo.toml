@@ -1,0 +1,97 @@
+[workspace]
+resolver = "3"
+members = ["bins/*", "crates/*", "tools/budget", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "AGPL-3.0-only"
+repository = "https://github.com/rakitra-apps/rakitra"
+publish = false
+
+[workspace.dependencies]
+anyhow = { version = "1.0", default-features = false, features = ["std"] }
+# HTTP routing for rakitrad's API, without macros or extractors it does not use.
+axum = { version = "0.8", default-features = false }
+# The builder API only: clap_derive needs syn 3 (see thiserror below).
+clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
+rakitra-api = { path = "crates/rakitra-api" }
+rakitra-core = { path = "crates/rakitra-core" }
+rakitra-db = { path = "crates/rakitra-db" }
+rakitra-helper = { path = "bins/rakitra-helper" }
+rakitra-ipc = { path = "crates/rakitra-ipc" }
+rakitra-testkit = { path = "crates/rakitra-testkit" }
+rakitrad = { path = "bins/rakitrad" }
+# SQLite with the library bundled, so its version is pinned by Cargo.lock
+# (ADR 0003). No statement cache: fewer dependencies.
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+# HTTP/1 server connections for rakitrad, driven by its own accept loop.
+hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service"] }
+serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# syn 2 and syn 3 must not both be in the graph (deny.toml bans duplicate
+# versions), and serde_derive still needs syn 2. Until it moves to syn 3,
+# thiserror is held at 2.0.18 here and tokio-macros at 2.7.1 in Cargo.lock;
+# the next versions of both build on syn 3.
+thiserror = { version = "=2.0.18", default-features = false, features = ["std"] }
+tokio = { version = "1.50", default-features = false }
+tracing = { version = "0.1.41", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.20", default-features = false, features = ["std", "fmt"] }
+# OpenAPI document generated from the API types. Held at 5.x: utoipa-gen 6
+# builds on syn 3, which cannot sit next to serde_derive's syn 2 (the same
+# reason thiserror is held below), and utoipa 6 does not build without it.
+utoipa = { version = "5.5", default-features = false, features = ["macros"] }
+uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
+
+# Dev-only
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+tempfile = { version = "3.27", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unreachable_pub = "warn"
+unused_must_use = "deny"
+# `coverage_nightly` is set by cargo-llvm-cov on nightly (branch coverage).
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(coverage_nightly)"] }
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Noisy pedantic lints are turned off one by one, each with a reason, never the whole group.
+unwrap_used = "deny"
+expect_used = "warn"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"
+print_stderr = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "warn"
+as_conversions = "warn"
+mem_forget = "deny"
+exit = "deny"
+large_futures = "warn"
+await_holding_lock = "deny"
+
+# Server binaries: small, no unwinding, and an integer overflow stops the
+# process instead of wrapping silently. `opt-level` is chosen per binary from
+# RSS and latency benchmarks; the decisions are in docs/dev/coding-standards.md.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+overflow-checks = true
+
+# rakitra-helper answers rare requests, so size and RSS matter more than speed.
+[profile.release-helper]
+inherits = "release"
+opt-level = "z"

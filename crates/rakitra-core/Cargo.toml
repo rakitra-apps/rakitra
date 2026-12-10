@@ -1,0 +1,27 @@
+[package]
+name = "rakitra-core"
+description = "Domain types shared by every Rakitra crate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[features]
+# Lets tests arm the failpoints in `failpoint` (docs/dev/testing.md). Never in
+# a release build: lib.rs refuses to compile it without debug assertions.
+failpoints = []
+
+[dev-dependencies]
+proptest.workspace = true
+rakitra-testkit.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

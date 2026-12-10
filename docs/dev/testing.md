@@ -24,12 +24,12 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 | Mutation | `cargo-mutants` | — | Setiap PR (kode yang berubah). Mingguan: seluruh workspace |
 | Konkurensi | `loom`, `tokio::time::pause` | di modul test | Setiap PR |
 | Simulasi jaringan | `turmoil` | `crates/*/tests/` | Setiap PR |
-| Fault injection | crate `fail` (fitur `failpoints`, hanya di build test) | di modul test | Setiap PR |
+| Fault injection | `rakitra_core::failpoint` (fitur `failpoints`, hanya di build test; [cara pakai](#fault-injection)) | `tests/failpoints.rs` per crate | Setiap PR |
 | ACME | Pebble + `pebble-challtestsrv` | `tests/e2e/` | Setiap PR yang menyentuh proxy/dns |
 | API | Schemathesis (property-based dari OpenAPI), matriks otorisasi | `tests/api/` | Setiap PR |
 | Proxy | `h2spec`, Autobahn (WebSocket), test request smuggling, `testssl.sh` | `tests/proxy/` | Setiap PR yang menyentuh proxy |
 | End-to-end | VM per distro (QEMU/incus), 1 vCPU / 512 MB | `tests/e2e/` | Tier 1: setiap PR ke `develop`. Tier 2: setiap rilis |
-| Anggaran resource | ukur RSS idle & under load, ukuran binary | `tests/budget/` | Setiap PR |
+| Anggaran resource | ukur RSS idle & under load, ukuran binary pada build release musl statis ([cara mengukur](../02-runtime.md#anggaran-resource)) | `tools/budget/` (`just budget`); bukan di `tests/`, karena `cargo llvm-cov` tidak mengukur coverage path di bawah `tests/` | Setiap PR |
 | Web unit/komponen | Vitest + Testing Library | `web/src/**/*.test.ts` | Setiap PR |
 | Web E2E | Playwright (light & dark, desktop & mobile) + axe | `web/tests/` | Setiap PR |
 | Visual | screenshot Playwright | `web/tests/visual/` | Setiap PR yang menyentuh UI |
@@ -37,7 +37,11 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 
 ### Coverage
 
-- Rust: `cargo llvm-cov --workspace --all-features` dengan `--fail-under-lines 95 --fail-under-regions 95 --fail-under-functions 95`, dicek per crate dan total. Branch coverage (`--branch`, toolchain nightly) diukur di job terpisah dengan target yang sama.
+- Rust, dua gate di setiap PR, keduanya ≥ 95 % per crate dan total:
+  - `just shipped-coverage`: line, region, function, dan **branch** untuk **kode yang dirilis saja**. Ini gate utama. Hanya nightly yang menghitung branch dan menghormati `coverage(off)`, jadi gate ini memakai nightly yang di-pin di `fuzz/rust-toolchain.toml`.
+  - `just coverage`: line, region, dan function di toolchain stable, dengan kode test ikut terhitung. Gate ini tetap ada sebagai cek tambahan.
+- Kode test tidak dihitung di `just shipped-coverage`. Setiap modul `#[cfg(test)]` di `src/` diberi `#[cfg_attr(coverage_nightly, coverage(off))]`, dan crate root-nya `#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]`. Kode test penuh branch satu arah (cabang "kalau test gagal") yang tidak menambah jaminan apa pun untuk kode yang dirilis. `coverage_nightly` hanya dipasang `cargo llvm-cov` di nightly, jadi build lain tidak terpengaruh. Modul test baru wajib memakai atribut yang sama.
+- Argumen log (`warn!`, `info!`, dst.) hanya dievaluasi kalau ada subscriber. Test yang melewati jalur log memakai `rakitra_testkit::log::capture()` dan memeriksa isi log-nya. Di binary test yang memakai `capture()`, setiap test lain yang menjalankan kode yang mencatat log memanggil `rakitra_testkit::log::init()` lebih dulu, biasanya lewat fixture bersama (mis. `start`). Tanpa itu, `tracing` bisa menyimpan baris log sebagai "tidak diminati" di awal proses, dan test lain yang sedang menangkap log kehilangan baris itu (flaky).
 - Web: Vitest coverage (v8) dengan threshold 95 % di `vitest.config.ts`.
 - Pengecualian coverage hanya boleh untuk kode yang benar-benar tidak bisa dites di proses test (mis. `main()` yang hanya memanggil `run()`). Daftarnya ada di `coverage-exclusions.toml` beserta alasan, dan setiap tambahan butuh persetujuan owner.
 - Threshold tidak boleh diturunkan untuk meloloskan PR.
@@ -62,6 +66,39 @@ Target fuzz wajib untuk setiap parser input yang tidak dipercaya:
 
 Korpus disimpan di repo. Setiap crash yang ditemukan diubah menjadi test regresi biasa sebelum diperbaiki.
 
+Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal di `fuzz/rust-toolchain.toml` ([ADR 0005](../adr/0005-fuzzing-harness.md)):
+
+| Target | Yang di-parse |
+|---|---|
+| `ipc_envelope`, `ipc_frame` | payload dan aliran frame IPC |
+| `helper_request` | request ke `rakitra-helper` (hanya allowlist yang lolos) |
+| `core_id` | ID domain (`RequestId`, `AuditEventId`) |
+| `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
+| `api_answer` | jawaban API, seperti dibaca client |
+| `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |
+
+Butuh `cargo-fuzz` dan nightly di atas. Debug assertions wajib menyala (`--debug-assertions`), karena feature `fuzzing` milik `rakitrad` menolak build tanpanya. Resepnya:
+
+```sh
+just fuzz-build                 # build semua target
+just fuzz <target> [detik]      # satu target, default 300 detik
+```
+
+Input baru masuk ke `target/fuzz-corpus/<target>`, sehingga korpus di repo hanya berisi seed pilihan. Input yang menarik ditambahkan dengan sengaja, bukan semua hasil run.
+
+Di CI (job `fuzz`), setiap PR mem-build semua target. Sebuah target dijalankan 5 menit bila PR menyentuh yang ia parse, `fuzz/`, atau `Cargo.lock`, dan 1 jam setiap malam. Jadwal GitHub dimulai dari branch default (`main`), tetapi job-nya men-checkout `develop`, jadi yang diuji tiap malam adalah kode yang sedang dikerjakan. Jadwal itu baru berlaku setelah workflow-nya ada di `main` (rilis pertama). Run malam yang sama menjalankan proptest dengan 100 000 kasus (`PROPTEST_CASES`). Run yang sama bisa dijalankan manual di branch mana pun, misalnya branch rilis: `gh workflow run ci.yml --ref <branch> -f long=true` (fuzz 1 jam per target, proptest 100 000, dan mutation testing penuh).
+
+### Fault injection
+
+Jalur error yang tidak bisa dipicu dengan kegagalan nyata (pragma yang ditolak SQLite, `/proc/self` yang tidak terbaca, thread yang gagal dibuat) dites lewat failpoint buatan sendiri di `rakitra_core::failpoint`. Kegagalan yang **bisa** dipicu dengan nyata (tabel yang di-`DROP`, migrasi dengan SQL rusak, peer yang menutup koneksi) dites secara nyata, bukan dengan failpoint.
+
+- `failpoint::inject(nama, hasil, buat_error)` diletakkan di antara panggilan dan `?`-nya. Hasilnya adalah hasil asli, kecuali failpoint itu sedang dinyalakan; kalau menyala, hasilnya error dengan tipe asli operasi itu. Dengan begitu yang teruji adalah jalur `?` dan `map_err` yang sebenarnya.
+- Failpoint hanya bisa dinyalakan dengan feature `failpoints` (`rakitra-core`, `rakitra-db`, `rakitrad`), yang mati secara default. Tanpa feature, `inject` mengembalikan hasilnya apa adanya. Build release dengan feature ini ditolak `compile_error!`.
+- Failpoint berlaku global untuk satu proses. Karena itu test-nya berada di binary sendiri (`tests/failpoints.rs` per crate) dan setiap test memegang `failpoint::serial()`, sehingga tidak bisa saling mengganggu atau mengenai test lain.
+- Nama failpoint berbentuk `<crate>.<bagian>.<titik>`, misalnya `db.writer.wal` atau `rakitrad.sigterm`.
+
+Crate `fail` tidak dipakai, karena ia menarik `rand` 0.8, `rand_core` 0.6, dan `getrandom` 0.2. Versi itu duplikat dari yang sudah dipakai workspace, sehingga ditolak `deny.toml`.
+
 ### Determinisme
 
 - Unit test tidak boleh menyentuh jaringan nyata, jam sistem, atau filesystem di luar direktori temp.
@@ -78,7 +115,7 @@ Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi 
 
 - Setiap komponen: render, interaksi keyboard, state loading/kosong/error, light & dark.
 - Setiap halaman: axe tanpa pelanggaran, navigasi keyboard penuh, teks i18n lengkap di semua locale.
-- Uji kontras token warna otomatis ([07-web-ui-design](../07-web-ui-design.md#warna)).
+- Uji kontras token warna otomatis ([07-web-ui-design](../07-web-ui-design.md#kontras-terukur)).
 
 ## Penamaan & struktur test
 
@@ -86,7 +123,12 @@ Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi 
 - Pola Arrange–Act–Assert, satu perilaku per test.
 - Assertion membandingkan dengan nilai yang diketahui secara independen, bukan hasil memanggil kode yang sama.
 - Assertion error memeriksa **varian** error-nya, bukan hanya `is_err()`.
-- Fixture, fake, dan generator proptest bersama ada di `rakitra-testkit` (dev-dependency saja).
+- Fixture, fake, dan generator proptest bersama ada di `rakitra-testkit`. Crate ini hanya boleh menjadi dev-dependency; `just deny` gagal bila ada crate yang membutuhkannya untuk build. Isinya:
+  - `PATIENCE`, `private_dir()` (direktori temp `0700` beserta uid/gid-nya), `own_uid()`;
+  - `process::Process`: menjalankan binary dan membaca log-nya dengan tenggat, mengirim sinyal, menunggu exit, dan menguji log yang tidak lagi dibaca;
+  - `log::init()`: memasang subscriber global penampung (sekali per proses) agar cache minat `tracing` tidak pernah salah; dipanggil fixture dan oleh `capture()`;
+  - `log::capture()`: menangkap log thread itu selama test, sehingga test bisa memeriksa bahwa kegagalan memang dicatat. Tanpa subscriber, `tracing` tidak mengevaluasi argumen log sama sekali, sehingga argumen itu tidak teruji;
+  - `strategy::WEIRD`, `weird_text()`, dan `around(batas)`: sampel dan generator dari katalog kasus aneh, serta teks yang panjangnya tepat di batas byte ±1.
 
 ## Katalog kasus aneh
 

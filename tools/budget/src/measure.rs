@@ -1,0 +1,439 @@
+//! Runs `rakitra-helper` or `rakitrad`, measures it idle and under load,
+//! and stops it.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, Permissions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::Duration;
+
+use rakitra_core::RequestId;
+use rakitra_ipc::helper::{HelperResponse, helper_limits};
+use rakitra_ipc::{Envelope, IpcError, payload_len, prefix_for};
+use thiserror::Error;
+
+use crate::status;
+
+/// What the helper logs once its socket is ready.
+const HELPER_READY: &str = "rakitra-helper listening";
+
+/// What rakitrad logs once its socket is ready.
+const RAKITRAD_READY: &str = "rakitrad listening";
+
+/// Clients sending at once to rakitrad: a quarter of the connections it
+/// serves at once, which keeps all of them answered.
+const HTTP_CLIENTS: usize = 16;
+
+/// Requests per rakitrad client; every [`HTTP_MISS_EVERY`]th asks for a
+/// path that does not exist, so the not-found path is part of the load.
+const HTTP_REQUESTS: u32 = 250;
+
+/// One request in this many is for a missing path.
+const HTTP_MISS_EVERY: u32 = 10;
+
+/// Clients sending at once: as many as the helper serves at once.
+const CLIENTS: usize = 8;
+
+/// Requests per client; the first [`BAD_REQUESTS`] are outside the allowlist,
+/// so the helper's refusal path is part of the load.
+const REQUESTS: u32 = 1000;
+
+/// Requests per client that the helper must refuse.
+const BAD_REQUESTS: u32 = 10;
+
+/// Why a measurement could not be made.
+#[derive(Debug, Error)]
+pub(crate) enum Fault {
+    /// An operating-system call failed.
+    #[error("{action}: {source}")]
+    Io { action: String, source: io::Error },
+    /// The process ended before it logged that it was ready.
+    #[error("the measured process exited before it was ready; its log:\n{log}")]
+    ExitedEarly { log: String },
+    /// The process stayed silent.
+    #[error("the measured process was not ready after {after:?}")]
+    NotReady { after: Duration },
+    /// A memory figure could not be read.
+    #[error(transparent)]
+    Status(#[from] status::StatusError),
+    /// The process answered something other than what was asked.
+    #[error("unexpected answer from the {who}: {detail}")]
+    WrongAnswer { who: &'static str, detail: String },
+    /// The load ran but the process answered nothing.
+    #[error("the {who} answered none of the requests")]
+    NothingAnswered { who: &'static str },
+}
+
+impl Fault {
+    fn io(action: impl Into<String>) -> impl FnOnce(io::Error) -> Self {
+        let action = action.into();
+        move |source| Self::Io { action, source }
+    }
+}
+
+/// What was measured, in KiB, and how the load went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Measurement {
+    pub(crate) size_kib: u64,
+    pub(crate) idle_kib: u64,
+    pub(crate) peak_kib: u64,
+    pub(crate) load: Tally,
+}
+
+/// How the requests of the load ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    /// Pings answered with a pong.
+    pub(crate) answered: u64,
+    /// Bad requests refused with a reason.
+    pub(crate) rejected: u64,
+    /// Connections closed without an answer: over the connection cap.
+    pub(crate) refused: u64,
+}
+
+impl Tally {
+    const fn add(self, other: Self) -> Self {
+        Self {
+            answered: self.answered.saturating_add(other.answered),
+            rejected: self.rejected.saturating_add(other.rejected),
+            refused: self.refused.saturating_add(other.refused),
+        }
+    }
+}
+
+/// A started process, killed when this is dropped.
+///
+/// Its log is not read once it is ready, so its stderr pipe closes: the
+/// binaries must keep serving when nothing reads their log any more (a
+/// write to a closed log must not stop them), and every measurement checks
+/// that they do.
+struct Running {
+    child: Child,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Fails only when the process has exited already, which is fine.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A private temporary directory that holds whatever the measured process
+/// needs, removed when this is dropped.
+fn private_parent() -> Result<tempfile::TempDir, Fault> {
+    let parent = tempfile::tempdir().map_err(Fault::io("creating a socket directory"))?;
+    fs::set_permissions(parent.path(), Permissions::from_mode(0o700))
+        .map_err(Fault::io("making the socket directory private"))?;
+    Ok(parent)
+}
+
+/// Starts `command`, waits up to `patience` for `ready` in its log, and
+/// returns it running with its binary's size.
+fn start(
+    program: &OsStr,
+    command: &mut Command,
+    ready: &str,
+    patience: Duration,
+) -> Result<(Running, u64), Fault> {
+    let size = fs::metadata(program)
+        .map_err(Fault::io(format!("reading {}", program.display())))?
+        .len();
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Fault::io(format!("starting {}", program.display())))?;
+    let lines = forward(child.stderr.take());
+    wait_ready(&lines, ready, patience).inspect_err(|_| {
+        // Fails only when the process has exited already, which is fine.
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    Ok((Running { child }, size))
+}
+
+/// Runs `program args… --allowed-uid … --allowed-gid … --socket-dir …`,
+/// waits up to `patience` for it to listen, and measures it. The socket
+/// directory is `socket_dir`, or a new one in a private temporary directory.
+pub(crate) fn helper(
+    program: &OsStr,
+    args: &[OsString],
+    socket_dir: Option<PathBuf>,
+    patience: Duration,
+) -> Result<Measurement, Fault> {
+    // Read before anything else, so a missing program is reported as such.
+    fs::metadata(program).map_err(Fault::io(format!("reading {}", program.display())))?;
+    let parent = private_parent()?;
+    let owner = fs::metadata(parent.path()).map_err(Fault::io("reading the socket directory"))?;
+    let dir = socket_dir.unwrap_or_else(|| parent.path().join("helper"));
+    let (running, size) = start(
+        program,
+        Command::new(program)
+            .args(args)
+            .arg("--allowed-uid")
+            .arg(owner.uid().to_string())
+            .arg("--allowed-gid")
+            .arg(owner.gid().to_string())
+            .arg("--socket-dir")
+            .arg(&dir),
+        HELPER_READY,
+        patience,
+    )?;
+
+    let idle_kib = memory(&running, "VmRSS")?;
+    let load = load(
+        &dir.join("helper.sock"),
+        patience,
+        Load {
+            clients: CLIENTS,
+            client,
+            who: "helper",
+        },
+    )?;
+    let peak_kib = memory(&running, "VmHWM")?;
+    Ok(Measurement {
+        size_kib: size.div_ceil(1024),
+        idle_kib,
+        peak_kib,
+        load,
+    })
+}
+
+/// Runs `program args… --data-dir … --socket-dir …` with a fresh database,
+/// waits up to `patience` for it to listen, and measures it. The socket
+/// directory is `socket_dir`, or a new one in a private temporary directory.
+pub(crate) fn rakitrad(
+    program: &OsStr,
+    args: &[OsString],
+    socket_dir: Option<PathBuf>,
+    patience: Duration,
+) -> Result<Measurement, Fault> {
+    let parent = private_parent()?;
+    let dir = socket_dir.unwrap_or_else(|| parent.path().join("rakitrad"));
+    let (running, size) = start(
+        program,
+        Command::new(program)
+            .args(args)
+            .arg("--data-dir")
+            .arg(parent.path().join("data"))
+            .arg("--socket-dir")
+            .arg(&dir),
+        RAKITRAD_READY,
+        patience,
+    )?;
+
+    let idle_kib = memory(&running, "VmRSS")?;
+    let load = load(
+        &dir.join("api.sock"),
+        patience,
+        Load {
+            clients: HTTP_CLIENTS,
+            client: http_client,
+            who: "API",
+        },
+    )?;
+    let peak_kib = memory(&running, "VmHWM")?;
+    Ok(Measurement {
+        size_kib: size.div_ceil(1024),
+        idle_kib,
+        peak_kib,
+        load,
+    })
+}
+
+/// Forwards the process's log line by line, so waiting for one can time out.
+fn forward(stderr: Option<impl Read + Send + 'static>) -> Receiver<String> {
+    let (send, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Stops at the end of the log, at a read error, or once nobody
+        // listens any more; none of those needs handling.
+        let _ = stderr
+            .into_iter()
+            .flat_map(|s| BufReader::new(s).lines())
+            .map_while(Result::ok)
+            .try_for_each(|line| send.send(line));
+    });
+    lines
+}
+
+fn wait_ready(lines: &Receiver<String>, ready: &str, patience: Duration) -> Result<(), Fault> {
+    let mut log = String::new();
+    loop {
+        match lines.recv_timeout(patience) {
+            Ok(line) if line.contains(ready) => return Ok(()),
+            Ok(line) => {
+                log.push_str(&line);
+                log.push('\n');
+            }
+            Err(RecvTimeoutError::Timeout) => return Err(Fault::NotReady { after: patience }),
+            Err(RecvTimeoutError::Disconnected) => return Err(Fault::ExitedEarly { log }),
+        }
+    }
+}
+
+fn memory(process: &Running, field: &str) -> Result<u64, Fault> {
+    let path = format!("/proc/{}/status", process.child.id());
+    let text = fs::read_to_string(&path).map_err(Fault::io(format!("reading {path}")))?;
+    Ok(status::kib(&text, field)?)
+}
+
+/// A client that sends its requests, one per connection.
+type Client = fn(&Path, Duration) -> Result<Tally, Fault>;
+
+/// How many clients run at once, which kind, and who they talk to.
+#[derive(Clone, Copy)]
+struct Load {
+    clients: usize,
+    client: Client,
+    /// Names the process in errors: "helper" or "API".
+    who: &'static str,
+}
+
+/// `load.clients` threads run `load.client` at once.
+fn load(socket: &Path, patience: Duration, load: Load) -> Result<Tally, Fault> {
+    let Load {
+        clients,
+        client,
+        who,
+    } = load;
+    let (send, results) = mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..clients {
+            let send = send.clone();
+            scope.spawn(move || {
+                // The receiver outlives the scope, so this cannot fail.
+                let _ = send.send(client(socket, patience));
+            });
+        }
+    });
+    drop(send);
+    let total = results
+        .into_iter()
+        .try_fold(Tally::default(), |total, result| {
+            result.map(|t| total.add(t))
+        })?;
+    if total.answered == 0 {
+        return Err(Fault::NothingAnswered { who });
+    }
+    Ok(total)
+}
+
+fn client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
+    let mut tally = Tally::default();
+    for n in 0..REQUESTS {
+        let mut stream = UnixStream::connect(socket)
+            .map_err(Fault::io(format!("connecting to {}", socket.display())))?;
+        stream
+            .set_read_timeout(Some(patience))
+            .and_then(|()| stream.set_write_timeout(Some(patience)))
+            .map_err(Fault::io("setting socket timeouts"))?;
+        let body = if n < BAD_REQUESTS { "reboot" } else { "ping" };
+        let id = RequestId::generate();
+        match exchange(
+            &mut stream,
+            &format!(r#"{{"v":1,"id":"{id}","body":"{body}"}}"#),
+        ) {
+            Ok(_) => tally.answered = tally.answered.saturating_add(1),
+            Err(Exchange::Ipc(IpcError::Rejected { .. })) => {
+                tally.rejected = tally.rejected.saturating_add(1);
+            }
+            // Over the connection cap the helper closes without a word.
+            Err(Exchange::Closed) => tally.refused = tally.refused.saturating_add(1),
+            Err(Exchange::Ipc(error)) => {
+                return Err(Fault::WrongAnswer {
+                    who: "helper",
+                    detail: error.to_string(),
+                });
+            }
+        }
+    }
+    Ok(tally)
+}
+
+/// How one exchange ended when it did not return an answer.
+#[derive(Debug)]
+enum Exchange {
+    /// The helper closed the connection.
+    Closed,
+    /// The answer was not a valid frame or message.
+    Ipc(IpcError),
+}
+
+impl From<io::Error> for Exchange {
+    fn from(_: io::Error) -> Self {
+        Self::Closed
+    }
+}
+
+impl From<IpcError> for Exchange {
+    fn from(error: IpcError) -> Self {
+        Self::Ipc(error)
+    }
+}
+
+/// Sends one frame and reads one back, with blocking I/O.
+fn exchange(stream: &mut UnixStream, message: &str) -> Result<Envelope<HelperResponse>, Exchange> {
+    let limits = helper_limits();
+    stream.write_all(&prefix_for(message.len(), limits)?)?;
+    stream.write_all(message.as_bytes())?;
+    let mut prefix = [0; 4];
+    stream.read_exact(&mut prefix)?;
+    let mut payload = vec![0; payload_len(prefix, limits)?];
+    stream.read_exact(&mut payload)?;
+    Ok(Envelope::from_payload(&payload)?)
+}
+
+/// Sends [`HTTP_REQUESTS`] requests to rakitrad, one per connection: health
+/// checks, and every [`HTTP_MISS_EVERY`]th a path that does not exist.
+fn http_client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
+    let mut tally = Tally::default();
+    for n in 0..HTTP_REQUESTS {
+        let mut stream = UnixStream::connect(socket)
+            .map_err(Fault::io(format!("connecting to {}", socket.display())))?;
+        stream
+            .set_read_timeout(Some(patience))
+            .and_then(|()| stream.set_write_timeout(Some(patience)))
+            .map_err(Fault::io("setting socket timeouts"))?;
+        let path = if n % HTTP_MISS_EVERY == 0 {
+            "/nowhere"
+        } else {
+            "/v1/health"
+        };
+        match http_status(&mut stream, path) {
+            Some(200) => tally.answered = tally.answered.saturating_add(1),
+            Some(404) => tally.rejected = tally.rejected.saturating_add(1),
+            // Over the connection cap rakitrad closes without a word.
+            None => tally.refused = tally.refused.saturating_add(1),
+            Some(status) => {
+                return Err(Fault::WrongAnswer {
+                    who: "API",
+                    detail: format!("status {status} for {path}"),
+                });
+            }
+        }
+    }
+    Ok(tally)
+}
+
+/// Sends one `GET` and returns the answer's status, or `None` when the
+/// connection closed without a readable status line.
+fn http_status(stream: &mut UnixStream, path: &str) -> Option<u16> {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: rakitrad\r\n\r\n");
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut answer = Vec::new();
+    // rakitrad closes after one answer; a reset still leaves what arrived.
+    let _ = stream.read_to_end(&mut answer);
+    // `split` always yields at least one piece.
+    let line = answer
+        .split(|&byte| byte == b'\r')
+        .next()
+        .unwrap_or_default();
+    let line = std::str::from_utf8(line).ok()?;
+    line.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()
+}

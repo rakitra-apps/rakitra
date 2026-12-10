@@ -60,14 +60,22 @@ Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `r
 
 ## Anggaran resource
 
-| Komponen | RAM idle (target) |
-|---|---|
-| `rakitrad` | ≤ 25 MB |
-| `rakitra-proxy` | ≤ 15 MB |
-| `rakitra-helper` | ≤ 3 MB |
-| **Total Rakitra** | **≤ ~45 MB** |
+| Komponen | RAM (target) | Ukuran binary |
+|---|---|---|
+| `rakitrad` | ≤ 25 MB | ≤ 4 MB |
+| `rakitra-proxy` | ≤ 15 MB | belum ditetapkan |
+| `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
+| **Total Rakitra** | **≤ ~45 MB** | |
 
 Di VPS 512 MB, sekitar 400 MB lebih tetap tersedia untuk aplikasi. Angka ini diukur di CI dan menjadi gate ([dev/testing](dev/testing.md#lapisan-test)): PR yang melewati anggaran gagal.
+
+Cara mengukurnya:
+- Yang diukur adalah build release musl statis, yaitu binary yang dirilis.
+- RAM adalah RSS (`VmRSS`) saat binary siap melayani, dan RSS puncak (`VmHWM`) setelah dibebani. Keduanya harus di bawah target. MB di sini berarti MiB.
+- Untuk helper, beban berupa 8 klien paralel × 1000 request (masing-masing satu koneksi), termasuk request di luar allowlist yang harus ditolak.
+- Untuk `rakitrad`, beban berupa 16 klien paralel × 250 request HTTP lewat socket API (masing-masing satu koneksi). Sepersepuluhnya meminta path yang tidak ada. Database-nya baru setiap kali diukur.
+- Log proses yang diukur tidak dibaca lagi setelah proses siap, sehingga pipe stderr-nya tertutup. Binary harus tetap melayani walau log-nya tidak bisa ditulis lagi, dan setiap pengukuran ikut membuktikannya.
+- Alatnya `rakitra-budget` di `tools/budget/`, dijalankan dengan `just budget`.
 
 **Masalah terbesar di server kecil adalah build, bukan runtime.** Build Node/Rust bisa butuh >1 GB RAM. Solusinya:
 1. **Build lokal**: `rakitra deploy --build-local` membangun di laptop lalu upload artefak.
