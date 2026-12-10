@@ -19,7 +19,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | Milestone | Isi | Langkah | Status |
 |---|---|---|---|
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
-| M1 | Domain, data, dan crypto | 4 | 🔄 3/4 |
+| M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
 | M2 | Autentikasi & API | 5 | ⬜ |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
 | M4 | CLI | 3 | ⬜ |
@@ -52,11 +52,11 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - ADR [0007](../adr/0007-audit-retention.md) diterima (2026-12-10): lantai 90 hari di trigger, riwayat hanya dipotong dari awal, `--audit-retention-days` (default 365), 3 backup pra-migrasi terakhir disimpan.
   - **1.3a** (#31): migrasi `0003` (trigger: lantai 90 hari, potong dari awal, tanpa `REPLACE`), `Database::purge_audit` per batch 5.000 dengan entri `audit.purge`, dan rotasi 3 backup pra-migrasi ([retensi](../08-data.md#retensi-audit_log-migrasi-0003)).
   - **1.3b** (#32): `rakitrad --audit-retention-days` (90–3650, default 365), retensi saat start lalu setiap 24 jam, dan peringatan di log untuk backup yang tidak bisa dihapus serta entri audit bertanggal di masa depan.
-- [ ] **1.4** 🔄 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key, rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
+- [x] **1.4** ✅ 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key, rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
   - ADR [0008](../adr/0008-secret-encryption.md) diterima (2026-12-11): XChaCha20-Poly1305 dengan AAD terikat ke app + nama, HKDF-SHA256 per tujuan, key dari systemd credential (`LoadCredentialEncrypted`), rotasi dengan key id di header, dan 6 dependensi langsung RustCrypto/iqlusion.
   - **1.4a** (#34): crate `rakitra-crypto` (`MasterKey`, `Keyring` dengan key aktif dan key lama, `seal_env`/`open_env` format v1, error tanpa isi secret), failpoint untuk sumber acak, HKDF, dan enkripsi, serta fuzz target `crypto_env`.
   - **1.4b** (#36): migrasi `0004` (`env_vars`: `CHECK` bentuk nilai tersegel dan key id, paling banyak 256 per app, baris tidak bisa pindah app/nama, `RESTRICT`), repository set/baca/daftar/hapus dengan audit tanpa nilai, jumlah baris per key, dan rotasi `rekey_env` per batch ([env var](../08-data.md#env-var-migrasi-0004)).
-  - **1.4c**: `rakitrad --key-dir` (default `$CREDENTIALS_DIRECTORY`), pemeriksaan file key, start ditolak tanpa key atau saat key yang dipakai tabel hilang, dan rotasi saat start.
+  - **1.4c** (#37): `rakitrad --key-dir` (default `$CREDENTIALS_DIRECTORY`), pemeriksaan direktori dan file key, start ditolak tanpa key atau saat key yang dipakai tabel hilang, dan rotasi saat start ([memuat master key](../04-security.md#memuat-master-key)).
 
 ## M2 · Autentikasi & API
 

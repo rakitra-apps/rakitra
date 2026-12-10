@@ -104,6 +104,7 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
   - Baris yang nilainya diubah atau dihapus selama rotasi tidak ditimpa dengan nilai lama: baris hanya ditulis kalau nonce-nya masih sama dengan yang dibuka. Batch yang karena itu tidak mengubah apa pun tidak menulis entri audit.
   - Satu pemanggilan menjalankan paling banyak 1.000 batch, lalu melaporkan `complete: false`. Key lama baru boleh dibuang setelah `env_key_counts` tidak lagi menyebutnya.
   - Kalau sebuah nilai tidak bisa dibuka (key hilang atau data diubah), rotasi berhenti dengan error, dan batch yang sudah selesai tetap tersimpan.
+  - `rakitrad` menjalankan `rekey_env` sekali setiap start, di latar belakang setelah socket siap. Entri auditnya ditulis dengan actor `rakitrad` dan source `rotation`. Cara memasang key baru ada di [04-security](04-security.md#memuat-master-key).
 - Baris yang diubah di luar Rakitra dilaporkan sebagai `Corrupt` (nama, key id, atau key id yang tidak cocok dengan header) atau `Crypto` (nilai dipindah antar-baris atau diubah).
 
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
