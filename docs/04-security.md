@@ -30,7 +30,9 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
 ## Autentikasi Web UI / API
 
 - **Username + password**: Argon2id, cek panjang minimal, dan opsional cek terhadap daftar password bocor (k-anonymity, bisa dimatikan agar offline).
-  - Password baru maksimal 1024 byte UTF-8 seperti diketik, dan minimal 12 karakter setelah dinormalisasi ke NFKC. Tidak ada aturan komposisi (NIST SP 800-63B). Password disimpan dan diperiksa dalam bentuk NFKC, jadi password beraksen yang diketik di sistem yang menyusun aksen secara berbeda tetap cocok.
+  - Password dinormalisasi ke NFKC sebelum diperiksa dan di-hash. Setelah dinormalisasi, password baru minimal 12 karakter dan maksimal 1024 byte. Tidak ada aturan komposisi (NIST SP 800-63B). Input mentah lebih dari 4096 byte ditolak sebelum dinormalisasi.
+  - Karena disimpan dan diperiksa dalam bentuk NFKC, password beraksen yang diketik di sistem yang menyusun aksen secara berbeda tetap cocok.
+  - Pustaka normalisasi menyimpan beberapa karakter di buffer internalnya yang tidak dihapus, jadi penghapusan password dari memori di sini bersifat *best effort*, seperti key di [ADR 0008](adr/0008-secret-encryption.md#amandemen-2026-12-11).
   - Argon2id dengan m = 12 MiB, t = 3, p = 1, supaya muat di anggaran RAM `rakitrad`. `rakitra-auth` sendiri menjamin hanya satu hash berjalan pada satu waktu, dan paling banyak 8 pemanggilan sekaligus (yang berjalan dan yang menunggu). Selebihnya langsung ditolak sebagai sibuk, jadi antreannya tidak pernah tak terbatas. Banjir login bisa memenuhi batas ini, jadi rate limit per IP dan per akun (langkah 2.3) dipasang di depannya sebelum endpoint login dibuka (2.5). Memori kerja 12 MiB-nya dihapus setelah setiap hash, dan pemanggil menjalankannya di luar runtime async.
   - Hash disimpan 49 byte: versi, salt acak 16 byte, dan tag 32 byte. Versi menentukan parameternya, jadi hash yang diubah di luar Rakitra tidak bisa memaksa verifikasi memakai memori atau waktu lebih.
   - Tag dibandingkan dalam waktu konstan. `rakitra-auth` menyediakan hash dummy untuk akun yang tidak ada; alur login di 2.1b memverifikasi terhadapnya supaya waktunya sama.
