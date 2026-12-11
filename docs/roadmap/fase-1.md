@@ -68,7 +68,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - secret TOTP disegel `rakitra-crypto` dengan key HKDF tersendiri dan AAD user id (amandemen ADR 0008 di 2.1b);
     - dependensi `argon2` (beserta `blake2` dan `base64ct` yang ditariknya; `blake2` dicantumkan langsung hanya untuk fitur `zeroize`), `sha1`, `hmac`, `ctutils`, dengan fitur `zeroize` di `argon2`, `blake2`, `hmac`, dan `sha1`.
   - **2.1a** (#39): crate `rakitra-auth` (password minimal 12 karakter dan maksimal 1024 byte, hash Argon2id berversi 49 byte, hash dummy; TOTP RFC 6238 dengan jendela ±1 langkah dan tanpa pemakaian ulang; 10 recovery code 80 bit, hash SHA-256), failpoint untuk sumber acak, Argon2id, dan HMAC, serta fuzz target `auth_input`.
-  - Keputusan owner tambahan (2026-12-11): password dinormalisasi ke NFKC (dependensi `unicode-normalization`).
+  - Keputusan owner tambahan (2026-12-11): password dinormalisasi ke NFKC (dependensi `unicode-normalization`, yang menarik `tinyvec`).
   - **2.1b** (#40): `UserId`, segel secret TOTP di `rakitra-crypto` (key HKDF `rakitra totp v1`, AAD user id, 65 byte; [amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-21b)), dan normalisasi NFKC untuk password.
   - **2.1c**: migrasi `0005` (`users`, `credentials`), repository dengan audit, rotasi key yang mencakup secret TOTP, dan login dengan respons dan waktu identik.
 - [ ] **2.2** 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
