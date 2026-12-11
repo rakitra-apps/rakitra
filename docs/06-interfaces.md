@@ -43,6 +43,9 @@ Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, 
 - Huruf besar ditolak, tidak diubah diam-diam: `Web` adalah error, bukan ejaan lain dari `web`. Jadi satu nama selalu punya satu ejaan.
 - Panjang: nama app 1–29 karakter, karena app berjalan sebagai user Linux `rk-<app>` dan nama user Linux paling panjang 32 karakter. Nama project dan environment 1–63 karakter.
 
+**Username** (nama untuk login)
+- Aturannya sama dengan nama project, environment, dan app, dengan panjang 1–32 karakter seperti nama user Linux. Karena tidak bisa memuat `:`, username aman dipakai sebagai label akun di aplikasi authenticator.
+
 **Hostname (domain app)**
 - Hanya ASCII. Nama domain internasional dimasukkan dalam bentuk punycode (`xn--…`) dan disimpan apa adanya. Rakitra tidak mengonversi Unicode, sehingga dua nama yang hanya *terlihat* mirip (homoglyph) tidak pernah dianggap sama.
 - Setiap label 1–63 karakter berupa huruf, angka, dan `-`, dan tidak diawali atau diakhiri `-`. Label dengan `--` di karakter ketiga dan keempat hanya boleh berupa punycode (`xn--`).

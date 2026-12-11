@@ -107,6 +107,29 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
   - `rakitrad` menjalankan `rekey_env` sekali setiap start, di latar belakang setelah socket siap, hanya kalau ada env var yang memakai key selain key aktif. Entri auditnya ditulis dengan actor `rakitrad` dan source `rotation`. Cara memasang key baru ada di [04-security](04-security.md#memuat-master-key).
 - Baris yang diubah di luar Rakitra dilaporkan sebagai `Corrupt` (nama, key id, atau key id yang tidak cocok dengan header) atau `Crypto` (nilai dipindah antar-baris atau diubah).
 
+### Akun (migrasi 0005)
+
+`users` menyimpan akun. `credentials` menyimpan kredensialnya dalam bentuk yang ditulis `rakitra-auth` dan `rakitra-crypto`, sehingga tidak ada kredensial yang tersimpan sebagai teks biasa ([04-security](04-security.md#autentikasi-web-ui--api)).
+
+| Tabel | Kolom | Aturan |
+|---|---|---|
+| `users` | `id`, `username` | UUIDv7. Username mengikuti aturan nama, 1–32 karakter, unik. |
+| `users` | `role` | Untuk MVP hanya `owner`. Role lain datang di fase 2. |
+| `credentials` | `user_id`, `kind`, `slot` | Primary key. `kind` adalah `password`, `totp`, atau `recovery`. Slot 0 untuk password dan TOTP, 0–9 untuk recovery code. |
+| `credentials` | `value` | Password: hash versi 1, tepat 49 byte. TOTP: secret tersegel format versi 1, tepat 65 byte. Recovery: SHA-256, 32 byte. |
+| `credentials` | `key_id` | Hanya untuk TOTP, dan harus sama dengan key id di header nilai tersegel, seperti `env_vars`. |
+| `credentials` | `last_step` | Langkah TOTP terakhir yang diterima. Kosong sebelum kode pertama. |
+
+- Bentuk setiap jenis kredensial dijaga `CHECK`. Sebuah baris tidak pernah pindah user, jenis, atau slot (trigger), karena secret TOTP terikat ke user lewat AAD.
+- Penghapusan `RESTRICT`: `delete_user` menghapus kredensial lalu user dalam satu transaksi.
+- Operasi: `create_user` (bersama password-nya), `user`, `user_by_name`, `users`, `delete_user`, `password_hash`, `set_password`, `set_totp`, `remove_totp`, `totp`, `set_recovery_codes` (tepat 10), dan `recovery_codes`. Setiap perubahan dicatat di audit (`user.create`, `user.delete`, `user.password`, `user.totp.set`, `user.totp.remove`, `user.recovery.set`) dengan target `username (id)`, tanpa kredensial.
+- Sekali pakai dijaga di SQL:
+  - `use_totp_step` mengubah baris hanya kalau langkahnya lebih baru dari `last_step`;
+  - `use_recovery_code` menghapus baris hanya kalau slot dan hash-nya masih cocok, lalu mencatat `user.recovery.use`.
+
+  Dari dua login dengan kode yang sama, tepat satu yang mendapat `true`.
+- Rotasi key mencakup secret TOTP. `totp_key_counts`, `totp_keys_that_fail`, dan `rekey_totp` bekerja seperti versi env var-nya: batch berisi 100 baris dengan cursor, entri audit `user.totp.rekey`, dan baris yang tidak bisa dibuka dilewati. `rakitrad` memeriksa dan merotasi keduanya saat start.
+
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
 
 ## Backup
