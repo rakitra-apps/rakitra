@@ -2,9 +2,9 @@
 //! code or a recovery code when the account has TOTP.
 //!
 //! Every way to fail gives the same [`SignInError::Failed`], and costs the
-//! same: a username that is not an account, or not even a username, is
-//! checked against [`PasswordHash::dummy`] with one full Argon2id, as a
-//! real account is. Only a right password learns more: that a second
+//! same: one read of the user and their password hash, whatever the name,
+//! then one full Argon2id, against [`PasswordHash::dummy`] when the name is
+//! no account or its hash does not read. Only a right password learns more: that a second
 //! factor is needed. A code is taken once, by the database's
 //! compare-and-set, so two sign-ins with one code get one success.
 //!
@@ -87,24 +87,36 @@ pub async fn sign_in(
     now_unix_secs: u64,
     source: &str,
 ) -> Result<User, SignInError> {
-    let user = match username.parse::<Username>() {
-        Ok(name) => database.user_by_name(&name).await.map_err(internal)?,
-        Err(_) => None,
+    // Checked first, the same for every input: a bad source must not turn
+    // a right password into a different answer.
+    Actor::new("rakitrad", source).map_err(internal)?;
+    // One read for every name, an account's or not: the same cost. A name
+    // longer than any username is read as one that matches nothing.
+    let name = if username.len() <= Username::MAX_LEN {
+        username
+    } else {
+        ""
     };
-    let hash = match &user {
-        Some(user) => database.password_hash(user.id).await.map_err(internal)?,
-        None => PasswordHash::dummy(),
+    let record = database.sign_in_record(name).await.map_err(internal)?;
+    let (user, hash) = match record {
+        Some((user, Some(hash))) => (Some(user), hash),
+        Some((user, None)) => {
+            warn!(user = %user.id, "an account has no readable password hash");
+            (None, PasswordHash::dummy())
+        }
+        None => (None, PasswordHash::dummy()),
     };
     let matches = verify(hash, password).await?;
     let Some(user) = user.filter(|_| matches) else {
         warn!(source, "a sign-in failed");
         return Err(SignInError::Failed);
     };
-    // A TOTP secret that does not open (its key is gone or wrong) still
-    // means the account has TOTP: only a recovery code lets it in then.
+    // A TOTP secret that does not open (its key is gone or wrong) or does
+    // not decode still means the account has TOTP: only a recovery code
+    // lets it in then.
     let totp = match database.totp(keyring, user.id).await {
         Ok(totp) => TotpState::from(totp),
-        Err(DbError::Crypto(_)) => TotpState::Unreadable,
+        Err(DbError::Crypto(_) | DbError::Corrupt { .. }) => TotpState::Unreadable,
         Err(error) => return Err(internal(error)),
     };
     let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
@@ -414,6 +426,51 @@ mod tests {
             password_only,
             Err(SignInError::SecondFactorNeeded)
         ));
+        assert!(failed(&code));
+        assert_eq!(recovered.unwrap(), f.user);
+    }
+
+    #[tokio::test]
+    async fn a_bad_source_fails_alike_for_right_and_wrong_passwords() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let bad = "a\u{200e}b";
+
+        let right = sign_in(&f.db, &keys, "ops", &secret(PASSWORD), None, 59, bad).await;
+        let wrong = sign_in(&f.db, &keys, "ops", &secret("nope"), None, 59, bad).await;
+
+        for result in [right, wrong] {
+            assert!(
+                matches!(result, Err(SignInError::Internal(_))),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_account_without_a_readable_hash_fails_like_any_other() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let long = "a".repeat(33);
+
+        let too_long = try_in(&f, &keys, &long, PASSWORD, None).await;
+        f.db.damage_credential(f.user.id, "password").await.unwrap();
+        let damaged = try_in(&f, &keys, "ops", PASSWORD, None).await;
+
+        assert!(failed(&too_long));
+        assert!(failed(&damaged));
+    }
+
+    #[tokio::test]
+    async fn a_totp_row_that_does_not_decode_leaves_only_recovery_codes() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let codes = enroll(&f, &keys).await;
+        f.db.damage_credential(f.user.id, "totp").await.unwrap();
+
+        let code = try_in(&f, &keys, "ops", PASSWORD, Some(totp("287082"))).await;
+        let recovered = try_in(&f, &keys, "ops", PASSWORD, Some(recovery(&codes[0]))).await;
+
         assert!(failed(&code));
         assert_eq!(recovered.unwrap(), f.user);
     }

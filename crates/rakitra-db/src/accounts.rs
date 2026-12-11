@@ -193,6 +193,60 @@ impl Database {
             .await
     }
 
+    /// The user named `name` and their password hash, in one read, so a
+    /// sign-in costs the same whether the name is an account or not (or
+    /// not even a username). The hash is `None` when it is missing or does
+    /// not decode.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a user row that does not decode, and the
+    /// errors of reading.
+    pub async fn sign_in_record(
+        &self,
+        name: &str,
+    ) -> Result<Option<(User, Option<PasswordHash>)>, DbError> {
+        let name = name.to_owned();
+        self.read(move |conn| {
+            one(
+                conn,
+                sql::SIGN_IN,
+                [name],
+                |(id, username, role, created, hash): (
+                    String,
+                    String,
+                    String,
+                    i64,
+                    Option<Vec<u8>>,
+                )| {
+                    let user = user((id, username, role, created))?;
+                    let hash = hash.and_then(|bytes| PasswordHash::from_bytes(&bytes).ok());
+                    Ok((user, hash))
+                },
+            )
+        })
+        .await
+    }
+
+    /// Damages a user's credentials as an editor outside Rakitra could, for
+    /// other crates' tests: `kind`'s value becomes 49 zero bytes (a
+    /// password hash of no version, a TOTP secret too short to open).
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn damage_credential(&self, id: UserId, kind: &'static str) -> Result<(), DbError> {
+        self.write(move |conn| {
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON")?;
+            let changed = conn.execute(
+                "UPDATE credentials SET value = zeroblob(49) WHERE user_id = ?1 AND kind = ?2",
+                params![id.to_string(), kind],
+            );
+            conn.execute_batch("PRAGMA ignore_check_constraints = OFF")?;
+            changed?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Every user, by username.
     ///
     /// # Errors

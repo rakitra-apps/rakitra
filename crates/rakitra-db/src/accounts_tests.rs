@@ -266,6 +266,40 @@ async fn a_new_password_replaces_the_old_and_is_audited() {
     );
 }
 
+#[tokio::test]
+async fn a_sign_in_record_reads_the_user_and_hash_together() {
+    let f = fixture().await;
+
+    let (user, hash) = f.db.sign_in_record("ops").await.unwrap().unwrap();
+    let unknown = f.db.sign_in_record("nobody").await.unwrap();
+    let not_a_name = f.db.sign_in_record("Not A Name").await.unwrap();
+
+    assert_eq!(user, f.user);
+    assert_eq!(hash.unwrap().as_bytes(), self::hash().as_bytes());
+    assert!(unknown.is_none() && not_a_name.is_none());
+    // A hash that does not decode, or none at all, reads as missing.
+    tamper(
+        &f.db,
+        "UPDATE credentials SET value = zeroblob(49) WHERE kind = 'password'".into(),
+    )
+    .await;
+    assert!(
+        f.db.sign_in_record("ops")
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .is_none()
+    );
+    tamper(
+        &f.db,
+        "DELETE FROM credentials WHERE kind = 'password'".into(),
+    )
+    .await;
+    let (user, hash) = f.db.sign_in_record("ops").await.unwrap().unwrap();
+    assert_eq!((user, hash.is_none()), (f.user, true));
+}
+
 // --- TOTP -------------------------------------------------------------------
 
 #[tokio::test]

@@ -193,6 +193,12 @@ pub(crate) const USER: &str = "SELECT id, username, role, created_at FROM users 
 pub(crate) const USER_BY_NAME: &str =
     "SELECT id, username, role, created_at FROM users WHERE username = ?1";
 
+// A user and their password hash, in one read, for signing in.
+pub(crate) const SIGN_IN: &str = "SELECT u.id, u.username, u.role, u.created_at, c.value \
+     FROM users AS u LEFT JOIN credentials AS c \
+     ON c.user_id = u.id AND c.kind = 'password' AND c.slot = 0 \
+     WHERE u.username = ?1";
+
 pub(crate) const USERS: &str = "SELECT id, username, role, created_at FROM users ORDER BY username";
 
 pub(crate) const DELETE_CREDENTIALS: &str = "DELETE FROM credentials WHERE user_id = ?1";
@@ -353,6 +359,7 @@ pub(crate) const READS: &[&str] = &[
     ENV_KEY_SAMPLES,
     USER,
     USER_BY_NAME,
+    SIGN_IN,
     USERS,
     CREDENTIAL,
     RECOVERY_CODES,

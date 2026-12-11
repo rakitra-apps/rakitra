@@ -37,9 +37,10 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
   - Hash disimpan 49 byte: versi, salt acak 16 byte, dan tag 32 byte. Versi menentukan parameternya, jadi hash yang diubah di luar Rakitra tidak bisa memaksa verifikasi memakai memori atau waktu lebih.
   - Tag dibandingkan dalam waktu konstan. `rakitra-auth` menyediakan hash dummy untuk akun yang tidak ada; alur login di 2.1b memverifikasi terhadapnya supaya waktunya sama.
 - **Login** (`rakitrad::login::sign_in`, langkah 2.1d):
-  - Setiap kegagalan dijawab sama (`Failed`): user tidak ada, username tidak valid, password salah, kode salah, atau kode yang dipakai ulang. Biayanya juga sama, karena username yang bukan akun tetap diverifikasi terhadap hash dummy dengan satu Argon2id penuh.
+  - Setiap kegagalan dijawab sama (`Failed`): user tidak ada, username tidak valid, password salah, kode salah, atau kode yang dipakai ulang. Biayanya juga sama: setiap login membaca user beserta hash password-nya dalam satu query, apa pun username-nya, lalu menjalankan satu Argon2id penuh, terhadap hash dummy kalau username itu bukan akun atau hash-nya tidak terbaca. `source` (misalnya alamat IP) divalidasi paling awal, jadi nilai yang tidak valid gagal sama untuk password benar maupun salah.
   - Hanya password yang benar yang mendapat jawaban lain: akun ber-TOTP butuh faktor kedua (`SecondFactorNeeded`), berupa kode TOTP atau recovery code.
-  - Kalau secret TOTP tidak bisa dibuka, hanya recovery code yang bisa dipakai.
+  - Kalau secret TOTP tidak bisa dibuka atau barisnya rusak, hanya recovery code yang bisa dipakai.
+  - Password yang diganti selagi sebuah login menunggu Argon2id tidak menghentikan login itu. Jendelanya paling lama sebanyak antrean Argon2id.
   - Login yang berhasil dicatat di audit (`user.sign_in`). Login yang gagal hanya dicatat di log, tanpa username, karena field itu bisa berisi password yang salah ketik.
 - **MFA**: TOTP + recovery codes. Bisa diwajibkan per role.
   - TOTP mengikuti RFC 6238: HMAC-SHA1, 6 digit, langkah 30 detik, secret acak 160 bit. Secret-nya disimpan tersegel oleh `rakitra-crypto` dengan key tersendiri dan terikat ke user ([ADR 0008, amandemen 2.1b](adr/0008-secret-encryption.md#amandemen-21b)). Kode dan recovery code boleh diketik dengan spasi atau whitespace lain (`123 456`, baris baru di akhir tempelan). Kode diterima untuk satu langkah sebelum dan sesudah sekarang, dan langkah yang sudah dipakai tidak diterima lagi, sehingga kode yang terlihat orang lain tidak bisa diputar ulang.
