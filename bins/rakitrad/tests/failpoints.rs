@@ -89,7 +89,9 @@ fn a_close_that_fails_after_a_failed_start_is_logged_and_the_first_error_kept() 
         "{log}"
     );
     assert!(
-        log.contains("rakitrad failed error=") && log.contains("only rakitrad may use it (0700)"),
+        log.contains("rakitrad failed error=")
+            && log
+                .contains("others may not use it and its group may not change it (2750, or 0700)"),
         "{log}"
     );
 }

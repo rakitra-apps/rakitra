@@ -241,6 +241,36 @@ impl Database {
         role: Role,
         password: &PasswordHash,
     ) -> Result<User, DbError> {
+        self.insert_user(actor, username, role, password, false)
+            .await
+    }
+
+    /// Creates the first user, an owner, only while there is no user at
+    /// all: the check and the insert are one transaction, so two tries at
+    /// once make one owner. Root's emergency path (ADR 0009).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Invalid`] once any user exists, and the errors of
+    /// writing.
+    pub async fn create_first_owner(
+        &self,
+        actor: &Actor,
+        username: &Username,
+        password: &PasswordHash,
+    ) -> Result<User, DbError> {
+        self.insert_user(actor, username, Role::Owner, password, true)
+            .await
+    }
+
+    async fn insert_user(
+        &self,
+        actor: &Actor,
+        username: &Username,
+        role: Role,
+        password: &PasswordHash,
+        first: bool,
+    ) -> Result<User, DbError> {
         let user = User {
             id: UserId::generate(),
             username: username.clone(),
@@ -251,6 +281,13 @@ impl Database {
         self.write(move |conn| {
             let now = user.created_at_unix_ms;
             change(conn, &actor, "user.create", now, |tx| {
+                if first {
+                    let some = DbError::Invalid {
+                        what: "first owner",
+                        rule: "only while there is no user",
+                    };
+                    refuse_if(tx, sql::ANY_USER, [], some)?;
+                }
                 let name = user.username.as_str();
                 let taken = DbError::Duplicate { what: "username" };
                 refuse_if(tx, sql::USERNAME_TAKEN, [name], taken)?;
@@ -648,6 +685,31 @@ impl Database {
                     });
                 }
                 revoke_others(tx, &id.to_string(), keep)?;
+                Ok(((), user_target(&user)))
+            })
+        })
+        .await
+    }
+
+    /// Removes a user's TOTP secret and recovery codes, whichever they
+    /// have, and revokes every session of theirs
+    /// (`user.second_factor.reset`): root's emergency path for a user who
+    /// lost both, or whose secret no longer opens (ADR 0009). They enroll
+    /// again after signing in.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown user, and the errors of
+    /// writing.
+    pub async fn reset_second_factor(&self, actor: &Actor, id: UserId) -> Result<(), DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "user.second_factor.reset", now, |tx| {
+                let user = find_user(tx, id)?;
+                let key = id.to_string();
+                tx.execute(sql::DELETE_KIND, params![key, "totp"])?;
+                tx.execute(sql::DELETE_KIND, params![key, "recovery"])?;
+                revoke_others(tx, &key, None)?;
                 Ok(((), user_target(&user)))
             })
         })

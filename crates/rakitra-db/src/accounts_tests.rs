@@ -994,3 +994,100 @@ async fn the_damage_helpers_leave_rows_that_no_longer_decode() {
     assert!(totp.is_err(), "{totp:?}");
     assert!(matches!(users, Err(DbError::Corrupt { .. })), "{users:?}");
 }
+
+// --- Root's emergency path ---------------------------------------------------
+
+fn root() -> Actor {
+    Actor::new("root", "socket:uid=0").unwrap()
+}
+
+#[tokio::test]
+async fn the_first_owner_is_made_only_while_there_is_no_user() {
+    let parent = tempfile::tempdir().unwrap();
+    let db = Database::open(&parent.path().join("data")).unwrap();
+
+    let first = db.create_first_owner(&root(), &name("ops"), &hash()).await;
+    let before = events(&db).await.len();
+    let second = db.create_first_owner(&root(), &name("dev"), &hash()).await;
+
+    let first = first.unwrap();
+    assert_eq!(first.role, Role::Owner);
+    assert_eq!(db.users().await.unwrap(), std::slice::from_ref(&first));
+    let event = events(&db).await.pop().unwrap();
+    assert_eq!(event.action, "user.create");
+    assert_eq!(
+        (event.actor.as_str(), event.source.as_str()),
+        ("root", "socket:uid=0")
+    );
+    assert!(
+        matches!(
+            second,
+            Err(DbError::Invalid {
+                what: "first owner",
+                rule: "only while there is no user"
+            })
+        ),
+        "{second:?}"
+    );
+    assert_eq!(events(&db).await.len(), before);
+    assert!(db.user_by_name(&name("dev")).await.unwrap().is_none());
+
+    let f = fixture().await;
+    let taken =
+        f.db.create_first_owner(&root(), &name("dev"), &hash())
+            .await;
+    assert!(matches!(taken, Err(DbError::Invalid { .. })), "{taken:?}");
+}
+
+#[tokio::test]
+async fn a_second_factor_reset_removes_both_and_every_session() {
+    let f = fixture().await;
+    let (_, hashes) = recovery();
+    // Signed in before enrolling, which keeps that one session.
+    let proof = crate::SignInProof::Password;
+    let actor = owner();
+    let session = f.db.sign_in_with(&actor, f.user.id, proof, fresh());
+    let keep = Some(session.await.unwrap().unwrap().id);
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None, keep)
+        .await
+        .unwrap();
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, keep)
+        .await
+        .unwrap();
+    let before = events(&f.db).await.len();
+
+    f.db.reset_second_factor(&root(), f.user.id).await.unwrap();
+    // Nothing left to remove is still a reset, and is audited.
+    f.db.reset_second_factor(&root(), f.user.id).await.unwrap();
+
+    assert!(f.db.totp(&ring(&[1]), f.user.id).await.unwrap().is_none());
+    assert!(f.db.recovery_codes(f.user.id).await.unwrap().is_empty());
+    let time = crate::SessionTime {
+        now_unix_ms: crate::database::now_unix_ms(),
+        idle_timeout_ms: 1_800_000,
+    };
+    assert_eq!(f.db.sessions(f.user.id, time).await.unwrap(), []);
+    let target = Some(format!("ops ({})", f.user.id));
+    assert_eq!(
+        actions(&f.db, before).await,
+        [
+            ("user.second_factor.reset".to_owned(), target.clone()),
+            ("user.second_factor.reset".to_owned(), target),
+        ]
+    );
+    assert_eq!(
+        f.db.password_hash(f.user.id).await.unwrap().as_bytes(),
+        hash().as_bytes()
+    );
+}
+
+#[tokio::test]
+async fn a_second_factor_reset_of_an_unknown_user_writes_nothing() {
+    let f = fixture().await;
+    let before = events(&f.db).await.len();
+
+    let ghost = f.db.reset_second_factor(&root(), UserId::generate()).await;
+
+    assert_eq!(not_found(ghost), "user");
+    assert_eq!(events(&f.db).await.len(), before);
+}

@@ -26,6 +26,7 @@ use rakitra_db::{AuditRetention, Database};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
+pub mod access;
 mod api;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -63,6 +64,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long one connection may stay open in all.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Where the groups are, for the socket's group (ADR 0009).
+const GROUP_FILE: &str = "/etc/group";
 
 /// How long open connections may still run once shutdown starts.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -291,7 +295,9 @@ async fn serve(
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
-    socket::prepare_dir(&config.socket_dir, uid)?;
+    socket::prepare_dir(&config.socket_dir, uid, || {
+        socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
+    })?;
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
     ready();
@@ -314,7 +320,6 @@ async fn serve(
         })
     });
     let settings = server::Settings {
-        allowed_uids: vec![uid, ROOT_UID],
         max_connections: MAX_CONNECTIONS,
         header_timeout: HEADER_TIMEOUT,
         connection_timeout: CONNECTION_TIMEOUT,
@@ -823,7 +828,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .ends_with("only rakitrad may use it (0700)"),
+                .ends_with("others may not use it and its group may not change it (2750, or 0700)"),
             "{error}"
         );
         let database = Database::open(&config.data_dir).unwrap();

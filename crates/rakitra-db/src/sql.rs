@@ -188,6 +188,8 @@ pub(crate) const INSERT_USER: &str =
 
 pub(crate) const USERNAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)";
 
+pub(crate) const ANY_USER: &str = "SELECT EXISTS (SELECT 1 FROM users)";
+
 pub(crate) const USER: &str = "SELECT id, username, role, created_at FROM users WHERE id = ?1";
 
 pub(crate) const USER_BY_NAME: &str =
@@ -381,6 +383,7 @@ pub(crate) const WRITES: &[&str] = &[
     REKEY_ENV_VAR,
     INSERT_USER,
     USERNAME_TAKEN,
+    ANY_USER,
     USER,
     DELETE_CREDENTIALS,
     DELETE_USER,
