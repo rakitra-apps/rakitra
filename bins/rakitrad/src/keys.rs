@@ -281,22 +281,23 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
     Keyring::new(keys).with_context(|| format!("loading the keys in {}", dir.display()))
 }
 
-/// Refuses to go on when an env var is sealed with a key `keyring` does
-/// not hold, or when the active key, held under its id, opens none of up
-/// to three env vars sealed with it (a wrong key file restored, say): such
-/// values could never be opened, and new ones would be sealed with that
-/// key. Better found at start than at deploy time. An older key that opens
-/// none of its samples only gets a warning: after a rotation it may seal
-/// only values changed outside Rakitra, and those can be set again only
-/// while rakitrad runs.
+/// Refuses to go on when an env var or a TOTP secret is sealed with a key
+/// `keyring` does not hold, or when the active key, held under its id,
+/// opens none of up to three env vars, or of up to three TOTP secrets,
+/// sealed with it (a wrong key file restored, say): such values could never
+/// be opened, and new ones would be sealed with that key. Better found at
+/// start than at deploy or sign-in time. An older key that opens none of
+/// its samples only gets a warning: after a rotation it may seal only
+/// values changed outside Rakitra, and those can be set again only while
+/// rakitrad runs.
 ///
-/// Returns whether any env var is sealed with a key other than the active
-/// one, so rotation has work to do.
+/// Returns whether any env var or TOTP secret is sealed with a key other
+/// than the active one, so rotation has work to do.
 ///
 /// # Errors
 ///
 /// When a key is missing or the active key is wrong, naming them, or when
-/// the env vars cannot be read.
+/// the env vars or TOTP secrets cannot be read.
 pub(crate) async fn check_in_use(
     database: &Database,
     keyring: &Keyring,

@@ -119,12 +119,13 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
 | `credentials` | `value` | Password: hash versi 1, tepat 49 byte. TOTP: secret tersegel format versi 1, tepat 65 byte. Recovery: SHA-256, 32 byte. |
 | `credentials` | `key_id` | Hanya untuk TOTP, dan harus sama dengan key id di header nilai tersegel, seperti `env_vars`. |
 | `credentials` | `last_step` | Langkah TOTP terakhir yang diterima. Kosong sebelum kode pertama. |
+| `credentials` | `serial` | Hanya untuk TOTP: angka acak yang dibuat ulang setiap kali secret di-set, dan tidak berubah saat rotasi menyegel ulang. |
 
 - Bentuk setiap jenis kredensial dijaga `CHECK`. Sebuah baris tidak pernah pindah user, jenis, atau slot (trigger), karena secret TOTP terikat ke user lewat AAD.
-- Penghapusan `RESTRICT`: `delete_user` menghapus kredensial lalu user dalam satu transaksi.
+- Penghapusan `RESTRICT`: `delete_user` menghapus kredensial lalu user dalam satu transaksi. Owner terakhir tidak bisa dihapus (`InUse`), karena tanpa owner tidak ada yang bisa login lagi.
 - Operasi: `create_user` (bersama password-nya), `user`, `user_by_name`, `users`, `delete_user`, `password_hash`, `set_password`, `set_totp`, `remove_totp`, `totp`, `set_recovery_codes` (tepat 10), dan `recovery_codes`. Setiap perubahan dicatat di audit (`user.create`, `user.delete`, `user.password`, `user.totp.set`, `user.totp.remove`, `user.recovery.set`) dengan target `username (id)`, tanpa kredensial.
 - Sekali pakai dijaga di SQL:
-  - `use_totp_step` mengubah baris hanya kalau langkahnya lebih baru dari `last_step` dan secret-nya masih yang dibaca `totp` (jadi kode dari secret yang diganti di tengah jalan tidak diterima). Langkah di atas 63 bit ditolak, tidak disimpan;
+  - `use_totp_step` mengubah baris hanya kalau langkahnya lebih baru dari `last_step` dan `serial` secret-nya masih yang dibaca `totp`. Jadi kode dari secret yang diganti di tengah jalan tidak diterima, sementara rotasi di tengah jalan tidak membuat kode yang benar ditolak. Langkah di atas 63 bit ditolak, tidak disimpan;
   - `set_totp` bisa menyimpan langkah kode konfirmasi pendaftaran sebagai sudah dipakai;
   - `use_recovery_code` menghapus baris hanya kalau slot dan hash-nya masih cocok, lalu mencatat `user.recovery.use`. User yang tidak ada dijawab `false`, sama dengan jalur TOTP.
 
