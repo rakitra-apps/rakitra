@@ -276,10 +276,9 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
 
 /// Sets up the socket and, once it is bound, keeps the audit log within
 /// its retention, re-seals env vars and TOTP secrets still on an older key
-/// with `rotate`
-/// (given only when there are some), and serves the API on it until
-/// `shutdown` completes. A start that fails before that
-/// never purges nor re-seals.
+/// with `rotate` (given only when there are some), and serves the API on it
+/// until `shutdown` completes. A start that fails before that never purges
+/// nor re-seals.
 async fn serve(
     config: &Config,
     uid: u32,
@@ -304,6 +303,7 @@ async fn serve(
             keys::report_rekey(&outcome, keyring.active(), keys::ENV_VARS);
             let outcome = database.rekey_totp(&keyring).await;
             keys::report_rekey(&outcome, keyring.active(), keys::TOTP_SECRETS);
+            info!(key = %keyring.active(), "rotation at start is done");
         })
     });
     let settings = server::Settings {

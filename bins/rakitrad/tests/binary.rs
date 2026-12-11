@@ -384,13 +384,17 @@ async fn a_start_reseals_env_vars_with_the_newest_key() {
     let mut rakitrad = start_in(&data, &socket, None);
     let resealed = rakitrad
         .process
-        .wait_for("re-sealed secrets with the active key", PATIENCE)
+        .wait_for("rotation at start is done", PATIENCE)
         .unwrap();
     rakitrad.process.signal("TERM").unwrap();
     let (exit, log) = rakitrad.process.finish(PATIENCE).unwrap();
 
     assert!(exit.success(), "{exit}: {log}");
-    assert!(resealed.contains("resealed=1 key=2"), "{resealed}");
+    assert!(
+        resealed
+            .contains("re-sealed secrets with the active key what=\"env vars\" resealed=1 key=2"),
+        "{resealed}"
+    );
     let database = Database::open(&data).unwrap();
     assert_eq!(
         database.env_key_counts().await.unwrap(),

@@ -212,13 +212,16 @@ pub(crate) const SET_CREDENTIAL: &str = "INSERT INTO credentials \
      created_at = excluded.created_at";
 
 // Sets a TOTP secret in slot 0, replacing what was there, with ?4 as the
-// step already taken (the one that confirmed it), if any, and a new serial.
+// step already taken (the one that confirmed it), if any, and a new serial,
+// never the old one.
 pub(crate) const SET_TOTP: &str = "INSERT INTO credentials \
      (user_id, kind, slot, value, key_id, last_step, serial, created_at) \
      VALUES (?1, 'totp', 0, ?2, ?3, ?4, random(), ?5) \
      ON CONFLICT (user_id, kind, slot) DO UPDATE SET \
      value = excluded.value, key_id = excluded.key_id, last_step = excluded.last_step, \
-     serial = excluded.serial, created_at = excluded.created_at";
+     serial = CASE WHEN excluded.serial = credentials.serial \
+         THEN ~excluded.serial ELSE excluded.serial END, \
+     created_at = excluded.created_at";
 
 pub(crate) const INSERT_RECOVERY: &str = "INSERT INTO credentials \
      (user_id, kind, slot, value, key_id, last_step, serial, created_at) \

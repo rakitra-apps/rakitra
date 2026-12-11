@@ -1,8 +1,8 @@
 //! Migration 0002's workload tables and migration 0005's usernames, held
 //! to the rules `rakitra_core` parses with: what Rust accepts the database
-//! accepts, and the other way round. Every probe runs on a hardened writer connection (so the CHECKs
-//! are known to work with `trusted_schema=OFF`) inside a savepoint that is
-//! rolled back, so probes never see each other.
+//! accepts, and the other way round. Every probe runs on a hardened writer
+//! connection (so the CHECKs are known to work with `trusted_schema=OFF`)
+//! inside a savepoint that is rolled back, so probes never see each other.
 
 use std::cell::RefCell;
 
