@@ -8,12 +8,13 @@
 use rakitra_core::failpoint;
 use rakitra_crypto::{CryptoError, KeyId, Keyring, MasterKey};
 use secrecy::SecretString;
-use support::{app, key, name};
+use support::{app, key, name, totp_secret, user};
 
 #[cfg(test)]
 mod support {
-    use rakitra_core::{AppId, EnvVarName};
+    use rakitra_core::{AppId, EnvVarName, UserId};
     use rakitra_crypto::{KeyId, MasterKey};
+    use secrecy::SecretBox;
 
     pub(crate) fn key() -> MasterKey {
         MasterKey::from_bytes(KeyId::new(1).unwrap(), &[7; 32]).unwrap()
@@ -25,6 +26,14 @@ mod support {
 
     pub(crate) fn name() -> EnvVarName {
         "DATABASE_URL".parse().unwrap()
+    }
+
+    pub(crate) fn user() -> UserId {
+        "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e06".parse().unwrap()
+    }
+
+    pub(crate) fn totp_secret() -> SecretBox<[u8; 20]> {
+        SecretBox::new(Box::new([7; 20]))
     }
 }
 
@@ -38,8 +47,9 @@ fn a_failing_random_source_makes_no_key_and_seals_nothing() {
     let sealed = ring
         .seal_env(app(), &name(), &SecretString::from("v".to_owned()))
         .unwrap_err();
+    let totp = ring.seal_totp(user(), &totp_secret()).unwrap_err();
 
-    for error in [generated, sealed] {
+    for error in [generated, sealed, totp] {
         assert!(matches!(error, CryptoError::Random(_)), "{error:?}");
     }
 }
@@ -60,9 +70,12 @@ fn a_failing_encryption_returns_no_bytes() {
     let ring = Keyring::new([key()]).unwrap();
     let _armed = failpoint::arm("crypto.encrypt");
 
-    let error = ring
+    let env = ring
         .seal_env(app(), &name(), &SecretString::from("v".to_owned()))
         .unwrap_err();
+    let totp = ring.seal_totp(user(), &totp_secret()).unwrap_err();
 
-    assert!(matches!(error, CryptoError::Encrypt), "{error:?}");
+    for error in [env, totp] {
+        assert!(matches!(error, CryptoError::Encrypt), "{error:?}");
+    }
 }
