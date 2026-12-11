@@ -15,7 +15,7 @@
 use rakitra_auth::{
     PASSWORD_HASH_LEN, PasswordHash, RECOVERY_CODE_COUNT, RecoveryHash, TotpSecret,
 };
-use rakitra_core::{AuditEventId, UserId, Username};
+use rakitra_core::{AuditEventId, SessionId, UserId, Username};
 use rakitra_crypto::{KeyId, Keyring};
 use rusqlite::params;
 use secrecy::ExposeSecret;
@@ -24,6 +24,7 @@ use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
 use crate::repository::{change, find, one, refuse_if, rows};
+use crate::sessions::{NewSession, Session, SessionTime, find_session, open_session};
 use crate::workload::{parse, target};
 use crate::{Database, DbError, sql};
 
@@ -123,7 +124,7 @@ pub struct StoredRecoveryCode {
 type UserRow = (String, String, String, i64);
 
 /// Decodes a stored user.
-fn user((id, username, role, created): UserRow) -> Result<User, DbError> {
+pub(crate) fn user((id, username, role, created): UserRow) -> Result<User, DbError> {
     let role = match role.as_str() {
         "owner" => Role::Owner,
         _ => return Err(DbError::Corrupt { what: "user role" }),
@@ -137,12 +138,12 @@ fn user((id, username, role, created): UserRow) -> Result<User, DbError> {
 }
 
 /// The audit target of a user: `username (id)`.
-fn user_target(user: &User) -> String {
+pub(crate) fn user_target(user: &User) -> String {
     target(user.username.as_str(), &user.id)
 }
 
 /// The user with `id`, or [`DbError::NotFound`].
-fn find_user(conn: &rusqlite::Connection, id: UserId) -> Result<User, DbError> {
+pub(crate) fn find_user(conn: &rusqlite::Connection, id: UserId) -> Result<User, DbError> {
     find(conn, sql::USER, [id.to_string()], user, "user")
 }
 
@@ -161,6 +162,67 @@ fn stored_step(stored: Option<i64>) -> Result<Option<u64>, DbError> {
     stored
         .map(|step| u64::try_from(step).map_err(|_| DbError::Corrupt { what: "TOTP step" }))
         .transpose()
+}
+
+/// Revokes every session of user `key` but `keep`, inside `tx`: a stolen
+/// session does not outlive the credential it was opened with.
+fn revoke_others(
+    tx: &rusqlite::Connection,
+    key: &str,
+    keep: Option<SessionId>,
+) -> Result<(), DbError> {
+    let keep = keep.map(|session| session.to_string());
+    tx.execute(sql::DELETE_SESSIONS_OF, params![key, keep])?;
+    Ok(())
+}
+
+/// Appends one audit event inside `tx`.
+fn audit(
+    tx: &rusqlite::Connection,
+    actor: &Actor,
+    action: &str,
+    target: &str,
+    now: i64,
+) -> Result<(), DbError> {
+    let event = AuditEventId::generate().to_string();
+    let row = params![event, now, actor.name, action, target, actor.source];
+    tx.execute(sql::APPEND_AUDIT, row)?;
+    Ok(())
+}
+
+/// Takes `proof` for `user` inside `tx`: whether it still holds. A recovery
+/// code is spent (`user.recovery.use`) and a TOTP step taken only here,
+/// by a compare-and-set.
+fn take_proof(
+    tx: &rusqlite::Connection,
+    actor: &Actor,
+    user: &User,
+    proof: SignInProof,
+    now: i64,
+) -> Result<bool, DbError> {
+    let key = user.id.to_string();
+    Ok(match proof {
+        // TOTP may have been turned on while the password was checked:
+        // then the password alone no longer signs in.
+        SignInProof::Password => one(
+            tx,
+            sql::CREDENTIAL,
+            params![key, "totp"],
+            |(_, _, _): (Vec<u8>, Option<i64>, Option<i64>)| Ok(()),
+        )?
+        .is_none(),
+        SignInProof::TotpStep { serial, step } => match i64::try_from(step) {
+            Ok(step) => tx.execute(sql::USE_TOTP_STEP, params![key, step, serial])? == 1,
+            Err(_) => false,
+        },
+        SignInProof::Recovery { slot, hash } => {
+            let spent = tx.execute(sql::USE_RECOVERY, params![key, slot, hash])? == 1;
+            if spent {
+                audit(tx, actor, "user.recovery.use", &user_target(user), now)?;
+            }
+            spent
+        }
+    })
 }
 
 impl Database {
@@ -324,6 +386,7 @@ impl Database {
                     by: "the last owner",
                 };
                 refuse_if(tx, sql::LAST_OWNER, [&key], last)?;
+                tx.execute(sql::DELETE_SESSIONS_OF, params![key, None::<String>])?;
                 tx.execute(sql::DELETE_CREDENTIALS, [&key])?;
                 tx.execute(sql::DELETE_USER, [&key])?;
                 Ok(((), user_target(&user)))
@@ -332,68 +395,95 @@ impl Database {
         .await
     }
 
-    /// Completes a sign-in with `proof` and records it (`user.sign_in`), in
-    /// one transaction: a TOTP step or a recovery code is taken only with
-    /// the sign-in it opens, never for one that fails afterwards. `false`
-    /// means the proof no longer holds (TOTP turned on since, for a password
-    /// alone; a step taken; a code spent; the user gone): the sign-in fails
-    /// and nothing is written.
+    /// Completes a sign-in with `proof`, records it (`user.sign_in`) and
+    /// opens `session`, in one transaction: a TOTP step or a recovery code
+    /// is taken only with the sign-in it opens, never for one that fails
+    /// afterwards. `None` means the proof no longer holds (TOTP turned on
+    /// since, for a password alone; a step taken; a code spent; the user
+    /// gone): the sign-in fails and nothing is written.
+    ///
+    /// The session comes from the actor's source. The user's sessions that
+    /// are no longer good go first; when the user still has
+    /// [`crate::MAX_SESSIONS_PER_USER`], the one used longest ago goes too.
     ///
     /// # Errors
     ///
-    /// The errors of writing.
+    /// [`DbError::Invalid`] for a session that ends before it starts, or
+    /// whose sudo window is outside it, and the errors of writing.
     pub async fn sign_in_with(
         &self,
         actor: &Actor,
         id: UserId,
         proof: SignInProof,
-    ) -> Result<bool, DbError> {
-        let (actor, now) = (actor.clone(), now_unix_ms());
+        session: NewSession,
+    ) -> Result<Option<Session>, DbError> {
+        let actor = actor.clone();
         self.write(move |conn| {
             let tx = conn.transaction()?;
+            // The audit log keeps the database's clock, like every other
+            // event; the session keeps the caller's.
+            let now = now_unix_ms();
             let Some(user) = one(&tx, sql::USER, [id.to_string()], user)? else {
+                return Ok(None);
+            };
+            if !take_proof(&tx, &actor, &user, proof, now)? {
+                return Ok(None);
+            }
+            audit(&tx, &actor, "user.sign_in", &user_target(&user), now)?;
+            let opened = open_session(&tx, &user, &actor.source, &session)?;
+            tx.commit()?;
+            Ok(Some(opened))
+        })
+        .await
+    }
+
+    /// Re-authenticates `session` with `proof` (`user.reauth`): its sudo
+    /// window runs until `sudo_until_unix_ms`, though never past the
+    /// session's end, and never ends sooner than it already did. `false`
+    /// when the proof no longer holds or the session is no longer good at
+    /// `time`; nothing is written then.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Invalid`] for a window that ends by `time`, before any
+    /// proof is taken, and the errors of writing.
+    pub async fn reauth_with(
+        &self,
+        actor: &Actor,
+        session: SessionId,
+        proof: SignInProof,
+        time: SessionTime,
+        sudo_until_unix_ms: i64,
+    ) -> Result<bool, DbError> {
+        if sudo_until_unix_ms <= time.now_unix_ms {
+            return Err(DbError::Invalid {
+                what: "sudo window",
+                rule: "must end after now",
+            });
+        }
+        let actor = actor.clone();
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            let now = time.now_unix_ms;
+            let Some(found) = find_session(&tx, session, time)? else {
                 return Ok(false);
             };
-            let key = id.to_string();
-            let audit = |action: &str| {
-                let event = AuditEventId::generate().to_string();
-                let row = params![
-                    event,
-                    now,
-                    actor.name,
-                    action,
-                    user_target(&user),
-                    actor.source
-                ];
-                tx.execute(sql::APPEND_AUDIT, row)
-            };
-            let held = match proof {
-                // TOTP may have been turned on while the password was
-                // checked: then the password alone no longer signs in.
-                SignInProof::Password => one(
-                    &tx,
-                    sql::CREDENTIAL,
-                    params![key, "totp"],
-                    |(_, _, _): (Vec<u8>, Option<i64>, Option<i64>)| Ok(()),
-                )?
-                .is_none(),
-                SignInProof::TotpStep { serial, step } => match i64::try_from(step) {
-                    Ok(step) => tx.execute(sql::USE_TOTP_STEP, params![key, step, serial])? == 1,
-                    Err(_) => false,
-                },
-                SignInProof::Recovery { slot, hash } => {
-                    let spent = tx.execute(sql::USE_RECOVERY, params![key, slot, hash])? == 1;
-                    if spent {
-                        audit("user.recovery.use")?;
-                    }
-                    spent
-                }
-            };
-            if held {
-                audit("user.sign_in")?;
-                tx.commit()?;
+            // The audit log keeps the database's clock; the session, the
+            // caller's.
+            let at = now_unix_ms();
+            if !take_proof(&tx, &actor, &found.user, proof, at)? {
+                return Ok(false);
             }
-            Ok(held)
+            audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;
+            let at = params![
+                session.to_string(),
+                now,
+                sudo_until_unix_ms,
+                time.idle_timeout_ms
+            ];
+            tx.execute(sql::ELEVATE_SESSION, at)?;
+            tx.commit()?;
+            Ok(true)
         })
         .await
     }
@@ -423,7 +513,10 @@ impl Database {
         })
     }
 
-    /// Replaces a user's password.
+    /// Replaces a user's password and revokes every session of theirs but
+    /// `keep` (the one changing it, if it is theirs), in one transaction: a
+    /// stolen session does not outlive the password it was opened with. A
+    /// `keep` that is not one of the user's sessions keeps nothing.
     ///
     /// # Errors
     ///
@@ -433,6 +526,7 @@ impl Database {
         actor: &Actor,
         id: UserId,
         password: &PasswordHash,
+        keep: Option<SessionId>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hash = password.as_bytes().to_vec();
@@ -442,6 +536,7 @@ impl Database {
                 let user = find_user(tx, id)?;
                 let row = params![id.to_string(), "password", hash, None::<i64>, now];
                 tx.execute(sql::SET_CREDENTIAL, row)?;
+                revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
         })
@@ -451,7 +546,8 @@ impl Database {
     /// Sets a user's TOTP secret, sealed with the keyring's active key,
     /// replacing any earlier one. `confirmed` is the step of the code that
     /// confirmed the secret, if one did: it counts as taken, so that code
-    /// cannot be used again to sign in.
+    /// cannot be used again to sign in. Every session of the user's but
+    /// `keep` is revoked in the same transaction.
     ///
     /// # Errors
     ///
@@ -465,6 +561,7 @@ impl Database {
         id: UserId,
         secret: &TotpSecret,
         confirmed: Option<u64>,
+        keep: Option<SessionId>,
     ) -> Result<(), DbError> {
         let confirmed = confirmed
             .map(|step| {
@@ -482,19 +579,26 @@ impl Database {
                 let user = find_user(tx, id)?;
                 let row = params![id.to_string(), sealed, key_id, confirmed, now];
                 tx.execute(sql::SET_TOTP, row)?;
+                revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
         })
         .await
     }
 
-    /// Removes a user's TOTP secret.
+    /// Removes a user's TOTP secret, and revokes every session of theirs
+    /// but `keep`.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user or one without TOTP, and
     /// the errors of writing.
-    pub async fn remove_totp(&self, actor: &Actor, id: UserId) -> Result<(), DbError> {
+    pub async fn remove_totp(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        keep: Option<SessionId>,
+    ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "user.totp.remove", now, |tx| {
@@ -505,6 +609,7 @@ impl Database {
                         what: "TOTP secret",
                     });
                 }
+                revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
         })
@@ -584,7 +689,8 @@ impl Database {
     }
 
     /// Replaces a user's recovery codes with `hashes`, which must all
-    /// differ: one code in two slots could be spent twice.
+    /// differ: one code in two slots could be spent twice. Every session of
+    /// the user's but `keep` is revoked in the same transaction.
     ///
     /// # Errors
     ///
@@ -595,6 +701,7 @@ impl Database {
         actor: &Actor,
         id: UserId,
         hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
+        keep: Option<SessionId>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hashes: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
@@ -615,6 +722,7 @@ impl Database {
                 for (slot, hash) in (0_i64..).zip(&hashes) {
                     tx.execute(sql::INSERT_RECOVERY, params![key, slot, hash, now])?;
                 }
+                revoke_others(tx, &key, keep)?;
                 Ok(((), user_target(&user)))
             })
         })

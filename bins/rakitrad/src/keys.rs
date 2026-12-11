@@ -1014,13 +1014,13 @@ pub(crate) mod tests {
             .unwrap();
         let secret = rakitra_auth::TotpSecret::from_bytes(&[7; 20]).unwrap();
         database
-            .set_totp(&actor, ring, user.id, &secret, None)
+            .set_totp(&actor, ring, user.id, &secret, None, None)
             .await
             .unwrap();
         let codes = rakitra_auth::generate_recovery_codes().unwrap();
         let hashes = std::array::from_fn(|at| codes[at].1.clone());
         database
-            .set_recovery_codes(&actor, user.id, &hashes)
+            .set_recovery_codes(&actor, user.id, &hashes, None)
             .await
             .unwrap();
     }

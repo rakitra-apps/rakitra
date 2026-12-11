@@ -9,17 +9,21 @@
 //! Only a right password learns more: that a second factor is needed. A code is taken once, by the database's
 //! compare-and-set, so two sign-ins with one code get one success.
 //!
-//! A sign-in is audited when it succeeds (`user.sign_in`). A failure is
-//! logged without the username, which may hold a mistyped password; step
-//! 2.3 limits how often one may fail.
+//! A sign-in that succeeds is audited (`user.sign_in`) and opens a session
+//! in the same transaction (step 2.2): its token is shown to the client
+//! once, and only its hash is stored. A failure is logged without the
+//! username, which may hold a mistyped password; step 2.3 limits how often
+//! one may fail.
 
-use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, TotpCode};
+use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, SessionToken, TotpCode};
 use rakitra_core::Username;
 use rakitra_crypto::Keyring;
-use rakitra_db::{Actor, Database, DbError, SignInProof, User};
+use rakitra_db::{Actor, Database, DbError, NewSession, Session, SignInProof, User, UserAgent};
 use secrecy::SecretString;
 use tokio::sync::Semaphore;
 use tracing::warn;
+
+use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
 /// The second factor of a sign-in.
 #[derive(Debug)]
@@ -66,14 +70,42 @@ impl std::error::Error for SignInError {
     }
 }
 
+/// One try at signing in.
+#[derive(Debug)]
+pub struct Attempt<'a> {
+    /// The username, as typed.
+    pub username: &'a str,
+    /// The password, as typed.
+    pub password: &'a SecretString,
+    /// The second factor, for an account with TOTP.
+    pub second: Option<SecondFactor>,
+    /// Now, in Unix milliseconds.
+    pub now_unix_ms: i64,
+    /// Where it comes from, such as `socket` or an IP address.
+    pub source: &'a str,
+    /// The client's `User-Agent`, if it sent one.
+    pub user_agent: Option<&'a str>,
+}
+
+/// A sign-in that went through: the session it opened, and that session's
+/// token, to hand to the client once.
+#[derive(Debug)]
+pub struct SignedIn {
+    /// The session, with its user.
+    pub session: Session,
+    /// Its token; only its hash is stored.
+    pub token: SessionToken,
+}
+
 /// Something broke on the way.
 fn internal(error: impl Into<anyhow::Error>) -> SignInError {
     SignInError::Internal(error.into())
 }
 
-/// Signs `username` in with `password` and, for an account with TOTP,
-/// `second`, at `now_unix_secs`, from `source` (such as `socket` or an IP
-/// address). Returns the account.
+/// Signs `attempt.username` in with its password and, for an account with
+/// TOTP, its second factor, and opens a session that lasts
+/// [`ABSOLUTE_TIMEOUT_MS`] at most and starts in sudo mode for
+/// [`SUDO_WINDOW_MS`].
 ///
 /// # Errors
 ///
@@ -83,15 +115,29 @@ fn internal(error: impl Into<anyhow::Error>) -> SignInError {
 pub async fn sign_in(
     database: &Database,
     keyring: &Keyring,
-    username: &str,
-    password: &SecretString,
-    second: Option<SecondFactor>,
-    now_unix_secs: u64,
-    source: &str,
-) -> Result<User, SignInError> {
-    // Checked first, the same for every input: a bad source must not turn
-    // a right password into a different answer.
+    attempt: Attempt<'_>,
+) -> Result<SignedIn, SignInError> {
+    let Attempt {
+        username,
+        password,
+        second,
+        now_unix_ms: now,
+        source,
+        user_agent,
+    } = attempt;
+    // Checked first, the same for every input: a bad source or clock must
+    // not turn a right password into a different answer.
     Actor::new("rakitrad", source).map_err(internal)?;
+    let now_unix_secs = u64::try_from(now.div_euclid(1000))
+        .map_err(|_| internal(anyhow::anyhow!("the clock reads before 1970")))?;
+    let (Some(expires), Some(sudo)) = (
+        now.checked_add(ABSOLUTE_TIMEOUT_MS),
+        now.checked_add(SUDO_WINDOW_MS),
+    ) else {
+        return Err(internal(anyhow::anyhow!(
+            "the clock reads past the year 292 million"
+        )));
+    };
     // One read for every name, an account's or not, so the cost hardly
     // differs. Names are lowercase; a phone's capital is forgiven. A name
     // longer than any username is read as one that matches nothing.
@@ -151,18 +197,27 @@ pub async fn sign_in(
         (_, Some(SecondFactor::Recovery(typed))) => recovery_proof(database, &user, &typed).await?,
     };
     let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
-    let passed = match proof {
+    let token = SessionToken::generate().map_err(internal)?;
+    let session = NewSession {
+        token: token.hash(),
+        at_unix_ms: now,
+        expires_at_unix_ms: expires,
+        idle_timeout_ms: IDLE_TIMEOUT_MS,
+        sudo_until_unix_ms: Some(sudo),
+        user_agent: user_agent.and_then(UserAgent::lossy),
+    };
+    let opened = match proof {
         Some(proof) => database
-            .sign_in_with(&actor, user.id, proof)
+            .sign_in_with(&actor, user.id, proof, session)
             .await
             .map_err(internal)?,
-        None => false,
+        None => None,
     };
-    if !passed {
+    let Some(session) = opened else {
         warn!(source, "a sign-in failed at its second factor");
         return Err(SignInError::Failed);
-    }
-    Ok(user)
+    };
+    Ok(SignedIn { session, token })
 }
 
 /// Sign-ins hashing or waiting to hash at once. Argon2id runs one at a time
@@ -302,12 +357,12 @@ mod tests {
     async fn enroll(f: &Fixture, ring: &Keyring) -> Vec<String> {
         let actor = Actor::new("owner", "socket").unwrap();
         let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
-        f.db.set_totp(&actor, ring, f.user.id, &totp, None)
+        f.db.set_totp(&actor, ring, f.user.id, &totp, None, None)
             .await
             .unwrap();
         let codes = generate_recovery_codes().unwrap();
         let hashes = std::array::from_fn(|at| codes[at].1.clone());
-        f.db.set_recovery_codes(&actor, f.user.id, &hashes)
+        f.db.set_recovery_codes(&actor, f.user.id, &hashes, None)
             .await
             .unwrap();
         codes
@@ -325,16 +380,31 @@ mod tests {
         password: &str,
         second: Option<SecondFactor>,
     ) -> Result<User, SignInError> {
-        sign_in(
-            &f.db,
-            keys,
+        let password = secret(password);
+        let attempt = Attempt {
             username,
-            &secret(password),
+            password: &password,
             second,
-            59,
-            "socket",
-        )
-        .await
+            now_unix_ms: 59_000,
+            source: "socket",
+            user_agent: None,
+        };
+        sign_in(&f.db, keys, attempt)
+            .await
+            .map(|signed| signed.session.user)
+    }
+
+    /// An attempt as `ops` with the right password, at `now_unix_ms`, from
+    /// `source`.
+    fn right<'a>(password: &'a SecretString, now_unix_ms: i64, source: &'a str) -> Attempt<'a> {
+        Attempt {
+            username: "ops",
+            password,
+            second: None,
+            now_unix_ms,
+            source,
+            user_agent: Some("rakitra-cli/0.1\n"),
+        }
     }
 
     fn totp(code: &str) -> SecondFactor {
@@ -461,15 +531,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_sign_in_opens_a_session_found_by_its_token() {
+        let f = fixture().await;
+        let password = secret(PASSWORD);
+        let now = 1_796_947_200_000;
+
+        let signed = sign_in(&f.db, &ring(&[1]), right(&password, now, "203.0.113.7"))
+            .await
+            .unwrap();
+        let time = rakitra_db::SessionTime {
+            now_unix_ms: now + 1,
+            idle_timeout_ms: crate::session::IDLE_TIMEOUT_MS,
+        };
+        let found = f.db.session(signed.token.hash(), time).await.unwrap();
+
+        assert_eq!(found.as_ref(), Some(&signed.session));
+        let session = signed.session;
+        assert_eq!(session.user, f.user);
+        assert_eq!(session.created_at_unix_ms, now);
+        assert_eq!(session.expires_at_unix_ms, now + 12 * 3_600_000);
+        assert_eq!(session.sudo_until_unix_ms, Some(now + 10 * 60_000));
+        assert_eq!(session.source, "203.0.113.7");
+        let agent = session.user_agent.as_ref().map(UserAgent::as_str);
+        assert_eq!(agent, Some("rakitra-cli/0.1?"));
+    }
+
+    #[tokio::test]
+    async fn a_clock_out_of_range_fails_alike_for_right_and_wrong_passwords() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let (good, nope) = (secret(PASSWORD), secret("nope"));
+
+        let results = [
+            sign_in(&f.db, &keys, right(&good, -1, "socket")).await,
+            sign_in(&f.db, &keys, right(&nope, -1, "socket")).await,
+            sign_in(&f.db, &keys, right(&good, i64::MAX, "socket")).await,
+            sign_in(
+                &f.db,
+                &keys,
+                right(&good, i64::MAX - SUDO_WINDOW_MS, "socket"),
+            )
+            .await,
+        ];
+
+        for result in results {
+            assert!(
+                matches!(result, Err(SignInError::Internal(_))),
+                "{result:?}"
+            );
+        }
+        // Nothing was audited but the account's creation.
+        assert_eq!(f.db.audit_events(0, 100).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_bad_source_fails_alike_for_right_and_wrong_passwords() {
         let f = fixture().await;
         let keys = ring(&[1]);
         let bad = "a\u{200e}b";
 
-        let right = sign_in(&f.db, &keys, "ops", &secret(PASSWORD), None, 59, bad).await;
-        let wrong = sign_in(&f.db, &keys, "ops", &secret("nope"), None, 59, bad).await;
+        let (good, nope) = (secret(PASSWORD), secret("nope"));
+        let right_one = sign_in(&f.db, &keys, right(&good, 59_000, bad)).await;
+        let wrong = sign_in(&f.db, &keys, right(&nope, 59_000, bad)).await;
 
-        for result in [right, wrong] {
+        for result in [right_one, wrong] {
             assert!(
                 matches!(result, Err(SignInError::Internal(_))),
                 "{result:?}"

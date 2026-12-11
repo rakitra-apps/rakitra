@@ -280,6 +280,67 @@ pub(crate) const TOTP_STALE: &str = "SELECT user_id, value FROM credentials \
 pub(crate) const REKEY_TOTP: &str = "UPDATE credentials SET key_id = ?3, value = ?4 \
      WHERE user_id = ?1 AND kind = 'totp' AND value = ?2";
 
+// --- Sessions (migration 0006) ---------------------------------------------
+
+// Sessions and their users, in the columns `Session` decodes, that are
+// still good at ?2 with an idle timeout of ?3 milliseconds and meet `$rest`.
+macro_rules! good_sessions {
+    ($rest:literal) => {
+        concat!(
+            "SELECT s.id, u.id, u.username, u.role, u.created_at, s.created_at, \
+             s.last_seen_at, s.expires_at, s.sudo_until, s.source, s.user_agent \
+             FROM sessions AS s JOIN users AS u ON u.id = s.user_id \
+             WHERE s.expires_at > ?2 AND s.last_seen_at > ?2 - ?3 AND ",
+            $rest
+        )
+    };
+}
+
+pub(crate) const INSERT_SESSION: &str = "INSERT INTO sessions \
+     (id, user_id, token_hash, created_at, last_seen_at, expires_at, sudo_until, source, \
+     user_agent) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)";
+
+// User ?1's sessions no longer good at ?2 with an idle timeout of ?3.
+pub(crate) const DELETE_DEAD_SESSIONS_OF: &str = "DELETE FROM sessions \
+     WHERE user_id = ?1 AND (expires_at <= ?2 OR last_seen_at <= ?2 - ?3)";
+
+// Drops user ?1's sessions that last saw use longest ago, keeping ?2.
+pub(crate) const EVICT_SESSIONS: &str = "DELETE FROM sessions WHERE id IN ( \
+     SELECT id FROM sessions WHERE user_id = ?1 ORDER BY last_seen_at, id \
+     LIMIT max(0, (SELECT count(*) FROM sessions WHERE user_id = ?1) - ?2))";
+
+// The good session with token hash ?1.
+pub(crate) const SESSION_BY_TOKEN: &str = good_sessions!("s.token_hash = ?1");
+
+// Session ?1, if it is good.
+pub(crate) const SESSION: &str = good_sessions!("s.id = ?1");
+
+// User ?1's good sessions, the one used last first.
+pub(crate) const SESSIONS_OF: &str =
+    good_sessions!("s.user_id = ?1 ORDER BY s.last_seen_at DESC, s.id DESC");
+
+// Records a use at ?2, only for a session still good then (idle timeout
+// ?3) and never moving its last use back.
+pub(crate) const TOUCH_SESSION: &str = "UPDATE sessions SET last_seen_at = ?2 \
+     WHERE id = ?1 AND expires_at > ?2 AND last_seen_at > ?2 - ?3 AND last_seen_at < ?2";
+
+// Opens session ?1's sudo window until ?3, if it is good at ?2 (idle ?4).
+// It never ends an open window sooner.
+pub(crate) const ELEVATE_SESSION: &str = "UPDATE sessions \
+     SET sudo_until = min(max(coalesce(sudo_until, ?3), ?3), expires_at), \
+     last_seen_at = max(last_seen_at, ?2) \
+     WHERE id = ?1 AND expires_at > ?2 AND last_seen_at > ?2 - ?4";
+
+pub(crate) const DELETE_SESSION: &str = "DELETE FROM sessions WHERE id = ?1 AND user_id = ?2";
+
+// Every session of user ?1 but ?2 (NULL keeps none).
+pub(crate) const DELETE_SESSIONS_OF: &str =
+    "DELETE FROM sessions WHERE user_id = ?1 AND id IS NOT ?2";
+
+// Sessions past their absolute timeout or idle for ?2 at ?1.
+pub(crate) const PURGE_SESSIONS: &str =
+    "DELETE FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?1 - ?2";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
@@ -333,6 +394,14 @@ pub(crate) const WRITES: &[&str] = &[
     USE_TOTP_STEP,
     USE_RECOVERY,
     REKEY_TOTP,
+    INSERT_SESSION,
+    DELETE_DEAD_SESSIONS_OF,
+    EVICT_SESSIONS,
+    TOUCH_SESSION,
+    ELEVATE_SESSION,
+    DELETE_SESSION,
+    DELETE_SESSIONS_OF,
+    PURGE_SESSIONS,
 ];
 
 /// The statements the readers run.
@@ -367,4 +436,7 @@ pub(crate) const READS: &[&str] = &[
     TOTP_KEY_SAMPLES,
     TOTP_STALE,
     TOTP_WITHOUT_RECOVERY,
+    SESSION_BY_TOKEN,
+    SESSION,
+    SESSIONS_OF,
 ];
