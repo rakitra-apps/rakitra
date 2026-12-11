@@ -29,10 +29,22 @@ Ikuti [docs/dev/gitflow.md](docs/dev/gitflow.md):
 2. **Test dulu**: tulis test yang gagal (positif, negatif, batas, kasus aneh dari [katalog](docs/dev/testing.md#katalog-kasus-aneh)), lalu implementasi.
 3. Commit kecil dan atomik, format Conventional Commits.
 4. Perbarui `docs/` yang terdampak di branch yang sama, dan `CHANGELOG.md` bila ada perubahan yang perlu diketahui pengguna ([kebijakan](docs/dev/changelog.md)).
-5. Jalankan semua gate lokal ([code-review](docs/dev/code-review.md#1-gate-otomatis-ci)).
-6. Review mandiri memakai skill `code-review-guide` + `rust-rules`, lalu perbaiki semua temuan 🔴 dan 🟡.
-7. Untuk kode sensitif: review independen di konteks bersih (sub-agent baru, `/code-review`, `/security-review`).
-8. Laporkan ke owner (format di bawah) dan tunggu persetujuan sebelum merge.
+5. Selama bekerja, cukup `just quick` (format, clippy, test untuk package yang berubah).
+6. Review mandiri memakai skill `code-review-guide` + `rust-rules`, lalu perbaiki semua temuan 🔴 dan 🟡 sekaligus.
+7. Untuk kode sensitif: review independen di konteks bersih (sub-agent baru, `/code-review`, `/security-review`). Review ulang hanya mengikuti batas di [urutan kerja](docs/dev/code-review.md#urutan-kerja).
+8. Jalankan semua gate lokal **sekali**, setelah review: `just check` pada commit terakhir, plus `just fuzz-all` bila berlaku ([code-review](docs/dev/code-review.md#1-gate-otomatis-ci)).
+9. Laporkan ke owner (format di bawah) dan tunggu persetujuan sebelum merge.
+
+## Efisiensi
+
+Satu tugas tidak boleh menghabiskan waktu dan token untuk pekerjaan yang hasilnya terbuang.
+
+- Ikuti [urutan kerja](docs/dev/code-review.md#urutan-kerja). Jangan menjalankan `just check` atau `just fuzz-all` setelah setiap commit, jangan menjalankannya bersamaan dengan review, dan jangan menghentikan gate yang sedang berjalan lalu memulainya lagi.
+- `/code-review`: level `high` untuk review pertama atas seluruh branch, `medium` untuk review ulang atas diff perbaikan saja. Paling banyak dua putaran.
+- Baca secukupnya: `grep -n` lalu baca rentang baris yang perlu. Jangan membaca ulang dokumen atau file yang sudah dibaca di sesi ini dan belum berubah.
+- Gabungkan perintah yang tidak saling bergantung dalam satu giliran, karena setiap giliran membaca ulang seluruh konteks.
+- Output perintah panjang (gate, fuzz, mutation) ditulis ke file di scratchpad, lalu dibaca ringkasannya saja (`tail`, `grep`).
+- Setelah sebuah langkah roadmap selesai (semua sub-langkahnya ter-merge), akhiri laporan dengan saran `/clear` sebelum langkah berikutnya. Status ada di git, roadmap, dan memory, jadi tidak ada yang hilang.
 
 ## Skill
 
