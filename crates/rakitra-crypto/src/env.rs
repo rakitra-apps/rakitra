@@ -13,20 +13,20 @@ use rakitra_core::{AppId, EnvVarName, failpoint};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::keyring::{ENV_CONTEXT, fill_random};
+use crate::keyring::{ENV_CONTEXT, Purpose, fill_random};
 use crate::{CryptoError, KeyId, Keyring};
 
 /// The format version this build writes and reads.
 const VERSION: u8 = 1;
 
 /// Version byte and key id.
-const HEADER_LEN: usize = 5;
+pub(crate) const HEADER_LEN: usize = 5;
 
 /// The nonce of `XChaCha20`.
-const NONCE_LEN: usize = 24;
+pub(crate) const NONCE_LEN: usize = 24;
 
 /// The tag of `Poly1305`.
-const TAG_LEN: usize = 16;
+pub(crate) const TAG_LEN: usize = 16;
 
 /// The longest env var value, in bytes. Linux allows 128 KiB per string.
 pub const MAX_ENV_VALUE_LEN: usize = 65_536;
@@ -57,7 +57,7 @@ impl Keyring {
         if plain.len() > MAX_ENV_VALUE_LEN || plain.contains(&0) {
             return Err(CryptoError::InvalidValue);
         }
-        let (id, cipher) = self.active_env();
+        let (id, cipher) = self.active_cipher(Purpose::Env);
         let header = header(id);
         let mut nonce = XNonce::default();
         fill_random(nonce.as_mut_slice())?;
@@ -102,7 +102,7 @@ impl Keyring {
         if body.len() > MAX_ENV_VALUE_LEN {
             return Err(CryptoError::Malformed);
         }
-        let cipher = self.env(id)?;
+        let cipher = self.cipher(id, Purpose::Env)?;
         let aad = associated_data(*header, app, name);
         let mut plain = Zeroizing::new(body.to_vec());
         cipher
@@ -140,13 +140,15 @@ pub fn sealed_key_id(sealed: &[u8]) -> Result<KeyId, CryptoError> {
 }
 
 /// The header for key `id`.
-fn header(id: KeyId) -> [u8; HEADER_LEN] {
+pub(crate) fn header(id: KeyId) -> [u8; HEADER_LEN] {
     let [a, b, c, d] = id.get().to_be_bytes();
     [VERSION, a, b, c, d]
 }
 
 /// The key id, the header and what follows it.
-fn split_header(sealed: &[u8]) -> Result<(KeyId, &[u8; HEADER_LEN], &[u8]), CryptoError> {
+pub(crate) fn split_header(
+    sealed: &[u8],
+) -> Result<(KeyId, &[u8; HEADER_LEN], &[u8]), CryptoError> {
     let (header, rest) = sealed
         .split_first_chunk::<HEADER_LEN>()
         .ok_or(CryptoError::Malformed)?;

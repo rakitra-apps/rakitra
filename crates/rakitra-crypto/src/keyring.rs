@@ -21,6 +21,54 @@ pub const MASTER_KEY_LEN: usize = 32;
 /// data: a key derived for one purpose is never used for another.
 pub(crate) const ENV_CONTEXT: &[u8] = b"rakitra env-var v1";
 
+/// The HKDF `info` for TOTP secret keys, also the start of their associated
+/// data (ADR 0008, amendment 2.1b).
+pub(crate) const TOTP_CONTEXT: &[u8] = b"rakitra totp v1";
+
+/// What a derived key seals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Env var values.
+    Env,
+    /// TOTP secrets.
+    Totp,
+}
+
+impl Purpose {
+    /// The HKDF `info`, and the start of the associated data.
+    pub(crate) const fn context(self) -> &'static [u8] {
+        match self {
+            Self::Env => ENV_CONTEXT,
+            Self::Totp => TOTP_CONTEXT,
+        }
+    }
+}
+
+/// The ciphers derived from one master key, one per purpose, each on the
+/// heap so that moving them moves pointers, never a copy of a key.
+struct Ciphers {
+    env: Box<XChaCha20Poly1305>,
+    totp: Box<XChaCha20Poly1305>,
+}
+
+impl Ciphers {
+    /// Derives every purpose's cipher from `key`.
+    fn of(key: &MasterKey) -> Result<Self, CryptoError> {
+        Ok(Self {
+            env: key.cipher(Purpose::Env)?,
+            totp: key.cipher(Purpose::Totp)?,
+        })
+    }
+
+    /// The cipher for `purpose`.
+    fn get(&self, purpose: Purpose) -> &XChaCha20Poly1305 {
+        match purpose {
+            Purpose::Env => &self.env,
+            Purpose::Totp => &self.totp,
+        }
+    }
+}
+
 /// The number of a master key: 1, 2, 3, … in the order they were made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyId(NonZeroU32);
@@ -132,23 +180,27 @@ impl MasterKey {
         self.bytes.expose_secret()
     }
 
-    /// Writes the env var key into `okm`: HKDF-SHA256 of this key, without
-    /// salt, with [`ENV_CONTEXT`] as `info`. The caller owns the buffer, so
-    /// the key is never returned by value and left behind in a moved-from
-    /// slot.
-    fn derive_env_key(&self, okm: &mut [u8; MASTER_KEY_LEN]) -> Result<(), CryptoError> {
-        let derived =
-            Hkdf::<Sha256>::new(None, self.expose_secret()).expand(ENV_CONTEXT, okm.as_mut_slice());
+    /// Writes `purpose`'s key into `okm`: HKDF-SHA256 of this key, without
+    /// salt, with the purpose's context as `info`. The caller owns the
+    /// buffer, so the key is never returned by value and left behind in a
+    /// moved-from slot.
+    pub(crate) fn derive_key(
+        &self,
+        purpose: Purpose,
+        okm: &mut [u8; MASTER_KEY_LEN],
+    ) -> Result<(), CryptoError> {
+        let derived = Hkdf::<Sha256>::new(None, self.expose_secret())
+            .expand(purpose.context(), okm.as_mut_slice());
         failpoint::inject("crypto.derive", derived, || hkdf::InvalidLength)
             .map_err(|_| CryptoError::Derive)
     }
 
-    /// The env var cipher derived from this key, on the heap so moving it
+    /// `purpose`'s cipher derived from this key, on the heap so moving it
     /// moves a pointer, never a copy of the key. The cipher wipes its key
     /// when dropped.
-    fn env_cipher(&self) -> Result<Box<XChaCha20Poly1305>, CryptoError> {
+    fn cipher(&self, purpose: Purpose) -> Result<Box<XChaCha20Poly1305>, CryptoError> {
         let mut okm = Zeroizing::new([0_u8; MASTER_KEY_LEN]);
-        self.derive_env_key(&mut okm)?;
+        self.derive_key(purpose, &mut okm)?;
         // A view of `okm`, not a copy, so nothing is left unwiped.
         let key: &Key = (&*okm).into();
         Ok(Box::new(XChaCha20Poly1305::new(key)))
@@ -163,14 +215,15 @@ impl fmt::Debug for MasterKey {
     }
 }
 
-/// The keys `rakitrad` holds: one cipher per master key, derived for env
-/// vars. The newest key (highest id) is the active one: every new value is
-/// sealed with it. Not `Clone`, and `Debug` shows only ids.
+/// The keys `rakitrad` holds: per master key, one cipher for each purpose
+/// (env vars, TOTP secrets). The newest key (highest id) is the active one:
+/// every new value is sealed with it. Not `Clone`, and `Debug` shows only
+/// ids.
 pub struct Keyring {
     /// The newest key, kept apart so a keyring always has one.
-    active: (KeyId, Box<XChaCha20Poly1305>),
+    active: (KeyId, Ciphers),
     /// The older keys, still used to open what they sealed.
-    older: BTreeMap<KeyId, Box<XChaCha20Poly1305>>,
+    older: BTreeMap<KeyId, Ciphers>,
 }
 
 impl Keyring {
@@ -188,7 +241,7 @@ impl Keyring {
             if older.contains_key(&id) {
                 return Err(CryptoError::DuplicateKey { id });
             }
-            older.insert(id, key.env_cipher()?);
+            older.insert(id, Ciphers::of(&key)?);
         }
         let active = older.pop_last().ok_or(CryptoError::NoKey)?;
         Ok(Self { active, older })
@@ -208,19 +261,23 @@ impl Keyring {
             .chain(std::iter::once(self.active.0))
     }
 
-    /// The active key and its env var cipher.
-    pub(crate) const fn active_env(&self) -> (KeyId, &XChaCha20Poly1305) {
-        (self.active.0, &*self.active.1)
+    /// The active key and its cipher for `purpose`.
+    pub(crate) fn active_cipher(&self, purpose: Purpose) -> (KeyId, &XChaCha20Poly1305) {
+        (self.active.0, self.active.1.get(purpose))
     }
 
-    /// The env var cipher of key `id`.
-    pub(crate) fn env(&self, id: KeyId) -> Result<&XChaCha20Poly1305, CryptoError> {
+    /// The cipher for `purpose` of key `id`.
+    pub(crate) fn cipher(
+        &self,
+        id: KeyId,
+        purpose: Purpose,
+    ) -> Result<&XChaCha20Poly1305, CryptoError> {
         if id == self.active.0 {
-            return Ok(&*self.active.1);
+            return Ok(self.active.1.get(purpose));
         }
         self.older
             .get(&id)
-            .map(Box::as_ref)
+            .map(|ciphers| ciphers.get(purpose))
             .ok_or(CryptoError::UnknownKey { id })
     }
 }
@@ -378,7 +435,7 @@ pub(crate) mod tests {
         let expected = "3cc9aa5a42f3d9b1f37c6166479196ff270db37d46878a8b68ce3a62cbd39592";
 
         let mut key = [0_u8; MASTER_KEY_LEN];
-        counting(1).derive_env_key(&mut key).unwrap();
+        counting(1).derive_key(Purpose::Env, &mut key).unwrap();
 
         let hex = key.iter().fold(String::new(), |mut text, byte| {
             std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}")).unwrap();
@@ -419,16 +476,16 @@ pub(crate) mod tests {
 
         assert_eq!(ring.active(), id(9));
         assert_eq!(ring.ids().collect::<Vec<_>>(), [id(1), id(3), id(9)]);
-        assert!(ring.env(id(3)).is_ok());
-        assert!(ring.env(id(9)).is_ok());
+        assert!(ring.cipher(id(3), Purpose::Env).is_ok());
+        assert!(ring.cipher(id(9), Purpose::Totp).is_ok());
         assert!(matches!(
-            ring.env(id(2)),
+            ring.cipher(id(2), Purpose::Env),
             Err(CryptoError::UnknownKey { id: found }) if found == id(2)
         ));
 
         let single = Keyring::new([counting(4)]).unwrap();
         assert_eq!(single.active(), id(4));
         assert_eq!(single.ids().collect::<Vec<_>>(), [id(4)]);
-        assert_eq!(single.active_env().0, id(4));
+        assert_eq!(single.active_cipher(Purpose::Totp).0, id(4));
     }
 }

@@ -28,6 +28,7 @@ rakitrad = { path = "../bins/rakitrad", features = ["fuzzing"] }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.50", default-features = false, features = ["net", "rt", "time"] }
+unicode-normalization = { version = "0.1", default-features = false }
 
 [[bin]]
 name = "ipc_envelope"

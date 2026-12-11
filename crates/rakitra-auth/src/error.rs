@@ -11,12 +11,18 @@ pub enum AuthError {
         /// The fewest characters allowed.
         min: usize,
     },
-    /// A new password is longer than allowed.
-    #[error("a password has at most {max} bytes")]
+    /// A new password is longer than allowed once normalized.
+    #[error("a password has at most {max} bytes once normalized (NFKC)")]
     PasswordTooLong {
         /// The most bytes allowed.
         max: usize,
     },
+    /// A new password holds a character it may not: unassigned, private
+    /// use, a control, or more than 30 combining marks in a row.
+    #[error(
+        "a password must not hold unassigned, private-use or control characters, or more than 30 combining marks in a row"
+    )]
+    PasswordCharacter,
     /// Stored bytes are not a password hash this crate wrote.
     #[error("a stored password hash is malformed")]
     MalformedHash,
@@ -61,7 +67,11 @@ mod tests {
             ),
             (
                 AuthError::PasswordTooLong { max: 1024 },
-                "a password has at most 1024 bytes",
+                "a password has at most 1024 bytes once normalized (NFKC)",
+            ),
+            (
+                AuthError::PasswordCharacter,
+                "a password must not hold unassigned, private-use or control characters, or more than 30 combining marks in a row",
             ),
             (
                 AuthError::MalformedHash,

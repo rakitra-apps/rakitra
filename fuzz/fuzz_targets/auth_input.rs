@@ -12,6 +12,8 @@ use rakitra_auth::{
     RecoveryHash, TOTP_SECRET_LEN, TotpCode, TotpSecret,
 };
 use secrecy::SecretString;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_public_assigned;
 
 fuzz_target!(|data: &[u8]| {
     let hash = PasswordHash::from_bytes(data);
@@ -61,9 +63,30 @@ fuzz_target!(|data: &[u8]| {
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
         assert_eq!(bytes(RecoveryHash::of(&secret(&undashed))), recovery);
     }
-    // At least 12 characters, at most 1024 bytes.
-    assert_eq!(
-        NewPassword::new(SecretString::from(text.to_owned())).is_ok(),
-        text.chars().count() >= MIN_PASSWORD_LEN && text.len() <= MAX_PASSWORD_LEN
-    );
+    // A new password: the documented rules, written out again, and the
+    // same answer however its accents are composed.
+    let judged = |form: &str| NewPassword::new(&SecretString::from(form.to_owned())).is_ok();
+    let accepted = judged(text);
+    if text.is_ascii() {
+        // ASCII is its own NFKC form.
+        let printable = !text.bytes().any(|byte| byte.is_ascii_control());
+        assert_eq!(
+            accepted,
+            printable && (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&text.len())
+        );
+    }
+    if accepted {
+        let normal: String = text.nfkc().collect();
+        assert!(text.len() <= 4096 && normal.len() <= MAX_PASSWORD_LEN);
+        assert!(text.nfc().count() >= MIN_PASSWORD_LEN);
+        assert!(normal.chars().count() >= MIN_PASSWORD_LEN);
+        assert!(text.chars().all(|c| is_public_assigned(c) && !c.is_control()));
+    }
+    if text.len() <= 4096 {
+        for form in [text.nfd().collect::<String>(), text.nfc().collect()] {
+            if form.len() <= 4096 {
+                assert_eq!(judged(&form), accepted, "{form:?}");
+            }
+        }
+    }
 });

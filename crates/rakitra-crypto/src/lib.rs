@@ -23,7 +23,9 @@
 mod env;
 mod error;
 mod keyring;
+mod totp;
 
 pub use env::{MAX_ENV_VALUE_LEN, MAX_SEALED_LEN, MIN_SEALED_LEN, sealed_key_id};
 pub use error::CryptoError;
 pub use keyring::{KeyId, Keyring, MASTER_KEY_LEN, MasterKey};
+pub use totp::{SEALED_TOTP_LEN, TOTP_SECRET_LEN};
