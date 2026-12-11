@@ -213,8 +213,26 @@ fn hosts_agree(text: &str) {
 #[test]
 fn names_agree_at_the_edges_of_every_rule() {
     let cases = [
-        "", "a", "web", "api-v2", "a1", "Web", "1web", "-web", "web-", "web--app", "web_app",
-        "web.app", "wéb", "web\0", "web\0X", "\0", "web\n",
+        "",
+        "a",
+        "web",
+        "api-v2",
+        "a1",
+        "Web",
+        "1web",
+        "-web",
+        "web-",
+        "web--app",
+        "web_app",
+        "web.app",
+        "wéb",
+        "web\0",
+        "web\0X",
+        "\0",
+        "web\n",
+        "root",
+        "rakitrad",
+        "rakitrad-x",
     ];
     for text in cases {
         names_agree(text);

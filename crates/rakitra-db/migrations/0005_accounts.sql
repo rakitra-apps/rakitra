@@ -20,7 +20,7 @@ CREATE TABLE users (
         AND id NOT GLOB '*[^0-9a-f-]*'
         AND length(id) - length(replace(id, '-', '')) = 4
     ),
-    -- The name rules, at most 32 characters.
+    -- The name rules, at most 32 characters, and not a reserved name.
     username TEXT NOT NULL UNIQUE CHECK (
         length(CAST(username AS BLOB)) BETWEEN 1 AND 32
         AND length(username) = length(CAST(username AS BLOB))
@@ -28,6 +28,8 @@ CREATE TABLE users (
         AND username NOT GLOB '*[^a-z0-9-]*'
         AND username NOT GLOB '*-'
         AND instr(username, '--') = 0
+        -- Rakitra's own audit actors.
+        AND username NOT IN ('rakitrad', 'root')
     ),
     -- Only the owner until roles come (phase 2).
     role TEXT NOT NULL CHECK (role IN ('owner')),
