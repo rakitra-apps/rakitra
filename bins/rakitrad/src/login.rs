@@ -1,0 +1,445 @@
+//! Signing in (step 2.1d, `docs/04-security.md`): a password, then a TOTP
+//! code or a recovery code when the account has TOTP.
+//!
+//! Every way to fail gives the same [`SignInError::Failed`], and costs the
+//! same: a username that is not an account, or not even a username, is
+//! checked against [`PasswordHash::dummy`] with one full Argon2id, as a
+//! real account is. Only a right password learns more: that a second
+//! factor is needed. A code is taken once, by the database's
+//! compare-and-set, so two sign-ins with one code get one success.
+//!
+//! A sign-in is audited when it succeeds (`user.sign_in`). A failure is
+//! logged without the username, which may hold a mistyped password; step
+//! 2.3 limits how often one may fail.
+
+use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, TotpCode};
+use rakitra_core::Username;
+use rakitra_crypto::Keyring;
+use rakitra_db::{Actor, Database, DbError, User};
+use secrecy::SecretString;
+use tracing::warn;
+
+/// The second factor of a sign-in.
+#[derive(Debug)]
+pub enum SecondFactor {
+    /// A code from the authenticator app, as typed.
+    Totp(SecretString),
+    /// One of the account's recovery codes, as typed.
+    Recovery(SecretString),
+}
+
+/// Why a sign-in did not go through.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SignInError {
+    /// The username, the password or the second factor is wrong, or the
+    /// code was used already. Always the same answer.
+    Failed,
+    /// The password is right and the account has TOTP: sign in again with
+    /// a second factor.
+    SecondFactorNeeded,
+    /// Too many passwords are being checked at once; try again shortly.
+    Busy,
+    /// Something broke on the way: the database, or the system itself.
+    Internal(anyhow::Error),
+}
+
+impl std::fmt::Display for SignInError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Failed => "the username, password or code is wrong",
+            Self::SecondFactorNeeded => "a TOTP code or a recovery code is needed",
+            Self::Busy => "too many sign-ins at once; try again shortly",
+            Self::Internal(_) => "signing in failed",
+        })
+    }
+}
+
+impl std::error::Error for SignInError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Internal(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+/// Something broke on the way.
+fn internal(error: impl Into<anyhow::Error>) -> SignInError {
+    SignInError::Internal(error.into())
+}
+
+/// Signs `username` in with `password` and, for an account with TOTP,
+/// `second`, at `now_unix_secs`, from `source` (such as `socket` or an IP
+/// address). Returns the account.
+///
+/// # Errors
+///
+/// [`SignInError::Failed`] for any wrong or reused input,
+/// [`SignInError::SecondFactorNeeded`], [`SignInError::Busy`] when the
+/// Argon2id queue is full, and [`SignInError::Internal`].
+pub async fn sign_in(
+    database: &Database,
+    keyring: &Keyring,
+    username: &str,
+    password: &SecretString,
+    second: Option<SecondFactor>,
+    now_unix_secs: u64,
+    source: &str,
+) -> Result<User, SignInError> {
+    let user = match username.parse::<Username>() {
+        Ok(name) => database.user_by_name(&name).await.map_err(internal)?,
+        Err(_) => None,
+    };
+    let hash = match &user {
+        Some(user) => database.password_hash(user.id).await.map_err(internal)?,
+        None => PasswordHash::dummy(),
+    };
+    let matches = verify(hash, password).await?;
+    let Some(user) = user.filter(|_| matches) else {
+        warn!(source, "a sign-in failed");
+        return Err(SignInError::Failed);
+    };
+    // A TOTP secret that does not open (its key is gone or wrong) still
+    // means the account has TOTP: only a recovery code lets it in then.
+    let totp = match database.totp(keyring, user.id).await {
+        Ok(totp) => TotpState::from(totp),
+        Err(DbError::Crypto(_)) => TotpState::Unreadable,
+        Err(error) => return Err(internal(error)),
+    };
+    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+    let passed = match (totp, second) {
+        (TotpState::None, _) => true,
+        (_, None) => return Err(SignInError::SecondFactorNeeded),
+        (TotpState::Readable(totp), Some(SecondFactor::Totp(typed))) => {
+            match TotpCode::new(&typed) {
+                Ok(code) => {
+                    let step = totp
+                        .secret
+                        .verify(&code, now_unix_secs, totp.last_step)
+                        .map_err(internal)?;
+                    match step {
+                        Some(step) => database
+                            .use_totp_step(user.id, &totp, step)
+                            .await
+                            .map_err(internal)?,
+                        None => false,
+                    }
+                }
+                Err(_) => false,
+            }
+        }
+        (TotpState::Unreadable, Some(SecondFactor::Totp(_))) => false,
+        (_, Some(SecondFactor::Recovery(typed))) => {
+            spend_recovery_code(database, &actor, &user, &typed).await?
+        }
+    };
+    if !passed {
+        warn!(source, "a sign-in failed at its second factor");
+        return Err(SignInError::Failed);
+    }
+    database
+        .record_sign_in(&actor, user.id)
+        .await
+        .map_err(internal)?;
+    Ok(user)
+}
+
+/// An account's TOTP, as far as signing in cares.
+enum TotpState {
+    /// No TOTP: the password is enough.
+    None,
+    /// A secret that opened.
+    Readable(rakitra_db::Totp),
+    /// A secret whose key is gone or wrong.
+    Unreadable,
+}
+
+impl From<Option<rakitra_db::Totp>> for TotpState {
+    fn from(totp: Option<rakitra_db::Totp>) -> Self {
+        totp.map_or(Self::None, Self::Readable)
+    }
+}
+
+/// Runs Argon2id off the async runtime.
+async fn verify(hash: PasswordHash, password: &SecretString) -> Result<bool, SignInError> {
+    let password = password.clone();
+    let verified = tokio::task::spawn_blocking(move || hash.verify(&password))
+        .await
+        .map_err(internal)?;
+    match verified {
+        Ok(matches) => Ok(matches),
+        Err(AuthError::Busy) => Err(SignInError::Busy),
+        Err(error) => Err(internal(error)),
+    }
+}
+
+/// Spends the recovery code `typed` if it is one of the account's.
+async fn spend_recovery_code(
+    database: &Database,
+    actor: &Actor,
+    user: &User,
+    typed: &SecretString,
+) -> Result<bool, SignInError> {
+    let Some(hash) = RecoveryHash::of(typed) else {
+        return Ok(false);
+    };
+    let stored = database.recovery_codes(user.id).await.map_err(internal)?;
+    let hashes: Vec<RecoveryHash> = stored.iter().map(|code| code.hash.clone()).collect();
+    let Some(slot) = hash
+        .find_in(&hashes)
+        .and_then(|at| stored.get(at))
+        .map(|code| code.slot)
+    else {
+        return Ok(false);
+    };
+    database
+        .use_recovery_code(actor, user.id, slot, &hash)
+        .await
+        .map_err(internal)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::sync::OnceLock;
+
+    use rakitra_auth::{NewPassword, TotpSecret, generate_recovery_codes};
+    use rakitra_crypto::{KeyId, MasterKey};
+    use rakitra_db::Role;
+
+    use super::*;
+
+    const PASSWORD: &str = "correct horse battery";
+
+    /// The password's hash, made once: Argon2id is slow.
+    fn hash() -> PasswordHash {
+        static HASH: OnceLock<PasswordHash> = OnceLock::new();
+        HASH.get_or_init(|| {
+            PasswordHash::new(&NewPassword::new(&secret(PASSWORD)).unwrap()).unwrap()
+        })
+        .clone()
+    }
+
+    fn secret(text: &str) -> SecretString {
+        SecretString::from(text.to_owned())
+    }
+
+    fn ring(ids: &[u8]) -> Keyring {
+        Keyring::new(
+            ids.iter().map(|&n| {
+                MasterKey::from_bytes(KeyId::new(u32::from(n)).unwrap(), &[n; 32]).unwrap()
+            }),
+        )
+        .unwrap()
+    }
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        db: Database,
+        user: User,
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("data")).unwrap();
+        let actor = Actor::new("owner", "socket").unwrap();
+        let user = db
+            .create_user(&actor, &"ops".parse().unwrap(), Role::Owner, &hash())
+            .await
+            .unwrap();
+        Fixture {
+            _dir: dir,
+            db,
+            user,
+        }
+    }
+
+    /// Gives `ops` RFC 6238's secret, sealed with `ring`, and returns the
+    /// recovery codes as shown.
+    async fn enroll(f: &Fixture, ring: &Keyring) -> Vec<String> {
+        let actor = Actor::new("owner", "socket").unwrap();
+        let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
+        f.db.set_totp(&actor, ring, f.user.id, &totp, None)
+            .await
+            .unwrap();
+        let codes = generate_recovery_codes().unwrap();
+        let hashes = std::array::from_fn(|at| codes[at].1.clone());
+        f.db.set_recovery_codes(&actor, f.user.id, &hashes)
+            .await
+            .unwrap();
+        codes
+            .iter()
+            .map(|(code, _)| code.expose_secret().to_owned())
+            .collect()
+    }
+
+    /// Signs in as `username` with `password` and `second` at second 59,
+    /// when RFC 6238's secret shows 287082.
+    async fn try_in(
+        f: &Fixture,
+        keys: &Keyring,
+        username: &str,
+        password: &str,
+        second: Option<SecondFactor>,
+    ) -> Result<User, SignInError> {
+        sign_in(
+            &f.db,
+            keys,
+            username,
+            &secret(password),
+            second,
+            59,
+            "socket",
+        )
+        .await
+    }
+
+    fn totp(code: &str) -> SecondFactor {
+        SecondFactor::Totp(secret(code))
+    }
+
+    fn recovery(code: &str) -> SecondFactor {
+        SecondFactor::Recovery(secret(code))
+    }
+
+    fn failed(result: &Result<User, SignInError>) -> bool {
+        matches!(result, Err(SignInError::Failed))
+    }
+
+    #[tokio::test]
+    async fn a_right_password_signs_in_and_is_audited() {
+        let f = fixture().await;
+
+        let user = try_in(&f, &ring(&[1]), "ops", PASSWORD, None)
+            .await
+            .unwrap();
+
+        assert_eq!(user, f.user);
+        let events = f.db.audit_events(0, 100).await.unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(
+            (
+                last.action.as_str(),
+                last.actor.as_str(),
+                last.source.as_str()
+            ),
+            ("user.sign_in", "ops", "socket")
+        );
+    }
+
+    #[tokio::test]
+    async fn every_wrong_input_gets_the_same_answer() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+
+        let cases = [
+            try_in(&f, &keys, "ops", "correct horse batterY", None).await,
+            try_in(&f, &keys, "nobody", PASSWORD, None).await,
+            try_in(&f, &keys, "Not A Name", PASSWORD, None).await,
+            try_in(&f, &keys, "", "", None).await,
+        ];
+
+        for result in cases {
+            let error = result.unwrap_err();
+            assert!(matches!(error, SignInError::Failed), "{error:?}");
+            assert_eq!(error.to_string(), "the username, password or code is wrong");
+        }
+        // Only the account's own creation is audited.
+        assert_eq!(f.db.audit_events(0, 100).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_account_with_totp_needs_a_code_and_takes_each_once() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        enroll(&f, &keys).await;
+
+        let password_only = try_in(&f, &keys, "ops", PASSWORD, None).await;
+        let wrong_password =
+            try_in(&f, &keys, "ops", "wrong password!", Some(totp("287082"))).await;
+        let wrong_code = try_in(&f, &keys, "ops", PASSWORD, Some(totp("000000"))).await;
+        let malformed = try_in(&f, &keys, "ops", PASSWORD, Some(totp("12 34"))).await;
+        let right = try_in(&f, &keys, "ops", PASSWORD, Some(totp("287 082"))).await;
+        let replayed = try_in(&f, &keys, "ops", PASSWORD, Some(totp("287082"))).await;
+
+        assert!(matches!(
+            password_only,
+            Err(SignInError::SecondFactorNeeded)
+        ));
+        assert!(failed(&wrong_password), "a wrong password learns nothing");
+        assert!(failed(&wrong_code));
+        assert!(failed(&malformed));
+        assert_eq!(right.unwrap(), f.user);
+        assert!(failed(&replayed), "a code is taken once");
+    }
+
+    #[tokio::test]
+    async fn a_recovery_code_signs_in_once() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let codes = enroll(&f, &keys).await;
+
+        let first = try_in(&f, &keys, "ops", PASSWORD, Some(recovery(&codes[2]))).await;
+        let again = try_in(&f, &keys, "ops", PASSWORD, Some(recovery(&codes[2]))).await;
+        let unknown = try_in(
+            &f,
+            &keys,
+            "ops",
+            PASSWORD,
+            Some(recovery("0000-0000-0000-0000")),
+        )
+        .await;
+        let garbage = try_in(&f, &keys, "ops", PASSWORD, Some(recovery("not a code"))).await;
+
+        assert_eq!(first.unwrap(), f.user);
+        assert!(failed(&again));
+        assert!(failed(&unknown));
+        assert!(failed(&garbage));
+        assert_eq!(f.db.recovery_codes(f.user.id).await.unwrap().len(), 9);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_totp_secret_leaves_only_recovery_codes() {
+        let f = fixture().await;
+        let codes = enroll(&f, &ring(&[1])).await;
+        // Key 1 is gone: the secret no longer opens.
+        let keys = ring(&[2]);
+
+        let password_only = try_in(&f, &keys, "ops", PASSWORD, None).await;
+        let code = try_in(&f, &keys, "ops", PASSWORD, Some(totp("287082"))).await;
+        let recovered = try_in(&f, &keys, "ops", PASSWORD, Some(recovery(&codes[0]))).await;
+
+        assert!(matches!(
+            password_only,
+            Err(SignInError::SecondFactorNeeded)
+        ));
+        assert!(failed(&code));
+        assert_eq!(recovered.unwrap(), f.user);
+    }
+
+    #[test]
+    fn errors_say_what_happened_and_keep_their_cause() {
+        let internal = internal(DbError::Corrupt { what: "x" });
+
+        assert_eq!(internal.to_string(), "signing in failed");
+        assert!(std::error::Error::source(&internal).is_some());
+        for (error, text) in [
+            (
+                SignInError::Failed,
+                "the username, password or code is wrong",
+            ),
+            (
+                SignInError::SecondFactorNeeded,
+                "a TOTP code or a recovery code is needed",
+            ),
+            (
+                SignInError::Busy,
+                "too many sign-ins at once; try again shortly",
+            ),
+        ] {
+            assert_eq!(error.to_string(), text);
+            assert!(std::error::Error::source(&error).is_none());
+        }
+    }
+}
