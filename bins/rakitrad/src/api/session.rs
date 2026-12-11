@@ -10,26 +10,53 @@
 //! another site from posting one: the body must be `application/json`,
 //! which a browser sends cross-site only after a CORS preflight that
 //! rakitrad never grants.
+//!
+//! The answers are written from the token where it is kept, a
+//! [`SecretString`], without another copy; the answer's own bytes, like a
+//! request's, are not wiped (`docs/04-security.md`).
 
 use axum::Extension;
-use axum::extract::State;
+use axum::extract::{FromRequest, Request, State};
 use axum::http::header::{SET_COOKIE, USER_AGENT};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
-    CurrentSession, ReauthRequest, Role, Secret, SessionInfo, SignInRequest, SignedIn, Transport,
-    UserInfo,
+    ErrorCode, ReauthRequest, Role, Secret, SessionInfo, SignInRequest, Transport, UserInfo,
 };
-use rakitra_auth::SessionToken;
 use rakitra_db::Session;
 use secrecy::{ExposeSecret, SecretString};
+use serde::{Serialize, Serializer};
 use tracing::error;
 
 use super::{App, Json, answer, denied, failure, throttled, unauthenticated};
 use crate::access::{Caller, Peer};
 use crate::login::{self, Attempt, Reauth, SecondFactor, SignInError};
-use crate::session::{CLEAR_COOKIE, session_cookie};
-use rakitra_api::ErrorCode;
+use crate::session::{AuthError, CLEAR_COOKIE, session_cookie};
+
+/// [`rakitra_api::SignedIn`], with its secrets borrowed.
+#[derive(Serialize)]
+struct SignedInBody<'a> {
+    session: SessionInfo,
+    token: Option<Shown<'a>>,
+    csrf_token: Option<Shown<'a>>,
+}
+
+/// [`rakitra_api::CurrentSession`], with its secret borrowed.
+#[derive(Serialize)]
+struct CurrentBody<'a> {
+    session: SessionInfo,
+    csrf_token: Option<Shown<'a>>,
+}
+
+/// A secret of ours, written into an answer straight from where it is
+/// kept.
+struct Shown<'a>(&'a SecretString);
+
+impl Serialize for Shown<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.expose_secret())
+    }
+}
 
 /// `POST /v1/session`: signs in.
 pub(super) async fn sign_in(
@@ -72,16 +99,18 @@ pub(super) async fn current(
         Ok(own) => own,
         Err(why) => return denied(why),
     };
+    let csrf = found.by_cookie.then(|| found.token.csrf());
     answer(
         StatusCode::OK,
-        &CurrentSession {
+        &CurrentBody {
             session: info(&found.session),
-            csrf_token: found.by_cookie.then(|| csrf(&found.token)),
+            csrf_token: csrf.as_ref().map(Shown),
         },
     )
 }
 
-/// `DELETE /v1/session`: signs out; a cookie is dropped too.
+/// `DELETE /v1/session`: signs out; a cookie is dropped too, also when its
+/// session had ended already, so the browser stops sending it.
 pub(super) async fn sign_out(
     State(app): State<App>,
     Extension(peer): Extension<Peer>,
@@ -91,6 +120,9 @@ pub(super) async fn sign_out(
     let now = app.now();
     let caller = match Caller::of(&app.database, peer, &method, &headers, now).await {
         Ok(caller) => caller,
+        Err(error @ (AuthError::Missing | AuthError::Invalid)) => {
+            return clear_cookie(unauthenticated(&error));
+        }
         Err(error) => return unauthenticated(&error),
     };
     let (found, actor) = match caller.session() {
@@ -103,27 +135,40 @@ pub(super) async fn sign_out(
         error!(%error, "signing out failed");
         return failure(ErrorCode::Internal);
     }
-    let mut response = StatusCode::NO_CONTENT.into_response();
+    let response = StatusCode::NO_CONTENT.into_response();
     if found.by_cookie {
+        clear_cookie(response)
+    } else {
         response
-            .headers_mut()
-            .insert(SET_COOKIE, HeaderValue::from_static(CLEAR_COOKIE));
     }
+}
+
+/// `response`, telling the browser to drop the session cookie.
+fn clear_cookie(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(SET_COOKIE, HeaderValue::from_static(CLEAR_COOKIE));
     response
 }
 
 /// `POST /v1/session/reauth`: re-authenticates the request's session. The
-/// session is checked before the body, so a caller without one learns
-/// nothing about it.
+/// session and its CSRF token are checked before the body is read, so a
+/// caller without one has nothing read.
 pub(super) async fn reauth(
     State(app): State<App>,
     Extension(peer): Extension<Peer>,
-    method: Method,
-    headers: HeaderMap,
-    body: Result<Json<ReauthRequest>, Response>,
+    request: Request,
 ) -> Response {
     let now = app.now();
-    let caller = match Caller::of(&app.database, peer, &method, &headers, now).await {
+    let checked = Caller::of(
+        &app.database,
+        peer,
+        request.method(),
+        request.headers(),
+        now,
+    )
+    .await;
+    let caller = match checked {
         Ok(caller) => caller,
         Err(error) => return unauthenticated(&error),
     };
@@ -131,16 +176,16 @@ pub(super) async fn reauth(
         Ok(own) => own,
         Err(why) => return denied(why),
     };
-    let request = match body {
-        Ok(Json(request)) => request,
+    let body = match Json::<ReauthRequest>::from_request(request, &()).await {
+        Ok(Json(body)) => body,
         Err(refused) => return refused,
     };
-    let password = secret(request.password);
+    let password = secret(body.password);
     let source = peer.source();
     let reauth = Reauth {
         session: &found.session,
         password: &password,
-        second: request.second_factor.map(second_factor),
+        second: body.second_factor.map(second_factor),
         now_unix_ms: now,
         source: &source,
     };
@@ -157,22 +202,22 @@ pub(super) async fn reauth(
 
 /// The answer to a sign-in or re-authentication that went through: the
 /// token in the body for `bearer`, or in a cookie with the CSRF token in
-/// the body for `cookie`.
+/// the body for `cookie`. An answer that fails to serialize carries no
+/// cookie; its session is never handed out and runs out unused.
 fn signed_in(signed: &login::SignedIn, transport: Transport, now_unix_ms: i64) -> Response {
-    let session = info(&signed.session);
-    let (token, csrf_token) = match transport {
-        Transport::Bearer => (Some(text(&signed.token.to_text())), None),
-        Transport::Cookie => (None, Some(csrf(&signed.token))),
+    let (token, csrf) = match transport {
+        Transport::Bearer => (Some(signed.token.to_text()), None),
+        Transport::Cookie => (None, Some(signed.token.csrf())),
     };
     let mut response = answer(
         StatusCode::OK,
-        &SignedIn {
-            session,
-            token,
-            csrf_token,
+        &SignedInBody {
+            session: info(&signed.session),
+            token: token.as_ref().map(Shown),
+            csrf_token: csrf.as_ref().map(Shown),
         },
     );
-    if transport == Transport::Cookie {
+    if transport == Transport::Cookie && response.status() == StatusCode::OK {
         let cookie = session_cookie(
             &signed.token,
             now_unix_ms,
@@ -240,16 +285,6 @@ fn second_factor(factor: rakitra_api::SecondFactor) -> SecondFactor {
 /// A secret of the request, moved into a [`SecretString`].
 fn secret(typed: Secret) -> SecretString {
     SecretString::from(typed.expose())
-}
-
-/// A secret of ours, for the answer.
-fn text(secret: &SecretString) -> Secret {
-    Secret::new(secret.expose_secret().to_owned())
-}
-
-/// The CSRF token of `token`, for the answer.
-fn csrf(token: &SessionToken) -> Secret {
-    text(&token.csrf())
 }
 
 #[cfg(test)]
@@ -434,6 +469,8 @@ mod tests {
 
         assert_hardened(&answer);
         assert_eq!(answer.header("set-cookie"), None);
+        let typed: rakitra_api::SignedIn = serde_json::from_str(&answer.body).unwrap();
+        assert!(typed.token.is_some() && typed.csrf_token.is_none());
         let body = answer.json();
         assert!(
             body["token"].as_str().unwrap().starts_with("rks1_"),
@@ -479,6 +516,8 @@ mod tests {
         // A reloaded page reads its CSRF token again.
         let current = f.current(&[cookie(&answer)]).await;
         assert_eq!(current.status, 200, "{current:?}");
+        let typed: rakitra_api::CurrentSession = serde_json::from_str(&current.body).unwrap();
+        assert!(typed.csrf_token.is_some());
         assert_eq!(current.json()["csrf_token"], csrf);
         assert_eq!(current.json()["session"], body["session"]);
     }
@@ -576,6 +615,19 @@ mod tests {
             &f.current(&[cookie(&signed)]).await,
             ErrorCode::Unauthorized,
         );
+        // A cookie whose session is gone is dropped all the same; a forged
+        // request is not answered with that.
+        let dead = f
+            .send(
+                "DELETE",
+                SESSION_PATH,
+                &[cookie(&signed), csrf_of(&signed)],
+                None,
+            )
+            .await;
+        assert_error(&dead, ErrorCode::Unauthorized);
+        assert_eq!(dead.header("set-cookie"), Some(CLEAR_COOKIE));
+        assert_eq!(forged.header("set-cookie"), None);
     }
 
     #[tokio::test]
@@ -696,14 +748,19 @@ mod tests {
             ] {
                 let answer = f.send(method, path, headers, body.as_ref()).await;
                 assert_error(&answer, ErrorCode::Unauthorized);
+                let dropped = (method == "DELETE").then_some(CLEAR_COOKIE);
+                assert_eq!(answer.header("set-cookie"), dropped, "{method} {path}");
                 assert_eq!(
                     answer.header("www-authenticate"),
                     Some(r#"Bearer realm="rakitra""#)
                 );
             }
         }
-        // The session is checked before the body is read.
+        // The session is checked before the body is read: a body that
+        // never comes is not waited for.
         assert_error(&f.raw(broken).await, ErrorCode::Unauthorized);
+        let never = b"POST /v1/session/reauth HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n";
+        assert_error(&f.raw(never).await, ErrorCode::Unauthorized);
         // Two sessions at once are no session.
         let both = [
             bearer(&signed),
