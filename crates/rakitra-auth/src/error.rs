@@ -17,6 +17,9 @@ pub enum AuthError {
         /// The most bytes allowed.
         max: usize,
     },
+    /// A new password holds an unassigned or private-use character.
+    #[error("a password must not hold unassigned or private-use characters")]
+    PasswordCharacter,
     /// Stored bytes are not a password hash this crate wrote.
     #[error("a stored password hash is malformed")]
     MalformedHash,
@@ -62,6 +65,10 @@ mod tests {
             (
                 AuthError::PasswordTooLong { max: 1024 },
                 "a password has at most 1024 bytes",
+            ),
+            (
+                AuthError::PasswordCharacter,
+                "a password must not hold unassigned or private-use characters",
             ),
             (
                 AuthError::MalformedHash,

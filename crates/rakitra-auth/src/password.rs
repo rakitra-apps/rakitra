@@ -16,6 +16,7 @@ use ctutils::CtEq;
 use rakitra_core::failpoint;
 use secrecy::{ExposeSecret, SecretString};
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_public_assigned;
 use zeroize::Zeroizing;
 
 use crate::AuthError;
@@ -54,12 +55,15 @@ const T_COST: u32 = 3;
 /// Version 1's lanes: rakitrad has one CPU to spare.
 const P_COST: u32 = 1;
 
-/// A new password, checked: at most [`MAX_PASSWORD_LEN`] bytes of UTF-8 as
-/// typed, and at least [`MIN_PASSWORD_LEN`] characters once normalized to
-/// NFKC. No other rule: length is what makes a password hard to guess (NIST
-/// SP 800-63B, which counts characters and asks for NFKC or NFKD). Stored
-/// and checked in NFKC, so the same password typed on two systems that
-/// compose accents differently still matches.
+/// A new password, checked: at most 4096 bytes as typed, and once normalized
+/// to NFKC at most [`MAX_PASSWORD_LEN`] bytes and at least
+/// [`MIN_PASSWORD_LEN`] characters, none of them unassigned or private use.
+/// No other rule: length is what makes a password hard to guess (NIST SP
+/// 800-63B, which counts characters and asks for NFKC or NFKD). Stored and
+/// checked in NFKC, so the same password typed on two systems that compose
+/// accents differently still matches. Characters a later Unicode version
+/// could still give a decomposition are refused (as PRECIS, RFC 8265, does),
+/// so a stored hash never stops matching after an upgrade.
 #[derive(Debug)]
 pub struct NewPassword(SecretString);
 
@@ -77,12 +81,12 @@ impl NewPassword {
                 max: MAX_PASSWORD_LEN,
             });
         }
-        let normal = nfkc(text);
-        if normal.expose_secret().len() > MAX_PASSWORD_LEN {
-            return Err(AuthError::PasswordTooLong {
-                max: MAX_PASSWORD_LEN,
-            });
+        if !text.chars().all(is_public_assigned) {
+            return Err(AuthError::PasswordCharacter);
         }
+        let normal = nfkc(text).ok_or(AuthError::PasswordTooLong {
+            max: MAX_PASSWORD_LEN,
+        })?;
         if normal.expose_secret().chars().count() < MIN_PASSWORD_LEN {
             return Err(AuthError::PasswordTooShort {
                 min: MIN_PASSWORD_LEN,
@@ -165,10 +169,9 @@ impl PasswordHash {
         if guess.len() > MAX_TYPED_LEN {
             return Ok(false);
         }
-        let normal = nfkc(guess);
-        if normal.expose_secret().len() > MAX_PASSWORD_LEN {
+        let Some(normal) = nfkc(guess) else {
             return Ok(false);
-        }
+        };
         let (salt, stored) = self.0[1..].split_at(SALT_LEN);
         let mut tag = Zeroizing::new([0_u8; TAG_LEN]);
         argon2id(normal.expose_secret().as_bytes(), salt, tag.as_mut_slice())?;
@@ -176,14 +179,18 @@ impl PasswordHash {
     }
 }
 
-/// `text` in NFKC, in a buffer sized up front so that it never grows. Best
-/// effort: `unicode-normalization` keeps a few characters at a time in
-/// buffers of its own, which are not wiped.
-fn nfkc(text: &str) -> SecretString {
-    let len: usize = text.nfkc().map(char::len_utf8).sum();
+/// `text` in NFKC, or `None` past [`MAX_PASSWORD_LEN`] bytes, counted
+/// first so the buffer is sized up front, never grows, and never holds more
+/// than the bound. Best effort: `unicode-normalization` keeps a few
+/// characters at a time in buffers of its own, which are not wiped.
+fn nfkc(text: &str) -> Option<SecretString> {
+    let len = text.nfkc().try_fold(0_usize, |len, character| {
+        len.checked_add(character.len_utf8())
+            .filter(|&len| len <= MAX_PASSWORD_LEN)
+    })?;
     let mut normal = String::with_capacity(len);
     normal.extend(text.nfkc());
-    SecretString::from(normal)
+    Some(SecretString::from(normal))
 }
 
 /// Held while Argon2id runs: one hash at a time in the whole process, so
@@ -356,6 +363,12 @@ mod tests {
             NewPassword::new(&secret(&"\u{fdfa}".repeat(100))),
             Err(AuthError::PasswordTooLong { .. })
         ));
+        // 1024 × U+1D41A (mathematical bold a, 4 bytes) are exactly 4096
+        // bytes as typed and 1024 × "a" in NFKC: the most that is read.
+        let bold = "\u{1d41a}".repeat(1024);
+        let plain = PasswordHash::new(&new_password(&"a".repeat(1024))).unwrap();
+        assert!(NewPassword::new(&secret(&bold)).is_ok());
+        assert!(plain.verify(&secret(&bold)).unwrap());
         // More than 4096 bytes as typed are not even normalized.
         assert!(matches!(
             NewPassword::new(&secret(&" ".repeat(4097))),
@@ -365,13 +378,32 @@ mod tests {
     }
 
     #[test]
+    fn unassigned_and_private_use_characters_are_refused() {
+        // U+0378 is unassigned (Greek block), U+E000 is private use.
+        for odd in ["\u{378}", "\u{e000}", "\u{10ffff}"] {
+            let text = format!("a long password {odd}");
+            assert!(
+                matches!(
+                    NewPassword::new(&secret(&text)),
+                    Err(AuthError::PasswordCharacter)
+                ),
+                "{odd:?}"
+            );
+        }
+        assert!(NewPassword::new(&secret("a long password \u{e9}")).is_ok());
+    }
+
+    #[test]
     fn nfkc_fills_a_buffer_sized_for_it() {
         // U+FDFA is one character that NFKC turns into 18.
-        let normal = nfkc("\u{fdfa}");
+        let normal = nfkc("\u{fdfa}").unwrap();
 
         assert_eq!(normal.expose_secret().chars().count(), 18);
-        assert_eq!(nfkc("ascii only").expose_secret(), "ascii only");
-        assert_eq!(nfkc("").expose_secret(), "");
+        assert_eq!(nfkc("ascii only").unwrap().expose_secret(), "ascii only");
+        assert_eq!(nfkc("").unwrap().expose_secret(), "");
+        // Counting stops at the bound: 1024 bytes fit, 1025 do not.
+        assert!(nfkc(&"a".repeat(1024)).is_some());
+        assert!(nfkc(&"a".repeat(1025)).is_none());
     }
 
     #[test]
