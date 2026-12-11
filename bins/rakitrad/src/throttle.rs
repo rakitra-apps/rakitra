@@ -172,10 +172,6 @@ impl Table {
         }
     }
 
-    fn delay(&self, tries: u32) -> i64 {
-        delay(tries, self.free, self.max_delay_ms)
-    }
-
     /// `key`'s entry, with times past `now` brought back to it: a clock
     /// that went back never holds a key longer than its tries earned.
     fn entry_at(&mut self, key: &str, now: i64) -> Option<&mut Entry> {
@@ -214,15 +210,17 @@ impl Table {
             wrong: 0,
             pending: 1,
             last_wrong_ms: now,
-            blocked_until_ms: now.saturating_add(self.delay(1)),
+            blocked_until_ms: now.saturating_add(delay(1, free, max_delay_ms)),
         };
         self.entries.insert(key.to_owned(), entry);
         fresh
     }
 
-    /// Settles a try counted in entry `id` of `key` at `at`.
+    /// Settles a try counted in entry `id` of `key` at `at`. A delay a
+    /// try no longer earns is cut back when the entry is next read
+    /// ([`Table::entry_at`]), not here, so as not to cut one that a later
+    /// try earned.
     fn settle(&mut self, key: &str, id: u64, how: Settle, at: i64) {
-        let (free, max_delay_ms) = (self.free, self.max_delay_ms);
         let Some(entry) = self.entries.get_mut(key).filter(|entry| entry.id == id) else {
             return;
         };
@@ -237,10 +235,6 @@ impl Table {
             }
             Settle::Refund => {}
             Settle::Clear => entry.wrong = 0,
-        }
-        if how != Settle::Keep {
-            let earned = at.saturating_add(delay(entry.tries(), free, max_delay_ms));
-            entry.blocked_until_ms = entry.blocked_until_ms.min(earned);
         }
         if entry.tries() == 0 {
             self.entries.remove(key);
@@ -275,23 +269,20 @@ struct Bucket {
 impl Bucket {
     /// Takes one try at `now`, or says how long until the next.
     fn take(&mut self, now: i64) -> Result<(), i64> {
-        if now < self.refilled_at_ms {
-            // The clock went back: start counting from here.
-            self.refilled_at_ms = now;
-        }
+        // A clock that went back starts counting from here.
+        self.refilled_at_ms = self.refilled_at_ms.min(now);
         let earned = now
             .saturating_sub(self.refilled_at_ms)
             .div_euclid(REFILL_EVERY_MS);
         let earned = u32::try_from(earned).unwrap_or(u32::MAX);
-        if earned > 0 {
-            self.tokens = self.tokens.saturating_add(earned).min(BUCKET_SIZE);
+        self.tokens = self.tokens.saturating_add(earned).min(BUCKET_SIZE);
+        // A full bucket earns nothing more until a try is taken.
+        self.refilled_at_ms = if self.tokens == BUCKET_SIZE {
+            now
+        } else {
             let spent = i64::from(earned).saturating_mul(REFILL_EVERY_MS);
-            self.refilled_at_ms = if self.tokens == BUCKET_SIZE {
-                now
-            } else {
-                self.refilled_at_ms.saturating_add(spent)
-            };
-        }
+            self.refilled_at_ms.saturating_add(spent)
+        };
         match self.tokens.checked_sub(1) {
             Some(left) => {
                 self.tokens = left;
