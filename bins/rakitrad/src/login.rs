@@ -1,11 +1,12 @@
 //! Signing in (step 2.1d, `docs/04-security.md`): a password, then a TOTP
 //! code or a recovery code when the account has TOTP.
 //!
-//! Every way to fail gives the same [`SignInError::Failed`], and costs the
-//! same: one read of the user and their password hash, whatever the name,
-//! then one full Argon2id, against [`PasswordHash::dummy`] when the name is
-//! no account or its hash does not read. Only a right password learns more: that a second
-//! factor is needed. A code is taken once, by the database's
+//! Every way to fail gives the same [`SignInError::Failed`], and costs
+//! almost the same: one read of the user and their password hash, whatever
+//! the name, then one full Argon2id, against [`PasswordHash::dummy`] when
+//! the name is no account, its row does not decode or its hash does not
+//! read. What is left is the index lookup itself (`docs/04-security.md`).
+//! Only a right password learns more: that a second factor is needed. A code is taken once, by the database's
 //! compare-and-set, so two sign-ins with one code get one success.
 //!
 //! A sign-in is audited when it succeeds (`user.sign_in`). A failure is
@@ -94,9 +95,8 @@ pub async fn sign_in(
     // One read for every name, an account's or not, so the cost hardly
     // differs. Names are lowercase; a phone's capital is forgiven. A name
     // longer than any username is read as one that matches nothing.
-    let name = username.to_ascii_lowercase();
-    let name = if name.len() <= Username::MAX_LEN {
-        name
+    let name = if username.len() <= Username::MAX_LEN {
+        username.to_ascii_lowercase()
     } else {
         String::new()
     };
@@ -189,19 +189,24 @@ impl From<Option<rakitra_db::Totp>> for TotpState {
     }
 }
 
-/// Runs Argon2id off the async runtime, holding one of `places`.
+/// Runs Argon2id off the async runtime, holding one of `places` until the
+/// hash is done: a sign-in dropped half-way (its client gone) still holds
+/// its place while its Argon2id waits or runs.
 async fn verify(
-    places: &Semaphore,
+    places: &'static Semaphore,
     hash: PasswordHash,
     password: &SecretString,
 ) -> Result<bool, SignInError> {
-    let Ok(_place) = places.try_acquire() else {
+    let Ok(place) = places.try_acquire() else {
         return Err(SignInError::Busy);
     };
     let password = password.clone();
-    let verified = tokio::task::spawn_blocking(move || hash.verify(&password))
-        .await
-        .map_err(internal)?;
+    let verified = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        hash.verify(&password)
+    })
+    .await
+    .map_err(internal)?;
     match verified {
         Ok(matches) => Ok(matches),
         Err(AuthError::Busy) => Err(SignInError::Busy),
@@ -502,18 +507,57 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_sign_in_queue_turns_one_away_before_hashing() {
-        let places = Semaphore::new(1);
-        let taken = places.try_acquire().unwrap();
+        static PLACES: Semaphore = Semaphore::const_new(1);
+        let _turn = TURN.lock().await;
+        let taken = PLACES.try_acquire().unwrap();
 
-        let busy = verify(&places, PasswordHash::dummy(), &secret(PASSWORD)).await;
+        let busy = verify(&PLACES, PasswordHash::dummy(), &secret(PASSWORD)).await;
 
         assert!(matches!(busy, Err(SignInError::Busy)), "{busy:?}");
         drop(taken);
         assert!(
-            !verify(&places, PasswordHash::dummy(), &secret(PASSWORD))
+            !verify(&PLACES, PasswordHash::dummy(), &secret(PASSWORD))
                 .await
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn a_dropped_sign_in_keeps_its_place_until_its_hash_is_done() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        static PLACES: Semaphore = Semaphore::const_new(1);
+        // One blocking thread, held, so the sign-in's Argon2id must queue.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let turn = runtime.block_on(TURN.lock());
+        let (started, has_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let blocker = runtime.spawn_blocking(move || {
+            started.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        has_started.recv().unwrap();
+
+        let held = runtime.block_on(async {
+            let password = secret(PASSWORD);
+            let mut sign_in = Box::pin(verify(&PLACES, PasswordHash::dummy(), &password));
+            let polled = sign_in
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()));
+            assert!(matches!(polled, Poll::Pending));
+            drop(sign_in);
+            PLACES.available_permits()
+        });
+        release.send(()).unwrap();
+        runtime.block_on(blocker).unwrap();
+        let place = runtime.block_on(PLACES.acquire()).unwrap();
+        drop((place, turn));
+
+        assert_eq!(held, 0);
     }
 
     #[tokio::test]
