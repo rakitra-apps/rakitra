@@ -36,6 +36,7 @@ axum = { version = "0.8", default-features = false }
 # The builder API only: clap_derive needs syn 3 (see thiserror below).
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
 rakitra-api = { path = "crates/rakitra-api" }
+rakitra-auth = { path = "crates/rakitra-auth" }
 rakitra-core = { path = "crates/rakitra-core" }
 rakitra-crypto = { path = "crates/rakitra-crypto" }
 rakitra-db = { path = "crates/rakitra-db" }

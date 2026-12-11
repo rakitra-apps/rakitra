@@ -17,6 +17,9 @@
 //! - Env var values are sealed by `rakitra-crypto` before they are written
 //!   and opened after they are read: no plaintext in SQLite, and no key in
 //!   the database layer (ADR 0008).
+//! - User accounts keep only a password hash, a sealed TOTP secret and
+//!   recovery code hashes; a TOTP step and a recovery code are each taken
+//!   once, by a compare-and-set in SQL.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
@@ -25,6 +28,10 @@
 #[cfg(all(feature = "testing", not(debug_assertions)))]
 compile_error!("the `testing` feature is for tests only and must not be in a release build");
 
+mod accounts;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod accounts_tests;
 mod backups;
 mod connection;
 mod database;
@@ -46,6 +53,7 @@ mod schema_tests;
 mod sql;
 mod workload;
 
+pub use accounts::{Role, StoredRecoveryCode, Totp, User};
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use env::{EnvVar, MAX_ENV_VARS_PER_APP, Rekeyed};
 pub use error::DbError;

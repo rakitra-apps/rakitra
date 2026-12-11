@@ -1,4 +1,4 @@
-//! Names of projects, environments and apps.
+//! Names of projects, environments, apps, servers and users.
 //!
 //! A name is what a person types to refer to something. An app's name also
 //! becomes the Linux user `rk-<app>`, its service unit and its directory
@@ -38,6 +38,9 @@ pub enum ParseNameError {
     /// The name has two hyphens in a row.
     #[error("name must not contain --")]
     DoubleHyphen,
+    /// The name is kept for Rakitra itself.
+    #[error("name is reserved")]
+    Reserved,
     /// The name is longer than its kind allows.
     #[error("name is longer than {max} characters")]
     TooLong {
@@ -78,7 +81,12 @@ fn check(text: &str, max: usize) -> Result<(), ParseNameError> {
 /// Declares one name type. Every type follows the same rules; only the
 /// longest name allowed and the documentation differ.
 macro_rules! define_name {
-    ($(#[$doc:meta])* $name:ident, max = $max:expr, expecting = $expecting:literal) => {
+    (
+        $(#[$doc:meta])* $name:ident,
+        max = $max:expr,
+        reserved = [$($reserved:literal),*],
+        expecting = $expecting:literal
+    ) => {
         $(#[$doc])*
         #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub struct $name(Box<str>);
@@ -86,6 +94,9 @@ macro_rules! define_name {
         impl $name {
             /// The most characters this name may have.
             pub const MAX_LEN: usize = $max;
+
+            /// Names this kind may not take.
+            pub const RESERVED: &'static [&'static str] = &[$($reserved),*];
 
             /// The name as text.
             #[must_use]
@@ -116,7 +127,11 @@ macro_rules! define_name {
             type Err = ParseNameError;
 
             fn from_str(text: &str) -> Result<Self, Self::Err> {
-                check(text, Self::MAX_LEN).map(|()| Self(text.into()))
+                check(text, Self::MAX_LEN)?;
+                if Self::RESERVED.contains(&text) {
+                    return Err(ParseNameError::Reserved);
+                }
+                Ok(Self(text.into()))
             }
         }
 
@@ -138,6 +153,7 @@ define_name! {
     /// The name of a project, which groups environments and apps.
     ProjectName,
     max = 63,
+    reserved = [],
     expecting = "a project name"
 }
 
@@ -145,6 +161,7 @@ define_name! {
     /// The name of an environment within a project, such as `production`.
     EnvironmentName,
     max = 63,
+    reserved = [],
     expecting = "an environment name"
 }
 
@@ -152,6 +169,7 @@ define_name! {
     /// The name of a server: the main server or a worker.
     ServerName,
     max = 63,
+    reserved = [],
     expecting = "a server name"
 }
 
@@ -162,7 +180,21 @@ define_name! {
     /// `rk-<app>` and Linux user names have at most 32.
     AppName,
     max = 29,
+    reserved = [],
     expecting = "an app name"
+}
+
+define_name! {
+    /// The name a user signs in with.
+    ///
+    /// The same rules as every other name, and at most 32 characters, like
+    /// a Linux user name. It has no `:`, so it is safe as a TOTP account
+    /// label. `rakitrad` and `root` are reserved: Rakitra writes them as
+    /// audit actors, so no user may pass for it there.
+    Username,
+    max = 32,
+    reserved = ["rakitrad", "root"],
+    expecting = "a username"
 }
 
 #[cfg(test)]
@@ -241,6 +273,22 @@ mod tests {
         assert_eq!(ProjectName::MAX_LEN, 63);
         assert_eq!(EnvironmentName::MAX_LEN, 63);
         assert_eq!(ServerName::MAX_LEN, 63);
+        assert_eq!(Username::MAX_LEN, 32);
+        assert!("a".repeat(32).parse::<Username>().is_ok());
+        assert_eq!(
+            "a".repeat(33).parse::<Username>(),
+            Err(ParseNameError::TooLong { max: 32 })
+        );
+        assert_eq!(
+            "ops:admin".parse::<Username>(),
+            Err(ParseNameError::InvalidCharacter)
+        );
+        for reserved in ["rakitrad", "root"] {
+            assert_eq!(reserved.parse::<Username>(), Err(ParseNameError::Reserved));
+            assert!(reserved.parse::<AppName>().is_ok(), "{reserved}");
+        }
+        assert!("rakitrad-ops".parse::<Username>().is_ok());
+        assert_eq!(ParseNameError::Reserved.to_string(), "name is reserved");
         // `rk-` and the app name fit a Linux user name.
         assert!("rk-".len().checked_add(AppName::MAX_LEN) <= Some(32));
     }

@@ -181,6 +181,99 @@ pub(crate) const ENV_KEY_SAMPLES: &str = "SELECT app_id, name, key_id, value \
 pub(crate) const REKEY_ENV_VAR: &str = "UPDATE env_vars SET key_id = ?4, value = ?5 \
      WHERE app_id = ?1 AND name = ?2 AND substr(value, 6, 24) = ?3";
 
+// --- Accounts (migration 0005) ---------------------------------------------
+
+pub(crate) const INSERT_USER: &str =
+    "INSERT INTO users (id, username, role, created_at) VALUES (?1, ?2, ?3, ?4)";
+
+pub(crate) const USERNAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)";
+
+pub(crate) const USER: &str = "SELECT id, username, role, created_at FROM users WHERE id = ?1";
+
+pub(crate) const USER_BY_NAME: &str =
+    "SELECT id, username, role, created_at FROM users WHERE username = ?1";
+
+pub(crate) const USERS: &str = "SELECT id, username, role, created_at FROM users ORDER BY username";
+
+pub(crate) const DELETE_CREDENTIALS: &str = "DELETE FROM credentials WHERE user_id = ?1";
+
+pub(crate) const DELETE_USER: &str = "DELETE FROM users WHERE id = ?1";
+
+// Whether user ?1 is the only owner left.
+pub(crate) const LAST_OWNER: &str = "SELECT (SELECT role FROM users WHERE id = ?1) = 'owner' \
+     AND (SELECT count(*) FROM users WHERE role = 'owner') = 1";
+
+// Sets a password (?2 = 'password') in slot 0, replacing what was there.
+pub(crate) const SET_CREDENTIAL: &str = "INSERT INTO credentials \
+     (user_id, kind, slot, value, key_id, last_step, serial, created_at) \
+     VALUES (?1, ?2, 0, ?3, ?4, NULL, NULL, ?5) \
+     ON CONFLICT (user_id, kind, slot) DO UPDATE SET \
+     value = excluded.value, key_id = excluded.key_id, last_step = NULL, \
+     created_at = excluded.created_at";
+
+// Sets a TOTP secret in slot 0, replacing what was there, with ?4 as the
+// step already taken (the one that confirmed it), if any, and a new serial,
+// never the old one.
+pub(crate) const SET_TOTP: &str = "INSERT INTO credentials \
+     (user_id, kind, slot, value, key_id, last_step, serial, created_at) \
+     VALUES (?1, 'totp', 0, ?2, ?3, ?4, random(), ?5) \
+     ON CONFLICT (user_id, kind, slot) DO UPDATE SET \
+     value = excluded.value, key_id = excluded.key_id, last_step = excluded.last_step, \
+     serial = CASE WHEN excluded.serial = credentials.serial \
+         THEN ~excluded.serial ELSE excluded.serial END, \
+     created_at = excluded.created_at";
+
+pub(crate) const INSERT_RECOVERY: &str = "INSERT INTO credentials \
+     (user_id, kind, slot, value, key_id, last_step, serial, created_at) \
+     VALUES (?1, 'recovery', ?2, ?3, NULL, NULL, NULL, ?4)";
+
+pub(crate) const CREDENTIAL: &str = "SELECT value, serial, last_step FROM credentials \
+     WHERE user_id = ?1 AND kind = ?2 AND slot = 0";
+
+pub(crate) const DELETE_KIND: &str = "DELETE FROM credentials WHERE user_id = ?1 AND kind = ?2";
+
+pub(crate) const RECOVERY_CODES: &str = "SELECT slot, value FROM credentials \
+     WHERE user_id = ?1 AND kind = 'recovery' ORDER BY slot";
+
+// Takes TOTP step ?2 only if it is later than the last one taken and the
+// secret is still serial ?3, the one the code was checked against: of two
+// sign-ins with one code, only one changes the row, and a code of a secret
+// replaced meanwhile changes none. Rotation keeps the serial.
+pub(crate) const USE_TOTP_STEP: &str = "UPDATE credentials SET last_step = ?2 \
+     WHERE user_id = ?1 AND kind = 'totp' AND serial = ?3 \
+     AND (last_step IS NULL OR last_step < ?2)";
+
+// Spends a recovery code: of two sign-ins with one code, only one deletes
+// the row.
+pub(crate) const USE_RECOVERY: &str = "DELETE FROM credentials \
+     WHERE user_id = ?1 AND kind = 'recovery' AND slot = ?2 AND value = ?3";
+
+pub(crate) const TOTP_KEY_COUNTS: &str = "SELECT key_id, count(*) FROM credentials \
+     WHERE kind = 'totp' GROUP BY key_id ORDER BY key_id";
+
+// Up to three TOTP secrets per key, the lowest rowids.
+pub(crate) const TOTP_KEY_SAMPLES: &str = "SELECT user_id, key_id, value FROM credentials \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM credentials WHERE kind = 'totp') \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
+
+// Users whose TOTP secret is sealed with key ?1 and who have no recovery
+// code left.
+pub(crate) const TOTP_WITHOUT_RECOVERY: &str = "SELECT count(*) FROM credentials AS t \
+     WHERE t.kind = 'totp' AND t.key_id = ?1 AND NOT EXISTS ( \
+         SELECT 1 FROM credentials AS r WHERE r.user_id = t.user_id AND r.kind = 'recovery')";
+
+// Rotation: TOTP secrets sealed with a key other than ?1, after user ?2.
+pub(crate) const TOTP_STALE: &str = "SELECT user_id, value FROM credentials \
+     WHERE kind = 'totp' AND key_id <> ?1 AND user_id > ?2 ORDER BY user_id LIMIT ?3";
+
+// Re-seals a secret only if it still holds the value that was opened.
+pub(crate) const REKEY_TOTP: &str = "UPDATE credentials SET key_id = ?3, value = ?4 \
+     WHERE user_id = ?1 AND kind = 'totp' AND value = ?2";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
@@ -221,6 +314,19 @@ pub(crate) const WRITES: &[&str] = &[
     UPDATE_ENV_VAR,
     DELETE_ENV_VAR,
     REKEY_ENV_VAR,
+    INSERT_USER,
+    USERNAME_TAKEN,
+    USER,
+    DELETE_CREDENTIALS,
+    DELETE_USER,
+    LAST_OWNER,
+    SET_CREDENTIAL,
+    SET_TOTP,
+    INSERT_RECOVERY,
+    DELETE_KIND,
+    USE_TOTP_STEP,
+    USE_RECOVERY,
+    REKEY_TOTP,
 ];
 
 /// The statements the readers run.
@@ -245,4 +351,13 @@ pub(crate) const READS: &[&str] = &[
     ENV_KEY_COUNTS,
     ENV_STALE,
     ENV_KEY_SAMPLES,
+    USER,
+    USER_BY_NAME,
+    USERS,
+    CREDENTIAL,
+    RECOVERY_CODES,
+    TOTP_KEY_COUNTS,
+    TOTP_KEY_SAMPLES,
+    TOTP_STALE,
+    TOTP_WITHOUT_RECOVERY,
 ];

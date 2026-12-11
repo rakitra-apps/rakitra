@@ -25,7 +25,7 @@ pub use id::{
     AppId, AuditEventId, DomainId, EnvironmentId, ParseIdError, ProjectId, RequestId, ServerId,
     UserId,
 };
-pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName};
+pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};
 pub use resource::{CpuQuota, MemorySize, ParseCpuQuotaError, ParseMemorySizeError};
