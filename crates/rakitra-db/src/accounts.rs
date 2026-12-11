@@ -8,7 +8,7 @@
 //! of a sign-in, which is audited where the sign-in is (step 2.1d).
 //!
 //! A TOTP step and a recovery code are each good once. That is held here,
-//! where it can be: [`Database::use_totp_step`] and
+//! where it can be: [`Database::sign_in_with`] and
 //! [`Database::use_recovery_code`] change a row only if it still allows the
 //! use, so of two sign-ins with one code exactly one gets `true`.
 
@@ -75,9 +75,39 @@ pub struct Totp {
     /// The last step taken, if any: no code for it or an earlier step is
     /// taken again.
     pub last_step: Option<u64>,
-    /// The secret's serial: [`Database::use_totp_step`] takes a step only
+    /// The secret's serial: [`Database::sign_in_with`] takes a step only
     /// while the stored secret is still this one. Rotation keeps it.
     serial: i64,
+}
+
+impl Totp {
+    /// The secret's serial, for [`SignInProof::TotpStep`].
+    #[must_use]
+    pub fn serial(&self) -> i64 {
+        self.serial
+    }
+}
+
+/// What completes a sign-in once the password is right: nothing more, a
+/// TOTP step, or a recovery code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInProof {
+    /// The account has no TOTP: the password is enough.
+    Password,
+    /// A TOTP step, taken from the secret read with `serial`.
+    TotpStep {
+        /// The secret's serial, from [`Totp::serial`].
+        serial: i64,
+        /// The step the code is good for.
+        step: u64,
+    },
+    /// The recovery code in `slot` whose hash is `hash`.
+    Recovery {
+        /// Its slot.
+        slot: u8,
+        /// Its SHA-256.
+        hash: [u8; 32],
+    },
 }
 
 /// A stored recovery code: its slot and its hash.
@@ -193,6 +223,79 @@ impl Database {
             .await
     }
 
+    /// The user named `name` and their password hash, in one read, so a
+    /// sign-in costs the same whether the name is an account or not (or
+    /// not even a username). The hash is `None` when it is missing or does
+    /// not decode.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a user row that does not decode, and the
+    /// errors of reading.
+    pub async fn sign_in_record(
+        &self,
+        name: &str,
+    ) -> Result<Option<(User, Option<PasswordHash>)>, DbError> {
+        let name = name.to_owned();
+        self.read(move |conn| {
+            one(
+                conn,
+                sql::SIGN_IN,
+                [name],
+                |(id, username, role, created, hash): (
+                    String,
+                    String,
+                    String,
+                    i64,
+                    Option<Vec<u8>>,
+                )| {
+                    let user = user((id, username, role, created))?;
+                    let hash = hash.and_then(|bytes| PasswordHash::from_bytes(&bytes).ok());
+                    Ok((user, hash))
+                },
+            )
+        })
+        .await
+    }
+
+    /// Damages a user's credentials as an editor outside Rakitra could, for
+    /// other crates' tests: `kind`'s value becomes 49 zero bytes (a
+    /// password hash of no version, a TOTP secret too short to open).
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn damage_credential(&self, id: UserId, kind: &'static str) -> Result<(), DbError> {
+        self.write(move |conn| {
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON")?;
+            let changed = conn.execute(
+                "UPDATE credentials SET value = zeroblob(49) WHERE user_id = ?1 AND kind = ?2",
+                params![id.to_string(), kind],
+            );
+            conn.execute_batch("PRAGMA ignore_check_constraints = OFF")?;
+            changed?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Damages a user's row as an editor outside Rakitra could, for other
+    /// crates' tests: its role becomes one Rakitra does not know, so the
+    /// row no longer decodes.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn damage_user(&self, id: UserId) -> Result<(), DbError> {
+        self.write(move |conn| {
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON")?;
+            let changed = conn.execute(
+                "UPDATE users SET role = 'nobody' WHERE id = ?1",
+                params![id.to_string()],
+            );
+            conn.execute_batch("PRAGMA ignore_check_constraints = OFF")?;
+            changed?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Every user, by username.
     ///
     /// # Errors
@@ -225,6 +328,72 @@ impl Database {
                 tx.execute(sql::DELETE_USER, [&key])?;
                 Ok(((), user_target(&user)))
             })
+        })
+        .await
+    }
+
+    /// Completes a sign-in with `proof` and records it (`user.sign_in`), in
+    /// one transaction: a TOTP step or a recovery code is taken only with
+    /// the sign-in it opens, never for one that fails afterwards. `false`
+    /// means the proof no longer holds (TOTP turned on since, for a password
+    /// alone; a step taken; a code spent; the user gone): the sign-in fails
+    /// and nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    pub async fn sign_in_with(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        proof: SignInProof,
+    ) -> Result<bool, DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            let Some(user) = one(&tx, sql::USER, [id.to_string()], user)? else {
+                return Ok(false);
+            };
+            let key = id.to_string();
+            let audit = |action: &str| {
+                let event = AuditEventId::generate().to_string();
+                let row = params![
+                    event,
+                    now,
+                    actor.name,
+                    action,
+                    user_target(&user),
+                    actor.source
+                ];
+                tx.execute(sql::APPEND_AUDIT, row)
+            };
+            let held = match proof {
+                // TOTP may have been turned on while the password was
+                // checked: then the password alone no longer signs in.
+                SignInProof::Password => one(
+                    &tx,
+                    sql::CREDENTIAL,
+                    params![key, "totp"],
+                    |(_, _, _): (Vec<u8>, Option<i64>, Option<i64>)| Ok(()),
+                )?
+                .is_none(),
+                SignInProof::TotpStep { serial, step } => match i64::try_from(step) {
+                    Ok(step) => tx.execute(sql::USE_TOTP_STEP, params![key, step, serial])? == 1,
+                    Err(_) => false,
+                },
+                SignInProof::Recovery { slot, hash } => {
+                    let spent = tx.execute(sql::USE_RECOVERY, params![key, slot, hash])? == 1;
+                    if spent {
+                        audit("user.recovery.use")?;
+                    }
+                    spent
+                }
+            };
+            if held {
+                audit("user.sign_in")?;
+                tx.commit()?;
+            }
+            Ok(held)
         })
         .await
     }
@@ -386,12 +555,20 @@ impl Database {
     /// taken and the stored secret is still the one in `totp`, the one the
     /// code was checked against. `false` means the step was taken already,
     /// the secret was replaced or removed meanwhile, or the step cannot be
-    /// stored: the sign-in fails.
+    /// stored. Only tests take a step on its own: a sign-in takes it with
+    /// [`Database::sign_in_with`], so a step is never spent on a sign-in
+    /// that fails afterwards.
     ///
     /// # Errors
     ///
     /// The errors of writing.
-    pub async fn use_totp_step(&self, id: UserId, totp: &Totp, step: u64) -> Result<bool, DbError> {
+    #[cfg(test)]
+    pub(crate) async fn use_totp_step(
+        &self,
+        id: UserId,
+        totp: &Totp,
+        step: u64,
+    ) -> Result<bool, DbError> {
         // A step is a Unix time over 30: far below i64::MAX. One that is
         // not would lock the secret out for good if stored.
         let Ok(step) = i64::try_from(step) else {
