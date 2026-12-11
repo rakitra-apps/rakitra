@@ -300,7 +300,9 @@ async fn serve(
         let database = database.clone();
         tokio::spawn(async move {
             let outcome = database.rekey_env(&keyring).await;
-            keys::report_rekey(&outcome, keyring.active());
+            keys::report_rekey(&outcome, keyring.active(), keys::ENV_VARS);
+            let outcome = database.rekey_totp(&keyring).await;
+            keys::report_rekey(&outcome, keyring.active(), keys::TOTP_SECRETS);
         })
     });
     let settings = server::Settings {
@@ -341,7 +343,7 @@ async fn stop_resealing(resealing: Option<tokio::task::JoinHandle<()>>) {
         && error.is_cancelled()
     {
         warn!(
-            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+            "re-sealing secrets stopped at shutdown; the next start goes on, so keep the old keys"
         );
     }
 }
@@ -590,7 +592,7 @@ mod tests {
 
         assert!(
             log.text().contains(
-                "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+                "re-sealing secrets stopped at shutdown; the next start goes on, so keep the old keys"
             ),
             "{}",
             log.text()
@@ -763,8 +765,7 @@ mod tests {
             .unwrap_err();
 
         assert!(
-            format!("{error:#}")
-                .starts_with("env vars are sealed with key 2 (1 env vars), not in "),
+            format!("{error:#}").starts_with("secrets are sealed with key 2 (1 env vars), not in "),
             "{error:#}"
         );
         assert!(!config.socket_dir.as_path().exists());
