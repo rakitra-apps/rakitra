@@ -18,12 +18,14 @@
 use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, SessionToken, TotpCode};
 use rakitra_core::Username;
 use rakitra_crypto::Keyring;
-use rakitra_db::{Actor, Database, DbError, NewSession, Session, SignInProof, User, UserAgent};
+use rakitra_db::{
+    Actor, Database, DbError, NewSession, Reauthentication, Session, SignInProof, User, UserAgent,
+};
 use secrecy::SecretString;
 use tokio::sync::Semaphore;
 use tracing::warn;
 
-use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
+use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS, time};
 
 /// The second factor of a sign-in.
 #[derive(Debug)]
@@ -138,6 +140,137 @@ pub async fn sign_in(
             "the clock reads past the year 292 million"
         )));
     };
+    let (user, proof) = prove(
+        database,
+        keyring,
+        username,
+        password,
+        second,
+        now_unix_secs,
+        source,
+    )
+    .await?;
+    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+    let token = SessionToken::generate().map_err(internal)?;
+    let session = NewSession {
+        token: token.hash(),
+        at_unix_ms: now,
+        expires_at_unix_ms: expires,
+        idle_timeout_ms: IDLE_TIMEOUT_MS,
+        sudo_until_unix_ms: Some(sudo),
+        user_agent: user_agent.and_then(UserAgent::lossy),
+    };
+    let opened = match proof {
+        Some(proof) => database
+            .sign_in_with(&actor, user.id, proof, session)
+            .await
+            .map_err(internal)?,
+        None => None,
+    };
+    let Some(session) = opened else {
+        warn!(source, "a sign-in failed at its second factor");
+        return Err(SignInError::Failed);
+    };
+    Ok(SignedIn { session, token })
+}
+
+/// One re-authentication of a session, for sudo mode.
+#[derive(Debug)]
+pub struct Reauth<'a> {
+    /// The session to raise.
+    pub session: &'a Session,
+    /// Its user's password, as typed.
+    pub password: &'a SecretString,
+    /// The second factor, for an account with TOTP.
+    pub second: Option<SecondFactor>,
+    /// Now, in Unix milliseconds.
+    pub now_unix_ms: i64,
+    /// Where it comes from.
+    pub source: &'a str,
+}
+
+/// Re-authenticates `reauth.session` with its user's password and, for an
+/// account with TOTP, a second factor, exactly as signing in checks them:
+/// its sudo window then runs [`SUDO_WINDOW_MS`] from now (`user.reauth`).
+/// The session is rotated: it goes on under a new id and token, returned
+/// here to hand to the client and to act with for the rest of the request,
+/// and the old token no longer works.
+///
+/// # Errors
+///
+/// The errors of [`sign_in`]; [`SignInError::Failed`] also when the
+/// session ended meanwhile.
+pub async fn reauth(
+    database: &Database,
+    keyring: &Keyring,
+    reauth: Reauth<'_>,
+) -> Result<SignedIn, SignInError> {
+    let Reauth {
+        session,
+        password,
+        second,
+        now_unix_ms: now,
+        source,
+    } = reauth;
+    Actor::new("rakitrad", source).map_err(internal)?;
+    let now_unix_secs = u64::try_from(now.div_euclid(1000))
+        .map_err(|_| internal(anyhow::anyhow!("the clock reads before 1970")))?;
+    let Some(sudo) = now.checked_add(SUDO_WINDOW_MS) else {
+        return Err(internal(anyhow::anyhow!(
+            "the clock reads past the year 292 million"
+        )));
+    };
+    let name = session.user.username.as_str();
+    let (user, proof) = prove(
+        database,
+        keyring,
+        name,
+        password,
+        second,
+        now_unix_secs,
+        source,
+    )
+    .await?;
+    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+    let token = SessionToken::generate().map_err(internal)?;
+    // The database checks that the session is the proved user's.
+    let raised = match proof {
+        Some(proof) => database
+            .reauth_with(
+                &actor,
+                proof,
+                Reauthentication {
+                    user: user.id,
+                    session: session.id,
+                    time: time(now),
+                    sudo_until_unix_ms: sudo,
+                    token: token.hash(),
+                },
+            )
+            .await
+            .map_err(internal)?,
+        None => None,
+    };
+    let Some(session) = raised else {
+        warn!(source, "a re-authentication failed");
+        return Err(SignInError::Failed);
+    };
+    Ok(SignedIn { session, token })
+}
+
+/// Checks `password` for `username` and, for an account with TOTP,
+/// `second`: the account and the proof to take, `None` when the second
+/// factor is wrong. Every other way to fail is [`SignInError::Failed`],
+/// after the same work.
+async fn prove(
+    database: &Database,
+    keyring: &Keyring,
+    username: &str,
+    password: &SecretString,
+    second: Option<SecondFactor>,
+    now_unix_secs: u64,
+    source: &str,
+) -> Result<(User, Option<SignInProof>), SignInError> {
     // One read for every name, an account's or not, so the cost hardly
     // differs. Names are lowercase; a phone's capital is forgiven. A name
     // longer than any username is read as one that matches nothing.
@@ -196,28 +329,7 @@ pub async fn sign_in(
         (TotpState::Unreadable, Some(SecondFactor::Totp(_))) => None,
         (_, Some(SecondFactor::Recovery(typed))) => recovery_proof(database, &user, &typed).await?,
     };
-    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
-    let token = SessionToken::generate().map_err(internal)?;
-    let session = NewSession {
-        token: token.hash(),
-        at_unix_ms: now,
-        expires_at_unix_ms: expires,
-        idle_timeout_ms: IDLE_TIMEOUT_MS,
-        sudo_until_unix_ms: Some(sudo),
-        user_agent: user_agent.and_then(UserAgent::lossy),
-    };
-    let opened = match proof {
-        Some(proof) => database
-            .sign_in_with(&actor, user.id, proof, session)
-            .await
-            .map_err(internal)?,
-        None => None,
-    };
-    let Some(session) = opened else {
-        warn!(source, "a sign-in failed at its second factor");
-        return Err(SignInError::Failed);
-    };
-    Ok(SignedIn { session, token })
+    Ok((user, proof))
 }
 
 /// Sign-ins hashing or waiting to hash at once. Argon2id runs one at a time
@@ -554,6 +666,148 @@ mod tests {
         assert_eq!(session.source, "203.0.113.7");
         let agent = session.user_agent.as_ref().map(UserAgent::as_str);
         assert_eq!(agent, Some("rakitra-cli/0.1?"));
+    }
+
+    /// Signs `ops` in at `now` and returns the session, with no sudo
+    /// window left after `now + SUDO_WINDOW_MS`.
+    async fn signed_in(f: &Fixture, keys: &Keyring, now: i64) -> Session {
+        let password = secret(PASSWORD);
+        let mut attempt = right(&password, now, "socket");
+        attempt.second = None;
+        sign_in(&f.db, keys, attempt).await.unwrap().session
+    }
+
+    async fn try_reauth(
+        f: &Fixture,
+        keys: &Keyring,
+        session: &Session,
+        password: &str,
+        second: Option<SecondFactor>,
+        now: i64,
+    ) -> Result<SignedIn, SignInError> {
+        let password = secret(password);
+        let attempt = Reauth {
+            session,
+            password: &password,
+            second,
+            now_unix_ms: now,
+            source: "socket",
+        };
+        reauth(&f.db, keys, attempt).await
+    }
+
+    #[tokio::test]
+    async fn reauth_opens_a_fresh_sudo_window() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let start = 1_796_947_200_000;
+        let session = signed_in(&f, &keys, start).await;
+        let later = start + 20 * 60_000;
+        assert!(!session.in_sudo(later));
+
+        let raised = try_reauth(&f, &keys, &session, PASSWORD, None, later)
+            .await
+            .unwrap();
+
+        let found = f.db.sessions(f.user.id, time(later)).await.unwrap();
+        assert_eq!(found, std::slice::from_ref(&raised.session));
+        assert_eq!(found[0].sudo_until_unix_ms, Some(later + SUDO_WINDOW_MS));
+        assert_ne!(raised.session.id, session.id);
+        let by_token = f.db.session(raised.token.hash(), time(later)).await;
+        assert_eq!(by_token.unwrap(), Some(raised.session));
+        let events = f.db.audit_events(0, 100).await.unwrap();
+        assert_eq!(events.last().unwrap().action, "user.reauth");
+    }
+
+    #[tokio::test]
+    async fn reauth_checks_the_password_and_second_factor_like_signing_in() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        // 1970: RFC 6238's secret shows 287082 at second 59. A recovery
+        // code signs in, so the TOTP step is still free for the reauth.
+        let codes = enroll(&f, &keys).await;
+        let password = secret(PASSWORD);
+        let mut attempt = right(&password, 59_000, "socket");
+        attempt.second = Some(recovery(&codes[0]));
+        let session = sign_in(&f.db, &keys, attempt).await.unwrap().session;
+
+        let wrong = try_reauth(&f, &keys, &session, "wrong password!", None, 59_000).await;
+        let needs = try_reauth(&f, &keys, &session, PASSWORD, None, 59_000).await;
+        let right_code =
+            try_reauth(&f, &keys, &session, PASSWORD, Some(totp("287082")), 59_000).await;
+        let replayed =
+            try_reauth(&f, &keys, &session, PASSWORD, Some(totp("287082")), 59_000).await;
+
+        let user = |signed: SignedIn| signed.session.user;
+        assert!(failed(&wrong.map(user)));
+        assert!(matches!(needs, Err(SignInError::SecondFactorNeeded)));
+        let session = right_code.unwrap().session;
+        // The rotated session is the one to use now.
+        let again = try_reauth(&f, &keys, &session, PASSWORD, Some(totp("287082")), 59_000).await;
+        assert!(failed(&again.map(user)));
+        assert!(failed(&replayed.map(user)));
+    }
+
+    #[tokio::test]
+    async fn reauth_of_an_ended_session_fails() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let start = 1_796_947_200_000;
+        let session = signed_in(&f, &keys, start).await;
+
+        let idle = try_reauth(&f, &keys, &session, PASSWORD, None, start + IDLE_TIMEOUT_MS).await;
+
+        assert!(matches!(idle, Err(SignInError::Failed)), "{idle:?}");
+    }
+
+    #[tokio::test]
+    async fn reauth_proves_the_session_s_own_user_not_another() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let start = 1_796_947_200_000;
+        let session = signed_in(&f, &keys, start).await;
+        let actor = Actor::new("owner", "socket").unwrap();
+        let dev =
+            f.db.create_user(&actor, &"dev".parse().unwrap(), Role::Owner, &hash())
+                .await
+                .unwrap();
+        let mut forged = session.clone();
+        forged.user = dev;
+
+        let refused = try_reauth(&f, &keys, &forged, PASSWORD, None, start + 1).await;
+
+        assert!(matches!(refused, Err(SignInError::Failed)), "{refused:?}");
+        let time = crate::session::time(start + 1);
+        let found = f.db.sessions(f.user.id, time).await.unwrap();
+        assert_eq!(found, [session]);
+    }
+
+    #[tokio::test]
+    async fn reauth_with_a_bad_source_or_clock_fails_inside() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let session = signed_in(&f, &keys, 1_796_947_200_000).await;
+        let password = secret(PASSWORD);
+        let attempt = |now_unix_ms, source| Reauth {
+            session: &session,
+            password: &password,
+            second: None,
+            now_unix_ms,
+            source,
+        };
+
+        let results = [
+            reauth(&f.db, &keys, attempt(1_796_947_200_001, "a\u{200e}b")).await,
+            reauth(&f.db, &keys, attempt(-1, "socket")).await,
+            reauth(&f.db, &keys, attempt(i64::MAX, "socket")).await,
+        ];
+
+        for result in results {
+            assert!(
+                matches!(result, Err(SignInError::Internal(_))),
+                "{result:?}"
+            );
+        }
     }
 
     #[tokio::test]
