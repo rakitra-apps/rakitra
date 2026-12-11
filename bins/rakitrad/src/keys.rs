@@ -389,6 +389,20 @@ pub(crate) async fn check_in_use(
             "master-{id}.key in {} opens none of the {what} sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
             dir.display()
         );
+        // An older key may be a wrong file, which restoring the right one
+        // fixes; until then a user with no recovery code left could not
+        // sign in.
+        if what == TOTP_SECRETS && id != active {
+            let stranded = database
+                .totp_users_without_recovery(id)
+                .await
+                .context("counting users without recovery codes")?;
+            ensure!(
+                stranded == 0,
+                "master-{id}.key in {} opens none of the TOTP secrets sealed with that key id, and {stranded} of their users have no recovery code left; restore the key file that sealed them",
+                dir.display()
+            );
+        }
         warn!(
             key = %id,
             what,
@@ -982,7 +996,8 @@ pub(crate) mod tests {
         );
     }
 
-    /// Gives `database` a user whose TOTP secret is sealed with key `key`.
+    /// Gives `database` the user `ops`, with a TOTP secret sealed with
+    /// `ring`'s active key and ten recovery codes. Once per database.
     async fn add_totp(database: &Database, ring: &Keyring) {
         let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
         let user = database
@@ -1085,6 +1100,46 @@ pub(crate) mod tests {
             stranded.to_string().starts_with(
                 "secrets are sealed with key 2 (1 TOTP secrets, 1 users with no recovery code left), not in "
             ),
+            "{stranded}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_older_totp_key_stops_the_start_when_a_user_could_not_sign_in() {
+        let parent = private();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        add_totp(&database, &keyring(&[2])).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let ops = database
+            .user_by_name(&"ops".parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let dir = parent.path().join("keys");
+        // Key 2 is older and wrong; while ops has codes, it only warns.
+        let wrong = || {
+            Keyring::new([
+                wrong_two(),
+                MasterKey::from_bytes(id(3), &key_bytes(3)).unwrap(),
+            ])
+            .unwrap()
+        };
+        let warned = check_in_use(&database, &wrong(), &dir).await;
+        for code in database.recovery_codes(ops.id).await.unwrap() {
+            database
+                .use_recovery_code(&actor, ops.id, code.slot, &code.hash)
+                .await
+                .unwrap();
+        }
+
+        let stranded = check_in_use(&database, &wrong(), &dir).await.unwrap_err();
+        database.close().await.unwrap();
+
+        assert!(warned.unwrap());
+        assert!(
+            stranded
+                .to_string()
+                .contains("and 1 of their users have no recovery code left"),
             "{stranded}"
         );
     }

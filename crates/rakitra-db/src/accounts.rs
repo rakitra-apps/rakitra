@@ -287,8 +287,8 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user, [`DbError::Invalid`] for
-    /// a step past what is stored, [`DbError::Crypto`] when sealing fails,
-    /// and the errors of writing.
+    /// a step above 63 bits, [`DbError::Crypto`] when sealing fails, and the
+    /// errors of writing.
     pub async fn set_totp(
         &self,
         actor: &Actor,

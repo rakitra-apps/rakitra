@@ -305,7 +305,9 @@ async fn serve(
             keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
             // Only when both went through; otherwise their warnings stand.
             let done = |outcome: &Result<rakitra_db::Rekeyed, rakitra_db::DbError>| {
-                outcome.as_ref().is_ok_and(|rekeyed| rekeyed.complete)
+                outcome
+                    .as_ref()
+                    .is_ok_and(|rekeyed| rekeyed.complete && rekeyed.unopened == 0)
             };
             if done(&env) && done(&totp) {
                 info!(key = %keyring.active(), "rotation at start is done");
