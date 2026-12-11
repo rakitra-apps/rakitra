@@ -80,6 +80,36 @@ pub struct Totp {
     serial: i64,
 }
 
+impl Totp {
+    /// The secret's serial, for [`SignInProof::TotpStep`].
+    #[must_use]
+    pub fn serial(&self) -> i64 {
+        self.serial
+    }
+}
+
+/// What completes a sign-in once the password is right: nothing more, a
+/// TOTP step, or a recovery code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInProof {
+    /// The account has no TOTP: the password is enough.
+    Password,
+    /// A TOTP step, taken from the secret read with `serial`.
+    TotpStep {
+        /// The secret's serial, from [`Totp::serial`].
+        serial: i64,
+        /// The step the code is good for.
+        step: u64,
+    },
+    /// The recovery code in `slot` whose hash is `hash`.
+    Recovery {
+        /// Its slot.
+        slot: u8,
+        /// Its SHA-256.
+        hash: [u8; 32],
+    },
+}
+
 /// A stored recovery code: its slot and its hash.
 #[derive(Debug, Clone)]
 pub struct StoredRecoveryCode {
@@ -283,18 +313,59 @@ impl Database {
         .await
     }
 
-    /// Records that a user signed in, in the audit log (`user.sign_in`).
+    /// Completes a sign-in with `proof` and records it (`user.sign_in`), in
+    /// one transaction: a TOTP step or a recovery code is taken only with
+    /// the sign-in it opens, never for one that fails afterwards. `false`
+    /// means the proof no longer holds (a step taken, a code spent, the
+    /// user gone): the sign-in fails and nothing is written.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user, and the errors of writing.
-    pub async fn record_sign_in(&self, actor: &Actor, id: UserId) -> Result<(), DbError> {
+    /// The errors of writing.
+    pub async fn sign_in_with(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        proof: SignInProof,
+    ) -> Result<bool, DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
-            change(conn, &actor, "user.sign_in", now, |tx| {
-                let user = find_user(tx, id)?;
-                Ok(((), user_target(&user)))
-            })
+            let tx = conn.transaction()?;
+            let Some(user) = one(&tx, sql::USER, [id.to_string()], user)? else {
+                return Ok(false);
+            };
+            let key = id.to_string();
+            let audit = |action: &str| {
+                let event = AuditEventId::generate().to_string();
+                let row = params![
+                    event,
+                    now,
+                    actor.name,
+                    action,
+                    user_target(&user),
+                    actor.source
+                ];
+                tx.execute(sql::APPEND_AUDIT, row)
+            };
+            let held = match proof {
+                SignInProof::Password => true,
+                SignInProof::TotpStep { serial, step } => match i64::try_from(step) {
+                    Ok(step) => tx.execute(sql::USE_TOTP_STEP, params![key, step, serial])? == 1,
+                    Err(_) => false,
+                },
+                SignInProof::Recovery { slot, hash } => {
+                    let spent = tx.execute(sql::USE_RECOVERY, params![key, slot, hash])? == 1;
+                    if spent {
+                        audit("user.recovery.use")?;
+                    }
+                    spent
+                }
+            };
+            if held {
+                audit("user.sign_in")?;
+                tx.commit()?;
+            }
+            Ok(held)
         })
         .await
     }

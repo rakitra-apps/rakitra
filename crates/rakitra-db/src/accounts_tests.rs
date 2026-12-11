@@ -300,6 +300,71 @@ async fn a_sign_in_record_reads_the_user_and_hash_together() {
     assert_eq!((user, hash.is_none()), (f.user, true));
 }
 
+#[tokio::test]
+async fn a_sign_in_takes_its_proof_and_is_audited_in_one_transaction() {
+    use crate::SignInProof;
+    let f = fixture().await;
+    let (_, hashes) = recovery();
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes)
+        .await
+        .unwrap();
+    let serial =
+        f.db.totp(&ring(&[1]), f.user.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .serial();
+    let actor = Actor::new("ops", "socket").unwrap();
+    let before = events(&f.db).await.len();
+    let step = |step| SignInProof::TotpStep { serial, step };
+    let code = |slot: u8| SignInProof::Recovery {
+        slot,
+        hash: *hashes[usize::from(slot)].as_bytes(),
+    };
+
+    let results = [
+        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
+            .await,
+        f.db.sign_in_with(&actor, f.user.id, step(9)).await,
+        f.db.sign_in_with(&actor, f.user.id, step(9)).await,
+        f.db.sign_in_with(&actor, f.user.id, step(u64::MAX)).await,
+        f.db.sign_in_with(
+            &actor,
+            f.user.id,
+            SignInProof::TotpStep {
+                serial: serial ^ 1,
+                step: 10,
+            },
+        )
+        .await,
+        f.db.sign_in_with(&actor, f.user.id, code(4)).await,
+        f.db.sign_in_with(&actor, f.user.id, code(4)).await,
+        f.db.sign_in_with(&actor, UserId::generate(), SignInProof::Password)
+            .await,
+    ];
+
+    let held: Vec<bool> = results.into_iter().map(Result::unwrap).collect();
+    assert_eq!(held, [true, true, false, false, false, true, false, false]);
+    let actions: Vec<String> = actions(&f.db, before)
+        .await
+        .into_iter()
+        .map(|(action, _)| action)
+        .collect();
+    // Three sign-ins held, one with a recovery code; failed ones wrote nothing.
+    assert_eq!(
+        actions,
+        [
+            "user.sign_in",
+            "user.sign_in",
+            "user.recovery.use",
+            "user.sign_in"
+        ]
+    );
+}
+
 // --- TOTP -------------------------------------------------------------------
 
 #[tokio::test]

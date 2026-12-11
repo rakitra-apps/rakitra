@@ -15,8 +15,9 @@
 use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, TotpCode};
 use rakitra_core::Username;
 use rakitra_crypto::Keyring;
-use rakitra_db::{Actor, Database, DbError, User};
+use rakitra_db::{Actor, Database, DbError, SignInProof, User};
 use secrecy::SecretString;
+use tokio::sync::Semaphore;
 use tracing::warn;
 
 /// The second factor of a sign-in.
@@ -90,14 +91,23 @@ pub async fn sign_in(
     // Checked first, the same for every input: a bad source must not turn
     // a right password into a different answer.
     Actor::new("rakitrad", source).map_err(internal)?;
-    // One read for every name, an account's or not: the same cost. A name
+    // One read for every name, an account's or not, so the cost hardly
+    // differs. Names are lowercase; a phone's capital is forgiven. A name
     // longer than any username is read as one that matches nothing.
-    let name = if username.len() <= Username::MAX_LEN {
-        username
+    let name = username.to_ascii_lowercase();
+    let name = if name.len() <= Username::MAX_LEN {
+        name
     } else {
-        ""
+        String::new()
     };
-    let record = database.sign_in_record(name).await.map_err(internal)?;
+    let record = match database.sign_in_record(&name).await {
+        Ok(record) => record,
+        Err(DbError::Corrupt { .. }) => {
+            warn!("an account row does not decode");
+            None
+        }
+        Err(error) => return Err(internal(error)),
+    };
     let (user, hash) = match record {
         Some((user, Some(hash))) => (Some(user), hash),
         Some((user, None)) => {
@@ -106,7 +116,7 @@ pub async fn sign_in(
         }
         None => (None, PasswordHash::dummy()),
     };
-    let matches = verify(hash, password).await?;
+    let matches = verify(&SIGN_INS, hash, password).await?;
     let Some(user) = user.filter(|_| matches) else {
         warn!(source, "a sign-in failed");
         return Err(SignInError::Failed);
@@ -116,46 +126,52 @@ pub async fn sign_in(
     // lets it in then.
     let totp = match database.totp(keyring, user.id).await {
         Ok(totp) => TotpState::from(totp),
-        Err(DbError::Crypto(_) | DbError::Corrupt { .. }) => TotpState::Unreadable,
+        Err(error @ (DbError::Crypto(_) | DbError::Corrupt { .. })) => {
+            warn!(user = %user.id, error = %error, "a TOTP secret does not open; only a recovery code signs this account in");
+            TotpState::Unreadable
+        }
         Err(error) => return Err(internal(error)),
     };
-    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
-    let passed = match (totp, second) {
-        (TotpState::None, _) => true,
+    let proof = match (totp, second) {
+        (TotpState::None, _) => Some(SignInProof::Password),
         (_, None) => return Err(SignInError::SecondFactorNeeded),
-        (TotpState::Readable(totp), Some(SecondFactor::Totp(typed))) => {
-            match TotpCode::new(&typed) {
-                Ok(code) => {
-                    let step = totp
-                        .secret
-                        .verify(&code, now_unix_secs, totp.last_step)
-                        .map_err(internal)?;
-                    match step {
-                        Some(step) => database
-                            .use_totp_step(user.id, &totp, step)
-                            .await
-                            .map_err(internal)?,
-                        None => false,
-                    }
-                }
-                Err(_) => false,
-            }
-        }
-        (TotpState::Unreadable, Some(SecondFactor::Totp(_))) => false,
-        (_, Some(SecondFactor::Recovery(typed))) => {
-            spend_recovery_code(database, &actor, &user, &typed).await?
-        }
+        (TotpState::Readable(totp), Some(SecondFactor::Totp(typed))) => match TotpCode::new(&typed)
+        {
+            Ok(code) => totp
+                .secret
+                .verify(&code, now_unix_secs, totp.last_step)
+                .map_err(internal)?
+                .map(|step| SignInProof::TotpStep {
+                    serial: totp.serial(),
+                    step,
+                }),
+            Err(_) => None,
+        },
+        (TotpState::Unreadable, Some(SecondFactor::Totp(_))) => None,
+        (_, Some(SecondFactor::Recovery(typed))) => recovery_proof(database, &user, &typed).await?,
+    };
+    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+    let passed = match proof {
+        Some(proof) => database
+            .sign_in_with(&actor, user.id, proof)
+            .await
+            .map_err(internal)?,
+        None => false,
     };
     if !passed {
         warn!(source, "a sign-in failed at its second factor");
         return Err(SignInError::Failed);
     }
-    database
-        .record_sign_in(&actor, user.id)
-        .await
-        .map_err(internal)?;
     Ok(user)
 }
+
+/// Sign-ins hashing or waiting to hash at once. Argon2id runs one at a time
+/// anyway; past this a sign-in is turned away `Busy` before it takes one of
+/// the few blocking threads the database needs too.
+const MAX_SIGN_INS: usize = 4;
+
+/// The places for [`MAX_SIGN_INS`].
+static SIGN_INS: Semaphore = Semaphore::const_new(MAX_SIGN_INS);
 
 /// An account's TOTP, as far as signing in cares.
 enum TotpState {
@@ -173,8 +189,15 @@ impl From<Option<rakitra_db::Totp>> for TotpState {
     }
 }
 
-/// Runs Argon2id off the async runtime.
-async fn verify(hash: PasswordHash, password: &SecretString) -> Result<bool, SignInError> {
+/// Runs Argon2id off the async runtime, holding one of `places`.
+async fn verify(
+    places: &Semaphore,
+    hash: PasswordHash,
+    password: &SecretString,
+) -> Result<bool, SignInError> {
+    let Ok(_place) = places.try_acquire() else {
+        return Err(SignInError::Busy);
+    };
     let password = password.clone();
     let verified = tokio::task::spawn_blocking(move || hash.verify(&password))
         .await
@@ -186,29 +209,24 @@ async fn verify(hash: PasswordHash, password: &SecretString) -> Result<bool, Sig
     }
 }
 
-/// Spends the recovery code `typed` if it is one of the account's.
-async fn spend_recovery_code(
+/// The proof for the recovery code `typed`, if it is one of the account's.
+async fn recovery_proof(
     database: &Database,
-    actor: &Actor,
     user: &User,
     typed: &SecretString,
-) -> Result<bool, SignInError> {
+) -> Result<Option<SignInProof>, SignInError> {
     let Some(hash) = RecoveryHash::of(typed) else {
-        return Ok(false);
+        return Ok(None);
     };
     let stored = database.recovery_codes(user.id).await.map_err(internal)?;
     let hashes: Vec<RecoveryHash> = stored.iter().map(|code| code.hash.clone()).collect();
-    let Some(slot) = hash
+    Ok(hash
         .find_in(&hashes)
         .and_then(|at| stored.get(at))
-        .map(|code| code.slot)
-    else {
-        return Ok(false);
-    };
-    database
-        .use_recovery_code(actor, user.id, slot, &hash)
-        .await
-        .map_err(internal)
+        .map(|code| SignInProof::Recovery {
+            slot: code.slot,
+            hash: *hash.as_bytes(),
+        }))
 }
 
 #[cfg(test)]
@@ -246,13 +264,19 @@ mod tests {
         .unwrap()
     }
 
+    /// Tests sign in one at a time, so the process-wide limit of
+    /// [`MAX_SIGN_INS`] never turns one of them away.
+    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     struct Fixture {
+        _turn: tokio::sync::MutexGuard<'static, ()>,
         _dir: tempfile::TempDir,
         db: Database,
         user: User,
     }
 
     async fn fixture() -> Fixture {
+        let turn = TURN.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data")).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
@@ -261,6 +285,7 @@ mod tests {
             .await
             .unwrap();
         Fixture {
+            _turn: turn,
             _dir: dir,
             db,
             user,
@@ -473,6 +498,33 @@ mod tests {
 
         assert!(failed(&code));
         assert_eq!(recovered.unwrap(), f.user);
+    }
+
+    #[tokio::test]
+    async fn a_full_sign_in_queue_turns_one_away_before_hashing() {
+        let places = Semaphore::new(1);
+        let taken = places.try_acquire().unwrap();
+
+        let busy = verify(&places, PasswordHash::dummy(), &secret(PASSWORD)).await;
+
+        assert!(matches!(busy, Err(SignInError::Busy)), "{busy:?}");
+        drop(taken);
+        assert!(
+            !verify(&places, PasswordHash::dummy(), &secret(PASSWORD))
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_capital_in_the_username_is_forgiven() {
+        let f = fixture().await;
+
+        let user = try_in(&f, &ring(&[1]), "Ops", PASSWORD, None)
+            .await
+            .unwrap();
+
+        assert_eq!(user, f.user);
     }
 
     #[test]

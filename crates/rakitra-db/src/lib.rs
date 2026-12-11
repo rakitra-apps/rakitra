@@ -53,7 +53,7 @@ mod schema_tests;
 mod sql;
 mod workload;
 
-pub use accounts::{Role, StoredRecoveryCode, Totp, User};
+pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use env::{EnvVar, MAX_ENV_VARS_PER_APP, Rekeyed};
 pub use error::DbError;
