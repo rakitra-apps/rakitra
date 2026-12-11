@@ -260,6 +260,12 @@ pub(crate) const TOTP_KEY_SAMPLES: &str = "SELECT user_id, key_id, value FROM cr
          WHERE n <= 3) \
      ORDER BY key_id, rowid";
 
+// Users whose TOTP secret is sealed with key ?1 and who have no recovery
+// code left.
+pub(crate) const TOTP_WITHOUT_RECOVERY: &str = "SELECT count(*) FROM credentials AS t \
+     WHERE t.kind = 'totp' AND t.key_id = ?1 AND NOT EXISTS ( \
+         SELECT 1 FROM credentials AS r WHERE r.user_id = t.user_id AND r.kind = 'recovery')";
+
 // Rotation: TOTP secrets sealed with a key other than ?1, after user ?2.
 pub(crate) const TOTP_STALE: &str = "SELECT user_id, value FROM credentials \
      WHERE kind = 'totp' AND key_id <> ?1 AND user_id > ?2 ORDER BY user_id LIMIT ?3";
@@ -353,4 +359,5 @@ pub(crate) const READS: &[&str] = &[
     TOTP_KEY_COUNTS,
     TOTP_KEY_SAMPLES,
     TOTP_STALE,
+    TOTP_WITHOUT_RECOVERY,
 ];

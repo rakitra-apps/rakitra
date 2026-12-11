@@ -531,6 +531,26 @@ impl Database {
         .await
     }
 
+    /// How many users have a TOTP secret sealed with `key` and no recovery
+    /// code left: they cannot sign in if that key is lost.
+    ///
+    /// # Errors
+    ///
+    /// The errors of reading.
+    pub async fn totp_users_without_recovery(&self, key: KeyId) -> Result<u64, DbError> {
+        let key = i64::from(key.get());
+        self.read(move |conn| {
+            rows(
+                conn,
+                sql::TOTP_WITHOUT_RECOVERY,
+                [key],
+                |(count,): (i64,)| Ok(count.unsigned_abs()),
+            )
+        })
+        .await
+        .map(|counts| counts.into_iter().sum())
+    }
+
     /// The keys, lowest id first, that open none of up to three TOTP
     /// secrets sealed with them, as [`Self::env_keys_that_fail`] does for
     /// env vars.

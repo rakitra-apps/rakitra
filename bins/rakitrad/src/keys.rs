@@ -322,13 +322,28 @@ pub(crate) async fn check_in_use(
     // that seals only TOTP secrets warns: their users sign in with a
     // recovery code and set TOTP again, while a refused start would lock
     // everyone out.
+    // A key newer than the active one is fatal too: the key directory was
+    // rolled back, and an older, perhaps leaked, key would seal anew.
     let mut missing: BTreeMap<KeyId, (bool, Vec<String>)> = BTreeMap::new();
     for (what, counts) in &kinds {
         for (id, count) in counts {
             if keyring.ids().all(|held| held != *id) {
                 let (fatal, sealed) = missing.entry(*id).or_default();
-                *fatal |= *what == ENV_VARS;
+                *fatal |= *what == ENV_VARS || *id > active;
                 sealed.push(format!("{count} {what}"));
+            }
+        }
+    }
+    // A user without a recovery code left could not sign in again.
+    for (id, (fatal, sealed)) in &mut missing {
+        if !*fatal {
+            let stranded = database
+                .totp_users_without_recovery(*id)
+                .await
+                .context("counting users without recovery codes")?;
+            if stranded > 0 {
+                *fatal = true;
+                sealed.push(format!("{stranded} users with no recovery code left"));
             }
         }
     }
@@ -357,10 +372,12 @@ pub(crate) async fn check_in_use(
         .totp_keys_that_fail(keyring)
         .await
         .context("opening up to three TOTP secrets per key")?;
+    // Missing keys were reported above; these are keys held but wrong.
     let wrong = env_wrong
         .into_iter()
         .map(|id| (ENV_VARS, id))
-        .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)));
+        .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)))
+        .filter(|(_, id)| !missing.contains_key(id));
     for (what, id) in wrong {
         // A wrong active key would seal new values no one could open
         // again: refuse. Env vars that open on it prove it right, so TOTP
@@ -982,6 +999,12 @@ pub(crate) mod tests {
             .set_totp(&actor, ring, user.id, &secret, None)
             .await
             .unwrap();
+        let codes = rakitra_auth::generate_recovery_codes().unwrap();
+        let hashes = std::array::from_fn(|at| codes[at].1.clone());
+        database
+            .set_recovery_codes(&actor, user.id, &hashes)
+            .await
+            .unwrap();
     }
 
     /// Key 2 under its id but with other bytes: a wrong file restored.
@@ -990,30 +1013,80 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_key_that_seals_only_totp_secrets_may_be_missing() {
+    async fn an_older_key_that_seals_only_totp_secrets_may_be_missing() {
         let parent = private();
         let database = Database::open(&parent.path().join("data")).unwrap();
         add_totp(&database, &keyring(&[2])).await;
         let dir = parent.path().join("keys");
         let log = rakitra_testkit::log::capture();
 
-        let missing = check_in_use(&database, &keyring(&[1]), &dir).await;
+        // Key 3 is active and key 2 is gone; the user has recovery codes.
+        let missing = check_in_use(&database, &keyring(&[3]), &dir).await;
         let older = check_in_use(&database, &keyring(&[2, 3]), &dir).await;
         let current = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        // Key 2 newer than active key 1 is a rolled-back key directory.
+        let newer = check_in_use(&database, &keyring(&[1]), &dir)
+            .await
+            .unwrap_err();
         database.close().await.unwrap();
 
-        // Started, warned, and rotation has work: the secret stays unopened
-        // until its user signs in with a recovery code and sets TOTP again.
-        assert!(missing.unwrap());
+        assert!(missing.unwrap(), "rotation has the unopened secret to pass");
+        let text = log.text();
         assert!(
-            log.text().contains(
+            text.contains(
                 "TOTP secrets are sealed with a key that is not loaded; their users sign in with a recovery code and set TOTP again key=2"
             ),
-            "{}",
-            log.text()
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("this key opens none of the secrets sampled for it")
+                .count(),
+            0,
+            "a missing key is not also called wrong: {text}"
         );
         assert!(older.unwrap(), "a TOTP secret on an older key is rotated");
         assert!(!current.unwrap());
+        assert!(
+            newer
+                .to_string()
+                .starts_with("secrets are sealed with key 2 (1 TOTP secrets), not in "),
+            "{newer}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_totp_key_stops_the_start_when_a_user_could_not_sign_in() {
+        let parent = private();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        add_totp(&database, &keyring(&[2])).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let ops = database
+            .user_by_name(&"ops".parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        // Every recovery code spent.
+        for code in database.recovery_codes(ops.id).await.unwrap() {
+            assert!(
+                database
+                    .use_recovery_code(&actor, ops.id, code.slot, &code.hash)
+                    .await
+                    .unwrap()
+            );
+        }
+        let dir = parent.path().join("keys");
+
+        let stranded = check_in_use(&database, &keyring(&[3]), &dir)
+            .await
+            .unwrap_err();
+        database.close().await.unwrap();
+
+        assert!(
+            stranded.to_string().starts_with(
+                "secrets are sealed with key 2 (1 TOTP secrets, 1 users with no recovery code left), not in "
+            ),
+            "{stranded}"
+        );
     }
 
     #[tokio::test]

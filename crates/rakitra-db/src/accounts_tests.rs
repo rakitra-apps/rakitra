@@ -596,6 +596,24 @@ async fn new_recovery_codes_replace_every_old_one() {
     assert_eq!(new[7].find_in(&all), Some(7));
 }
 
+#[tokio::test]
+async fn users_with_totp_and_no_recovery_code_left_are_counted() {
+    let f = fixture().await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    assert_eq!(f.db.totp_users_without_recovery(id(1)).await.unwrap(), 1);
+    let (_, hashes) = recovery();
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes)
+        .await
+        .unwrap();
+
+    let with_codes = f.db.totp_users_without_recovery(id(1)).await.unwrap();
+    let other_key = f.db.totp_users_without_recovery(id(2)).await.unwrap();
+
+    assert_eq!((with_codes, other_key), (0, 0));
+}
+
 // --- Rotation ---------------------------------------------------------------
 
 #[tokio::test]

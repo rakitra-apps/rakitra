@@ -299,11 +299,17 @@ async fn serve(
     let resealing = rotate.map(|keyring| {
         let database = database.clone();
         tokio::spawn(async move {
-            let outcome = database.rekey_env(&keyring).await;
-            keys::report_rekey(&outcome, keyring.active(), keys::ENV_VARS);
-            let outcome = database.rekey_totp(&keyring).await;
-            keys::report_rekey(&outcome, keyring.active(), keys::TOTP_SECRETS);
-            info!(key = %keyring.active(), "rotation at start is done");
+            let env = database.rekey_env(&keyring).await;
+            keys::report_rekey(&env, keyring.active(), keys::ENV_VARS);
+            let totp = database.rekey_totp(&keyring).await;
+            keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
+            // Only when both went through; otherwise their warnings stand.
+            let done = |outcome: &Result<rakitra_db::Rekeyed, rakitra_db::DbError>| {
+                outcome.as_ref().is_ok_and(|rekeyed| rekeyed.complete)
+            };
+            if done(&env) && done(&totp) {
+                info!(key = %keyring.active(), "rotation at start is done");
+            }
         })
     });
     let settings = server::Settings {
