@@ -15,6 +15,7 @@
 //! entry, and the group bits then show the ACL mask. Anything else stops
 //! the start: a key that might be wrong is worse than no start.
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -310,14 +311,21 @@ pub(crate) async fn check_in_use(
         .await
         .context("counting TOTP secrets per key")?;
     let kinds = [(ENV_VARS, env), (TOTP_SECRETS, totp)];
-    let missing: Vec<String> = kinds
+    // Each missing key once, with what it seals of each kind.
+    let mut missing: BTreeMap<KeyId, Vec<String>> = BTreeMap::new();
+    for (what, counts) in &kinds {
+        for (id, count) in counts {
+            if keyring.ids().all(|held| held != *id) {
+                missing
+                    .entry(*id)
+                    .or_default()
+                    .push(format!("{count} {what}"));
+            }
+        }
+    }
+    let missing: Vec<String> = missing
         .iter()
-        .flat_map(|(what, counts)| {
-            counts
-                .iter()
-                .filter(|(id, _)| keyring.ids().all(|held| held != *id))
-                .map(move |(id, count)| format!("key {id} ({count} {what})"))
-        })
+        .map(|(id, sealed)| format!("key {id} ({})", sealed.join(", ")))
         .collect();
     ensure!(
         missing.is_empty(),
@@ -951,7 +959,7 @@ pub(crate) mod tests {
             .unwrap();
         let secret = rakitra_auth::TotpSecret::from_bytes(&[7; 20]).unwrap();
         database
-            .set_totp(&actor, &keyring(&[key]), user.id, &secret)
+            .set_totp(&actor, &keyring(&[key]), user.id, &secret, None)
             .await
             .unwrap();
     }
@@ -969,6 +977,12 @@ pub(crate) mod tests {
             .unwrap_err();
         let older = check_in_use(&database, &keyring(&[2, 3]), &dir).await;
         let current = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        // An env var on key 2 as well: key 2 is named once.
+        fs::create_dir(parent.path().join("both")).unwrap();
+        let both = database_with_env_var(&parent.path().join("both"), 2).await;
+        add_totp(&both, 2).await;
+        let together = check_in_use(&both, &keyring(&[1]), &dir).await.unwrap_err();
+        both.close().await.unwrap();
         let wrong = check_in_use(&database, &Keyring::new([other]).unwrap(), &dir)
             .await
             .unwrap_err();
@@ -981,6 +995,12 @@ pub(crate) mod tests {
             "{missing}"
         );
         assert!(older.unwrap(), "a TOTP secret on an older key is rotated");
+        assert!(
+            together
+                .to_string()
+                .starts_with("secrets are sealed with key 2 (1 env vars, 1 TOTP secrets), not in "),
+            "{together}"
+        );
         assert!(!current.unwrap());
         assert!(
             wrong.to_string().starts_with("master-2.key in ")

@@ -275,7 +275,8 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
 }
 
 /// Sets up the socket and, once it is bound, keeps the audit log within
-/// its retention, re-seals env vars still on an older key with `rotate`
+/// its retention, re-seals env vars and TOTP secrets still on an older key
+/// with `rotate`
 /// (given only when there are some), and serves the API on it until
 /// `shutdown` completes. A start that fails before that
 /// never purges nor re-seals.
@@ -332,7 +333,7 @@ async fn serve(
 }
 
 /// Stops the rotation started at start, if any. One cancelled before it
-/// finished logs nothing itself, and env vars are left on an old key: say
+/// finished logs nothing itself, and secrets are left on an old key: say
 /// so, or the old keys could look free to throw away.
 async fn stop_resealing(resealing: Option<tokio::task::JoinHandle<()>>) {
     let Some(resealing) = resealing else {

@@ -104,7 +104,7 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
   - Baris yang nilainya diubah atau dihapus selama rotasi tidak ditimpa dengan nilai lama: baris hanya ditulis kalau nonce-nya masih sama dengan yang dibuka. Batch yang karena itu tidak mengubah apa pun tidak menulis entri audit.
   - Satu pemanggilan menjalankan paling banyak 1.000 batch. Kalau sesudahnya masih ada baris, hasilnya `complete: false`. Key lama baru boleh dibuang setelah `env_key_counts` tidak lagi menyebutnya.
   - Nilai yang tidak bisa dibuka (key hilang atau salah, atau data diubah) dilewati dan dihitung di `unopened`. Baris itu tetap memakai key lamanya, dan baris lain tetap disegel ulang. Rotasi berhenti dengan error hanya kalau penyegelan ulang atau penulisan gagal, dan batch yang sudah selesai tetap tersimpan.
-  - `rakitrad` menjalankan `rekey_env` sekali setiap start, di latar belakang setelah socket siap, hanya kalau ada env var yang memakai key selain key aktif. Entri auditnya ditulis dengan actor `rakitrad` dan source `rotation`. Cara memasang key baru ada di [04-security](04-security.md#memuat-master-key).
+  - `rakitrad` menjalankan `rekey_env` lalu `rekey_totp` sekali setiap start, di latar belakang setelah socket siap, hanya kalau ada env var atau secret TOTP yang memakai key selain key aktif. Entri auditnya ditulis dengan actor `rakitrad` dan source `rotation`. Cara memasang key baru ada di [04-security](04-security.md#memuat-master-key).
 - Baris yang diubah di luar Rakitra dilaporkan sebagai `Corrupt` (nama, key id, atau key id yang tidak cocok dengan header) atau `Crypto` (nilai dipindah antar-baris atau diubah).
 
 ### Akun (migrasi 0005)
@@ -124,8 +124,9 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
 - Penghapusan `RESTRICT`: `delete_user` menghapus kredensial lalu user dalam satu transaksi.
 - Operasi: `create_user` (bersama password-nya), `user`, `user_by_name`, `users`, `delete_user`, `password_hash`, `set_password`, `set_totp`, `remove_totp`, `totp`, `set_recovery_codes` (tepat 10), dan `recovery_codes`. Setiap perubahan dicatat di audit (`user.create`, `user.delete`, `user.password`, `user.totp.set`, `user.totp.remove`, `user.recovery.set`) dengan target `username (id)`, tanpa kredensial.
 - Sekali pakai dijaga di SQL:
-  - `use_totp_step` mengubah baris hanya kalau langkahnya lebih baru dari `last_step`;
-  - `use_recovery_code` menghapus baris hanya kalau slot dan hash-nya masih cocok, lalu mencatat `user.recovery.use`.
+  - `use_totp_step` mengubah baris hanya kalau langkahnya lebih baru dari `last_step` dan secret-nya masih yang dibaca `totp` (jadi kode dari secret yang diganti di tengah jalan tidak diterima). Langkah di atas 63 bit ditolak, tidak disimpan;
+  - `set_totp` bisa menyimpan langkah kode konfirmasi pendaftaran sebagai sudah dipakai;
+  - `use_recovery_code` menghapus baris hanya kalau slot dan hash-nya masih cocok, lalu mencatat `user.recovery.use`. User yang tidak ada dijawab `false`, sama dengan jalur TOTP.
 
   Dari dua login dengan kode yang sama, tepat satu yang mendapat `true`.
 - Rotasi key mencakup secret TOTP. `totp_key_counts`, `totp_keys_that_fail`, dan `rekey_totp` bekerja seperti versi env var-nya: batch berisi 100 baris dengan cursor, entri audit `user.totp.rekey`, dan baris yang tidak bisa dibuka dilewati. `rakitrad` memeriksa dan merotasi keduanya saat start.
