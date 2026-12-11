@@ -1,6 +1,6 @@
 # 0004 · API lokal `rakitrad` lewat Unix socket
 
-- **Status**: Diterima
+- **Status**: Diterima. Bagian "Akses" digantikan oleh [ADR 0009](0009-api-authentication.md) (2026-12-11).
 - **Tanggal**: 2026-12-10
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-10

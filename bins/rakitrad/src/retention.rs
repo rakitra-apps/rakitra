@@ -1,5 +1,6 @@
 //! Keeping the audit log within its retention (ADR 0007): a purge when
-//! rakitrad starts and every 24 hours after, each logged. Nothing here
+//! rakitrad starts and every 24 hours after, each logged. The same turn
+//! deletes the sessions that ended (step 2.2). Nothing here
 //! stops rakitrad: a purge that fails leaves the events in place and runs
 //! again at the next turn.
 
@@ -38,8 +39,20 @@ where
     }
 }
 
-/// One purge, logged, followed by a look at the oldest event left.
+/// One purge, logged, followed by a look at the oldest event left; then
+/// the sessions that ended, which are never used again anyway.
 async fn purge(database: &Database, retention: AuditRetention) {
+    match database
+        .purge_sessions(crate::session::time(now_unix_ms()))
+        .await
+    {
+        Ok(0) => {}
+        Ok(removed) => info!(removed, "removed sessions that ended"),
+        Err(error) => warn!(
+            error = chain(&error),
+            "removing sessions that ended failed; they wait for the next run"
+        ),
+    }
     match database.purge_audit(retention).await {
         Ok(0) => {}
         Ok(removed) => info!(removed, %retention, "removed audit events past their retention"),
@@ -261,6 +274,59 @@ mod tests {
                 .count(),
             3,
             "{text}"
+        );
+        assert_eq!(
+            text.matches("removing sessions that ended failed; they wait for the next run error=\"the database writer has stopped\"").count(),
+            3,
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn sessions_that_ended_are_removed_and_counted() {
+        use rakitra_auth::{PasswordHash, SessionToken};
+        use rakitra_db::{Actor, NewSession, Role, SignInProof};
+
+        let f = fixture();
+        let log = rakitra_testkit::log::capture();
+        let actor = Actor::new("owner", "socket").unwrap();
+        let mut users = Vec::new();
+        for name in ["ops", "dev"] {
+            let name = name.parse().unwrap();
+            let hash = PasswordHash::dummy();
+            let user = f.database.create_user(&actor, &name, Role::Owner, &hash);
+            users.push(user.await.unwrap());
+        }
+        let now = now_unix_ms();
+        // One idle for a day, and another user's used just now (a sign-in
+        // drops its own user's ended sessions, so they need two users).
+        for (user, at) in [(&users[0], now - DAY_MS), (&users[1], now)] {
+            let session = NewSession {
+                token: SessionToken::generate().unwrap().hash(),
+                at_unix_ms: at,
+                expires_at_unix_ms: at + DAY_MS,
+                idle_timeout_ms: crate::session::IDLE_TIMEOUT_MS,
+                sudo_until_unix_ms: None,
+                user_agent: None,
+            };
+            f.database
+                .sign_in_with(&actor, user.id, SignInProof::Password, session)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        once(&f.database).await;
+
+        assert!(
+            log.text().contains("removed sessions that ended removed=1"),
+            "{}",
+            log.text()
+        );
+        let time = crate::session::time(now);
+        assert_eq!(
+            f.database.sessions(users[1].id, time).await.unwrap().len(),
+            1
         );
     }
 
