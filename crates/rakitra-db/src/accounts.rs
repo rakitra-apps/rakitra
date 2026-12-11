@@ -277,6 +277,25 @@ impl Database {
         .await
     }
 
+    /// Damages a user's row as an editor outside Rakitra could, for other
+    /// crates' tests: its role becomes one Rakitra does not know, so the
+    /// row no longer decodes.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn damage_user(&self, id: UserId) -> Result<(), DbError> {
+        self.write(move |conn| {
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON")?;
+            let changed = conn.execute(
+                "UPDATE users SET role = 'nobody' WHERE id = ?1",
+                params![id.to_string()],
+            );
+            conn.execute_batch("PRAGMA ignore_check_constraints = OFF")?;
+            changed?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Every user, by username.
     ///
     /// # Errors

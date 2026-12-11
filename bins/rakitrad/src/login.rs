@@ -492,6 +492,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_account_row_that_does_not_decode_fails_like_any_other() {
+        let f = fixture().await;
+        f.db.damage_user(f.user.id).await.unwrap();
+
+        let damaged = try_in(&f, &ring(&[1]), "ops", PASSWORD, None).await;
+
+        assert!(failed(&damaged));
+    }
+
+    #[tokio::test]
     async fn a_totp_row_that_does_not_decode_leaves_only_recovery_codes() {
         let f = fixture().await;
         let keys = ring(&[1]);
