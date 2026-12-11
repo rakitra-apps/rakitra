@@ -229,6 +229,22 @@ impl Database {
         .await
     }
 
+    /// Records that a user signed in, in the audit log (`user.sign_in`).
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown user, and the errors of writing.
+    pub async fn record_sign_in(&self, actor: &Actor, id: UserId) -> Result<(), DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "user.sign_in", now, |tx| {
+                let user = find_user(tx, id)?;
+                Ok(((), user_target(&user)))
+            })
+        })
+        .await
+    }
+
     /// A user's password hash.
     ///
     /// # Errors
