@@ -1,6 +1,6 @@
-//! Migration 0002's workload tables, held to the rules `rakitra_core`
-//! parses with: what Rust accepts the database accepts, and the other way
-//! round. Every probe runs on a hardened writer connection (so the CHECKs
+//! Migration 0002's workload tables and migration 0005's usernames, held
+//! to the rules `rakitra_core` parses with: what Rust accepts the database
+//! accepts, and the other way round. Every probe runs on a hardened writer connection (so the CHECKs
 //! are known to work with `trusted_schema=OFF`) inside a savepoint that is
 //! rolled back, so probes never see each other.
 
@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use proptest::prelude::*;
 use rakitra_core::{
     AppName, AppPort, CpuQuota, EnvironmentName, Hostname, MemorySize, ProjectId, ProjectName,
-    ServerName, WildcardHost,
+    ServerName, Username, WildcardHost,
 };
 use rusqlite::{Connection, ErrorCode, ffi, params};
 
@@ -136,6 +136,14 @@ fn app_name(conn: &Connection, name: &str) -> Answer {
     )
 }
 
+fn username(conn: &Connection, name: &str) -> Answer {
+    probe(
+        conn,
+        "INSERT INTO users VALUES (?1, ?2, 'owner', 0)",
+        params![PROBE, name],
+    )
+}
+
 fn domain(conn: &Connection, host: &str, wildcard: bool) -> Answer {
     probe(
         conn,
@@ -172,6 +180,11 @@ fn names_agree(text: &str) {
                 server_name(conn, text),
             ),
             ("app", text.parse::<AppName>().is_ok(), app_name(conn, text)),
+            (
+                "user",
+                text.parse::<Username>().is_ok(),
+                username(conn, text),
+            ),
         ];
         for (column, rust, answer) in cases {
             assert_eq!(passes(&answer), rust, "{column} name {text:?}: {answer:?}");
@@ -206,7 +219,7 @@ fn names_agree_at_the_edges_of_every_rule() {
     for text in cases {
         names_agree(text);
     }
-    for length in [28, 29, 30, 62, 63, 64] {
+    for length in [28, 29, 30, 31, 32, 33, 62, 63, 64] {
         names_agree(&"a".repeat(length));
         names_agree(&format!("{}é", "a".repeat(length)));
     }

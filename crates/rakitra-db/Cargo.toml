@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+rakitra-auth.workspace = true
 rakitra-core.workspace = true
 rakitra-crypto.workspace = true
 rusqlite.workspace = true
