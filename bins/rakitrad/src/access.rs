@@ -124,7 +124,7 @@ pub trait Op: sealed::Sealed {
 
 macro_rules! ops {
     ($($name:ident),* $(,)?) => {
-        /// Each [`Operation`](super::Operation) as a type.
+        /// Each [`Operation`](crate::access::Operation) as a type.
         pub mod ops {
             $(
                 #[doc = concat!("[`Operation::", stringify!($name), "`](super::Operation::", stringify!($name), ").")]
