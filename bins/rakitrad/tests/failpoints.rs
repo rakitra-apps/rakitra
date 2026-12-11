@@ -103,6 +103,7 @@ mod sign_in {
     use rakitra_crypto::{KeyId, Keyring, MasterKey};
     use rakitra_db::{Actor, Database, Role};
     use rakitrad::login::{Attempt, SecondFactor, SignInError, sign_in};
+    use rakitrad::throttle::Throttle;
     use secrecy::SecretString;
 
     fn secret(text: &str) -> SecretString {
@@ -135,8 +136,9 @@ mod sign_in {
         db.set_totp(&actor, &keys, user.id, &totp, None, None)
             .await
             .unwrap();
+        let throttle = Throttle::new(59_000);
         let attempt = |name: &'static str, second: Option<SecondFactor>| {
-            let (db, keys, password) = (&db, &keys, &password);
+            let (db, keys, password, throttle) = (&db, &keys, &password, &throttle);
             async move {
                 let attempt = Attempt {
                     username: name,
@@ -146,7 +148,7 @@ mod sign_in {
                     source: "socket",
                     user_agent: None,
                 };
-                sign_in(db, keys, attempt).await
+                sign_in(db, keys, throttle, attempt).await
             }
         };
 

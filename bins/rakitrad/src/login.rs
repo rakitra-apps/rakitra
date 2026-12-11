@@ -12,8 +12,11 @@
 //! A sign-in that succeeds is audited (`user.sign_in`) and opens a session
 //! in the same transaction (step 2.2): its token is shown to the client
 //! once, and only its hash is stored. A failure is logged without the
-//! username, which may hold a mistyped password; step 2.3 limits how often
-//! one may fail.
+//! username, which may hold a mistyped password.
+//!
+//! Both signing in and re-authenticating pass [`Throttle`] first (step
+//! 2.3): a delayed account or source, or a flood, is answered with
+//! [`SignInError::Throttled`] before any password is hashed.
 
 use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, SessionToken, TotpCode};
 use rakitra_core::Username;
@@ -26,6 +29,7 @@ use tokio::sync::Semaphore;
 use tracing::warn;
 
 use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS, time};
+use crate::throttle::{RetryAfter, Throttle};
 
 /// The second factor of a sign-in.
 #[derive(Debug)]
@@ -48,6 +52,10 @@ pub enum SignInError {
     SecondFactorNeeded,
     /// Too many passwords are being checked at once; try again shortly.
     Busy,
+    /// Too many sign-ins failed for this account or from this source, or
+    /// too many are under way: try again after the time given. Nothing
+    /// was checked.
+    Throttled(RetryAfter),
     /// Something broke on the way: the database, or the system itself.
     Internal(anyhow::Error),
 }
@@ -58,6 +66,7 @@ impl std::fmt::Display for SignInError {
             Self::Failed => "the username, password or code is wrong",
             Self::SecondFactorNeeded => "a TOTP code or a recovery code is needed",
             Self::Busy => "too many sign-ins at once; try again shortly",
+            Self::Throttled(_) => "too many sign-ins; try again later",
             Self::Internal(_) => "signing in failed",
         })
     }
@@ -99,6 +108,24 @@ pub struct SignedIn {
     pub token: SessionToken,
 }
 
+/// Counts the outcome of a sign-in or a re-authentication of `account`
+/// from `source` at `now`: a wrong input is a failure, success clears the
+/// account, and anything else (a second factor still needed, a busy queue,
+/// a breakdown) proves nothing either way.
+fn count<T>(
+    throttle: &Throttle,
+    account: &str,
+    source: &str,
+    now: i64,
+    result: &Result<T, SignInError>,
+) {
+    match result {
+        Ok(_) => throttle.succeeded(account),
+        Err(SignInError::Failed) => throttle.failed(account, source, now),
+        Err(_) => {}
+    }
+}
+
 /// Something broke on the way.
 fn internal(error: impl Into<anyhow::Error>) -> SignInError {
     SignInError::Internal(error.into())
@@ -112,11 +139,13 @@ fn internal(error: impl Into<anyhow::Error>) -> SignInError {
 /// # Errors
 ///
 /// [`SignInError::Failed`] for any wrong or reused input,
-/// [`SignInError::SecondFactorNeeded`], [`SignInError::Busy`] when the
-/// Argon2id queue is full, and [`SignInError::Internal`].
+/// [`SignInError::SecondFactorNeeded`], [`SignInError::Throttled`],
+/// [`SignInError::Busy`] when the Argon2id queue is full, and
+/// [`SignInError::Internal`].
 pub async fn sign_in(
     database: &Database,
     keyring: &Keyring,
+    throttle: &Throttle,
     attempt: Attempt<'_>,
 ) -> Result<SignedIn, SignInError> {
     let Attempt {
@@ -140,38 +169,46 @@ pub async fn sign_in(
             "the clock reads past the year 292 million"
         )));
     };
-    let (user, proof) = prove(
-        database,
-        keyring,
-        username,
-        password,
-        second,
-        now_unix_secs,
-        source,
-    )
-    .await?;
-    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
-    let token = SessionToken::generate().map_err(internal)?;
-    let session = NewSession {
-        token: token.hash(),
-        at_unix_ms: now,
-        expires_at_unix_ms: expires,
-        idle_timeout_ms: IDLE_TIMEOUT_MS,
-        sudo_until_unix_ms: Some(sudo),
-        user_agent: user_agent.and_then(UserAgent::lossy),
-    };
-    let opened = match proof {
-        Some(proof) => database
-            .sign_in_with(&actor, user.id, proof, session)
-            .await
-            .map_err(internal)?,
-        None => None,
-    };
-    let Some(session) = opened else {
-        warn!(source, "a sign-in failed at its second factor");
-        return Err(SignInError::Failed);
-    };
-    Ok(SignedIn { session, token })
+    throttle
+        .admit(username, source, now)
+        .map_err(SignInError::Throttled)?;
+    let result: Result<SignedIn, SignInError> = async {
+        let (user, proof) = prove(
+            database,
+            keyring,
+            username,
+            password,
+            second,
+            now_unix_secs,
+            source,
+        )
+        .await?;
+        let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+        let token = SessionToken::generate().map_err(internal)?;
+        let session = NewSession {
+            token: token.hash(),
+            at_unix_ms: now,
+            expires_at_unix_ms: expires,
+            idle_timeout_ms: IDLE_TIMEOUT_MS,
+            sudo_until_unix_ms: Some(sudo),
+            user_agent: user_agent.and_then(UserAgent::lossy),
+        };
+        let opened = match proof {
+            Some(proof) => database
+                .sign_in_with(&actor, user.id, proof, session)
+                .await
+                .map_err(internal)?,
+            None => None,
+        };
+        let Some(session) = opened else {
+            warn!(source, "a sign-in failed at its second factor");
+            return Err(SignInError::Failed);
+        };
+        Ok(SignedIn { session, token })
+    }
+    .await;
+    count(throttle, username, source, now, &result);
+    result
 }
 
 /// One re-authentication of a session, for sudo mode.
@@ -203,6 +240,7 @@ pub struct Reauth<'a> {
 pub async fn reauth(
     database: &Database,
     keyring: &Keyring,
+    throttle: &Throttle,
     reauth: Reauth<'_>,
 ) -> Result<SignedIn, SignInError> {
     let Reauth {
@@ -221,41 +259,49 @@ pub async fn reauth(
         )));
     };
     let name = session.user.username.as_str();
-    let (user, proof) = prove(
-        database,
-        keyring,
-        name,
-        password,
-        second,
-        now_unix_secs,
-        source,
-    )
-    .await?;
-    let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
-    let token = SessionToken::generate().map_err(internal)?;
-    // The database checks that the session is the proved user's.
-    let raised = match proof {
-        Some(proof) => database
-            .reauth_with(
-                &actor,
-                proof,
-                Reauthentication {
-                    user: user.id,
-                    session: session.id,
-                    time: time(now),
-                    sudo_until_unix_ms: sudo,
-                    token: token.hash(),
-                },
-            )
-            .await
-            .map_err(internal)?,
-        None => None,
-    };
-    let Some(session) = raised else {
-        warn!(source, "a re-authentication failed");
-        return Err(SignInError::Failed);
-    };
-    Ok(SignedIn { session, token })
+    throttle
+        .admit(name, source, now)
+        .map_err(SignInError::Throttled)?;
+    let result: Result<SignedIn, SignInError> = async {
+        let (user, proof) = prove(
+            database,
+            keyring,
+            name,
+            password,
+            second,
+            now_unix_secs,
+            source,
+        )
+        .await?;
+        let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+        let token = SessionToken::generate().map_err(internal)?;
+        // The database checks that the session is the proved user's.
+        let raised = match proof {
+            Some(proof) => database
+                .reauth_with(
+                    &actor,
+                    proof,
+                    Reauthentication {
+                        user: user.id,
+                        session: session.id,
+                        time: time(now),
+                        sudo_until_unix_ms: sudo,
+                        token: token.hash(),
+                    },
+                )
+                .await
+                .map_err(internal)?,
+            None => None,
+        };
+        let Some(session) = raised else {
+            warn!(source, "a re-authentication failed");
+            return Err(SignInError::Failed);
+        };
+        Ok(SignedIn { session, token })
+    }
+    .await;
+    count(throttle, name, source, now, &result);
+    result
 }
 
 /// Checks `password` for `username` and, for an account with TOTP,
@@ -445,6 +491,7 @@ mod tests {
         _dir: tempfile::TempDir,
         db: Database,
         user: User,
+        throttle: Throttle,
     }
 
     async fn fixture() -> Fixture {
@@ -461,6 +508,7 @@ mod tests {
             _dir: dir,
             db,
             user,
+            throttle: Throttle::new(0),
         }
     }
 
@@ -501,7 +549,7 @@ mod tests {
             source: "socket",
             user_agent: None,
         };
-        sign_in(&f.db, keys, attempt)
+        sign_in(&f.db, keys, &f.throttle, attempt)
             .await
             .map(|signed| signed.session.user)
     }
@@ -648,9 +696,14 @@ mod tests {
         let password = secret(PASSWORD);
         let now = 1_796_947_200_000;
 
-        let signed = sign_in(&f.db, &ring(&[1]), right(&password, now, "203.0.113.7"))
-            .await
-            .unwrap();
+        let signed = sign_in(
+            &f.db,
+            &ring(&[1]),
+            &f.throttle,
+            right(&password, now, "203.0.113.7"),
+        )
+        .await
+        .unwrap();
         let time = rakitra_db::SessionTime {
             now_unix_ms: now + 1,
             idle_timeout_ms: crate::session::IDLE_TIMEOUT_MS,
@@ -674,7 +727,10 @@ mod tests {
         let password = secret(PASSWORD);
         let mut attempt = right(&password, now, "socket");
         attempt.second = None;
-        sign_in(&f.db, keys, attempt).await.unwrap().session
+        sign_in(&f.db, keys, &f.throttle, attempt)
+            .await
+            .unwrap()
+            .session
     }
 
     async fn try_reauth(
@@ -693,7 +749,7 @@ mod tests {
             now_unix_ms: now,
             source: "socket",
         };
-        reauth(&f.db, keys, attempt).await
+        reauth(&f.db, keys, &f.throttle, attempt).await
     }
 
     #[tokio::test]
@@ -729,7 +785,10 @@ mod tests {
         let password = secret(PASSWORD);
         let mut attempt = right(&password, 59_000, "socket");
         attempt.second = Some(recovery(&codes[0]));
-        let session = sign_in(&f.db, &keys, attempt).await.unwrap().session;
+        let session = sign_in(&f.db, &keys, &f.throttle, attempt)
+            .await
+            .unwrap()
+            .session;
 
         let wrong = try_reauth(&f, &keys, &session, "wrong password!", None, 59_000).await;
         let needs = try_reauth(&f, &keys, &session, PASSWORD, None, 59_000).await;
@@ -797,9 +856,15 @@ mod tests {
         };
 
         let results = [
-            reauth(&f.db, &keys, attempt(1_796_947_200_001, "a\u{200e}b")).await,
-            reauth(&f.db, &keys, attempt(-1, "socket")).await,
-            reauth(&f.db, &keys, attempt(i64::MAX, "socket")).await,
+            reauth(
+                &f.db,
+                &keys,
+                &f.throttle,
+                attempt(1_796_947_200_001, "a\u{200e}b"),
+            )
+            .await,
+            reauth(&f.db, &keys, &f.throttle, attempt(-1, "socket")).await,
+            reauth(&f.db, &keys, &f.throttle, attempt(i64::MAX, "socket")).await,
         ];
 
         for result in results {
@@ -817,12 +882,13 @@ mod tests {
         let (good, nope) = (secret(PASSWORD), secret("nope"));
 
         let results = [
-            sign_in(&f.db, &keys, right(&good, -1, "socket")).await,
-            sign_in(&f.db, &keys, right(&nope, -1, "socket")).await,
-            sign_in(&f.db, &keys, right(&good, i64::MAX, "socket")).await,
+            sign_in(&f.db, &keys, &f.throttle, right(&good, -1, "socket")).await,
+            sign_in(&f.db, &keys, &f.throttle, right(&nope, -1, "socket")).await,
+            sign_in(&f.db, &keys, &f.throttle, right(&good, i64::MAX, "socket")).await,
             sign_in(
                 &f.db,
                 &keys,
+                &f.throttle,
                 right(&good, i64::MAX - SUDO_WINDOW_MS, "socket"),
             )
             .await,
@@ -845,8 +911,8 @@ mod tests {
         let bad = "a\u{200e}b";
 
         let (good, nope) = (secret(PASSWORD), secret("nope"));
-        let right_one = sign_in(&f.db, &keys, right(&good, 59_000, bad)).await;
-        let wrong = sign_in(&f.db, &keys, right(&nope, 59_000, bad)).await;
+        let right_one = sign_in(&f.db, &keys, &f.throttle, right(&good, 59_000, bad)).await;
+        let wrong = sign_in(&f.db, &keys, &f.throttle, right(&nope, 59_000, bad)).await;
 
         for result in [right_one, wrong] {
             assert!(
@@ -979,9 +1045,105 @@ mod tests {
                 SignInError::Busy,
                 "too many sign-ins at once; try again shortly",
             ),
+            (
+                SignInError::Throttled(RetryAfter { ms: 1 }),
+                "too many sign-ins; try again later",
+            ),
         ] {
             assert_eq!(error.to_string(), text);
             assert!(std::error::Error::source(&error).is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn an_account_is_held_after_five_failures_and_cleared_by_success() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let (good, nope) = (secret(PASSWORD), secret("wrong horse battery"));
+        let now = 1_796_947_200_000;
+        let go = |password, now, source| {
+            sign_in(&f.db, &keys, &f.throttle, right(password, now, source))
+        };
+
+        for n in 0..5 {
+            let wrong = go(&nope, now, "203.0.113.7").await;
+            assert!(matches!(wrong, Err(SignInError::Failed)), "{n}: {wrong:?}");
+        }
+        // Even the right password, from elsewhere, waits out the delay.
+        let held = go(&good, now + 999, "198.51.100.1").await;
+        let through = go(&good, now + 1_000, "198.51.100.1").await;
+        for n in 0..4 {
+            let wrong = go(&nope, now + 1_000, "192.0.2.1").await;
+            assert!(matches!(wrong, Err(SignInError::Failed)), "{n}: {wrong:?}");
+        }
+        let again = go(&good, now + 1_000, "192.0.2.1").await;
+
+        assert!(
+            matches!(held, Err(SignInError::Throttled(RetryAfter { ms: 1 }))),
+            "{held:?}"
+        );
+        assert!(through.is_ok(), "{through:?}");
+        assert!(again.is_ok(), "{again:?}");
+    }
+
+    #[tokio::test]
+    async fn failed_reauths_hold_the_session_s_account() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let now = 1_796_947_200_000;
+        let session = signed_in(&f, &keys, now).await;
+
+        for n in 0..5 {
+            let wrong = try_reauth(&f, &keys, &session, "wrong horse battery", None, now + 1).await;
+            assert!(matches!(wrong, Err(SignInError::Failed)), "{n}: {wrong:?}");
+        }
+        let held = try_reauth(&f, &keys, &session, PASSWORD, None, now + 2).await;
+        let password = secret(PASSWORD);
+        let signing_in = sign_in(
+            &f.db,
+            &keys,
+            &f.throttle,
+            right(&password, now + 2, "socket"),
+        )
+        .await;
+
+        assert!(
+            matches!(held, Err(SignInError::Throttled(RetryAfter { ms: 999 }))),
+            "{held:?}"
+        );
+        assert!(
+            matches!(signing_in, Err(SignInError::Throttled(_))),
+            "{signing_in:?}"
+        );
+        let found = f.db.sessions(f.user.id, time(now + 2)).await.unwrap();
+        assert_eq!(found, [session]);
+    }
+
+    #[test]
+    fn only_a_wrong_input_counts_as_a_failure() {
+        let throttle = Throttle::new(0);
+        let others: [fn() -> SignInError; 4] = [
+            || SignInError::SecondFactorNeeded,
+            || SignInError::Busy,
+            || SignInError::Throttled(RetryAfter { ms: 1 }),
+            || internal(DbError::Corrupt { what: "x" }),
+        ];
+        for other in others {
+            for _ in 0..10 {
+                count::<()>(&throttle, "ops", "socket", 1, &Err(other()));
+            }
+        }
+        assert!(throttle.admit("ops", "socket", 1).is_ok());
+
+        for _ in 0..4 {
+            count::<()>(&throttle, "ops", "socket", 1, &Err(SignInError::Failed));
+        }
+        count(&throttle, "ops", "socket", 1, &Ok(()));
+        count::<()>(&throttle, "ops", "socket", 1, &Err(SignInError::Failed));
+        assert!(throttle.admit("ops", "socket", 1).is_ok());
+        for _ in 0..4 {
+            count::<()>(&throttle, "ops", "socket", 1, &Err(SignInError::Failed));
+        }
+        assert!(throttle.admit("ops", "socket", 1).is_err());
     }
 }
