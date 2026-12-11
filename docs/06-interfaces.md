@@ -45,6 +45,7 @@ Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, 
 
 **Username** (nama untuk login)
 - Aturannya sama dengan nama project, environment, dan app, dengan panjang 1–32 karakter seperti nama user Linux. Karena tidak bisa memuat `:`, username aman dipakai sebagai label akun di aplikasi authenticator.
+- `rakitrad` dan `root` dicadangkan, karena Rakitra memakainya sebagai actor di log audit.
 
 **Hostname (domain app)**
 - Hanya ASCII. Nama domain internasional dimasukkan dalam bentuk punycode (`xn--…`) dan disimpan apa adanya. Rakitra tidak mengonversi Unicode, sehingga dua nama yang hanya *terlihat* mirip (homoglyph) tidak pernah dianggap sama.
