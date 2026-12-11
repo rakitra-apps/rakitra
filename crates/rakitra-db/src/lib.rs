@@ -20,6 +20,9 @@
 //! - User accounts keep only a password hash, a sealed TOTP secret and
 //!   recovery code hashes; a TOTP step and a recovery code are each taken
 //!   once, by a compare-and-set in SQL.
+//! - Sessions are stored by the hash of their token, opened in the
+//!   transaction of the sign-in that makes them, and revoked with every
+//!   other one of the user's when the password changes.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
@@ -50,6 +53,10 @@ mod repository_tests;
 mod retention;
 #[cfg(test)]
 mod schema_tests;
+mod sessions;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod sessions_tests;
 mod sql;
 mod workload;
 
@@ -63,4 +70,7 @@ pub use model::{
     NewAuditEvent, SettingKey,
 };
 pub use retention::{AuditRetention, ParseAuditRetentionError};
+pub use sessions::{
+    MAX_SESSIONS_PER_USER, NewSession, Session, SessionTime, TOUCH_EVERY_MS, UserAgent,
+};
 pub use workload::{App, Domain, Environment, NewApp, Project, Server, ServerRole};

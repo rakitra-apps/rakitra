@@ -34,6 +34,7 @@ mod keys;
 pub mod login;
 mod retention;
 mod server;
+pub mod session;
 mod socket;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;

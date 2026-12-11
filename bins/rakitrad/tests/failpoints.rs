@@ -102,7 +102,7 @@ mod sign_in {
     use rakitra_core::failpoint;
     use rakitra_crypto::{KeyId, Keyring, MasterKey};
     use rakitra_db::{Actor, Database, Role};
-    use rakitrad::login::{SecondFactor, SignInError, sign_in};
+    use rakitrad::login::{Attempt, SecondFactor, SignInError, sign_in};
     use secrecy::SecretString;
 
     fn secret(text: &str) -> SecretString {
@@ -132,12 +132,22 @@ mod sign_in {
         let keys = Keyring::new([MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap()])
             .unwrap();
         let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
-        db.set_totp(&actor, &keys, user.id, &totp, None)
+        db.set_totp(&actor, &keys, user.id, &totp, None, None)
             .await
             .unwrap();
         let attempt = |name: &'static str, second: Option<SecondFactor>| {
             let (db, keys, password) = (&db, &keys, &password);
-            async move { sign_in(db, keys, name, password, second, 59, "socket").await }
+            async move {
+                let attempt = Attempt {
+                    username: name,
+                    password,
+                    second,
+                    now_unix_ms: 59_000,
+                    source: "socket",
+                    user_agent: None,
+                };
+                sign_in(db, keys, attempt).await
+            }
         };
 
         let hashing = failpoint::arm("auth.hash");
