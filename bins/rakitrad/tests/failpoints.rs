@@ -103,6 +103,7 @@ mod sign_in {
     use rakitra_crypto::{KeyId, Keyring, MasterKey};
     use rakitra_db::{Actor, Database, Role};
     use rakitrad::login::{Attempt, SecondFactor, SignInError, sign_in};
+    use rakitrad::throttle::Throttle;
     use secrecy::SecretString;
 
     fn secret(text: &str) -> SecretString {
@@ -146,7 +147,8 @@ mod sign_in {
                     source: "socket",
                     user_agent: None,
                 };
-                sign_in(db, keys, attempt).await
+                // A throttle of its own: these tries are not about it.
+                sign_in(db, keys, &Throttle::new(59_000), attempt).await
             }
         };
 

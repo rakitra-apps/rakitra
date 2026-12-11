@@ -20,7 +20,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 |---|---|---|---|
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
-| M2 | Autentikasi & API | 5 | 🔄 2/5 |
+| M2 | Autentikasi & API | 5 | 🔄 3/5 |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
@@ -76,8 +76,9 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **2.2** ✅ 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
   - **2.2a** (#44): `SessionToken` di `rakitra-auth` (256 bit acak, `rks1_` + hex, hash SHA-256 berlabel, token CSRF turunan yang dibandingkan dalam waktu konstan), `SessionId` di `rakitra-core`, failpoint sumber acak, dan fuzz target `auth_input` yang mencakup token sesi.
   - **2.2b** (#45): migrasi `0006` (`sessions`: hash token, batas absolut, pemakaian terakhir, jendela sudo, paling banyak 16 per user), repository dengan audit, login yang membuka sesi dalam transaksinya, dan pencabutan sesi saat password diganti ([sesi](../08-data.md#sesi-migrasi-0006)).
-  - **2.2c**: `rakitrad::session`: sesi dari bearer token atau cookie `__Host-rakitra-session` (tidak boleh keduanya), token CSRF untuk request cookie yang mengubah state, `Set-Cookie` sesi, autentikasi ulang untuk mode sudo, dan penghapusan sesi yang berakhir setiap 24 jam.
-- [ ] **2.3** 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya. Wajib terpasang sebelum endpoint login dibuka di 2.5, karena antrean Argon2id di `rakitra-auth` dibatasi secara global (8 pemanggilan) dan bisa dipenuhi banjir login. Selain batas per akun dan per IP, perlu batas global untuk login, supaya banjir dari banyak alamat tidak menghabiskan antrean dan penggantian password oleh admin tetap bisa berjalan. Autentikasi ulang (`reauth`) memeriksa password juga, jadi ikut dibatasi dengan aturan yang sama.
+  - **2.2c** (#46): `rakitrad::session`: sesi dari bearer token atau cookie `__Host-rakitra-session` (tidak boleh keduanya), token CSRF untuk request cookie yang mengubah state, `Set-Cookie` sesi, autentikasi ulang untuk mode sudo, dan penghapusan sesi yang berakhir setiap 24 jam.
+- [x] **2.3** ✅ 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya. Wajib terpasang sebelum endpoint login dibuka di 2.5, karena antrean Argon2id di `rakitra-auth` dibatasi secara global (8 pemanggilan) dan bisa dipenuhi banjir login. Selain batas per akun dan per IP, perlu batas global untuk login, supaya banjir dari banyak alamat tidak menghabiskan antrean dan penggantian password oleh admin tetap bisa berjalan. Autentikasi ulang (`reauth`) memeriksa password juga, jadi ikut dibatasi dengan aturan yang sama.
+  - `rakitrad::throttle`: penundaan per username sejak percobaan salah ke-5 (1 detik, berlipat dua, paling lama 15 menit), per asal sejak percobaan ke-10 yang tidak berhasil login (IPv4, IPv6 /64, atau uid socket; paling lama 1 jam), dan token bucket global (10 percobaan, bertambah satu setiap 500 ms). Percobaan dihitung saat masuk dan diselesaikan dengan tiket, jadi request paralel tidak melewati penundaan. Tabelnya dibatasi 1.024 username dan 4.096 asal. Dipasang di `sign_in` dan `reauth` sebelum Argon2id ([04-security](../04-security.md#autentikasi-web-ui--api)).
 - [ ] **2.4** 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root. Jalur darurat itu wajib bisa mereset TOTP dan recovery code seorang user, karena `rakitrad` tetap start walaupun secret TOTP tidak bisa dibuka (2.1c).
 - [ ] **2.5** Endpoint API: auth, users (admin pertama), projects, apps, deployments, domains, env, audit. OpenAPI digenerate, error konsisten, batas ukuran body.
 
