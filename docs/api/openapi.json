@@ -109,6 +109,14 @@
         "responses": {
           "200": {
             "description": "Signed in",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With the cookie transport: the session cookie"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -164,10 +172,26 @@
         "operationId": "sign_out",
         "responses": {
           "204": {
-            "description": "Signed out"
+            "description": "Signed out",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With a session cookie: drops it"
+              }
+            }
           },
           "401": {
-            "description": "No session came with the request",
+            "description": "No session came with the request, or it has ended",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With a session cookie that holds no session still good: drops it"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -224,6 +248,14 @@
         "responses": {
           "200": {
             "description": "Re-authenticated",
+            "headers": {
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "With the cookie transport: the session cookie"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

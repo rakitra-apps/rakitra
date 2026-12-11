@@ -187,6 +187,12 @@ fn cookie(headers: &HeaderMap) -> Result<Option<SecretString>, AuthError> {
     Ok(found)
 }
 
+/// Whether `headers` carry the session cookie, whatever its value.
+#[must_use]
+pub fn carries_cookie(headers: &HeaderMap) -> bool {
+    !matches!(cookie(headers), Ok(None))
+}
+
 /// `bytes` as a secret. A token is ASCII, so anything else becomes text no
 /// token matches.
 fn secret(bytes: &[u8]) -> SecretString {
@@ -567,6 +573,22 @@ mod tests {
                 idle_timeout_ms: IDLE_TIMEOUT_MS
             }
         );
+    }
+
+    #[test]
+    fn a_session_cookie_is_seen_whatever_its_value() {
+        let carries = |pairs: &[(&'static str, String)]| carries_cookie(&headers(pairs));
+
+        assert!(!carries(&[]));
+        assert!(!carries(&[("cookie", "theme=dark".to_owned())]));
+        assert!(!carries(&[("authorization", "Bearer rks1_x".to_owned())]));
+        assert!(carries(&[("cookie", format!("{SESSION_COOKIE}=junk"))]));
+        assert!(carries(&[("cookie", format!("{SESSION_COOKIE}="))]));
+        // Twice is ambiguous, and still a cookie to drop.
+        assert!(carries(&[(
+            "cookie",
+            format!("{SESSION_COOKIE}=a; {SESSION_COOKIE}=b")
+        )]));
     }
 
     #[test]

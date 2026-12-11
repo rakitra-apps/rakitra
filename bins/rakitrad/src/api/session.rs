@@ -31,7 +31,7 @@ use tracing::error;
 use super::{App, Json, answer, denied, failure, throttled, unauthenticated};
 use crate::access::{Caller, Peer};
 use crate::login::{self, Attempt, Reauth, SecondFactor, SignInError};
-use crate::session::{AuthError, CLEAR_COOKIE, session_cookie};
+use crate::session::{AuthError, CLEAR_COOKIE, carries_cookie, session_cookie};
 
 /// [`rakitra_api::SignedIn`], with its secrets borrowed.
 #[derive(Serialize)]
@@ -109,8 +109,8 @@ pub(super) async fn current(
     )
 }
 
-/// `DELETE /v1/session`: signs out; a cookie is dropped too, also when its
-/// session had ended already, so the browser stops sending it.
+/// `DELETE /v1/session`: signs out; a cookie is dropped too, also when it
+/// holds no session that is still good, so the browser stops sending it.
 pub(super) async fn sign_out(
     State(app): State<App>,
     Extension(peer): Extension<Peer>,
@@ -120,7 +120,7 @@ pub(super) async fn sign_out(
     let now = app.now();
     let caller = match Caller::of(&app.database, peer, &method, &headers, now).await {
         Ok(caller) => caller,
-        Err(error @ (AuthError::Missing | AuthError::Invalid)) => {
+        Err(error @ AuthError::Invalid) if carries_cookie(&headers) => {
             return clear_cookie(unauthenticated(&error));
         }
         Err(error) => return unauthenticated(&error),
@@ -202,8 +202,9 @@ pub(super) async fn reauth(
 
 /// The answer to a sign-in or re-authentication that went through: the
 /// token in the body for `bearer`, or in a cookie with the CSRF token in
-/// the body for `cookie`. An answer that fails to serialize carries no
-/// cookie; its session is never handed out and runs out unused.
+/// the body for `cookie`. An answer that fails to serialize (none of these
+/// types can) carries no cookie: the session opened, or rotated by a
+/// re-authentication, is never handed out and runs out unused.
 fn signed_in(signed: &login::SignedIn, transport: Transport, now_unix_ms: i64) -> Response {
     let (token, csrf) = match transport {
         Transport::Bearer => (Some(signed.token.to_text()), None),
@@ -626,6 +627,10 @@ mod tests {
             )
             .await;
         assert_error(&dead, ErrorCode::Unauthorized);
+        let junk = [("Cookie", format!("{SESSION_COOKIE}=junk"))];
+        let junk = f.send("DELETE", SESSION_PATH, &junk, None).await;
+        assert_error(&junk, ErrorCode::Unauthorized);
+        assert_eq!(junk.header("set-cookie"), Some(CLEAR_COOKIE));
         assert_eq!(dead.header("set-cookie"), Some(CLEAR_COOKIE));
         assert_eq!(forged.header("set-cookie"), None);
     }
@@ -748,8 +753,7 @@ mod tests {
             ] {
                 let answer = f.send(method, path, headers, body.as_ref()).await;
                 assert_error(&answer, ErrorCode::Unauthorized);
-                let dropped = (method == "DELETE").then_some(CLEAR_COOKIE);
-                assert_eq!(answer.header("set-cookie"), dropped, "{method} {path}");
+                assert_eq!(answer.header("set-cookie"), None, "{method} {path}");
                 assert_eq!(
                     answer.header("www-authenticate"),
                     Some(r#"Bearer realm="rakitra""#)

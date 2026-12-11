@@ -22,8 +22,10 @@
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use utoipa::openapi::header::HeaderBuilder;
 use utoipa::openapi::path::{HttpMethod, Operation, OperationBuilder, PathItem, PathItemBuilder};
 use utoipa::openapi::request_body::RequestBodyBuilder;
+use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::security::{
     ApiKey, ApiKeyValue, Http, HttpAuthScheme, SecurityRequirement, SecurityScheme,
 };
@@ -509,7 +511,11 @@ fn session_item() -> PathItem {
         operation(
             "sign_in",
             "Signs in and opens a session, in sudo mode for 10 minutes",
-            ok("Signed in", "SignedIn")
+            Responses::builder()
+                .response(
+                    "200",
+                    with_cookie(json_response("Signed in", "SignedIn"), SET_SESSION),
+                )
                 .response("400", error("The body is not a sign-in"))
                 .response("401", error("sign_in_failed, or second_factor_required"))
                 .response("429", error("Too many tries; see Retry-After")),
@@ -528,9 +534,18 @@ fn session_item() -> PathItem {
         Responses::builder()
             .response(
                 "204",
-                ResponseBuilder::new().description("Signed out").build(),
+                with_cookie(
+                    ResponseBuilder::new().description("Signed out").build(),
+                    DROP_SESSION,
+                ),
             )
-            .response("401", error("No session came with the request"))
+            .response(
+                "401",
+                with_cookie(
+                    error("No session came with the request, or it has ended"),
+                    "With a session cookie that holds no session still good: drops it",
+                ),
+            )
             .response("403", error("The CSRF token is missing or wrong")),
     ));
     PathItemBuilder::new()
@@ -547,7 +562,11 @@ fn reauth() -> Operation {
             "reauth",
             "Proves the password again: the session goes on under a new token, \
              in sudo mode for 10 minutes, and the old token stops working",
-            ok("Re-authenticated", "SignedIn")
+            Responses::builder()
+                .response(
+                    "200",
+                    with_cookie(json_response("Re-authenticated", "SignedIn"), SET_SESSION),
+                )
                 .response("400", error("The body is not a re-authentication"))
                 .response(
                     "401",
@@ -558,6 +577,22 @@ fn reauth() -> Operation {
         ),
         "ReauthRequest",
     ))
+}
+
+/// What `Set-Cookie` does on an answer that hands out a session.
+const SET_SESSION: &str = "With the cookie transport: the session cookie";
+
+/// What `Set-Cookie` does on a sign-out.
+const DROP_SESSION: &str = "With a session cookie: drops it";
+
+/// `response`, which may also carry `Set-Cookie`, as `what` says.
+fn with_cookie(mut response: utoipa::openapi::Response, what: &str) -> utoipa::openapi::Response {
+    let header = HeaderBuilder::new()
+        .schema(ObjectBuilder::new().schema_type(Type::String))
+        .description(Some(what))
+        .build();
+    response.headers.insert("Set-Cookie".to_owned(), header);
+    response
 }
 
 /// An operation whose other failures answer [`ErrorBody`].
@@ -914,6 +949,23 @@ mod tests {
             keys(&document["paths"][SESSION_PATH]["delete"]["responses"]),
             set(&["204", "401", "403", "default"])
         );
+        let cookie = |path: &str, method: &str, status: &str| {
+            document["paths"][path][method]["responses"][status]["headers"]["Set-Cookie"]["schema"]
+                .clone()
+        };
+        for (path, method, status) in [
+            (SESSION_PATH, "post", "200"),
+            (SESSION_PATH, "delete", "204"),
+            (SESSION_PATH, "delete", "401"),
+            (REAUTH_PATH, "post", "200"),
+        ] {
+            assert_eq!(
+                cookie(path, method, status),
+                json!({"type": "string"}),
+                "{method} {path} {status}"
+            );
+        }
+        assert_eq!(cookie(SESSION_PATH, "get", "200"), Value::Null);
     }
 
     #[test]
