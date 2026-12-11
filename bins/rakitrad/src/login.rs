@@ -190,6 +190,8 @@ pub struct Reauth<'a> {
 /// Re-authenticates `reauth.session` with its user's password and, for an
 /// account with TOTP, a second factor, exactly as signing in checks them:
 /// its sudo window then runs [`SUDO_WINDOW_MS`] from now (`user.reauth`).
+/// The session is rotated: it goes on under a new id and token, returned
+/// here to hand to the client, and the old token no longer works.
 ///
 /// # Errors
 ///
@@ -199,7 +201,7 @@ pub async fn reauth(
     database: &Database,
     keyring: &Keyring,
     reauth: Reauth<'_>,
-) -> Result<(), SignInError> {
+) -> Result<SignedIn, SignInError> {
     let Reauth {
         session,
         password,
@@ -227,18 +229,19 @@ pub async fn reauth(
     )
     .await?;
     let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
+    let token = SessionToken::generate().map_err(internal)?;
     let raised = match proof {
         Some(proof) if user.id == session.user.id => database
-            .reauth_with(&actor, session.id, proof, time(now), sudo)
+            .reauth_with(&actor, session.id, proof, time(now), sudo, token.hash())
             .await
             .map_err(internal)?,
-        _ => false,
+        _ => None,
     };
-    if !raised {
+    let Some(session) = raised else {
         warn!(source, "a re-authentication failed");
         return Err(SignInError::Failed);
-    }
-    Ok(())
+    };
+    Ok(SignedIn { session, token })
 }
 
 /// Checks `password` for `username` and, for an account with TOTP,
@@ -667,7 +670,7 @@ mod tests {
         password: &str,
         second: Option<SecondFactor>,
         now: i64,
-    ) -> Result<(), SignInError> {
+    ) -> Result<SignedIn, SignInError> {
         let password = secret(password);
         let attempt = Reauth {
             session,
@@ -688,12 +691,16 @@ mod tests {
         let later = start + 20 * 60_000;
         assert!(!session.in_sudo(later));
 
-        try_reauth(&f, &keys, &session, PASSWORD, None, later)
+        let raised = try_reauth(&f, &keys, &session, PASSWORD, None, later)
             .await
             .unwrap();
 
         let found = f.db.sessions(f.user.id, time(later)).await.unwrap();
+        assert_eq!(found, std::slice::from_ref(&raised.session));
         assert_eq!(found[0].sudo_until_unix_ms, Some(later + SUDO_WINDOW_MS));
+        assert_ne!(raised.session.id, session.id);
+        let by_token = f.db.session(raised.token.hash(), time(later)).await;
+        assert_eq!(by_token.unwrap(), Some(raised.session));
         let events = f.db.audit_events(0, 100).await.unwrap();
         assert_eq!(events.last().unwrap().action, "user.reauth");
     }
@@ -717,10 +724,14 @@ mod tests {
         let replayed =
             try_reauth(&f, &keys, &session, PASSWORD, Some(totp("287082")), 59_000).await;
 
-        assert!(failed(&wrong.map(|()| f.user.clone())));
+        let user = |signed: SignedIn| signed.session.user;
+        assert!(failed(&wrong.map(user)));
         assert!(matches!(needs, Err(SignInError::SecondFactorNeeded)));
-        right_code.unwrap();
-        assert!(failed(&replayed.map(|()| f.user.clone())));
+        let session = right_code.unwrap().session;
+        // The rotated session is the one to use now.
+        let again = try_reauth(&f, &keys, &session, PASSWORD, Some(totp("287082")), 59_000).await;
+        assert!(failed(&again.map(user)));
+        assert!(failed(&replayed.map(user)));
     }
 
     #[tokio::test]

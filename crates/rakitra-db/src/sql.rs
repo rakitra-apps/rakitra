@@ -325,11 +325,10 @@ pub(crate) const TOUCH_SESSION: &str = "UPDATE sessions SET last_seen_at = ?2 \
      WHERE id = ?1 AND expires_at > ?2 AND last_seen_at > ?2 - ?3 AND last_seen_at < ?2";
 
 // Opens session ?1's sudo window until ?3, if it is good at ?2 (idle ?4).
-// It never ends an open window sooner.
-pub(crate) const ELEVATE_SESSION: &str = "UPDATE sessions \
-     SET sudo_until = min(max(coalesce(sudo_until, ?3), ?3), expires_at), \
-     last_seen_at = max(last_seen_at, ?2) \
-     WHERE id = ?1 AND expires_at > ?2 AND last_seen_at > ?2 - ?4";
+// A session re-authenticated: the same session under a new id and token.
+pub(crate) const INSERT_ROTATED_SESSION: &str = "INSERT INTO sessions \
+     (id, user_id, token_hash, created_at, last_seen_at, expires_at, sudo_until, source, \
+     user_agent) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)";
 
 pub(crate) const DELETE_SESSION: &str = "DELETE FROM sessions WHERE id = ?1 AND user_id = ?2";
 
@@ -398,7 +397,7 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_DEAD_SESSIONS_OF,
     EVICT_SESSIONS,
     TOUCH_SESSION,
-    ELEVATE_SESSION,
+    INSERT_ROTATED_SESSION,
     DELETE_SESSION,
     DELETE_SESSIONS_OF,
     PURGE_SESSIONS,

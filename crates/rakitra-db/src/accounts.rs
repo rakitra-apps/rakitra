@@ -13,7 +13,8 @@
 //! use, so of two sign-ins with one code exactly one gets `true`.
 
 use rakitra_auth::{
-    PASSWORD_HASH_LEN, PasswordHash, RECOVERY_CODE_COUNT, RecoveryHash, TotpSecret,
+    PASSWORD_HASH_LEN, PasswordHash, RECOVERY_CODE_COUNT, RecoveryHash, SessionTokenHash,
+    TotpSecret,
 };
 use rakitra_core::{AuditEventId, SessionId, UserId, Username};
 use rakitra_crypto::{KeyId, Keyring};
@@ -24,7 +25,7 @@ use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
 use crate::repository::{change, find, one, refuse_if, rows};
-use crate::sessions::{NewSession, Session, SessionTime, find_session, open_session};
+use crate::sessions::{NewSession, Session, SessionTime, UserAgent, find_session, open_session};
 use crate::workload::{parse, target};
 use crate::{Database, DbError, sql};
 
@@ -437,11 +438,13 @@ impl Database {
         .await
     }
 
-    /// Re-authenticates `session` with `proof` (`user.reauth`): its sudo
-    /// window runs until `sudo_until_unix_ms`, though never past the
-    /// session's end, and never ends sooner than it already did. `false`
-    /// when the proof no longer holds or the session is no longer good at
-    /// `time`; nothing is written then.
+    /// Re-authenticates `session` with `proof` (`user.reauth`) and rotates
+    /// it: the session continues under a new id and the token hashing to
+    /// `token`, so a copy of the old token taken earlier never gains the
+    /// sudo window. The window runs until `sudo_until_unix_ms`, though never
+    /// past the session's end, and never ends sooner than it already did.
+    /// `None` when the proof no longer holds or the session is no longer
+    /// good at `time`; nothing is written then.
     ///
     /// # Errors
     ///
@@ -454,7 +457,8 @@ impl Database {
         proof: SignInProof,
         time: SessionTime,
         sudo_until_unix_ms: i64,
-    ) -> Result<bool, DbError> {
+        token: SessionTokenHash,
+    ) -> Result<Option<Session>, DbError> {
         if sudo_until_unix_ms <= time.now_unix_ms {
             return Err(DbError::Invalid {
                 what: "sudo window",
@@ -464,26 +468,44 @@ impl Database {
         let actor = actor.clone();
         self.write(move |conn| {
             let tx = conn.transaction()?;
-            let now = time.now_unix_ms;
             let Some(found) = find_session(&tx, session, time)? else {
-                return Ok(false);
+                return Ok(None);
             };
             // The audit log keeps the database's clock; the session, the
             // caller's.
             let at = now_unix_ms();
             if !take_proof(&tx, &actor, &found.user, proof, at)? {
-                return Ok(false);
+                return Ok(None);
             }
             audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;
-            let at = params![
-                session.to_string(),
-                now,
-                sudo_until_unix_ms,
-                time.idle_timeout_ms
-            ];
-            tx.execute(sql::ELEVATE_SESSION, at)?;
+            let sudo = found
+                .sudo_until_unix_ms
+                .map_or(sudo_until_unix_ms, |open| open.max(sudo_until_unix_ms))
+                .min(found.expires_at_unix_ms);
+            let rotated = Session {
+                id: SessionId::generate(),
+                last_seen_at_unix_ms: found.last_seen_at_unix_ms.max(time.now_unix_ms),
+                sudo_until_unix_ms: Some(sudo),
+                ..found
+            };
+            let user = rotated.user.id.to_string();
+            tx.execute(sql::DELETE_SESSION, [session.to_string(), user.clone()])?;
+            tx.execute(
+                sql::INSERT_ROTATED_SESSION,
+                params![
+                    rotated.id.to_string(),
+                    user,
+                    token.as_bytes().as_slice(),
+                    rotated.created_at_unix_ms,
+                    rotated.last_seen_at_unix_ms,
+                    rotated.expires_at_unix_ms,
+                    sudo,
+                    rotated.source,
+                    rotated.user_agent.as_ref().map(UserAgent::as_str),
+                ],
+            )?;
             tx.commit()?;
-            Ok(true)
+            Ok(Some(rotated))
         })
         .await
     }

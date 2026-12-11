@@ -113,21 +113,22 @@ pub async fn authenticate(
         (None, None) => return Err(AuthError::Missing),
     };
     let token = SessionToken::parse(&text).ok_or(AuthError::Invalid)?;
-    if by_cookie && !safe(method) {
-        let mut sent = headers.get_all(CSRF_HEADER).iter();
-        let (Some(csrf), None) = (sent.next(), sent.next()) else {
-            return Err(AuthError::Csrf);
-        };
-        let csrf = SecretString::from(csrf.to_str().unwrap_or_default().to_owned());
-        if !token.csrf_matches(&csrf) {
-            return Err(AuthError::Csrf);
-        }
-    }
+    // The session first: a client whose session ended learns that, not
+    // that its CSRF token is missing.
     let session = database
         .session(token.hash(), time(now_unix_ms))
         .await
         .map_err(AuthError::Database)?
         .ok_or(AuthError::Invalid)?;
+    if by_cookie && !safe(method) {
+        let mut sent = headers.get_all(CSRF_HEADER).iter();
+        let (Some(csrf), None) = (sent.next(), sent.next()) else {
+            return Err(AuthError::Csrf);
+        };
+        if !token.csrf_matches(&secret(csrf.as_bytes())) {
+            return Err(AuthError::Csrf);
+        }
+    }
     Ok(Authenticated {
         session,
         token,
@@ -140,44 +141,56 @@ fn safe(method: &Method) -> bool {
     [Method::GET, Method::HEAD, Method::OPTIONS].contains(method)
 }
 
-/// The bearer token in `Authorization`, if any.
+/// The bearer token in `Authorization`, if any. Another scheme, such as
+/// the Basic auth of a proxy in front of the panel, is not ours and carries
+/// no session; two bearer tokens are ambiguous.
 fn bearer(headers: &HeaderMap) -> Result<Option<SecretString>, AuthError> {
-    let mut sent = headers.get_all(AUTHORIZATION).iter();
-    let Some(value) = sent.next() else {
-        return Ok(None);
-    };
-    if sent.next().is_some() {
-        return Err(AuthError::Ambiguous);
-    }
-    let text = value.to_str().map_err(|_| AuthError::Invalid)?;
-    match text.split_once(' ') {
-        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => {
-            Ok(Some(SecretString::from(token.trim().to_owned())))
+    let mut found = None;
+    for value in &headers.get_all(AUTHORIZATION) {
+        let bytes = value.as_bytes();
+        let Some(token) = bytes
+            .get(..7)
+            .filter(|scheme| scheme.eq_ignore_ascii_case(b"bearer "))
+            .and_then(|_| bytes.get(7..))
+        else {
+            continue;
+        };
+        if found.is_some() {
+            return Err(AuthError::Ambiguous);
         }
-        _ => Err(AuthError::Invalid),
+        found = Some(secret(token.trim_ascii()));
     }
+    Ok(found)
 }
 
-/// The session cookie, if any, among every `Cookie` header.
+/// The session cookie, if any, among every `Cookie` header. The header is
+/// read as bytes, pair by pair: another site's cookie with bytes that are
+/// not ASCII (sent along when it is set for a parent domain) must not hide
+/// ours.
 fn cookie(headers: &HeaderMap) -> Result<Option<SecretString>, AuthError> {
     let mut found = None;
     for value in &headers.get_all(COOKIE) {
-        // A cookie header that is not text holds no cookie of ours.
-        let Ok(text) = value.to_str() else { continue };
-        for pair in text.split(';') {
-            let Some((name, value)) = pair.trim().split_once('=') else {
+        for pair in value.as_bytes().split(|&byte| byte == b';') {
+            let Some(at) = pair.iter().position(|&byte| byte == b'=') else {
                 continue;
             };
-            if name != SESSION_COOKIE {
+            let (name, value) = pair.split_at(at);
+            if name.trim_ascii() != SESSION_COOKIE.as_bytes() {
                 continue;
             }
             if found.is_some() {
                 return Err(AuthError::Ambiguous);
             }
-            found = Some(SecretString::from(value.to_owned()));
+            found = Some(secret(value.get(1..).unwrap_or_default().trim_ascii()));
         }
     }
     Ok(found)
+}
+
+/// `bytes` as a secret. A token is ASCII, so anything else becomes text no
+/// token matches.
+fn secret(bytes: &[u8]) -> SecretString {
+    SecretString::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
 /// The attributes every session cookie carries.
@@ -390,65 +403,85 @@ mod tests {
     async fn nothing_or_something_else_is_no_session() {
         let f = fixture().await;
         let other = SessionToken::generate().unwrap();
+        let header = |name, value: &[u8]| {
+            let mut map = HeaderMap::new();
+            map.append(name, HeaderValue::from_bytes(value).unwrap());
+            map
+        };
+        let db = &f.db;
+        let get =
+            |map: HeaderMap| async move { authenticate(db, &Method::GET, &map, NOW + 1).await };
 
         let missing = [
             auth(&f, Method::GET, &[]).await,
-            auth(
-                &f,
-                Method::GET,
-                &[("cookie", "theme=dark; bare; =x".into())],
-            )
+            get(header(COOKIE, b"theme=dark; bare; =x")).await,
+            get(header(
+                COOKIE,
+                format!("rakitra-session={}", text(&f.token)).as_bytes(),
+            ))
             .await,
-            auth(
-                &f,
-                Method::GET,
-                &[("cookie", format!("rakitra-session={}", text(&f.token)))],
-            )
+            get(header(COOKIE, b"a=\xff")).await,
+            // Another scheme, or none, is not a bearer token.
+            get(header(
+                AUTHORIZATION,
+                format!("Basic {}", text(&f.token)).as_bytes(),
+            ))
             .await,
+            get(header(AUTHORIZATION, b"Bearer")).await,
+            get(header(AUTHORIZATION, b"")).await,
         ];
         let invalid = [
-            auth(
-                &f,
-                Method::GET,
-                &[("authorization", format!("Basic {}", text(&f.token)))],
-            )
+            get(header(AUTHORIZATION, b"Bearer rks1_nope")).await,
+            get(header(
+                AUTHORIZATION,
+                format!("Bearer {}", text(&other)).as_bytes(),
+            ))
             .await,
-            auth(&f, Method::GET, &[("authorization", "Bearer".into())]).await,
-            auth(
-                &f,
-                Method::GET,
-                &[("authorization", "Bearer rks1_nope".into())],
-            )
-            .await,
-            auth(
-                &f,
-                Method::GET,
-                &[("authorization", format!("Bearer {}", text(&other)))],
-            )
-            .await,
-            auth(
-                &f,
-                Method::GET,
-                &[("cookie", format!("{SESSION_COOKIE}=x"))],
-            )
-            .await,
+            get(header(AUTHORIZATION, b"Bearer \xff")).await,
+            get(header(COOKIE, format!("{SESSION_COOKIE}=x").as_bytes())).await,
+            get(header(COOKIE, format!("{SESSION_COOKIE}=").as_bytes())).await,
         ];
-        let mut binary = HeaderMap::new();
-        binary.append(
-            AUTHORIZATION,
-            HeaderValue::from_bytes(b"Bearer \xff").unwrap(),
-        );
-        let binary = authenticate(&f.db, &Method::GET, &binary, NOW + 1).await;
-        let mut binary_cookie = HeaderMap::new();
-        binary_cookie.append(COOKIE, HeaderValue::from_bytes(b"a=\xff").unwrap());
-        let binary_cookie = authenticate(&f.db, &Method::GET, &binary_cookie, NOW + 1).await;
 
-        for refused in missing.into_iter().chain([binary_cookie]) {
+        for refused in missing {
             assert!(matches!(refused, Err(AuthError::Missing)), "{refused:?}");
         }
-        for refused in invalid.into_iter().chain([binary]) {
+        for refused in invalid {
             assert!(matches!(refused, Err(AuthError::Invalid)), "{refused:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn other_cookies_and_other_schemes_do_not_hide_the_session() {
+        let f = fixture().await;
+        let mut map = HeaderMap::new();
+        let cookie = format!("x=Jos\u{e9}; {SESSION_COOKIE}={} ;y=1", text(&f.token));
+        map.append(COOKIE, HeaderValue::from_bytes(cookie.as_bytes()).unwrap());
+        map.append(
+            AUTHORIZATION,
+            HeaderValue::from_static("Basic b3BzOnNlY3JldA=="),
+        );
+
+        let found = authenticate(&f.db, &Method::GET, &map, NOW + 1)
+            .await
+            .unwrap();
+
+        assert!(found.by_cookie);
+        assert_eq!(found.session, f.session);
+    }
+
+    #[tokio::test]
+    async fn an_ended_session_is_reported_before_a_missing_csrf_token() {
+        let f = fixture().await;
+
+        let ended = authenticate(
+            &f.db,
+            &Method::POST,
+            &headers(&[cookie_of(&f)]),
+            NOW + IDLE_TIMEOUT_MS,
+        )
+        .await;
+
+        assert!(matches!(ended, Err(AuthError::Invalid)), "{ended:?}");
     }
 
     #[tokio::test]

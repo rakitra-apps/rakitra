@@ -39,11 +39,14 @@ where
     }
 }
 
-/// One purge, logged, followed by a look at the oldest event left; then
-/// the sessions that ended, which are never used again anyway.
+/// One purge: first the sessions that ended more than
+/// [`SESSION_GRACE_MS`] ago, then audit events past their retention, each
+/// logged, followed by a look at the oldest event left.
 async fn purge(database: &Database, retention: AuditRetention) {
     match database
-        .purge_sessions(crate::session::time(now_unix_ms()))
+        .purge_sessions(crate::session::time(
+            now_unix_ms().saturating_sub(SESSION_GRACE_MS),
+        ))
         .await
     {
         Ok(0) => {}
@@ -79,6 +82,11 @@ async fn purge(database: &Database, retention: AuditRetention) {
         ),
     }
 }
+
+/// How long after it ended a session is kept. A session that ended can
+/// never be used again, so this only guards against a clock that ran ahead
+/// at start-up removing sessions that are still good.
+const SESSION_GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Whether an event at `at_unix_ms` is dated further ahead of `now` than
 /// clock skew explains.
@@ -298,9 +306,10 @@ mod tests {
             users.push(user.await.unwrap());
         }
         let now = now_unix_ms();
-        // One idle for a day, and another user's used just now (a sign-in
-        // drops its own user's ended sessions, so they need two users).
-        for (user, at) in [(&users[0], now - DAY_MS), (&users[1], now)] {
+        // One idle for two days, and another user's that ended within the
+        // last day, kept for a clock that ran ahead (a sign-in drops its own
+        // user's ended sessions, so they need two users).
+        for (user, at) in [(&users[0], now - 2 * DAY_MS), (&users[1], now - DAY_MS)] {
             let session = NewSession {
                 token: SessionToken::generate().unwrap().hash(),
                 at_unix_ms: at,
@@ -323,11 +332,17 @@ mod tests {
             "{}",
             log.text()
         );
-        let time = crate::session::time(now);
+        let then = crate::session::time(now - DAY_MS);
         assert_eq!(
-            f.database.sessions(users[1].id, time).await.unwrap().len(),
+            f.database.sessions(users[1].id, then).await.unwrap().len(),
             1
         );
+        assert_eq!(f.database.sessions(users[0].id, then).await.unwrap(), []);
+    }
+
+    #[test]
+    fn sessions_are_kept_a_day_after_they_end() {
+        assert_eq!(SESSION_GRACE_MS, DAY_MS);
     }
 
     #[test]

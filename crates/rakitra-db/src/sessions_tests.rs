@@ -520,10 +520,26 @@ async fn deleting_a_user_deletes_their_sessions() {
 
 // --- Re-authentication ------------------------------------------------------
 
+/// Re-authenticates `session` at `now` for a window to `until`, rotating
+/// it to a fresh token: that token and the session, if it held.
+async fn raise(
+    db: &Database,
+    session: SessionId,
+    proof: SignInProof,
+    now: i64,
+    until: i64,
+) -> Result<Option<(SessionToken, Session)>, DbError> {
+    let token = SessionToken::generate().unwrap();
+    let raised = db
+        .reauth_with(&actor(), session, proof, at(now), until, token.hash())
+        .await?;
+    Ok(raised.map(|session| (token, session)))
+}
+
 #[tokio::test]
-async fn reauth_opens_the_sudo_window_up_to_the_session_end() {
+async fn reauth_rotates_the_session_and_opens_its_sudo_window() {
     let f = fixture().await;
-    let (token, mut new) = new_at(START);
+    let (old, mut new) = new_at(START);
     new.sudo_until_unix_ms = None;
     let session =
         f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, new)
@@ -533,51 +549,57 @@ async fn reauth_opens_the_sudo_window_up_to_the_session_end() {
     let now = START + HOUR / 4;
     assert!(!session.in_sudo(now));
 
-    let raised =
-        f.db.reauth_with(
-            &actor(),
-            session.id,
-            SignInProof::Password,
-            at(now),
-            now + 600_000,
-        )
+    let (token, raised) = raise(&f.db, session.id, SignInProof::Password, now, now + 600_000)
         .await
+        .unwrap()
         .unwrap();
     let found = find(&f.db, &token, now).await.unwrap();
 
-    assert!(raised);
+    assert_eq!(found, raised);
+    assert_ne!(found.id, session.id);
     assert_eq!(found.sudo_until_unix_ms, Some(now + 600_000));
     assert!(found.in_sudo(now + 599_999));
     assert_eq!(found.last_seen_at_unix_ms, now);
+    // The rest of the session carries over.
+    assert_eq!(found.created_at_unix_ms, session.created_at_unix_ms);
+    assert_eq!(found.expires_at_unix_ms, session.expires_at_unix_ms);
+    assert_eq!(
+        (&found.source, &found.user_agent),
+        (&session.source, &session.user_agent)
+    );
+    // The old token is no session any more, so a copy of it gains nothing.
+    assert!(find(&f.db, &old, now).await.is_none());
+    assert_eq!(f.db.sessions(f.user.id, at(now)).await.unwrap(), [found]);
     assert_eq!(
         last_action(&f.db).await,
         ("user.reauth".into(), Some(format!("ops ({})", f.user.id)))
     );
+}
 
-    // Never past the session's own end.
+#[tokio::test]
+async fn reauth_never_opens_the_window_past_the_session_end() {
+    let f = fixture().await;
+    let (mut token, mut session) = open(&f.db, &f.user, START).await;
     let late = START + 12 * HOUR - 1;
-    let mut now = START + HOUR / 4;
+    let mut now = START;
     while now + IDLE / 2 < late {
         now += IDLE / 2;
         find(&f.db, &token, now).await.unwrap();
     }
-    f.db.reauth_with(
-        &actor(),
-        session.id,
-        SignInProof::Password,
-        at(late),
-        late + HOUR,
-    )
-    .await
-    .unwrap();
-    let found = find(&f.db, &token, late).await.unwrap();
-    assert_eq!(found.sudo_until_unix_ms, Some(START + 12 * HOUR));
+
+    (token, session) = raise(&f.db, session.id, SignInProof::Password, late, late + HOUR)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(session.sudo_until_unix_ms, Some(START + 12 * HOUR));
+    assert!(find(&f.db, &token, late).await.is_some());
 }
 
 #[tokio::test]
 async fn reauth_never_shortens_an_open_window_and_refuses_one_already_over() {
     let f = fixture().await;
-    let (token, session) = open(&f.db, &f.user, START).await;
+    let (_, session) = open(&f.db, &f.user, START).await;
     let (_, hashes) = crate::accounts_tests::recovery();
     f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(session.id))
         .await
@@ -590,9 +612,7 @@ async fn reauth_never_shortens_an_open_window_and_refuses_one_already_over() {
 
     // The window from signing in ends at START + 10 min.
     for until in [START + 1, START] {
-        let refused =
-            f.db.reauth_with(&actor(), session.id, code, at(START + 1), until)
-                .await;
+        let refused = raise(&f.db, session.id, code, START + 1, until).await;
         assert!(
             matches!(
                 refused,
@@ -601,23 +621,24 @@ async fn reauth_never_shortens_an_open_window_and_refuses_one_already_over() {
                     ..
                 })
             ),
-            "{until}: {refused:?}"
+            "{until}: {:?}",
+            refused.map(|raised| raised.map(|(_, session)| session))
         );
     }
     assert_eq!(actions(&f.db).await.len(), before);
     assert_eq!(f.db.recovery_codes(f.user.id).await.unwrap().len(), 10);
 
-    f.db.reauth_with(
-        &actor(),
+    let (_, raised) = raise(
+        &f.db,
         session.id,
         SignInProof::Password,
-        at(START + 2),
+        START + 2,
         START + 3,
     )
     .await
+    .unwrap()
     .unwrap();
-    let found = find(&f.db, &token, START + 2).await.unwrap();
-    assert_eq!(found.sudo_until_unix_ms, Some(START + 600_000));
+    assert_eq!(raised.sudo_until_unix_ms, Some(START + 600_000));
 }
 
 #[tokio::test]
@@ -664,11 +685,9 @@ async fn a_reauth_is_audited_on_the_database_clock_with_its_recovery_code() {
         hash: *hashes[0].as_bytes(),
     };
 
-    let raised =
-        f.db.reauth_with(&actor(), session.id, code, at(old + 1), old + 2)
-            .await;
+    let raised = raise(&f.db, session.id, code, old + 1, old + 2).await;
 
-    assert!(raised.unwrap());
+    assert!(raised.unwrap().is_some());
     let events = f.db.audit_events(0, 1000).await.unwrap();
     let last: Vec<(&str, i64)> = events
         .iter()
@@ -690,8 +709,7 @@ async fn reauth_fails_without_a_good_session_or_proof() {
         hash: [7; 32],
     };
     let before = actions(&f.db).await.len();
-    let by = actor();
-    let reauth = |id, proof, now: i64| f.db.reauth_with(&by, id, proof, at(now), now + 1000);
+    let reauth = |id, proof, now: i64| raise(&f.db, id, proof, now, now + 1000);
 
     let results = [
         reauth(session.id, wrong, START + 1).await,
@@ -699,8 +717,9 @@ async fn reauth_fails_without_a_good_session_or_proof() {
         reauth(session.id, SignInProof::Password, START + IDLE).await,
     ];
 
-    let held: Vec<bool> = results.into_iter().map(Result::unwrap).collect();
-    assert_eq!(held, [false, false, false]);
+    for result in results {
+        assert!(result.unwrap().is_none());
+    }
     assert_eq!(actions(&f.db).await.len(), before);
 }
 
