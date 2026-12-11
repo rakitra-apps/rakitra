@@ -14,6 +14,44 @@ base := "develop"
 # Run every gate.
 check: fmt clippy test doc coverage shipped-coverage mutants build budget fuzz-build deny audit commits changelog links tokens
 
+# Fast loop while working, not a gate: formatting, then lints and tests for
+# the packages named, or else those changed since `base` (committed,
+# uncommitted and new files). A change to the workspace manifest, Cargo.lock
+# or the toolchain covers the whole workspace. Packages that only depend on a
+# changed one are left to `just check`, which still runs once, on the last
+# commit, before a merge (docs/dev/code-review.md#urutan-kerja).
+[positional-arguments]
+quick *packages:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo fmt --all --check
+    packages=("$@")
+    if [ "${#packages[@]}" -eq 0 ]; then
+        base="$(git merge-base {{base}} HEAD)"
+        changed="$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)"
+        if grep -qxE 'Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.cargo/.*' <<<"$changed"; then
+            packages=(--workspace)
+        else
+            dirs="$(grep -oE '^(bins|crates|tools)/[^/]+/|^xtask/' <<<"$changed" | sort -u || true)"
+            for dir in $dirs; do
+                if [ -f "$dir/Cargo.toml" ]; then
+                    packages+=(-p "$(sed -n 's/^name = "\(.*\)"$/\1/p' "$dir/Cargo.toml" | head -n 1)")
+                fi
+            done
+        fi
+    else
+        named=()
+        for package in "${packages[@]}"; do named+=(-p "$package"); done
+        packages=("${named[@]}")
+    fi
+    if [ "${#packages[@]}" -eq 0 ]; then
+        echo "quick: no Rust package changed since {{base}}"
+        exit 0
+    fi
+    echo "quick: ${packages[*]}"
+    cargo clippy "${packages[@]}" --all-targets --all-features --locked
+    cargo test "${packages[@]}" --all-features --locked
+
 # Formatting.
 fmt:
     cargo fmt --all --check
