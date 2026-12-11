@@ -24,9 +24,14 @@ use crate::random::fill_random;
 /// The fewest characters (Unicode scalar values) a new password has.
 pub const MIN_PASSWORD_LEN: usize = 12;
 
-/// The most bytes a password has: plenty for a passphrase, and a bound on
-/// what a sign-in hashes.
+/// The most bytes a password has in NFKC, the form it is hashed in: plenty
+/// for a passphrase, and a bound on what a sign-in hashes.
 pub const MAX_PASSWORD_LEN: usize = 1024;
+
+/// The most bytes read as typed, before normalizing: room for the same
+/// password with its accents decomposed (NFD takes up to three times the
+/// bytes), and a bound on the work of normalizing.
+const MAX_TYPED_LEN: usize = 4 * MAX_PASSWORD_LEN;
 
 /// The first byte of a version 1 hash.
 const VERSION: u8 = 1;
@@ -67,12 +72,17 @@ impl NewPassword {
     pub fn new(password: &SecretString) -> Result<Self, AuthError> {
         let text = password.expose_secret();
         // The bound first: an overlong input is not walked through.
-        if text.len() > MAX_PASSWORD_LEN {
+        if text.len() > MAX_TYPED_LEN {
             return Err(AuthError::PasswordTooLong {
                 max: MAX_PASSWORD_LEN,
             });
         }
         let normal = nfkc(text);
+        if normal.expose_secret().len() > MAX_PASSWORD_LEN {
+            return Err(AuthError::PasswordTooLong {
+                max: MAX_PASSWORD_LEN,
+            });
+        }
         if normal.expose_secret().chars().count() < MIN_PASSWORD_LEN {
             return Err(AuthError::PasswordTooShort {
                 min: MIN_PASSWORD_LEN,
@@ -142,8 +152,9 @@ impl PasswordHash {
     }
 
     /// Whether `guess` is the password, compared in constant time. A guess
-    /// longer than [`MAX_PASSWORD_LEN`] is no password, and is refused
-    /// without hashing: that says nothing about the account.
+    /// longer than [`MAX_PASSWORD_LEN`] bytes in NFKC, or 4096 bytes as
+    /// typed, is no password, and is refused without hashing: that says
+    /// nothing about the account.
     ///
     /// # Errors
     ///
@@ -151,10 +162,13 @@ impl PasswordHash {
     /// and [`AuthError::Hash`] when Argon2id fails (out of memory).
     pub fn verify(&self, guess: &SecretString) -> Result<bool, AuthError> {
         let guess = guess.expose_secret();
-        if guess.len() > MAX_PASSWORD_LEN {
+        if guess.len() > MAX_TYPED_LEN {
             return Ok(false);
         }
         let normal = nfkc(guess);
+        if normal.expose_secret().len() > MAX_PASSWORD_LEN {
+            return Ok(false);
+        }
         let (salt, stored) = self.0[1..].split_at(SALT_LEN);
         let mut tag = Zeroizing::new([0_u8; TAG_LEN]);
         argon2id(normal.expose_secret().as_bytes(), salt, tag.as_mut_slice())?;
@@ -162,8 +176,9 @@ impl PasswordHash {
     }
 }
 
-/// `text` in NFKC, in a buffer sized up front so that it never grows and
-/// leaves no copy of the password behind.
+/// `text` in NFKC, in a buffer sized up front so that it never grows. Best
+/// effort: `unicode-normalization` keeps a few characters at a time in
+/// buffers of its own, which are not wiped.
 fn nfkc(text: &str) -> SecretString {
     let len: usize = text.nfkc().map(char::len_utf8).sum();
     let mut normal = String::with_capacity(len);
@@ -316,6 +331,37 @@ mod tests {
             Err(AuthError::PasswordTooShort { .. })
         ));
         assert!(NewPassword::new(&secret(&"e\u{301}".repeat(12))).is_ok());
+    }
+
+    #[test]
+    fn the_byte_bound_is_on_the_nfkc_form() {
+        let _turn = hashing();
+        // 512 composed é are 1024 bytes; decomposed they are 1536 bytes as
+        // typed, and still the same password.
+        let composed = "\u{e9}".repeat(512);
+        let decomposed = "e\u{301}".repeat(512);
+        let hash = PasswordHash::new(&new_password(&composed)).unwrap();
+
+        assert!(hash.verify(&secret(&decomposed)).unwrap());
+        assert!(NewPassword::new(&secret(&decomposed)).is_ok());
+        // One more é is past the bound in any form.
+        assert!(matches!(
+            NewPassword::new(&secret(&"e\u{301}".repeat(513))),
+            Err(AuthError::PasswordTooLong { max: 1024 })
+        ));
+        assert!(!hash.verify(&secret(&"\u{e9}".repeat(513))).unwrap());
+        // A short input can grow past the bound: 100 × U+FDFA are 300
+        // bytes as typed and 3,300 in NFKC.
+        assert!(matches!(
+            NewPassword::new(&secret(&"\u{fdfa}".repeat(100))),
+            Err(AuthError::PasswordTooLong { .. })
+        ));
+        // More than 4096 bytes as typed are not even normalized.
+        assert!(matches!(
+            NewPassword::new(&secret(&" ".repeat(4097))),
+            Err(AuthError::PasswordTooLong { .. })
+        ));
+        assert!(!hash.verify(&secret(&" ".repeat(4097))).unwrap());
     }
 
     #[test]

@@ -62,10 +62,20 @@ fuzz_target!(|data: &[u8]| {
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
         assert_eq!(bytes(RecoveryHash::of(&secret(&undashed))), recovery);
     }
-    // At most 1024 bytes as typed, at least 12 characters in NFKC.
-    let shaped = text.len() <= MAX_PASSWORD_LEN && text.nfkc().count() >= MIN_PASSWORD_LEN;
-    assert_eq!(
-        NewPassword::new(&SecretString::from(text.to_owned())).is_ok(),
-        shaped
-    );
+    // ASCII is its own NFKC form: 12 to 1024 characters. Any text is
+    // judged the same however its accents are composed.
+    let judged = |form: &str| NewPassword::new(&SecretString::from(form.to_owned())).is_ok();
+    if text.is_ascii() {
+        assert_eq!(
+            judged(text),
+            (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&text.len())
+        );
+    } else {
+        let decomposed: String = text.nfd().collect();
+        if decomposed.len() <= 4096 {
+            assert_eq!(judged(&decomposed), judged(text));
+            let composed: String = text.nfc().collect();
+            assert_eq!(judged(&composed), judged(text));
+        }
+    }
 });

@@ -69,13 +69,21 @@ proptest! {
     }
 
     #[test]
-    fn a_new_password_counts_nfkc_characters_and_bounds_bytes(
-        text in "\\PC{0,40}|[a€]{330,345}",
-    ) {
-        let normalized = text.nfkc().count();
-        let shaped = text.len() <= MAX_PASSWORD_LEN && normalized >= MIN_PASSWORD_LEN;
+    fn an_ascii_password_has_12_to_1024_characters(text in "[ -~]{0,20}|[a-z ]{1010,1030}") {
+        // ASCII is its own NFKC form, so the oracle needs no normalizer.
+        let shaped = (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&text.len());
 
         prop_assert_eq!(NewPassword::new(&secret(&text)).is_ok(), shaped);
+    }
+
+    #[test]
+    fn a_password_is_judged_the_same_however_it_is_composed(text in "\\PC{0,30}") {
+        let judged = |form: String| NewPassword::new(&secret(&form)).is_ok();
+        let as_typed = judged(text.clone());
+
+        prop_assert_eq!(judged(text.nfc().collect()), as_typed);
+        prop_assert_eq!(judged(text.nfd().collect()), as_typed);
+        prop_assert_eq!(judged(text.nfkc().collect()), as_typed);
     }
 
     #[test]
