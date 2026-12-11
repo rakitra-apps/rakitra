@@ -4,7 +4,9 @@
 //! A stored hash is 49 bytes: a version byte, a 16-byte random salt and a
 //! 32-byte Argon2id tag of the password's NFKC form. Version 1 means NFKC
 //! and m = 12 MiB, t = 3, p = 1, the parameters chosen for rakitrad's 25 MB
-//! budget (owner decision 2026-12-11). The parameters are not stored, so bytes changed outside
+//! budget (owner decision 2026-12-11). No hash was stored before NFKC came
+//! in (step 2.1b; accounts arrive in 2.1c), so version 1 has only ever
+//! meant this. The parameters are not stored, so bytes changed outside
 //! Rakitra can never make a verification take more memory or time.
 
 use std::fmt;
@@ -57,25 +59,29 @@ const T_COST: u32 = 3;
 /// Version 1's lanes: rakitrad has one CPU to spare.
 const P_COST: u32 = 1;
 
-/// A new password, checked: at most 4096 bytes as typed, no unassigned,
-/// private-use or control character and no more than 30 combining marks in
-/// a row, and once normalized to NFKC at most [`MAX_PASSWORD_LEN`] bytes
-/// and at least [`MIN_PASSWORD_LEN`] characters.
-/// No other rule: length is what makes a password hard to guess (NIST SP
-/// 800-63B, which counts characters and asks for NFKC or NFKD). Stored and
-/// checked in NFKC, so the same password typed on two systems that compose
-/// accents differently still matches. Characters a later Unicode version
-/// could still give a decomposition are refused (as PRECIS, RFC 8265, does),
-/// so a stored hash never stops matching after an upgrade.
+/// A new password, checked: at most 4096 bytes as typed; no unassigned,
+/// private-use or control (`Cc`) character and no more than 30 combining
+/// marks in a row; at least [`MIN_PASSWORD_LEN`] characters counted in NFC,
+/// so that neither decomposed accents nor compatibility characters (U+FDFA
+/// is 18 characters in NFKC) change the count; and at most
+/// [`MAX_PASSWORD_LEN`] bytes in NFKC, the form it is stored and checked
+/// in, so the same password typed on two systems that compose accents
+/// differently still matches. No other rule: length is what makes a
+/// password hard to guess (NIST SP 800-63B). Unassigned characters are
+/// refused because a later Unicode version could give them a decomposition
+/// and so stop a stored hash from matching. Other invisible characters
+/// (format characters such as U+200B) are not refused: this crate has no
+/// table of them.
 #[derive(Debug)]
 pub struct NewPassword(SecretString);
 
 impl NewPassword {
-    /// Normalizes `password` and checks its length.
+    /// Checks `password`'s characters and length, and normalizes it to NFKC.
     ///
     /// # Errors
     ///
-    /// [`AuthError::PasswordTooShort`] or [`AuthError::PasswordTooLong`].
+    /// [`AuthError::PasswordCharacter`], [`AuthError::PasswordTooShort`] or
+    /// [`AuthError::PasswordTooLong`].
     pub fn new(password: &SecretString) -> Result<Self, AuthError> {
         let text = password.expose_secret();
         // The bound first: an overlong input is not walked through.
@@ -90,7 +96,7 @@ impl NewPassword {
         let normal = nfkc(text).ok_or(AuthError::PasswordTooLong {
             max: MAX_PASSWORD_LEN,
         })?;
-        if normal.expose_secret().chars().count() < MIN_PASSWORD_LEN {
+        if text.nfc().count() < MIN_PASSWORD_LEN {
             return Err(AuthError::PasswordTooShort {
                 min: MIN_PASSWORD_LEN,
             });
@@ -183,13 +189,14 @@ impl PasswordHash {
 }
 
 /// The most combining marks (non-starters) in a row, as in UAX #15's
-/// Stream-Safe Text Format: past it, the normalizer would gather the run in
-/// a growing buffer of its own, which is not wiped.
+/// Stream-Safe Text Format. The normalizer gathers a run in a buffer of its
+/// own, which is not wiped; the bound keeps that buffer, and the work of
+/// reordering the run, small.
 const MAX_NON_STARTERS: usize = 30;
 
 /// Whether every character of `text` may be in a password: assigned and
 /// not private use (a later Unicode version cannot change its NFKC form),
-/// not a control (as PRECIS, RFC 8265, refuses them), and no more than
+/// not a control (`Cc`, as PRECIS, RFC 8265, refuses them), and no more than
 /// [`MAX_NON_STARTERS`] combining marks in a row.
 fn usable(text: &str) -> bool {
     // Counted in each character's compatibility decomposition, as UAX #15
@@ -368,7 +375,7 @@ mod tests {
         }
         assert!(!hash.verify(&secret("cafe au lait 2026")).unwrap());
         // Six accented letters, decomposed, are 12 characters as typed but
-        // 6 once normalized: too short.
+        // 6 composed: too short.
         assert!(matches!(
             NewPassword::new(&secret(&"e\u{301}".repeat(6))),
             Err(AuthError::PasswordTooShort { .. })
@@ -411,6 +418,23 @@ mod tests {
             Err(AuthError::PasswordTooLong { .. })
         ));
         assert!(!hash.verify(&secret(&" ".repeat(4097))).unwrap());
+    }
+
+    #[test]
+    fn the_minimum_counts_nfc_characters_not_compatibility_expansions() {
+        // One U+FDFA is 18 characters in NFKC; 4 × U+3392 (squared MHz) are
+        // 12. Neither is a 12-character password.
+        for short in ["\u{fdfa}", &"\u{3392}".repeat(4), &"\u{fb01}".repeat(6)] {
+            assert!(
+                matches!(
+                    NewPassword::new(&secret(short)),
+                    Err(AuthError::PasswordTooShort { min: 12 })
+                ),
+                "{short:?}"
+            );
+        }
+        // Twelve of them are.
+        assert!(NewPassword::new(&secret(&"\u{fb01}".repeat(12))).is_ok());
     }
 
     #[test]

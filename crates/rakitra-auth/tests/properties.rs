@@ -83,7 +83,6 @@ proptest! {
 
         prop_assert_eq!(judged(text.nfc().collect()), as_typed);
         prop_assert_eq!(judged(text.nfd().collect()), as_typed);
-        prop_assert_eq!(judged(text.nfkc().collect()), as_typed);
     }
 
     #[test]
