@@ -29,7 +29,7 @@ use tokio::sync::Semaphore;
 use tracing::warn;
 
 use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS, time};
-use crate::throttle::{RetryAfter, Throttle};
+use crate::throttle::{Outcome, RetryAfter, Throttle};
 
 /// The second factor of a sign-in.
 #[derive(Debug)]
@@ -108,21 +108,17 @@ pub struct SignedIn {
     pub token: SessionToken,
 }
 
-/// Counts the outcome of a sign-in or a re-authentication of `account`
-/// from `source` at `now`: a wrong input is a failure, success clears the
-/// account, and anything else (a second factor still needed, a busy queue,
-/// a breakdown) proves nothing either way.
-fn count<T>(
-    throttle: &Throttle,
-    account: &str,
-    source: &str,
-    now: i64,
-    result: &Result<T, SignInError>,
-) {
+/// What a sign-in or a re-authentication showed, for [`Throttle::settle`]:
+/// success is [`Outcome::Right`], and [`SignInError::Failed`] is
+/// [`Outcome::Wrong`] unless the input was `proven` right and only the
+/// state had changed meanwhile (the session ended, the code was taken by a
+/// twin request). Anything else, such as a second factor still needed, a
+/// busy queue or a breakdown, shows neither.
+fn outcome<T>(result: &Result<T, SignInError>, proven: bool) -> Outcome {
     match result {
-        Ok(_) => throttle.succeeded(account),
-        Err(SignInError::Failed) => throttle.failed(account, source, now),
-        Err(_) => {}
+        Ok(_) => Outcome::Right,
+        Err(SignInError::Failed) if !proven => Outcome::Wrong,
+        Err(_) => Outcome::Neither,
     }
 }
 
@@ -172,6 +168,7 @@ pub async fn sign_in(
     throttle
         .admit(username, source, now)
         .map_err(SignInError::Throttled)?;
+    let mut proven = false;
     let result: Result<SignedIn, SignInError> = async {
         let (user, proof) = prove(
             database,
@@ -183,6 +180,7 @@ pub async fn sign_in(
             source,
         )
         .await?;
+        proven = proof.is_some();
         let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
         let token = SessionToken::generate().map_err(internal)?;
         let session = NewSession {
@@ -207,7 +205,7 @@ pub async fn sign_in(
         Ok(SignedIn { session, token })
     }
     .await;
-    count(throttle, username, source, now, &result);
+    throttle.settle(username, outcome(&result, proven));
     result
 }
 
@@ -262,6 +260,7 @@ pub async fn reauth(
     throttle
         .admit(name, source, now)
         .map_err(SignInError::Throttled)?;
+    let mut proven = false;
     let result: Result<SignedIn, SignInError> = async {
         let (user, proof) = prove(
             database,
@@ -273,6 +272,7 @@ pub async fn reauth(
             source,
         )
         .await?;
+        proven = proof.is_some();
         let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
         let token = SessionToken::generate().map_err(internal)?;
         // The database checks that the session is the proved user's.
@@ -300,7 +300,7 @@ pub async fn reauth(
         Ok(SignedIn { session, token })
     }
     .await;
-    count(throttle, name, source, now, &result);
+    throttle.settle(name, outcome(&result, proven));
     result
 }
 
@@ -1046,7 +1046,7 @@ mod tests {
                 "too many sign-ins at once; try again shortly",
             ),
             (
-                SignInError::Throttled(RetryAfter { ms: 1 }),
+                SignInError::Throttled(RetryAfter::new(1)),
                 "too many sign-ins; try again later",
             ),
         ] {
@@ -1079,7 +1079,7 @@ mod tests {
         let again = go(&good, now + 1_000, "192.0.2.1").await;
 
         assert!(
-            matches!(held, Err(SignInError::Throttled(RetryAfter { ms: 1 }))),
+            matches!(&held, Err(SignInError::Throttled(retry)) if retry.ms() == 1),
             "{held:?}"
         );
         assert!(through.is_ok(), "{through:?}");
@@ -1108,7 +1108,7 @@ mod tests {
         .await;
 
         assert!(
-            matches!(held, Err(SignInError::Throttled(RetryAfter { ms: 999 }))),
+            matches!(&held, Err(SignInError::Throttled(retry)) if retry.ms() == 999),
             "{held:?}"
         );
         assert!(
@@ -1121,29 +1121,44 @@ mod tests {
 
     #[test]
     fn only_a_wrong_input_counts_as_a_failure() {
-        let throttle = Throttle::new(0);
+        let failed: Result<(), _> = Err(SignInError::Failed);
+        assert_eq!(outcome(&Ok(()), false), Outcome::Right);
+        assert_eq!(outcome(&Ok(()), true), Outcome::Right);
+        assert_eq!(outcome(&failed, false), Outcome::Wrong);
+        assert_eq!(outcome(&failed, true), Outcome::Neither);
         let others: [fn() -> SignInError; 4] = [
             || SignInError::SecondFactorNeeded,
             || SignInError::Busy,
-            || SignInError::Throttled(RetryAfter { ms: 1 }),
+            || SignInError::Throttled(RetryAfter::new(1)),
             || internal(DbError::Corrupt { what: "x" }),
         ];
         for other in others {
-            for _ in 0..10 {
-                count::<()>(&throttle, "ops", "socket", 1, &Err(other()));
-            }
+            let result: Result<(), _> = Err(other());
+            assert_eq!(outcome(&result, false), Outcome::Neither, "{result:?}");
         }
-        assert!(throttle.admit("ops", "socket", 1).is_ok());
+    }
 
-        for _ in 0..4 {
-            count::<()>(&throttle, "ops", "socket", 1, &Err(SignInError::Failed));
+    #[tokio::test]
+    async fn a_right_password_on_an_ended_session_is_not_a_wrong_try() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let now = 1_796_947_200_000;
+        let session = signed_in(&f, &keys, now).await;
+        let ended = now + IDLE_TIMEOUT_MS;
+
+        for n in 0..6 {
+            let late = try_reauth(&f, &keys, &session, PASSWORD, None, ended).await;
+            assert!(matches!(late, Err(SignInError::Failed)), "{n}: {late:?}");
         }
-        count(&throttle, "ops", "socket", 1, &Ok(()));
-        count::<()>(&throttle, "ops", "socket", 1, &Err(SignInError::Failed));
-        assert!(throttle.admit("ops", "socket", 1).is_ok());
-        for _ in 0..4 {
-            count::<()>(&throttle, "ops", "socket", 1, &Err(SignInError::Failed));
-        }
-        assert!(throttle.admit("ops", "socket", 1).is_err());
+        let password = secret(PASSWORD);
+        let again = sign_in(
+            &f.db,
+            &keys,
+            &f.throttle,
+            right(&password, ended, "203.0.113.7"),
+        )
+        .await;
+
+        assert!(again.is_ok(), "{again:?}");
     }
 }

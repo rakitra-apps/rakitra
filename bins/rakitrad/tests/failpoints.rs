@@ -136,9 +136,8 @@ mod sign_in {
         db.set_totp(&actor, &keys, user.id, &totp, None, None)
             .await
             .unwrap();
-        let throttle = Throttle::new(59_000);
         let attempt = |name: &'static str, second: Option<SecondFactor>| {
-            let (db, keys, password, throttle) = (&db, &keys, &password, &throttle);
+            let (db, keys, password) = (&db, &keys, &password);
             async move {
                 let attempt = Attempt {
                     username: name,
@@ -148,7 +147,8 @@ mod sign_in {
                     source: "socket",
                     user_agent: None,
                 };
-                sign_in(db, keys, throttle, attempt).await
+                // A throttle of its own: these tries are not about it.
+                sign_in(db, keys, &Throttle::new(59_000), attempt).await
             }
         };
 
