@@ -18,7 +18,9 @@
 use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, SessionToken, TotpCode};
 use rakitra_core::Username;
 use rakitra_crypto::Keyring;
-use rakitra_db::{Actor, Database, DbError, NewSession, Session, SignInProof, User, UserAgent};
+use rakitra_db::{
+    Actor, Database, DbError, NewSession, Reauthentication, Session, SignInProof, User, UserAgent,
+};
 use secrecy::SecretString;
 use tokio::sync::Semaphore;
 use tracing::warn;
@@ -231,12 +233,23 @@ pub async fn reauth(
     .await?;
     let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
     let token = SessionToken::generate().map_err(internal)?;
+    // The database checks that the session is the proved user's.
     let raised = match proof {
-        Some(proof) if user.id == session.user.id => database
-            .reauth_with(&actor, session.id, proof, time(now), sudo, token.hash())
+        Some(proof) => database
+            .reauth_with(
+                &actor,
+                proof,
+                Reauthentication {
+                    user: user.id,
+                    session: session.id,
+                    time: time(now),
+                    sudo_until_unix_ms: sudo,
+                    token: token.hash(),
+                },
+            )
             .await
             .map_err(internal)?,
-        _ => None,
+        None => None,
     };
     let Some(session) = raised else {
         warn!(source, "a re-authentication failed");
@@ -745,6 +758,28 @@ mod tests {
         let idle = try_reauth(&f, &keys, &session, PASSWORD, None, start + IDLE_TIMEOUT_MS).await;
 
         assert!(matches!(idle, Err(SignInError::Failed)), "{idle:?}");
+    }
+
+    #[tokio::test]
+    async fn reauth_proves_the_session_s_own_user_not_another() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let start = 1_796_947_200_000;
+        let session = signed_in(&f, &keys, start).await;
+        let actor = Actor::new("owner", "socket").unwrap();
+        let dev =
+            f.db.create_user(&actor, &"dev".parse().unwrap(), Role::Owner, &hash())
+                .await
+                .unwrap();
+        let mut forged = session.clone();
+        forged.user = dev;
+
+        let refused = try_reauth(&f, &keys, &forged, PASSWORD, None, start + 1).await;
+
+        assert!(matches!(refused, Err(SignInError::Failed)), "{refused:?}");
+        let time = crate::session::time(start + 1);
+        let found = f.db.sessions(f.user.id, time).await.unwrap();
+        assert_eq!(found, [session]);
     }
 
     #[tokio::test]

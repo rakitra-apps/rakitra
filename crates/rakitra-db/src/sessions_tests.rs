@@ -7,8 +7,8 @@ use rakitra_core::{SessionId, UserId};
 use rusqlite::params;
 
 use crate::{
-    Actor, Database, DbError, MAX_SESSIONS_PER_USER, NewSession, Role, Session, SessionTime,
-    SignInProof, TOUCH_EVERY_MS, User, UserAgent,
+    Actor, Database, DbError, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Role, Session,
+    SessionTime, SignInProof, TOUCH_EVERY_MS, User, UserAgent,
 };
 
 /// The start of every test session: 2026-12-11 in Unix milliseconds.
@@ -522,8 +522,20 @@ async fn deleting_a_user_deletes_their_sessions() {
 
 /// Re-authenticates `session` at `now` for a window to `until`, rotating
 /// it to a fresh token: that token and the session, if it held.
+/// Re-authenticates the fixture's user's `session`.
 async fn raise(
+    f: &Fixture,
+    session: SessionId,
+    proof: SignInProof,
+    now: i64,
+    until: i64,
+) -> Result<Option<(SessionToken, Session)>, DbError> {
+    raise_as(&f.db, f.user.id, session, proof, now, until).await
+}
+
+async fn raise_as(
     db: &Database,
+    user: UserId,
     session: SessionId,
     proof: SignInProof,
     now: i64,
@@ -531,7 +543,17 @@ async fn raise(
 ) -> Result<Option<(SessionToken, Session)>, DbError> {
     let token = SessionToken::generate().unwrap();
     let raised = db
-        .reauth_with(&actor(), session, proof, at(now), until, token.hash())
+        .reauth_with(
+            &actor(),
+            proof,
+            Reauthentication {
+                user,
+                session,
+                time: at(now),
+                sudo_until_unix_ms: until,
+                token: token.hash(),
+            },
+        )
         .await?;
     Ok(raised.map(|session| (token, session)))
 }
@@ -549,7 +571,7 @@ async fn reauth_rotates_the_session_and_opens_its_sudo_window() {
     let now = START + HOUR / 4;
     assert!(!session.in_sudo(now));
 
-    let (token, raised) = raise(&f.db, session.id, SignInProof::Password, now, now + 600_000)
+    let (token, raised) = raise(&f, session.id, SignInProof::Password, now, now + 600_000)
         .await
         .unwrap()
         .unwrap();
@@ -587,7 +609,7 @@ async fn reauth_never_opens_the_window_past_the_session_end() {
         find(&f.db, &token, now).await.unwrap();
     }
 
-    (token, session) = raise(&f.db, session.id, SignInProof::Password, late, late + HOUR)
+    (token, session) = raise(&f, session.id, SignInProof::Password, late, late + HOUR)
         .await
         .unwrap()
         .unwrap();
@@ -612,7 +634,7 @@ async fn reauth_never_shortens_an_open_window_and_refuses_one_already_over() {
 
     // The window from signing in ends at START + 10 min.
     for until in [START + 1, START] {
-        let refused = raise(&f.db, session.id, code, START + 1, until).await;
+        let refused = raise(&f, session.id, code, START + 1, until).await;
         assert!(
             matches!(
                 refused,
@@ -628,16 +650,10 @@ async fn reauth_never_shortens_an_open_window_and_refuses_one_already_over() {
     assert_eq!(actions(&f.db).await.len(), before);
     assert_eq!(f.db.recovery_codes(f.user.id).await.unwrap().len(), 10);
 
-    let (_, raised) = raise(
-        &f.db,
-        session.id,
-        SignInProof::Password,
-        START + 2,
-        START + 3,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let (_, raised) = raise(&f, session.id, SignInProof::Password, START + 2, START + 3)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(raised.sudo_until_unix_ms, Some(START + 600_000));
 }
 
@@ -685,7 +701,7 @@ async fn a_reauth_is_audited_on_the_database_clock_with_its_recovery_code() {
         hash: *hashes[0].as_bytes(),
     };
 
-    let raised = raise(&f.db, session.id, code, old + 1, old + 2).await;
+    let raised = raise(&f, session.id, code, old + 1, old + 2).await;
 
     assert!(raised.unwrap().is_some());
     let events = f.db.audit_events(0, 1000).await.unwrap();
@@ -708,13 +724,24 @@ async fn reauth_fails_without_a_good_session_or_proof() {
         slot: 0,
         hash: [7; 32],
     };
+    let dev = add_user(&f.db, "dev").await;
     let before = actions(&f.db).await.len();
-    let reauth = |id, proof, now: i64| raise(&f.db, id, proof, now, now + 1000);
+    let reauth = |id, proof, now: i64| raise(&f, id, proof, now, now + 1000);
 
     let results = [
         reauth(session.id, wrong, START + 1).await,
         reauth(SessionId::generate(), SignInProof::Password, START + 1).await,
         reauth(session.id, SignInProof::Password, START + IDLE).await,
+        // Proved for another account.
+        raise_as(
+            &f.db,
+            dev.id,
+            session.id,
+            SignInProof::Password,
+            START + 1,
+            START + 2,
+        )
+        .await,
     ];
 
     for result in results {
@@ -914,7 +941,7 @@ async fn reauth_with_a_clock_gone_back_before_the_session_is_refused() {
     let now = START - HOUR / 3;
 
     for until in [START - HOUR / 6, START] {
-        let refused = raise(&f.db, session.id, SignInProof::Password, now, until).await;
+        let refused = raise(&f, session.id, SignInProof::Password, now, until).await;
         assert!(
             matches!(
                 refused,
@@ -933,7 +960,7 @@ async fn reauth_with_a_clock_gone_back_before_the_session_is_refused() {
         f.db.session(old.hash(), at(START)).await.unwrap(),
         Some(session.clone())
     );
-    let (_, raised) = raise(&f.db, session.id, SignInProof::Password, now, START + 1)
+    let (_, raised) = raise(&f, session.id, SignInProof::Password, now, START + 1)
         .await
         .unwrap()
         .unwrap();

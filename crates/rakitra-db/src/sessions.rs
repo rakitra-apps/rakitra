@@ -78,6 +78,21 @@ impl UserAgent {
     }
 }
 
+/// A session to re-authenticate and rotate ([`Database::reauth_with`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Reauthentication {
+    /// The account the proof was checked for; the session must be its.
+    pub user: UserId,
+    /// The session.
+    pub session: SessionId,
+    /// When, and the idle timeout the session must still be within.
+    pub time: SessionTime,
+    /// The end of the sudo window asked for.
+    pub sudo_until_unix_ms: i64,
+    /// The hash of the rotated session's token.
+    pub token: SessionTokenHash,
+}
+
 /// A session to open with a sign-in.
 #[derive(Debug, Clone)]
 pub struct NewSession {
