@@ -938,3 +938,25 @@ async fn a_bad_recovery_slot_and_an_odd_user_id_are_caught() {
         [id(1)]
     );
 }
+
+// --- Helpers for other crates' tests ------------------------------------------
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn the_damage_helpers_leave_rows_that_no_longer_decode() {
+    let f = fixture().await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+
+    f.db.damage_credential(f.user.id, "password").await.unwrap();
+    f.db.damage_credential(f.user.id, "totp").await.unwrap();
+    f.db.damage_user(f.user.id).await.unwrap();
+
+    let hash = f.db.password_hash(f.user.id).await;
+    let totp = f.db.totp(&ring(&[1]), f.user.id).await;
+    let users = f.db.users().await;
+    assert!(matches!(hash, Err(DbError::Corrupt { .. })), "{hash:?}");
+    assert!(totp.is_err(), "{totp:?}");
+    assert!(matches!(users, Err(DbError::Corrupt { .. })), "{users:?}");
+}
