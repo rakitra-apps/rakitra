@@ -1,17 +1,17 @@
 //! Reads arbitrary bytes as every sign-in input rakitra-auth parses: a
 //! stored password hash, a stored TOTP secret, a typed TOTP code, a typed
-//! recovery code, and a new password. Nothing panics, and each is accepted
-//! exactly when it has the documented shape. Argon2id is not run: it is
-//! slow by design and its input is any byte string.
+//! recovery code, a session token, and a new password. Nothing panics,
+//! and each is accepted exactly when it has the documented shape. Argon2id
+//! is not run: it is slow by design and its input is any byte string.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use rakitra_auth::{
     MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, NewPassword, PASSWORD_HASH_LEN, PasswordHash,
-    RecoveryHash, TOTP_SECRET_LEN, TotpCode, TotpSecret,
+    RecoveryHash, SESSION_TOKEN_LEN, SessionToken, TOTP_SECRET_LEN, TotpCode, TotpSecret,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_public_assigned;
 
@@ -62,6 +62,19 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(bytes(RecoveryHash::of(&secret(&text.to_ascii_lowercase()))), recovery);
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
         assert_eq!(bytes(RecoveryHash::of(&secret(&undashed))), recovery);
+    }
+    // A session token: exactly `rks1_` and 64 lowercase hex digits, and
+    // its text is what was read.
+    let token = SessionToken::parse(&secret(text));
+    assert_eq!(
+        token.is_some(),
+        text.len() == SESSION_TOKEN_LEN
+            && text.starts_with("rks1_")
+            && text[5..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    if let Some(token) = token {
+        assert_eq!(token.to_text().expose_secret(), text);
+        assert!(token.csrf_matches(&token.csrf()));
     }
     // A new password: the documented rules, written out again, and the
     // same answer however its accents are composed.

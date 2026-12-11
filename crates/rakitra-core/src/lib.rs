@@ -23,7 +23,7 @@ pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{
     AppId, AuditEventId, DomainId, EnvironmentId, ParseIdError, ProjectId, RequestId, ServerId,
-    UserId,
+    SessionId, UserId,
 };
 pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};
 pub use path::{ParseReleasePathError, ReleasePath};
