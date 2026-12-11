@@ -15,6 +15,7 @@ use argon2::{Algorithm, Argon2, Block, Params, Version};
 use ctutils::CtEq;
 use rakitra_core::failpoint;
 use secrecy::{ExposeSecret, SecretString};
+use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
 use crate::AuthError;
@@ -48,20 +49,22 @@ const T_COST: u32 = 3;
 /// Version 1's lanes: rakitrad has one CPU to spare.
 const P_COST: u32 = 1;
 
-/// A new password, checked: at least [`MIN_PASSWORD_LEN`] characters and at
-/// most [`MAX_PASSWORD_LEN`] bytes of UTF-8. No other rule: length is what
-/// makes a password hard to guess (NIST SP 800-63B, which counts
-/// characters). It is hashed as typed, without Unicode normalization.
+/// A new password, checked: at most [`MAX_PASSWORD_LEN`] bytes of UTF-8 as
+/// typed, and at least [`MIN_PASSWORD_LEN`] characters once normalized to
+/// NFKC. No other rule: length is what makes a password hard to guess (NIST
+/// SP 800-63B, which counts characters and asks for NFKC or NFKD). Stored
+/// and checked in NFKC, so the same password typed on two systems that
+/// compose accents differently still matches.
 #[derive(Debug)]
 pub struct NewPassword(SecretString);
 
 impl NewPassword {
-    /// Checks `password`'s length.
+    /// Normalizes `password` and checks its length.
     ///
     /// # Errors
     ///
     /// [`AuthError::PasswordTooShort`] or [`AuthError::PasswordTooLong`].
-    pub fn new(password: SecretString) -> Result<Self, AuthError> {
+    pub fn new(password: &SecretString) -> Result<Self, AuthError> {
         let text = password.expose_secret();
         // The bound first: an overlong input is not walked through.
         if text.len() > MAX_PASSWORD_LEN {
@@ -69,12 +72,13 @@ impl NewPassword {
                 max: MAX_PASSWORD_LEN,
             });
         }
-        if text.chars().count() < MIN_PASSWORD_LEN {
+        let normal = nfkc(text);
+        if normal.expose_secret().chars().count() < MIN_PASSWORD_LEN {
             return Err(AuthError::PasswordTooShort {
                 min: MIN_PASSWORD_LEN,
             });
         }
-        Ok(Self(password))
+        Ok(Self(normal))
     }
 }
 
@@ -146,15 +150,25 @@ impl PasswordHash {
     /// [`AuthError::Busy`] when too many calls already wait for Argon2id,
     /// and [`AuthError::Hash`] when Argon2id fails (out of memory).
     pub fn verify(&self, guess: &SecretString) -> Result<bool, AuthError> {
-        let guess = guess.expose_secret().as_bytes();
+        let guess = guess.expose_secret();
         if guess.len() > MAX_PASSWORD_LEN {
             return Ok(false);
         }
+        let normal = nfkc(guess);
         let (salt, stored) = self.0[1..].split_at(SALT_LEN);
         let mut tag = Zeroizing::new([0_u8; TAG_LEN]);
-        argon2id(guess, salt, tag.as_mut_slice())?;
+        argon2id(normal.expose_secret().as_bytes(), salt, tag.as_mut_slice())?;
         Ok(tag.as_slice().ct_eq(stored).to_bool())
     }
+}
+
+/// `text` in NFKC, in a buffer sized up front so that it never grows and
+/// leaves no copy of the password behind.
+fn nfkc(text: &str) -> SecretString {
+    let len: usize = text.nfkc().map(char::len_utf8).sum();
+    let mut normal = String::with_capacity(len);
+    normal.extend(text.nfkc());
+    SecretString::from(normal)
 }
 
 /// Held while Argon2id runs: one hash at a time in the whole process, so
@@ -241,18 +255,18 @@ mod tests {
     }
 
     fn new_password(text: &str) -> NewPassword {
-        NewPassword::new(secret(text)).unwrap()
+        NewPassword::new(&secret(text)).unwrap()
     }
 
     #[test]
     fn a_new_password_has_12_characters_to_1024_bytes() {
-        let at = |len: usize| NewPassword::new(secret(&"a".repeat(len)));
+        let at = |len: usize| NewPassword::new(&secret(&"a".repeat(len)));
 
         assert!(matches!(
             at(11),
             Err(AuthError::PasswordTooShort { min: 12 })
         ));
-        let chars = |text: &str| NewPassword::new(secret(text));
+        let chars = |text: &str| NewPassword::new(&secret(text));
         assert!(at(12).is_ok());
         assert!(at(1024).is_ok());
         assert!(matches!(
@@ -260,7 +274,7 @@ mod tests {
             Err(AuthError::PasswordTooLong { max: 1024 })
         ));
         assert!(matches!(
-            NewPassword::new(secret("")),
+            NewPassword::new(&secret("")),
             Err(AuthError::PasswordTooShort { .. })
         ));
         // The minimum counts characters, the maximum bytes.
@@ -278,6 +292,40 @@ mod tests {
             chars(&"€".repeat(342)),
             Err(AuthError::PasswordTooLong { .. })
         ));
+    }
+
+    #[test]
+    fn a_password_is_checked_and_hashed_in_nfkc() {
+        let _turn = hashing();
+        // "café" composed (é) and decomposed (e + U+0301), and in
+        // fullwidth letters, are one password.
+        let composed = "caf\u{e9} au lait 2026";
+        let decomposed = "cafe\u{301} au lait 2026";
+        let fullwidth = "\u{ff43}\u{ff41}\u{ff46}\u{e9} au lait 2026";
+
+        let hash = PasswordHash::new(&new_password(decomposed)).unwrap();
+
+        for guess in [composed, decomposed, fullwidth] {
+            assert!(hash.verify(&secret(guess)).unwrap(), "{guess:?}");
+        }
+        assert!(!hash.verify(&secret("cafe au lait 2026")).unwrap());
+        // Six accented letters, decomposed, are 12 characters as typed but
+        // 6 once normalized: too short.
+        assert!(matches!(
+            NewPassword::new(&secret(&"e\u{301}".repeat(6))),
+            Err(AuthError::PasswordTooShort { .. })
+        ));
+        assert!(NewPassword::new(&secret(&"e\u{301}".repeat(12))).is_ok());
+    }
+
+    #[test]
+    fn nfkc_fills_a_buffer_sized_for_it() {
+        // U+FDFA is one character that NFKC turns into 18.
+        let normal = nfkc("\u{fdfa}");
+
+        assert_eq!(normal.expose_secret().chars().count(), 18);
+        assert_eq!(nfkc("ascii only").expose_secret(), "ascii only");
+        assert_eq!(nfkc("").expose_secret(), "");
     }
 
     #[test]

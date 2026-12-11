@@ -22,7 +22,7 @@ mod support {
     }
 
     pub(crate) fn password() -> NewPassword {
-        NewPassword::new(secret()).unwrap()
+        NewPassword::new(&secret()).unwrap()
     }
 }
 

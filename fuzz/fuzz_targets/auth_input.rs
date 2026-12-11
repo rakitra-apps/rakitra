@@ -12,6 +12,7 @@ use rakitra_auth::{
     RecoveryHash, TOTP_SECRET_LEN, TotpCode, TotpSecret,
 };
 use secrecy::SecretString;
+use unicode_normalization::UnicodeNormalization;
 
 fuzz_target!(|data: &[u8]| {
     let hash = PasswordHash::from_bytes(data);
@@ -61,9 +62,10 @@ fuzz_target!(|data: &[u8]| {
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
         assert_eq!(bytes(RecoveryHash::of(&secret(&undashed))), recovery);
     }
-    // At least 12 characters, at most 1024 bytes.
+    // At most 1024 bytes as typed, at least 12 characters in NFKC.
+    let shaped = text.len() <= MAX_PASSWORD_LEN && text.nfkc().count() >= MIN_PASSWORD_LEN;
     assert_eq!(
-        NewPassword::new(SecretString::from(text.to_owned())).is_ok(),
-        text.chars().count() >= MIN_PASSWORD_LEN && text.len() <= MAX_PASSWORD_LEN
+        NewPassword::new(&SecretString::from(text.to_owned())).is_ok(),
+        shaped
     );
 });

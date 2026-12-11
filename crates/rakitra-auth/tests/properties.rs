@@ -8,6 +8,7 @@ use rakitra_auth::{
     TOTP_SECRET_LEN, TotpCode, TotpSecret,
 };
 use secrecy::SecretString;
+use unicode_normalization::UnicodeNormalization;
 
 fn secret(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
@@ -68,12 +69,13 @@ proptest! {
     }
 
     #[test]
-    fn a_new_password_counts_characters_and_bounds_bytes(
+    fn a_new_password_counts_nfkc_characters_and_bounds_bytes(
         text in "\\PC{0,40}|[a€]{330,345}",
     ) {
-        let shaped = text.chars().count() >= MIN_PASSWORD_LEN && text.len() <= MAX_PASSWORD_LEN;
+        let normalized = text.nfkc().count();
+        let shaped = text.len() <= MAX_PASSWORD_LEN && normalized >= MIN_PASSWORD_LEN;
 
-        prop_assert_eq!(NewPassword::new(secret(&text)).is_ok(), shaped);
+        prop_assert_eq!(NewPassword::new(&secret(&text)).is_ok(), shaped);
     }
 
     #[test]
