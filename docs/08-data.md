@@ -123,6 +123,7 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
 
 - Bentuk setiap jenis kredensial dijaga `CHECK`. Sebuah baris tidak pernah pindah user, jenis, atau slot (trigger), karena secret TOTP terikat ke user lewat AAD.
 - Penghapusan `RESTRICT`: `delete_user` menghapus kredensial lalu user dalam satu transaksi. Owner terakhir tidak bisa dihapus (`InUse`), karena tanpa owner tidak ada yang bisa login lagi.
+- Satu recovery code tidak bisa ada di dua slot (index `UNIQUE`, dan `set_recovery_codes` menolaknya dengan `Invalid`), karena code itu bisa dipakai dua kali.
 - Operasi: `create_user` (bersama password-nya), `user`, `user_by_name`, `users`, `delete_user`, `password_hash`, `set_password`, `set_totp`, `remove_totp`, `totp`, `set_recovery_codes` (tepat 10), dan `recovery_codes`. Setiap perubahan dicatat di audit (`user.create`, `user.delete`, `user.password`, `user.totp.set`, `user.totp.remove`, `user.recovery.set`) dengan target `username (id)`, tanpa kredensial.
 - Sekali pakai dijaga di SQL:
   - `use_totp_step` mengubah baris hanya kalau langkahnya lebih baru dari `last_step` dan `serial` secret-nya masih yang dibaca `totp`. Jadi kode dari secret yang diganti di tengah jalan tidak diterima, sementara rotasi di tengah jalan tidak membuat kode yang benar ditolak. Langkah di atas 63 bit ditolak, tidak disimpan;
