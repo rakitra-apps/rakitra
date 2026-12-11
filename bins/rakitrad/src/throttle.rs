@@ -7,32 +7,39 @@
 //! - **Per account**: from the 5th wrong try on a username, each new try
 //!   waits a delay that doubles from 1 second up to 15 minutes. A username
 //!   is tracked whether or not it is an account, so the answer tells
-//!   nothing about which names exist. A sign-in that succeeds clears it.
+//!   nothing about which names exist. A sign-in that succeeds clears the
+//!   wrong tries already settled.
 //! - **Per source**: from the 10th try from one source (an IPv4 address,
-//!   an IPv6 /64, or a socket peer's uid), right or wrong, the same
-//!   doubling up to 1 hour. Counting every try keeps one source from
-//!   holding the global bucket, and success does not clear it: one known
-//!   password must not buy guesses at the other accounts.
+//!   an IPv6 /64, or a socket peer's uid) that did not sign in, the same
+//!   doubling up to 1 hour. A second factor still needed or a busy queue
+//!   counts here too, so one source cannot hold the global bucket with
+//!   them, and success clears nothing: one known password must not buy
+//!   guesses at the other accounts.
 //! - **Global**: a token bucket of 10 tries that refills one every 500
 //!   milliseconds, so a flood from many sources cannot keep Argon2id busy.
 //!
-//! A try is charged to its account and its source the moment it is let in,
-//! under one lock, so tries sent together see each other: a delay holds
-//! however many arrive at once. [`Throttle::settle`] then takes the
-//! account's charge back when the try showed no wrong input.
+//! A try is counted against its account and its source the moment it is
+//! let in, under one lock, so tries sent together see each other: a delay
+//! holds however many arrive at once. The [`Ticket`] it gets settles it
+//! once it is over, and a ticket dropped unsettled (its client gone) shows
+//! nothing either way. Each ticket settles only the entry it was counted
+//! in, so one that was cleared, forgotten or pushed out meanwhile is left
+//! alone.
 //!
-//! A key is forgotten 15 minutes after its last try, once its delay is
-//! over. The tables are bounded: when one is full, the entry with the
-//! fewest tries (the oldest among equals) makes room, so pushing out a
-//! heavily delayed name takes as many tries on each of the others. Time is
-//! passed in, so tests move the clock. A clock that goes back never holds
-//! a key longer than the delay its tries earned, nor the bucket longer than
-//! one refill, and one that ran ahead and came back does not keep old
-//! tries from being forgotten.
+//! A key is forgotten 15 minutes after its last wrong try, once nothing is
+//! under way and its delay is over. The tables are bounded: when one is
+//! full, the entry with the fewest tries (the oldest among equals) makes
+//! room, so pushing out a heavily delayed name takes as many tries on each
+//! of the others. Time is passed in, so tests move the clock. A clock that
+//! goes back never holds a key longer than the delay its tries earned, nor
+//! the bucket longer than one refill, and one that ran ahead and came back
+//! does not keep old tries from being forgotten.
 //!
 //! The per-account delay also slows the account's owner while someone
 //! guesses at it: at most 15 minutes at a time, and root's emergency path
-//! on the server never signs in.
+//! on the server never signs in. A source whose sign-ins succeed is never
+//! delayed, so a client that knows a password can still use the global
+//! bucket; each of its sign-ins is audited and opens a session.
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -48,7 +55,7 @@ const BASE_DELAY_MS: i64 = 1_000;
 const ACCOUNT_MAX_DELAY_MS: i64 = 15 * 60_000;
 /// The longest delay for a source.
 const SOURCE_MAX_DELAY_MS: i64 = 60 * 60_000;
-/// A key's tries are forgotten this long after its last one.
+/// A key's tries are forgotten this long after its last wrong one.
 const FORGET_AFTER_MS: i64 = 15 * 60_000;
 /// Usernames tracked at once.
 const MAX_ACCOUNTS: usize = 1_024;
@@ -87,36 +94,51 @@ impl RetryAfter {
 /// What a try that was let in showed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// A wrong username, password or code: the charge stays.
+    /// A wrong username, password or code.
     Wrong,
-    /// It signed in: the account starts over.
+    /// It signed in.
     Right,
     /// Neither, such as a second factor still needed, a busy queue or a
-    /// breakdown: the account's charge is taken back.
+    /// breakdown.
     Neither,
+}
+
+/// How a settled try changes its entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settle {
+    /// It counts as a wrong try.
+    Keep,
+    /// It counts for nothing.
+    Refund,
+    /// It and every wrong try already settled are cleared.
+    Clear,
 }
 
 /// One key's tries.
 #[derive(Debug, Clone, Copy)]
 struct Entry {
-    tries: u32,
-    last_ms: i64,
+    /// Which entry this is, so a ticket settles only its own.
+    id: u64,
+    /// Wrong tries, settled.
+    wrong: u32,
+    /// Tries let in and not yet settled.
+    pending: u32,
+    /// When the last wrong try was let in.
+    last_wrong_ms: i64,
     blocked_until_ms: i64,
 }
 
 impl Entry {
-    fn first(now: i64) -> Self {
-        Self {
-            tries: 1,
-            last_ms: now,
-            blocked_until_ms: now,
-        }
+    fn tries(&self) -> u32 {
+        self.wrong.saturating_add(self.pending)
     }
 
-    /// Whether it can be forgotten at `now`: its delay is over and its
-    /// last try long enough ago.
+    /// Whether it can be forgotten at `now`: nothing under way, its delay
+    /// over and its last wrong try long enough ago.
     fn stale(&self, now: i64) -> bool {
-        now >= self.blocked_until_ms && now.saturating_sub(self.last_ms) >= FORGET_AFTER_MS
+        self.pending == 0
+            && now >= self.blocked_until_ms
+            && now.saturating_sub(self.last_wrong_ms) >= FORGET_AFTER_MS
     }
 }
 
@@ -150,13 +172,17 @@ impl Table {
         }
     }
 
+    fn delay(&self, tries: u32) -> i64 {
+        delay(tries, self.free, self.max_delay_ms)
+    }
+
     /// `key`'s entry, with times past `now` brought back to it: a clock
     /// that went back never holds a key longer than its tries earned.
     fn entry_at(&mut self, key: &str, now: i64) -> Option<&mut Entry> {
         let (free, max_delay_ms) = (self.free, self.max_delay_ms);
         let entry = self.entries.get_mut(key)?;
-        entry.last_ms = entry.last_ms.min(now);
-        let longest = now.saturating_add(delay(entry.tries, free, max_delay_ms));
+        entry.last_wrong_ms = entry.last_wrong_ms.min(now);
+        let longest = now.saturating_add(delay(entry.tries(), free, max_delay_ms));
         entry.blocked_until_ms = entry.blocked_until_ms.min(longest);
         Some(entry)
     }
@@ -168,44 +194,56 @@ impl Table {
         (left > 0).then_some(left)
     }
 
-    /// Charges a try to `key` at `now`.
-    fn charge(&mut self, key: &str, now: i64) {
+    /// Counts a try under way for `key` at `now`; the id of its entry.
+    fn charge(&mut self, key: &str, now: i64, fresh: u64) -> u64 {
         let (free, max_delay_ms) = (self.free, self.max_delay_ms);
         if let Some(entry) = self.entry_at(key, now) {
             if entry.stale(now) {
-                *entry = Entry::first(now);
-            } else {
-                entry.tries = entry.tries.saturating_add(1);
-                entry.last_ms = now;
+                entry.wrong = 0;
             }
-            entry.blocked_until_ms = now.saturating_add(delay(entry.tries, free, max_delay_ms));
-            return;
+            entry.pending = entry.pending.saturating_add(1);
+            let earned = now.saturating_add(delay(entry.tries(), free, max_delay_ms));
+            entry.blocked_until_ms = entry.blocked_until_ms.max(earned);
+            return entry.id;
         }
         if self.entries.len() >= self.max {
             self.make_room(now);
         }
-        let mut entry = Entry::first(now);
-        entry.blocked_until_ms = now.saturating_add(delay(1, free, max_delay_ms));
+        let entry = Entry {
+            id: fresh,
+            wrong: 0,
+            pending: 1,
+            last_wrong_ms: now,
+            blocked_until_ms: now.saturating_add(self.delay(1)),
+        };
         self.entries.insert(key.to_owned(), entry);
+        fresh
     }
 
-    /// Takes one try back from `key`, and the delay with it.
-    fn refund(&mut self, key: &str) {
+    /// Settles a try counted in entry `id` of `key` at `at`.
+    fn settle(&mut self, key: &str, id: u64, how: Settle, at: i64) {
         let (free, max_delay_ms) = (self.free, self.max_delay_ms);
-        let Some(entry) = self.entries.get_mut(key) else {
+        let Some(entry) = self.entries.get_mut(key).filter(|entry| entry.id == id) else {
             return;
         };
-        match entry.tries.checked_sub(1).filter(|&tries| tries > 0) {
-            Some(tries) => {
-                entry.tries = tries;
-                let earned = entry
-                    .last_ms
-                    .saturating_add(delay(tries, free, max_delay_ms));
-                entry.blocked_until_ms = entry.blocked_until_ms.min(earned);
+        let Some(pending) = entry.pending.checked_sub(1) else {
+            return;
+        };
+        entry.pending = pending;
+        match how {
+            Settle::Keep => {
+                entry.wrong = entry.wrong.saturating_add(1);
+                entry.last_wrong_ms = entry.last_wrong_ms.max(at);
             }
-            None => {
-                self.entries.remove(key);
-            }
+            Settle::Refund => {}
+            Settle::Clear => entry.wrong = 0,
+        }
+        if how != Settle::Keep {
+            let earned = at.saturating_add(delay(entry.tries(), free, max_delay_ms));
+            entry.blocked_until_ms = entry.blocked_until_ms.min(earned);
+        }
+        if entry.tries() == 0 {
+            self.entries.remove(key);
         }
     }
 
@@ -219,15 +257,11 @@ impl Table {
         let weakest = self
             .entries
             .iter()
-            .min_by_key(|(_, entry)| (entry.tries, entry.last_ms))
+            .min_by_key(|(_, entry)| (entry.tries(), entry.last_wrong_ms))
             .map(|(key, _)| key.clone());
         if let Some(key) = weakest {
             self.entries.remove(&key);
         }
-    }
-
-    fn clear(&mut self, key: &str) {
-        self.entries.remove(key);
     }
 }
 
@@ -276,6 +310,8 @@ struct State {
     accounts: Table,
     sources: Table,
     bucket: Bucket,
+    /// The id the next new entry gets.
+    next_id: u64,
 }
 
 /// The sign-in limits of one `rakitrad`.
@@ -296,6 +332,7 @@ impl Throttle {
                     tokens: BUCKET_SIZE,
                     refilled_at_ms: now_unix_ms,
                 },
+                next_id: 0,
             }),
         }
     }
@@ -304,16 +341,15 @@ impl Throttle {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Lets a try for `account` from `source` go on at `now`, charging it
-    /// to both, or says how long to wait. A try that waits is charged
-    /// nothing and takes nothing from the bucket. Each try let in is
-    /// [`settled`](Self::settle) once it is over.
+    /// Lets a try for `account` from `source` go on at `now`, counting it
+    /// against both, or says how long to wait. A try that waits counts for
+    /// nothing and takes nothing from the bucket.
     ///
     /// # Errors
     ///
     /// [`RetryAfter`] while the account or the source is delayed, or the
     /// bucket is empty.
-    pub fn admit(&self, account: &str, source: &str, now: i64) -> Result<(), RetryAfter> {
+    pub fn admit(&self, account: &str, source: &str, now: i64) -> Result<Ticket<'_>, RetryAfter> {
         let (account, source) = (account_key(account), source_key(source));
         let mut guard = self.state();
         let state = &mut *guard;
@@ -325,20 +361,66 @@ impl Throttle {
             return Err(RetryAfter::new(ms));
         }
         state.bucket.take(now).map_err(RetryAfter::new)?;
-        state.accounts.charge(&account, now);
-        state.sources.charge(&source, now);
-        Ok(())
+        let account_id = state.accounts.charge(&account, now, state.next_id);
+        let source_id = state
+            .sources
+            .charge(&source, now, state.next_id.wrapping_add(1));
+        state.next_id = state.next_id.wrapping_add(2);
+        Ok(Ticket {
+            throttle: self,
+            account,
+            account_id,
+            source,
+            source_id,
+            at: now,
+            settled: false,
+        })
+    }
+}
+
+/// A try that [`Throttle::admit`] let in, to [`settle`](Self::settle) once
+/// it is over. Dropped unsettled, it settles as [`Outcome::Neither`].
+#[derive(Debug)]
+#[must_use = "a try is settled with its outcome"]
+pub struct Ticket<'a> {
+    throttle: &'a Throttle,
+    account: String,
+    account_id: u64,
+    source: String,
+    source_id: u64,
+    at: i64,
+    settled: bool,
+}
+
+impl Ticket<'_> {
+    /// Settles the try. A wrong try counts against its account and its
+    /// source; a success clears the account and counts against neither;
+    /// anything else counts against the source only.
+    pub fn settle(mut self, outcome: Outcome) {
+        self.apply(outcome);
+        self.settled = true;
     }
 
-    /// Settles a try for `account` that [`admit`](Self::admit) let in.
-    /// Its source keeps the charge whatever the outcome.
-    pub fn settle(&self, account: &str, outcome: Outcome) {
-        let account = account_key(account);
-        let mut state = self.state();
-        match outcome {
-            Outcome::Wrong => {}
-            Outcome::Right => state.accounts.clear(&account),
-            Outcome::Neither => state.accounts.refund(&account),
+    fn apply(&self, outcome: Outcome) {
+        let (account, source) = match outcome {
+            Outcome::Wrong => (Settle::Keep, Settle::Keep),
+            Outcome::Right => (Settle::Clear, Settle::Refund),
+            Outcome::Neither => (Settle::Refund, Settle::Keep),
+        };
+        let mut state = self.throttle.state();
+        state
+            .accounts
+            .settle(&self.account, self.account_id, account, self.at);
+        state
+            .sources
+            .settle(&self.source, self.source_id, source, self.at);
+    }
+}
+
+impl Drop for Ticket<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.apply(Outcome::Neither);
         }
     }
 }
@@ -384,26 +466,53 @@ mod tests {
     const T: i64 = 1_796_947_200_000;
     const MINUTE: i64 = 60_000;
 
-    /// Charges `account` from `source` `n` times at `now`, past any wait
-    /// or the bucket.
-    fn charge_n(throttle: &Throttle, account: &str, source: &str, n: u32, now: i64) {
+    /// Settles `n` wrong tries on `account` from `source` at `now`, past
+    /// any wait or the bucket.
+    fn wrong_n(throttle: &Throttle, account: &str, source: &str, n: u32, now: i64) {
+        let (account, source) = (account_key(account), source_key(source));
         let mut state = throttle.state();
         for _ in 0..n {
-            state.accounts.charge(&account_key(account), now);
-            state.sources.charge(&source_key(source), now);
+            let id = state.next_id;
+            state.next_id = id.wrapping_add(2);
+            let a = state.accounts.charge(&account, now, id);
+            state.accounts.settle(&account, a, Settle::Keep, now);
+            let s = state.sources.charge(&source, now, id.wrapping_add(1));
+            state.sources.settle(&source, s, Settle::Keep, now);
+        }
+    }
+
+    /// Lets a try in and settles it as `outcome`; the wait, if it waited.
+    fn attempt(
+        throttle: &Throttle,
+        account: &str,
+        source: &str,
+        now: i64,
+        outcome: Outcome,
+    ) -> Option<i64> {
+        match throttle.admit(account, source, now) {
+            Ok(ticket) => {
+                ticket.settle(outcome);
+                None
+            }
+            Err(retry) => Some(retry.ms()),
         }
     }
 
     fn wait(throttle: &Throttle, account: &str, source: &str, now: i64) -> Option<i64> {
-        throttle
-            .admit(account, source, now)
-            .err()
-            .map(RetryAfter::ms)
+        attempt(throttle, account, source, now, Outcome::Neither)
     }
 
-    fn tries(throttle: &Throttle, account: &str) -> Option<u32> {
+    /// `key`'s (wrong, pending) in the account table.
+    fn account(throttle: &Throttle, key: &str) -> Option<(u32, u32)> {
         let state = throttle.state();
-        state.accounts.entries.get(account).map(|entry| entry.tries)
+        let entry = state.accounts.entries.get(key)?;
+        Some((entry.wrong, entry.pending))
+    }
+
+    fn source(throttle: &Throttle, key: &str) -> Option<(u32, u32)> {
+        let state = throttle.state();
+        let entry = state.sources.entries.get(key)?;
+        Some((entry.wrong, entry.pending))
     }
 
     #[test]
@@ -411,13 +520,12 @@ mod tests {
         let throttle = Throttle::new(T);
         // Spread over sources so only the account counts.
         for n in 1..=4 {
-            charge_n(&throttle, "ops", &format!("198.51.100.{n}"), 1, T);
+            wrong_n(&throttle, "ops", &format!("198.51.100.{n}"), 1, T);
             assert_eq!(wait(&throttle, "ops", "203.0.113.1", T), None, "{n}");
-            throttle.settle("ops", Outcome::Neither);
         }
         let mut expected = 1_000;
         for n in 5..=16 {
-            charge_n(&throttle, "ops", &format!("198.51.100.{n}"), 1, T);
+            wrong_n(&throttle, "ops", &format!("198.51.100.{n}"), 1, T);
             assert_eq!(
                 wait(&throttle, "ops", "203.0.113.1", T),
                 Some(expected),
@@ -436,13 +544,14 @@ mod tests {
     fn a_source_is_delayed_from_its_tenth_try_doubling_up_to_an_hour() {
         let throttle = Throttle::new(T);
         for n in 1..=9 {
-            charge_n(&throttle, &format!("user{n}"), "203.0.113.9", 1, T);
+            wrong_n(&throttle, &format!("user{n}"), "203.0.113.9", 1, T);
         }
+        // A tenth that shows neither still counts against the source.
         assert_eq!(wait(&throttle, "other", "203.0.113.9", T), None);
-        // That admitted try was the tenth.
         assert_eq!(wait(&throttle, "other", "203.0.113.9", T), Some(1_000));
+        assert_eq!(source(&throttle, "203.0.113.9"), Some((10, 0)));
         for n in 11..=40 {
-            charge_n(&throttle, &format!("user{n}"), "203.0.113.9", 1, T);
+            wrong_n(&throttle, &format!("user{n}"), "203.0.113.9", 1, T);
         }
         assert_eq!(
             wait(&throttle, "other", "203.0.113.9", T),
@@ -455,7 +564,7 @@ mod tests {
     #[test]
     fn a_wait_is_the_longer_of_the_two() {
         let throttle = Throttle::new(T);
-        charge_n(&throttle, "ops", "203.0.113.9", 12, T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 12, T);
 
         // Account: 12 tries → 2^7 s; source: 12 tries → 2^2 s.
         assert_eq!(wait(&throttle, "ops", "203.0.113.9", T), Some(128_000));
@@ -467,91 +576,179 @@ mod tests {
     fn tries_sent_together_see_each_other() {
         let throttle = Throttle::new(T);
 
-        for n in 0..5 {
-            let source = format!("198.51.100.{n}");
-            assert_eq!(wait(&throttle, "ops", &source, T), None, "{n}");
-        }
-        let sixth = wait(&throttle, "ops", "192.0.2.1", T);
-        // None of the five showed a wrong input: the account starts over.
-        for _ in 0..5 {
-            throttle.settle("ops", Outcome::Neither);
-        }
+        let tickets: Vec<Ticket<'_>> = (0..5)
+            .map(|n| {
+                let source = format!("198.51.100.{n}");
+                throttle.admit("ops", &source, T).unwrap()
+            })
+            .collect();
+        let sixth = throttle.admit("ops", "192.0.2.1", T).map(drop);
 
-        assert_eq!(sixth, Some(1_000));
-        assert_eq!(tries(&throttle, "ops"), None);
-        assert_eq!(wait(&throttle, "ops", "192.0.2.1", T), None);
+        assert_eq!(sixth, Err(RetryAfter::new(1_000)));
+        assert_eq!(account(&throttle, "ops"), Some((0, 5)));
+        for ticket in tickets {
+            ticket.settle(Outcome::Wrong);
+        }
+        assert_eq!(account(&throttle, "ops"), Some((5, 0)));
+        assert_eq!(wait(&throttle, "ops", "192.0.2.1", T), Some(1_000));
     }
 
     #[test]
-    fn settling_keeps_clears_or_refunds_the_account_but_never_the_source() {
+    fn each_outcome_settles_the_account_and_the_source_its_own_way() {
         let throttle = Throttle::new(T);
-        charge_n(&throttle, "ops", "203.0.113.9", 10, T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 3, T);
+        let mut at = T;
+        let mut settle = |outcome| {
+            at += 1;
+            attempt(&throttle, "OPS", "203.0.113.9", at, outcome)
+        };
 
-        throttle.settle("ops", Outcome::Wrong);
-        assert_eq!(tries(&throttle, "ops"), Some(10));
-        throttle.settle("OPS", Outcome::Neither);
-        assert_eq!(tries(&throttle, "ops"), Some(9));
-        throttle.settle("ops", Outcome::Right);
-        assert_eq!(tries(&throttle, "ops"), None);
-        throttle.settle("ops", Outcome::Neither);
-        assert_eq!(tries(&throttle, "ops"), None);
+        assert_eq!(settle(Outcome::Wrong), None);
+        assert_eq!(account(&throttle, "ops"), Some((4, 0)));
+        assert_eq!(source(&throttle, "203.0.113.9"), Some((4, 0)));
+        assert_eq!(settle(Outcome::Neither), None);
+        assert_eq!(account(&throttle, "ops"), Some((4, 0)));
+        assert_eq!(source(&throttle, "203.0.113.9"), Some((5, 0)));
+        assert_eq!(settle(Outcome::Right), None);
+        assert_eq!(account(&throttle, "ops"), None);
+        assert_eq!(source(&throttle, "203.0.113.9"), Some((5, 0)));
+    }
 
+    #[test]
+    fn success_spares_wrong_tries_still_under_way() {
+        let throttle = Throttle::new(T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 2, T);
+        let guesses: Vec<Ticket<'_>> = (0..2)
+            .map(|n| throttle.admit("ops", &format!("192.0.2.{n}"), T).unwrap())
+            .collect();
+
+        attempt(&throttle, "ops", "198.51.100.1", T, Outcome::Right);
+        assert_eq!(account(&throttle, "ops"), Some((0, 2)));
+        for guess in guesses {
+            guess.settle(Outcome::Wrong);
+        }
+
+        assert_eq!(account(&throttle, "ops"), Some((2, 0)));
+    }
+
+    #[test]
+    fn a_ticket_dropped_unsettled_shows_neither() {
+        let throttle = Throttle::new(T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 4, T);
+
+        drop(throttle.admit("ops", "203.0.113.9", T).unwrap());
+
+        assert_eq!(account(&throttle, "ops"), Some((4, 0)));
+        assert_eq!(source(&throttle, "203.0.113.9"), Some((5, 0)));
         assert_eq!(wait(&throttle, "ops", "198.51.100.1", T), None);
-        assert_eq!(wait(&throttle, "dev", "203.0.113.9", T), Some(1_000));
+    }
+
+    #[test]
+    fn a_ticket_settles_only_the_entry_it_was_counted_in() {
+        let throttle = Throttle::new(T);
+        let old = throttle.admit("ops", "203.0.113.9", T).unwrap();
+        // The owner signs in meanwhile, which clears the entry, and a new
+        // guess makes a new one.
+        attempt(&throttle, "ops", "198.51.100.1", T, Outcome::Right);
+        assert_eq!(account(&throttle, "ops"), Some((0, 1)));
+        attempt(&throttle, "ops", "192.0.2.1", T, Outcome::Wrong);
+        assert_eq!(account(&throttle, "ops"), Some((1, 1)));
+        old.settle(Outcome::Neither);
+        assert_eq!(account(&throttle, "ops"), Some((1, 0)));
+
+        let mut table = Table::new(4, 5, MINUTE);
+        let first = table.charge("x", T, 7);
+        table.entries.remove("x");
+        let second = table.charge("x", T, 8);
+        table.settle("x", first, Settle::Refund, T);
+        assert_eq!((first, second), (7, 8));
+        assert_eq!(table.entries["x"].pending, 1);
+        table.settle("x", second, Settle::Refund, T);
+        // A second settle of a try is ignored.
+        table.charge("x", T, 9);
+        table.entries.get_mut("x").unwrap().pending = 0;
+        table.entries.get_mut("x").unwrap().wrong = 1;
+        table.settle("x", 9, Settle::Refund, T);
+        assert_eq!(table.entries["x"].wrong, 1);
     }
 
     #[test]
     fn a_refund_takes_its_delay_back_too() {
         let mut table = Table::new(4, 5, 60 * MINUTE);
-        for _ in 0..6 {
-            table.charge("x", T);
+        for id in 0..5 {
+            let id = table.charge("x", T, id);
+            table.settle("x", id, Settle::Keep, T);
         }
+        let id = table.charge("x", T, 9);
         assert_eq!(table.wait("x", T), Some(2_000));
 
-        table.refund("x");
+        table.settle("x", id, Settle::Refund, T);
+
         assert_eq!(table.wait("x", T), Some(1_000));
-        table.refund("x");
-        assert_eq!(table.wait("x", T), None);
-        for _ in 0..4 {
-            table.refund("x");
+        assert_eq!(table.entries["x"].tries(), 5);
+    }
+
+    #[test]
+    fn a_refunded_try_does_not_keep_wrong_ones_from_being_forgotten() {
+        let throttle = Throttle::new(T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 4, T);
+
+        for n in 1..=4 {
+            let at = T + n * 4 * MINUTE;
+            let source = format!("198.51.100.{n}");
+            assert_eq!(wait(&throttle, "ops", &source, at), None, "{n}");
         }
-        assert!(table.entries.is_empty());
+        attempt(
+            &throttle,
+            "ops",
+            "192.0.2.1",
+            T + 16 * MINUTE,
+            Outcome::Wrong,
+        );
+
+        assert_eq!(account(&throttle, "ops"), Some((1, 0)));
     }
 
     #[test]
     fn tries_are_forgotten_15_minutes_after_the_last_once_the_delay_is_over() {
         let throttle = Throttle::new(T);
-        charge_n(&throttle, "ops", "203.0.113.9", 6, T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 6, T);
         let later = T + 15 * MINUTE;
 
         // One more a little before: still counted, 7 → 4 s.
-        charge_n(&throttle, "ops", "198.51.100.1", 1, later - 1);
+        wrong_n(&throttle, "ops", "198.51.100.1", 1, later - 1);
         assert_eq!(wait(&throttle, "ops", "198.51.100.2", later), Some(3_999));
         // 15 minutes after that one, it starts over: 1 try, no delay.
-        charge_n(&throttle, "ops", "198.51.100.1", 1, later - 1 + 15 * MINUTE);
-        assert_eq!(tries(&throttle, "ops"), Some(1));
+        wrong_n(&throttle, "ops", "198.51.100.1", 1, later - 1 + 15 * MINUTE);
+        assert_eq!(account(&throttle, "ops"), Some((1, 0)));
     }
 
     #[test]
     fn a_long_delay_outlives_the_forgetting() {
         let mut table = Table::new(4, 0, 60 * MINUTE);
-        for _ in 0..13 {
-            table.charge("x", T);
+        for id in 0..13 {
+            let id = table.charge("x", T, id);
+            table.settle("x", id, Settle::Keep, T);
         }
         // 13 tries with none free → 2^12 s, capped at an hour.
         assert_eq!(table.wait("x", T), Some(60 * MINUTE));
         // 15 minutes on, still delayed, so still remembered.
         assert!(!table.entries["x"].stale(T + 15 * MINUTE));
-        table.charge("x", T + 15 * MINUTE);
-        assert_eq!(table.entries["x"].tries, 14);
-        // After the delay and 15 quiet minutes it is forgotten.
-        assert!(table.entries["x"].stale(T + 90 * MINUTE));
+        let id = table.charge("x", T + 15 * MINUTE, 99);
+        assert_eq!(table.entries["x"].tries(), 14);
+        // Never forgotten while a try is under way.
+        assert!(!table.entries["x"].stale(T + 900 * MINUTE));
+        table.settle("x", id, Settle::Keep, T + 15 * MINUTE);
+        // Forgotten once the delay is over and the last wrong try is 15
+        // minutes old, whichever comes later.
+        assert!(!table.entries["x"].stale(T + 75 * MINUTE - 1));
+        assert!(table.entries["x"].stale(T + 75 * MINUTE));
     }
 
     #[test]
     fn a_clock_that_goes_back_never_holds_a_key_longer_than_it_earned() {
         let throttle = Throttle::new(T);
-        charge_n(&throttle, "ops", "203.0.113.9", 6, T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 6, T);
         let back = T - 60 * MINUTE;
 
         assert_eq!(wait(&throttle, "ops", "198.51.100.1", back), Some(2_000));
@@ -564,14 +761,14 @@ mod tests {
 
     #[test]
     fn a_clock_that_ran_ahead_does_not_keep_tries_from_being_forgotten() {
-        let mut table = Table::new(4, 5, 60 * MINUTE);
-        table.charge("x", T + 24 * 60 * MINUTE);
+        let throttle = Throttle::new(T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 1, T + 24 * 60 * MINUTE);
 
-        table.charge("x", T);
-        assert_eq!(table.entries["x"].tries, 2);
-        table.charge("x", T + 15 * MINUTE);
+        wrong_n(&throttle, "ops", "203.0.113.9", 1, T);
+        assert_eq!(account(&throttle, "ops"), Some((2, 0)));
+        wrong_n(&throttle, "ops", "203.0.113.9", 1, T + 15 * MINUTE);
 
-        assert_eq!(table.entries["x"].tries, 1);
+        assert_eq!(account(&throttle, "ops"), Some((1, 0)));
     }
 
     #[test]
@@ -614,24 +811,23 @@ mod tests {
     fn a_clock_that_goes_back_never_lengthens_the_bucket_s_wait() {
         let throttle = Throttle::new(T);
         for n in 0..10 {
-            throttle
-                .admit(&format!("u{n}"), &format!("10.0.0.{n}"), T)
-                .unwrap();
+            wait(&throttle, &format!("u{n}"), &format!("10.0.0.{n}"), T);
         }
         assert_eq!(wait(&throttle, "u", "10.0.1.1", T - MINUTE), Some(500));
         assert_eq!(wait(&throttle, "u", "10.0.1.2", T - MINUTE + 500), None);
     }
 
     #[test]
-    fn a_delayed_try_is_charged_nothing_and_takes_nothing_from_the_bucket() {
+    fn a_delayed_try_counts_for_nothing_and_takes_nothing_from_the_bucket() {
         let throttle = Throttle::new(T);
-        charge_n(&throttle, "ops", "203.0.113.9", 5, T);
+        wrong_n(&throttle, "ops", "203.0.113.9", 5, T);
 
         for _ in 0..50 {
             assert!(wait(&throttle, "ops", "198.51.100.1", T).is_some());
         }
 
-        assert_eq!(tries(&throttle, "ops"), Some(5));
+        assert_eq!(account(&throttle, "ops"), Some((5, 0)));
+        assert_eq!(source(&throttle, "198.51.100.1"), None);
         for n in 0..10 {
             let fresh = wait(&throttle, &format!("u{n}"), &format!("10.0.0.{n}"), T);
             assert_eq!(fresh, None, "{n}");
@@ -641,11 +837,20 @@ mod tests {
     #[test]
     fn a_full_table_drops_stale_entries_first() {
         let mut table = Table::new(3, 5, MINUTE);
-        table.charge("old", T);
-        table.charge("a", T + FORGET_AFTER_MS);
-        table.charge("b", T + FORGET_AFTER_MS);
+        for (id, (key, at)) in [
+            ("old", T),
+            ("a", T + FORGET_AFTER_MS),
+            ("b", T + FORGET_AFTER_MS),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = u64::try_from(id).unwrap();
+            table.charge(key, at, id);
+            table.settle(key, id, Settle::Keep, at);
+        }
 
-        table.charge("new", T + FORGET_AFTER_MS);
+        table.charge("new", T + FORGET_AFTER_MS, 9);
 
         let mut keys: Vec<&str> = table.entries.keys().map(String::as_str).collect();
         keys.sort_unstable();
@@ -656,20 +861,20 @@ mod tests {
     fn a_full_table_drops_the_entry_with_fewest_tries_oldest_first() {
         let mut table = Table::new(3, 5, MINUTE);
         for _ in 0..7 {
-            table.charge("heavy", T);
+            table.charge("heavy", T, 1);
         }
-        table.charge("light-old", T);
-        table.charge("light-new", T + 1);
+        table.charge("light-old", T, 2);
+        table.charge("light-new", T + 1, 3);
 
-        table.charge("new", T + 2);
+        table.charge("new", T + 2, 4);
 
         assert!(table.entries.contains_key("heavy"));
         assert!(!table.entries.contains_key("light-old"));
         assert!(table.entries.contains_key("light-new"));
         assert_eq!(table.entries.len(), 3);
         // A name pushed out starts over.
-        table.charge("light-old", T + 3);
-        assert_eq!(table.entries["light-old"].tries, 1);
+        table.charge("light-old", T + 3, 5);
+        assert_eq!(table.entries["light-old"].tries(), 1);
     }
 
     #[test]
@@ -677,7 +882,7 @@ mod tests {
         let throttle = Throttle::new(T);
         for n in 0..5_000 {
             let source = format!("10.0.{}.{}", n / 256, n % 256);
-            charge_n(&throttle, &format!("u{n}"), &source, 1, T);
+            wrong_n(&throttle, &format!("u{n}"), &source, 1, T);
         }
         let state = throttle.state();
         assert_eq!(state.accounts.entries.len(), MAX_ACCOUNTS);
@@ -701,7 +906,7 @@ mod tests {
         assert_eq!(source_key("::ffff:203.0.113.9"), "203.0.113.9");
         assert_eq!(source_key("socket:uid=1000"), "socket:uid=1000");
         let throttle = Throttle::new(T);
-        charge_n(&throttle, "x", "2001:db8:1:2::1", 10, T);
+        wrong_n(&throttle, "x", "2001:db8:1:2::1", 10, T);
         assert!(wait(&throttle, "y", "2001:db8:1:2::99", T).is_some());
         assert!(wait(&throttle, "y", "2001:db8:1:3::1", T).is_none());
     }

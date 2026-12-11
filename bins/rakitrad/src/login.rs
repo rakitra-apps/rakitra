@@ -52,9 +52,10 @@ pub enum SignInError {
     SecondFactorNeeded,
     /// Too many passwords are being checked at once; try again shortly.
     Busy,
-    /// Too many sign-ins failed for this account or from this source, or
-    /// too many are under way: try again after the time given. Nothing
-    /// was checked.
+    /// Too many wrong tries on this account, too many tries from this
+    /// source that did not sign in, or too many sign-ins under way at
+    /// once ([`Throttle`]): try again after the time given. Nothing was
+    /// checked.
     Throttled(RetryAfter),
     /// Something broke on the way: the database, or the system itself.
     Internal(anyhow::Error),
@@ -108,7 +109,8 @@ pub struct SignedIn {
     pub token: SessionToken,
 }
 
-/// What a sign-in or a re-authentication showed, for [`Throttle::settle`]:
+/// What a sign-in or a re-authentication showed, to settle its
+/// [`Ticket`](crate::throttle::Ticket):
 /// success is [`Outcome::Right`], and [`SignInError::Failed`] is
 /// [`Outcome::Wrong`] unless the input was `proven` right and only the
 /// state had changed meanwhile (the session ended, the code was taken by a
@@ -165,7 +167,7 @@ pub async fn sign_in(
             "the clock reads past the year 292 million"
         )));
     };
-    throttle
+    let ticket = throttle
         .admit(username, source, now)
         .map_err(SignInError::Throttled)?;
     let mut proven = false;
@@ -205,7 +207,7 @@ pub async fn sign_in(
         Ok(SignedIn { session, token })
     }
     .await;
-    throttle.settle(username, outcome(&result, proven));
+    ticket.settle(outcome(&result, proven));
     result
 }
 
@@ -257,7 +259,7 @@ pub async fn reauth(
         )));
     };
     let name = session.user.username.as_str();
-    throttle
+    let ticket = throttle
         .admit(name, source, now)
         .map_err(SignInError::Throttled)?;
     let mut proven = false;
@@ -300,7 +302,7 @@ pub async fn reauth(
         Ok(SignedIn { session, token })
     }
     .await;
-    throttle.settle(name, outcome(&result, proven));
+    ticket.settle(outcome(&result, proven));
     result
 }
 
