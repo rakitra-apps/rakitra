@@ -99,3 +99,15 @@ Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-
 - Gate anggaran `rakitra-budget` kini juga mengukur `rakitrad`. Bebannya 16 klien × 250 request lewat socket, sepersepuluhnya ke path yang tidak ada. Anggarannya: RAM ≤ 25 MB dan binary ≤ 4 MiB (ditetapkan owner, 2026-12-10; build musl x86_64 pertama 3385 KiB).
 - Build musl `rakitrad` butuh `musl-gcc` (paket `musl-tools`) karena SQLite di-bundle. Job CI `resource budget` memasangnya.
 - Matriks otorisasi dari OpenAPI ([testing](../dev/testing.md#matriks-otorisasi)) dan Schemathesis mulai dipakai di fase 1, saat ada endpoint yang butuh sesi.
+
+## Amandemen 2.5a
+
+Endpoint pertama yang menerima body (login, autentikasi ulang) datang di langkah 2.5a. Aturan body, jawaban, dan kode error di atas diubah sebagai berikut:
+
+- Hanya `POST`, `PUT`, dan `PATCH` yang boleh membawa body. Method lain yang menyatakan body tetap ditolak `413 payload_too_large` sebelum routing, tanpa dibaca.
+- Body paling besar 64 KiB. `Content-Length` yang lebih besar atau tidak terbaca ditolak `413` sebelum routing. Body chunked dipotong saat dibaca, lalu dijawab `413`.
+- Body harus dikirim dengan tepat satu `Content-Type: application/json` (parameter seperti `charset` diabaikan). Selain itu dijawab `415 unsupported_media_type`. Body yang tidak bisa di-parse atau memuat field yang tidak dikenal dijawab `400 bad_request`. Tipe request di `rakitra-api` memakai `deny_unknown_fields`.
+- Jawaban tanpa isi (`204`, misalnya logout) tidak membawa body. Jawaban lain tetap JSON, dan semuanya membawa header pengaman.
+- Kode error baru: `bad_request` 400; `unauthorized`, `sign_in_failed`, `second_factor_required` 401; `csrf_failed`, `forbidden`, `reauth_required` 403; `unsupported_media_type` 415; `too_many_requests` 429. Jawaban `401` membawa `WWW-Authenticate: Bearer realm="rakitra"`, dan jawaban `429` membawa `Retry-After` dalam detik.
+- Password, kode, dan token di tipe API memakai `Secret`, yang tidak tercetak oleh `Debug`. `rakitrad` langsung memindahkannya ke `SecretString`.
+- Dokumen OpenAPI mencantumkan skema keamanan `bearer` dan `cookie`, dipakai oleh operasi yang butuh sesi.
