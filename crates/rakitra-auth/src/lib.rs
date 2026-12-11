@@ -8,6 +8,9 @@
 //!   taking one step either side of now and never the same step twice.
 //! - Recovery codes are 80 random bits each, shown once and stored as
 //!   SHA-256 hashes; each opens a single sign-in.
+//! - Sessions are named by 256 random bits; only a labelled SHA-256 of the
+//!   token is stored, and the CSRF token is derived from it under another
+//!   label.
 //! - Every comparison of a guess against a secret is constant-time.
 //! - Secrets live in `secrecy` and `zeroize` wrappers; errors name what
 //!   went wrong, never a password, code or secret.
@@ -31,6 +34,7 @@ mod error;
 mod password;
 mod random;
 mod recovery;
+mod session;
 mod totp;
 
 pub use error::AuthError;
@@ -38,4 +42,7 @@ pub use password::{
     MAX_PASSWORD_LEN, MIN_PASSWORD_LEN, NewPassword, PASSWORD_HASH_LEN, PasswordHash,
 };
 pub use recovery::{RECOVERY_CODE_COUNT, RecoveryCode, RecoveryHash, generate_recovery_codes};
+pub use session::{
+    CSRF_TOKEN_PREFIX, SESSION_TOKEN_LEN, SESSION_TOKEN_PREFIX, SessionToken, SessionTokenHash,
+};
 pub use totp::{TOTP_DIGITS, TOTP_SECRET_LEN, TOTP_STEP_SECS, TotpCode, TotpSecret};

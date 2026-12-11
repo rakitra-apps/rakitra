@@ -6,7 +6,8 @@
 #![cfg(feature = "failpoints")]
 
 use rakitra_auth::{
-    AuthError, NewPassword, PasswordHash, TotpCode, TotpSecret, generate_recovery_codes,
+    AuthError, NewPassword, PasswordHash, SessionToken, TotpCode, TotpSecret,
+    generate_recovery_codes,
 };
 use rakitra_core::failpoint;
 use secrecy::SecretString;
@@ -27,7 +28,7 @@ mod support {
 }
 
 #[test]
-fn a_failing_random_source_makes_no_hash_secret_or_codes() {
+fn a_failing_random_source_makes_no_hash_secret_codes_or_session() {
     let _serial = failpoint::serial();
     let new = password();
     let _armed = failpoint::arm("auth.random");
@@ -35,8 +36,9 @@ fn a_failing_random_source_makes_no_hash_secret_or_codes() {
     let hashed = PasswordHash::new(&new).unwrap_err();
     let generated = TotpSecret::generate().unwrap_err();
     let codes = generate_recovery_codes().unwrap_err();
+    let session = SessionToken::generate().unwrap_err();
 
-    for error in [hashed, generated, codes] {
+    for error in [hashed, generated, codes, session] {
         assert!(matches!(error, AuthError::Random(_)), "{error:?}");
     }
 }

@@ -165,6 +165,11 @@ define_id! {
     UserId
 }
 
+define_id! {
+    /// Identifies a session, to list and revoke it. Never its token.
+    SessionId
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -231,6 +236,7 @@ mod tests {
         check::<AppId>("AppId");
         check::<DomainId>("DomainId");
         check::<UserId>("UserId");
+        check::<SessionId>("SessionId");
         // Each kind is its own type; generating one of each also works.
         let ids = [
             ServerId::generate().to_string(),
@@ -239,6 +245,7 @@ mod tests {
             AppId::generate().to_string(),
             DomainId::generate().to_string(),
             UserId::generate().to_string(),
+            SessionId::generate().to_string(),
         ];
         assert!(ids.iter().all(|id| id.parse::<AppId>().is_ok()));
         let json = serde_json::to_string(&AppId::from_str(SAMPLE).unwrap()).unwrap();
