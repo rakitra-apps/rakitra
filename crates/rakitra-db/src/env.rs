@@ -138,8 +138,8 @@ pub struct Rekeyed {
     pub unopened: usize,
     /// Whether it went through every row on another key. `false` means it
     /// reached its batch limit and rows may be left: run it again, and never
-    /// throw a key away before [`Database::env_key_counts`] stops listing
-    /// it.
+    /// throw a key away before [`Database::env_key_counts`] and
+    /// [`Database::totp_key_counts`] both stop listing it.
     pub complete: bool,
 }
 

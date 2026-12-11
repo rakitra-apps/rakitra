@@ -74,6 +74,10 @@ CREATE TABLE credentials (
 
 CREATE INDEX credentials_key ON credentials (key_id) WHERE key_id IS NOT NULL;
 
+-- Two slots with one code would let it be spent twice.
+CREATE UNIQUE INDEX credentials_recovery_once ON credentials (user_id, value)
+WHERE kind = 'recovery';
+
 -- A sealed TOTP secret is bound to its user: moving a row would make it
 -- unreadable, so a credential keeps its user, kind and slot for life.
 CREATE TRIGGER credentials_stay_put BEFORE UPDATE OF user_id, kind, slot ON credentials

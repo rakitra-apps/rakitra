@@ -2,8 +2,10 @@
 //!
 //! A password is stored as its version 1 hash, a TOTP secret sealed by
 //! `rakitra-crypto` for its user (ADR 0008, amendment 2.1b), and each
-//! recovery code as its SHA-256. Every change is stored in one transaction
-//! with its audit event, which names the user but never a credential.
+//! recovery code as its SHA-256. Every change to an account is stored in
+//! one transaction with its audit event, which names the user but never a
+//! credential; so is spending a recovery code. Taking a TOTP step is part
+//! of a sign-in, which is audited where the sign-in is (step 2.1d).
 //!
 //! A TOTP step and a recovery code are each good once. That is held here,
 //! where it can be: [`Database::use_totp_step`] and
@@ -404,11 +406,13 @@ impl Database {
         .await
     }
 
-    /// Replaces a user's recovery codes with `hashes`.
+    /// Replaces a user's recovery codes with `hashes`, which must all
+    /// differ: one code in two slots could be spent twice.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user, and the errors of writing.
+    /// [`DbError::Invalid`] for two equal hashes, [`DbError::NotFound`] for
+    /// an unknown user, and the errors of writing.
     pub async fn set_recovery_codes(
         &self,
         actor: &Actor,
@@ -417,6 +421,15 @@ impl Database {
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hashes: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
+        let mut distinct = hashes.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if distinct.len() != hashes.len() {
+            return Err(DbError::Invalid {
+                what: "recovery codes",
+                rule: "every code differs",
+            });
+        }
         self.write(move |conn| {
             change(conn, &actor, "user.recovery.set", now, |tx| {
                 let user = find_user(tx, id)?;

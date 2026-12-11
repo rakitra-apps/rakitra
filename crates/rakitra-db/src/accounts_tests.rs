@@ -552,6 +552,27 @@ async fn a_recovery_code_is_spent_once_and_audited_when_spent() {
 }
 
 #[tokio::test]
+async fn one_code_in_two_slots_is_refused() {
+    let f = fixture().await;
+    let (_, mut hashes) = recovery();
+    hashes[5] = hashes[3].clone();
+
+    let twice = f.db.set_recovery_codes(&owner(), f.user.id, &hashes).await;
+
+    assert!(
+        matches!(
+            twice,
+            Err(DbError::Invalid {
+                what: "recovery codes",
+                ..
+            })
+        ),
+        "{twice:?}"
+    );
+    assert!(f.db.recovery_codes(f.user.id).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn new_recovery_codes_replace_every_old_one() {
     let f = fixture().await;
     let (old_shown, old) = recovery();
@@ -729,7 +750,7 @@ async fn a_bad_recovery_slot_and_an_odd_user_id_are_caught() {
 
     tamper(
         &f.db,
-        "INSERT INTO credentials SELECT user_id, kind, 300, value, key_id, last_step, \
+        "INSERT INTO credentials SELECT user_id, kind, 300, randomblob(32), key_id, last_step, \
          serial, created_at FROM credentials WHERE kind = 'recovery' AND slot = 1"
             .into(),
     )

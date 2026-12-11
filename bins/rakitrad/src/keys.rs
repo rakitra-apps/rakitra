@@ -283,13 +283,14 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
 
 /// Refuses to go on when an env var or a TOTP secret is sealed with a key
 /// `keyring` does not hold, or when the active key, held under its id,
-/// opens none of up to three env vars, or of up to three TOTP secrets,
-/// sealed with it (a wrong key file restored, say): such values could never
-/// be opened, and new ones would be sealed with that key. Better found at
-/// start than at deploy or sign-in time. An older key that opens none of
-/// its samples only gets a warning: after a rotation it may seal only
-/// values changed outside Rakitra, and those can be set again only while
-/// rakitrad runs.
+/// opens none of up to three env vars sealed with it (a wrong key file
+/// restored, say): such values could never be opened, and new ones would
+/// be sealed with that key. Better found at start than at deploy time. An
+/// older key that opens none of its samples, and any key that opens none of
+/// its TOTP secrets, only gets a warning: after a rotation a key may seal
+/// only values changed outside Rakitra, those can be set again only while
+/// rakitrad runs, and a user whose TOTP secret does not open still signs
+/// in with a recovery code.
 ///
 /// Returns whether any env var or TOTP secret is sealed with a key other
 /// than the active one, so rotation has work to do.
@@ -348,8 +349,12 @@ pub(crate) async fn check_in_use(
         .map(|id| (ENV_VARS, id))
         .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)));
     for (what, id) in wrong {
+        // A wrong active key would seal new env vars no one could open
+        // again: refuse. A TOTP secret that does not open only stops its
+        // user's codes, and recovery codes still let them in to set it
+        // again, while a refused start would lock everyone out.
         ensure!(
-            id != active,
+            id != active || what == TOTP_SECRETS,
             "master-{id}.key in {} opens none of the {what} sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
             dir.display()
         );
@@ -984,9 +989,8 @@ pub(crate) mod tests {
         add_totp(&both, 2).await;
         let together = check_in_use(&both, &keyring(&[1]), &dir).await.unwrap_err();
         both.close().await.unwrap();
-        let wrong = check_in_use(&database, &Keyring::new([other]).unwrap(), &dir)
-            .await
-            .unwrap_err();
+        let log = rakitra_testkit::log::capture();
+        let wrong = check_in_use(&database, &Keyring::new([other]).unwrap(), &dir).await;
         database.close().await.unwrap();
 
         assert!(
@@ -1003,10 +1007,15 @@ pub(crate) mod tests {
             "{together}"
         );
         assert!(!current.unwrap());
+        // A wrong active key for TOTP secrets only warns: recovery codes
+        // still let their users in.
+        assert!(!wrong.unwrap(), "key 2 is active and nothing is older");
         assert!(
-            wrong.to_string().starts_with("master-2.key in ")
-                && wrong.to_string().contains("opens none of the TOTP secrets"),
-            "{wrong}"
+            log.text()
+                .contains("this key opens none of the secrets sampled for it")
+                && log.text().contains("what=\"TOTP secrets\""),
+            "{}",
+            log.text()
         );
     }
 
