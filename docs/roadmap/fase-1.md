@@ -20,7 +20,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 |---|---|---|---|
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
-| M2 | Autentikasi & API | 5 | 🔄 1/5 |
+| M2 | Autentikasi & API | 5 | 🔄 2/5 |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
@@ -73,10 +73,11 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **2.1c** (#41): `Username`, migrasi `0005` (`users`, `credentials`: hash password, secret TOTP tersegel, hash recovery code, dengan `CHECK` bentuknya), repository dengan audit, sekali pakai lewat *compare-and-set* di SQL, serta pemeriksaan key dan rotasi saat start yang mencakup secret TOTP ([akun](../08-data.md#akun-migrasi-0005)).
   - Keputusan owner (2026-12-11): masalah secret TOTP saat start hanya memberi peringatan, dan user yang terkunci dipulihkan lewat jalur darurat root di 2.4.
   - **2.1d** (#43): `rakitrad::login::sign_in`: respons dan biaya identik untuk user yang ada dan tidak ada (hash dummy), faktor kedua TOTP atau recovery code yang masing-masing hanya sekali pakai, dan audit `user.sign_in`.
-- [ ] **2.2** 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
-  - **2.2a**: `SessionToken` di `rakitra-auth` (256 bit acak, `rks1_` + hex, hash SHA-256 berlabel, token CSRF turunan yang dibandingkan dalam waktu konstan), `SessionId` di `rakitra-core`, failpoint sumber acak, dan fuzz target `auth_input` yang mencakup token sesi.
-  - **2.2b**: migrasi `0006` (`sessions`: hash token, batas absolut, pemakaian terakhir, jendela sudo, paling banyak 16 per user), repository dengan audit, login yang membuka sesi dalam transaksinya, dan pencabutan sesi saat password diganti ([sesi](../08-data.md#sesi-migrasi-0006)).
-- [ ] **2.3** 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya. Wajib terpasang sebelum endpoint login dibuka di 2.5, karena antrean Argon2id di `rakitra-auth` dibatasi secara global (8 pemanggilan) dan bisa dipenuhi banjir login. Selain batas per akun dan per IP, perlu batas global untuk login, supaya banjir dari banyak alamat tidak menghabiskan antrean dan penggantian password oleh admin tetap bisa berjalan.
+- [x] **2.2** ✅ 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
+  - **2.2a** (#44): `SessionToken` di `rakitra-auth` (256 bit acak, `rks1_` + hex, hash SHA-256 berlabel, token CSRF turunan yang dibandingkan dalam waktu konstan), `SessionId` di `rakitra-core`, failpoint sumber acak, dan fuzz target `auth_input` yang mencakup token sesi.
+  - **2.2b** (#45): migrasi `0006` (`sessions`: hash token, batas absolut, pemakaian terakhir, jendela sudo, paling banyak 16 per user), repository dengan audit, login yang membuka sesi dalam transaksinya, dan pencabutan sesi saat password diganti ([sesi](../08-data.md#sesi-migrasi-0006)).
+  - **2.2c**: `rakitrad::session`: sesi dari bearer token atau cookie `__Host-rakitra-session` (tidak boleh keduanya), token CSRF untuk request cookie yang mengubah state, `Set-Cookie` sesi, autentikasi ulang untuk mode sudo, dan penghapusan sesi yang berakhir setiap 24 jam.
+- [ ] **2.3** 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya. Wajib terpasang sebelum endpoint login dibuka di 2.5, karena antrean Argon2id di `rakitra-auth` dibatasi secara global (8 pemanggilan) dan bisa dipenuhi banjir login. Selain batas per akun dan per IP, perlu batas global untuk login, supaya banjir dari banyak alamat tidak menghabiskan antrean dan penggantian password oleh admin tetap bisa berjalan. Autentikasi ulang (`reauth`) memeriksa password juga, jadi ikut dibatasi dengan aturan yang sama.
 - [ ] **2.4** 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root. Jalur darurat itu wajib bisa mereset TOTP dan recovery code seorang user, karena `rakitrad` tetap start walaupun secret TOTP tidak bisa dibuka (2.1c).
 - [ ] **2.5** Endpoint API: auth, users (admin pertama), projects, apps, deployments, domains, env, audit. OpenAPI digenerate, error konsisten, batas ukuran body.
 

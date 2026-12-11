@@ -27,8 +27,9 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0001](0001-monorepo.md) | Satu repository (monorepo), tanpa submodule | Diterima |
 | [0002](0002-ipc-wire-format.md) | Format wire IPC: JSON dengan length prefix | Diterima |
 | [0003](0003-rusqlite.md) | Akses SQLite lewat `rusqlite`, bukan `sqlx` | Diterima |
-| [0004](0004-local-api.md) | API lokal `rakitrad` lewat Unix socket | Diterima |
+| [0004](0004-local-api.md) | API lokal `rakitrad` lewat Unix socket | Diterima; akses socket digantikan oleh [0009](0009-api-authentication.md) |
 | [0005](0005-fuzzing-harness.md) | Kerangka fuzzing: lisensi libFuzzer dan entry point `rakitrad` | Diterima |
 | [0006](0006-system-test-vm.md) | Lingkungan test sistem: VM QEMU dari cloud image resmi | Diterima |
 | [0007](0007-audit-retention.md) | Retensi `audit_log` dan backup pra-migrasi | Diterima |
 | [0008](0008-secret-encryption.md) | Enkripsi secret: format, master key, dan rotasi | Diterima |
+| [0009](0009-api-authentication.md) | Autentikasi dan otorisasi API `rakitrad` | Diterima |

@@ -24,7 +24,9 @@ use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
 use crate::repository::{change, find, one, refuse_if, rows};
-use crate::sessions::{NewSession, Session, SessionTime, find_session, open_session};
+use crate::sessions::{
+    NewSession, Reauthentication, Session, UserAgent, find_session, open_session,
+};
 use crate::workload::{parse, target};
 use crate::{Database, DbError, sql};
 
@@ -437,24 +439,35 @@ impl Database {
         .await
     }
 
-    /// Re-authenticates `session` with `proof` (`user.reauth`): its sudo
-    /// window runs until `sudo_until_unix_ms`, though never past the
-    /// session's end, and never ends sooner than it already did. `false`
-    /// when the proof no longer holds or the session is no longer good at
-    /// `time`; nothing is written then.
+    /// Re-authenticates a session with `proof` (`user.reauth`) and rotates
+    /// it: the session continues under a new id and the token hashing to
+    /// `to.token`, so a copy of the old token taken earlier never gains the
+    /// sudo window. The window runs until `to.sudo_until_unix_ms`, though
+    /// never past the session's end, and never ends sooner than it already
+    /// did. `None` when the proof no longer holds, or the session is no
+    /// longer good at `to.time` or is not `to.user`'s; nothing is written
+    /// then. The caller acts with the returned session from then on: the
+    /// old id is gone, so keeping it in, say, [`Database::revoke_sessions`]
+    /// would revoke this one too.
     ///
     /// # Errors
     ///
-    /// [`DbError::Invalid`] for a window that ends by `time`, before any
-    /// proof is taken, and the errors of writing.
+    /// [`DbError::Invalid`] for a window that ends by `to.time` or by the
+    /// session's start (a clock that went back), before any proof is
+    /// taken, and the errors of writing.
     pub async fn reauth_with(
         &self,
         actor: &Actor,
-        session: SessionId,
         proof: SignInProof,
-        time: SessionTime,
-        sudo_until_unix_ms: i64,
-    ) -> Result<bool, DbError> {
+        to: Reauthentication,
+    ) -> Result<Option<Session>, DbError> {
+        let Reauthentication {
+            user,
+            session,
+            time,
+            sudo_until_unix_ms,
+            token,
+        } = to;
         if sudo_until_unix_ms <= time.now_unix_ms {
             return Err(DbError::Invalid {
                 what: "sudo window",
@@ -464,26 +477,51 @@ impl Database {
         let actor = actor.clone();
         self.write(move |conn| {
             let tx = conn.transaction()?;
-            let now = time.now_unix_ms;
-            let Some(found) = find_session(&tx, session, time)? else {
-                return Ok(false);
+            let found = find_session(&tx, session, time)?;
+            let Some(found) = found.filter(|found| found.user.id == user) else {
+                return Ok(None);
             };
+            let sudo = found
+                .sudo_until_unix_ms
+                .map_or(sudo_until_unix_ms, |open| open.max(sudo_until_unix_ms))
+                .min(found.expires_at_unix_ms);
+            if sudo <= found.created_at_unix_ms {
+                return Err(DbError::Invalid {
+                    what: "sudo window",
+                    rule: "must end after the session began",
+                });
+            }
             // The audit log keeps the database's clock; the session, the
             // caller's.
             let at = now_unix_ms();
             if !take_proof(&tx, &actor, &found.user, proof, at)? {
-                return Ok(false);
+                return Ok(None);
             }
             audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;
-            let at = params![
-                session.to_string(),
-                now,
-                sudo_until_unix_ms,
-                time.idle_timeout_ms
-            ];
-            tx.execute(sql::ELEVATE_SESSION, at)?;
+            let rotated = Session {
+                id: SessionId::generate(),
+                last_seen_at_unix_ms: found.last_seen_at_unix_ms.max(time.now_unix_ms),
+                sudo_until_unix_ms: Some(sudo),
+                ..found
+            };
+            let user = rotated.user.id.to_string();
+            tx.execute(sql::DELETE_SESSION, [session.to_string(), user.clone()])?;
+            tx.execute(
+                sql::INSERT_ROTATED_SESSION,
+                params![
+                    rotated.id.to_string(),
+                    user,
+                    token.as_bytes().as_slice(),
+                    rotated.created_at_unix_ms,
+                    rotated.last_seen_at_unix_ms,
+                    rotated.expires_at_unix_ms,
+                    sudo,
+                    rotated.source,
+                    rotated.user_agent.as_ref().map(UserAgent::as_str),
+                ],
+            )?;
             tx.commit()?;
-            Ok(true)
+            Ok(Some(rotated))
         })
         .await
     }
