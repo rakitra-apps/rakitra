@@ -14,7 +14,6 @@ use support::{app, key, name, totp_secret, user};
 mod support {
     use rakitra_core::{AppId, EnvVarName, UserId};
     use rakitra_crypto::{KeyId, MasterKey};
-    use secrecy::SecretBox;
 
     pub(crate) fn key() -> MasterKey {
         MasterKey::from_bytes(KeyId::new(1).unwrap(), &[7; 32]).unwrap()
@@ -32,8 +31,8 @@ mod support {
         "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e06".parse().unwrap()
     }
 
-    pub(crate) fn totp_secret() -> SecretBox<[u8; 20]> {
-        SecretBox::new(Box::new([7; 20]))
+    pub(crate) fn totp_secret() -> [u8; 20] {
+        [7; 20]
     }
 }
 

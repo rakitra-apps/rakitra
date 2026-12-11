@@ -18,7 +18,7 @@ use rakitra_crypto::{
     CryptoError, KeyId, Keyring, MAX_ENV_VALUE_LEN, MAX_SEALED_LEN, MIN_SEALED_LEN, MasterKey,
     SEALED_TOTP_LEN, TOTP_SECRET_LEN, sealed_key_id,
 };
-use secrecy::{ExposeSecret, SecretBox, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 
 struct Fixture {
     ring: Keyring,
@@ -86,8 +86,7 @@ fuzz_target!(|data: &[u8]| {
     }
     // A secret made of the first 20 bytes seals and opens back.
     if let Some(first) = data.first_chunk::<TOTP_SECRET_LEN>() {
-        let secret = SecretBox::new(Box::new(*first));
-        let sealed = ring.seal_totp(*user, &secret).expect("a secret seals");
+        let sealed = ring.seal_totp(*user, first).expect("a secret seals");
         let again = ring.open_totp(*user, &sealed).expect("a sealed secret opens");
         assert_eq!(again.expose_secret(), first);
     }

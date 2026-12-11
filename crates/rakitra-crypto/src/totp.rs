@@ -24,9 +24,6 @@ pub const TOTP_SECRET_LEN: usize = 20;
 /// The length of a sealed TOTP secret.
 pub const SEALED_TOTP_LEN: usize = HEADER_LEN + NONCE_LEN + TOTP_SECRET_LEN + TAG_LEN;
 
-/// Where the ciphertext starts in a sealed secret.
-const BODY_AT: usize = HEADER_LEN + NONCE_LEN;
-
 impl Keyring {
     /// Seals `secret`, the TOTP secret of `user`, with the active key and a
     /// fresh random nonce.
@@ -38,7 +35,7 @@ impl Keyring {
     pub fn seal_totp(
         &self,
         user: UserId,
-        secret: &SecretBox<[u8; TOTP_SECRET_LEN]>,
+        secret: &[u8; TOTP_SECRET_LEN],
     ) -> Result<Vec<u8>, CryptoError> {
         let (id, cipher) = self.active_cipher(Purpose::Totp);
         let header = header(id);
@@ -48,8 +45,7 @@ impl Keyring {
         // fails while it still holds the secret. Copied straight into the
         // heap, so no copy is left on the stack.
         let mut body = SecretBox::new(Box::new([0_u8; TOTP_SECRET_LEN]));
-        body.expose_secret_mut()
-            .copy_from_slice(secret.expose_secret());
+        body.expose_secret_mut().copy_from_slice(secret);
         let aad = associated_data(header, user);
         let tag = cipher.encrypt_inout_detached(
             &nonce,
@@ -83,18 +79,19 @@ impl Keyring {
         // past it every part has its place.
         let sealed: &[u8; SEALED_TOTP_LEN] =
             sealed.try_into().map_err(|_| CryptoError::Malformed)?;
-        let (id, header, _) = split_header(sealed)?;
-        let part = |at: usize| sealed.get(at).copied().unwrap_or_default();
-        let nonce: [u8; NONCE_LEN] = std::array::from_fn(|at| part(HEADER_LEN.wrapping_add(at)));
-        let tag: [u8; TAG_LEN] =
-            std::array::from_fn(|at| part(BODY_AT.wrapping_add(TOTP_SECRET_LEN).wrapping_add(at)));
-        let cipher = self.cipher(id, Purpose::Totp)?;
-        let aad = associated_data(*header, user);
+        let (id, header, rest) = split_header(sealed)?;
+        // Read in order, nonce, ciphertext and tag, with no offsets to get
+        // wrong; the length above says every part is there.
+        let mut bytes = rest.iter().copied();
+        let nonce: [u8; NONCE_LEN] = std::array::from_fn(|_| bytes.next().unwrap_or_default());
         // Decrypted in place, in a buffer that wipes itself.
         let mut plain = SecretBox::new(Box::new([0_u8; TOTP_SECRET_LEN]));
-        for (at, byte) in plain.expose_secret_mut().iter_mut().enumerate() {
-            *byte = part(BODY_AT.wrapping_add(at));
+        for (slot, byte) in plain.expose_secret_mut().iter_mut().zip(&mut bytes) {
+            *slot = byte;
         }
+        let tag: [u8; TAG_LEN] = std::array::from_fn(|_| bytes.next().unwrap_or_default());
+        let cipher = self.cipher(id, Purpose::Totp)?;
+        let aad = associated_data(*header, user);
         cipher
             .decrypt_inout_detached(
                 &XNonce::from(nonce),
@@ -135,10 +132,6 @@ mod tests {
 
     fn user(text: &str) -> UserId {
         text.parse().unwrap()
-    }
-
-    fn secret() -> SecretBox<[u8; TOTP_SECRET_LEN]> {
-        SecretBox::new(Box::new(*SECRET))
     }
 
     fn ring(ids: &[u32]) -> Keyring {
@@ -185,8 +178,8 @@ mod tests {
     fn a_sealed_secret_opens_back_with_a_fresh_nonce_each_time() {
         let ring = ring(&[1, 2]);
 
-        let one = ring.seal_totp(user(USER), &secret()).unwrap();
-        let two = ring.seal_totp(user(USER), &secret()).unwrap();
+        let one = ring.seal_totp(user(USER), SECRET).unwrap();
+        let two = ring.seal_totp(user(USER), SECRET).unwrap();
 
         assert_ne!(one, two);
         assert_eq!(one.len(), SEALED_TOTP_LEN);
@@ -200,7 +193,7 @@ mod tests {
     #[test]
     fn a_secret_opens_only_for_its_user_and_never_as_an_env_var() {
         let ring = ring(&[1]);
-        let sealed = ring.seal_totp(user(USER), &secret()).unwrap();
+        let sealed = ring.seal_totp(user(USER), SECRET).unwrap();
         let app: AppId = USER.parse().unwrap();
         let name: EnvVarName = "TOTP".parse().unwrap();
 
