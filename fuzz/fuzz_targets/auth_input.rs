@@ -1,8 +1,8 @@
 //! Reads arbitrary bytes as every sign-in input rakitra-auth parses: a
 //! stored password hash, a stored TOTP secret, a typed TOTP code, a typed
-//! recovery code, a session token, and a new password. Nothing panics, and each is accepted
-//! exactly when it has the documented shape. Argon2id is not run: it is
-//! slow by design and its input is any byte string.
+//! recovery code, a session token, and a new password. Nothing panics,
+//! and each is accepted exactly when it has the documented shape. Argon2id
+//! is not run: it is slow by design and its input is any byte string.
 
 #![no_main]
 
@@ -65,7 +65,7 @@ fuzz_target!(|data: &[u8]| {
     }
     // A session token: exactly `rks1_` and 64 lowercase hex digits, and
     // its text is what was read.
-    let token = SessionToken::parse(text);
+    let token = SessionToken::parse(&secret(text));
     assert_eq!(
         token.is_some(),
         text.len() == SESSION_TOKEN_LEN
@@ -74,7 +74,7 @@ fuzz_target!(|data: &[u8]| {
     );
     if let Some(token) = token {
         assert_eq!(token.to_text().expose_secret(), text);
-        assert!(token.csrf_matches(token.csrf().expose_secret()));
+        assert!(token.csrf_matches(&token.csrf()));
     }
     // A new password: the documented rules, written out again, and the
     // same answer however its accents are composed.
