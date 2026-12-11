@@ -129,9 +129,9 @@ fn admitted(peer: std::io::Result<Peer>) -> Option<Peer> {
 }
 
 impl Peer {
-    /// A peer running as `uid`, for tests: outside them a peer comes only
-    /// from the kernel.
-    #[cfg(test)]
+    /// A peer running as `uid`, for tests and the fuzz harness: otherwise
+    /// a peer comes only from the kernel.
+    #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) const fn new(uid: u32) -> Self {
         Self { uid }
     }

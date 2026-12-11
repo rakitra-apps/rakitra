@@ -158,17 +158,19 @@ ops!(
 );
 
 /// A caller's permission for the operation `O`, and the actor to audit it
-/// under.
+/// under. It holds at the time it was given: a service asks for it right
+/// before the work it allows and never keeps it, or sudo mode could run
+/// out while it waits.
 #[derive(Debug)]
 pub struct Authorized<'a, O: Op> {
     actor: &'a Actor,
     operation: PhantomData<O>,
 }
 
-impl<O: Op> Authorized<'_, O> {
+impl<'a, O: Op> Authorized<'a, O> {
     /// The actor the operation is audited under.
     #[must_use]
-    pub fn actor(&self) -> &Actor {
+    pub fn actor(&self) -> &'a Actor {
         self.actor
     }
 }

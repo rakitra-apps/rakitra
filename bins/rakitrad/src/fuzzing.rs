@@ -13,8 +13,8 @@ use crate::{CONNECTION_TIMEOUT, HEADER_TIMEOUT, REQUEST_TIMEOUT};
 
 /// Sends `request` on one connection that is served exactly like one on
 /// the API socket (the same router, limits and deadlines), and returns
-/// every byte of the answer. The peer is this process, which owns both
-/// ends.
+/// every byte of the answer. The peer is always uid 1000, whoever runs
+/// the fuzzer, so an input reaches the same code everywhere.
 ///
 /// # Errors
 ///
@@ -28,7 +28,7 @@ pub async fn answer(database: Database, request: &[u8]) -> io::Result<Vec<u8>> {
     };
     // Kept until the end: a dropped sender would start a shutdown.
     let (_stop, stopping) = watch::channel(false);
-    let peer = Peer::of(&server)?;
+    let peer = Peer::new(1000);
     let serving = tokio::spawn(connection(server, router, peer, deadlines, stopping));
     let (mut read, mut write) = client.into_split();
     // Written and read at once: the server may answer, and close, before it

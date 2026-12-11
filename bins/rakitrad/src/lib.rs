@@ -295,8 +295,9 @@ async fn serve(
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
-    let group = socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))?;
-    socket::prepare_dir(&config.socket_dir, uid, group)?;
+    socket::prepare_dir(&config.socket_dir, uid, || {
+        socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
+    })?;
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
     ready();
