@@ -8,7 +8,7 @@
 //! of a sign-in, which is audited where the sign-in is (step 2.1d).
 //!
 //! A TOTP step and a recovery code are each good once. That is held here,
-//! where it can be: [`Database::use_totp_step`] and
+//! where it can be: [`Database::sign_in_with`] and
 //! [`Database::use_recovery_code`] change a row only if it still allows the
 //! use, so of two sign-ins with one code exactly one gets `true`.
 
@@ -75,7 +75,7 @@ pub struct Totp {
     /// The last step taken, if any: no code for it or an earlier step is
     /// taken again.
     pub last_step: Option<u64>,
-    /// The secret's serial: [`Database::use_totp_step`] takes a step only
+    /// The secret's serial: [`Database::sign_in_with`] takes a step only
     /// while the stored secret is still this one. Rotation keeps it.
     serial: i64,
 }
@@ -316,8 +316,9 @@ impl Database {
     /// Completes a sign-in with `proof` and records it (`user.sign_in`), in
     /// one transaction: a TOTP step or a recovery code is taken only with
     /// the sign-in it opens, never for one that fails afterwards. `false`
-    /// means the proof no longer holds (a step taken, a code spent, the
-    /// user gone): the sign-in fails and nothing is written.
+    /// means the proof no longer holds (TOTP turned on since, for a password
+    /// alone; a step taken; a code spent; the user gone): the sign-in fails
+    /// and nothing is written.
     ///
     /// # Errors
     ///
@@ -348,7 +349,15 @@ impl Database {
                 tx.execute(sql::APPEND_AUDIT, row)
             };
             let held = match proof {
-                SignInProof::Password => true,
+                // TOTP may have been turned on while the password was
+                // checked: then the password alone no longer signs in.
+                SignInProof::Password => one(
+                    &tx,
+                    sql::CREDENTIAL,
+                    params![key, "totp"],
+                    |(_, _, _): (Vec<u8>, Option<i64>, Option<i64>)| Ok(()),
+                )?
+                .is_none(),
                 SignInProof::TotpStep { serial, step } => match i64::try_from(step) {
                     Ok(step) => tx.execute(sql::USE_TOTP_STEP, params![key, step, serial])? == 1,
                     Err(_) => false,
@@ -527,12 +536,20 @@ impl Database {
     /// taken and the stored secret is still the one in `totp`, the one the
     /// code was checked against. `false` means the step was taken already,
     /// the secret was replaced or removed meanwhile, or the step cannot be
-    /// stored: the sign-in fails.
+    /// stored. Only tests take a step on its own: a sign-in takes it with
+    /// [`Database::sign_in_with`], so a step is never spent on a sign-in
+    /// that fails afterwards.
     ///
     /// # Errors
     ///
     /// The errors of writing.
-    pub async fn use_totp_step(&self, id: UserId, totp: &Totp, step: u64) -> Result<bool, DbError> {
+    #[cfg(test)]
+    pub(crate) async fn use_totp_step(
+        &self,
+        id: UserId,
+        totp: &Totp,
+        step: u64,
+    ) -> Result<bool, DbError> {
         // A step is a Unix time over 30: far below i64::MAX. One that is
         // not would lock the secret out for good if stored.
         let Ok(step) = i64::try_from(step) else {

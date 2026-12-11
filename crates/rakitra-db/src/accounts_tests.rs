@@ -347,22 +347,36 @@ async fn a_sign_in_takes_its_proof_and_is_audited_in_one_transaction() {
     ];
 
     let held: Vec<bool> = results.into_iter().map(Result::unwrap).collect();
-    assert_eq!(held, [true, true, false, false, false, true, false, false]);
+    assert_eq!(held, [false, true, false, false, false, true, false, false]);
     let actions: Vec<String> = actions(&f.db, before)
         .await
         .into_iter()
         .map(|(action, _)| action)
         .collect();
-    // Three sign-ins held, one with a recovery code; failed ones wrote nothing.
+    // Two sign-ins held, one with a recovery code; failed ones wrote nothing.
     assert_eq!(
         actions,
-        [
-            "user.sign_in",
-            "user.sign_in",
-            "user.recovery.use",
-            "user.sign_in"
-        ]
+        ["user.sign_in", "user.recovery.use", "user.sign_in"]
     );
+}
+
+#[tokio::test]
+async fn a_password_alone_stops_signing_in_once_totp_is_turned_on() {
+    use crate::SignInProof;
+    let f = fixture().await;
+    let actor = Actor::new("ops", "socket").unwrap();
+
+    let before =
+        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
+            .await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    let after =
+        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
+            .await;
+
+    assert_eq!((before.unwrap(), after.unwrap()), (true, false));
 }
 
 // --- TOTP -------------------------------------------------------------------
