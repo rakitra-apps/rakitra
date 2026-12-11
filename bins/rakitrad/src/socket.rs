@@ -169,14 +169,17 @@ pub(crate) fn own_uid() -> Result<u32> {
 }
 
 /// Checks the path to the socket directory and the directory itself,
-/// creating it (mode `0700`) when it is missing.
+/// creating it (mode `0700`) when it is missing. `group` is the gid of the
+/// group `rakitra`, if there is one: only that group may be given the
+/// socket.
 ///
 /// # Errors
 ///
 /// When a directory on the way is a link, belongs to someone other than
 /// root or `owner`, or can be changed by others; when the socket directory
-/// is not a private directory of `owner`; or when the file system refuses.
-pub(crate) fn prepare_dir(dir: &SocketDir, owner: u32) -> Result<()> {
+/// is not `owner`'s, others may use it, or a group other than `group` may;
+/// or when the file system refuses.
+pub(crate) fn prepare_dir(dir: &SocketDir, owner: u32, group: Option<u32>) -> Result<()> {
     let dir = dir.as_path();
     for ancestor in dir.ancestors().skip(1) {
         let meta = fs::symlink_metadata(ancestor).with_context(failed("reading", ancestor))?;
@@ -190,7 +193,39 @@ pub(crate) fn prepare_dir(dir: &SocketDir, owner: u32) -> Result<()> {
         Err(error) => return Err(error).with_context(failed("creating", dir)),
     }
     let meta = fs::symlink_metadata(dir).with_context(failed("reading", dir))?;
-    check_socket_dir(dir, &meta, owner)
+    check_socket_dir(dir, &meta, owner, group)
+}
+
+/// The group the socket is shared with (ADR 0009).
+pub(crate) const SOCKET_GROUP: &str = "rakitra";
+
+/// The gid of the group `name` in `group_file` (the `/etc/group` format),
+/// or `None` when it has no such group or there is no such file.
+///
+/// # Errors
+///
+/// When the file exists but cannot be read, or the group's gid is not a
+/// number.
+pub(crate) fn group_id(name: &str, group_file: &Path) -> Result<Option<u32>> {
+    let text = match fs::read_to_string(group_file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(failed("reading", group_file)),
+    };
+    let found = text.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some(name)).then(|| fields.nth(1))
+    });
+    let Some(gid) = found else {
+        return Ok(None);
+    };
+    let gid = gid.unwrap_or_default();
+    gid.parse().map(Some).with_context(|| {
+        format!(
+            "the group {name} in {} has no numeric gid",
+            group_file.display()
+        )
+    })
 }
 
 /// A directory above `of` (the socket directory or the key directory)
@@ -218,7 +253,7 @@ pub(crate) fn check_ancestor(path: &Path, meta: &Metadata, owner: u32, of: &str)
 /// The socket directory must be a real directory of rakitrad's that
 /// others cannot use and its group cannot change; a group that may use it
 /// needs the setgid bit, or the socket would not take that group.
-fn check_socket_dir(path: &Path, meta: &Metadata, owner: u32) -> Result<()> {
+fn check_socket_dir(path: &Path, meta: &Metadata, owner: u32, group: Option<u32>) -> Result<()> {
     ensure!(
         meta.file_type().is_dir(),
         "{} is not a directory; links are not followed",
@@ -236,10 +271,23 @@ fn check_socket_dir(path: &Path, meta: &Metadata, owner: u32) -> Result<()> {
         "{} has mode {mode:o}; others may not use it and its group may not change it (2750, or 0700)",
         path.display(),
     );
+    if mode & GROUP == 0 {
+        return Ok(());
+    }
     ensure!(
-        mode & GROUP == 0 || mode & SETGID != 0,
+        mode & SETGID != 0,
         "{} has mode {mode:o}; a group that may use it needs the setgid bit, so the socket takes that group (2750)",
         path.display(),
+    );
+    ensure!(
+        group == Some(meta.gid()),
+        "{} belongs to group {}; only the group {SOCKET_GROUP} may be given the socket{}",
+        path.display(),
+        meta.gid(),
+        group.map_or_else(
+            || format!(", and there is no group {SOCKET_GROUP}"),
+            |gid| format!(" (gid {gid})")
+        ),
     );
     Ok(())
 }
@@ -389,7 +437,7 @@ mod tests {
     fn a_missing_socket_dir_is_created_private() {
         let (_parent, dir) = fixture();
 
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
 
         assert_eq!(mode(dir.as_path()), 0o700);
     }
@@ -401,8 +449,8 @@ mod tests {
         fs::set_permissions(dir.as_path(), Permissions::from_mode(0o700)).unwrap();
         fs::write(dir.as_path().join("keep"), "x").unwrap();
 
-        prepare_dir(&dir, own()).unwrap();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
 
         assert!(dir.as_path().join("keep").exists());
     }
@@ -414,7 +462,7 @@ mod tests {
             fs::create_dir(dir.as_path()).unwrap();
             fs::set_permissions(dir.as_path(), Permissions::from_mode(open)).unwrap();
 
-            let text = message(prepare_dir(&dir, own()));
+            let text = message(prepare_dir(&dir, own(), None));
 
             assert!(
                 text.ends_with(&format!(
@@ -433,7 +481,7 @@ mod tests {
             fs::create_dir(dir.as_path()).unwrap();
             fs::set_permissions(dir.as_path(), Permissions::from_mode(open)).unwrap();
 
-            let text = message(prepare_dir(&dir, own()));
+            let text = message(prepare_dir(&dir, own(), None));
 
             assert!(
                 text.ends_with(&format!(
@@ -444,13 +492,67 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_socket_dir_shared_with_another_group_is_refused() {
+        let (_parent, dir) = fixture();
+        fs::create_dir(dir.as_path()).unwrap();
+        fs::set_permissions(dir.as_path(), Permissions::from_mode(0o2750)).unwrap();
+        let gid = fs::symlink_metadata(dir.as_path()).unwrap().gid();
+        let other = gid.wrapping_add(1);
+
+        let wrong = message(prepare_dir(&dir, own(), Some(other)));
+        let none = message(prepare_dir(&dir, own(), None));
+        // A private directory needs no group at all.
+        fs::set_permissions(dir.as_path(), Permissions::from_mode(0o2700)).unwrap();
+        prepare_dir(&dir, own(), Some(other)).unwrap();
+
+        assert!(
+            wrong.ends_with(&format!(
+                "belongs to group {gid}; only the group rakitra may be given the socket (gid {other})"
+            )),
+            "{wrong}"
+        );
+        assert!(
+            none.ends_with(&format!(
+                "belongs to group {gid}; only the group rakitra may be given the socket, and there is no group rakitra"
+            )),
+            "{none}"
+        );
+    }
+
+    #[test]
+    fn the_group_is_found_by_name_in_a_group_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("group");
+        fs::write(
+            &file,
+            "root:x:0:\nrakitra-old:x:7:\nrakitra:x:998:ops,dev\nbroken\n",
+        )
+        .unwrap();
+
+        assert_eq!(group_id("rakitra", &file).unwrap(), Some(998));
+        assert_eq!(group_id("root", &file).unwrap(), Some(0));
+        assert_eq!(group_id("users", &file).unwrap(), None);
+        assert_eq!(group_id("broken", &file).ok(), None);
+        assert_eq!(
+            group_id("rakitra", &dir.path().join("missing")).unwrap(),
+            None
+        );
+        fs::write(&file, "rakitra:x:nope:\n").unwrap();
+        let text = message(group_id("rakitra", &file));
+        assert!(text.contains("has no numeric gid: invalid digit"), "{text}");
+        let unreadable = message(group_id("rakitra", dir.path()));
+        assert!(unreadable.starts_with("reading "), "{unreadable}");
+    }
+
     #[tokio::test]
     async fn a_shared_socket_dir_with_setgid_is_accepted() {
         for shared in [0o2750, 0o2710, 0o2700] {
             let (_parent, dir) = fixture();
             fs::create_dir(dir.as_path()).unwrap();
             fs::set_permissions(dir.as_path(), Permissions::from_mode(shared)).unwrap();
-            prepare_dir(&dir, own()).unwrap();
+            let group = fs::symlink_metadata(dir.as_path()).unwrap().gid();
+            prepare_dir(&dir, own(), Some(group)).unwrap();
 
             let bound = bind(&dir).unwrap();
 
@@ -472,6 +574,7 @@ mod tests {
             dir.as_path(),
             &fs::symlink_metadata(dir.as_path()).unwrap(),
             stranger(),
+            None,
         );
 
         assert!(message(error).ends_with(&format!(
@@ -489,14 +592,14 @@ mod tests {
         fs::set_permissions(&real, Permissions::from_mode(0o700)).unwrap();
         symlink(&real, dir.as_path()).unwrap();
         assert!(
-            message(prepare_dir(&dir, own()))
+            message(prepare_dir(&dir, own(), None))
                 .ends_with("is not a directory; links are not followed")
         );
 
         let (_parent, dir) = fixture();
         fs::write(dir.as_path(), "").unwrap();
         assert!(
-            message(prepare_dir(&dir, own()))
+            message(prepare_dir(&dir, own(), None))
                 .ends_with("is not a directory; links are not followed")
         );
     }
@@ -510,7 +613,7 @@ mod tests {
         symlink(&real, &link).unwrap();
         let dir = SocketDir::new(&link.join("rakitrad")).unwrap();
 
-        let text = message(prepare_dir(&dir, own()));
+        let text = message(prepare_dir(&dir, own(), None));
 
         assert!(
             text.ends_with(
@@ -525,7 +628,7 @@ mod tests {
     fn an_ancestor_others_may_change_is_refused_unless_sticky() {
         let (parent, dir) = fixture();
         fs::set_permissions(parent.path(), Permissions::from_mode(0o777)).unwrap();
-        let text = message(prepare_dir(&dir, own()));
+        let text = message(prepare_dir(&dir, own(), None));
         assert!(
             text.ends_with("must be changeable by its owner only"),
             "{text}"
@@ -534,11 +637,11 @@ mod tests {
 
         for writable in [0o770, 0o702] {
             fs::set_permissions(parent.path(), Permissions::from_mode(writable)).unwrap();
-            assert!(prepare_dir(&dir, own()).is_err(), "{writable:o}");
+            assert!(prepare_dir(&dir, own(), None).is_err(), "{writable:o}");
         }
 
         fs::set_permissions(parent.path(), Permissions::from_mode(0o1777)).unwrap();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
     }
 
     #[test]
@@ -570,10 +673,10 @@ mod tests {
     fn unreadable_or_uncreatable_paths_are_errors() {
         let (parent, dir) = fixture();
         let missing = SocketDir::new(&parent.path().join("missing/rakitrad")).unwrap();
-        assert!(message(prepare_dir(&missing, own())).starts_with("reading "));
+        assert!(message(prepare_dir(&missing, own(), None)).starts_with("reading "));
 
         fs::set_permissions(parent.path(), Permissions::from_mode(0o500)).unwrap();
-        let text = message(prepare_dir(&dir, own()));
+        let text = message(prepare_dir(&dir, own(), None));
         fs::set_permissions(parent.path(), Permissions::from_mode(0o700)).unwrap();
         assert!(text.starts_with("creating "), "{text}");
     }
@@ -581,7 +684,7 @@ mod tests {
     #[tokio::test]
     async fn bind_creates_a_private_socket_and_close_removes_it() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
 
         let bound = bind(&dir).unwrap();
 
@@ -598,7 +701,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_rakitrad_cannot_take_over_a_live_socket() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
         let first = bind(&dir).unwrap();
 
         let text = message(bind(&dir));
@@ -618,7 +721,7 @@ mod tests {
     #[tokio::test]
     async fn a_socket_left_by_an_earlier_run_is_replaced() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
         let socket = dir.as_path().join(SOCKET_NAME);
         drop(StdListener::bind(&socket).unwrap());
         // Nobody listens on the stale socket.
@@ -633,7 +736,7 @@ mod tests {
     #[tokio::test]
     async fn anything_but_a_socket_at_the_socket_path_is_left_alone() {
         let (parent, dir) = fixture();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
         let socket = dir.as_path().join(SOCKET_NAME);
         let target = parent.path().join("target");
         fs::write(&target, "keep").unwrap();
@@ -651,7 +754,7 @@ mod tests {
     #[tokio::test]
     async fn close_leaves_a_replaced_or_missing_socket_alone() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
         let bound = bind(&dir).unwrap();
         let socket = bound.path().to_owned();
         fs::remove_file(&socket).unwrap();
@@ -676,7 +779,7 @@ mod tests {
     #[tokio::test]
     async fn anything_but_a_regular_file_at_the_lock_path_is_left_alone() {
         let (parent, dir) = fixture();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
         let lock = dir.as_path().join(LOCK_NAME);
         let target = parent.path().join("target");
         fs::write(&target, "keep").unwrap();
@@ -696,7 +799,7 @@ mod tests {
     #[test]
     fn an_unopenable_lock_or_directory_is_an_error() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own()).unwrap();
+        prepare_dir(&dir, own(), None).unwrap();
         let lock = dir.as_path().join(LOCK_NAME);
         fs::write(&lock, "").unwrap();
         fs::set_permissions(&lock, Permissions::from_mode(0o400)).unwrap();

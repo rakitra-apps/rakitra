@@ -13,8 +13,9 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::{Extension, Router};
+use axum::Router;
 use hyper::server::conn::http1;
+use hyper::service::Service as _;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::net::{UnixListener, UnixStream};
@@ -63,12 +64,8 @@ pub(crate) async fn serve(
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    let peer = match Peer::of(&stream) {
-                        Ok(peer) => peer,
-                        Err(error) => {
-                            warn!(%error, "refused a connection: the peer's credentials are unknown");
-                            continue;
-                        }
+                    let Some(peer) = admitted(Peer::of(&stream)) else {
+                        continue;
                     };
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                         warn!(max_connections = settings.max_connections, "too many connections, closing a new one");
@@ -79,9 +76,8 @@ pub(crate) async fn serve(
                         header: settings.header_timeout,
                         connection: settings.connection_timeout,
                     };
-                    let router = router.layer(Extension(peer));
                     connections.spawn(async move {
-                        connection(stream, router, deadlines, stopping).await;
+                        connection(stream, router, peer, deadlines, stopping).await;
                         drop(permit);
                     });
                 }
@@ -116,13 +112,32 @@ pub(crate) async fn serve(
 /// it when the connection was made, so the peer cannot change it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer {
-    /// Its uid.
-    pub uid: u32,
+    uid: u32,
+}
+
+/// The peer the kernel reported, or `None` (logged) when it reported
+/// none: such a connection is closed unanswered, never served under some
+/// uid it might not have.
+fn admitted(peer: std::io::Result<Peer>) -> Option<Peer> {
+    match peer {
+        Ok(peer) => Some(peer),
+        Err(error) => {
+            warn!(%error, "refused a connection: the peer's credentials are unknown");
+            None
+        }
+    }
 }
 
 impl Peer {
+    /// A peer running as `uid`, for tests: outside them a peer comes only
+    /// from the kernel.
+    #[cfg(test)]
+    pub(crate) const fn new(uid: u32) -> Self {
+        Self { uid }
+    }
+
     /// The peer of `stream`.
-    fn of(stream: &UnixStream) -> std::io::Result<Self> {
+    pub(crate) fn of(stream: &UnixStream) -> std::io::Result<Self> {
         Ok(Self {
             uid: stream.peer_cred()?.uid(),
         })
@@ -141,6 +156,24 @@ impl Peer {
     }
 }
 
+/// `router`, handing each request `peer` as an extension, without building
+/// a new router for every connection.
+fn with_peer(
+    router: Router,
+    peer: Peer,
+) -> impl hyper::service::Service<
+    hyper::Request<hyper::body::Incoming>,
+    Response = axum::response::Response,
+    Error = std::convert::Infallible,
+    Future = impl Future<Output = Result<axum::response::Response, std::convert::Infallible>> + Send,
+> {
+    let router = TowerToHyperService::new(router);
+    hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        request.extensions_mut().insert(peer);
+        router.call(request)
+    })
+}
+
 /// The deadlines of one connection.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Deadlines {
@@ -155,6 +188,7 @@ pub(crate) struct Deadlines {
 pub(crate) async fn connection(
     stream: UnixStream,
     router: Router,
+    peer: Peer,
     deadlines: Deadlines,
     mut stopping: watch::Receiver<bool>,
 ) {
@@ -166,7 +200,7 @@ pub(crate) async fn connection(
         // gets the answer. The deadlines bound the wait either way.
         .half_close(true)
         .max_buf_size(MAX_HEAD)
-        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router));
+        .serve_connection(TokioIo::new(stream), with_peer(router, peer));
     tokio::pin!(served);
     let deadline = tokio::time::sleep(deadlines.connection);
     tokio::pin!(deadline);
@@ -376,11 +410,29 @@ pub(crate) mod tests {
 
         let peer = Peer::of(&server).unwrap();
 
-        assert_eq!(peer, Peer { uid: own_uid() });
+        assert_eq!(peer, Peer::new(own_uid()));
         assert_eq!(peer.source(), format!("socket:uid={}", own_uid()));
-        assert!(Peer { uid: 0 }.is_root());
-        assert_eq!(Peer { uid: 0 }.source(), "socket:uid=0");
-        assert!(!Peer { uid: 1000 }.is_root());
+        assert!(Peer::new(0).is_root());
+        assert_eq!(Peer::new(0).source(), "socket:uid=0");
+        assert!(!Peer::new(1000).is_root());
+    }
+
+    #[test]
+    fn a_peer_the_kernel_did_not_report_is_refused_and_logged() {
+        let log = rakitra_testkit::log::capture();
+
+        let unknown = admitted(Err(std::io::Error::from(std::io::ErrorKind::NotConnected)));
+        let known = admitted(Ok(Peer::new(1000)));
+
+        assert_eq!(unknown, None);
+        assert_eq!(known, Some(Peer::new(1000)));
+        assert!(
+            log.text().contains(
+                "refused a connection: the peer's credentials are unknown error=not connected"
+            ),
+            "{}",
+            log.text()
+        );
     }
 
     #[tokio::test]
@@ -388,7 +440,9 @@ pub(crate) mod tests {
         let running = start_with(settings(), |_| {
             Router::new().route(
                 "/peer",
-                axum::routing::get(|Extension(peer): Extension<Peer>| async move { peer.source() }),
+                axum::routing::get(|axum::Extension(peer): axum::Extension<Peer>| async move {
+                    peer.source()
+                }),
             )
         });
 
@@ -437,9 +491,11 @@ pub(crate) mod tests {
             connection: PATIENCE,
         };
 
+        let peer = Peer::of(&server).unwrap();
         let serving = tokio::spawn(connection(
             server,
             crate::api::router(database, PATIENCE),
+            peer,
             deadlines,
             stopping,
         ));
@@ -467,7 +523,8 @@ pub(crate) mod tests {
             connection: Duration::from_secs(3600),
         };
 
-        let serving = tokio::spawn(connection(server, Router::new(), deadlines, stopping));
+        let peer = Peer::of(&server).unwrap();
+        let serving = tokio::spawn(connection(server, Router::new(), peer, deadlines, stopping));
         let mut bytes = Vec::new();
         let read = tokio::time::timeout(PATIENCE, client.read_to_end(&mut bytes)).await;
 

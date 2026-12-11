@@ -1,9 +1,14 @@
 //! Who is asking and what they may do (step 2.4, ADR 0009).
 //!
-//! Every operation of the service layer takes a [`Caller`] and asks
-//! [`Caller::authorize`] before it touches the database, so a handler that
-//! forgets to check cannot skip the check: the [`Actor`] the database
-//! needs to write anything comes only from there.
+//! Every operation of the service layer takes an [`Authorized`] permit for
+//! that very operation, which only [`Caller::authorize`] hands out: a
+//! permit is typed by its operation ([`ops`]), so one for reading cannot be
+//! spent on deleting, and its [`Actor`] is the one the change is audited
+//! under. What this does not stop is code that builds an [`Actor`] itself
+//! ([`Actor::new`] is public in `rakitra-db`, for sign-in and system
+//! actors): the service layer must take its actor from a permit, which
+//! review checks and the authorization matrix of step 2.5 tests endpoint
+//! by endpoint.
 //!
 //! A caller is either a signed-in user, by the session the request
 //! carries, or root on the socket without a session. Root may take only
@@ -13,6 +18,8 @@
 //! has one role, `owner`, which may do everything; sensitive operations
 //! also need sudo mode, a sign-in or re-authentication in the last 10
 //! minutes.
+
+use std::marker::PhantomData;
 
 use axum::http::{HeaderMap, Method};
 use rakitra_db::{Actor, Database, Role};
@@ -103,6 +110,69 @@ impl Operation {
     }
 }
 
+mod sealed {
+    /// Only this module's operation types are [`Op`](super::Op)s.
+    pub trait Sealed {}
+}
+
+/// An [`Operation`] as a type, so a permit for one cannot be spent on
+/// another.
+pub trait Op: sealed::Sealed {
+    /// The operation.
+    const OPERATION: Operation;
+}
+
+macro_rules! ops {
+    ($($name:ident),* $(,)?) => {
+        /// Each [`Operation`](super::Operation) as a type.
+        pub mod ops {
+            $(
+                #[doc = concat!("[`Operation::", stringify!($name), "`](super::Operation::", stringify!($name), ").")]
+                #[derive(Debug, Clone, Copy)]
+                pub struct $name;
+
+                impl super::sealed::Sealed for $name {}
+
+                impl super::Op for $name {
+                    const OPERATION: super::Operation = super::Operation::$name;
+                }
+            )*
+        }
+    };
+}
+
+ops!(
+    Read,
+    Change,
+    DeleteProject,
+    ViewSecret,
+    ManageServers,
+    ManageUsers,
+    ChangeOwnCredentials,
+    ListUsers,
+    ResetPassword,
+    ResetSecondFactor,
+    RevokeSessions,
+    SetPanelMode,
+    CreateFirstOwner,
+);
+
+/// A caller's permission for the operation `O`, and the actor to audit it
+/// under.
+#[derive(Debug)]
+pub struct Authorized<'a, O: Op> {
+    actor: &'a Actor,
+    operation: PhantomData<O>,
+}
+
+impl<O: Op> Authorized<'_, O> {
+    /// The actor the operation is audited under.
+    #[must_use]
+    pub fn actor(&self) -> &Actor {
+        self.actor
+    }
+}
+
 /// Why a caller may not do something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -162,13 +232,23 @@ impl Caller {
         Ok(Self { principal, actor })
     }
 
-    /// The actor to audit `operation` under at `now_unix_ms`, if this
-    /// caller may do it.
+    /// A permit for the operation `O` at `now_unix_ms`, if this caller may
+    /// do it.
     ///
     /// # Errors
     ///
     /// [`Denied`] naming why not.
-    pub fn authorize(&self, operation: Operation, now_unix_ms: i64) -> Result<&Actor, Denied> {
+    pub fn authorize<O: Op>(&self, now_unix_ms: i64) -> Result<Authorized<'_, O>, Denied> {
+        self.check(O::OPERATION, now_unix_ms)
+            .map(|actor| Authorized {
+                actor,
+                operation: PhantomData,
+            })
+    }
+
+    /// The actor to audit `operation` under at `now_unix_ms`, if this
+    /// caller may do it.
+    fn check(&self, operation: Operation, now_unix_ms: i64) -> Result<&Actor, Denied> {
         match &self.principal {
             Principal::Root if operation.emergency() => Ok(&self.actor),
             Principal::Root => Err(Denied::SignInRequired),
@@ -268,7 +348,7 @@ mod tests {
     }
 
     async fn caller(f: &Fixture, uid: u32, headers: &HeaderMap) -> Result<Caller, AuthError> {
-        Caller::of(&f.db, Peer { uid }, &Method::POST, headers, NOW + 1).await
+        Caller::of(&f.db, Peer::new(uid), &Method::POST, headers, NOW + 1).await
     }
 
     #[tokio::test]
@@ -278,7 +358,7 @@ mod tests {
 
         assert!(matches!(root.principal, Principal::Root));
         for operation in ALL {
-            let allowed = root.authorize(operation, NOW + 1);
+            let allowed = root.check(operation, NOW + 1);
             if operation.emergency() {
                 assert_eq!(allowed.unwrap(), &actor("root", "socket:uid=0"));
             } else {
@@ -298,8 +378,8 @@ mod tests {
         let after = NOW + SUDO_WINDOW_MS;
 
         for operation in ALL {
-            let within = user.authorize(operation, after - 1);
-            let past = user.authorize(operation, after);
+            let within = user.check(operation, after - 1);
+            let past = user.check(operation, after);
             if operation == Operation::CreateFirstOwner {
                 assert_eq!(within.unwrap_err(), Denied::Forbidden);
                 assert_eq!(past.unwrap_err(), Denied::Forbidden);
@@ -320,10 +400,10 @@ mod tests {
         let root = caller(&f, 0, &bearer(&f.token)).await.unwrap();
 
         assert!(matches!(root.principal, Principal::User(_)));
-        let allowed = root.authorize(Operation::Read, NOW + 1).unwrap();
-        assert_eq!(allowed, &actor("ops", "socket:uid=0"));
+        let allowed = root.authorize::<ops::Read>(NOW + 1).unwrap();
+        assert_eq!(allowed.actor(), &actor("ops", "socket:uid=0"));
         assert_eq!(
-            root.authorize(Operation::CreateFirstOwner, NOW + 1)
+            root.authorize::<ops::CreateFirstOwner>(NOW + 1)
                 .unwrap_err(),
             Denied::Forbidden
         );
@@ -349,6 +429,34 @@ mod tests {
             matches!(root_wrong, Err(AuthError::Invalid)),
             "{root_wrong:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_permit_is_for_its_own_operation() {
+        let f = fixture().await;
+        let root = caller(&f, 0, &HeaderMap::new()).await.unwrap();
+
+        let reset = root.authorize::<ops::ResetPassword>(NOW + 1).unwrap();
+        let read = root.authorize::<ops::Read>(NOW + 1);
+
+        assert_eq!(reset.actor(), &actor("root", "socket:uid=0"));
+        assert_eq!(read.unwrap_err(), Denied::SignInRequired);
+        let typed = [
+            ops::Read::OPERATION,
+            ops::Change::OPERATION,
+            ops::DeleteProject::OPERATION,
+            ops::ViewSecret::OPERATION,
+            ops::ManageServers::OPERATION,
+            ops::ManageUsers::OPERATION,
+            ops::ChangeOwnCredentials::OPERATION,
+            ops::ListUsers::OPERATION,
+            ops::ResetPassword::OPERATION,
+            ops::ResetSecondFactor::OPERATION,
+            ops::RevokeSessions::OPERATION,
+            ops::SetPanelMode::OPERATION,
+            ops::CreateFirstOwner::OPERATION,
+        ];
+        assert_eq!(typed, ALL);
     }
 
     #[test]

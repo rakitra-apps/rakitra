@@ -65,6 +65,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one connection may stay open in all.
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Where the groups are, for the socket's group (ADR 0009).
+const GROUP_FILE: &str = "/etc/group";
+
 /// How long open connections may still run once shutdown starts.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -292,7 +295,8 @@ async fn serve(
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
-    socket::prepare_dir(&config.socket_dir, uid)?;
+    let group = socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))?;
+    socket::prepare_dir(&config.socket_dir, uid, group)?;
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
     ready();
