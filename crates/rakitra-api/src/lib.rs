@@ -461,16 +461,17 @@ pub fn openapi() -> OpenApi {
                 .build(),
         ))
         .build();
-    if let Some(components) = document.components.as_mut() {
-        components.add_security_scheme(
-            BEARER,
-            SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
-        );
-        components.add_security_scheme(
-            COOKIE,
-            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE))),
-        );
-    }
+    // The derive always gives components, holding the schemas.
+    let mut components = document.components.take().unwrap_or_default();
+    components.add_security_scheme(
+        BEARER,
+        SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+    );
+    components.add_security_scheme(
+        COOKIE,
+        SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE))),
+    );
+    document.components = Some(components);
     let health = operation(
         "health",
         "Whether rakitrad is serving and its database can be read",
