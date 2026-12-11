@@ -45,6 +45,10 @@ CREATE TABLE credentials (
     key_id INTEGER,
     -- The last TOTP step taken; NULL before the first, and for the others.
     last_step INTEGER,
+    -- A TOTP secret's serial, drawn anew each time a secret is set and kept
+    -- when rotation re-seals it: a code checked against one secret takes a
+    -- step only while that secret is stored. NULL for the others.
+    serial INTEGER,
     -- Unix time in milliseconds.
     created_at INTEGER NOT NULL,
     PRIMARY KEY (user_id, kind, slot),
@@ -52,17 +56,18 @@ CREATE TABLE credentials (
         (
             kind = 'password' AND slot = 0
             AND length(value) = 49 AND substr(value, 1, 1) = x'01'
-            AND key_id IS NULL AND last_step IS NULL
+            AND key_id IS NULL AND last_step IS NULL AND serial IS NULL
         ) OR (
             kind = 'totp' AND slot = 0
             AND length(value) = 65 AND substr(value, 1, 1) = x'01'
             AND key_id BETWEEN 1 AND 4294967295
             AND hex(substr(value, 2, 4)) = printf('%08X', key_id)
             AND (last_step IS NULL OR last_step >= 0)
+            AND serial IS NOT NULL
         ) OR (
             kind = 'recovery' AND slot BETWEEN 0 AND 9
             AND length(value) = 32
-            AND key_id IS NULL AND last_step IS NULL
+            AND key_id IS NULL AND last_step IS NULL AND serial IS NULL
         )
     )
 ) STRICT;

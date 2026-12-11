@@ -73,9 +73,9 @@ pub struct Totp {
     /// The last step taken, if any: no code for it or an earlier step is
     /// taken again.
     pub last_step: Option<u64>,
-    /// The sealed bytes read: [`Database::use_totp_step`] takes a step only
-    /// while the stored secret is still this one.
-    sealed: Vec<u8>,
+    /// The secret's serial: [`Database::use_totp_step`] takes a step only
+    /// while the stored secret is still this one. Rotation keeps it.
+    serial: i64,
 }
 
 /// A stored recovery code: its slot and its hash.
@@ -201,17 +201,24 @@ impl Database {
         self.read(|conn| rows(conn, sql::USERS, [], user)).await
     }
 
-    /// Deletes a user and every credential of theirs.
+    /// Deletes a user and every credential of theirs. The last owner stays:
+    /// without one nobody could sign in again.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user, and the errors of writing.
+    /// [`DbError::NotFound`] for an unknown user, [`DbError::InUse`] for the
+    /// last owner, and the errors of writing.
     pub async fn delete_user(&self, actor: &Actor, id: UserId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "user.delete", now, |tx| {
                 let user = find_user(tx, id)?;
                 let key = id.to_string();
+                let last = DbError::InUse {
+                    what: "user",
+                    by: "the last owner",
+                };
+                refuse_if(tx, sql::LAST_OWNER, [&key], last)?;
                 tx.execute(sql::DELETE_CREDENTIALS, [&key])?;
                 tx.execute(sql::DELETE_USER, [&key])?;
                 Ok(((), user_target(&user)))
@@ -349,13 +356,16 @@ impl Database {
                     conn,
                     sql::CREDENTIAL,
                     params![key, "totp"],
-                    |(value, _, step): (Vec<u8>, Option<i64>, Option<i64>)| {
-                        Ok((value, stored_step(step)?))
+                    |(value, serial, step): (Vec<u8>, Option<i64>, Option<i64>)| {
+                        let serial = serial.ok_or(DbError::Corrupt {
+                            what: "TOTP serial",
+                        })?;
+                        Ok((value, serial, stored_step(step)?))
                     },
                 )
             })
             .await?;
-        let Some((sealed, last_step)) = stored else {
+        let Some((sealed, serial, last_step)) = stored else {
             return Ok(None);
         };
         let opened = keyring.open_totp(id, &sealed)?;
@@ -366,7 +376,7 @@ impl Database {
         Ok(Some(Totp {
             secret,
             last_step,
-            sealed,
+            serial,
         }))
     }
 
@@ -385,9 +395,9 @@ impl Database {
         let Ok(step) = i64::try_from(step) else {
             return Ok(false);
         };
-        let sealed = totp.sealed.clone();
+        let serial = totp.serial;
         self.write(move |conn| {
-            let row = params![id.to_string(), step, sealed];
+            let row = params![id.to_string(), step, serial];
             let changed = conn.execute(sql::USE_TOTP_STEP, row)?;
             Ok(changed == 1)
         })

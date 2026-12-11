@@ -170,8 +170,31 @@ async fn a_username_is_taken_once_and_users_are_listed_by_name() {
 }
 
 #[tokio::test]
+async fn the_last_owner_is_never_deleted() {
+    let f = fixture().await;
+
+    let last = f.db.delete_user(&owner(), f.user.id).await;
+
+    assert!(
+        matches!(
+            last,
+            Err(DbError::InUse {
+                what: "user",
+                by: "the last owner"
+            })
+        ),
+        "{last:?}"
+    );
+    assert_eq!(f.db.user(f.user.id).await.unwrap(), f.user);
+}
+
+#[tokio::test]
 async fn deleting_a_user_takes_every_credential_with_it() {
     let f = fixture().await;
+    // Another owner, so this one is not the last.
+    f.db.create_user(&owner(), &name("second"), Role::Owner, &hash())
+        .await
+        .unwrap();
     let (_, hashes) = recovery();
     f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
@@ -319,6 +342,22 @@ async fn a_code_of_a_replaced_secret_takes_no_step() {
 }
 
 #[tokio::test]
+async fn a_rotation_between_reading_and_taking_a_step_does_not_refuse_the_code() {
+    let f = fixture().await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    // A sign-in reads the secret; rotation re-seals it with key 2 meanwhile.
+    let read = read_totp(&f).await;
+    let rotated = f.db.rekey_totp(&ring(&[1, 2])).await.unwrap();
+
+    let taken = f.db.use_totp_step(f.user.id, &read, 12).await.unwrap();
+
+    assert_eq!(rotated.resealed, 1);
+    assert!(taken, "the same secret, sealed anew");
+}
+
+#[tokio::test]
 async fn the_step_that_confirmed_a_secret_counts_as_taken() {
     let f = fixture().await;
 
@@ -425,7 +464,7 @@ async fn a_secret_moved_to_another_user_does_not_open() {
         &f.db,
         format!(
             "INSERT INTO credentials SELECT '{}', kind, slot, value, key_id, last_step, \
-             created_at FROM credentials WHERE kind = 'totp'",
+             serial, created_at FROM credentials WHERE kind = 'totp'",
             other.id
         ),
     )
@@ -442,20 +481,20 @@ async fn the_schema_refuses_credentials_of_the_wrong_shape() {
     let user = f.user.id;
     let statements: [&'static str; 8] = [
         // A password hash of another length or version.
-        "INSERT INTO credentials VALUES (?1, 'password', 1, zeroblob(49), NULL, NULL, 0)",
+        "INSERT INTO credentials VALUES (?1, 'password', 1, zeroblob(49), NULL, NULL, NULL, 0)",
         "UPDATE credentials SET value = zeroblob(49) WHERE user_id = ?1",
         "UPDATE credentials SET value = CAST(x'01' || zeroblob(47) AS BLOB) WHERE user_id = ?1",
         // A TOTP secret whose key id disagrees with its header, or of
         // another length.
         "INSERT INTO credentials VALUES (?1, 'totp', 0, \
-         CAST(x'0100000002' || zeroblob(60) AS BLOB), 1, NULL, 0)",
+         CAST(x'0100000002' || zeroblob(60) AS BLOB), 1, NULL, 1, 0)",
         "INSERT INTO credentials VALUES (?1, 'totp', 0, \
-         CAST(x'0100000001' || zeroblob(59) AS BLOB), 1, NULL, 0)",
+         CAST(x'0100000001' || zeroblob(59) AS BLOB), 1, NULL, 1, 0)",
         // A recovery code past slot 9, or not 32 bytes.
-        "INSERT INTO credentials VALUES (?1, 'recovery', 10, zeroblob(32), NULL, NULL, 0)",
-        "INSERT INTO credentials VALUES (?1, 'recovery', 0, zeroblob(31), NULL, NULL, 0)",
+        "INSERT INTO credentials VALUES (?1, 'recovery', 10, zeroblob(32), NULL, NULL, NULL, 0)",
+        "INSERT INTO credentials VALUES (?1, 'recovery', 0, zeroblob(31), NULL, NULL, NULL, 0)",
         // Another kind.
-        "INSERT INTO credentials VALUES (?1, 'passkey', 0, zeroblob(32), NULL, NULL, 0)",
+        "INSERT INTO credentials VALUES (?1, 'passkey', 0, zeroblob(32), NULL, NULL, NULL, 0)",
     ];
 
     for sql in statements {
@@ -465,7 +504,7 @@ async fn the_schema_refuses_credentials_of_the_wrong_shape() {
         !refused(
             &f.db,
             "INSERT INTO credentials VALUES (?1, 'totp', 0, \
-             CAST(x'0100000001' || zeroblob(60) AS BLOB), 1, NULL, 0)",
+             CAST(x'0100000001' || zeroblob(60) AS BLOB), 1, NULL, 1, 0)",
             user
         )
         .await,
@@ -644,6 +683,12 @@ async fn rows_changed_outside_rakitra_are_reported_as_corrupt() {
     let step = f.db.totp(&ring(&[1]), f.user.id).await;
     tamper(
         &f.db,
+        "UPDATE credentials SET last_step = NULL, serial = NULL WHERE kind = 'totp'".into(),
+    )
+    .await;
+    let serial = f.db.totp(&ring(&[1]), f.user.id).await;
+    tamper(
+        &f.db,
         "UPDATE credentials SET key_id = 0 WHERE kind = 'totp'".into(),
     )
     .await;
@@ -664,6 +709,7 @@ async fn rows_changed_outside_rakitra_are_reported_as_corrupt() {
     let role = f.db.user(f.user.id).await;
 
     assert_eq!(corrupt(step), "TOTP step");
+    assert_eq!(corrupt(serial), "TOTP serial");
     assert_eq!(corrupt(counts), "credential key id");
     assert_eq!(corrupt(password), "password hash");
     assert_eq!(corrupt(codes), "recovery code");
@@ -684,7 +730,7 @@ async fn a_bad_recovery_slot_and_an_odd_user_id_are_caught() {
     tamper(
         &f.db,
         "INSERT INTO credentials SELECT user_id, kind, 300, value, key_id, last_step, \
-         created_at FROM credentials WHERE kind = 'recovery' AND slot = 1"
+         serial, created_at FROM credentials WHERE kind = 'recovery' AND slot = 1"
             .into(),
     )
     .await;
@@ -694,7 +740,7 @@ async fn a_bad_recovery_slot_and_an_odd_user_id_are_caught() {
     tamper(
         &f.db,
         "INSERT INTO credentials SELECT 'not-an-id', kind, slot, value, key_id, last_step, \
-         created_at FROM credentials WHERE kind = 'totp'"
+         serial, created_at FROM credentials WHERE kind = 'totp'"
             .into(),
     )
     .await;

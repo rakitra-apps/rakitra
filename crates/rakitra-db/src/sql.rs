@@ -199,28 +199,32 @@ pub(crate) const DELETE_CREDENTIALS: &str = "DELETE FROM credentials WHERE user_
 
 pub(crate) const DELETE_USER: &str = "DELETE FROM users WHERE id = ?1";
 
+// Whether user ?1 is the only owner left.
+pub(crate) const LAST_OWNER: &str = "SELECT (SELECT role FROM users WHERE id = ?1) = 'owner' \
+     AND (SELECT count(*) FROM users WHERE role = 'owner') = 1";
+
 // Sets a password (?2 = 'password') in slot 0, replacing what was there.
 pub(crate) const SET_CREDENTIAL: &str = "INSERT INTO credentials \
-     (user_id, kind, slot, value, key_id, last_step, created_at) \
-     VALUES (?1, ?2, 0, ?3, ?4, NULL, ?5) \
+     (user_id, kind, slot, value, key_id, last_step, serial, created_at) \
+     VALUES (?1, ?2, 0, ?3, ?4, NULL, NULL, ?5) \
      ON CONFLICT (user_id, kind, slot) DO UPDATE SET \
      value = excluded.value, key_id = excluded.key_id, last_step = NULL, \
      created_at = excluded.created_at";
 
 // Sets a TOTP secret in slot 0, replacing what was there, with ?4 as the
-// step already taken (the one that confirmed it), if any.
+// step already taken (the one that confirmed it), if any, and a new serial.
 pub(crate) const SET_TOTP: &str = "INSERT INTO credentials \
-     (user_id, kind, slot, value, key_id, last_step, created_at) \
-     VALUES (?1, 'totp', 0, ?2, ?3, ?4, ?5) \
+     (user_id, kind, slot, value, key_id, last_step, serial, created_at) \
+     VALUES (?1, 'totp', 0, ?2, ?3, ?4, random(), ?5) \
      ON CONFLICT (user_id, kind, slot) DO UPDATE SET \
      value = excluded.value, key_id = excluded.key_id, last_step = excluded.last_step, \
-     created_at = excluded.created_at";
+     serial = excluded.serial, created_at = excluded.created_at";
 
 pub(crate) const INSERT_RECOVERY: &str = "INSERT INTO credentials \
-     (user_id, kind, slot, value, key_id, last_step, created_at) \
-     VALUES (?1, 'recovery', ?2, ?3, NULL, NULL, ?4)";
+     (user_id, kind, slot, value, key_id, last_step, serial, created_at) \
+     VALUES (?1, 'recovery', ?2, ?3, NULL, NULL, NULL, ?4)";
 
-pub(crate) const CREDENTIAL: &str = "SELECT value, key_id, last_step FROM credentials \
+pub(crate) const CREDENTIAL: &str = "SELECT value, serial, last_step FROM credentials \
      WHERE user_id = ?1 AND kind = ?2 AND slot = 0";
 
 pub(crate) const DELETE_KIND: &str = "DELETE FROM credentials WHERE user_id = ?1 AND kind = ?2";
@@ -229,11 +233,11 @@ pub(crate) const RECOVERY_CODES: &str = "SELECT slot, value FROM credentials \
      WHERE user_id = ?1 AND kind = 'recovery' ORDER BY slot";
 
 // Takes TOTP step ?2 only if it is later than the last one taken and the
-// secret is still ?3, the one the code was checked against: of two sign-ins
-// with one code, only one changes the row, and a code of a secret replaced
-// meanwhile changes none.
+// secret is still serial ?3, the one the code was checked against: of two
+// sign-ins with one code, only one changes the row, and a code of a secret
+// replaced meanwhile changes none. Rotation keeps the serial.
 pub(crate) const USE_TOTP_STEP: &str = "UPDATE credentials SET last_step = ?2 \
-     WHERE user_id = ?1 AND kind = 'totp' AND value = ?3 \
+     WHERE user_id = ?1 AND kind = 'totp' AND serial = ?3 \
      AND (last_step IS NULL OR last_step < ?2)";
 
 // Spends a recovery code: of two sign-ins with one code, only one deletes
@@ -306,6 +310,7 @@ pub(crate) const WRITES: &[&str] = &[
     USER,
     DELETE_CREDENTIALS,
     DELETE_USER,
+    LAST_OWNER,
     SET_CREDENTIAL,
     SET_TOTP,
     INSERT_RECOVERY,
