@@ -25,7 +25,8 @@ use crate::workload::{parse, target};
 use crate::{Database, DbError, sql};
 
 /// The most sessions a user has at once. Signing in once more drops the
-/// one used longest ago.
+/// one used longest ago. Migration 0006's trigger holds the same number; a
+/// test keeps the two equal, and changing it takes a new migration.
 pub const MAX_SESSIONS_PER_USER: usize = 16;
 
 /// A session's last use is written at most once in this many milliseconds,
@@ -86,6 +87,9 @@ pub struct NewSession {
     pub at_unix_ms: i64,
     /// When it ends however much it is used (the absolute timeout).
     pub expires_at_unix_ms: i64,
+    /// The idle timeout the user's other sessions are checked against: the
+    /// ones no longer good go before any good one is dropped for room.
+    pub idle_timeout_ms: i64,
     /// The end of its sudo window, if it opens with one: a fresh sign-in
     /// counts as having just re-authenticated.
     pub sudo_until_unix_ms: Option<i64>,
@@ -186,8 +190,9 @@ pub(crate) fn find_session(
     one(conn, sql::SESSION, at, session)
 }
 
-/// Stores `new` for `user` from `source`, first dropping the sessions used
-/// longest ago so the user keeps at most [`MAX_SESSIONS_PER_USER`].
+/// Stores `new` for `user` from `source`, first dropping the user's sessions
+/// that are no longer good, then those used longest ago, so the user keeps
+/// at most [`MAX_SESSIONS_PER_USER`].
 pub(crate) fn open_session(
     tx: &rusqlite::Connection,
     user: &User,
@@ -201,6 +206,8 @@ pub(crate) fn open_session(
         });
     }
     let key = user.id.to_string();
+    let dead = params![key, new.at_unix_ms, new.idle_timeout_ms];
+    tx.execute(sql::DELETE_DEAD_SESSIONS_OF, dead)?;
     let keep = i64::try_from(MAX_SESSIONS_PER_USER.saturating_sub(1)).unwrap_or(i64::MAX);
     tx.execute(sql::EVICT_SESSIONS, params![key, keep])?;
     let created = Session {
@@ -412,6 +419,7 @@ mod tests {
             token: SessionTokenHash::from_bytes([0; 32]),
             at_unix_ms: 100,
             expires_at_unix_ms: expires,
+            idle_timeout_ms: 1,
             sudo_until_unix_ms: sudo,
             user_agent: None,
         };

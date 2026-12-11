@@ -300,6 +300,10 @@ pub(crate) const INSERT_SESSION: &str = "INSERT INTO sessions \
      (id, user_id, token_hash, created_at, last_seen_at, expires_at, sudo_until, source, \
      user_agent) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7, ?8)";
 
+// User ?1's sessions no longer good at ?2 with an idle timeout of ?3.
+pub(crate) const DELETE_DEAD_SESSIONS_OF: &str = "DELETE FROM sessions \
+     WHERE user_id = ?1 AND (expires_at <= ?2 OR last_seen_at <= ?2 - ?3)";
+
 // Drops user ?1's sessions that last saw use longest ago, keeping ?2.
 pub(crate) const EVICT_SESSIONS: &str = "DELETE FROM sessions WHERE id IN ( \
      SELECT id FROM sessions WHERE user_id = ?1 ORDER BY last_seen_at, id \
@@ -321,8 +325,10 @@ pub(crate) const TOUCH_SESSION: &str = "UPDATE sessions SET last_seen_at = ?2 \
      WHERE id = ?1 AND expires_at > ?2 AND last_seen_at > ?2 - ?3 AND last_seen_at < ?2";
 
 // Opens session ?1's sudo window until ?3, if it is good at ?2 (idle ?4).
+// It never ends an open window sooner.
 pub(crate) const ELEVATE_SESSION: &str = "UPDATE sessions \
-     SET sudo_until = min(?3, expires_at), last_seen_at = max(last_seen_at, ?2) \
+     SET sudo_until = min(max(coalesce(sudo_until, ?3), ?3), expires_at), \
+     last_seen_at = max(last_seen_at, ?2) \
      WHERE id = ?1 AND expires_at > ?2 AND last_seen_at > ?2 - ?4";
 
 pub(crate) const DELETE_SESSION: &str = "DELETE FROM sessions WHERE id = ?1 AND user_id = ?2";
@@ -389,6 +395,7 @@ pub(crate) const WRITES: &[&str] = &[
     USE_RECOVERY,
     REKEY_TOTP,
     INSERT_SESSION,
+    DELETE_DEAD_SESSIONS_OF,
     EVICT_SESSIONS,
     TOUCH_SESSION,
     ELEVATE_SESSION,

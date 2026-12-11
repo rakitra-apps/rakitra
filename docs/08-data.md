@@ -150,13 +150,14 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
 
 - Batas idle dan absolut ditentukan `rakitrad` dan dikirim di setiap pemanggilan (`SessionTime`). Sesi yang sudah lewat batas tidak pernah dikembalikan, walaupun barisnya belum dihapus `purge_sessions`.
 - `last_seen_at` hanya ditulis paling sering sekali per menit (`TOUCH_EVERY_MS`), jadi membaca dengan sesi tidak menulis di setiap request. Nilainya tidak pernah mundur.
-- Paling banyak 16 sesi per user (trigger). Login ke-17 menghapus sesi yang paling lama tidak dipakai, dalam transaksi login itu.
+- Paling banyak 16 sesi per user (trigger, dan test memastikan angkanya sama dengan `MAX_SESSIONS_PER_USER`). Login baru lebih dulu menghapus sesi user itu yang sudah lewat batas. Kalau masih ada 16, sesi yang paling lama tidak dipakai ikut dihapus, dalam transaksi login itu.
 - Sebuah sesi tidak pernah berganti id, user, token, awal, batas absolut, asal, atau `User-Agent` (trigger). Yang boleh berubah hanya pemakaian terakhir (maju) dan jendela sudo.
 - Operasi:
   - `sign_in_with` mengambil bukti login, mencatat `user.sign_in`, dan membuka sesi dalam satu transaksi. Kalau waktunya tidak cocok, tidak ada yang ditulis dan bukti login tidak terpakai.
-  - `reauth_with` mengambil bukti login untuk sesi yang masih berlaku, mencatat `user.reauth`, lalu membuka jendela sudo, paling jauh sampai akhir sesi.
+  - `reauth_with` mengambil bukti login untuk sesi yang masih berlaku, mencatat `user.reauth`, lalu membuka jendela sudo, paling jauh sampai akhir sesi. Jendela yang sudah terbuka tidak pernah diperpendek. Akhir jendela yang tidak setelah sekarang ditolak sebelum bukti login dipakai.
   - `session` (dengan hash token), `sessions` (sesi yang masih berlaku milik seorang user, yang terakhir dipakai lebih dulu), `revoke_session` (`session.revoke`), `revoke_sessions` (semua kecuali satu, `session.revoke_all`), `sign_out` (`user.sign_out`), dan `purge_sessions` (menghapus sesi yang sudah lewat batas, tanpa audit).
-- `set_password` mencabut semua sesi user itu kecuali yang disebut, dan `delete_user` menghapus semua sesinya, masing-masing dalam transaksi yang sama.
+- `set_password`, `set_totp`, `remove_totp`, dan `set_recovery_codes` mencabut semua sesi user itu kecuali yang disebut, dan `delete_user` menghapus semua sesinya, masing-masing dalam transaksi yang sama. Dengan begitu sesi curian tidak bertahan setelah kredensial yang dipakai membukanya diganti.
+- Entri audit memakai jam database, seperti entri lain. Waktu dari pemanggil hanya dipakai untuk kolom sesi.
 
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
 

@@ -55,7 +55,7 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
 - **SSO**: OIDC generik (Google, Microsoft, Keycloak, Authentik, Zitadel…) + GitHub OAuth. Mapping grup ke role.
 - **Sesi**: disimpan server-side di SQLite; cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`; token CSRF; idle & absolute timeout; daftar sesi aktif yang bisa di-revoke.
   - Token sesi berisi 256 bit acak, diberikan ke client sekali dalam bentuk `rks1_` diikuti 64 digit hex: lewat cookie untuk browser, atau sebagai bearer token untuk CLI. Server hanya menyimpan SHA-256 token itu dengan label tersendiri, jadi isi database tidak bisa dipakai sebagai sesi.
-  - Sesi berakhir setelah 30 menit tidak dipakai atau 12 jam setelah login, mana yang lebih dulu. Satu user paling banyak punya 16 sesi; login berikutnya menghapus sesi yang paling lama tidak dipakai. Mengganti password mencabut semua sesi lain milik user itu.
+  - Sesi berakhir setelah 30 menit tidak dipakai atau 12 jam setelah login, mana yang lebih dulu. Satu user paling banyak punya 16 sesi; login berikutnya menghapus sesi yang paling lama tidak dipakai. Mengganti password, TOTP, atau recovery code mencabut semua sesi lain milik user itu.
   - Token CSRF (`rkc1_` + 64 digit hex) diturunkan dari token sesi dengan label lain. Web UI bisa memintanya lagi dengan cookie-nya. Token CSRF tidak membuka token sesi, dan tidak bisa dibuat tanpa token sesi. Token ini dibandingkan dalam waktu konstan.
 - **Brute-force protection**: rate limit + lockout bertahap per akun dan per IP. Respons login gagal sama persis (isi & waktu) untuk user yang ada maupun tidak.
 - **API token**: scoped (per project, read/write), ada masa berlaku, disimpan sebagai hash.

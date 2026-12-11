@@ -62,6 +62,7 @@ fn new_at(start: i64) -> (SessionToken, NewSession) {
         token: token.hash(),
         at_unix_ms: start,
         expires_at_unix_ms: start.saturating_add(12 * HOUR),
+        idle_timeout_ms: IDLE,
         sudo_until_unix_ms: Some(start.saturating_add(10 * 60_000)),
         user_agent: UserAgent::lossy("rakitra-cli/0.1"),
     };
@@ -135,7 +136,7 @@ async fn a_sign_in_opens_a_session_found_by_its_token_only() {
 async fn a_session_with_times_that_do_not_fit_opens_nothing_and_takes_no_proof() {
     let f = fixture().await;
     let (_, hashes) = crate::accounts_tests::recovery();
-    f.db.set_recovery_codes(&owner(), f.user.id, &hashes)
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, None)
         .await
         .unwrap();
     let code = SignInProof::Recovery {
@@ -277,6 +278,38 @@ async fn signing_in_past_the_cap_drops_the_session_used_longest_ago() {
     assert!(find(&f.db, &newest, now).await.is_some());
     // The list starts with the one used last.
     assert_eq!(left[0].created_at_unix_ms, now);
+}
+
+#[tokio::test]
+async fn signing_in_past_the_cap_drops_ended_sessions_before_good_ones() {
+    let f = fixture().await;
+    // One session past its absolute end, though used last of all.
+    let (_, mut short) = new_at(START);
+    short.expires_at_unix_ms = START + 1_000;
+    short.sudo_until_unix_ms = None;
+    let (ended, _) = new_at(START);
+    f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, short)
+        .await
+        .unwrap();
+    let mut tokens = Vec::new();
+    for n in 1..MAX_SESSIONS_PER_USER {
+        tokens.push(
+            open(&f.db, &f.user, START + i64::try_from(n).unwrap())
+                .await
+                .0,
+        );
+    }
+    let now = START + 2_000;
+
+    open(&f.db, &f.user, now).await;
+
+    // Every good session stayed; only the ended one went.
+    for token in &tokens {
+        assert!(find(&f.db, token, now).await.is_some());
+    }
+    let left = f.db.sessions(f.user.id, at(now)).await.unwrap();
+    assert_eq!(left.len(), MAX_SESSIONS_PER_USER);
+    drop(ended);
 }
 
 #[tokio::test]
@@ -426,7 +459,9 @@ async fn purging_deletes_only_sessions_no_longer_good() {
     f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, long)
         .await
         .unwrap();
-    let (kept, _) = open(&f.db, &f.user, START + IDLE).await;
+    // Another user's, so signing in does not clear the first two.
+    let other = add_user(&f.db, "dev").await;
+    let (kept, _) = open(&f.db, &other, START + IDLE).await;
 
     // At START + IDLE the first two idled out; the third is good.
     let gone = f.db.purge_sessions(at(START + IDLE)).await.unwrap();
@@ -528,6 +563,81 @@ async fn reauth_opens_the_sudo_window_up_to_the_session_end() {
     .unwrap();
     let found = find(&f.db, &token, late).await.unwrap();
     assert_eq!(found.sudo_until_unix_ms, Some(START + 12 * HOUR));
+}
+
+#[tokio::test]
+async fn reauth_never_shortens_an_open_window_and_refuses_one_already_over() {
+    let f = fixture().await;
+    let (token, session) = open(&f.db, &f.user, START).await;
+    let (_, hashes) = crate::accounts_tests::recovery();
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(session.id))
+        .await
+        .unwrap();
+    let code = SignInProof::Recovery {
+        slot: 0,
+        hash: *hashes[0].as_bytes(),
+    };
+    let before = actions(&f.db).await.len();
+
+    // The window from signing in ends at START + 10 min.
+    for until in [START + 1, START] {
+        let refused =
+            f.db.reauth_with(&actor(), session.id, code, at(START + 1), until)
+                .await;
+        assert!(
+            matches!(
+                refused,
+                Err(DbError::Invalid {
+                    what: "sudo window",
+                    ..
+                })
+            ),
+            "{until}: {refused:?}"
+        );
+    }
+    assert_eq!(actions(&f.db).await.len(), before);
+    assert_eq!(f.db.recovery_codes(f.user.id).await.unwrap().len(), 10);
+
+    f.db.reauth_with(
+        &actor(),
+        session.id,
+        SignInProof::Password,
+        at(START + 2),
+        START + 3,
+    )
+    .await
+    .unwrap();
+    let found = find(&f.db, &token, START + 2).await.unwrap();
+    assert_eq!(found.sudo_until_unix_ms, Some(START + 600_000));
+}
+
+#[tokio::test]
+async fn a_new_second_factor_revokes_every_other_session() {
+    let f = fixture().await;
+    let ring = crate::accounts_tests::ring(&[1]);
+    let secret = crate::accounts_tests::secret();
+    let (_, hashes) = crate::accounts_tests::recovery();
+    // Opened before TOTP is on: a password alone signs in only until then.
+    let (first, keep) = open(&f.db, &f.user, START).await;
+    let (second, _) = open(&f.db, &f.user, START).await;
+    let (third, _) = open(&f.db, &f.user, START).await;
+
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(keep.id))
+        .await
+        .unwrap();
+    assert!(find(&f.db, &second, START + 1).await.is_none());
+    assert!(find(&f.db, &third, START + 1).await.is_none());
+    assert!(find(&f.db, &first, START + 1).await.is_some());
+
+    let (fourth, _) = open(&f.db, &f.user, START).await;
+    f.db.set_totp(&owner(), &ring, f.user.id, &secret, None, Some(keep.id))
+        .await
+        .unwrap();
+    assert!(find(&f.db, &fourth, START + 1).await.is_none());
+    assert!(find(&f.db, &first, START + 1).await.is_some());
+
+    f.db.remove_totp(&owner(), f.user.id, None).await.unwrap();
+    assert!(find(&f.db, &first, START + 1).await.is_none());
 }
 
 #[tokio::test]
@@ -653,7 +763,7 @@ async fn the_schema_refuses_sessions_of_the_wrong_shape() {
 }
 
 #[tokio::test]
-async fn the_schema_holds_a_token_once_and_at_most_16_sessions_per_user() {
+async fn the_schema_holds_a_token_once_and_the_cap_per_user() {
     let f = fixture().await;
     let first = raw();
     insert(&f.db, f.user.id, first.clone()).await.unwrap();
@@ -668,11 +778,13 @@ async fn the_schema_holds_a_token_once_and_at_most_16_sessions_per_user() {
             .contains("UNIQUE")
     );
 
-    for _ in 1..16 {
+    // The trigger holds the same number as the code.
+    for _ in 1..MAX_SESSIONS_PER_USER {
         insert(&f.db, f.user.id, raw()).await.unwrap();
     }
     let refused = insert(&f.db, f.user.id, raw()).await.unwrap_err();
-    assert!(refused.contains("at most 16 sessions"), "{refused}");
+    let limit = format!("at most {MAX_SESSIONS_PER_USER} sessions");
+    assert!(refused.contains(&limit), "{refused}");
 }
 
 #[tokio::test]

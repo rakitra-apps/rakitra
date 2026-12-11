@@ -164,6 +164,18 @@ fn stored_step(stored: Option<i64>) -> Result<Option<u64>, DbError> {
         .transpose()
 }
 
+/// Revokes every session of user `key` but `keep`, inside `tx`: a stolen
+/// session does not outlive the credential it was opened with.
+fn revoke_others(
+    tx: &rusqlite::Connection,
+    key: &str,
+    keep: Option<SessionId>,
+) -> Result<(), DbError> {
+    let keep = keep.map(|session| session.to_string());
+    tx.execute(sql::DELETE_SESSIONS_OF, params![key, keep])?;
+    Ok(())
+}
+
 /// Appends one audit event inside `tx`.
 fn audit(
     tx: &rusqlite::Connection,
@@ -407,7 +419,9 @@ impl Database {
         let actor = actor.clone();
         self.write(move |conn| {
             let tx = conn.transaction()?;
-            let now = session.at_unix_ms;
+            // The audit log keeps the database's clock, like every other
+            // event; the session keeps the caller's.
+            let now = now_unix_ms();
             let Some(user) = one(&tx, sql::USER, [id.to_string()], user)? else {
                 return Ok(None);
             };
@@ -424,12 +438,14 @@ impl Database {
 
     /// Re-authenticates `session` with `proof` (`user.reauth`): its sudo
     /// window runs until `sudo_until_unix_ms`, though never past the
-    /// session's end. `false` when the proof no longer holds or the session
-    /// is no longer good at `time`; nothing is written then.
+    /// session's end, and never ends sooner than it already did. `false`
+    /// when the proof no longer holds or the session is no longer good at
+    /// `time`; nothing is written then.
     ///
     /// # Errors
     ///
-    /// The errors of writing.
+    /// [`DbError::Invalid`] for a window that ends by `time`, before any
+    /// proof is taken, and the errors of writing.
     pub async fn reauth_with(
         &self,
         actor: &Actor,
@@ -438,6 +454,12 @@ impl Database {
         time: SessionTime,
         sudo_until_unix_ms: i64,
     ) -> Result<bool, DbError> {
+        if sudo_until_unix_ms <= time.now_unix_ms {
+            return Err(DbError::Invalid {
+                what: "sudo window",
+                rule: "must end after now",
+            });
+        }
         let actor = actor.clone();
         self.write(move |conn| {
             let tx = conn.transaction()?;
@@ -448,7 +470,8 @@ impl Database {
             if !take_proof(&tx, &actor, &found.user, proof, now)? {
                 return Ok(false);
             }
-            audit(&tx, &actor, "user.reauth", &user_target(&found.user), now)?;
+            let at = now_unix_ms();
+            audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;
             let at = params![
                 session.to_string(),
                 now,
@@ -509,8 +532,7 @@ impl Database {
                 let user = find_user(tx, id)?;
                 let row = params![id.to_string(), "password", hash, None::<i64>, now];
                 tx.execute(sql::SET_CREDENTIAL, row)?;
-                let keep = keep.map(|session| session.to_string());
-                tx.execute(sql::DELETE_SESSIONS_OF, params![id.to_string(), keep])?;
+                revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
         })
@@ -520,7 +542,8 @@ impl Database {
     /// Sets a user's TOTP secret, sealed with the keyring's active key,
     /// replacing any earlier one. `confirmed` is the step of the code that
     /// confirmed the secret, if one did: it counts as taken, so that code
-    /// cannot be used again to sign in.
+    /// cannot be used again to sign in. Every session of the user's but
+    /// `keep` is revoked in the same transaction.
     ///
     /// # Errors
     ///
@@ -534,6 +557,7 @@ impl Database {
         id: UserId,
         secret: &TotpSecret,
         confirmed: Option<u64>,
+        keep: Option<SessionId>,
     ) -> Result<(), DbError> {
         let confirmed = confirmed
             .map(|step| {
@@ -551,19 +575,26 @@ impl Database {
                 let user = find_user(tx, id)?;
                 let row = params![id.to_string(), sealed, key_id, confirmed, now];
                 tx.execute(sql::SET_TOTP, row)?;
+                revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
         })
         .await
     }
 
-    /// Removes a user's TOTP secret.
+    /// Removes a user's TOTP secret, and revokes every session of theirs
+    /// but `keep`.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user or one without TOTP, and
     /// the errors of writing.
-    pub async fn remove_totp(&self, actor: &Actor, id: UserId) -> Result<(), DbError> {
+    pub async fn remove_totp(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        keep: Option<SessionId>,
+    ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "user.totp.remove", now, |tx| {
@@ -574,6 +605,7 @@ impl Database {
                         what: "TOTP secret",
                     });
                 }
+                revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
         })
@@ -653,7 +685,8 @@ impl Database {
     }
 
     /// Replaces a user's recovery codes with `hashes`, which must all
-    /// differ: one code in two slots could be spent twice.
+    /// differ: one code in two slots could be spent twice. Every session of
+    /// the user's but `keep` is revoked in the same transaction.
     ///
     /// # Errors
     ///
@@ -664,6 +697,7 @@ impl Database {
         actor: &Actor,
         id: UserId,
         hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
+        keep: Option<SessionId>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hashes: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
@@ -684,6 +718,7 @@ impl Database {
                 for (slot, hash) in (0_i64..).zip(&hashes) {
                     tx.execute(sql::INSERT_RECOVERY, params![key, slot, hash, now])?;
                 }
+                revoke_others(tx, &key, keep)?;
                 Ok(((), user_target(&user)))
             })
         })

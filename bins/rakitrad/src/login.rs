@@ -23,7 +23,7 @@ use secrecy::SecretString;
 use tokio::sync::Semaphore;
 use tracing::warn;
 
-use crate::session::{ABSOLUTE_TIMEOUT_MS, SUDO_WINDOW_MS};
+use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
 /// The second factor of a sign-in.
 #[derive(Debug)]
@@ -202,6 +202,7 @@ pub async fn sign_in(
         token: token.hash(),
         at_unix_ms: now,
         expires_at_unix_ms: expires,
+        idle_timeout_ms: IDLE_TIMEOUT_MS,
         sudo_until_unix_ms: Some(sudo),
         user_agent: user_agent.and_then(UserAgent::lossy),
     };
@@ -356,12 +357,12 @@ mod tests {
     async fn enroll(f: &Fixture, ring: &Keyring) -> Vec<String> {
         let actor = Actor::new("owner", "socket").unwrap();
         let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
-        f.db.set_totp(&actor, ring, f.user.id, &totp, None)
+        f.db.set_totp(&actor, ring, f.user.id, &totp, None, None)
             .await
             .unwrap();
         let codes = generate_recovery_codes().unwrap();
         let hashes = std::array::from_fn(|at| codes[at].1.clone());
-        f.db.set_recovery_codes(&actor, f.user.id, &hashes)
+        f.db.set_recovery_codes(&actor, f.user.id, &hashes, None)
             .await
             .unwrap();
         codes

@@ -132,7 +132,7 @@ mod sign_in {
         let keys = Keyring::new([MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap()])
             .unwrap();
         let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
-        db.set_totp(&actor, &keys, user.id, &totp, None)
+        db.set_totp(&actor, &keys, user.id, &totp, None, None)
             .await
             .unwrap();
         let attempt = |name: &'static str, second: Option<SecondFactor>| {
