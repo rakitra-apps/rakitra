@@ -324,7 +324,6 @@ pub(crate) const SESSIONS_OF: &str =
 pub(crate) const TOUCH_SESSION: &str = "UPDATE sessions SET last_seen_at = ?2 \
      WHERE id = ?1 AND expires_at > ?2 AND last_seen_at > ?2 - ?3 AND last_seen_at < ?2";
 
-// Opens session ?1's sudo window until ?3, if it is good at ?2 (idle ?4).
 // A session re-authenticated: the same session under a new id and token.
 pub(crate) const INSERT_ROTATED_SESSION: &str = "INSERT INTO sessions \
      (id, user_id, token_hash, created_at, last_seen_at, expires_at, sudo_until, source, \

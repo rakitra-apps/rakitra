@@ -191,7 +191,8 @@ pub struct Reauth<'a> {
 /// account with TOTP, a second factor, exactly as signing in checks them:
 /// its sudo window then runs [`SUDO_WINDOW_MS`] from now (`user.reauth`).
 /// The session is rotated: it goes on under a new id and token, returned
-/// here to hand to the client, and the old token no longer works.
+/// here to hand to the client and to act with for the rest of the request,
+/// and the old token no longer works.
 ///
 /// # Errors
 ///

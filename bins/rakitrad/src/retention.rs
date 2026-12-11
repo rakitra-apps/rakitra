@@ -84,8 +84,10 @@ async fn purge(database: &Database, retention: AuditRetention) {
 }
 
 /// How long after it ended a session is kept. A session that ended can
-/// never be used again, so this only guards against a clock that ran ahead
-/// at start-up removing sessions that are still good.
+/// never be used again, so this only keeps the purge at start-up from
+/// removing sessions that are still good when the clock ran ahead; such a
+/// clock still makes them look ended to requests and sign-ins until it is
+/// put right.
 const SESSION_GRACE_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Whether an event at `at_unix_ms` is dated further ahead of `now` than
@@ -338,11 +340,6 @@ mod tests {
             1
         );
         assert_eq!(f.database.sessions(users[0].id, then).await.unwrap(), []);
-    }
-
-    #[test]
-    fn sessions_are_kept_a_day_after_they_end() {
-        assert_eq!(SESSION_GRACE_MS, DAY_MS);
     }
 
     #[test]

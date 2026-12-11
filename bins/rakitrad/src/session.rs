@@ -113,13 +113,8 @@ pub async fn authenticate(
         (None, None) => return Err(AuthError::Missing),
     };
     let token = SessionToken::parse(&text).ok_or(AuthError::Invalid)?;
-    // The session first: a client whose session ended learns that, not
-    // that its CSRF token is missing.
-    let session = database
-        .session(token.hash(), time(now_unix_ms))
-        .await
-        .map_err(AuthError::Database)?
-        .ok_or(AuthError::Invalid)?;
+    // The CSRF token before the session: looking the session up records a
+    // use, which a refused request must not do.
     if by_cookie && !safe(method) {
         let mut sent = headers.get_all(CSRF_HEADER).iter();
         let (Some(csrf), None) = (sent.next(), sent.next()) else {
@@ -129,6 +124,11 @@ pub async fn authenticate(
             return Err(AuthError::Csrf);
         }
     }
+    let session = database
+        .session(token.hash(), time(now_unix_ms))
+        .await
+        .map_err(AuthError::Database)?
+        .ok_or(AuthError::Invalid)?;
     Ok(Authenticated {
         session,
         token,
@@ -470,9 +470,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_ended_session_is_reported_before_a_missing_csrf_token() {
+    async fn a_missing_csrf_token_is_refused_before_the_session_is_used() {
         let f = fixture().await;
+        let later = NOW + rakitra_db::TOUCH_EVERY_MS + 1;
 
+        let refused = authenticate(&f.db, &Method::POST, &headers(&[cookie_of(&f)]), later).await;
         let ended = authenticate(
             &f.db,
             &Method::POST,
@@ -481,7 +483,10 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(ended, Err(AuthError::Invalid)), "{ended:?}");
+        assert!(matches!(refused, Err(AuthError::Csrf)), "{refused:?}");
+        assert!(matches!(ended, Err(AuthError::Csrf)), "{ended:?}");
+        let found = f.db.sessions(f.session.user.id, time(later)).await.unwrap();
+        assert_eq!(found, std::slice::from_ref(&f.session));
     }
 
     #[tokio::test]

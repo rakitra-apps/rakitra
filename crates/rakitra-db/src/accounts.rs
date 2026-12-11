@@ -444,12 +444,15 @@ impl Database {
     /// sudo window. The window runs until `sudo_until_unix_ms`, though never
     /// past the session's end, and never ends sooner than it already did.
     /// `None` when the proof no longer holds or the session is no longer
-    /// good at `time`; nothing is written then.
+    /// good at `time`; nothing is written then. The caller acts with the
+    /// returned session from then on: the old id is gone, so keeping it in,
+    /// say, [`Database::revoke_sessions`] would revoke this one too.
     ///
     /// # Errors
     ///
-    /// [`DbError::Invalid`] for a window that ends by `time`, before any
-    /// proof is taken, and the errors of writing.
+    /// [`DbError::Invalid`] for a window that ends by `time` or by the
+    /// session's start (a clock that went back), before any proof is
+    /// taken, and the errors of writing.
     pub async fn reauth_with(
         &self,
         actor: &Actor,
@@ -471,6 +474,16 @@ impl Database {
             let Some(found) = find_session(&tx, session, time)? else {
                 return Ok(None);
             };
+            let sudo = found
+                .sudo_until_unix_ms
+                .map_or(sudo_until_unix_ms, |open| open.max(sudo_until_unix_ms))
+                .min(found.expires_at_unix_ms);
+            if sudo <= found.created_at_unix_ms {
+                return Err(DbError::Invalid {
+                    what: "sudo window",
+                    rule: "must end after the session began",
+                });
+            }
             // The audit log keeps the database's clock; the session, the
             // caller's.
             let at = now_unix_ms();
@@ -478,10 +491,6 @@ impl Database {
                 return Ok(None);
             }
             audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;
-            let sudo = found
-                .sudo_until_unix_ms
-                .map_or(sudo_until_unix_ms, |open| open.max(sudo_until_unix_ms))
-                .min(found.expires_at_unix_ms);
             let rotated = Session {
                 id: SessionId::generate(),
                 last_seen_at_unix_ms: found.last_seen_at_unix_ms.max(time.now_unix_ms),

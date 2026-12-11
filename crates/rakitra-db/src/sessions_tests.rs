@@ -899,3 +899,43 @@ async fn a_session_row_that_does_not_decode_is_corrupt() {
         "{found:?}"
     );
 }
+
+#[tokio::test]
+async fn reauth_with_a_clock_gone_back_before_the_session_is_refused() {
+    let f = fixture().await;
+    let (old, mut new) = new_at(START);
+    new.sudo_until_unix_ms = None;
+    let session =
+        f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, new)
+            .await
+            .unwrap()
+            .unwrap();
+    let before = actions(&f.db).await.len();
+    let now = START - HOUR / 3;
+
+    for until in [START - HOUR / 6, START] {
+        let refused = raise(&f.db, session.id, SignInProof::Password, now, until).await;
+        assert!(
+            matches!(
+                refused,
+                Err(DbError::Invalid {
+                    what: "sudo window",
+                    rule: "must end after the session began",
+                })
+            ),
+            "{until}: {:?}",
+            refused.map(|raised| raised.map(|(_, session)| session))
+        );
+    }
+
+    assert_eq!(actions(&f.db).await.len(), before);
+    assert_eq!(
+        f.db.session(old.hash(), at(START)).await.unwrap(),
+        Some(session.clone())
+    );
+    let (_, raised) = raise(&f.db, session.id, SignInProof::Password, now, START + 1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(raised.sudo_until_unix_ms, Some(START + 1));
+}
