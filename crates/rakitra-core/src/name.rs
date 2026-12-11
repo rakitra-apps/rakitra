@@ -1,4 +1,4 @@
-//! Names of projects, environments and apps.
+//! Names of projects, environments, apps, servers and users.
 //!
 //! A name is what a person types to refer to something. An app's name also
 //! becomes the Linux user `rk-<app>`, its service unit and its directory
@@ -165,6 +165,17 @@ define_name! {
     expecting = "an app name"
 }
 
+define_name! {
+    /// The name a user signs in with.
+    ///
+    /// The same rules as every other name, and at most 32 characters, like
+    /// a Linux user name. It has no `:`, so it is safe as a TOTP account
+    /// label.
+    Username,
+    max = 32,
+    expecting = "a username"
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -241,6 +252,16 @@ mod tests {
         assert_eq!(ProjectName::MAX_LEN, 63);
         assert_eq!(EnvironmentName::MAX_LEN, 63);
         assert_eq!(ServerName::MAX_LEN, 63);
+        assert_eq!(Username::MAX_LEN, 32);
+        assert!("a".repeat(32).parse::<Username>().is_ok());
+        assert_eq!(
+            "a".repeat(33).parse::<Username>(),
+            Err(ParseNameError::TooLong { max: 32 })
+        );
+        assert_eq!(
+            "ops:admin".parse::<Username>(),
+            Err(ParseNameError::InvalidCharacter)
+        );
         // `rk-` and the app name fit a Linux user name.
         assert!("rk-".len().checked_add(AppName::MAX_LEN) <= Some(32));
     }
