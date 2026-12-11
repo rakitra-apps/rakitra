@@ -26,7 +26,8 @@ use zeroize::Zeroizing;
 use crate::AuthError;
 use crate::random::fill_random;
 
-/// The fewest characters (Unicode scalar values) a new password has.
+/// The fewest characters a new password has, counted in NFC and again in
+/// NFKC (see [`NewPassword`]).
 pub const MIN_PASSWORD_LEN: usize = 12;
 
 /// The most bytes a password has in NFKC, the form it is hashed in: plenty
@@ -61,9 +62,10 @@ const P_COST: u32 = 1;
 
 /// A new password, checked: at most 4096 bytes as typed; no unassigned,
 /// private-use or control (`Cc`) character and no more than 30 combining
-/// marks in a row; at least [`MIN_PASSWORD_LEN`] characters counted in NFC,
-/// so that neither decomposed accents nor compatibility characters (U+FDFA
-/// is 18 characters in NFKC) change the count; and at most
+/// marks in a row; at least [`MIN_PASSWORD_LEN`] characters both in NFC and
+/// in NFKC, so that neither decomposed accents nor compatibility characters
+/// (U+FDFA is 18 characters in NFKC, halfwidth ｶﾞ is one) change the count;
+/// and at most
 /// [`MAX_PASSWORD_LEN`] bytes in NFKC, the form it is stored and checked
 /// in, so the same password typed on two systems that compose accents
 /// differently still matches. No other rule: length is what makes a
@@ -96,7 +98,11 @@ impl NewPassword {
         let normal = nfkc(text).ok_or(AuthError::PasswordTooLong {
             max: MAX_PASSWORD_LEN,
         })?;
-        if text.nfc().count() < MIN_PASSWORD_LEN {
+        // Counted both ways: NFKC can grow a character (U+FDFA is 18) or
+        // join two (halfwidth ｶ and ﾞ are one ガ), and neither may bring a
+        // password under the minimum.
+        let short = |count: usize| count < MIN_PASSWORD_LEN;
+        if short(text.nfc().count()) || short(normal.expose_secret().chars().count()) {
             return Err(AuthError::PasswordTooShort {
                 min: MIN_PASSWORD_LEN,
             });
@@ -435,6 +441,17 @@ mod tests {
         }
         // Twelve of them are.
         assert!(NewPassword::new(&secret(&"\u{fb01}".repeat(12))).is_ok());
+        // Halfwidth ｶﾞ is two characters in NFC but one ガ in NFKC: six of
+        // them are a 6-character password, whichever way it is typed.
+        for six in ["\u{ff76}\u{ff9e}".repeat(6), "\u{30ac}".repeat(6)] {
+            assert!(
+                matches!(
+                    NewPassword::new(&secret(&six)),
+                    Err(AuthError::PasswordTooShort { min: 12 })
+                ),
+                "{six:?}"
+            );
+        }
     }
 
     #[test]

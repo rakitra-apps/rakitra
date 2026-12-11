@@ -79,6 +79,7 @@ fuzz_target!(|data: &[u8]| {
         let normal: String = text.nfkc().collect();
         assert!(text.len() <= 4096 && normal.len() <= MAX_PASSWORD_LEN);
         assert!(text.nfc().count() >= MIN_PASSWORD_LEN);
+        assert!(normal.chars().count() >= MIN_PASSWORD_LEN);
         assert!(text.chars().all(|c| is_public_assigned(c) && !c.is_control()));
     }
     if text.len() <= 4096 {
