@@ -2,6 +2,16 @@
 
 Setiap perubahan, sekecil apa pun, melewati tiga lapis: **gate otomatis → review mandiri → persetujuan owner**. Kode yang menyentuh area sensitif mendapat satu lapis tambahan: review independen.
 
+## Urutan kerja
+
+Gate penuh dan review adalah langkah yang paling mahal, jadi keduanya dijalankan sesedikit mungkin dan dengan urutan ini:
+
+1. **Selama bekerja**: `just quick`, yaitu format, lalu clippy dan test untuk package yang berubah sejak `develop` (atau yang disebut, mis. `just quick rakitra-db`). Untuk satu test cukup `cargo test -p <crate> <nama>`. Setiap commit lolos `just quick` ([aturan commit](gitflow.md#commit)).
+2. **Review**, setelah implementasi, test, dan dokumen lengkap: review mandiri, lalu review independen untuk kode sensitif. Semua temuan 🔴 dan 🟡 diperbaiki sekaligus, dalam satu putaran.
+3. **Review ulang** hanya bila ada perbaikan 🔴, dan hanya atas diff perbaikannya (`<commit yang di-review>..HEAD`). Paling banyak dua putaran review per branch. Kalau putaran kedua masih menemukan 🔴, pekerjaan berhenti dan dilaporkan ke owner. Temuan 🟢 dan 💡 dicatat di laporan dan tidak memicu putaran baru.
+4. **Gate penuh** sekali, setelah review selesai: `just check` pada commit terakhir, ditambah `just fuzz-all` bila berlaku ([gitflow](gitflow.md#alur-feature--bugfix)). Gate tidak dijalankan bersamaan dengan review, karena perbaikan dari review hampir selalu membuat hasilnya terbuang.
+5. **Kalau gate gagal**: perbaiki, ulangi hanya gate yang gagal (mis. `just coverage` atau `just mutants`) sampai hijau, lalu `just check` sekali lagi pada commit terakhir. Perbaikan sesudah gate penuh tidak memicu review baru, kecuali mengubah perilaku kode sensitif. Dalam hal itu, review ulang atas diff perbaikannya dihitung sebagai salah satu dari dua putaran di atas.
+
 ## 1. Gate otomatis (CI)
 
 PR tidak bisa di-merge kalau salah satu gagal. Untuk PR ke `develop`, gate ini dijalankan di lokal dengan `just check`; CI GitHub hanya menjalankannya untuk PR ke `main` ([alasannya](gitflow.md#ci-hanya-untuk-main)).
@@ -72,7 +82,7 @@ Sebelum meminta persetujuan, penulis (biasanya Claude Code) me-review diff-nya s
 
 Wajib untuk PR yang menyentuh: `rakitra-helper`, `rakitra-run`, `rakitra-auth`, `rakitra-crypto`, `rakitra-ipc`, parser dan TLS di `rakitra-proxy`, `rakitra-wg`, join/mTLS multi-server, installer, migrasi database, aturan firewall, atau sandbox.
 
-Review dijalankan dalam konteks yang bersih (sub-agent baru atau `/code-review` dan `/security-review`), bukan oleh sesi yang menulis kodenya, agar tidak bias. Temuannya ditambahkan ke PR dan semua temuan 🔴 diperbaiki sebelum lanjut.
+Review dijalankan dalam konteks yang bersih (sub-agent baru atau `/code-review` dan `/security-review`), bukan oleh sesi yang menulis kodenya, agar tidak bias. Temuannya ditambahkan ke PR dan semua temuan 🔴 diperbaiki sebelum lanjut. Kapan review diulang dan seberapa luas mengikuti [urutan kerja](#urutan-kerja).
 
 ## 4. Persetujuan owner
 
