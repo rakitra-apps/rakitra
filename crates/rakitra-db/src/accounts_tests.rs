@@ -4,17 +4,19 @@
 
 use std::sync::OnceLock;
 
-use rakitra_auth::{NewPassword, PasswordHash, RecoveryHash, TotpSecret, generate_recovery_codes};
+use rakitra_auth::{
+    NewPassword, PasswordHash, RecoveryHash, SessionToken, TotpSecret, generate_recovery_codes,
+};
 use rakitra_core::{UserId, Username};
 use rakitra_crypto::{KeyId, Keyring, MasterKey};
 use rusqlite::params;
 use secrecy::SecretString;
 
-use crate::{Actor, AuditEvent, Database, DbError, Role, User};
+use crate::{Actor, AuditEvent, Database, DbError, NewSession, Role, User};
 
 /// A password hash made once: Argon2id is slow, and the tests need only
 /// one to verify.
-fn hash() -> PasswordHash {
+pub(crate) fn hash() -> PasswordHash {
     static HASH: OnceLock<PasswordHash> = OnceLock::new();
     HASH.get_or_init(|| {
         let password = SecretString::from("correct horse battery".to_owned());
@@ -64,11 +66,35 @@ fn secret() -> TotpSecret {
     TotpSecret::from_bytes(b"12345678901234567890").unwrap()
 }
 
-fn recovery() -> ([String; 10], [RecoveryHash; 10]) {
+pub(crate) fn recovery() -> ([String; 10], [RecoveryHash; 10]) {
     let codes = generate_recovery_codes().unwrap();
     let shown = std::array::from_fn(|at| codes[at].0.expose_secret().to_owned());
     let hashes = std::array::from_fn(|at| codes[at].1.clone());
     (shown, hashes)
+}
+
+/// A session that opens now and lasts an hour.
+fn fresh() -> NewSession {
+    let now = crate::database::now_unix_ms();
+    NewSession {
+        token: SessionToken::generate().unwrap().hash(),
+        at_unix_ms: now,
+        expires_at_unix_ms: now.saturating_add(3_600_000),
+        sudo_until_unix_ms: None,
+        user_agent: None,
+    }
+}
+
+/// Whether a sign-in with `proof` holds, opening a fresh session.
+async fn held(
+    db: &Database,
+    actor: &Actor,
+    id: UserId,
+    proof: crate::SignInProof,
+) -> Result<bool, DbError> {
+    db.sign_in_with(actor, id, proof, fresh())
+        .await
+        .map(|session| session.is_some())
 }
 
 async fn events(db: &Database) -> Vec<AuditEvent> {
@@ -224,7 +250,7 @@ async fn an_unknown_user_is_not_found_and_nothing_is_written() {
 
     let cases = [
         not_found(f.db.user(ghost).await),
-        not_found(f.db.set_password(&owner(), ghost, &hash()).await),
+        not_found(f.db.set_password(&owner(), ghost, &hash(), None).await),
         not_found(
             f.db.set_totp(&owner(), &ring(&[1]), ghost, &secret(), None)
                 .await,
@@ -251,7 +277,7 @@ async fn a_new_password_replaces_the_old_and_is_audited() {
     let f = fixture().await;
     let other = PasswordHash::dummy();
 
-    f.db.set_password(&owner(), f.user.id, &other)
+    f.db.set_password(&owner(), f.user.id, &other, None)
         .await
         .unwrap();
 
@@ -326,12 +352,12 @@ async fn a_sign_in_takes_its_proof_and_is_audited_in_one_transaction() {
     };
 
     let results = [
-        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
-            .await,
-        f.db.sign_in_with(&actor, f.user.id, step(9)).await,
-        f.db.sign_in_with(&actor, f.user.id, step(9)).await,
-        f.db.sign_in_with(&actor, f.user.id, step(u64::MAX)).await,
-        f.db.sign_in_with(
+        held(&f.db, &actor, f.user.id, SignInProof::Password).await,
+        held(&f.db, &actor, f.user.id, step(9)).await,
+        held(&f.db, &actor, f.user.id, step(9)).await,
+        held(&f.db, &actor, f.user.id, step(u64::MAX)).await,
+        held(
+            &f.db,
             &actor,
             f.user.id,
             SignInProof::TotpStep {
@@ -340,10 +366,9 @@ async fn a_sign_in_takes_its_proof_and_is_audited_in_one_transaction() {
             },
         )
         .await,
-        f.db.sign_in_with(&actor, f.user.id, code(4)).await,
-        f.db.sign_in_with(&actor, f.user.id, code(4)).await,
-        f.db.sign_in_with(&actor, UserId::generate(), SignInProof::Password)
-            .await,
+        held(&f.db, &actor, f.user.id, code(4)).await,
+        held(&f.db, &actor, f.user.id, code(4)).await,
+        held(&f.db, &actor, UserId::generate(), SignInProof::Password).await,
     ];
 
     let held: Vec<bool> = results.into_iter().map(Result::unwrap).collect();
@@ -366,15 +391,11 @@ async fn a_password_alone_stops_signing_in_once_totp_is_turned_on() {
     let f = fixture().await;
     let actor = Actor::new("ops", "socket").unwrap();
 
-    let before =
-        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
-            .await;
+    let before = held(&f.db, &actor, f.user.id, SignInProof::Password).await;
     f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
-    let after =
-        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
-            .await;
+    let after = held(&f.db, &actor, f.user.id, SignInProof::Password).await;
 
     assert_eq!((before.unwrap(), after.unwrap()), (true, false));
 }

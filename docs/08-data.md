@@ -134,6 +134,30 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
   Dari dua login dengan kode yang sama, tepat satu yang mendapat `true`.
 - Rotasi key mencakup secret TOTP. `totp_key_counts`, `totp_keys_that_fail`, dan `rekey_totp` bekerja seperti versi env var-nya: batch berisi 100 baris dengan cursor, entri audit `user.totp.rekey`, dan baris yang tidak bisa dibuka dilewati. `rakitrad` memeriksa dan merotasi keduanya saat start.
 
+### Sesi (migrasi 0006)
+
+`sessions` menyimpan sesi login di server ([04-security](04-security.md#autentikasi-web-ui--api)). Satu baris per sesi, dan mencabut sesi berarti menghapus barisnya.
+
+| Kolom | Aturan |
+|---|---|
+| `id` | UUIDv7 (`SessionId`), untuk menampilkan dan mencabut sesi. Bukan rahasia. |
+| `user_id` | Pemilik sesi, `RESTRICT`. |
+| `token_hash` | SHA-256 berlabel dari token sesi, tepat 32 byte, unik. Token itu sendiri tidak pernah disimpan. |
+| `created_at`, `last_seen_at`, `expires_at` | Milidetik Unix. Sesi berlaku selama sekarang sebelum `expires_at` (batas absolut) dan pemakaian terakhirnya masih dalam batas idle. |
+| `sudo_until` | Akhir jendela sudo, atau kosong. Kalau ada, harus setelah awal sesi dan tidak melewati `expires_at`. |
+| `source` | Asal login, 1–256 byte, seperti di audit. |
+| `user_agent` | `User-Agent` client, ASCII yang bisa dicetak saja, 1–256 byte, atau kosong. Karakter lain diganti `?`. |
+
+- Batas idle dan absolut ditentukan `rakitrad` dan dikirim di setiap pemanggilan (`SessionTime`). Sesi yang sudah lewat batas tidak pernah dikembalikan, walaupun barisnya belum dihapus `purge_sessions`.
+- `last_seen_at` hanya ditulis paling sering sekali per menit (`TOUCH_EVERY_MS`), jadi membaca dengan sesi tidak menulis di setiap request. Nilainya tidak pernah mundur.
+- Paling banyak 16 sesi per user (trigger). Login ke-17 menghapus sesi yang paling lama tidak dipakai, dalam transaksi login itu.
+- Sebuah sesi tidak pernah berganti id, user, token, awal, batas absolut, asal, atau `User-Agent` (trigger). Yang boleh berubah hanya pemakaian terakhir (maju) dan jendela sudo.
+- Operasi:
+  - `sign_in_with` mengambil bukti login, mencatat `user.sign_in`, dan membuka sesi dalam satu transaksi. Kalau waktunya tidak cocok, tidak ada yang ditulis dan bukti login tidak terpakai.
+  - `reauth_with` mengambil bukti login untuk sesi yang masih berlaku, mencatat `user.reauth`, lalu membuka jendela sudo, paling jauh sampai akhir sesi.
+  - `session` (dengan hash token), `sessions` (sesi yang masih berlaku milik seorang user, yang terakhir dipakai lebih dulu), `revoke_session` (`session.revoke`), `revoke_sessions` (semua kecuali satu, `session.revoke_all`), `sign_out` (`user.sign_out`), dan `purge_sessions` (menghapus sesi yang sudah lewat batas, tanpa audit).
+- `set_password` mencabut semua sesi user itu kecuali yang disebut, dan `delete_user` menghapus semua sesinya, masing-masing dalam transaksi yang sama.
+
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
 
 ## Backup
