@@ -15,6 +15,7 @@
 //! entry, and the group bits then show the ACL mask. Anything else stops
 //! the start: a key that might be wrong is worse than no start.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -330,7 +331,7 @@ pub(crate) async fn check_in_use(
         for (id, count) in counts {
             if keyring.ids().all(|held| held != *id) {
                 let (fatal, sealed) = missing.entry(*id).or_default();
-                *fatal |= *what == ENV_VARS || *id > active;
+                *fatal |= *what == ENV_VARS || id.cmp(&active) == Ordering::Greater;
                 sealed.push(format!("{count} {what}"));
             }
         }

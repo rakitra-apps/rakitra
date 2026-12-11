@@ -701,6 +701,39 @@ async fn rotation_passes_a_secret_it_cannot_open_and_the_wrong_key_is_found() {
     );
 }
 
+#[tokio::test]
+async fn one_secret_that_opens_clears_its_key() {
+    let f = fixture().await;
+    let other =
+        f.db.create_user(&owner(), &name("other"), Role::Owner, &hash())
+            .await
+            .unwrap();
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    f.db.set_totp(&owner(), &ring(&[1]), other.id, &secret(), None)
+        .await
+        .unwrap();
+    // The first sample, by rowid, no longer opens; the second still does.
+    tamper(
+        &f.db,
+        format!(
+            "UPDATE credentials SET value = CAST(substr(value, 1, 44) \
+                 || CASE WHEN substr(value, 45, 1) = x'00' THEN x'01' ELSE x'00' END \
+                 || substr(value, 46) AS BLOB) \
+             WHERE kind = 'totp' AND user_id = '{}'",
+            f.user.id
+        ),
+    )
+    .await;
+
+    assert_eq!(f.db.totp_keys_that_fail(&ring(&[1])).await.unwrap(), []);
+    assert!(matches!(
+        f.db.totp(&ring(&[1]), f.user.id).await,
+        Err(DbError::Crypto(_))
+    ));
+}
+
 // --- Rows changed outside Rakitra -------------------------------------------
 
 #[tokio::test]
