@@ -6,6 +6,7 @@
 - **Disetujui oleh**: owner, 2026-12-11, termasuk keenam dependensi langsung dan angka default (64 KiB, 256 variabel per app, `RESTRICT`)
 - **Amandemen**: disetujui owner, 2026-12-11, setelah langkah 1.4a dibangun (PR #34). Lihat [Amandemen 2026-12-11](#amandemen-2026-12-11).
 - **Amandemen kedua**: disetujui owner, 2026-12-11, setelah langkah 1.4c dibangun (PR #37). Lihat [Amandemen 1.4c](#amandemen-14c).
+- **Amandemen ketiga**: disetujui owner, 2026-12-11, dalam rencana langkah 2.1 (secret TOTP disegel `rakitra-crypto`). Lihat [Amandemen 2.1b](#amandemen-21b).
 
 ## Konteks
 
@@ -162,3 +163,13 @@ Review independen langkah 1.4c (PR #37) menghasilkan aturan yang lebih rinci dar
 2. **Mode file key.** Hanya 0400 atau 0600. Pengecualiannya file root:root bermode 0440 di direktori credential systemd (tepat di bawah `/run/credentials/`). Di tmpfs, systemd memberi `rakitrad` akses baca lewat ACL, dan bit grup menunjukkan *mask* ACL itu.
 3. **Alasan ketiga untuk menolak start: key aktif yang salah.** Untuk setiap key yang dipakai, sampai 3 env var dibuka saat start. Kalau key aktif tidak membuka satu pun, `rakitrad` menolak start, karena nilai baru akan disegel dengan key itu. Kalau key lama yang tidak membuka satu pun, `rakitrad` hanya memberi peringatan. Setelah rotasi, key lama bisa saja hanya menyegel nilai yang rusak, dan nilai itu hanya bisa di-set ulang selama `rakitrad` berjalan.
 4. **Rotasi tidak pernah tertahan oleh satu baris.** Baris yang tidak bisa dibuka atau di-decode dilewati, tetap memakai key lamanya, dan dihitung serta dicatat di log. Batch berjalan dengan cursor `(app_id, name)`. Rotasi hanya dijalankan kalau ada env var di key lama. Rotasi yang terpotong karena shutdown dicatat dengan peringatan.
+
+## Amandemen 2.1b
+
+Secret TOTP (langkah 2.1) harus bisa dibaca lagi untuk memverifikasi kode, jadi disimpan tersegel seperti env var. Owner memilih cara ini pada 2026-12-11. Bagian ini menambah tujuan kedua untuk master key, tanpa mengubah format atau aturan env var.
+
+1. **Key tersendiri.** Key untuk secret TOTP diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra totp v1`. Key env var (`info` `rakitra env-var v1`) tidak pernah dipakai untuk TOTP, dan sebaliknya.
+2. **Format yang sama, ukuran tetap.** Format versi 1 dipakai apa adanya: `0x01 ‖ key id ‖ nonce 24 byte ‖ ciphertext ‖ tag 16 byte`. Secret TOTP selalu 20 byte, jadi nilai tersegelnya tepat 65 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
+3. **Terikat ke user.** Associated data-nya `header ‖ "rakitra totp v1" ‖ 0x00 ‖ user id`. Secret yang dipindah ke user lain, atau dibaca sebagai env var, tidak terbuka (`Tampered`).
+4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel, seperti `env_vars`. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup secret TOTP juga (diterapkan di 2.1c, bersama tabel `credentials`).
+

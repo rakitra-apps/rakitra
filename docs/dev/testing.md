@@ -74,13 +74,13 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 |---|---|
 | `ipc_envelope`, `ipc_frame` | payload dan aliran frame IPC |
 | `helper_request` | request ke `rakitra-helper` (hanya allowlist yang lolos) |
-| `core_id` | semua ID domain (`RequestId`, `AuditEventId`, `ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`) |
+| `core_id` | semua ID domain (`RequestId`, `AuditEventId`, `ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`, `UserId`) |
 | `core_domain` | nilai domain: nama, hostname, wildcard, domain app, port, path di dalam rilis, nama env var, memori, CPU ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)) |
 | `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
 | `api_answer` | jawaban API, seperti dibaca client |
 | `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |
 | `auth_input` | byte apa pun sebagai hash password dan secret TOTP yang tersimpan, kode TOTP dan recovery code yang diketik, dan password baru: diterima tepat bila bentuknya sesuai, tanpa panic |
-| `crypto_env` | byte apa pun sebagai nilai env var tersegel: tidak pernah terbuka tanpa key dan AAD yang benar, dan teks valid tersegel lalu terbuka kembali utuh ([ADR 0008](../adr/0008-secret-encryption.md)) |
+| `crypto_env` | byte apa pun sebagai nilai env var tersegel dan sebagai secret TOTP tersegel: tidak pernah terbuka tanpa key dan AAD yang benar, dan teks valid atau secret 20 byte tersegel lalu terbuka kembali utuh ([ADR 0008](../adr/0008-secret-encryption.md)) |
 
 Butuh `cargo-fuzz` dan nightly di atas. Debug assertions wajib menyala (`--debug-assertions`), karena feature `fuzzing` milik `rakitrad` menolak build tanpanya. Resepnya:
 
