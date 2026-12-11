@@ -208,7 +208,7 @@ fn rakitrad_answers_and_stops_cleanly_on_sigterm() {
     assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o7777, 0o700);
     assert_eq!(
         std::fs::metadata(&rakitrad.socket).unwrap().mode() & 0o7777,
-        0o600
+        0o660
     );
     rakitrad.process.signal("TERM").unwrap();
     let (exit, log) = rakitrad.process.finish(PATIENCE).unwrap();
@@ -264,7 +264,9 @@ fn an_open_socket_directory_fails_with_status_1() {
     assert_eq!(output.status.code(), Some(1));
     let log = String::from_utf8(output.stderr).unwrap();
     assert!(
-        log.contains("rakitrad failed") && log.contains("only rakitrad may use it (0700)"),
+        log.contains("rakitrad failed")
+            && log
+                .contains("others may not use it and its group may not change it (2750, or 0700)"),
         "{log}"
     );
 }

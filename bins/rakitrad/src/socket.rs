@@ -1,9 +1,14 @@
-//! rakitrad's socket directory and API socket (ADR 0004).
+//! rakitrad's socket directory and API socket (ADR 0004, ADR 0009).
 //!
 //! The installer creates `/run/rakitra/rakitrad` for rakitrad with mode
-//! `0700`; `/run/rakitra` belongs to root, so rakitrad could not create it
-//! there anyway. rakitrad never loosens or repairs that directory: if it is
-//! not private, rakitrad refuses to start.
+//! `2750` and group `rakitra`; `/run/rakitra` belongs to root, so rakitrad
+//! could not create it there anyway. The setgid bit gives the socket the
+//! directory's group, so members of `rakitra` may connect (and must still
+//! sign in), without rakitrad being one of them. A directory rakitrad
+//! creates itself, for development, is private (`0700`). rakitrad never
+//! loosens or repairs the directory: if others may use it, its group may
+//! change it, or its group may use it without setgid, rakitrad refuses to
+//! start.
 //!
 //! Every directory above it must belong to root or rakitrad and be closed
 //! to writes by others (unless sticky), so nobody else can rename or swap
@@ -24,15 +29,25 @@ pub(crate) const SOCKET_NAME: &str = "api.sock";
 /// The lock file that keeps a second rakitrad off the same socket.
 pub(crate) const LOCK_NAME: &str = "api.lock";
 
-/// The directory's mode: rakitrad only.
+/// The mode of a socket directory rakitrad creates itself: rakitrad only.
 const DIR_MODE: u32 = 0o700;
 
-/// The socket's and the lock file's mode: rakitrad only. Root connects
-/// anyway, which is the only other user allowed in phase 0.
-const FILE_MODE: u32 = 0o600;
+/// The socket's mode: rakitrad and the directory's group, which the
+/// directory decides (ADR 0009).
+const SOCKET_MODE: u32 = 0o660;
 
-/// Any permission for group or others.
-const SHARED: u32 = 0o077;
+/// The lock file's mode: rakitrad only.
+const LOCK_MODE: u32 = 0o600;
+
+/// What the socket directory may not allow: any use by others, or changes
+/// by its group.
+const DIR_FORBIDDEN: u32 = 0o027;
+
+/// Any permission for the group.
+const GROUP: u32 = 0o070;
+
+/// The setgid bit: a file made in such a directory takes its group.
+const SETGID: u32 = 0o2000;
 
 /// Write permission for group or others.
 const SHARED_WRITE: u32 = 0o022;
@@ -200,7 +215,9 @@ pub(crate) fn check_ancestor(path: &Path, meta: &Metadata, owner: u32, of: &str)
     Ok(())
 }
 
-/// The socket directory must be a real directory that only rakitrad uses.
+/// The socket directory must be a real directory of rakitrad's that
+/// others cannot use and its group cannot change; a group that may use it
+/// needs the setgid bit, or the socket would not take that group.
 fn check_socket_dir(path: &Path, meta: &Metadata, owner: u32) -> Result<()> {
     ensure!(
         meta.file_type().is_dir(),
@@ -213,11 +230,16 @@ fn check_socket_dir(path: &Path, meta: &Metadata, owner: u32) -> Result<()> {
         path.display(),
         meta.uid()
     );
+    let mode = meta.mode() & 0o7777;
     ensure!(
-        meta.mode() & SHARED == 0,
-        "{} has mode {:o}; only rakitrad may use it (0700)",
+        mode & DIR_FORBIDDEN == 0,
+        "{} has mode {mode:o}; others may not use it and its group may not change it (2750, or 0700)",
         path.display(),
-        meta.mode() & 0o7777
+    );
+    ensure!(
+        mode & GROUP == 0 || mode & SETGID != 0,
+        "{} has mode {mode:o}; a group that may use it needs the setgid bit, so the socket takes that group (2750)",
+        path.display(),
     );
     Ok(())
 }
@@ -249,8 +271,8 @@ pub(crate) fn bind(dir: &SocketDir) -> Result<Bound> {
     }
     let listener = UnixListener::bind(&path).with_context(failed("binding", &path))?;
     // Linux has no lchmod, so this follows a link. Nobody can put one here:
-    // the directory is rakitrad's and closed to everyone else.
-    let identity = fs::set_permissions(&path, Permissions::from_mode(FILE_MODE))
+    // only rakitrad may change the directory.
+    let identity = fs::set_permissions(&path, Permissions::from_mode(SOCKET_MODE))
         .with_context(failed("setting the mode of", &path))
         .and_then(|()| fs::symlink_metadata(&path).with_context(failed("reading", &path)));
     match identity {
@@ -273,8 +295,8 @@ pub(crate) fn bind(dir: &SocketDir) -> Result<Bound> {
 ///
 /// Only a regular file is opened: a link could point the lock anywhere,
 /// and opening a FIFO for writing would block until someone reads it. The
-/// directory is private, so nobody else can swap the entry between this
-/// check and the open.
+/// directory is rakitrad's to change only, so nobody else can swap the
+/// entry between this check and the open.
 fn lock(dir: &Path) -> Result<File> {
     let path = dir.join(LOCK_NAME);
     // Any error here other than "not found" makes the open below fail too,
@@ -290,7 +312,7 @@ fn lock(dir: &Path) -> Result<File> {
         .write(true)
         .create(true)
         .truncate(false)
-        .mode(FILE_MODE)
+        .mode(LOCK_MODE)
         .open(&path)
         .with_context(failed("opening", &path))?;
     match file.try_lock() {
@@ -386,8 +408,8 @@ mod tests {
     }
 
     #[test]
-    fn a_socket_dir_open_to_others_is_refused_and_left_alone() {
-        for open in [0o750, 0o705, 0o701, 0o770] {
+    fn a_socket_dir_open_to_others_or_to_group_writes_is_refused_and_left_alone() {
+        for open in [0o705, 0o701, 0o704, 0o770, 0o720, 0o2770, 0o2751, 0o2754] {
             let (_parent, dir) = fixture();
             fs::create_dir(dir.as_path()).unwrap();
             fs::set_permissions(dir.as_path(), Permissions::from_mode(open)).unwrap();
@@ -396,11 +418,46 @@ mod tests {
 
             assert!(
                 text.ends_with(&format!(
-                    "has mode {open:o}; only rakitrad may use it (0700)"
+                    "has mode {open:o}; others may not use it and its group may not change it (2750, or 0700)"
                 )),
                 "{text}"
             );
             assert_eq!(mode(dir.as_path()), open);
+        }
+    }
+
+    #[test]
+    fn a_socket_dir_its_group_may_use_needs_setgid() {
+        for open in [0o750, 0o710, 0o740] {
+            let (_parent, dir) = fixture();
+            fs::create_dir(dir.as_path()).unwrap();
+            fs::set_permissions(dir.as_path(), Permissions::from_mode(open)).unwrap();
+
+            let text = message(prepare_dir(&dir, own()));
+
+            assert!(
+                text.ends_with(&format!(
+                    "has mode {open:o}; a group that may use it needs the setgid bit, so the socket takes that group (2750)"
+                )),
+                "{text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shared_socket_dir_with_setgid_is_accepted() {
+        for shared in [0o2750, 0o2710, 0o2700] {
+            let (_parent, dir) = fixture();
+            fs::create_dir(dir.as_path()).unwrap();
+            fs::set_permissions(dir.as_path(), Permissions::from_mode(shared)).unwrap();
+            prepare_dir(&dir, own()).unwrap();
+
+            let bound = bind(&dir).unwrap();
+
+            let socket = dir.as_path().join(SOCKET_NAME);
+            assert_eq!(mode(&socket), 0o660);
+            assert_eq!(mode(&dir.as_path().join(LOCK_NAME)), 0o600);
+            bound.close().unwrap();
         }
     }
 
@@ -530,7 +587,7 @@ mod tests {
 
         let socket = dir.as_path().join(SOCKET_NAME);
         assert_eq!(bound.path(), socket);
-        assert_eq!(mode(&socket), 0o600);
+        assert_eq!(mode(&socket), 0o660);
         assert_eq!(mode(&dir.as_path().join(LOCK_NAME)), 0o600);
         tokio::net::UnixStream::connect(&socket).await.unwrap();
         bound.close().unwrap();

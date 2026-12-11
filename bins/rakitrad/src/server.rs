@@ -1,7 +1,10 @@
 //! Accepts connections on the API socket and serves HTTP/1.1 on each.
 //!
-//! Before a connection gets a slot or a byte is read, its peer must run as
-//! one of the allowed uids (`SO_PEERCRED`). Each connection then carries
+//! Who may connect is up to the socket's file mode (ADR 0009). Before a
+//! connection gets a slot or a byte is read, its peer's uid is read
+//! (`SO_PEERCRED`) and handed to every request as a [`Peer`]: it names the
+//! request's source and lets root take the emergency path. Each connection
+//! then carries
 //! one request (no keep-alive), must send its headers within a deadline,
 //! and is closed when it stays open too long. Header size is bounded.
 
@@ -10,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
+use axum::{Extension, Router};
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
@@ -27,11 +30,9 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// 8 KiB; nothing in this API needs more than a few hundred bytes.
 const MAX_HEAD: usize = 16 * 1024;
 
-/// Who may connect, how many at once, and the deadlines.
+/// How many may connect at once, and the deadlines.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
-    /// The uids accepted on the socket: rakitrad's own and root.
-    pub(crate) allowed_uids: Vec<u32>,
     /// Connections beyond this are closed at once, which bounds memory.
     pub(crate) max_connections: usize,
     /// How long a client may take to send its request headers.
@@ -62,10 +63,13 @@ pub(crate) async fn serve(
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    if let Err(refusal) = check_peer(&stream, &settings.allowed_uids) {
-                        warn!(%refusal, "refused a connection");
-                        continue;
-                    }
+                    let peer = match Peer::of(&stream) {
+                        Ok(peer) => peer,
+                        Err(error) => {
+                            warn!(%error, "refused a connection: the peer's credentials are unknown");
+                            continue;
+                        }
+                    };
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                         warn!(max_connections = settings.max_connections, "too many connections, closing a new one");
                         continue;
@@ -75,6 +79,7 @@ pub(crate) async fn serve(
                         header: settings.header_timeout,
                         connection: settings.connection_timeout,
                     };
+                    let router = router.layer(Extension(peer));
                     connections.spawn(async move {
                         connection(stream, router, deadlines, stopping).await;
                         drop(permit);
@@ -107,37 +112,32 @@ pub(crate) async fn serve(
     }
 }
 
-/// Why a peer was refused.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// The kernel did not report the peer's credentials.
-    Unknown(std::io::ErrorKind),
-    /// The peer runs as a uid that is not allowed.
-    Uid(u32),
+/// The process at the other end of a connection, as the kernel recorded
+/// it when the connection was made, so the peer cannot change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    /// Its uid.
+    pub uid: u32,
 }
 
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unknown(kind) => write!(f, "the peer's credentials are unknown ({kind})"),
-            Self::Uid(uid) => write!(f, "the peer runs as uid {uid}, which may not use this API"),
-        }
+impl Peer {
+    /// The peer of `stream`.
+    fn of(stream: &UnixStream) -> std::io::Result<Self> {
+        Ok(Self {
+            uid: stream.peer_cred()?.uid(),
+        })
     }
-}
 
-/// Accepts the peer only if it runs as one of `allowed`.
-///
-/// The kernel records the credentials when the connection is made, so the
-/// peer cannot change them afterwards.
-fn check_peer(stream: &UnixStream, allowed: &[u32]) -> Result<(), Refusal> {
-    let uid = stream
-        .peer_cred()
-        .map_err(|error| Refusal::Unknown(error.kind()))?
-        .uid();
-    if allowed.contains(&uid) {
-        Ok(())
-    } else {
-        Err(Refusal::Uid(uid))
+    /// The source its requests are audited and throttled under.
+    #[must_use]
+    pub fn source(self) -> String {
+        format!("socket:uid={}", self.uid)
+    }
+
+    /// Whether it runs as root.
+    #[must_use]
+    pub fn is_root(self) -> bool {
+        self.uid == crate::socket::ROOT_UID
     }
 }
 
@@ -317,9 +317,8 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn settings(allowed_uids: Vec<u32>) -> Settings {
+    pub(crate) fn settings() -> Settings {
         Settings {
-            allowed_uids,
             max_connections: 4,
             header_timeout: Duration::from_secs(5),
             connection_timeout: Duration::from_secs(30),
@@ -371,61 +370,38 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn refusals_say_why() {
-        assert_eq!(
-            Refusal::Uid(1000).to_string(),
-            "the peer runs as uid 1000, which may not use this API"
-        );
-        assert_eq!(
-            Refusal::Unknown(std::io::ErrorKind::NotConnected).to_string(),
-            "the peer's credentials are unknown (not connected)"
-        );
-    }
-
     #[tokio::test]
-    async fn peers_are_checked_against_the_allowed_uids() {
+    async fn a_peer_is_known_by_its_uid() {
         let (_client, server) = UnixStream::pair().unwrap();
-        let uid = own_uid();
 
-        assert_eq!(check_peer(&server, &[uid]), Ok(()));
-        assert_eq!(check_peer(&server, &[0, uid]), Ok(()));
-        assert_eq!(
-            check_peer(&server, &[uid.wrapping_add(1)]),
-            Err(Refusal::Uid(uid))
-        );
-        assert_eq!(check_peer(&server, &[]), Err(Refusal::Uid(uid)));
+        let peer = Peer::of(&server).unwrap();
+
+        assert_eq!(peer, Peer { uid: own_uid() });
+        assert_eq!(peer.source(), format!("socket:uid={}", own_uid()));
+        assert!(Peer { uid: 0 }.is_root());
+        assert_eq!(Peer { uid: 0 }.source(), "socket:uid=0");
+        assert!(!Peer { uid: 1000 }.is_root());
     }
 
     #[tokio::test]
-    async fn a_peer_that_is_not_allowed_gets_no_answer() {
-        let log = rakitra_testkit::log::capture();
-        let running = start(
-            settings(vec![own_uid().wrapping_add(1)]),
-            Duration::from_secs(5),
-        );
+    async fn each_request_carries_its_peer() {
+        let running = start_with(settings(), |_| {
+            Router::new().route(
+                "/peer",
+                axum::routing::get(|Extension(peer): Extension<Peer>| async move { peer.source() }),
+            )
+        });
 
-        let answer = exchange(
-            &running.path,
-            b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n",
-        )
-        .await;
+        let answer = get(&running.path, "/peer").await;
 
-        assert!(answer.is_none(), "{answer:?}");
-        let text = log.text();
-        assert!(
-            text.contains(&format!(
-                "refused a connection refusal=the peer runs as uid {}, which may not use this API",
-                own_uid()
-            )),
-            "{text}"
-        );
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, format!("socket:uid={}", own_uid()));
         running.stop().await;
     }
 
     #[tokio::test]
-    async fn an_allowed_peer_is_answered_once_per_connection() {
-        let running = start(settings(vec![0, own_uid()]), Duration::from_secs(5));
+    async fn a_peer_is_answered_once_per_connection() {
+        let running = start(settings(), Duration::from_secs(5));
 
         // Two requests on one connection: only the first is answered.
         let answer = exchange(
@@ -509,7 +485,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn connections_beyond_the_limit_are_closed_unanswered() {
         let log = rakitra_testkit::log::capture();
-        let mut limited = settings(vec![own_uid()]);
+        let mut limited = settings();
         limited.max_connections = 1;
         let running = start(limited, Duration::from_secs(5));
         // Holds the only slot: connected but silent.
@@ -540,7 +516,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_client_too_slow_with_its_headers_is_dropped() {
-        let mut quick = settings(vec![own_uid()]);
+        let mut quick = settings();
         quick.header_timeout = Duration::from_millis(50);
         let running = start(quick, Duration::from_secs(5));
         let mut stream = UnixStream::connect(&running.path).await.unwrap();
@@ -561,7 +537,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_connection_open_too_long_is_closed() {
         let log = rakitra_testkit::log::capture();
-        let mut short = settings(vec![own_uid()]);
+        let mut short = settings();
         // Only the connection deadline can close it.
         short.header_timeout = Duration::from_secs(60);
         short.connection_timeout = Duration::from_millis(50);
@@ -584,7 +560,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn oversized_request_heads_are_refused() {
-        let running = start(settings(vec![own_uid()]), Duration::from_secs(5));
+        let running = start(settings(), Duration::from_secs(5));
         let long = "a".repeat(MAX_HEAD);
         let request = format!("GET /v1/version HTTP/1.1\r\nHost: x\r\nX-Long: {long}\r\n\r\n");
 
@@ -604,7 +580,7 @@ pub(crate) mod tests {
         let (release, released) = oneshot::channel::<()>();
         // The route tells the test it started, then waits for its release.
         let gates = Arc::new(std::sync::Mutex::new(Some((entered, released))));
-        let running = start_with(settings(vec![own_uid()]), move |_| {
+        let running = start_with(settings(), move |_| {
             Router::new().route(
                 "/slow",
                 axum::routing::get(move || {
@@ -642,7 +618,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn shutdown_drops_connections_after_the_drain_timeout() {
         let log = rakitra_testkit::log::capture();
-        let mut short = settings(vec![own_uid()]);
+        let mut short = settings();
         // Only the drain timeout can end the stuck request.
         short.header_timeout = Duration::from_secs(60);
         short.connection_timeout = Duration::from_secs(60);

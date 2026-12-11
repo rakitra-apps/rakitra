@@ -134,7 +134,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::server::tests::{Answer, exchange, get, own_uid, settings, start, start_with};
+    use crate::server::tests::{Answer, exchange, get, settings, start, start_with};
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -163,7 +163,7 @@ mod tests {
 
     #[tokio::test]
     async fn health_is_ok_while_the_database_reads() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         let answer = get(&running.path, HEALTH_PATH).await;
 
@@ -176,7 +176,7 @@ mod tests {
     #[tokio::test]
     async fn health_is_unavailable_once_the_database_is_closed() {
         let log = rakitra_testkit::log::capture();
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
         running.database.clone().close().await.unwrap();
 
         let answer = get(&running.path, HEALTH_PATH).await;
@@ -194,7 +194,7 @@ mod tests {
 
     #[tokio::test]
     async fn version_names_the_release_and_every_protocol() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         let answer = get(&running.path, VERSION_PATH).await;
 
@@ -214,7 +214,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_documented_path_answers_get() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         for path in PATHS {
             let answer = get(&running.path, path).await;
@@ -225,7 +225,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_paths_are_not_found() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         for path in [
             "/",
@@ -245,7 +245,7 @@ mod tests {
 
     #[tokio::test]
     async fn head_answers_like_get_without_a_body() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         for path in PATHS {
             let request = format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -259,7 +259,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_query_string_does_not_change_the_route() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         let answer = get(&running.path, "/v1/version?format=xml").await;
 
@@ -269,7 +269,7 @@ mod tests {
 
     #[tokio::test]
     async fn other_methods_are_not_allowed() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
             let request = format!("{method} {HEALTH_PATH} HTTP/1.1\r\nHost: x\r\n\r\n");
@@ -281,7 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn requests_with_a_body_are_refused_unread() {
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         for request in [
             "POST /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello",
@@ -297,7 +297,7 @@ mod tests {
     #[tokio::test]
     async fn malformed_requests_get_no_route() {
         let log = rakitra_testkit::log::capture();
-        let running = start(settings(vec![own_uid()]), TIMEOUT);
+        let running = start(settings(), TIMEOUT);
 
         for request in [
             &b"NOT HTTP\r\n\r\n"[..],
@@ -319,7 +319,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_route_that_takes_too_long_is_unavailable() {
-        let running = start_with(settings(vec![own_uid()]), |_| {
+        let running = start_with(settings(), |_| {
             Router::new()
                 .route(
                     "/stuck",

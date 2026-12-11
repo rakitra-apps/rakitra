@@ -26,6 +26,7 @@ use rakitra_db::{AuditRetention, Database};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
+pub mod access;
 mod api;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -314,7 +315,6 @@ async fn serve(
         })
     });
     let settings = server::Settings {
-        allowed_uids: vec![uid, ROOT_UID],
         max_connections: MAX_CONNECTIONS,
         header_timeout: HEADER_TIMEOUT,
         connection_timeout: CONNECTION_TIMEOUT,
@@ -823,7 +823,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .ends_with("only rakitrad may use it (0700)"),
+                .ends_with("others may not use it and its group may not change it (2750, or 0700)"),
             "{error}"
         );
         let database = Database::open(&config.data_dir).unwrap();

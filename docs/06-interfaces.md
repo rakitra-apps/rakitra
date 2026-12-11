@@ -4,6 +4,8 @@ CLI, TUI, dan Web UI memakai API yang sama. Fitur baru belum dianggap selesai se
 
 ## CLI
 
+Di server, CLI memakai socket lokal `rakitrad`. Anggota grup `rakitra` memakainya tanpa `sudo`, setelah `rakitra login` seperti dari laptop. Root tanpa login hanya punya jalur darurat: membuat owner pertama, daftar user, reset password atau faktor kedua, cabut sesi, dan mode panel ([ADR 0009](adr/0009-api-authentication.md)).
+
 ```bash
 # Instalasi (1 baris)
 curl -fsSL https://get.rakitra.app | sh
