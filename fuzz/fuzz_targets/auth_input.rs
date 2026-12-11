@@ -13,6 +13,7 @@ use rakitra_auth::{
 };
 use secrecy::SecretString;
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_public_assigned;
 
 fuzz_target!(|data: &[u8]| {
     let hash = PasswordHash::from_bytes(data);
@@ -62,20 +63,29 @@ fuzz_target!(|data: &[u8]| {
         let undashed: String = text.chars().filter(|&c| c != '-').collect();
         assert_eq!(bytes(RecoveryHash::of(&secret(&undashed))), recovery);
     }
-    // ASCII is its own NFKC form: 12 to 1024 characters. Any text is
-    // judged the same however its accents are composed.
+    // A new password: the documented rules, written out again, and the
+    // same answer however its accents are composed.
     let judged = |form: &str| NewPassword::new(&SecretString::from(form.to_owned())).is_ok();
+    let accepted = judged(text);
     if text.is_ascii() {
+        // ASCII is its own NFKC form.
+        let printable = !text.bytes().any(|byte| byte.is_ascii_control());
         assert_eq!(
-            judged(text),
-            (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&text.len())
+            accepted,
+            printable && (MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&text.len())
         );
-    } else {
-        let decomposed: String = text.nfd().collect();
-        if decomposed.len() <= 4096 {
-            assert_eq!(judged(&decomposed), judged(text));
-            let composed: String = text.nfc().collect();
-            assert_eq!(judged(&composed), judged(text));
+    }
+    if accepted {
+        let normal: String = text.nfkc().collect();
+        assert!(text.len() <= 4096 && normal.len() <= MAX_PASSWORD_LEN);
+        assert!(normal.chars().count() >= MIN_PASSWORD_LEN);
+        assert!(text.chars().all(|c| is_public_assigned(c) && !c.is_control()));
+    }
+    if text.len() <= 4096 {
+        for form in [text.nfd().collect::<String>(), text.nfc().collect()] {
+            if form.len() <= 4096 {
+                assert_eq!(judged(&form), accepted, "{form:?}");
+            }
         }
     }
 });

@@ -2,9 +2,9 @@
 //! time.
 //!
 //! A stored hash is 49 bytes: a version byte, a 16-byte random salt and a
-//! 32-byte Argon2id tag. Version 1 means m = 12 MiB, t = 3, p = 1, the
-//! parameters chosen for rakitrad's 25 MB budget (owner decision
-//! 2026-12-11). The parameters are not stored, so bytes changed outside
+//! 32-byte Argon2id tag of the password's NFKC form. Version 1 means NFKC
+//! and m = 12 MiB, t = 3, p = 1, the parameters chosen for rakitrad's 25 MB
+//! budget (owner decision 2026-12-11). The parameters are not stored, so bytes changed outside
 //! Rakitra can never make a verification take more memory or time.
 
 use std::fmt;
@@ -16,7 +16,9 @@ use ctutils::CtEq;
 use rakitra_core::failpoint;
 use secrecy::{ExposeSecret, SecretString};
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_public_assigned;
+use unicode_normalization::char::{
+    canonical_combining_class, decompose_compatible, is_public_assigned,
+};
 use zeroize::Zeroizing;
 
 use crate::AuthError;
@@ -55,9 +57,10 @@ const T_COST: u32 = 3;
 /// Version 1's lanes: rakitrad has one CPU to spare.
 const P_COST: u32 = 1;
 
-/// A new password, checked: at most 4096 bytes as typed, and once normalized
-/// to NFKC at most [`MAX_PASSWORD_LEN`] bytes and at least
-/// [`MIN_PASSWORD_LEN`] characters, none of them unassigned or private use.
+/// A new password, checked: at most 4096 bytes as typed, no unassigned,
+/// private-use or control character and no more than 30 combining marks in
+/// a row, and once normalized to NFKC at most [`MAX_PASSWORD_LEN`] bytes
+/// and at least [`MIN_PASSWORD_LEN`] characters.
 /// No other rule: length is what makes a password hard to guess (NIST SP
 /// 800-63B, which counts characters and asks for NFKC or NFKD). Stored and
 /// checked in NFKC, so the same password typed on two systems that compose
@@ -81,7 +84,7 @@ impl NewPassword {
                 max: MAX_PASSWORD_LEN,
             });
         }
-        if !text.chars().all(is_public_assigned) {
+        if !usable(text) {
             return Err(AuthError::PasswordCharacter);
         }
         let normal = nfkc(text).ok_or(AuthError::PasswordTooLong {
@@ -166,7 +169,7 @@ impl PasswordHash {
     /// and [`AuthError::Hash`] when Argon2id fails (out of memory).
     pub fn verify(&self, guess: &SecretString) -> Result<bool, AuthError> {
         let guess = guess.expose_secret();
-        if guess.len() > MAX_TYPED_LEN {
+        if guess.len() > MAX_TYPED_LEN || !usable(guess) {
             return Ok(false);
         }
         let Some(normal) = nfkc(guess) else {
@@ -177,6 +180,39 @@ impl PasswordHash {
         argon2id(normal.expose_secret().as_bytes(), salt, tag.as_mut_slice())?;
         Ok(tag.as_slice().ct_eq(stored).to_bool())
     }
+}
+
+/// The most combining marks (non-starters) in a row, as in UAX #15's
+/// Stream-Safe Text Format: past it, the normalizer would gather the run in
+/// a growing buffer of its own, which is not wiped.
+const MAX_NON_STARTERS: usize = 30;
+
+/// Whether every character of `text` may be in a password: assigned and
+/// not private use (a later Unicode version cannot change its NFKC form),
+/// not a control (as PRECIS, RFC 8265, refuses them), and no more than
+/// [`MAX_NON_STARTERS`] combining marks in a row.
+fn usable(text: &str) -> bool {
+    // Counted in each character's compatibility decomposition, as UAX #15
+    // does, so composed and decomposed forms of one text count alike.
+    let mut run = 0_usize;
+    let mut longest = 0_usize;
+    for character in text.chars() {
+        if !is_public_assigned(character) || character.is_control() {
+            return false;
+        }
+        decompose_compatible(character, |part| {
+            run = if canonical_combining_class(part) == 0 {
+                0
+            } else {
+                run.saturating_add(1)
+            };
+            longest = longest.max(run);
+        });
+        if longest > MAX_NON_STARTERS {
+            return false;
+        }
+    }
+    true
 }
 
 /// `text` in NFKC, or `None` past [`MAX_PASSWORD_LEN`] bytes, counted
@@ -378,9 +414,10 @@ mod tests {
     }
 
     #[test]
-    fn unassigned_and_private_use_characters_are_refused() {
-        // U+0378 is unassigned (Greek block), U+E000 is private use.
-        for odd in ["\u{378}", "\u{e000}", "\u{10ffff}"] {
+    fn unusable_characters_are_refused() {
+        // U+0378 is unassigned (Greek block), U+E000 is private use, and a
+        // pasted newline or a NUL is a control.
+        for odd in ["\u{378}", "\u{e000}", "\u{10ffff}", "\n", "\0", "\u{85}"] {
             let text = format!("a long password {odd}");
             assert!(
                 matches!(
@@ -391,6 +428,22 @@ mod tests {
             );
         }
         assert!(NewPassword::new(&secret("a long password \u{e9}")).is_ok());
+        // 30 combining marks in a row are read; 31 are not.
+        let marks = |count: usize| format!("a long password a{}", "\u{301}".repeat(count));
+        assert!(NewPassword::new(&secret(&marks(30))).is_ok());
+        assert!(matches!(
+            NewPassword::new(&secret(&marks(31))),
+            Err(AuthError::PasswordCharacter)
+        ));
+        // Counted decomposed: é and 30 marks are 31 marks, as e + 31 are.
+        let composed = format!("a long password \u{e9}{}", "\u{301}".repeat(30));
+        assert!(matches!(
+            NewPassword::new(&secret(&composed)),
+            Err(AuthError::PasswordCharacter)
+        ));
+        // A starter between two runs starts the count again.
+        let split = format!("{}b{}", marks(30), "\u{301}".repeat(30));
+        assert!(NewPassword::new(&secret(&split)).is_ok());
     }
 
     #[test]

@@ -50,13 +50,15 @@ fn a_failing_argon2id_neither_hashes_nor_verifies() {
 
     let hashed = PasswordHash::new(&new).unwrap_err();
     let verified = hash.verify(&secret()).unwrap_err();
-    // An overlong guess is refused before Argon2id runs.
+    // An overlong or unusable guess is refused before Argon2id runs.
     let overlong = hash.verify(&SecretString::from("x".repeat(1025)));
+    let control = hash.verify(&SecretString::from("a long enough password\n".to_owned()));
 
     for error in [hashed, verified] {
         assert!(matches!(error, AuthError::Hash(_)), "{error:?}");
     }
     assert!(!overlong.unwrap());
+    assert!(!control.unwrap());
 }
 
 #[test]
