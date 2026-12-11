@@ -31,6 +31,7 @@ mod api;
 #[doc(hidden)]
 pub mod fuzzing;
 mod keys;
+pub mod login;
 mod retention;
 mod server;
 mod socket;

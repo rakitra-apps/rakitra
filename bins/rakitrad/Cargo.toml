@@ -15,10 +15,12 @@ clap.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 rakitra-api.workspace = true
+rakitra-auth.workspace = true
 rakitra-core.workspace = true
 rakitra-crypto.workspace = true
 rakitra-db.workspace = true
 rakitra-ipc.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
@@ -30,13 +32,11 @@ tracing-subscriber.workspace = true
 # lib.rs refuses to compile it without debug assertions.
 fuzzing = ["tokio/io-util"]
 # Failpoints for tests/failpoints.rs (docs/dev/testing.md); never released.
-failpoints = ["rakitra-core/failpoints", "rakitra-db/failpoints"]
+failpoints = ["rakitra-auth/failpoints", "rakitra-core/failpoints", "rakitra-db/failpoints"]
 
 [dev-dependencies]
-rakitra-auth.workspace = true
 rakitra-db = { workspace = true, features = ["testing"] }
 rakitra-testkit.workspace = true
-secrecy.workspace = true
 tempfile.workspace = true
 # Paused time, to test the 24-hour retention period without waiting.
 tokio = { workspace = true, features = ["test-util"] }

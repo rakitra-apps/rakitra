@@ -266,6 +266,119 @@ async fn a_new_password_replaces_the_old_and_is_audited() {
     );
 }
 
+#[tokio::test]
+async fn a_sign_in_record_reads_the_user_and_hash_together() {
+    let f = fixture().await;
+
+    let (user, hash) = f.db.sign_in_record("ops").await.unwrap().unwrap();
+    let unknown = f.db.sign_in_record("nobody").await.unwrap();
+    let not_a_name = f.db.sign_in_record("Not A Name").await.unwrap();
+
+    assert_eq!(user, f.user);
+    assert_eq!(hash.unwrap().as_bytes(), self::hash().as_bytes());
+    assert!(unknown.is_none() && not_a_name.is_none());
+    // A hash that does not decode, or none at all, reads as missing.
+    tamper(
+        &f.db,
+        "UPDATE credentials SET value = zeroblob(49) WHERE kind = 'password'".into(),
+    )
+    .await;
+    assert!(
+        f.db.sign_in_record("ops")
+            .await
+            .unwrap()
+            .unwrap()
+            .1
+            .is_none()
+    );
+    tamper(
+        &f.db,
+        "DELETE FROM credentials WHERE kind = 'password'".into(),
+    )
+    .await;
+    let (user, hash) = f.db.sign_in_record("ops").await.unwrap().unwrap();
+    assert_eq!((user, hash.is_none()), (f.user, true));
+}
+
+#[tokio::test]
+async fn a_sign_in_takes_its_proof_and_is_audited_in_one_transaction() {
+    use crate::SignInProof;
+    let f = fixture().await;
+    let (_, hashes) = recovery();
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes)
+        .await
+        .unwrap();
+    let serial =
+        f.db.totp(&ring(&[1]), f.user.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .serial();
+    let actor = Actor::new("ops", "socket").unwrap();
+    let before = events(&f.db).await.len();
+    let step = |step| SignInProof::TotpStep { serial, step };
+    let code = |slot: u8| SignInProof::Recovery {
+        slot,
+        hash: *hashes[usize::from(slot)].as_bytes(),
+    };
+
+    let results = [
+        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
+            .await,
+        f.db.sign_in_with(&actor, f.user.id, step(9)).await,
+        f.db.sign_in_with(&actor, f.user.id, step(9)).await,
+        f.db.sign_in_with(&actor, f.user.id, step(u64::MAX)).await,
+        f.db.sign_in_with(
+            &actor,
+            f.user.id,
+            SignInProof::TotpStep {
+                serial: serial ^ 1,
+                step: 10,
+            },
+        )
+        .await,
+        f.db.sign_in_with(&actor, f.user.id, code(4)).await,
+        f.db.sign_in_with(&actor, f.user.id, code(4)).await,
+        f.db.sign_in_with(&actor, UserId::generate(), SignInProof::Password)
+            .await,
+    ];
+
+    let held: Vec<bool> = results.into_iter().map(Result::unwrap).collect();
+    assert_eq!(held, [false, true, false, false, false, true, false, false]);
+    let actions: Vec<String> = actions(&f.db, before)
+        .await
+        .into_iter()
+        .map(|(action, _)| action)
+        .collect();
+    // Two sign-ins held, one with a recovery code; failed ones wrote nothing.
+    assert_eq!(
+        actions,
+        ["user.sign_in", "user.recovery.use", "user.sign_in"]
+    );
+}
+
+#[tokio::test]
+async fn a_password_alone_stops_signing_in_once_totp_is_turned_on() {
+    use crate::SignInProof;
+    let f = fixture().await;
+    let actor = Actor::new("ops", "socket").unwrap();
+
+    let before =
+        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
+            .await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    let after =
+        f.db.sign_in_with(&actor, f.user.id, SignInProof::Password)
+            .await;
+
+    assert_eq!((before.unwrap(), after.unwrap()), (true, false));
+}
+
 // --- TOTP -------------------------------------------------------------------
 
 #[tokio::test]
@@ -824,4 +937,26 @@ async fn a_bad_recovery_slot_and_an_odd_user_id_are_caught() {
         f.db.totp_keys_that_fail(&ring(&[1, 2])).await.unwrap(),
         [id(1)]
     );
+}
+
+// --- Helpers for other crates' tests ------------------------------------------
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn the_damage_helpers_leave_rows_that_no_longer_decode() {
+    let f = fixture().await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+
+    f.db.damage_credential(f.user.id, "password").await.unwrap();
+    f.db.damage_credential(f.user.id, "totp").await.unwrap();
+    f.db.damage_user(f.user.id).await.unwrap();
+
+    let hash = f.db.password_hash(f.user.id).await;
+    let totp = f.db.totp(&ring(&[1]), f.user.id).await;
+    let users = f.db.users().await;
+    assert!(matches!(hash, Err(DbError::Corrupt { .. })), "{hash:?}");
+    assert!(totp.is_err(), "{totp:?}");
+    assert!(matches!(users, Err(DbError::Corrupt { .. })), "{users:?}");
 }
