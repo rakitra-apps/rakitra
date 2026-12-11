@@ -227,9 +227,10 @@ fn shutdown_signal() -> Result<Shutdown> {
 ///
 /// # Errors
 ///
-/// When rakitrad runs as root; when the keys cannot be loaded, or an env
-/// var is sealed with a key not loaded; or when the database, the socket
-/// directory or the socket cannot be set up or taken down.
+/// When rakitrad runs as root; when the keys cannot be loaded, or the
+/// secrets stored need a key that is missing or wrong (see
+/// `keys::check_in_use`); or when the database, the socket directory or the
+/// socket cannot be set up or taken down.
 async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) -> Result<()> {
     refuse_root(uid)?;
     let key_dir = config.key_dir.clone();
@@ -275,10 +276,10 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
 }
 
 /// Sets up the socket and, once it is bound, keeps the audit log within
-/// its retention, re-seals env vars still on an older key with `rotate`
-/// (given only when there are some), and serves the API on it until
-/// `shutdown` completes. A start that fails before that
-/// never purges nor re-seals.
+/// its retention, re-seals env vars and TOTP secrets still on an older key
+/// with `rotate` (given only when there are some), and serves the API on it
+/// until `shutdown` completes. A start that fails before that never purges
+/// nor re-seals.
 async fn serve(
     config: &Config,
     uid: u32,
@@ -299,8 +300,14 @@ async fn serve(
     let resealing = rotate.map(|keyring| {
         let database = database.clone();
         tokio::spawn(async move {
-            let outcome = database.rekey_env(&keyring).await;
-            keys::report_rekey(&outcome, keyring.active());
+            let env = database.rekey_env(&keyring).await;
+            keys::report_rekey(&env, keyring.active(), keys::ENV_VARS);
+            let totp = database.rekey_totp(&keyring).await;
+            keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
+            // Only when both went through; otherwise their warnings stand.
+            if keys::rotated_fully(&[&env, &totp]) {
+                info!(key = %keyring.active(), "rotation at start is done");
+            }
         })
     });
     let settings = server::Settings {
@@ -330,7 +337,7 @@ async fn serve(
 }
 
 /// Stops the rotation started at start, if any. One cancelled before it
-/// finished logs nothing itself, and env vars are left on an old key: say
+/// finished logs nothing itself, and secrets are left on an old key: say
 /// so, or the old keys could look free to throw away.
 async fn stop_resealing(resealing: Option<tokio::task::JoinHandle<()>>) {
     let Some(resealing) = resealing else {
@@ -341,7 +348,7 @@ async fn stop_resealing(resealing: Option<tokio::task::JoinHandle<()>>) {
         && error.is_cancelled()
     {
         warn!(
-            "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+            "re-sealing secrets stopped at shutdown; the next start goes on, so keep the old keys"
         );
     }
 }
@@ -590,7 +597,7 @@ mod tests {
 
         assert!(
             log.text().contains(
-                "re-sealing env vars stopped at shutdown; the next start goes on, so keep the old keys"
+                "re-sealing secrets stopped at shutdown; the next start goes on, so keep the old keys"
             ),
             "{}",
             log.text()
@@ -763,8 +770,7 @@ mod tests {
             .unwrap_err();
 
         assert!(
-            format!("{error:#}")
-                .starts_with("env vars are sealed with key 2 (1 env vars), not in "),
+            format!("{error:#}").starts_with("secrets are sealed with key 2 (1 env vars), not in "),
             "{error:#}"
         );
         assert!(!config.socket_dir.as_path().exists());

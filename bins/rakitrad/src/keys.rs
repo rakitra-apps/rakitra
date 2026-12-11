@@ -15,6 +15,8 @@
 //! entry, and the group bits then show the ACL mask. Anything else stops
 //! the start: a key that might be wrong is worse than no start.
 
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -280,93 +282,186 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
     Keyring::new(keys).with_context(|| format!("loading the keys in {}", dir.display()))
 }
 
-/// Refuses to go on when an env var is sealed with a key `keyring` does
-/// not hold, or when the active key, held under its id, opens none of up
-/// to three env vars sealed with it (a wrong key file restored, say): such
-/// values could never be opened, and new ones would be sealed with that
-/// key. Better found at start than at deploy time. An older key that opens
-/// none of its samples only gets a warning: after a rotation it may seal
-/// only values changed outside Rakitra, and those can be set again only
-/// while rakitrad runs.
+/// Refuses to go on when a key `keyring` does not hold seals an env var, or
+/// is newer than the active key (a rolled-back key directory), or when the
+/// active key, held under its id, opens none of up to three env vars sealed
+/// with it, or (with no env var on it to prove it right) none of up to
+/// three TOTP secrets (a wrong key file restored, say): such values could
+/// never be opened, and new ones would be sealed with that key. Better
+/// found at start than at deploy time. The rest only warns, counting the
+/// users left without a recovery code: a missing older key that seals only
+/// TOTP secrets, an older key that opens none of its samples, and TOTP
+/// secrets that do not open on an active key env vars prove right. After a
+/// rotation a key may seal only values changed outside Rakitra, those can
+/// be set again only while rakitrad runs, and a user whose TOTP secret does
+/// not open signs in with a recovery code, or has root reset it (step 2.4).
 ///
-/// Returns whether any env var is sealed with a key other than the active
-/// one, so rotation has work to do.
+/// Returns whether any env var or TOTP secret is sealed with a key other
+/// than the active one, so rotation has work to do.
 ///
 /// # Errors
 ///
 /// When a key is missing or the active key is wrong, naming them, or when
-/// the env vars cannot be read.
+/// the env vars or TOTP secrets cannot be read.
 pub(crate) async fn check_in_use(
     database: &Database,
     keyring: &Keyring,
     dir: &Path,
 ) -> anyhow::Result<bool> {
-    let counts = database
+    let env = database
         .env_key_counts()
         .await
         .context("counting env vars per key")?;
-    let missing: Vec<String> = counts
+    let totp = database
+        .totp_key_counts()
+        .await
+        .context("counting TOTP secrets per key")?;
+    let active = keyring.active();
+    let env_on_active = env.iter().any(|(id, _)| *id == active);
+    let kinds = [(ENV_VARS, env), (TOTP_SECRETS, totp)];
+    // Each missing key once, with what it seals of each kind. One that
+    // seals an env var stops the start: that value is gone for good. So
+    // does one newer than the active key: the key directory was rolled
+    // back, and an older, perhaps leaked, key would seal anew. One that
+    // seals only older TOTP secrets warns: a refused start would lock
+    // everyone out, while their users sign in with a recovery code, or
+    // root resets their TOTP through the emergency path (step 2.4).
+    let mut missing: BTreeMap<KeyId, (bool, Vec<String>)> = BTreeMap::new();
+    for (what, counts) in &kinds {
+        for (id, count) in counts {
+            if keyring.ids().all(|held| held != *id) {
+                let (fatal, sealed) = missing.entry(*id).or_default();
+                *fatal |= *what == ENV_VARS || id.cmp(&active) == Ordering::Greater;
+                sealed.push(format!("{count} {what}"));
+            }
+        }
+    }
+    let fatal: Vec<String> = missing
         .iter()
-        .filter(|(id, _)| keyring.ids().all(|held| held != *id))
-        .map(|(id, count)| format!("key {id} ({count} env vars)"))
+        .filter(|(_, (fatal, _))| *fatal)
+        .map(|(id, (_, sealed))| format!("key {id} ({})", sealed.join(", ")))
         .collect();
     ensure!(
-        missing.is_empty(),
-        "env vars are sealed with {}, not in {}; restore the missing master-<id>.key",
-        missing.join(", "),
+        fatal.is_empty(),
+        "secrets are sealed with {}, not in {}; restore the missing master-<id>.key",
+        fatal.join(", "),
         dir.display()
     );
-    let active = keyring.active();
-    for id in database
-        .env_keys_that_fail(keyring)
-        .await
-        .context("opening up to three env vars per key")?
-    {
-        ensure!(
-            id != active,
-            "master-{id}.key in {} opens none of the env vars sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
-            dir.display()
-        );
+    for (id, _) in missing.iter().filter(|(_, (fatal, _))| !*fatal) {
+        let stranded = stranded(database, *id).await?;
         warn!(
             key = %id,
-            "this key opens none of the env vars sampled for it: its key file may be wrong, or those values were changed outside Rakitra; keep the key, and set those env vars again"
+            stranded,
+            "TOTP secrets are sealed with a key that is not loaded; their users sign in with a recovery code and set TOTP again, and root resets TOTP for those with none left (stranded)"
         );
     }
-    for (id, count) in &counts {
-        info!(key = %id, env_vars = count, "env vars sealed with this key");
+    let env_wrong = database
+        .env_keys_that_fail(keyring)
+        .await
+        .context("opening up to three env vars per key")?;
+    let totp_wrong = database
+        .totp_keys_that_fail(keyring)
+        .await
+        .context("opening up to three TOTP secrets per key")?;
+    // Missing keys were reported above; these are keys held but wrong.
+    let wrong = env_wrong
+        .into_iter()
+        .map(|id| (ENV_VARS, id))
+        .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)))
+        .filter(|(_, id)| !missing.contains_key(id));
+    for (what, id) in wrong {
+        // A wrong active key would seal new values no one could open
+        // again: refuse. Env vars that open on it prove it right, so TOTP
+        // secrets that do not only warn; without that proof, TOTP secrets
+        // are all there is.
+        let proven = what == TOTP_SECRETS && env_on_active;
+        ensure!(
+            id != active || proven,
+            "master-{id}.key in {} opens none of the {what} sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
+            dir.display()
+        );
+        // How many users of it could not sign in now, for TOTP secrets.
+        let stranded = if what == TOTP_SECRETS {
+            stranded(database, id).await?
+        } else {
+            0
+        };
+        warn!(
+            key = %id,
+            what,
+            stranded,
+            "this key opens none of the secrets sampled for it: its key file may be wrong, or those values were changed outside Rakitra; keep the key, and set those secrets again"
+        );
     }
-    Ok(counts.iter().any(|(id, _)| *id != active))
+    for (what, counts) in &kinds {
+        for (id, count) in counts {
+            info!(key = %id, what, count, "secrets sealed with this key");
+        }
+    }
+    Ok(kinds
+        .iter()
+        .any(|(_, counts)| counts.iter().any(|(id, _)| *id != active)))
 }
 
-/// Logs how a rotation ended: nothing when there was nothing to do.
-pub(crate) fn report_rekey(outcome: &Result<Rekeyed, DbError>, active: KeyId) {
+/// Whether every rotation in `outcomes` went through: no error, nothing
+/// left for a later start, and no row passed.
+pub(crate) fn rotated_fully(outcomes: &[&Result<Rekeyed, DbError>]) -> bool {
+    outcomes.iter().all(|outcome| {
+        outcome
+            .as_ref()
+            .is_ok_and(|rekeyed| rekeyed.complete && rekeyed.unopened == 0)
+    })
+}
+
+/// How many users with a TOTP secret on `key` have no recovery code left:
+/// until root resets their TOTP (step 2.4), they cannot sign in.
+async fn stranded(database: &Database, key: KeyId) -> anyhow::Result<u64> {
+    database
+        .totp_users_without_recovery(key)
+        .await
+        .context("counting users without recovery codes")
+}
+
+/// The env vars of apps, in messages.
+pub(crate) const ENV_VARS: &str = "env vars";
+
+/// The TOTP secrets of users, in messages.
+pub(crate) const TOTP_SECRETS: &str = "TOTP secrets";
+
+/// Logs how a rotation of `what` ended: nothing when there was nothing to
+/// do.
+pub(crate) fn report_rekey(outcome: &Result<Rekeyed, DbError>, active: KeyId, what: &str) {
     let rekeyed = match outcome {
         Ok(rekeyed) => rekeyed,
         Err(error) => {
             warn!(
+                what,
                 error = crate::retention::chain(error),
-                "re-sealing env vars with the active key failed; the next start tries again, so keep the old keys"
+                "re-sealing secrets with the active key failed; the next start tries again, so keep the old keys"
             );
             return;
         }
     };
     if !rekeyed.complete {
         warn!(
+            what,
             resealed = rekeyed.resealed,
             key = %active,
             "re-sealing stopped at its limit; the rest is re-sealed at the next start, so keep the old keys until then"
         );
     } else if rekeyed.resealed > 0 {
         info!(
+            what,
             resealed = rekeyed.resealed,
             key = %active,
-            "re-sealed env vars with the active key"
+            "re-sealed secrets with the active key"
         );
     }
     if rekeyed.unopened > 0 {
         warn!(
+            what,
             unopened = rekeyed.unopened,
-            "env vars that do not open with their key stay on it; keep the old keys, and set those env vars again"
+            "secrets that do not open with their key stay on it; keep the old keys, and set those secrets again"
         );
     }
 }
@@ -871,7 +966,7 @@ pub(crate) mod tests {
         assert_eq!(
             missing.to_string(),
             format!(
-                "env vars are sealed with key 2 (1 env vars), not in {}; restore the missing master-<id>.key",
+                "secrets are sealed with key 2 (1 env vars), not in {}; restore the missing master-<id>.key",
                 dir.display()
             )
         );
@@ -889,16 +984,218 @@ pub(crate) mod tests {
         assert!(wrong_older.unwrap());
         let text = log.text();
         assert!(
-            text.contains("env vars sealed with this key key=2 env_vars=1"),
+            text.contains("secrets sealed with this key key=2 what=\"env vars\" count=1"),
             "{text}"
         );
         assert_eq!(
-            text.matches("this key opens none of the env vars sampled for it")
+            text.matches("this key opens none of the secrets sampled for it")
                 .count(),
             1,
             "{text}"
         );
-        assert!(text.contains("set those env vars again key=2"), "{text}");
+        assert!(
+            text.contains("set those secrets again key=2 what=\"env vars\""),
+            "{text}"
+        );
+    }
+
+    /// Gives `database` the user `ops`, with a TOTP secret sealed with
+    /// `ring`'s active key and ten recovery codes. Once per database.
+    async fn add_totp(database: &Database, ring: &Keyring) {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let user = database
+            .create_user(
+                &actor,
+                &"ops".parse().unwrap(),
+                rakitra_db::Role::Owner,
+                &rakitra_auth::PasswordHash::dummy(),
+            )
+            .await
+            .unwrap();
+        let secret = rakitra_auth::TotpSecret::from_bytes(&[7; 20]).unwrap();
+        database
+            .set_totp(&actor, ring, user.id, &secret, None)
+            .await
+            .unwrap();
+        let codes = rakitra_auth::generate_recovery_codes().unwrap();
+        let hashes = std::array::from_fn(|at| codes[at].1.clone());
+        database
+            .set_recovery_codes(&actor, user.id, &hashes)
+            .await
+            .unwrap();
+    }
+
+    /// Key 2 under its id but with other bytes: a wrong file restored.
+    fn wrong_two() -> MasterKey {
+        MasterKey::from_bytes(KeyId::new(2).unwrap(), &key_bytes(9)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_older_key_that_seals_only_totp_secrets_may_be_missing() {
+        let parent = private();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        add_totp(&database, &keyring(&[2])).await;
+        let dir = parent.path().join("keys");
+        let log = rakitra_testkit::log::capture();
+
+        // Key 3 is active and key 2 is gone; the user has recovery codes.
+        let missing = check_in_use(&database, &keyring(&[3]), &dir).await;
+        let older = check_in_use(&database, &keyring(&[2, 3]), &dir).await;
+        let current = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        // Key 2 newer than active key 1 is a rolled-back key directory.
+        let newer = check_in_use(&database, &keyring(&[1]), &dir)
+            .await
+            .unwrap_err();
+        database.close().await.unwrap();
+
+        assert!(missing.unwrap(), "rotation has the unopened secret to pass");
+        let text = log.text();
+        assert!(
+            text.contains(
+                "TOTP secrets are sealed with a key that is not loaded; their users sign in with a recovery code and set TOTP again, and root resets TOTP for those with none left (stranded) key=2 stranded=0"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches("this key opens none of the secrets sampled for it")
+                .count(),
+            0,
+            "a missing key is not also called wrong: {text}"
+        );
+        assert!(older.unwrap(), "a TOTP secret on an older key is rotated");
+        assert!(!current.unwrap());
+        assert!(
+            newer
+                .to_string()
+                .starts_with("secrets are sealed with key 2 (1 TOTP secrets), not in "),
+            "{newer}"
+        );
+    }
+
+    /// Spends every recovery code of user `ops`.
+    async fn spend_recovery_codes(database: &Database) {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let ops = database
+            .user_by_name(&"ops".parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        for code in database.recovery_codes(ops.id).await.unwrap() {
+            assert!(
+                database
+                    .use_recovery_code(&actor, ops.id, code.slot, &code.hash)
+                    .await
+                    .unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn users_left_without_a_way_in_are_counted_in_the_warnings() {
+        let parent = private();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        add_totp(&database, &keyring(&[2])).await;
+        spend_recovery_codes(&database).await;
+        let dir = parent.path().join("keys");
+        let wrong = || {
+            Keyring::new([
+                wrong_two(),
+                MasterKey::from_bytes(id(3), &key_bytes(3)).unwrap(),
+            ])
+            .unwrap()
+        };
+        let log = rakitra_testkit::log::capture();
+
+        // Key 2 missing, then key 2 held with other bytes: both start.
+        let missing = check_in_use(&database, &keyring(&[3]), &dir).await;
+        let held_wrong = check_in_use(&database, &wrong(), &dir).await;
+        database.close().await.unwrap();
+
+        assert!(missing.unwrap() && held_wrong.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("set TOTP again, and root resets TOTP for those with none left (stranded) key=2 stranded=1"),
+            "{text}"
+        );
+        assert!(
+            text.contains("set those secrets again key=2 what=\"TOTP secrets\" stranded=1"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_key_with_env_vars_too_is_named_once() {
+        let parent = private();
+        let database = database_with_env_var(parent.path(), 2).await;
+        add_totp(&database, &keyring(&[2])).await;
+        let dir = parent.path().join("keys");
+
+        let together = check_in_use(&database, &keyring(&[1]), &dir)
+            .await
+            .unwrap_err();
+        database.close().await.unwrap();
+
+        assert!(
+            together
+                .to_string()
+                .starts_with("secrets are sealed with key 2 (1 env vars, 1 TOTP secrets), not in "),
+            "{together}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wrong_active_key_is_refused_on_totp_alone_unless_env_vars_prove_it() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        // Only TOTP secrets, all of them failing on active key 2.
+        let alone = Database::open(&parent.path().join("data")).unwrap();
+        add_totp(&alone, &keyring(&[2])).await;
+        let refused = check_in_use(&alone, &Keyring::new([wrong_two()]).unwrap(), &dir)
+            .await
+            .unwrap_err();
+        alone.close().await.unwrap();
+        // An env var opens on key 2, so the key is right and the TOTP
+        // secret, sealed with other bytes, only warns.
+        fs::create_dir(parent.path().join("proven")).unwrap();
+        let proven = database_with_env_var(&parent.path().join("proven"), 2).await;
+        add_totp(&proven, &Keyring::new([wrong_two()]).unwrap()).await;
+        let log = rakitra_testkit::log::capture();
+        let warned = check_in_use(&proven, &keyring(&[2]), &dir).await;
+        proven.close().await.unwrap();
+
+        assert!(
+            refused.to_string().starts_with("master-2.key in ")
+                && refused
+                    .to_string()
+                    .contains("opens none of the TOTP secrets"),
+            "{refused}"
+        );
+        assert!(!warned.unwrap());
+        assert!(
+            log.text()
+                .contains("this key opens none of the secrets sampled for it")
+                && log.text().contains("what=\"TOTP secrets\""),
+            "{}",
+            log.text()
+        );
+    }
+
+    #[test]
+    fn a_rotation_is_done_only_when_every_pass_went_all_the_way() {
+        let rekeyed = |unopened, complete| -> Result<Rekeyed, DbError> {
+            Ok(Rekeyed {
+                resealed: 1,
+                unopened,
+                complete,
+            })
+        };
+        let failed: Result<Rekeyed, DbError> = Err(DbError::Corrupt { what: "x" });
+
+        assert!(rotated_fully(&[&rekeyed(0, true), &rekeyed(0, true)]));
+        assert!(rotated_fully(&[]));
+        assert!(!rotated_fully(&[&rekeyed(0, true), &rekeyed(0, false)]));
+        assert!(!rotated_fully(&[&rekeyed(1, true), &rekeyed(0, true)]));
+        assert!(!rotated_fully(&[&rekeyed(0, true), &failed]));
     }
 
     #[test]
@@ -912,37 +1209,38 @@ pub(crate) mod tests {
             })
         };
 
-        report_rekey(&done(0, 0, true), id(2));
+        report_rekey(&done(0, 0, true), id(2), ENV_VARS);
         assert_eq!(log.text(), "");
-        report_rekey(&done(3, 0, true), id(2));
-        report_rekey(&done(5, 0, false), id(2));
-        report_rekey(&done(0, 4, true), id(2));
+        report_rekey(&done(3, 0, true), id(2), ENV_VARS);
+        report_rekey(&done(5, 0, false), id(2), ENV_VARS);
+        report_rekey(&done(0, 4, true), id(2), TOTP_SECRETS);
         report_rekey(
             &Err(DbError::from(rakitra_crypto::CryptoError::UnknownKey {
                 id: id(1),
             })),
             id(2),
+            ENV_VARS,
         );
 
         let text = log.text();
         assert!(
             text.contains(
-                "INFO rakitrad::keys: re-sealed env vars with the active key resealed=3 key=2"
+                "INFO rakitrad::keys: re-sealed secrets with the active key what=\"env vars\" resealed=3 key=2"
             ),
             "{text}"
         );
         assert!(
-            text.contains("WARN rakitrad::keys: re-sealing stopped at its limit; the rest is re-sealed at the next start, so keep the old keys until then resealed=5 key=2"),
+            text.contains("WARN rakitrad::keys: re-sealing stopped at its limit; the rest is re-sealed at the next start, so keep the old keys until then what=\"env vars\" resealed=5 key=2"),
             "{text}"
         );
         assert!(
-            text.contains("WARN rakitrad::keys: env vars that do not open with their key stay on it; keep the old keys, and set those env vars again unopened=4"),
+            text.contains("WARN rakitrad::keys: secrets that do not open with their key stay on it; keep the old keys, and set those secrets again what=\"TOTP secrets\" unopened=4"),
             "{text}"
         );
         // Each outcome logs one line: 0 left none, 4 unopened only warns.
         assert_eq!(text.lines().count(), 4, "{text}");
         assert!(
-            text.contains("WARN rakitrad::keys: re-sealing env vars with the active key failed; the next start tries again, so keep the old keys error=\"sealing or opening a secret failed: encryption key 1 is not loaded\""),
+            text.contains("WARN rakitrad::keys: re-sealing secrets with the active key failed; the next start tries again, so keep the old keys what=\"env vars\" error=\"sealing or opening a secret failed: encryption key 1 is not loaded\""),
             "{text}"
         );
     }

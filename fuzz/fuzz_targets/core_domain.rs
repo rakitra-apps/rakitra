@@ -10,7 +10,7 @@ use std::path::Component;
 use libfuzzer_sys::fuzz_target;
 use rakitra_core::{
     AppName, AppPort, CpuQuota, DomainHost, EnvVarName, EnvironmentName, Hostname, MemorySize,
-    ProjectName, ReleasePath, ServerName, WildcardHost,
+    ProjectName, ReleasePath, ServerName, Username, WildcardHost,
 };
 
 /// Asserts that `text` parses as `T` only when it prints back unchanged.
@@ -25,6 +25,7 @@ fuzz_target!(|text: &str| {
     exact::<EnvironmentName>(text);
     exact::<AppName>(text);
     exact::<ServerName>(text);
+    exact::<Username>(text);
     exact::<EnvVarName>(text);
     exact::<AppPort>(text);
     exact::<CpuQuota>(text);

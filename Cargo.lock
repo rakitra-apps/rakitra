@@ -723,6 +723,7 @@ name = "rakitra-db"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rakitra-auth",
  "rakitra-core",
  "rakitra-crypto",
  "rakitra-testkit",
@@ -795,6 +796,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "rakitra-api",
+ "rakitra-auth",
  "rakitra-core",
  "rakitra-crypto",
  "rakitra-db",

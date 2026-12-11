@@ -368,7 +368,7 @@ async fn rakitrad_refuses_env_vars_sealed_with_a_key_it_lacks() {
     assert_eq!(output.status.code(), Some(1));
     let log = String::from_utf8(output.stderr).unwrap();
     assert!(
-        log.contains("env vars are sealed with key 2 (1 env vars)"),
+        log.contains("secrets are sealed with key 2 (1 env vars)"),
         "{log}"
     );
     assert!(!socket.exists(), "{log}");
@@ -384,13 +384,17 @@ async fn a_start_reseals_env_vars_with_the_newest_key() {
     let mut rakitrad = start_in(&data, &socket, None);
     let resealed = rakitrad
         .process
-        .wait_for("re-sealed env vars with the active key", PATIENCE)
+        .wait_for("rotation at start is done", PATIENCE)
         .unwrap();
     rakitrad.process.signal("TERM").unwrap();
     let (exit, log) = rakitrad.process.finish(PATIENCE).unwrap();
 
     assert!(exit.success(), "{exit}: {log}");
-    assert!(resealed.contains("resealed=1 key=2"), "{resealed}");
+    assert!(
+        resealed
+            .contains("re-sealed secrets with the active key what=\"env vars\" resealed=1 key=2"),
+        "{resealed}"
+    );
     let database = Database::open(&data).unwrap();
     assert_eq!(
         database.env_key_counts().await.unwrap(),
