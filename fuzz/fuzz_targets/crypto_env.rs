@@ -1,10 +1,12 @@
 //! Opens arbitrary bytes as a sealed env var value, as rakitrad does with
 //! what it reads back from the database (ADR 0008). Nothing panics, forged
 //! bytes never open, and the error agrees with the header and the size:
-//! malformed, a key the keyring does not hold, or tampered. The same holds
-//! for the bytes read as a sealed TOTP secret (ADR 0008, amendment 2.1b). The same
-//! bytes, as text, seal and open back to themselves when they are a valid
-//! value.
+//! malformed, a key the keyring does not hold, or tampered. As text, the
+//! bytes seal and open back to themselves when they are a valid value.
+//!
+//! The same bytes are also read as a sealed TOTP secret (ADR 0008,
+//! amendment 2.1b), with the same rules, and their first 20 bytes seal and
+//! open back as a secret.
 
 #![no_main]
 

@@ -24,6 +24,9 @@ pub const TOTP_SECRET_LEN: usize = 20;
 /// The length of a sealed TOTP secret.
 pub const SEALED_TOTP_LEN: usize = HEADER_LEN + NONCE_LEN + TOTP_SECRET_LEN + TAG_LEN;
 
+/// Where the ciphertext starts in a sealed secret.
+const BODY_AT: usize = HEADER_LEN + NONCE_LEN;
+
 impl Keyring {
     /// Seals `secret`, the TOTP secret of `user`, with the active key and a
     /// fresh random nonce.
@@ -42,8 +45,11 @@ impl Keyring {
         let mut nonce = XNonce::default();
         fill_random(nonce.as_mut_slice())?;
         // Encrypted in place, in a buffer that wipes itself if encrypting
-        // fails while it still holds the secret.
-        let mut body = SecretBox::new(Box::new(*secret.expose_secret()));
+        // fails while it still holds the secret. Copied straight into the
+        // heap, so no copy is left on the stack.
+        let mut body = SecretBox::new(Box::new([0_u8; TOTP_SECRET_LEN]));
+        body.expose_secret_mut()
+            .copy_from_slice(secret.expose_secret());
         let aad = associated_data(header, user);
         let tag = cipher.encrypt_inout_detached(
             &nonce,
@@ -73,27 +79,28 @@ impl Keyring {
         user: UserId,
         sealed: &[u8],
     ) -> Result<SecretBox<[u8; TOTP_SECRET_LEN]>, CryptoError> {
-        // The size is checked before the key is looked up, as for env vars.
-        if sealed.len() != SEALED_TOTP_LEN {
-            return Err(CryptoError::Malformed);
-        }
-        let (id, header, rest) = split_header(sealed)?;
-        let (nonce, rest) = rest
-            .split_first_chunk::<NONCE_LEN>()
-            .ok_or(CryptoError::Malformed)?;
-        let (body, tag) = rest
-            .split_first_chunk::<TOTP_SECRET_LEN>()
-            .ok_or(CryptoError::Malformed)?;
-        let tag: &[u8; TAG_LEN] = tag.try_into().map_err(|_| CryptoError::Malformed)?;
+        // The size is checked before the key is looked up, as for env vars;
+        // past it every part has its place.
+        let sealed: &[u8; SEALED_TOTP_LEN] =
+            sealed.try_into().map_err(|_| CryptoError::Malformed)?;
+        let (id, header, _) = split_header(sealed)?;
+        let part = |at: usize| sealed.get(at).copied().unwrap_or_default();
+        let nonce: [u8; NONCE_LEN] = std::array::from_fn(|at| part(HEADER_LEN.wrapping_add(at)));
+        let tag: [u8; TAG_LEN] =
+            std::array::from_fn(|at| part(BODY_AT.wrapping_add(TOTP_SECRET_LEN).wrapping_add(at)));
         let cipher = self.cipher(id, Purpose::Totp)?;
         let aad = associated_data(*header, user);
-        let mut plain = SecretBox::new(Box::new(*body));
+        // Decrypted in place, in a buffer that wipes itself.
+        let mut plain = SecretBox::new(Box::new([0_u8; TOTP_SECRET_LEN]));
+        for (at, byte) in plain.expose_secret_mut().iter_mut().enumerate() {
+            *byte = part(BODY_AT.wrapping_add(at));
+        }
         cipher
             .decrypt_inout_detached(
-                &XNonce::from(*nonce),
+                &XNonce::from(nonce),
                 &aad,
                 plain.expose_secret_mut().as_mut_slice().into(),
-                &Tag::from(*tag),
+                &Tag::from(tag),
             )
             .map_err(|_| CryptoError::Tampered)?;
         Ok(plain)
