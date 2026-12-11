@@ -20,7 +20,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 |---|---|---|---|
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
-| M2 | Autentikasi & API | 5 | 🔄 0/5 |
+| M2 | Autentikasi & API | 5 | 🔄 1/5 |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
@@ -61,7 +61,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M2 · Autentikasi & API
 
-- [ ] **2.1** 🔄 🔒 📦 Crate `rakitra-auth`: password Argon2id (parameter disesuaikan dengan RAM 512 MB), TOTP + recovery codes, pembanding waktu-konstan, respons login gagal identik untuk user ada/tidak ada. Termasuk migrasi tabel `users` dan `credentials`.
+- [x] **2.1** ✅ 🔒 📦 Crate `rakitra-auth`: password Argon2id (parameter disesuaikan dengan RAM 512 MB), TOTP + recovery codes, pembanding waktu-konstan, respons login gagal identik untuk user ada/tidak ada. Termasuk migrasi tabel `users` dan `credentials`.
   - Keputusan owner (2026-12-11):
     - Argon2id m = 12 MiB, t = 3, p = 1, hash satu per satu;
     - TOTP ditulis sendiri di atas `hmac` + `sha1` (RustCrypto), bukan `totp-rs`;
@@ -71,7 +71,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - Keputusan owner tambahan (2026-12-11): password dinormalisasi ke NFKC (dependensi `unicode-normalization`, yang menarik `tinyvec`).
   - **2.1b** (#40): `UserId`, segel secret TOTP di `rakitra-crypto` (key HKDF `rakitra totp v1`, AAD user id, 65 byte; [amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-21b)), dan normalisasi NFKC untuk password.
   - **2.1c** (#41): `Username`, migrasi `0005` (`users`, `credentials`: hash password, secret TOTP tersegel, hash recovery code, dengan `CHECK` bentuknya), repository dengan audit, sekali pakai lewat *compare-and-set* di SQL, serta pemeriksaan key dan rotasi saat start yang mencakup secret TOTP ([akun](../08-data.md#akun-migrasi-0005)).
-  - **2.1d**: login dengan respons dan waktu identik untuk user yang ada dan tidak ada, termasuk TOTP dan recovery code.
+  - Keputusan owner (2026-12-11): masalah secret TOTP saat start hanya memberi peringatan, dan user yang terkunci dipulihkan lewat jalur darurat root di 2.4.
+  - **2.1d** (#42): `rakitrad::login::sign_in`: respons dan biaya identik untuk user yang ada dan tidak ada (hash dummy), faktor kedua TOTP atau recovery code yang masing-masing hanya sekali pakai, dan audit `user.sign_in`.
 - [ ] **2.2** 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
 - [ ] **2.3** 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya. Wajib terpasang sebelum endpoint login dibuka di 2.5, karena antrean Argon2id di `rakitra-auth` dibatasi secara global (8 pemanggilan) dan bisa dipenuhi banjir login. Selain batas per akun dan per IP, perlu batas global untuk login, supaya banjir dari banyak alamat tidak menghabiskan antrean dan penggantian password oleh admin tetap bisa berjalan.
 - [ ] **2.4** 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root. Jalur darurat itu wajib bisa mereset TOTP dan recovery code seorang user, karena `rakitrad` tetap start walaupun secret TOTP tidak bisa dibuka (2.1c).
