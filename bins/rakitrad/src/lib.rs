@@ -227,9 +227,10 @@ fn shutdown_signal() -> Result<Shutdown> {
 ///
 /// # Errors
 ///
-/// When rakitrad runs as root; when the keys cannot be loaded, or an env
-/// var is sealed with a key not loaded; or when the database, the socket
-/// directory or the socket cannot be set up or taken down.
+/// When rakitrad runs as root; when the keys cannot be loaded, or the
+/// secrets stored need a key that is missing or wrong (see
+/// `keys::check_in_use`); or when the database, the socket directory or the
+/// socket cannot be set up or taken down.
 async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) -> Result<()> {
     refuse_root(uid)?;
     let key_dir = config.key_dir.clone();
@@ -304,12 +305,7 @@ async fn serve(
             let totp = database.rekey_totp(&keyring).await;
             keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
             // Only when both went through; otherwise their warnings stand.
-            let done = |outcome: &Result<rakitra_db::Rekeyed, rakitra_db::DbError>| {
-                outcome
-                    .as_ref()
-                    .is_ok_and(|rekeyed| rekeyed.complete && rekeyed.unopened == 0)
-            };
-            if done(&env) && done(&totp) {
+            if keys::rotated_fully(&[&env, &totp]) {
                 info!(key = %keyring.active(), "rotation at start is done");
             }
         })

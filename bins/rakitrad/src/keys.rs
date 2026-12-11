@@ -281,18 +281,19 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
     Keyring::new(keys).with_context(|| format!("loading the keys in {}", dir.display()))
 }
 
-/// Refuses to go on when an env var is sealed with a key `keyring` does not
-/// hold, or when the active key, held under its id, opens none of up to
-/// three env vars sealed with it, or (with no env var on it to prove it
-/// right) none of up to three TOTP secrets (a wrong key file restored,
-/// say): such values could never be opened, and new ones would be sealed
-/// with that key. Better found at start than at deploy time. The rest only
-/// warns: a missing key that seals only TOTP secrets, an older key that
-/// opens none of its samples, and TOTP secrets that do not open on an
-/// active key env vars prove right. After a rotation a key may seal only
-/// values changed outside Rakitra, those can be set again only while
-/// rakitrad runs, and a user whose TOTP secret does not open still signs
-/// in with a recovery code.
+/// Refuses to go on when a key `keyring` does not hold seals an env var, or
+/// is newer than the active key (a rolled-back key directory), or when the
+/// active key, held under its id, opens none of up to three env vars sealed
+/// with it, or (with no env var on it to prove it right) none of up to
+/// three TOTP secrets (a wrong key file restored, say): such values could
+/// never be opened, and new ones would be sealed with that key. Better
+/// found at start than at deploy time. The rest only warns, counting the
+/// users left without a recovery code: a missing older key that seals only
+/// TOTP secrets, an older key that opens none of its samples, and TOTP
+/// secrets that do not open on an active key env vars prove right. After a
+/// rotation a key may seal only values changed outside Rakitra, those can
+/// be set again only while rakitrad runs, and a user whose TOTP secret does
+/// not open signs in with a recovery code, or has root reset it (step 2.4).
 ///
 /// Returns whether any env var or TOTP secret is sealed with a key other
 /// than the active one, so rotation has work to do.
@@ -399,6 +400,16 @@ pub(crate) async fn check_in_use(
     Ok(kinds
         .iter()
         .any(|(_, counts)| counts.iter().any(|(id, _)| *id != active)))
+}
+
+/// Whether every rotation in `outcomes` went through: no error, nothing
+/// left for a later start, and no row passed.
+pub(crate) fn rotated_fully(outcomes: &[&Result<Rekeyed, DbError>]) -> bool {
+    outcomes.iter().all(|outcome| {
+        outcome
+            .as_ref()
+            .is_ok_and(|rekeyed| rekeyed.complete && rekeyed.unopened == 0)
+    })
 }
 
 /// How many users with a TOTP secret on `key` have no recovery code left:
@@ -1166,6 +1177,24 @@ pub(crate) mod tests {
             "{}",
             log.text()
         );
+    }
+
+    #[test]
+    fn a_rotation_is_done_only_when_every_pass_went_all_the_way() {
+        let rekeyed = |unopened, complete| -> Result<Rekeyed, DbError> {
+            Ok(Rekeyed {
+                resealed: 1,
+                unopened,
+                complete,
+            })
+        };
+        let failed: Result<Rekeyed, DbError> = Err(DbError::Corrupt { what: "x" });
+
+        assert!(rotated_fully(&[&rekeyed(0, true), &rekeyed(0, true)]));
+        assert!(rotated_fully(&[]));
+        assert!(!rotated_fully(&[&rekeyed(0, true), &rekeyed(0, false)]));
+        assert!(!rotated_fully(&[&rekeyed(1, true), &rekeyed(0, true)]));
+        assert!(!rotated_fully(&[&rekeyed(0, true), &failed]));
     }
 
     #[test]
