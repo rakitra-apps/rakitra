@@ -27,8 +27,9 @@ static DATABASE: LazyLock<(PrivateDir, Database)> = LazyLock::new(|| {
     (dir, database)
 });
 
-/// Statuses the routes answer with; all carry JSON and the headers.
-const ROUTE_STATUSES: &[u16] = &[200, 404, 405, 413, 500, 503];
+/// Statuses the routes answer with; all carry the headers, and JSON when
+/// they have a body.
+const ROUTE_STATUSES: &[u16] = &[200, 204, 400, 401, 403, 404, 405, 413, 415, 429, 500, 503];
 
 /// Statuses hyper answers itself, before any route, without a body.
 const HYPER_STATUSES: &[u16] = &[400, 431, 505];
@@ -58,7 +59,7 @@ fn check(answer: &[u8]) {
     if version == "HTTP/1.1 " {
         assert!(head.contains("\r\nconnection: close"), "{text}");
     }
-    // HEAD answers have no body.
+    // HEAD and 204 answers have no body.
     if !body.is_empty() {
         assert!(head.contains("\r\ncontent-type: application/json"), "{text}");
         serde_json::from_str::<serde_json::Value>(body).expect("a JSON body");

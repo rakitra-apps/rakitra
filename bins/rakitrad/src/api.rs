@@ -1,46 +1,123 @@
 //! The HTTP routes of the API (ADR 0004, `docs/api/openapi.json`).
 //!
-//! Every answer is JSON, including the failures, and carries
-//! `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. No route
-//! takes a body, so a request that declares one is refused before routing.
+//! Every answer with a body is JSON, including the failures, and every
+//! answer carries `Cache-Control: no-store` and `X-Content-Type-Options:
+//! nosniff`. Only `POST`, `PUT` and `PATCH` may carry a body, of at most
+//! [`MAX_BODY_BYTES`] and as `application/json`; another request that
+//! declares one, or one that declares more, is refused unread.
 
+mod session;
+
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{Request, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, TRANSFER_ENCODING};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::extract::{FromRequest, Request, State};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, RETRY_AFTER, TRANSFER_ENCODING, WWW_AUTHENTICATE,
+};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use rakitra_api::{
-    API_VERSION, ErrorBody, ErrorCode, HEALTH_PATH, Health, JSON, VERSION_PATH, VersionInfo,
+    API_VERSION, ErrorBody, ErrorCode, HEALTH_PATH, Health, JSON, REAUTH_PATH, SESSION_PATH,
+    VERSION_PATH, VersionInfo,
 };
+use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
 use rakitra_ipc::PROTOCOL_VERSION;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tracing::{error, warn};
+
+use crate::access::Denied;
+use crate::session::AuthError;
+use crate::throttle::Throttle;
+
+/// The largest body a request may carry: 64 KiB.
+pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 
 /// The body sent when even serializing an answer failed.
 const INTERNAL_BODY: &str =
     r#"{"error":{"code":"internal","message":"rakitrad failed to answer; see its log"}}"#;
 
-/// The routes, with `database` as their state and every request limited to
+/// What a 401 answer names as the way to authenticate.
+const CHALLENGE: &str = "Bearer realm=\"rakitra\"";
+
+/// Now, in Unix milliseconds.
+pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// What the routes share: the database, the keys that open TOTP secrets,
+/// the sign-in throttle and the clock.
+#[derive(Clone)]
+pub(crate) struct App {
+    database: Database,
+    keyring: Arc<Keyring>,
+    throttle: Arc<Throttle>,
+    clock: Clock,
+}
+
+impl App {
+    /// The state for `database` and `keyring`, telling the time by `clock`.
+    pub(crate) fn new(database: Database, keyring: Arc<Keyring>, clock: Clock) -> Self {
+        let throttle = Arc::new(Throttle::new(clock()));
+        Self {
+            database,
+            keyring,
+            throttle,
+            clock,
+        }
+    }
+
+    /// The state for `database`, with one fixed key and the wall clock:
+    /// for tests and the fuzz targets, never for a real server.
+    ///
+    /// # Errors
+    ///
+    /// When the key cannot be made.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(crate) fn with_test_key(database: Database) -> anyhow::Result<Self> {
+        use anyhow::Context as _;
+        let id = rakitra_crypto::KeyId::new(1).context("key 1 is a key id")?;
+        let key = rakitra_crypto::MasterKey::from_bytes(id, &[1; 32])?;
+        let keyring = Keyring::new([key])?;
+        Ok(Self::new(
+            database,
+            Arc::new(keyring),
+            Arc::new(crate::now_unix_ms),
+        ))
+    }
+
+    /// Now, in Unix milliseconds.
+    fn now(&self) -> i64 {
+        (self.clock)()
+    }
+}
+
+/// The routes, with `app` as their state and every request limited to
 /// `timeout`.
-pub(crate) fn router(database: Database, timeout: Duration) -> Router {
+pub(crate) fn router(app: App, timeout: Duration) -> Router {
     Router::new()
         .route(HEALTH_PATH, get(health))
         .route(VERSION_PATH, get(version))
+        .route(
+            SESSION_PATH,
+            get(session::current)
+                .post(session::sign_in)
+                .delete(session::sign_out),
+        )
+        .route(REAUTH_PATH, post(session::reauth))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
-        .with_state(database)
+        .with_state(app)
         .layer(middleware::from_fn_with_state(timeout, guard))
 }
 
-/// Refuses bodies, limits the time a request may take, and adds the
-/// headers every answer carries.
+/// Refuses bodies a request may not carry, limits the time a request may
+/// take, and adds the headers every answer carries.
 async fn guard(State(timeout): State<Duration>, request: Request, next: Next) -> Response {
-    let mut response = if declares_body(request.headers()) {
+    let mut response = if refuses_body(request.method(), request.headers()) {
         failure(ErrorCode::PayloadTooLarge)
     } else if let Ok(response) = tokio::time::timeout(timeout, next.run(request)).await {
         response
@@ -57,6 +134,23 @@ async fn guard(State(timeout): State<Duration>, request: Request, next: Next) ->
     response
 }
 
+/// Whether a `method` request with `headers` is refused before it is read:
+/// a body on a method that takes none, or a declared length over
+/// [`MAX_BODY_BYTES`]. A body sent in chunks is cut off at the limit while
+/// it is read ([`Json`]).
+fn refuses_body(method: &Method, headers: &HeaderMap) -> bool {
+    if ![Method::POST, Method::PUT, Method::PATCH].contains(method) {
+        return declares_body(headers);
+    }
+    headers.get_all(CONTENT_LENGTH).iter().any(|length| {
+        length
+            .to_str()
+            .ok()
+            .and_then(|text| text.parse::<usize>().ok())
+            .is_none_or(|length| length > MAX_BODY_BYTES)
+    })
+}
+
 /// Whether a request says it carries a body. HTTP/1.1 has one only with a
 /// `Transfer-Encoding` or a non-zero `Content-Length`.
 fn declares_body(headers: &HeaderMap) -> bool {
@@ -67,8 +161,46 @@ fn declares_body(headers: &HeaderMap) -> bool {
             .any(|length| length.as_bytes() != b"0")
 }
 
-async fn health(State(database): State<Database>) -> Response {
-    match database.check().await {
+/// A JSON body, read up to [`MAX_BODY_BYTES`] and parsed into `T`, whose
+/// request types refuse unknown fields. Refused with the answer to send:
+/// 415 when it is not sent as `application/json`, 413 when it is larger
+/// (or cut short: the client is gone then), and 400 when it does not
+/// parse.
+pub(crate) struct Json<T>(pub(crate) T);
+
+impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Json<T> {
+    type Rejection = Response;
+
+    async fn from_request(request: Request, _state: &S) -> Result<Self, Response> {
+        if !is_json(request.headers()) {
+            return Err(failure(ErrorCode::UnsupportedMediaType));
+        }
+        let bytes = axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES)
+            .await
+            .map_err(|_| failure(ErrorCode::PayloadTooLarge))?;
+        serde_json::from_slice(&bytes)
+            .map(Self)
+            .map_err(|_| failure(ErrorCode::BadRequest))
+    }
+}
+
+/// Whether `headers` hold exactly one `Content-Type`, and it is
+/// `application/json`, with or without parameters.
+fn is_json(headers: &HeaderMap) -> bool {
+    let mut types = headers.get_all(CONTENT_TYPE).iter();
+    let (Some(found), None) = (types.next(), types.next()) else {
+        return false;
+    };
+    let essence = found
+        .as_bytes()
+        .split(|&byte| byte == b';')
+        .next()
+        .unwrap_or_default();
+    essence.trim_ascii().eq_ignore_ascii_case(JSON.as_bytes())
+}
+
+async fn health(State(app): State<App>) -> Response {
+    match app.database.check().await {
         Ok(()) => answer(StatusCode::OK, &Health::OK),
         Err(error) => {
             warn!(%error, "health check: the database cannot be read");
@@ -97,10 +229,48 @@ async fn method_not_allowed() -> Response {
     failure(ErrorCode::MethodNotAllowed)
 }
 
-/// The error answer for `code`.
+/// The error answer for `code`. A 401 also names the scheme to
+/// authenticate with.
 fn failure(code: ErrorCode) -> Response {
     let status = StatusCode::from_u16(code.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    answer(status, &ErrorBody::new(code))
+    let mut response = answer(status, &ErrorBody::new(code));
+    if status == StatusCode::UNAUTHORIZED {
+        response
+            .headers_mut()
+            .insert(WWW_AUTHENTICATE, HeaderValue::from_static(CHALLENGE));
+    }
+    response
+}
+
+/// The answer to a request turned away for `secs` seconds.
+fn throttled(secs: i64) -> Response {
+    let mut response = failure(ErrorCode::TooManyRequests);
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(secs));
+    response
+}
+
+/// The answer to a request without a session to act with.
+fn unauthenticated(error: &AuthError) -> Response {
+    match error {
+        AuthError::Missing | AuthError::Invalid => failure(ErrorCode::Unauthorized),
+        AuthError::Ambiguous => failure(ErrorCode::BadRequest),
+        AuthError::Csrf => failure(ErrorCode::CsrfFailed),
+        AuthError::Database(cause) => {
+            error!(error = %cause, "reading a request's session failed");
+            failure(ErrorCode::Internal)
+        }
+    }
+}
+
+/// The answer to a caller who may not do what it asked.
+fn denied(denied: Denied) -> Response {
+    failure(match denied {
+        Denied::SignInRequired => ErrorCode::Unauthorized,
+        Denied::ReauthRequired => ErrorCode::ReauthRequired,
+        Denied::Forbidden => ErrorCode::Forbidden,
+    })
 }
 
 /// `body` as JSON with `status`.
@@ -130,7 +300,6 @@ mod tests {
     use std::collections::HashMap;
 
     use axum::body::to_bytes;
-    use rakitra_api::PATHS;
     use serde_json::json;
 
     use super::*;
@@ -138,7 +307,7 @@ mod tests {
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
-    fn assert_error(answer: &Answer, code: ErrorCode) {
+    pub(super) fn assert_error(answer: &Answer, code: ErrorCode) {
         assert_eq!(answer.status, code.status(), "{answer:?}");
         assert_eq!(
             answer.json(),
@@ -147,7 +316,7 @@ mod tests {
         assert_hardened(answer);
     }
 
-    fn assert_hardened(answer: &Answer) {
+    pub(super) fn assert_hardened(answer: &Answer) {
         assert_eq!(answer.header("content-type"), Some(JSON), "{answer:?}");
         assert_eq!(
             answer.header("cache-control"),
@@ -213,12 +382,33 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn every_documented_path_answers_get() {
+    async fn every_documented_operation_has_a_route() {
         let running = start(settings(), TIMEOUT);
+        let document = serde_json::to_value(rakitra_api::openapi()).unwrap();
+        let mut seen = 0;
 
-        for path in PATHS {
-            let answer = get(&running.path, path).await;
-            assert_eq!(answer.status, 200, "{path}");
+        for (path, item) in document["paths"].as_object().unwrap() {
+            for method in item.as_object().unwrap().keys() {
+                let method = method.to_ascii_uppercase();
+                let request = format!(
+                    "{method} {path} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+                );
+                let request = if method == "POST" {
+                    request
+                } else {
+                    format!("{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n")
+                };
+                let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
+                assert!(
+                    ![404, 405].contains(&answer.status),
+                    "{method} {path}: {answer:?}"
+                );
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 6);
+        for path in [HEALTH_PATH, VERSION_PATH] {
+            assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
         running.stop().await;
     }
@@ -247,7 +437,7 @@ mod tests {
     async fn head_answers_like_get_without_a_body() {
         let running = start(settings(), TIMEOUT);
 
-        for path in PATHS {
+        for path in [HEALTH_PATH, VERSION_PATH] {
             let request = format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n");
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_eq!(answer.status, 200, "{path}");
@@ -271,8 +461,18 @@ mod tests {
     async fn other_methods_are_not_allowed() {
         let running = start(settings(), TIMEOUT);
 
-        for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
-            let request = format!("{method} {HEALTH_PATH} HTTP/1.1\r\nHost: x\r\n\r\n");
+        for (method, path) in [
+            ("POST", HEALTH_PATH),
+            ("PUT", HEALTH_PATH),
+            ("DELETE", HEALTH_PATH),
+            ("PATCH", VERSION_PATH),
+            ("OPTIONS", HEALTH_PATH),
+            ("PUT", SESSION_PATH),
+            ("PATCH", SESSION_PATH),
+            ("GET", REAUTH_PATH),
+            ("DELETE", REAUTH_PATH),
+        ] {
+            let request = format!("{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n");
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
             assert_error(&answer, ErrorCode::MethodNotAllowed);
         }
@@ -280,17 +480,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn requests_with_a_body_are_refused_unread() {
+    async fn bodies_where_none_is_taken_are_refused_unread() {
         let running = start(settings(), TIMEOUT);
 
         for request in [
-            "POST /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello",
             "GET /v1/version HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
+            "DELETE /v1/session HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
+            "HEAD /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}",
             "GET /nowhere HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "POST /v1/session HTTP/1.1\r\nHost: x\r\nContent-Length: 65537\r\n\r\n",
         ] {
             let answer = exchange(&running.path, request.as_bytes()).await.unwrap();
-            assert_error(&answer, ErrorCode::PayloadTooLarge);
+            assert_eq!(answer.status, 413, "{request}: {answer:?}");
         }
+        // A method that takes a body goes on to its route.
+        let post = "POST /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello";
+        let answer = exchange(&running.path, post.as_bytes()).await.unwrap();
+        assert_error(&answer, ErrorCode::MethodNotAllowed);
         running.stop().await;
     }
 
@@ -365,22 +571,87 @@ mod tests {
     }
 
     #[test]
-    fn every_error_code_has_a_valid_status() {
+    fn every_error_code_has_a_valid_status_and_401s_name_the_scheme() {
         for code in ErrorCode::ALL {
-            assert_eq!(failure(code).status().as_u16(), code.status(), "{code:?}");
+            let response = failure(code);
+            assert_eq!(response.status().as_u16(), code.status(), "{code:?}");
+            let challenge = response.headers().get(WWW_AUTHENTICATE);
+            if code.status() == 401 {
+                assert_eq!(challenge.unwrap(), r#"Bearer realm="rakitra""#, "{code:?}");
+            } else {
+                assert_eq!(challenge, None, "{code:?}");
+            }
         }
     }
 
     #[test]
-    fn only_a_transfer_encoding_or_a_non_zero_length_declares_a_body() {
-        let headers = |pairs: &[(&'static str, &'static str)]| {
-            let mut map = HeaderMap::new();
-            for (name, value) in pairs {
-                map.append(*name, HeaderValue::from_static(value));
-            }
-            map
-        };
+    fn a_throttled_answer_says_when_to_try_again() {
+        let response = throttled(7);
 
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[RETRY_AFTER], "7");
+    }
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.append(*name, HeaderValue::from_static(value));
+        }
+        map
+    }
+
+    #[test]
+    fn only_methods_that_take_a_body_may_declare_one_up_to_the_limit() {
+        let none = headers(&[]);
+        let small = headers(&[("content-length", "65536")]);
+        let large = headers(&[("content-length", "65537")]);
+        let chunked = headers(&[("transfer-encoding", "chunked")]);
+        let odd = headers(&[("content-length", "five")]);
+
+        for method in [Method::POST, Method::PUT, Method::PATCH] {
+            assert!(!refuses_body(&method, &none), "{method}");
+            assert!(!refuses_body(&method, &small), "{method}");
+            assert!(!refuses_body(&method, &chunked), "{method}");
+            assert!(refuses_body(&method, &large), "{method}");
+            assert!(refuses_body(&method, &odd), "{method}");
+        }
+        for method in [Method::GET, Method::HEAD, Method::DELETE, Method::OPTIONS] {
+            assert!(!refuses_body(&method, &none), "{method}");
+            assert!(refuses_body(&method, &small), "{method}");
+            assert!(refuses_body(&method, &chunked), "{method}");
+        }
+        assert_eq!(MAX_BODY_BYTES, 65_536);
+    }
+
+    #[test]
+    fn only_one_application_json_content_type_is_json() {
+        for yes in [
+            "application/json",
+            "APPLICATION/JSON",
+            "application/json; charset=utf-8",
+            " application/json ;x=y",
+        ] {
+            assert!(is_json(&headers(&[("content-type", yes)])), "{yes}");
+        }
+        for no in [
+            "",
+            "text/json",
+            "application/json5",
+            "application/jsonx; a=b",
+            "application/x-www-form-urlencoded",
+            "multipart/form-data; boundary=application/json",
+        ] {
+            assert!(!is_json(&headers(&[("content-type", no)])), "{no}");
+        }
+        assert!(!is_json(&headers(&[])));
+        assert!(!is_json(&headers(&[
+            ("content-type", "application/json"),
+            ("content-type", "application/json"),
+        ])));
+    }
+
+    #[test]
+    fn only_a_transfer_encoding_or_a_non_zero_length_declares_a_body() {
         assert!(!declares_body(&headers(&[])));
         assert!(!declares_body(&headers(&[("content-length", "0")])));
         assert!(!declares_body(&headers(&[(

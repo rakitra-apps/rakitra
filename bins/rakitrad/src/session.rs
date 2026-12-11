@@ -32,7 +32,7 @@ pub const SUDO_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 /// The session cookie's name. `__Host-` makes the browser keep it only
 /// when it was set over HTTPS, for `/`, and without a `Domain`.
-pub const SESSION_COOKIE: &str = "__Host-rakitra-session";
+pub use rakitra_api::SESSION_COOKIE;
 
 /// The header that carries the CSRF token.
 pub const CSRF_HEADER: &str = "x-csrf-token";

@@ -15,7 +15,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
@@ -227,6 +228,14 @@ fn shutdown_signal() -> Result<Shutdown> {
     }))
 }
 
+/// The current time in Unix milliseconds; 0 if the clock is before 1970.
+pub(crate) fn now_unix_ms() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+}
+
 /// Loads the keys, opens the database, keeps the audit log within its
 /// retention and serves the API until `shutdown` completes, then removes
 /// the socket and closes the database. `ready` runs once the socket accepts
@@ -258,8 +267,11 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
     retention::report_backup_problems(database.backup_problems());
     let served = match keys::check_in_use(&database, &keyring, config.key_dir.path()).await {
         Ok(stale) => {
-            let rotate = stale.then_some(keyring);
-            serve(config, uid, database.clone(), rotate, ready, shutdown).await
+            let keys = Keys {
+                keyring: Arc::new(keyring),
+                stale,
+            };
+            serve(config, uid, database.clone(), keys, ready, shutdown).await
         }
         Err(error) => Err(error),
     };
@@ -282,16 +294,22 @@ async fn run_until(config: &Config, uid: u32, ready: Ready, shutdown: Shutdown) 
     }
 }
 
+/// The keys, and whether some secrets are still sealed with an older one.
+struct Keys {
+    keyring: Arc<Keyring>,
+    stale: bool,
+}
+
 /// Sets up the socket and, once it is bound, keeps the audit log within
 /// its retention, re-seals env vars and TOTP secrets still on an older key
-/// with `rotate` (given only when there are some), and serves the API on it
-/// until `shutdown` completes. A start that fails before that never purges
-/// nor re-seals.
+/// (only when `keys` says there are some), and serves the API on it until
+/// `shutdown` completes. A start that fails before that never purges nor
+/// re-seals.
 async fn serve(
     config: &Config,
     uid: u32,
     database: Database,
-    rotate: Option<Keyring>,
+    keys: Keys,
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
@@ -306,8 +324,9 @@ async fn serve(
         config.audit_retention,
         retention::after_a_period,
     ));
-    let resealing = rotate.map(|keyring| {
+    let resealing = keys.stale.then(|| {
         let database = database.clone();
+        let keyring = Arc::clone(&keys.keyring);
         tokio::spawn(async move {
             let env = database.rekey_env(&keyring).await;
             keys::report_rekey(&env, keyring.active(), keys::ENV_VARS);
@@ -327,7 +346,10 @@ async fn serve(
     };
     server::serve(
         bound.listener(),
-        api::router(database, REQUEST_TIMEOUT),
+        api::router(
+            api::App::new(database, keys.keyring, Arc::new(now_unix_ms)),
+            REQUEST_TIMEOUT,
+        ),
         settings,
         shutdown,
     )

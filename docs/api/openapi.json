@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Rakitra API",
-    "description": "rakitrad's local API. Phase 0 serves it on the Unix socket /run/rakitra/rakitrad/api.sock only, to root and to rakitrad's own user.",
+    "description": "rakitrad's local API, on the Unix socket /run/rakitra/rakitrad/api.sock for rakitrad's own user, root, and the group rakitra when it has one. A request carries its session either as `Authorization: Bearer` or in the cookie __Host-rakitra-session; with the cookie, a request that may change something also carries X-CSRF-Token.",
     "license": {
       "name": "AGPL-3.0-only",
       "identifier": "AGPL-3.0-only"
@@ -48,6 +48,251 @@
         }
       }
     },
+    "/v1/session": {
+      "get": {
+        "summary": "The request's session",
+        "operationId": "session",
+        "responses": {
+          "200": {
+            "description": "The session",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentSession"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Signs in and opens a session, in sudo mode for 10 minutes",
+        "operationId": "sign_in",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "sign_in_failed, or second_factor_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many tries; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Ends the request's session",
+        "operationId": "sign_out",
+        "responses": {
+          "204": {
+            "description": "Signed out"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The CSRF token is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/session/reauth": {
+      "post": {
+        "summary": "Proves the password again: the session goes on under a new token, in sudo mode for 10 minutes, and the old token stops working",
+        "operationId": "reauth",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReauthRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Re-authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedIn"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a re-authentication",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, sign_in_failed, or second_factor_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The CSRF token is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many tries; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/version": {
       "get": {
         "summary": "The versions this rakitrad speaks",
@@ -79,6 +324,31 @@
   },
   "components": {
     "schemas": {
+      "CurrentSession": {
+        "type": "object",
+        "description": "The answer of `GET /v1/session`.",
+        "required": [
+          "session",
+          "csrf_token"
+        ],
+        "properties": {
+          "csrf_token": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Secret",
+                "description": "For a session in the cookie, its CSRF token again, for a page that\nwas reloaded; `null` for a bearer session."
+              }
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionInfo",
+            "description": "The session."
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "description": "The body of every failed request.",
@@ -96,9 +366,18 @@
         "type": "string",
         "description": "Why a request failed. Each code has one HTTP status.",
         "enum": [
+          "bad_request",
+          "unauthorized",
+          "sign_in_failed",
+          "second_factor_required",
+          "csrf_failed",
+          "forbidden",
+          "reauth_required",
           "not_found",
           "method_not_allowed",
           "payload_too_large",
+          "unsupported_media_type",
+          "too_many_requests",
           "internal",
           "unavailable"
         ]
@@ -141,6 +420,235 @@
           "ok"
         ]
       },
+      "ReauthRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/session/reauth`: proving the password again for\nsudo mode.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The password."
+          },
+          "second_factor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SecondFactor",
+                "description": "For an account with TOTP, as when signing in."
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "Role": {
+        "type": "string",
+        "description": "What a user may do.",
+        "enum": [
+          "owner"
+        ]
+      },
+      "SecondFactor": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A code from the authenticator app.",
+            "required": [
+              "totp"
+            ],
+            "properties": {
+              "totp": {
+                "$ref": "#/components/schemas/Secret",
+                "description": "A code from the authenticator app."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One of the account's recovery codes; each works once.",
+            "required": [
+              "recovery_code"
+            ],
+            "properties": {
+              "recovery_code": {
+                "$ref": "#/components/schemas/Secret",
+                "description": "One of the account's recovery codes; each works once."
+              }
+            }
+          }
+        ],
+        "description": "The second factor of a sign-in: one of the two."
+      },
+      "Secret": {
+        "type": "string",
+        "format": "password",
+        "description": "Text that must not show up in a log: a password, a code or a token.\nIts `Debug` hides it. It is plain text otherwise, so whoever receives\none moves it into their own secret type right away."
+      },
+      "SessionInfo": {
+        "type": "object",
+        "description": "A session.",
+        "required": [
+          "id",
+          "user",
+          "created_at_unix_ms",
+          "last_seen_at_unix_ms",
+          "expires_at_unix_ms",
+          "sudo_until_unix_ms",
+          "source",
+          "user_agent"
+        ],
+        "properties": {
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it began, in Unix milliseconds."
+          },
+          "expires_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it ends however much it is used, in Unix milliseconds. It also\nends after 30 minutes unused."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "last_seen_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was last used, to within a minute, in Unix milliseconds."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where it signed in from, such as `socket:uid=1000`."
+          },
+          "sudo_until_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Until when sensitive operations are allowed (sudo mode), in Unix\nmilliseconds; `null` when it never was in sudo mode."
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserInfo",
+            "description": "Whose it is."
+          },
+          "user_agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's `User-Agent` when it signed in, made printable."
+          }
+        }
+      },
+      "SignInRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/session`: signing in.",
+        "required": [
+          "username",
+          "password",
+          "transport"
+        ],
+        "properties": {
+          "password": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The password."
+          },
+          "second_factor": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/SecondFactor",
+                "description": "For an account with TOTP: a code from the authenticator app or a\nrecovery code. Without it, a right password answers\n`second_factor_required`."
+              }
+            ]
+          },
+          "transport": {
+            "$ref": "#/components/schemas/Transport",
+            "description": "How the client keeps the session."
+          },
+          "username": {
+            "type": "string",
+            "description": "The username."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SignedIn": {
+        "type": "object",
+        "description": "The answer of a sign-in or a re-authentication: the session, under a\nnew token.",
+        "required": [
+          "session",
+          "token",
+          "csrf_token"
+        ],
+        "properties": {
+          "csrf_token": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Secret",
+                "description": "With the cookie transport, the CSRF token. `null` with the bearer\ntransport, which needs none."
+              }
+            ]
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionInfo",
+            "description": "The session."
+          },
+          "token": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Secret",
+                "description": "With the bearer transport, the session's token: shown this once.\n`null` with the cookie transport."
+              }
+            ]
+          }
+        }
+      },
+      "Transport": {
+        "type": "string",
+        "description": "How a client keeps its session.",
+        "enum": [
+          "bearer",
+          "cookie"
+        ]
+      },
+      "UserInfo": {
+        "type": "object",
+        "description": "A user.",
+        "required": [
+          "id",
+          "username",
+          "role"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "description": "What it may do."
+          },
+          "username": {
+            "type": "string",
+            "description": "The name it signs in with."
+          }
+        }
+      },
       "VersionInfo": {
         "type": "object",
         "description": "The answer of `GET /v1/version`.",
@@ -174,6 +682,17 @@
             "description": "The Rakitra release, such as `0.1.0`."
           }
         }
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "cookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-rakitra-session"
       }
     }
   }
