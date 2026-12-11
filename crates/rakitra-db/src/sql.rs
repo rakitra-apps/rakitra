@@ -199,13 +199,21 @@ pub(crate) const DELETE_CREDENTIALS: &str = "DELETE FROM credentials WHERE user_
 
 pub(crate) const DELETE_USER: &str = "DELETE FROM users WHERE id = ?1";
 
-// Sets a password (?2 = 'password') or a TOTP secret (?2 = 'totp') in slot
-// 0, replacing what was there; a new TOTP secret starts with no step used.
+// Sets a password (?2 = 'password') in slot 0, replacing what was there.
 pub(crate) const SET_CREDENTIAL: &str = "INSERT INTO credentials \
      (user_id, kind, slot, value, key_id, last_step, created_at) \
      VALUES (?1, ?2, 0, ?3, ?4, NULL, ?5) \
      ON CONFLICT (user_id, kind, slot) DO UPDATE SET \
      value = excluded.value, key_id = excluded.key_id, last_step = NULL, \
+     created_at = excluded.created_at";
+
+// Sets a TOTP secret in slot 0, replacing what was there, with ?4 as the
+// step already taken (the one that confirmed it), if any.
+pub(crate) const SET_TOTP: &str = "INSERT INTO credentials \
+     (user_id, kind, slot, value, key_id, last_step, created_at) \
+     VALUES (?1, 'totp', 0, ?2, ?3, ?4, ?5) \
+     ON CONFLICT (user_id, kind, slot) DO UPDATE SET \
+     value = excluded.value, key_id = excluded.key_id, last_step = excluded.last_step, \
      created_at = excluded.created_at";
 
 pub(crate) const INSERT_RECOVERY: &str = "INSERT INTO credentials \
@@ -220,10 +228,13 @@ pub(crate) const DELETE_KIND: &str = "DELETE FROM credentials WHERE user_id = ?1
 pub(crate) const RECOVERY_CODES: &str = "SELECT slot, value FROM credentials \
      WHERE user_id = ?1 AND kind = 'recovery' ORDER BY slot";
 
-// Takes TOTP step ?2 only if it is later than the last one taken: of two
-// sign-ins with one code, only one changes the row.
+// Takes TOTP step ?2 only if it is later than the last one taken and the
+// secret is still ?3, the one the code was checked against: of two sign-ins
+// with one code, only one changes the row, and a code of a secret replaced
+// meanwhile changes none.
 pub(crate) const USE_TOTP_STEP: &str = "UPDATE credentials SET last_step = ?2 \
-     WHERE user_id = ?1 AND kind = 'totp' AND (last_step IS NULL OR last_step < ?2)";
+     WHERE user_id = ?1 AND kind = 'totp' AND value = ?3 \
+     AND (last_step IS NULL OR last_step < ?2)";
 
 // Spends a recovery code: of two sign-ins with one code, only one deletes
 // the row.
@@ -296,6 +307,7 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_CREDENTIALS,
     DELETE_USER,
     SET_CREDENTIAL,
+    SET_TOTP,
     INSERT_RECOVERY,
     DELETE_KIND,
     USE_TOTP_STEP,

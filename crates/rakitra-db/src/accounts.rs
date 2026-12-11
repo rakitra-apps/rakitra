@@ -73,6 +73,9 @@ pub struct Totp {
     /// The last step taken, if any: no code for it or an earlier step is
     /// taken again.
     pub last_step: Option<u64>,
+    /// The sealed bytes read: [`Database::use_totp_step`] takes a step only
+    /// while the stored secret is still this one.
+    sealed: Vec<u8>,
 }
 
 /// A stored recovery code: its slot and its hash.
@@ -268,27 +271,39 @@ impl Database {
     }
 
     /// Sets a user's TOTP secret, sealed with the keyring's active key,
-    /// replacing any earlier one. No step is taken yet.
+    /// replacing any earlier one. `confirmed` is the step of the code that
+    /// confirmed the secret, if one did: it counts as taken, so that code
+    /// cannot be used again to sign in.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user, [`DbError::Crypto`] when
-    /// sealing fails, and the errors of writing.
+    /// [`DbError::NotFound`] for an unknown user, [`DbError::Invalid`] for
+    /// a step past what is stored, [`DbError::Crypto`] when sealing fails,
+    /// and the errors of writing.
     pub async fn set_totp(
         &self,
         actor: &Actor,
         keyring: &Keyring,
         id: UserId,
         secret: &TotpSecret,
+        confirmed: Option<u64>,
     ) -> Result<(), DbError> {
+        let confirmed = confirmed
+            .map(|step| {
+                i64::try_from(step).map_err(|_| DbError::Invalid {
+                    what: "TOTP step",
+                    rule: "a step fits in 63 bits",
+                })
+            })
+            .transpose()?;
         let sealed = keyring.seal_totp(id, secret.expose_secret())?;
         let key_id = i64::from(keyring.active().get());
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "user.totp.set", now, |tx| {
                 let user = find_user(tx, id)?;
-                let row = params![id.to_string(), "totp", sealed, key_id, now];
-                tx.execute(sql::SET_CREDENTIAL, row)?;
+                let row = params![id.to_string(), sealed, key_id, confirmed, now];
+                tx.execute(sql::SET_TOTP, row)?;
                 Ok(((), user_target(&user)))
             })
         })
@@ -348,21 +363,32 @@ impl Database {
             TotpSecret::from_bytes(opened.expose_secret()).map_err(|_| DbError::Corrupt {
                 what: "TOTP secret",
             })?;
-        Ok(Some(Totp { secret, last_step }))
+        Ok(Some(Totp {
+            secret,
+            last_step,
+            sealed,
+        }))
     }
 
     /// Takes TOTP step `step` for a user, if it is later than the last one
-    /// taken. `false` means the step was taken already (or the user has no
-    /// TOTP): the sign-in fails.
+    /// taken and the stored secret is still the one in `totp`, the one the
+    /// code was checked against. `false` means the step was taken already,
+    /// the secret was replaced or removed meanwhile, or the step cannot be
+    /// stored: the sign-in fails.
     ///
     /// # Errors
     ///
     /// The errors of writing.
-    pub async fn use_totp_step(&self, id: UserId, step: u64) -> Result<bool, DbError> {
-        // A step is a Unix time over 30: far below i64::MAX.
-        let step = i64::try_from(step).unwrap_or(i64::MAX);
+    pub async fn use_totp_step(&self, id: UserId, totp: &Totp, step: u64) -> Result<bool, DbError> {
+        // A step is a Unix time over 30: far below i64::MAX. One that is
+        // not would lock the secret out for good if stored.
+        let Ok(step) = i64::try_from(step) else {
+            return Ok(false);
+        };
+        let sealed = totp.sealed.clone();
         self.write(move |conn| {
-            let changed = conn.execute(sql::USE_TOTP_STEP, params![id.to_string(), step])?;
+            let row = params![id.to_string(), step, sealed];
+            let changed = conn.execute(sql::USE_TOTP_STEP, row)?;
             Ok(changed == 1)
         })
         .await
@@ -425,12 +451,12 @@ impl Database {
     }
 
     /// Spends the recovery code in `slot` if it is still `hash`, recording
-    /// the use in the audit log. `false` means it was spent already: the
-    /// sign-in fails.
+    /// the use in the audit log. `false` means it was spent already, or the
+    /// user is gone: the sign-in fails, as for a TOTP step.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user, and the errors of writing.
+    /// The errors of writing.
     pub async fn use_recovery_code(
         &self,
         actor: &Actor,
@@ -441,7 +467,9 @@ impl Database {
         let (actor, now, hash) = (actor.clone(), now_unix_ms(), *hash.as_bytes());
         self.write(move |conn| {
             let tx = conn.transaction()?;
-            let user = find_user(&tx, id)?;
+            let Some(user) = one(&tx, sql::USER, [id.to_string()], user)? else {
+                return Ok(false);
+            };
             let key = id.to_string();
             let spent = tx.execute(sql::USE_RECOVERY, params![key, slot, hash])?;
             if spent == 1 {

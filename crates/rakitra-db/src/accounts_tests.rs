@@ -173,7 +173,7 @@ async fn a_username_is_taken_once_and_users_are_listed_by_name() {
 async fn deleting_a_user_takes_every_credential_with_it() {
     let f = fixture().await;
     let (_, hashes) = recovery();
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
     f.db.set_recovery_codes(&owner(), f.user.id, &hashes)
@@ -202,14 +202,23 @@ async fn an_unknown_user_is_not_found_and_nothing_is_written() {
     let cases = [
         not_found(f.db.user(ghost).await),
         not_found(f.db.set_password(&owner(), ghost, &hash()).await),
-        not_found(f.db.set_totp(&owner(), &ring(&[1]), ghost, &secret()).await),
+        not_found(
+            f.db.set_totp(&owner(), &ring(&[1]), ghost, &secret(), None)
+                .await,
+        ),
         not_found(f.db.remove_totp(&owner(), ghost).await),
         not_found(f.db.set_recovery_codes(&owner(), ghost, &hashes).await),
-        not_found(f.db.use_recovery_code(&owner(), ghost, 0, &hashes[0]).await),
         not_found(f.db.delete_user(&owner(), ghost).await),
     ];
 
     assert!(cases.iter().all(|what| *what == "user"), "{cases:?}");
+    // Spending a code of a user who is gone fails like a spent code.
+    assert!(
+        !f.db
+            .use_recovery_code(&owner(), ghost, 0, &hashes[0])
+            .await
+            .unwrap()
+    );
     assert_eq!(not_found(f.db.password_hash(ghost).await), "password");
     assert_eq!(events(&f.db).await.len(), before);
 }
@@ -240,7 +249,7 @@ async fn a_new_password_replaces_the_old_and_is_audited() {
 async fn a_totp_secret_is_sealed_for_its_user_and_opens_back() {
     let f = fixture().await;
 
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
     let totp = f.db.totp(&ring(&[1]), f.user.id).await.unwrap().unwrap();
@@ -251,38 +260,100 @@ async fn a_totp_secret_is_sealed_for_its_user_and_opens_back() {
     assert_eq!(actions(&f.db, 1).await[0].0, "user.totp.set");
 }
 
+/// The user's TOTP secret as read now.
+async fn read_totp(f: &Fixture) -> crate::Totp {
+    f.db.totp(&ring(&[1]), f.user.id).await.unwrap().unwrap()
+}
+
 #[tokio::test]
 async fn a_step_is_taken_once_and_only_after_the_last() {
     let f = fixture().await;
-    assert!(!f.db.use_totp_step(f.user.id, 5).await.unwrap(), "no TOTP");
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
+    let totp = read_totp(&f).await;
 
-    let first = f.db.use_totp_step(f.user.id, 5).await.unwrap();
-    let again = f.db.use_totp_step(f.user.id, 5).await.unwrap();
-    let earlier = f.db.use_totp_step(f.user.id, 4).await.unwrap();
-    let later = f.db.use_totp_step(f.user.id, 6).await.unwrap();
-    let huge = f.db.use_totp_step(f.user.id, u64::MAX).await.unwrap();
+    let first = f.db.use_totp_step(f.user.id, &totp, 5).await.unwrap();
+    let again = f.db.use_totp_step(f.user.id, &totp, 5).await.unwrap();
+    let earlier = f.db.use_totp_step(f.user.id, &totp, 4).await.unwrap();
+    let later = f.db.use_totp_step(f.user.id, &totp, 6).await.unwrap();
+    // A step past 63 bits is refused, never stored to lock the secret out.
+    let huge =
+        f.db.use_totp_step(f.user.id, &totp, u64::MAX)
+            .await
+            .unwrap();
 
     assert_eq!(
         (first, again, earlier, later, huge),
-        (true, false, false, true, true)
+        (true, false, false, true, false)
     );
-    let totp = f.db.totp(&ring(&[1]), f.user.id).await.unwrap().unwrap();
-    assert_eq!(totp.last_step, Some(u64::try_from(i64::MAX).unwrap()));
-    // A new secret starts over.
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    assert_eq!(read_totp(&f).await.last_step, Some(6));
+    let other = UserId::generate();
+    assert!(
+        !f.db.use_totp_step(other, &totp, 7).await.unwrap(),
+        "no such user"
+    );
+}
+
+#[tokio::test]
+async fn a_code_of_a_replaced_secret_takes_no_step() {
+    let f = fixture().await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
-    let reset = f.db.totp(&ring(&[1]), f.user.id).await.unwrap().unwrap();
-    assert_eq!(reset.last_step, None);
+    // A sign-in reads the old secret; the owner replaces it meanwhile.
+    let old = read_totp(&f).await;
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+
+    let stale = f.db.use_totp_step(f.user.id, &old, 10).await.unwrap();
+    let current = read_totp(&f).await;
+    let fresh = f.db.use_totp_step(f.user.id, &current, 10).await.unwrap();
+
+    assert!(!stale, "a code checked against the old secret");
+    assert!(fresh);
+    // Removed meanwhile: nothing to take either.
+    f.db.remove_totp(&owner(), f.user.id).await.unwrap();
+    assert!(!f.db.use_totp_step(f.user.id, &current, 11).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_step_that_confirmed_a_secret_counts_as_taken() {
+    let f = fixture().await;
+
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), Some(40))
+        .await
+        .unwrap();
+    let totp = read_totp(&f).await;
+
+    assert_eq!(totp.last_step, Some(40));
+    assert!(!f.db.use_totp_step(f.user.id, &totp, 40).await.unwrap());
+    assert!(f.db.use_totp_step(f.user.id, &totp, 41).await.unwrap());
+    // A new secret starts from its own confirmation, or from none.
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
+        .await
+        .unwrap();
+    assert_eq!(read_totp(&f).await.last_step, None);
+    let huge =
+        f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), Some(u64::MAX))
+            .await;
+    assert!(
+        matches!(
+            huge,
+            Err(DbError::Invalid {
+                what: "TOTP step",
+                ..
+            })
+        ),
+        "{huge:?}"
+    );
 }
 
 #[tokio::test]
 async fn removing_totp_leaves_none_and_twice_is_not_found() {
     let f = fixture().await;
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
 
@@ -300,7 +371,7 @@ async fn removing_totp_leaves_none_and_twice_is_not_found() {
 async fn no_credential_is_stored_in_the_clear() {
     let f = fixture().await;
     let (shown, hashes) = recovery();
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
     f.db.set_recovery_codes(&owner(), f.user.id, &hashes)
@@ -337,7 +408,7 @@ async fn a_secret_moved_to_another_user_does_not_open() {
         f.db.create_user(&owner(), &name("other"), Role::Owner, &hash())
             .await
             .unwrap();
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
     // The trigger keeps a row where it is; a copy made outside Rakitra is
@@ -479,7 +550,7 @@ async fn rotation_reseals_totp_secrets_in_audited_batches() {
         users.push(user.id);
     }
     for user in &users {
-        f.db.set_totp(&owner(), &ring(&[1]), *user, &secret())
+        f.db.set_totp(&owner(), &ring(&[1]), *user, &secret(), None)
             .await
             .unwrap();
     }
@@ -524,10 +595,10 @@ async fn rotation_passes_a_secret_it_cannot_open_and_the_wrong_key_is_found() {
         f.db.create_user(&owner(), &name("other"), Role::Owner, &hash())
             .await
             .unwrap();
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
-    f.db.set_totp(&owner(), &ring(&[3]), other.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[3]), other.id, &secret(), None)
         .await
         .unwrap();
     // Key 3 under its id but with other bytes.
@@ -557,7 +628,7 @@ async fn rotation_passes_a_secret_it_cannot_open_and_the_wrong_key_is_found() {
 #[tokio::test]
 async fn rows_changed_outside_rakitra_are_reported_as_corrupt() {
     let f = fixture().await;
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
     let (_, hashes) = recovery();
@@ -602,7 +673,7 @@ async fn rows_changed_outside_rakitra_are_reported_as_corrupt() {
 #[tokio::test]
 async fn a_bad_recovery_slot_and_an_odd_user_id_are_caught() {
     let f = fixture().await;
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret())
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None)
         .await
         .unwrap();
     let (_, hashes) = recovery();
