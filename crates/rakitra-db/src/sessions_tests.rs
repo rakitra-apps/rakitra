@@ -283,14 +283,6 @@ async fn signing_in_past_the_cap_drops_the_session_used_longest_ago() {
 #[tokio::test]
 async fn signing_in_past_the_cap_drops_ended_sessions_before_good_ones() {
     let f = fixture().await;
-    // One session past its absolute end, though used last of all.
-    let (_, mut short) = new_at(START);
-    short.expires_at_unix_ms = START + 1_000;
-    short.sudo_until_unix_ms = None;
-    let (ended, _) = new_at(START);
-    f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, short)
-        .await
-        .unwrap();
     let mut tokens = Vec::new();
     for n in 1..MAX_SESSIONS_PER_USER {
         tokens.push(
@@ -299,17 +291,34 @@ async fn signing_in_past_the_cap_drops_ended_sessions_before_good_ones() {
                 .0,
         );
     }
-    let now = START + 2_000;
+    // The 16th opened last, so it was used last, but it ends at once.
+    let (ended, mut short) = new_at(START + 16);
+    short.expires_at_unix_ms = START + 17;
+    short.sudo_until_unix_ms = None;
+    f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, short)
+        .await
+        .unwrap()
+        .unwrap();
+    let now = START + 20;
 
     open(&f.db, &f.user, now).await;
 
-    // Every good session stayed; only the ended one went.
+    // Every good session stayed, the one used longest ago too; the ended
+    // one is gone from the table, not only from the answers.
     for token in &tokens {
         assert!(find(&f.db, token, now).await.is_some());
     }
+    let hash = ended.hash().as_bytes().to_vec();
+    let stored: i64 =
+        f.db.read(move |conn| {
+            let sql = "SELECT count(*) FROM sessions WHERE token_hash = ?1";
+            Ok(conn.query_row(sql, [hash], |row| row.get(0))?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
     let left = f.db.sessions(f.user.id, at(now)).await.unwrap();
     assert_eq!(left.len(), MAX_SESSIONS_PER_USER);
-    drop(ended);
 }
 
 #[tokio::test]
@@ -638,6 +647,38 @@ async fn a_new_second_factor_revokes_every_other_session() {
 
     f.db.remove_totp(&owner(), f.user.id, None).await.unwrap();
     assert!(find(&f.db, &first, START + 1).await.is_none());
+}
+
+#[tokio::test]
+async fn a_reauth_is_audited_on_the_database_clock_with_its_recovery_code() {
+    let f = fixture().await;
+    // A session on a clock far behind the database's (2001).
+    let old = 1_000_000_000_000;
+    let (_, session) = open(&f.db, &f.user, old).await;
+    let (_, hashes) = crate::accounts_tests::recovery();
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(session.id))
+        .await
+        .unwrap();
+    let code = SignInProof::Recovery {
+        slot: 0,
+        hash: *hashes[0].as_bytes(),
+    };
+
+    let raised =
+        f.db.reauth_with(&actor(), session.id, code, at(old + 1), old + 2)
+            .await;
+
+    assert!(raised.unwrap());
+    let events = f.db.audit_events(0, 1000).await.unwrap();
+    let last: Vec<(&str, i64)> = events
+        .iter()
+        .rev()
+        .take(2)
+        .map(|event| (event.action.as_str(), event.at_unix_ms))
+        .collect();
+    assert_eq!(last[0].0, "user.reauth");
+    assert_eq!(last[1].0, "user.recovery.use");
+    assert!(last.iter().all(|(_, at)| *at >= START), "{last:?}");
 }
 
 #[tokio::test]

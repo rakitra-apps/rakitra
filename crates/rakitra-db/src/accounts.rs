@@ -402,8 +402,9 @@ impl Database {
     /// since, for a password alone; a step taken; a code spent; the user
     /// gone): the sign-in fails and nothing is written.
     ///
-    /// The session comes from the actor's source; when the user has
-    /// [`crate::MAX_SESSIONS_PER_USER`] already, the one used longest ago goes.
+    /// The session comes from the actor's source. The user's sessions that
+    /// are no longer good go first; when the user still has
+    /// [`crate::MAX_SESSIONS_PER_USER`], the one used longest ago goes too.
     ///
     /// # Errors
     ///
@@ -467,10 +468,12 @@ impl Database {
             let Some(found) = find_session(&tx, session, time)? else {
                 return Ok(false);
             };
-            if !take_proof(&tx, &actor, &found.user, proof, now)? {
+            // The audit log keeps the database's clock; the session, the
+            // caller's.
+            let at = now_unix_ms();
+            if !take_proof(&tx, &actor, &found.user, proof, at)? {
                 return Ok(false);
             }
-            let at = now_unix_ms();
             audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;
             let at = params![
                 session.to_string(),
@@ -512,7 +515,8 @@ impl Database {
 
     /// Replaces a user's password and revokes every session of theirs but
     /// `keep` (the one changing it, if it is theirs), in one transaction: a
-    /// stolen session does not outlive the password it was opened with.
+    /// stolen session does not outlive the password it was opened with. A
+    /// `keep` that is not one of the user's sessions keeps nothing.
     ///
     /// # Errors
     ///

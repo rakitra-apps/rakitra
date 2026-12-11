@@ -99,9 +99,11 @@ pub struct NewSession {
 
 impl NewSession {
     /// Whether its times fit: it ends after it starts, and its sudo window
-    /// too, though not after the session.
+    /// too, though not after the session; and the idle timeout is above
+    /// zero, or it would count every other session as ended.
     fn holds(&self) -> bool {
-        self.expires_at_unix_ms > self.at_unix_ms
+        self.idle_timeout_ms > 0
+            && self.expires_at_unix_ms > self.at_unix_ms
             && self
                 .sudo_until_unix_ms
                 .is_none_or(|until| until > self.at_unix_ms && until <= self.expires_at_unix_ms)
@@ -202,7 +204,7 @@ pub(crate) fn open_session(
     if !new.holds() {
         return Err(DbError::Invalid {
             what: "session",
-            rule: "must end after it starts, with any sudo window inside it",
+            rule: "must end after it starts, with any sudo window inside it and an idle timeout",
         });
     }
     let key = user.id.to_string();
@@ -425,6 +427,12 @@ mod tests {
         };
 
         assert!(new(101, None).holds());
+        let idle = |idle_timeout_ms| NewSession {
+            idle_timeout_ms,
+            ..new(200, None)
+        };
+        assert!(!idle(0).holds());
+        assert!(!idle(-1).holds());
         assert!(new(200, Some(101)).holds());
         assert!(new(200, Some(200)).holds());
         assert!(!new(100, None).holds());
