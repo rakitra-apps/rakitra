@@ -133,9 +133,11 @@ pub(crate) async fn capture(
         .kill_on_drop(true)
         .spawn()
         .map_err(StatusError::Io)?;
-    let Some(stdout) = child.stdout.take() else {
-        return Err(StatusError::Io(std::io::Error::other("no stdout pipe")));
-    };
+    // Piped above, so it is there; a missing pipe reads as a broken one.
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or(StatusError::Io(std::io::ErrorKind::BrokenPipe.into()))?;
     let run = async {
         let mut output = Vec::new();
         stdout
