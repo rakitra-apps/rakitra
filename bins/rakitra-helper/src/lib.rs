@@ -16,7 +16,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 mod env_file;
 #[cfg(feature = "fuzzing")]
@@ -184,6 +184,10 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         rakitrad_uid: config.allowed_uid,
         runner: ProcessRunner::default(),
     });
+    if let Err(failure) = system.tidy().await {
+        // Leftovers are hidden files; serving matters more than them.
+        warn!(detail = %failure.detail, "removing leftover temporary files failed");
+    }
     server::serve(bound.listener(), settings, system, shutdown).await;
     bound.close()?;
     info!("rakitra-helper stopped");

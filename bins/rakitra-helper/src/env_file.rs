@@ -19,7 +19,9 @@ use rakitra_core::AppName;
 use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
 
 use crate::runner::Runner;
-use crate::system::{Failure, System, blocking, remove_if_present, replace_file};
+use crate::system::{
+    Failure, System, blocking, remove_if_present, remove_temporaries, replace_file,
+};
 use crate::unit;
 
 /// The name of an app's env file, in staging and installed.
@@ -108,7 +110,9 @@ pub(crate) async fn remove_app_data<R: Runner>(
         ));
     }
     let data = system.paths.app_data.join(app.as_str());
-    let env = system.paths.env.join(file_name(app));
+    let env_dir = system.paths.env.clone();
+    let env = env_dir.join(file_name(app));
+    let temporaries = format!("{}.", file_name(app));
     blocking(move || {
         // remove_dir_all does not follow symlinks inside the tree, and on
         // a symlink it removes the link only.
@@ -117,6 +121,8 @@ pub(crate) async fn remove_app_data<R: Runner>(
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(Failure::io("removing", &data, &error)),
         }
+        // Copies of the secrets a failed install left behind go too.
+        remove_temporaries(&env_dir, &temporaries)?;
         remove_if_present(&env)
     })
     .await
@@ -313,6 +319,10 @@ mod tests {
         std::os::unix::fs::symlink(&outside, data.join("link")).unwrap();
         std::fs::create_dir_all(&fixture.system.paths.env).unwrap();
         std::fs::write(installed(&fixture), "A=1\n").unwrap();
+        let leftover = fixture.system.paths.env.join(".web.env.3.tmp");
+        std::fs::write(&leftover, "A=1\n").unwrap();
+        let others = fixture.system.paths.env.join(".web2.env.3.tmp");
+        std::fs::write(&others, "B=1\n").unwrap();
         let other = fixture.system.paths.app_data.join("web2");
         std::fs::create_dir(&other).unwrap();
 
@@ -323,6 +333,8 @@ mod tests {
         assert_eq!(response, HelperResponse::Done);
         assert!(!data.exists());
         assert!(!installed(&fixture).exists());
+        assert!(!leftover.exists());
+        assert!(others.exists());
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
         assert!(other.exists());
     }

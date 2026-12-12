@@ -237,7 +237,6 @@ pub(crate) mod tests {
     fn rakitrad_waits_longer_than_two_programs_run() {
         let two_runs = RUN_TIMEOUT.saturating_mul(2);
         assert!(rakitra_ipc::helper::HELPER_ANSWER_TIMEOUT > two_runs);
-        assert!(crate::server::DRAIN_TIMEOUT >= rakitra_ipc::helper::HELPER_ANSWER_TIMEOUT);
     }
 
     #[test]

@@ -217,14 +217,52 @@ fn replace_file_through(
             .map_err(|error| Failure::io("renaming over", &target, &error))
     });
     if let Err(failure) = renamed {
-        // The failure that matters is the one above; a temporary file that
-        // cannot be removed is removed by the next write.
+        // The failure that matters is the one above. A temporary file that
+        // cannot be removed now goes when the helper starts again, or when
+        // the app's data is removed (remove_temporaries).
         let _ = std::fs::remove_file(&temporary);
         return Err(failure);
     }
     File::open(dir)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| Failure::io("flushing", dir, &error))
+}
+
+/// Removes the temporary files [`replace_file`] left in `dir` for names
+/// that start with `prefix`: after a crash, or when removing one failed.
+/// A directory that does not exist has none.
+pub(crate) fn remove_temporaries(dir: &Path, prefix: &str) -> Result<(), Failure> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Failure::io("listing", dir, &error)),
+    };
+    let start = format!(".{prefix}");
+    for entry in entries {
+        let entry = entry.map_err(|error| Failure::io("listing", dir, &error))?;
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| {
+            name.starts_with(&start)
+                && Path::new(name).extension() == Some(std::ffi::OsStr::new("tmp"))
+        }) {
+            remove_if_present(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+impl<R> System<R> {
+    /// Removes what an earlier helper left half-written. Run before serving,
+    /// while no request can be writing.
+    pub(crate) async fn tidy(&self) -> Result<(), Failure> {
+        let units = self.paths.units.clone();
+        let env = self.paths.env.clone();
+        blocking(move || {
+            remove_temporaries(&units, "rakitra-")?;
+            remove_temporaries(&env, "")
+        })
+        .await
+    }
 }
 
 /// Removes `path`, if it exists.
@@ -475,6 +513,53 @@ pub(crate) mod tests {
             failure.detail.starts_with("removing "),
             "{}",
             failure.detail
+        );
+    }
+
+    #[tokio::test]
+    async fn tidy_removes_only_the_helpers_temporaries() {
+        let fixture = Fixture::new();
+        let units = &fixture.system.paths.units;
+        let env = &fixture.system.paths.env;
+        std::fs::create_dir(env).unwrap();
+        for name in [
+            ".rakitra-web--20001.service.4.tmp",
+            ".other.tmp",
+            "rakitra-web--20001.service",
+        ] {
+            std::fs::write(units.join(name), "").unwrap();
+        }
+        for name in [".web.env.2.tmp", "web.env"] {
+            std::fs::write(env.join(name), "").unwrap();
+        }
+
+        fixture.system.tidy().await.unwrap();
+
+        assert_eq!(names(units), [".other.tmp", "rakitra-web--20001.service"]);
+        assert_eq!(names(env), ["web.env"]);
+    }
+
+    #[tokio::test]
+    async fn tidy_without_an_env_directory_is_fine() {
+        let fixture = Fixture::new();
+
+        fixture.system.tidy().await.unwrap();
+    }
+
+    #[test]
+    fn temporaries_that_cannot_be_listed_or_removed_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(
+            remove_temporaries(&file, "").unwrap_err().reason,
+            HelperFailure::Io
+        );
+
+        std::fs::create_dir(dir.path().join(".a.1.tmp")).unwrap();
+        assert_eq!(
+            remove_temporaries(dir.path(), "a").unwrap_err().reason,
+            HelperFailure::Io
         );
     }
 

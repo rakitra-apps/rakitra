@@ -42,7 +42,9 @@ pub fn helper_limits() -> Limits {
 
 /// The limits for reading the helper's answer: the waiting for its first
 /// byte is part of a frame's time, and the helper answers only once the
-/// request is carried out ([`HELPER_ANSWER_TIMEOUT`]).
+/// request is carried out ([`HELPER_ANSWER_TIMEOUT`]). `rakitrad`'s helper
+/// client (step 3.2) reads every answer with these, never with
+/// [`helper_limits`].
 ///
 /// # Panics
 ///

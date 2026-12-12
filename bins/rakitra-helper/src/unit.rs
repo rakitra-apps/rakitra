@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use rakitra_core::{AppName, AppPort};
 use rakitra_ipc::helper::{Program, ServiceAction, UnitSpec};
 
+use tracing::info;
+
 use crate::runner::{Runner, SYSTEMCTL, SystemCommand};
 use crate::system::{Failure, System, blocking, unit_name, unit_prefix, user_name, write_atomic};
 
@@ -176,8 +178,12 @@ async fn exists(path: PathBuf) -> Result<bool, Failure> {
 }
 
 /// Stops and disables one instance, removes its unit, and reloads systemd.
-/// An instance whose unit is already gone is only reloaded: an earlier
-/// attempt may have removed the file and then failed to reload.
+///
+/// When the unit file is already gone (an earlier attempt removed it and
+/// then failed to reload, or someone deleted it), the instance is still
+/// stopped and disabled as far as systemd knows it, then systemd reloads.
+/// `systemctl` may fail there for a unit it no longer knows, which is
+/// what is wanted, so that failure only goes to the log.
 pub(crate) async fn remove<R: Runner>(
     system: &System<R>,
     app: &AppName,
@@ -186,6 +192,13 @@ pub(crate) async fn remove<R: Runner>(
     let name = unit_name(app, port);
     let path = system.paths.units.join(&name);
     if !exists(path.clone()).await? {
+        if let Err(error) = system
+            .runner
+            .run(&systemctl(["disable", "--now", name.as_str()]))
+            .await
+        {
+            info!(unit = %name, %error, "disabling a unit whose file is gone did nothing");
+        }
         return reload(system).await;
     }
     system
@@ -518,8 +531,22 @@ WantedBy=multi-user.target
         assert_eq!(response, HelperResponse::Done);
         assert_eq!(
             fixture.ran(),
-            ["/usr/bin/systemctl --no-ask-password --quiet daemon-reload"]
+            [
+                "/usr/bin/systemctl --no-ask-password --quiet disable --now rakitra-web--20001.service",
+                "/usr/bin/systemctl --no-ask-password --quiet daemon-reload"
+            ]
         );
+
+        // systemd no longer knowing the unit is not a failure.
+        let fixture = Fixture::new();
+        fixture.runner().fail_next("disable", Some(1));
+        let response = fixture
+            .ask(HelperRequest::RemoveUnit {
+                app: app(),
+                port: port(),
+            })
+            .await;
+        assert_eq!(response, HelperResponse::Done);
     }
 
     #[tokio::test]
@@ -553,6 +580,7 @@ WantedBy=multi-user.target
             [
                 "/usr/bin/systemctl --no-ask-password --quiet disable --now rakitra-web--20001.service",
                 "/usr/bin/systemctl --no-ask-password --quiet daemon-reload",
+                "/usr/bin/systemctl --no-ask-password --quiet disable --now rakitra-web--20001.service",
                 "/usr/bin/systemctl --no-ask-password --quiet daemon-reload"
             ]
         );
