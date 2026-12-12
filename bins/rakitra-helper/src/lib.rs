@@ -135,7 +135,7 @@ fn config_from(matches: &ArgMatches) -> Config {
         socket_dir: dir.unwrap_or_default(),
         allowed_uid: uid.unwrap_or(u32::MAX),
         allowed_gid: gid.unwrap_or(u32::MAX),
-        env_staging_dir: staging.unwrap_or_else(|| PathBuf::from(DEFAULT_ENV_STAGING_DIR)),
+        env_staging_dir: staging.unwrap_or_default(),
     }
 }
 

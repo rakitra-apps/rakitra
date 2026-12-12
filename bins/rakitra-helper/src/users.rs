@@ -45,7 +45,7 @@ async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
         let mut text = Vec::new();
         std::fs::File::open(&path)
             .and_then(|file| file.take(MAX_PASSWD_LEN + 1).read_to_end(&mut text))
-            .map_err(|error| Failure::io("reading", &path, &error))?;
+            .map_err(Failure::io_with("reading", &path))?;
         if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_PASSWD_LEN {
             return Err(Failure::new(
                 HelperFailure::Io,

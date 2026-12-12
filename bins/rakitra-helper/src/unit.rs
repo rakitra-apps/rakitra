@@ -206,10 +206,8 @@ pub(crate) async fn remove<R: Runner>(
         .run(&systemctl(["disable", "--now", name.as_str()]))
         .await
         .map_err(|error| Failure::run("systemctl disable --now", &error))?;
-    blocking(move || {
-        std::fs::remove_file(&path).map_err(|error| Failure::io("removing", &path, &error))
-    })
-    .await?;
+    blocking(move || std::fs::remove_file(&path).map_err(Failure::io_with("removing", &path)))
+        .await?;
     reload(system).await
 }
 
@@ -239,10 +237,9 @@ pub(crate) async fn any_left(units: &Path, app: &AppName) -> Result<bool, Failur
     let dir = units.to_owned();
     let prefix = unit_prefix(app);
     blocking(move || {
-        let entries =
-            std::fs::read_dir(&dir).map_err(|error| Failure::io("listing", &dir, &error))?;
+        let entries = std::fs::read_dir(&dir).map_err(Failure::io_with("listing", &dir))?;
         for entry in entries {
-            let entry = entry.map_err(|error| Failure::io("listing", &dir, &error))?;
+            let entry = entry.map_err(Failure::io_with("listing", &dir))?;
             if entry
                 .file_name()
                 .to_str()

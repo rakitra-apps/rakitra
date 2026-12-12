@@ -39,7 +39,7 @@ fn open_staged(path: &Path, owner: u32) -> Result<File, Failure> {
         .map_err(|error| refused(format!("opening {}: {error}", path.display())))?;
     let metadata = file
         .metadata()
-        .map_err(|error| Failure::io("looking at", path, &error))?;
+        .map_err(Failure::io_with("looking at", path))?;
     if !metadata.file_type().is_file() {
         return Err(refused(format!("{} is not a regular file", path.display())));
     }
@@ -78,13 +78,13 @@ pub(crate) async fn install<R: Runner>(system: &System<R>, app: &AppName) -> Res
             .recursive(true)
             .mode(0o700)
             .create(&dir)
-            .map_err(|error| Failure::io("creating", &dir, &error))?;
+            .map_err(Failure::io_with("creating", &dir))?;
         replace_file(&dir, &name, 0o600, |target, path| {
             // In blocks, never the whole file in memory; one byte more than
             // the limit tells a file that grew after the check.
             let mut limited = source.take(MAX_ENV_FILE_LEN.saturating_add(1));
-            let copied = io::copy(&mut limited, target)
-                .map_err(|error| Failure::io("copying into", path, &error))?;
+            let copied =
+                io::copy(&mut limited, target).map_err(Failure::io_with("copying into", path))?;
             if copied > MAX_ENV_FILE_LEN {
                 return Err(Failure::new(
                     HelperFailure::TooLarge,

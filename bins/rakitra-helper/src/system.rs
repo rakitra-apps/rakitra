@@ -83,6 +83,15 @@ impl Failure {
         )
     }
 
+    /// Turns the error of a file operation on `path` into a failure, for
+    /// `map_err`.
+    pub(crate) fn io_with<'a>(
+        what: &'a str,
+        path: &'a Path,
+    ) -> impl FnOnce(std::io::Error) -> Self + 'a {
+        move |error| Self::io(what, path, &error)
+    }
+
     /// A system program that did not succeed.
     pub(crate) fn run(what: &str, error: &RunError) -> Self {
         let reason = match error {
@@ -167,7 +176,7 @@ static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), Failure> {
     replace_file(dir, name, mode, |file, path| {
         file.write_all(bytes)
-            .map_err(|error| Failure::io("writing", path, &error))
+            .map_err(Failure::io_with("writing", path))
     })
 }
 
@@ -205,16 +214,15 @@ fn replace_file_through(
         .create_new(true)
         .mode(mode)
         .open(&temporary)
-        .map_err(|error| Failure::io("creating", &temporary, &error))?;
+        .map_err(Failure::io_with("creating", &temporary))?;
     let filled = fill(&mut created, &temporary).and_then(|()| {
         created
             .sync_all()
-            .map_err(|error| Failure::io("flushing", &temporary, &error))
+            .map_err(Failure::io_with("flushing", &temporary))
     });
     drop(created);
     let renamed = filled.and_then(|()| {
-        std::fs::rename(&temporary, &target)
-            .map_err(|error| Failure::io("renaming over", &target, &error))
+        std::fs::rename(&temporary, &target).map_err(Failure::io_with("renaming over", &target))
     });
     if let Err(failure) = renamed {
         // The failure that matters is the one above. A temporary file that
@@ -225,7 +233,7 @@ fn replace_file_through(
     }
     File::open(dir)
         .and_then(|directory| directory.sync_all())
-        .map_err(|error| Failure::io("flushing", dir, &error))
+        .map_err(Failure::io_with("flushing", dir))
 }
 
 /// Removes the temporary files [`replace_file`] left in `dir` for names
@@ -239,7 +247,7 @@ pub(crate) fn remove_temporaries(dir: &Path, prefix: &str) -> Result<(), Failure
     };
     let start = format!(".{prefix}");
     for entry in entries {
-        let entry = entry.map_err(|error| Failure::io("listing", dir, &error))?;
+        let entry = entry.map_err(Failure::io_with("listing", dir))?;
         let name = entry.file_name();
         if name.to_str().is_some_and(|name| {
             name.starts_with(&start)
@@ -400,7 +408,7 @@ pub(crate) mod tests {
     fn write(dir: &Path, name: &str, number: u64) -> Result<(), Failure> {
         replace_file_through(dir, name, number, 0o644, |file, path| {
             file.write_all(b"x")
-                .map_err(|error| Failure::io("writing", path, &error))
+                .map_err(Failure::io_with("writing", path))
         })
     }
 
