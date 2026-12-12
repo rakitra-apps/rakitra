@@ -1349,15 +1349,18 @@ mod tests {
         assert_eq!(enum_values("ErrorCode"), named);
     }
 
-    #[test]
-    fn error_codes_map_to_fixed_statuses_and_messages() {
-        let table: Vec<(u16, &str, &str)> = ErrorCode::ALL
+    /// Each code the server sends, with its status and message.
+    fn error_table() -> Vec<(u16, &'static str, &'static str)> {
+        ErrorCode::ALL
             .iter()
             .map(|code| (code.status(), code.as_str(), code.message()))
-            .collect();
+            .collect()
+    }
 
+    #[test]
+    fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            table,
+            error_table()[..14],
             [
                 (
                     400,
@@ -1405,6 +1408,15 @@ mod tests {
                     "in_use",
                     "something still belongs to it; delete that first"
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_from_413_map_to_fixed_statuses_and_messages() {
+        assert_eq!(
+            error_table()[14..],
+            [
                 (
                     413,
                     "payload_too_large",

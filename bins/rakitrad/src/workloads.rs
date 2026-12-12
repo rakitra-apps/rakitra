@@ -1,0 +1,416 @@
+//! Projects, environments, apps and servers (step 2.5d): what the API
+//! reads, creates and deletes of them.
+//!
+//! Every operation takes the permit for itself, so its audit actor comes
+//! from it. Deleting a project needs sudo mode, which the database checks
+//! again when it writes ([`rakitra_db::Actor::in_sudo`]). Input arrives as
+//! text and is parsed here, once, into the `rakitra_core` types.
+
+use rakitra_core::{
+    AppId, AppName, CpuQuota, EnvironmentId, EnvironmentName, MemorySize, ProjectId, ProjectName,
+    ServerId, ServerName,
+};
+use rakitra_db::{Actor, App, Database, DbError, Environment, NewApp, Project, Server, ServerRole};
+
+use crate::access::{Authorized, ops};
+
+/// The name rakitrad gives the main server it registers.
+pub const MAIN_SERVER: &str = "main";
+
+/// Why an operation on projects, environments, apps or servers did not go
+/// through.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum WorkloadError {
+    /// The name breaks the rules for its kind of name.
+    NameInvalid,
+    /// The memory limit is not a size rakitrad takes.
+    MemoryInvalid,
+    /// The CPU limit is not a quota rakitrad takes.
+    CpuInvalid,
+    /// What the request names does not exist.
+    NotFound,
+    /// Another one of its kind has the name.
+    NameTaken,
+    /// Something still belongs to it.
+    InUse,
+    /// Sudo mode ended before the change was written.
+    SudoEnded,
+    /// The database failed.
+    Internal(anyhow::Error),
+}
+
+impl std::fmt::Display for WorkloadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NameInvalid => "the name breaks the rules",
+            Self::MemoryInvalid => "the memory limit is not a size rakitrad takes",
+            Self::CpuInvalid => "the CPU limit is not a quota rakitrad takes",
+            Self::NotFound => "there is no such thing",
+            Self::NameTaken => "the name is taken",
+            Self::InUse => "something still belongs to it",
+            Self::SudoEnded => "sudo mode ended before the change was written",
+            Self::Internal(_) => "the database failed",
+        })
+    }
+}
+
+impl std::error::Error for WorkloadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Internal(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<DbError> for WorkloadError {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::NotFound { .. } => Self::NotFound,
+            DbError::Duplicate { .. } => Self::NameTaken,
+            DbError::InUse { .. } => Self::InUse,
+            DbError::SudoEnded => Self::SudoEnded,
+            other => Self::Internal(other.into()),
+        }
+    }
+}
+
+/// `text` as a name of type `N`.
+fn name<N: std::str::FromStr>(text: &str) -> Result<N, WorkloadError> {
+    text.parse().map_err(|_| WorkloadError::NameInvalid)
+}
+
+/// `found`, or [`WorkloadError::NotFound`] when there is none.
+fn found<T>(found: Option<T>) -> Result<T, WorkloadError> {
+    found.ok_or(WorkloadError::NotFound)
+}
+
+/// Every project, by name.
+///
+/// # Errors
+///
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn projects(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+) -> Result<Vec<Project>, WorkloadError> {
+    Ok(database.projects().await?)
+}
+
+/// The project `id`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] when there is none, and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn project(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    id: ProjectId,
+) -> Result<Project, WorkloadError> {
+    found(database.project(id).await?)
+}
+
+/// Creates the project `typed`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NameInvalid`], [`WorkloadError::NameTaken`], and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn create_project(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    typed: &str,
+) -> Result<Project, WorkloadError> {
+    let name: ProjectName = name(typed)?;
+    Ok(database.create_project(permit.actor(), &name).await?)
+}
+
+/// Deletes the project `id`, which must have no environment left.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::InUse`],
+/// [`WorkloadError::SudoEnded`], and [`WorkloadError::Internal`] when the
+/// database fails.
+pub async fn delete_project(
+    database: &Database,
+    permit: Authorized<'_, ops::DeleteProject>,
+    id: ProjectId,
+) -> Result<(), WorkloadError> {
+    Ok(database.delete_project(permit.actor(), id).await?)
+}
+
+/// Every environment of the project `id`, by name.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] for an unknown project, and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn environments(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    project: ProjectId,
+) -> Result<Vec<Environment>, WorkloadError> {
+    Ok(database.environments(project).await?)
+}
+
+/// The environment `id`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] when there is none, and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn environment(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    id: EnvironmentId,
+) -> Result<Environment, WorkloadError> {
+    found(database.environment(id).await?)
+}
+
+/// Creates the environment `typed` in the project `project`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NameInvalid`], [`WorkloadError::NotFound`] for an
+/// unknown project, [`WorkloadError::NameTaken`], and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn create_environment(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    project: ProjectId,
+    typed: &str,
+) -> Result<Environment, WorkloadError> {
+    let name: EnvironmentName = name(typed)?;
+    Ok(database
+        .create_environment(permit.actor(), project, &name)
+        .await?)
+}
+
+/// Deletes the environment `id`, which must have no app left.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::InUse`], and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn delete_environment(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: EnvironmentId,
+) -> Result<(), WorkloadError> {
+    Ok(database.delete_environment(permit.actor(), id).await?)
+}
+
+/// Every app of the environment `environment`, by name.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] for an unknown environment, and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn apps(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    environment: EnvironmentId,
+) -> Result<Vec<App>, WorkloadError> {
+    Ok(database.apps(environment).await?)
+}
+
+/// The app `id`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] when there is none, and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn app(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    id: AppId,
+) -> Result<App, WorkloadError> {
+    found(database.app(id).await?)
+}
+
+/// An app to create, as typed: its name, and optionally the server to run
+/// it on and its memory and CPU limits.
+#[derive(Debug, Clone, Copy)]
+pub struct TypedApp<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// The id of its server; the main server when `None`.
+    pub server: Option<&'a str>,
+    /// Its memory limit, such as `512M`.
+    pub memory: Option<&'a str>,
+    /// Its CPU limit, such as `50%`.
+    pub cpu: Option<&'a str>,
+}
+
+/// Creates the app `typed` in the environment `environment`.
+///
+/// # Errors
+///
+/// [`WorkloadError::NameInvalid`], [`WorkloadError::MemoryInvalid`],
+/// [`WorkloadError::CpuInvalid`], [`WorkloadError::NotFound`] for an
+/// unknown environment or server, [`WorkloadError::NameTaken`], and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn create_app(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    environment: EnvironmentId,
+    typed: TypedApp<'_>,
+) -> Result<App, WorkloadError> {
+    let name: AppName = name(typed.name)?;
+    let memory = typed
+        .memory
+        .map(str::parse::<MemorySize>)
+        .transpose()
+        .map_err(|_| WorkloadError::MemoryInvalid)?;
+    let cpu = typed
+        .cpu
+        .map(str::parse::<CpuQuota>)
+        .transpose()
+        .map_err(|_| WorkloadError::CpuInvalid)?;
+    let server_id = match typed.server {
+        // An id that does not parse names no server.
+        Some(text) => text
+            .parse::<ServerId>()
+            .map_err(|_| WorkloadError::NotFound)?,
+        None => main_server(database).await?.id,
+    };
+    let new = NewApp {
+        environment_id: environment,
+        server_id,
+        name,
+        memory,
+        cpu,
+    };
+    Ok(database.create_app(permit.actor(), &new).await?)
+}
+
+/// Deletes the app `id`, which must have no domain and no env var left.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`], [`WorkloadError::InUse`], and
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn delete_app(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+) -> Result<(), WorkloadError> {
+    Ok(database.delete_app(permit.actor(), id).await?)
+}
+
+/// Every server, by name.
+///
+/// # Errors
+///
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn servers(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+) -> Result<Vec<Server>, WorkloadError> {
+    Ok(database.servers().await?)
+}
+
+/// The main server.
+///
+/// # Errors
+///
+/// [`WorkloadError::NotFound`] when there is none, and
+/// [`WorkloadError::Internal`] when the database fails.
+async fn main_server(database: &Database) -> Result<Server, WorkloadError> {
+    let servers = database.servers().await?;
+    found(
+        servers
+            .into_iter()
+            .find(|server| server.role == ServerRole::Main),
+    )
+}
+
+/// Registers this server as the main server, named [`MAIN_SERVER`], when
+/// there is none yet: on the first start, so an app always has a server to
+/// run on. Audited as `rakitrad` from `start`. Returns whether it did.
+///
+/// # Errors
+///
+/// When the database fails, or a worker already has the name.
+pub async fn register_main(database: &Database) -> anyhow::Result<bool> {
+    let servers = database.servers().await?;
+    if servers.iter().any(|server| server.role == ServerRole::Main) {
+        return Ok(false);
+    }
+    let actor = Actor::new("rakitrad", "start")?;
+    let name: ServerName = MAIN_SERVER.parse()?;
+    database.add_server(&actor, &name, ServerRole::Main).await?;
+    Ok(true)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_says_what_went_wrong() {
+        let all = [
+            (WorkloadError::NameInvalid, "the name breaks the rules"),
+            (
+                WorkloadError::MemoryInvalid,
+                "the memory limit is not a size rakitrad takes",
+            ),
+            (
+                WorkloadError::CpuInvalid,
+                "the CPU limit is not a quota rakitrad takes",
+            ),
+            (WorkloadError::NotFound, "there is no such thing"),
+            (WorkloadError::NameTaken, "the name is taken"),
+            (WorkloadError::InUse, "something still belongs to it"),
+            (
+                WorkloadError::SudoEnded,
+                "sudo mode ended before the change was written",
+            ),
+            (
+                WorkloadError::Internal(anyhow::anyhow!("disk on fire")),
+                "the database failed",
+            ),
+        ];
+
+        for (error, text) in all {
+            assert_eq!(error.to_string(), text);
+            let has_source = std::error::Error::source(&error).is_some();
+            assert_eq!(has_source, matches!(error, WorkloadError::Internal(_)));
+        }
+    }
+
+    #[test]
+    fn database_errors_become_what_the_caller_can_act_on() {
+        let mapped = [
+            DbError::NotFound { what: "project" },
+            DbError::Duplicate {
+                what: "project name",
+            },
+            DbError::InUse {
+                what: "project",
+                by: "environments",
+            },
+            DbError::SudoEnded,
+            DbError::Invalid {
+                what: "audit actor",
+                rule: "must be 1 to 256 bytes long",
+            },
+        ]
+        .map(WorkloadError::from);
+
+        assert!(matches!(
+            mapped,
+            [
+                WorkloadError::NotFound,
+                WorkloadError::NameTaken,
+                WorkloadError::InUse,
+                WorkloadError::SudoEnded,
+                WorkloadError::Internal(_),
+            ]
+        ));
+    }
+}

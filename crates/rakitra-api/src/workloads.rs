@@ -273,19 +273,19 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 "The app's id",
             ),
         )
-        .path(
-            SERVERS_PATH,
-            PathItemBuilder::new()
-                .operation(
-                    HttpMethod::Get,
-                    signed_in(operation(
-                        "servers",
-                        "Every server, by name",
-                        read("The servers", "Servers"),
-                    )),
-                )
-                .build(),
-        )
+        .path(SERVERS_PATH, servers_item())
+}
+
+/// `GET /v1/servers`.
+fn servers_item() -> PathItem {
+    let list = signed_in(operation(
+        "servers",
+        "Every server, by name",
+        read("The servers", "Servers"),
+    ));
+    PathItemBuilder::new()
+        .operation(HttpMethod::Get, list)
+        .build()
 }
 
 /// Responses with a `200` of the schema `name`, for a read.

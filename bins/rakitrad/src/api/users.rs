@@ -202,7 +202,7 @@ fn user_id(uri: &Uri) -> Option<UserId> {
 }
 
 /// The JSON body of `request`, or the answer refusing it.
-async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+pub(super) async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     Json::<T>::from_request(request, &())
         .await
         .map(|Json(body)| body)
