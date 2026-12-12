@@ -138,3 +138,11 @@ Endpoint project, environment, app, dan server (langkah 2.5d) menambah aturan be
 - Path koleksi di bawah induknya (`/v1/projects/{id}/environments`, `/v1/environments/{id}/apps`) dijawab `404 not_found` bila induknya tidak ada. Id di body yang tidak ada (`server_id`) juga dijawab `404`.
 - `POST` yang membuat sesuatu menjawab `201` dengan yang dibuat di body. `DELETE` menjawab `204`.
 - Setiap operasi yang menerima body kini mencantumkan `400 bad_request` di dokumen OpenAPI, bukan hanya login dan autentikasi ulang. Perilakunya tidak berubah; jawaban itu sebelumnya hanya tercakup `default`.
+
+## Amandemen 2.5e
+
+Endpoint domain dan env var (langkah 2.5e) menambah aturan berikut:
+
+- Kode error baru: `domain_taken` dan `too_many_env_vars` 409, serta `domain_invalid`, `env_name_invalid`, dan `env_value_invalid` 422.
+- Path env var memakai dua parameter, `{id}` app dan `{name}` env var. Nama yang tidak sesuai aturan tidak menunjuk apa pun (`404`), kecuali saat di-set (`422 env_name_invalid`).
+- Nilai env var hanya keluar dari `GET /v1/apps/{id}/env/{name}`, yang butuh mode sudo dan dicatat di log audit. Daftar env var tidak pernah memuat nilai.
