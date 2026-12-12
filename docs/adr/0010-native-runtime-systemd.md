@@ -145,3 +145,7 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - Variabel dari env file menimpa `Environment=PORT=`. `rakitrad` tidak pernah menulis `PORT` ke env file, karena `EnvVarName` menolaknya, dan port-nya sendiri tetap dikunci `SocketBindAllow=`.
 - `SocketBindAllow=` hanya membatasi port, bukan alamat. App yang listen di `0.0.0.0:<port>` belum tertahan oleh unit, sementara direktif yang membatasi alamat (`IPAddressAllow=`) juga memblokir koneksi keluar app. Menahan port 20000–29999 dari interface selain loopback menjadi tugas firewall di langkah 6.3, untuk semua profil keamanan.
 
+
+## Amandemen 3.4b
+
+Allowlist helper bertambah satu request, `run_build`, yang menjalankan langkah build sebagai `rk-<app>` lewat `systemd-run` ([ADR 0012](0012-builds-and-toolchains.md#amandemen-34b)). Programnya `/usr/bin/systemd-run`, dengan batas waktu sisa build ditambah 60 detik, bukan 60 detik seperti program helper lain. Unit instance yang programnya dari toolchain mendapat `Environment=PATH=` dengan `bin` toolchain itu di depan.
