@@ -288,9 +288,9 @@ mod tests {
             if let Ok(parsed) = path(&text) {
                 prop_assert_eq!(parsed.as_str(), text.as_str());
                 prop_assert!(parsed.as_path().components().all(|c| matches!(c, Component::Normal(_))));
-                let joined = Path::new("/var/lib/rakitra/apps/web/releases/1").join(parsed.as_path());
-                prop_assert!(joined.starts_with("/var/lib/rakitra/apps/web/releases/1"));
-                prop_assert_eq!(Some(joined.components().count()), parsed.as_str().split('/').count().checked_add(8));
+                let joined = Path::new("/srv/rakitra/apps/web/releases/1").join(parsed.as_path());
+                prop_assert!(joined.starts_with("/srv/rakitra/apps/web/releases/1"));
+                prop_assert_eq!(Some(joined.components().count()), parsed.as_str().split('/').count().checked_add(7));
             }
         }
 

@@ -2,7 +2,7 @@
 //!
 //! A name is what a person types to refer to something. An app's name also
 //! becomes the Linux user `rk-<app>`, its service unit and its directory
-//! under `/var/lib/rakitra/apps/`, so every name follows the strictest of
+//! under `/srv/rakitra/apps/`, so every name follows the strictest of
 //! those uses: lowercase ASCII letters, digits and single hyphens, starting
 //! with a letter and not ending with a hyphen.
 //!
