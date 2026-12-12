@@ -505,7 +505,7 @@ async fn a_value_set_opens_again_and_is_never_stored_or_audited_in_the_clear() {
 #[tokio::test]
 async fn revealing_a_value_opens_it_and_audits_the_name_never_the_value() {
     let f = fixture().await;
-    let ring = ring(&[1]);
+    let ring = std::sync::Arc::new(ring(&[1]));
     let value = "correct-horse-battery-staple";
     f.db.set_env_var(&owner(), &ring, f.app.id, &name("TOKEN"), &secret(value))
         .await
@@ -543,7 +543,7 @@ async fn revealing_a_value_opens_it_and_audits_the_name_never_the_value() {
 #[tokio::test]
 async fn revealing_needs_the_actors_sudo_mode_when_it_is_written() {
     let f = fixture().await;
-    let ring = ring(&[1]);
+    let ring = std::sync::Arc::new(ring(&[1]));
     f.db.set_env_var(&owner(), &ring, f.app.id, &name("TOKEN"), &secret("v"))
         .await
         .unwrap();
@@ -564,7 +564,7 @@ async fn revealing_needs_the_actors_sudo_mode_when_it_is_written() {
 #[tokio::test]
 async fn a_revealed_value_that_was_changed_outside_does_not_open() {
     let f = fixture().await;
-    let ring = ring(&[1]);
+    let ring = std::sync::Arc::new(ring(&[1]));
     f.db.set_env_var(&owner(), &ring, f.app.id, &name("TOKEN"), &secret("v"))
         .await
         .unwrap();

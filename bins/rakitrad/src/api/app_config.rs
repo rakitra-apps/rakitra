@@ -4,7 +4,8 @@
 
 use axum::Extension;
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::http::header::ALLOW;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
     DomainInfo, Domains, EnvValueRequest, EnvVarInfo, EnvVars, ErrorCode, NewDomainRequest,
@@ -131,12 +132,16 @@ pub(super) async fn reveal_env_var(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    // A HEAD would reveal, and audit, a value it never shows.
-    if method == Method::HEAD {
-        return failure(ErrorCode::MethodNotAllowed);
-    }
     let caller = caller!(app, peer, &method, &headers);
     let permit = permit!(caller, app, ops::ViewSecret);
+    // A HEAD would reveal, and audit, a value it never shows.
+    if method == Method::HEAD {
+        let mut refused = failure(ErrorCode::MethodNotAllowed);
+        refused
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static("GET, PUT, DELETE"));
+        return refused;
+    }
     let id = id!(&uri);
     let revealed =
         app_config::reveal_env_var(&app.database, &app.keyring, permit, id, env_name(&uri)).await;
@@ -550,6 +555,9 @@ mod tests {
         let head = f.send("HEAD", &var(&web, "TOKEN"), &auth, None).await;
 
         assert_eq!(head.status, 405, "{head:?}");
+        assert_eq!(head.header("allow"), Some("GET, PUT, DELETE"));
+        let anonymous = f.send("HEAD", &var(&web, "TOKEN"), &[], None).await;
+        assert_eq!(anonymous.status, 401, "{anonymous:?}");
         let events = f.app.database.audit_events(0, 100).await.unwrap();
         assert!(events.iter().all(|event| event.action != "env.reveal"));
     }

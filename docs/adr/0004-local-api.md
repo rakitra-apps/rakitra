@@ -75,7 +75,7 @@ Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-
 - Semua path diawali versi mayor (`/v1/...`). Perubahan yang merusak = versi baru.
 - Fase 0 hanya punya `GET /v1/health` dan `GET /v1/version`.
   - `/v1/health` membaca versi skema lewat koneksi read-only. Jawabannya `200 {"status":"ok"}`, atau `503` bila database tidak bisa dibaca.
-  - axum juga menjawab `HEAD` untuk route `GET`.
+  - axum juga menjawab `HEAD` untuk route `GET`, kecuali nilai env var ([amandemen 2.5e](#amandemen-25e)).
 - Setiap jawaban berupa JSON dan membawa `Cache-Control: no-store` serta `X-Content-Type-Options: nosniff`.
 - Kegagalan selalu berbentuk `{"error":{"code","message"}}`:
   - `code` bersifat stabil dan menentukan status HTTP: `not_found` 404, `method_not_allowed` 405, `payload_too_large` 413, `internal` 500, `unavailable` 503.
@@ -146,4 +146,4 @@ Endpoint domain dan env var (langkah 2.5e) menambah aturan berikut:
 - Kode error baru: `domain_taken` dan `too_many_env_vars` 409, serta `domain_invalid`, `env_name_invalid`, dan `env_value_invalid` 422.
 - Path env var memakai dua parameter, `{id}` app dan `{name}` env var. Nama yang tidak sesuai aturan tidak menunjuk apa pun (`404`), kecuali saat di-set (`422 env_name_invalid`).
 - Nilai env var hanya keluar dari `GET /v1/apps/{id}/env/{name}`, yang butuh mode sudo dan dicatat di log audit. Daftar env var tidak pernah memuat nilai.
-- `HEAD` ke path itu dijawab `405 method_not_allowed`, bukan seperti `GET` tanpa body, supaya tidak ada nilai yang dibuka dan dicatat tanpa pernah ditampilkan.
+- `HEAD` ke path itu dijawab `405 method_not_allowed` dengan `Allow: GET, PUT, DELETE`, bukan seperti `GET` tanpa body, supaya tidak ada nilai yang dibuka dan dicatat tanpa pernah ditampilkan. Sesi tetap diperiksa lebih dulu, jadi tanpa sesi jawabannya `401` seperti method lain.

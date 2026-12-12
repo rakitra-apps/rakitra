@@ -8,6 +8,8 @@
 //! audit event in one transaction; the event names the variable and its
 //! app, never the value.
 
+use std::sync::Arc;
+
 use rakitra_core::{AppId, AppName, AuditEventId, EnvVarName};
 use rakitra_crypto::{KeyId, Keyring, sealed_key_id};
 use rusqlite::params;
@@ -270,12 +272,13 @@ impl Database {
     }
 
     /// The value of an app's env var for a person to see, opened with
-    /// `keyring`: like [`Database::env_var`], and then written to the
-    /// audit log as `env.reveal` (the variable and its app, never the
-    /// value), in a transaction that finds the variable still there. Only
-    /// a value that opened is audited, and only an audited one is
-    /// returned. An actor in sudo mode ([`Actor::in_sudo`]) must still be
-    /// in it when the event is written.
+    /// `keyring`, and written to the audit log as `env.reveal` (the
+    /// variable and its app, never the value). One transaction checks that
+    /// an actor in sudo mode ([`Actor::in_sudo`]) is still in it, then
+    /// reads the value, opens it and writes the event: a value is never
+    /// opened for an actor whose sudo mode ended, one that does not open
+    /// is not audited, and the event names the value that was shown. The
+    /// keyring is shared with the writer for that, hence the [`Arc`].
     ///
     /// # Errors
     ///
@@ -284,22 +287,22 @@ impl Database {
     pub async fn reveal_env_var(
         &self,
         actor: &Actor,
-        keyring: &Keyring,
+        keyring: &Arc<Keyring>,
         app_id: AppId,
         name: &EnvVarName,
     ) -> Result<SecretString, DbError> {
-        let value = self.env_var(keyring, app_id, name).await?;
         let (actor, owned, now) = (actor.clone(), name.clone(), now_unix_ms());
+        let keyring = Arc::clone(keyring);
         self.write(move |conn| {
             change(conn, &actor, "env.reveal", now, |tx| {
                 let app_key = app_id.to_string();
                 let app = find(tx, sql::APP, [&app_key], workload::app, "app")?;
-                sealed_value(tx, &app_key, owned.as_str())?;
-                Ok(((), target(&owned, &app.name)))
+                let (key_id, sealed) = sealed_value(tx, &app_key, owned.as_str())?;
+                let value = open_value(&keyring, app_id, &owned, key_id, &sealed)?;
+                Ok((value, target(&owned, &app.name)))
             })
         })
-        .await?;
-        Ok(value)
+        .await
     }
 
     /// Every env var of an app, by name, without values.

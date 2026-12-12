@@ -7,6 +7,8 @@
 //! the same transaction that reads the value. Input arrives as text and
 //! is parsed here, once, into the `rakitra_core` types.
 
+use std::sync::Arc;
+
 use rakitra_core::{AppId, DomainHost, DomainId, EnvVarName};
 use rakitra_crypto::{Keyring, MAX_ENV_VALUE_LEN};
 use rakitra_db::{Database, DbError, Domain, EnvVar};
@@ -184,8 +186,8 @@ pub async fn set_env_var(
 }
 
 /// The value of the env var `typed` of the app `app`, for a person to
-/// see. The database writes it to the audit log, and checks that the
-/// caller is still in sudo mode, in the same transaction.
+/// see. One database transaction checks that the caller is still in sudo
+/// mode, reads and opens the value, and writes it to the audit log.
 ///
 /// # Errors
 ///
@@ -194,7 +196,7 @@ pub async fn set_env_var(
 /// [`ConfigError::Internal`] when the database or the keys fail.
 pub async fn reveal_env_var(
     database: &Database,
-    keyring: &Keyring,
+    keyring: &Arc<Keyring>,
     permit: Authorized<'_, ops::ViewSecret>,
     app: AppId,
     typed: &str,
