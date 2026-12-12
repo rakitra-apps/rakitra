@@ -20,6 +20,7 @@ rakitra-core.workspace = true
 rakitra-crypto.workspace = true
 rakitra-db.workspace = true
 rakitra-ipc.workspace = true
+rakitra-runtime.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true

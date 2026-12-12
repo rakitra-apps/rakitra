@@ -1,0 +1,628 @@
+//! The deploy engine (ADR 0011): works through each app's queue, one
+//! deployment at a time, and recovers from a deployment cut short.
+//!
+//! The database decides; disk and systemd follow it. Everything before the
+//! switch to live fails cleanly when it goes wrong, and everything after it
+//! is done again by [`Deployer::recover`] when it was cut short. Disk work
+//! runs on the blocking pool, so a large release tree never stalls the API.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context as _;
+use rakitra_core::{AppName, AppPort, ReleaseId};
+use rakitra_db::{
+    Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentState, Failed,
+    InstanceRole, StartProgram, WentLive,
+};
+use rakitra_ipc::helper::{Program, UnitSpec};
+use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
+use tokio::sync::Notify;
+use tracing::{info, warn};
+
+mod layout;
+
+pub(crate) use layout::Layout;
+
+/// How long a new instance has to become active.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long it must then stay active, without a restart, to go live: a
+/// `Type=simple` service is active as soon as it is forked, even one that
+/// crashes while it boots.
+const SETTLE: Duration = Duration::from_secs(3);
+
+/// How often its status is read while it starts.
+const POLL: Duration = Duration::from_millis(500);
+
+/// How often recording a failure is tried before the app's queue is left
+/// waiting for the next start's recovery.
+const RECORD_TRIES: u32 = 5;
+
+/// A step that failed, with what the log says about it.
+type Failure = (DeploymentFailure, String);
+
+/// The runtime a [`Deployer`] drives: one type, so the engine's code is
+/// built once, and the tests run the same code production does.
+#[derive(Debug)]
+pub(crate) enum Driver {
+    /// Apps as systemd services, through `rakitra-helper`.
+    Native(NativeDriver),
+    /// A fake that records what it is asked.
+    #[cfg(test)]
+    Fake(tests::FakeDriver),
+}
+
+impl Driver {
+    async fn prepare_app(&self, app: &AppName) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.prepare_app(app).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.prepare_app(app).await,
+        }
+    }
+
+    async fn install_env(&self, app: &AppName) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.install_env(app).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.install_env(app).await,
+        }
+    }
+
+    async fn write_instance(&self, spec: &UnitSpec) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.write_instance(spec).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.write_instance(spec).await,
+        }
+    }
+
+    async fn start(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.start(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.start(app, port).await,
+        }
+    }
+
+    async fn remove_instance(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.remove_instance(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.remove_instance(app, port).await,
+        }
+    }
+
+    async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.status(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.status(app, port).await,
+        }
+    }
+}
+
+/// Logs a step that failed. Steps after going live, and recovery's, are
+/// done again by the next recovery, so a failure there stops nothing.
+fn log_failure<E: std::fmt::Display>(what: &str, outcome: Result<(), E>) {
+    if let Err(error) = outcome {
+        warn!(error = format!("{error:#}"), "{what} failed");
+    }
+}
+
+/// Runs deployments with a runtime driver.
+#[derive(Debug)]
+pub(crate) struct Deployer {
+    database: Database,
+    driver: Driver,
+    layout: Layout,
+    actor: Actor,
+    wake: Arc<Notify>,
+    patience: Duration,
+    settle: Duration,
+    poll: Duration,
+}
+
+/// Runs `work` on the layout on the blocking pool.
+async fn on_disk<T, F>(layout: &Layout, work: F) -> anyhow::Result<T>
+where
+    F: FnOnce(&Layout) -> anyhow::Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    let layout = layout.clone();
+    tokio::task::spawn_blocking(move || work(&layout)).await?
+}
+
+impl Deployer {
+    /// An engine that records its changes as `rakitrad` from `deploy`.
+    pub(crate) fn new(database: Database, driver: Driver, layout: Layout) -> anyhow::Result<Self> {
+        Ok(Self {
+            database,
+            driver,
+            layout,
+            actor: Actor::new("rakitrad", "deploy")?,
+            wake: Arc::new(Notify::new()),
+            patience: PATIENCE,
+            settle: SETTLE,
+            poll: POLL,
+        })
+    }
+
+    /// Recovers, then works through the queues and waits to be woken, for
+    /// ever. Recovery runs here rather than before the API opens, because
+    /// it may wait on the helper; nothing is deployed before it is done.
+    pub(crate) async fn work(self: Arc<Self>) {
+        self.recover().await;
+        loop {
+            self.drain().await;
+            self.wake.notified().await;
+        }
+    }
+
+    /// Runs queued deployments until none can start.
+    pub(crate) async fn drain(&self) {
+        loop {
+            let queued = match self.database.deployments_in(DeploymentState::Queued).await {
+                Ok(queued) => queued,
+                Err(error) => {
+                    warn!(%error, "reading the deployment queue failed");
+                    return;
+                }
+            };
+            let apps: BTreeSet<_> = queued.iter().map(|d| d.app_id).collect();
+            let mut ran = false;
+            for app in apps {
+                match self.database.take_queued_deployment(app).await {
+                    Ok(Some(deployment)) => {
+                        self.run(&deployment).await;
+                        ran = true;
+                    }
+                    Ok(None) => {}
+                    Err(error) => warn!(%error, %app, "taking a queued deployment failed"),
+                }
+            }
+            if !ran {
+                return;
+            }
+        }
+    }
+
+    /// Runs one taken deployment to live or failed.
+    async fn run(&self, deployment: &Deployment) {
+        info!(deployment = %deployment.id, "deploying");
+        let outcome = match deployment.state {
+            DeploymentState::Starting => self.start(deployment).await,
+            // Building joins in step 3.4.
+            _ => Err((
+                DeploymentFailure::BuildFailed,
+                "nothing builds releases yet".to_owned(),
+            )),
+        };
+        match outcome {
+            Ok((app, went)) => {
+                info!(deployment = %deployment.id, port = went.live.port.get(), "live");
+                self.after_live(&app.name, &went).await;
+            }
+            Err(failure) => self.fail(deployment, failure).await,
+        }
+    }
+
+    /// Starts the next instance and switches to it.
+    async fn start(&self, deployment: &Deployment) -> Result<(App, WentLive), Failure> {
+        let start_failed = |what: &str, error: &dyn std::fmt::Display| {
+            (DeploymentFailure::StartFailed, format!("{what}: {error}"))
+        };
+        let helper_failed = |what: &str, error: &dyn std::fmt::Display| {
+            (DeploymentFailure::HelperFailed, format!("{what}: {error}"))
+        };
+        let app = match self.database.app(deployment.app_id).await {
+            Ok(Some(app)) => app,
+            Ok(None) => return Err(start_failed("reading the app", &"it is gone")),
+            Err(error) => return Err(start_failed("reading the app", &error)),
+        };
+        let release = deployment
+            .release_id
+            .ok_or_else(|| start_failed("reading the release", &"none is named"))?;
+        let release = match self.database.release(release).await {
+            Ok(Some(release)) => release,
+            Ok(None) => return Err(start_failed("reading the release", &"it is gone")),
+            Err(error) => return Err(start_failed("reading the release", &error)),
+        };
+        self.driver
+            .prepare_app(&app.name)
+            .await
+            .map_err(|e| helper_failed("preparing the app's user", &e))?;
+        let name = app.name.clone();
+        on_disk(&self.layout, move |layout| layout.stage_env(&name))
+            .await
+            .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
+        self.driver
+            .install_env(&app.name)
+            .await
+            .map_err(|e| helper_failed("installing the env file", &e))?;
+        let next = self
+            .database
+            .open_next_instance(deployment.id)
+            .await
+            .map_err(|e| start_failed("giving the instance a port", &e))?;
+        // A unit left on the port, of this app or of one since deleted,
+        // may still run there when removing it failed after the database
+        // let the port go: remove it first, or starting would reuse it.
+        let units = on_disk(&self.layout, Layout::units)
+            .await
+            .map_err(|e| start_failed("listing units", &format!("{e:#}")))?;
+        for (owner, port) in units.into_iter().filter(|(_, port)| *port == next.port) {
+            self.driver
+                .remove_instance(&owner, port)
+                .await
+                .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
+        }
+        let spec = unit_spec(&app, next.port, release.id, &release.start);
+        self.driver
+            .write_instance(&spec)
+            .await
+            .map_err(|e| helper_failed("writing the unit", &e))?;
+        self.driver
+            .start(&app.name, next.port)
+            .await
+            .map_err(|e| helper_failed("starting the instance", &e))?;
+        self.wait_settled(&app.name, next.port).await?;
+        let went = self
+            .database
+            .go_live(&self.actor, deployment.id)
+            .await
+            .map_err(|e| start_failed("going live", &e))?;
+        Ok((app, went))
+    }
+
+    /// Waits until the instance is active and then stays active, without a
+    /// restart, for the settle time; all within the patience.
+    async fn wait_settled(&self, app: &AppName, port: AppPort) -> Result<(), Failure> {
+        let mut last = String::from("not read yet");
+        let waited = tokio::time::timeout(self.patience, async {
+            let mut active_since: Option<(tokio::time::Instant, u32)> = None;
+            loop {
+                match self.driver.status(app, port).await {
+                    Ok(status) => match (status.state, active_since) {
+                        (InstanceState::Active, Some((since, restarts)))
+                            if status.restarts == restarts =>
+                        {
+                            if since.elapsed() >= self.settle {
+                                return Ok(());
+                            }
+                        }
+                        (InstanceState::Active, _) => {
+                            active_since = Some((tokio::time::Instant::now(), status.restarts));
+                            "active".clone_into(&mut last);
+                        }
+                        (
+                            InstanceState::Activating
+                            | InstanceState::Reloading
+                            | InstanceState::Other,
+                            _,
+                        ) => last = format!("{:?}", status.state),
+                        // Stopped, crashed, gone or broken after its start.
+                        (state, _) => {
+                            return Err((
+                                DeploymentFailure::StartFailed,
+                                format!("the instance is {state:?} ({})", status.sub_state),
+                            ));
+                        }
+                    },
+                    Err(error) => last = error.to_string(),
+                }
+                tokio::time::sleep(self.poll).await;
+            }
+        })
+        .await;
+        waited.unwrap_or_else(|_| {
+            Err((
+                DeploymentFailure::StartFailed,
+                format!("the instance did not settle in time ({last})"),
+            ))
+        })
+    }
+
+    /// What follows the switch: `current`, the old instance, pruned
+    /// releases. Each step that fails is done again by recovery.
+    async fn after_live(&self, app: &AppName, went: &WentLive) {
+        self.point_current(app, went.live.release_id).await;
+        if let Some(old) = &went.replaced {
+            self.remove_instance(app, old.port).await;
+        }
+        self.remove_releases(app, went.pruned.clone()).await;
+    }
+
+    /// Records a failure, trying again for a while, and removes what the
+    /// deployment left.
+    async fn fail(&self, deployment: &Deployment, (failure, detail): Failure) {
+        warn!(deployment = %deployment.id, ?failure, %detail, "deployment failed");
+        let Some(failed) = self.record_failure(deployment, failure).await else {
+            self.stop_next(deployment).await;
+            return;
+        };
+        let Ok(Some(app)) = self.database.app(deployment.app_id).await else {
+            warn!(deployment = %deployment.id, "reading the app to clean up failed; recovery will");
+            return;
+        };
+        if let Some(next) = failed.next {
+            self.remove_instance(&app.name, next.port).await;
+        }
+        self.remove_releases(&app.name, failed.pruned.into_iter().collect())
+            .await;
+    }
+
+    /// Removes the next instance of a deployment whose failure could not be
+    /// recorded, as far as the database can still be read, so a crashing
+    /// unit does not run until the next start.
+    async fn stop_next(&self, deployment: &Deployment) {
+        let (Ok(instances), Ok(Some(app))) = (
+            self.database.instances().await,
+            self.database.app(deployment.app_id).await,
+        ) else {
+            return;
+        };
+        let next = instances
+            .into_iter()
+            .find(|i| i.app_id == deployment.app_id && i.role == InstanceRole::Next);
+        if let Some(next) = next {
+            self.remove_instance(&app.name, next.port).await;
+        }
+    }
+
+    /// Removes an instance's unit through the helper, logging a failure.
+    async fn remove_instance(&self, app: &AppName, port: AppPort) {
+        log_failure(
+            &format!("removing instance {app} on port {}", port.get()),
+            self.driver.remove_instance(app, port).await,
+        );
+    }
+
+    /// Points `current` at a release, logging a failure.
+    async fn point_current(&self, app: &AppName, release: ReleaseId) {
+        let name = app.clone();
+        log_failure(
+            &format!("pointing {app}'s current at {release}"),
+            on_disk(&self.layout, move |l| l.point_current(&name, release)).await,
+        );
+    }
+
+    /// Removes release directories, logging each one that fails.
+    async fn remove_releases(&self, app: &AppName, releases: Vec<ReleaseId>) {
+        let name = app.clone();
+        let removed = on_disk(&self.layout, move |layout| {
+            for release in releases {
+                info!(app = %name, %release, "removing a release directory");
+                log_failure(
+                    &format!("removing release {release}"),
+                    layout.remove_release(&name, release),
+                );
+            }
+            Ok(())
+        })
+        .await;
+        log_failure("removing release directories", removed);
+    }
+
+    async fn record_failure(
+        &self,
+        deployment: &Deployment,
+        failure: DeploymentFailure,
+    ) -> Option<Failed> {
+        let mut pause = self.poll;
+        for attempt in 1..=RECORD_TRIES {
+            match self
+                .database
+                .fail_deployment(&self.actor, deployment.id, failure)
+                .await
+            {
+                Ok(failed) => return Some(failed),
+                // Not at work any more, or gone: trying again changes nothing.
+                Err(error @ (DbError::Invalid { .. } | DbError::NotFound { .. })) => {
+                    warn!(%error, deployment = %deployment.id, "the deployment cannot fail now");
+                    return None;
+                }
+                Err(error) => {
+                    warn!(%error, deployment = %deployment.id, "recording the failure failed");
+                    if attempt < RECORD_TRIES {
+                        tokio::time::sleep(pause).await;
+                        pause = pause.saturating_mul(2);
+                    }
+                }
+            }
+        }
+        warn!(
+            deployment = %deployment.id,
+            "the app's queue waits until the next start recovers this deployment"
+        );
+        None
+    }
+
+    /// Makes disk and systemd match the database after a stop (ADR 0011):
+    /// fails what was cut short before going live, removes units and
+    /// release directories of known apps that nothing names, and points
+    /// each `current` at its live release. Each step that fails is logged
+    /// and the others go on; all are tried again at the next start.
+    ///
+    /// Apps the database does not know are left alone, with a warning: a
+    /// database that is new, or another installation's, must never make
+    /// `rakitrad` remove apps it has not seen.
+    pub(crate) async fn recover(&self) {
+        for state in [DeploymentState::Building, DeploymentState::Starting] {
+            match self.database.deployments_in(state).await {
+                Ok(cut_short) => {
+                    for deployment in cut_short {
+                        let why = "rakitrad stopped while it ran".to_owned();
+                        self.fail(&deployment, (DeploymentFailure::Interrupted, why))
+                            .await;
+                    }
+                }
+                Err(error) => warn!(%error, "reading deployments cut short failed"),
+            }
+        }
+        let apps = match self.known_apps().await {
+            Ok(apps) => apps,
+            Err(error) => {
+                warn!(
+                    error = format!("{error:#}"),
+                    "reading the apps to recover failed"
+                );
+                return;
+            }
+        };
+        self.recover_units(&apps).await;
+        self.recover_directories(&apps).await;
+    }
+
+    /// Each app the database knows, by name, with its instances' ports and
+    /// its live release.
+    async fn known_apps(&self) -> anyhow::Result<BTreeMap<AppName, Known>> {
+        let instances = self.database.instances().await?;
+        // Every app named on disk, by a directory or a unit, that the
+        // database knows; and every app with an instance.
+        let mut names: BTreeSet<AppName> = on_disk(&self.layout, Layout::apps)
+            .await?
+            .into_iter()
+            .collect();
+        let units = on_disk(&self.layout, Layout::units)
+            .await
+            .unwrap_or_default();
+        names.extend(units.into_iter().map(|(app, _)| app));
+        let mut apps = BTreeMap::new();
+        for name in names {
+            if let Some(app) = self.database.app_by_name(&name).await? {
+                apps.insert(name, Known::new(app));
+            }
+        }
+        for instance in instances {
+            let app = self
+                .database
+                .app(instance.app_id)
+                .await?
+                .context("an instance of an app the database does not have")?;
+            let known = apps
+                .entry(app.name.clone())
+                .or_insert_with(|| Known::new(app));
+            known.ports.insert(instance.port);
+            if instance.role == InstanceRole::Live {
+                known.live = Some(instance.release_id);
+            }
+        }
+        Ok(apps)
+    }
+
+    async fn recover_units(&self, apps: &BTreeMap<AppName, Known>) {
+        let units = match on_disk(&self.layout, Layout::units).await {
+            Ok(units) => units,
+            Err(error) => {
+                warn!(error = format!("{error:#}"), "listing units failed");
+                return;
+            }
+        };
+        for (app, port) in units {
+            let Some(known) = apps.get(&app) else {
+                warn!(%app, port = port.get(), "leaving a unit of an app this database does not know");
+                continue;
+            };
+            if known.ports.contains(&port) {
+                continue;
+            }
+            info!(%app, port = port.get(), "removing a unit no instance names");
+            self.remove_instance(&app, port).await;
+        }
+    }
+
+    async fn recover_directories(&self, apps: &BTreeMap<AppName, Known>) {
+        let on_disk_apps = match on_disk(&self.layout, Layout::apps).await {
+            Ok(names) => names,
+            Err(error) => {
+                warn!(
+                    error = format!("{error:#}"),
+                    "listing app directories failed"
+                );
+                return;
+            }
+        };
+        for name in on_disk_apps {
+            let Some(known) = apps.get(&name) else {
+                warn!(app = %name, "leaving the directory of an app this database does not know");
+                continue;
+            };
+            if let Some(live) = known.live {
+                self.point_current(&name, live).await;
+            }
+            match self.stray_releases(&name, known).await {
+                Ok(strays) => self.remove_releases(&name, strays).await,
+                Err(error) => log_failure("finding stray releases", Err::<(), _>(error)),
+            }
+        }
+    }
+
+    /// The release directories of an app that the database does not keep.
+    async fn stray_releases(
+        &self,
+        name: &AppName,
+        known: &Known,
+    ) -> anyhow::Result<Vec<ReleaseId>> {
+        let kept: BTreeSet<ReleaseId> = self
+            .database
+            .releases(known.app.id)
+            .await?
+            .into_iter()
+            .map(|release| release.id)
+            .collect();
+        let app = name.clone();
+        let on_disk_releases = on_disk(&self.layout, move |layout| layout.releases(&app)).await?;
+        Ok(on_disk_releases
+            .into_iter()
+            .filter(|release| !kept.contains(release))
+            .collect())
+    }
+}
+
+/// What recovery knows of an app.
+#[derive(Debug)]
+struct Known {
+    app: App,
+    ports: BTreeSet<AppPort>,
+    live: Option<ReleaseId>,
+}
+
+impl Known {
+    fn new(app: App) -> Self {
+        Self {
+            app,
+            ports: BTreeSet::new(),
+            live: None,
+        }
+    }
+}
+
+/// The unit spec of an instance of `app` on `port` running `release`.
+fn unit_spec(
+    app: &App,
+    port: AppPort,
+    release: ReleaseId,
+    start: &rakitra_db::StartCommand,
+) -> UnitSpec {
+    let program = match &start.program {
+        StartProgram::Release(path) => Program::Release(path.clone()),
+        StartProgram::Toolchain(path) => Program::Toolchain(path.clone()),
+    };
+    UnitSpec {
+        app: app.name.clone(),
+        port,
+        release,
+        program,
+        // The database holds at most 64, as many as a unit takes.
+        args: start.args.clone().try_into().unwrap_or_default(),
+        memory: app.memory,
+        cpu: app.cpu,
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests;
