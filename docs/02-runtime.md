@@ -33,7 +33,16 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   ```
 - Unit systemd ditulis `rakitra-helper`, bukan `rakitrad`: `/etc/systemd/system/rakitra-<app>--<port>.service`, satu unit per instance. Helper menyusun seluruh isi unit dari spec bertipe (app, port, rilis, program dan argumennya, batas resource), sehingga `User=`, sandbox, dan path tidak bisa diubah dari luar. Argumen ditulis apa adanya tanpa shell: `$VAR`, `~`, dan glob tidak diekspansi.
 - **Builder** mendeteksi tipe proyek (mirip Nixpacks/Railpack tapi native):
-  static site, Node/Bun, Go, Rust, Python, PHP, dan binary jadi. Toolchain diinstall per versi di `/srv/rakitra/toolchains/` (misalnya `node@22`), bukan lewat paket global OS.
+  static site, Node/Bun, Go, Rust, Python, PHP, dan binary jadi. Toolchain diinstall per versi di `/srv/rakitra/toolchains/` (misalnya `node@24.24.0`), bukan lewat paket global OS.
+  Sejak langkah 3.4 ([ADR 0012](adr/0012-builds-and-toolchains.md)), crate `rakitra-build` mengenali tiga tipe dari file di akar sumber, sesuai urutan ini:
+  | File | Tipe | Build | Start |
+  |---|---|---|---|
+  | `go.mod` | Go | `go build -o .rakitra/app` untuk package `main` di akar, atau satu-satunya direktori di `cmd/` | `.rakitra/app` |
+  | `package.json` (+ `package-lock.json` wajib) | Node | `npm ci`, lalu `npm run build` bila ada script `build` | script `start` yang hanya `node <argumen polos>` dijalankan langsung dengan `node`; script `start` lain lewat `npm start`; tanpa script `start`: `node <main>`, atau `node server.js` |
+  | `index.html` | static | tidak ada | tidak ada proses; dilayani `rakitra-proxy` (M5) |
+
+  File penanda dibaca hanya bila berupa file biasa (symlink ditolak, tidak diikuti) dan dengan batas ukuran. Versi Node diambil dari `engines.node` bila cocok dengan versi yang di-pin, selain itu versi terbaru yang di-pin. Go selalu memakai versi terbaru yang di-pin, karena Go menjaga kompatibilitas ke belakang; `go.mod` yang meminta versi lebih baru ditolak dengan pesan yang menyebut kedua versi.
+  Toolchain yang di-pin (Node 22, 24, 26 dan Go 1.26, 1.27, untuk x86_64 dan aarch64) diunduh `rakitrad` dengan `curl` sistem, dicek SHA-256-nya, diekstrak, lalu di-`rename` ke tempatnya. Arsip diekstrak tanpa path absolut atau `..`, tanpa hard link, device, atau FIFO, dengan symlink yang hanya boleh menunjuk ke dalam, dan dengan batas ukuran dan jumlah entri.
 - **Static site** tidak butuh proses sama sekali. File langsung dilayani oleh `rakitra-proxy`, jadi biayanya 0 MB RAM.
 
 ## Container (opsional)
