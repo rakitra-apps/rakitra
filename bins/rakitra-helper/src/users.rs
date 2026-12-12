@@ -385,6 +385,11 @@ mod tests {
         assert_eq!(fixture.ran(), Vec::<String>::new());
     }
 
+    #[test]
+    fn passwd_is_read_up_to_8_mib() {
+        assert_eq!(MAX_PASSWD_LEN, 8_388_608);
+    }
+
     #[tokio::test]
     async fn passwd_of_exactly_the_limit_is_read() {
         let fixture = Fixture::new();

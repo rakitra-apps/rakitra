@@ -216,8 +216,8 @@ mod tests {
         assert!(!installed(&fixture).exists());
     }
 
-    #[tokio::test]
-    async fn a_fifo_does_not_block_and_is_refused() {
+    #[test]
+    fn a_fifo_does_not_block_and_is_refused() {
         let fixture = Fixture::new();
         let made = {
             let _forking = forking();
@@ -228,11 +228,21 @@ mod tests {
         };
         assert!(made.success());
 
-        // Without O_NONBLOCK this would wait for a writer forever.
-        let response =
-            tokio::time::timeout(std::time::Duration::from_secs(10), fixture.ask(install()))
-                .await
+        // Without O_NONBLOCK the open would wait for a writer forever, and a
+        // blocked open cannot be cancelled: ask on a thread of its own and
+        // give up on it after a while.
+        let (answered, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
                 .unwrap();
+            let response = runtime.block_on(fixture.ask(install()));
+            let _ = answered.send(response);
+        });
+        let response = answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("opening a FIFO blocked");
 
         assert_eq!(response, failed(HelperFailure::StagingRefused));
     }
