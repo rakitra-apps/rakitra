@@ -504,6 +504,8 @@ mod tests {
                 apps: parent.path().join("apps"),
                 units: parent.path().join("units"),
                 env_staging: parent.path().join("staging"),
+                toolchains: parent.path().join("toolchains"),
+                build_cache: parent.path().join("cache"),
             },
         };
         (parent, config)

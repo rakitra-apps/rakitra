@@ -109,7 +109,29 @@ impl RuntimeDriver for FakeDriver {
     }
 
     fn build(&self, spec: &BuildSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send {
-        self.record("build", &format!("{} {}", spec.app, spec.release))
+        let step_fails = {
+            let mut failing = self.failing.lock().unwrap();
+            let found = failing.iter().position(|name| *name == "build-step");
+            found.map(|index| failing.remove(index)).is_some()
+        };
+        let steps: Vec<_> = spec
+            .steps
+            .as_slice()
+            .iter()
+            .map(|step| format!("{step:?}"))
+            .collect();
+        let detail = format!(
+            "{} {} {} {}",
+            spec.app,
+            spec.deployment,
+            spec.toolchain,
+            steps.join(",")
+        );
+        let recorded = self.record("build", &detail);
+        if step_fails {
+            return ready(Err(RuntimeError::Refused(HelperFailure::BuildFailed)));
+        }
+        recorded
     }
 
     fn status(
@@ -176,6 +198,8 @@ async fn fixture() -> Fixture {
         apps: dir.path().join("apps"),
         units: dir.path().join("units"),
         env_staging: dir.path().join("staging"),
+        toolchains: dir.path().join("toolchains"),
+        build_cache: dir.path().join("cache"),
     };
     fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
     fs::create_dir_all(&layout.units).unwrap();
@@ -427,20 +451,355 @@ async fn a_status_that_cannot_be_read_is_asked_again() {
     assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
 }
 
+const NODE_APP: &[(&str, &str)] = &[
+    ("package.json", r#"{"scripts":{"start":"node server.js"}}"#),
+    ("package-lock.json", "{}"),
+    ("server.js", "listen()"),
+];
+
+const GO_APP: &[(&str, &str)] = &[
+    ("go.mod", "module example.com/web\n\ngo 1.22\n"),
+    ("main.go", "package main\n\nfunc main() {}\n"),
+];
+
+fn node() -> rakitra_build::Toolchain {
+    rakitra_build::Toolchain::node(None)
+}
+
+impl Fixture {
+    async fn upload(&self) -> Deployment {
+        self.db()
+            .queue_deployment(&owner(), self.app.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap()
+    }
+
+    fn source_dir(&self, deployment: &Deployment) -> std::path::PathBuf {
+        self.deployer.layout.source(&self.app.name, deployment.id)
+    }
+
+    /// Puts files in a deployment's source.
+    fn source(&self, deployment: &Deployment, files: &[(&str, &str)]) {
+        write_files(&self.source_dir(deployment), files);
+    }
+
+    /// What the helper's build leaves for rakitrad to copy.
+    fn built(&self, files: &[(&str, &str)]) {
+        write_files(&self.dir.path().join("cache/web/work"), files);
+    }
+
+    /// Installs a toolchain, so no build downloads one.
+    fn installed(&self, toolchain: rakitra_build::Toolchain) {
+        fs::create_dir_all(
+            self.dir
+                .path()
+                .join("toolchains")
+                .join(toolchain.dir_name()),
+        )
+        .unwrap();
+    }
+
+    fn releases(&self) -> Vec<ReleaseId> {
+        self.deployer.layout.releases(&self.app.name).unwrap()
+    }
+
+    /// A Node upload whose build will succeed, ready to be drained.
+    async fn node_upload(&self) -> Deployment {
+        let deployment = self.upload().await;
+        self.source(&deployment, NODE_APP);
+        self.installed(node());
+        self.built(NODE_APP);
+        deployment
+    }
+}
+
+fn write_files(dir: &Path, files: &[(&str, &str)]) {
+    fs::create_dir_all(dir).unwrap();
+    for (name, content) in files {
+        fs::write(dir.join(name), content).unwrap();
+    }
+}
+
 #[tokio::test]
-async fn a_build_has_nothing_to_build_with_yet() {
+async fn a_node_upload_is_built_copied_and_goes_live() {
     let f = fixture().await;
-    let deployment = f
+    let deployment = f.node_upload().await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(f.releases(), [release]);
+    let dir = f.release_dir(release);
+    assert_eq!(
+        fs::read_to_string(dir.join("server.js")).unwrap(),
+        "listen()"
+    );
+    let recorded = f.db().release(release).await.unwrap().unwrap();
+    let node_bin = node().dir_name() + "/bin/node";
+    assert_eq!(
+        recorded.start,
+        StartCommand {
+            program: StartProgram::Toolchain(node_bin.parse().unwrap()),
+            args: vec!["server.js".parse().unwrap()],
+        }
+    );
+    assert_eq!(
+        f.driver().calls(),
+        [
+            "prepare web".to_owned(),
+            format!("build web {} {} NpmCi", deployment.id, node().dir_name()),
+            "prepare web".to_owned(),
+            "env web".to_owned(),
+            format!("write web 20000 {release} Toolchain(ReleasePath(\"{node_bin}\")) server.js"),
+            "start web 20000".to_owned(),
+        ]
+    );
+    // The source went with the build; the build directory is the helper's.
+    assert!(!f.source_dir(&deployment).exists());
+    assert!(f.dir.path().join("cache/web/work/server.js").exists());
+    assert_eq!(
+        f.current(),
+        Some(Path::new(&format!("releases/{release}")).to_path_buf())
+    );
+}
+
+#[tokio::test]
+async fn a_go_upload_builds_its_module_and_runs_what_it_built() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, GO_APP);
+    f.installed(rakitra_build::Toolchain::go());
+    f.built(&[(".keep", "")]);
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = f
         .db()
+        .release(stored.release_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        release.start.program,
+        StartProgram::Release(rakitra_build::GO_OUTPUT.parse().unwrap())
+    );
+    let calls = f.driver().calls();
+    assert_eq!(
+        calls[1],
+        format!(
+            "build web {} {} GoBuild {{ package: None }}",
+            deployment.id,
+            rakitra_build::Toolchain::go().dir_name()
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_source_that_cannot_be_built_fails_before_the_helper() {
+    let static_site: &[(&str, &str)] = &[("index.html", "<p>hi</p>")];
+    let unknown: &[(&str, &str)] = &[("README", "hi")];
+    for (case, files) in [
+        ("no source", None),
+        ("static site", Some(static_site)),
+        ("unrecognized", Some(unknown)),
+    ] {
+        let f = fixture().await;
+        let deployment = f.upload().await;
+        if let Some(files) = files {
+            f.source(&deployment, files);
+        }
+        f.installed(node());
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(
+            stored.failure,
+            Some(DeploymentFailure::BuildFailed),
+            "{case}"
+        );
+        assert_eq!(f.driver().calls(), Vec::<String>::new(), "{case}");
+        assert!(!f.source_dir(&deployment).exists(), "{case}");
+        assert_eq!(f.releases(), [], "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_toolchain_that_cannot_be_had_fails_the_build() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, NODE_APP);
+    let no_curl = f.dir.path().join("no-curl");
+    let arch = rakitra_build::Arch::current().unwrap();
+    let mut deployer = f.deployer;
+    deployer.toolchains = Some(Toolchains::new(
+        f.dir.path().join("toolchains"),
+        arch,
+        Curl::new(no_curl, Duration::from_secs(5)),
+    ));
+
+    deployer.drain().await;
+
+    let stored = deployer
+        .database
+        .deployment(deployment.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert!(
+        !f.dir
+            .path()
+            .join("toolchains")
+            .join(node().dir_name())
+            .exists()
+    );
+
+    // No toolchain is pinned for this server's architecture.
+    deployer.toolchains = None;
+    let second = deployer
+        .database
         .queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
         .await
         .unwrap();
+    write_files(&deployer.layout.source(&f.app.name, second.id), NODE_APP);
+    deployer.drain().await;
+    let stored = deployer
+        .database
+        .deployment(second.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    match &deployer.driver {
+        Driver::Fake(fake) => assert_eq!(fake.calls(), Vec::<String>::new()),
+        Driver::Native(_) => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn a_failed_step_is_the_builds_fault_and_a_failed_request_the_helpers() {
+    for (call, failure, builds) in [
+        ("build-step", DeploymentFailure::BuildFailed, true),
+        ("build", DeploymentFailure::HelperFailed, true),
+        ("prepare", DeploymentFailure::HelperFailed, false),
+    ] {
+        let f = fixture().await;
+        let deployment = f.node_upload().await;
+        f.driver().failing.lock().unwrap().push(call);
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.failure, Some(failure), "{call}");
+        let calls = f.driver().calls();
+        assert_eq!(
+            calls.iter().any(|c| c.starts_with("build ")),
+            builds,
+            "{call}"
+        );
+        assert!(!calls.iter().any(|c| c.starts_with("write ")), "{call}");
+        assert!(!f.source_dir(&deployment).exists(), "{call}");
+        assert_eq!(f.releases(), [], "{call}");
+    }
+}
+
+#[tokio::test]
+async fn a_build_that_cannot_be_copied_leaves_no_release() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, NODE_APP);
+    f.installed(node());
+    // The helper built nothing rakitrad can find.
 
     f.deployer.drain().await;
 
     let stored = f.stored(&deployment).await;
     assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(stored.release_id, None);
+    assert_eq!(f.releases(), []);
+}
+
+#[tokio::test]
+async fn a_release_the_database_refuses_is_removed() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    // 65 arguments: one more than a release keeps.
+    let args: Vec<String> = (0..65).map(|n| format!("a{n}")).collect();
+    let package = format!(r#"{{"scripts":{{"start":"node {}"}}}}"#, args.join(" "));
+    f.source(
+        &deployment,
+        &[("package.json", &package), ("package-lock.json", "{}")],
+    );
+    f.installed(node());
+    f.built(NODE_APP);
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(stored.release_id, None);
+    assert_eq!(f.releases(), []);
+    assert!(f.driver().calls().iter().any(|c| c.starts_with("build ")));
+}
+
+#[tokio::test]
+async fn a_deployment_not_at_work_is_left_as_it_is() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let live = f
+        .db()
+        .deployments(f.app.id, None, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.release_id == Some(release.id))
+        .unwrap();
+
+    f.deployer.run(&live).await;
+
+    assert_eq!(f.stored(&live).await.state, DeploymentState::Live);
     assert_eq!(f.driver().calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn recovery_removes_the_sources_no_queued_deployment_builds() {
+    let f = fixture().await;
+    let done = f.node_upload().await;
+    f.deployer.drain().await;
+    let queued = f.upload().await;
+    let building = f.upload().await;
+    f.source(&done, NODE_APP);
+    f.source(&queued, NODE_APP);
+    f.source(&building, NODE_APP);
+    let unknown = f
+        .deployer
+        .layout
+        .source(&f.app.name, rakitra_core::DeploymentId::generate());
+    write_files(&unknown, NODE_APP);
+    let odd = f.dir.path().join("apps/web/sources/not-an-id");
+    fs::create_dir_all(&odd).unwrap();
+    // `building` was taken, and rakitrad stopped while it built.
+    f.db()
+        .force_deployment_state(building.id, DeploymentState::Building)
+        .await
+        .unwrap();
+
+    f.deployer.recover().await;
+
+    assert!(f.source_dir(&queued).exists());
+    assert!(!f.source_dir(&done).exists());
+    assert!(!f.source_dir(&building).exists());
+    assert!(!unknown.exists());
+    assert!(odd.exists());
+    assert_eq!(
+        f.stored(&building).await.failure,
+        Some(DeploymentFailure::Interrupted)
+    );
 }
 
 #[tokio::test]
@@ -983,4 +1342,43 @@ async fn a_staged_env_file_that_cannot_go_keeps_the_cleanup() {
         f.db().app_cleanups().await.unwrap(),
         std::slice::from_ref(&f.app.name)
     );
+}
+
+#[test]
+fn a_build_plan_becomes_the_helpers_request() {
+    let deployment = rakitra_core::DeploymentId::generate();
+    let go = |package: &str| rakitra_build::Step::GoBuild {
+        package: Some(package.parse().unwrap()),
+    };
+
+    let spec = build_spec(
+        &"web".parse().unwrap(),
+        deployment,
+        rakitra_build::Toolchain::go(),
+        &[go("cmd/server")],
+    )
+    .unwrap();
+    assert_eq!(spec.deployment, deployment);
+    assert_eq!(
+        spec.toolchain.to_string(),
+        rakitra_build::Toolchain::go().dir_name()
+    );
+    assert_eq!(
+        format!("{:?}", spec.steps.as_slice()),
+        r#"[GoBuild { package: Some(GoPackage("cmd/server")) }]"#
+    );
+
+    // A package Go cannot name, and a build with nothing to run.
+    let odd = build_spec(
+        &"web".parse().unwrap(),
+        deployment,
+        rakitra_build::Toolchain::go(),
+        &[go("cmd/my server")],
+    );
+    assert_eq!(
+        odd.unwrap_err(),
+        "the Go package: a Go package is a relative path of letters, digits and ._-"
+    );
+    let none = build_spec(&"web".parse().unwrap(), deployment, node(), &[]);
+    assert_eq!(none.unwrap_err(), "the steps: a build has 1 to 8 steps");
 }
