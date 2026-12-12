@@ -37,7 +37,7 @@ pub const ENROLL_WINDOW_MS: i64 = 10 * 60 * 1000;
 /// Secrets waiting at once, across all users (one each). Past this a new
 /// enrollment is refused until one ends, rather than forgetting another
 /// user's.
-const MAX_PENDING: usize = 64;
+pub(crate) const MAX_PENDING: usize = 64;
 
 /// The issuer an authenticator app shows for the account.
 const ISSUER: &str = "Rakitra";
@@ -183,23 +183,30 @@ impl Enrollments {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(waiting) = pending
-            .get(&session)
+            .remove(&session)
             .filter(|waiting| waiting.expires_at_unix_ms > now_unix_ms)
         else {
-            pending.remove(&session);
             return Err(AccountError::NothingStarted);
         };
-        let now_unix_secs = u64::try_from(now_unix_ms.div_euclid(1000))
-            .map_err(|_| internal(anyhow::anyhow!("the clock reads before 1970")))?;
-        let step = waiting
-            .secret
-            .verify(code, now_unix_secs, None)
-            .map_err(internal)?
-            .ok_or(AccountError::CodeRejected)?;
-        let taken = pending
-            .remove(&session)
-            .ok_or_else(|| internal(anyhow::anyhow!("a waiting secret went missing")))?;
-        Ok((taken.secret, step))
+        let checked = u64::try_from(now_unix_ms.div_euclid(1000))
+            .map_err(|_| internal(anyhow::anyhow!("the clock reads before 1970")))
+            .and_then(|now_unix_secs| {
+                waiting
+                    .secret
+                    .verify(code, now_unix_secs, None)
+                    .map_err(internal)
+            });
+        match checked {
+            Ok(Some(step)) => Ok((waiting.secret, step)),
+            Ok(None) => {
+                pending.insert(session, waiting);
+                Err(AccountError::CodeRejected)
+            }
+            Err(error) => {
+                pending.insert(session, waiting);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -360,7 +367,7 @@ fn without_totp(error: DbError) -> AccountError {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use axum::http::{HeaderMap, HeaderValue, Method};
     use rakitra_auth::SessionToken;
     use rakitra_crypto::{KeyId, MasterKey};
@@ -385,7 +392,7 @@ mod tests {
     }
 
     /// A session of `user`, in sudo mode until `sudo_until`.
-    fn session_of(user: UserId, sudo_until: Option<i64>) -> Session {
+    pub(crate) fn session_of(user: UserId, sudo_until: Option<i64>) -> Session {
         Session {
             id: SessionId::generate(),
             user: User {
@@ -520,6 +527,19 @@ mod tests {
             held.confirm(waiting[1].id, &code("287082"), now),
             Err(AccountError::CodeRejected)
         ));
+    }
+
+    #[tokio::test]
+    async fn starting_totp_with_a_full_table_is_busy() {
+        let f = fixture().await;
+        let held = Enrollments::default();
+        for _ in 0..MAX_PENDING {
+            held.hold(&session(), rfc_secret(), NOW).unwrap();
+        }
+
+        let busy = start_totp(&held, f.permit(), f.own(), NOW);
+
+        assert!(matches!(busy, Err(AccountError::Busy)));
     }
 
     #[test]

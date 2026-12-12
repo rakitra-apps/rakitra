@@ -660,6 +660,12 @@ mod tests {
                 ErrorCode::CodeRejected,
             ),
             (
+                AccountError::SudoEnded,
+                403,
+                None,
+                ErrorCode::ReauthRequired,
+            ),
+            (
                 AccountError::Internal(anyhow::anyhow!("disk on fire")),
                 500,
                 None,
@@ -680,5 +686,74 @@ mod tests {
             "{}",
             log.text()
         );
+    }
+
+    #[tokio::test]
+    async fn root_without_a_session_has_no_account_of_its_own() {
+        use super::super::session::{current, reauth, sign_out};
+
+        let f = fixture().await;
+        let root = || Extension(Peer::new(0));
+        let state = || State(f.app.clone());
+        let none = HeaderMap::new;
+        let request = |method: Method| {
+            Request::builder()
+                .method(method)
+                .uri("/")
+                .body(axum::body::Body::empty())
+                .unwrap()
+        };
+        let revoke = Uri::from_static("/v1/account/sessions/x");
+
+        let answers = [
+            own_sessions(state(), root(), Method::GET, none()).await,
+            revoke_own_session(state(), root(), revoke, Method::DELETE, none()).await,
+            set_password(state(), root(), request(Method::PUT)).await,
+            start_totp(state(), root(), Method::POST, none()).await,
+            confirm_totp(state(), root(), request(Method::PUT)).await,
+            remove_totp(state(), root(), Method::DELETE, none()).await,
+            new_recovery_codes(state(), root(), Method::POST, none()).await,
+            current(state(), root(), Method::GET, none()).await,
+            sign_out(state(), root(), Method::DELETE, none()).await,
+            reauth(state(), root(), request(Method::POST)).await,
+        ];
+
+        for answer in answers {
+            let (status, _, body) = parts(answer).await;
+            assert_eq!((status, body), (401, error_json(ErrorCode::Unauthorized)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_credential_body_of_the_wrong_shape_is_refused_in_sudo_mode() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let extra = json!({"password": "a brand new password", "old": "x"});
+
+        let password = f.send("PUT", PASSWORD_PATH, &auth, Some(&extra)).await;
+        let totp = f
+            .send("PUT", TOTP_PATH, &auth, Some(&json!({"code": 287_082})))
+            .await;
+
+        assert_error(&password, ErrorCode::BadRequest);
+        assert_error(&totp, ErrorCode::BadRequest);
+    }
+
+    #[tokio::test]
+    async fn starting_totp_while_too_many_wait_is_throttled() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        for _ in 0..crate::account::MAX_PENDING {
+            let user = rakitra_core::UserId::generate();
+            let other = crate::account::tests::session_of(user, Some(i64::MAX));
+            let secret = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
+            f.app.enrollments.hold(&other, secret, NOW).unwrap();
+        }
+
+        let busy = f.send("POST", TOTP_PATH, &[bearer(&signed)], None).await;
+
+        assert_error(&busy, ErrorCode::TooManyRequests);
+        assert_eq!(busy.header("retry-after"), Some("1"));
     }
 }
