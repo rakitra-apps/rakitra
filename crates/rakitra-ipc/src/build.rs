@@ -295,7 +295,8 @@ mod tests {
         let toolchain = format!("{}@1.2.3", "a".repeat(MAX_NAME_LEN - 6));
         assert!(toolchain.parse::<ToolchainDir>().is_ok());
         assert!(format!("a{toolchain}").parse::<ToolchainDir>().is_err());
-        assert!("go@1.27.5".parse::<ToolchainDir>().is_ok());
+        let go: ToolchainDir = "go@1.27.5".parse().unwrap();
+        assert_eq!(go.as_str(), "go@1.27.5");
         assert!("go@123456789.0.0".parse::<ToolchainDir>().is_ok());
         assert_eq!(
             "x".parse::<ToolchainDir>().unwrap_err().to_string(),
