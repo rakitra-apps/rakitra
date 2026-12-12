@@ -1,7 +1,7 @@
 //! The message envelope, the protocol version check and rejections.
 //!
 //! Every payload is a JSON object. A message is
-//! `{"v":1,"id":"…","body":…}`; a refusal is `{"v":1,"rejected":"…"}`.
+//! `{"v":2,"id":"…","body":…}`; a refusal is `{"v":2,"rejected":"…"}`.
 //! `v` is the only field every version of the protocol keeps, so a receiver
 //! checks it before reading anything else: a peer on another version gets a
 //! version mismatch, never a confusing parse error or a misread message.
@@ -21,7 +21,7 @@ use crate::frame::{Limits, read_frame, write_frame};
 ///
 /// Any change to the envelope or to any message type raises it. Both sides
 /// must speak exactly the same version; there is no negotiation.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// One message with its request id.
 ///
@@ -386,7 +386,7 @@ mod tests {
         .to_payload(largest())
         .unwrap();
 
-        let expected = format!(r#"{{"v":1,"id":"{ID}","body":{{"echo":{{"text":"hi"}}}}}}"#);
+        let expected = format!(r#"{{"v":2,"id":"{ID}","body":{{"echo":{{"text":"hi"}}}}}}"#);
         assert_eq!(String::from_utf8(payload).unwrap(), expected);
     }
 
@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn json_whitespace_before_the_object_is_allowed() {
         let envelope = decode(&format!(
-            " \r\n\t{{\"v\":1,\"id\":\"{ID}\",\"body\":\"ping\"}}"
+            " \r\n\t{{\"v\":2,\"id\":\"{ID}\",\"body\":\"ping\"}}"
         ))
         .unwrap();
 
@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     fn escaped_keys_mean_the_same_field() {
-        let envelope = decode(&format!(r#"{{"v":1,"id":"{ID}","body":"ping"}}"#)).unwrap();
+        let envelope = decode(&format!(r#"{{"v":2,"id":"{ID}","body":"ping"}}"#)).unwrap();
 
         assert_eq!(envelope, Envelope::new(id(), Message::Ping));
     }
@@ -435,19 +435,19 @@ mod tests {
     #[test]
     fn other_versions_are_reported_as_a_mismatch_whatever_the_payload() {
         let cases = [
-            (r#"{"v":2,"id":"x","body":"ping"}"#.to_owned(), 2),
+            (r#"{"v":3,"id":"x","body":"ping"}"#.to_owned(), 3),
             (r#"{"v":0}"#.to_owned(), 0),
             (
                 r#"{"v":65535,"future":{"shape":[1,2,3]}}"#.to_owned(),
                 65535,
             ),
-            (format!(r#"{{"body":"ping","id":"{ID}","v":2}}"#), 2),
-            (r#"{"v":2,"rejected":"something_new"}"#.to_owned(), 2),
+            (format!(r#"{{"body":"ping","id":"{ID}","v":3}}"#), 3),
+            (r#"{"v":3,"rejected":"something_new"}"#.to_owned(), 3),
         ];
         for (json, theirs) in cases {
             let result = decode(&json);
             assert!(
-                matches!(result, Err(IpcError::VersionMismatch { ours: 1, theirs: t }) if t == theirs),
+                matches!(result, Err(IpcError::VersionMismatch { ours: 2, theirs: t }) if t == theirs),
                 "{json}: {result:?}"
             );
         }
@@ -455,11 +455,11 @@ mod tests {
 
     #[test]
     fn version_mismatch_message_names_both_versions() {
-        let error = decode(r#"{"v":2}"#).unwrap_err();
+        let error = decode(r#"{"v":3}"#).unwrap_err();
 
         assert_eq!(
             error.to_string(),
-            "ipc protocol version mismatch: this side speaks version 1, the peer speaks version 2"
+            "ipc protocol version mismatch: this side speaks version 2, the peer speaks version 3"
         );
     }
 
@@ -486,8 +486,8 @@ mod tests {
             "1".to_owned(),
             String::new(),
             " \n ".to_owned(),
-            format!("\u{feff}{{\"v\":1,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
-            format!("\u{c}{{\"v\":1,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
+            format!("\u{feff}{{\"v\":2,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
+            format!("\u{c}{{\"v\":2,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
         ];
         for json in cases {
             assert!(
@@ -500,7 +500,7 @@ mod tests {
     #[test]
     fn malformed_or_mismatched_messages_are_invalid() {
         let deep = format!(
-            r#"{{"v":1,"id":"{ID}","body":{}{}}}"#,
+            r#"{{"v":2,"id":"{ID}","body":{}{}}}"#,
             "[".repeat(100_000),
             "]".repeat(100_000)
         );
@@ -514,22 +514,22 @@ mod tests {
             r#"{"v":-1}"#.to_owned(),
             r#"{"v":65536}"#.to_owned(),
             r#"{"v":true}"#.to_owned(),
-            r#"{"v":1,"v":1}"#.to_owned(),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping","extra":0}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","id":"{ID}","body":"ping"}}"#),
-            format!(r#"{{"v":1,"id":"{ID}"}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":null}}"#),
-            r#"{"v":1,"body":"ping"}"#.to_owned(),
-            r#"{"v":1,"id":"0190f3c4-7a1b-4c2d-8e3f-4a5b6c7d8e9f","body":"ping"}"#.to_owned(),
-            format!(r#"{{"v":1,"id":"{ID}","body":"reboot"}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":{{"echo":{{"text":"hi","sudo":true}}}}}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":{{"count":18446744073709551616}}}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":{{"count":-1}}}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping"}} trailing"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping""#),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping","rejected":null}}"#),
-            r#"{"v":1,"rejected":"bored"}"#.to_owned(),
-            r#"{"v":1,"rejected":"invalid_message","id":"x"}"#.to_owned(),
+            r#"{"v":2,"v":2}"#.to_owned(),
+            format!(r#"{{"v":2,"id":"{ID}","body":"ping","extra":0}}"#),
+            format!(r#"{{"v":2,"id":"{ID}","id":"{ID}","body":"ping"}}"#),
+            format!(r#"{{"v":2,"id":"{ID}"}}"#),
+            format!(r#"{{"v":2,"id":"{ID}","body":null}}"#),
+            r#"{"v":2,"body":"ping"}"#.to_owned(),
+            r#"{"v":2,"id":"0190f3c4-7a1b-4c2d-8e3f-4a5b6c7d8e9f","body":"ping"}"#.to_owned(),
+            format!(r#"{{"v":2,"id":"{ID}","body":"reboot"}}"#),
+            format!(r#"{{"v":2,"id":"{ID}","body":{{"echo":{{"text":"hi","sudo":true}}}}}}"#),
+            format!(r#"{{"v":2,"id":"{ID}","body":{{"count":18446744073709551616}}}}"#),
+            format!(r#"{{"v":2,"id":"{ID}","body":{{"count":-1}}}}"#),
+            format!(r#"{{"v":2,"id":"{ID}","body":"ping"}} trailing"#),
+            format!(r#"{{"v":2,"id":"{ID}","body":"ping""#),
+            format!(r#"{{"v":2,"id":"{ID}","body":"ping","rejected":null}}"#),
+            r#"{"v":2,"rejected":"bored"}"#.to_owned(),
+            r#"{"v":2,"rejected":"invalid_message","id":"x"}"#.to_owned(),
             deep,
         ];
         for json in cases {
@@ -549,7 +549,7 @@ mod tests {
             ("invalid_message", Rejection::InvalidMessage),
         ];
         for (wire, reason) in cases {
-            let result = decode(&format!(r#"{{"v":1,"rejected":"{wire}"}}"#));
+            let result = decode(&format!(r#"{{"v":2,"rejected":"{wire}"}}"#));
             assert!(
                 matches!(result, Err(IpcError::Rejected { reason: r }) if r == reason),
                 "{wire}"
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_invalid() {
-        let mut payload = format!(r#"{{"v":1,"id":"{ID}","body":{{"echo":{{"text":"#).into_bytes();
+        let mut payload = format!(r#"{{"v":2,"id":"{ID}","body":{{"echo":{{"text":"#).into_bytes();
         payload.extend_from_slice(b"\"\xff\xfe\"}}}");
 
         let result = Envelope::<Message>::from_payload(&payload);
@@ -591,7 +591,7 @@ mod tests {
 
     #[test]
     fn invalid_message_errors_never_quote_the_payload() {
-        let json = format!(r#"{{"v":1,"id":"{ID}","body":{{"count":"hunter2"}}}}"#);
+        let json = format!(r#"{{"v":2,"id":"{ID}","body":{{"count":"hunter2"}}}}"#);
 
         let error = decode(&json).unwrap_err();
 
@@ -647,7 +647,7 @@ mod tests {
     fn rejections_answer_message_errors_only() {
         let message_errors = [
             (
-                IpcError::VersionMismatch { ours: 1, theirs: 2 },
+                IpcError::VersionMismatch { ours: 2, theirs: 2 },
                 Rejection::VersionMismatch,
             ),
             (IpcError::EmptyFrame, Rejection::InvalidFrame),

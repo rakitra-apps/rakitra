@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use rakitra_core::RequestId;
+use rakitra_ipc::PROTOCOL_VERSION;
 use rakitra_ipc::helper::{HelperResponse, helper_limits};
 use rakitra_ipc::{Envelope, IpcError, payload_len, prefix_for};
 use thiserror::Error;
@@ -359,7 +360,7 @@ fn client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
         let id = RequestId::generate();
         match exchange(
             &mut stream,
-            &format!(r#"{{"v":1,"id":"{id}","body":"{body}"}}"#),
+            &format!(r#"{{"v":{PROTOCOL_VERSION},"id":"{id}","body":"{body}"}}"#),
         ) {
             Ok(_) => tally.answered = tally.answered.saturating_add(1),
             Err(Exchange::Ipc(IpcError::Rejected { .. })) => {

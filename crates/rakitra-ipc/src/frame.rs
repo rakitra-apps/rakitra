@@ -322,7 +322,7 @@ mod tests {
 
     #[tokio::test]
     async fn written_frame_reads_back_unchanged() {
-        let payload = br#"{"v":1}"#;
+        let payload = br#"{"v":2}"#;
         let (mut client, mut server) = tokio::io::duplex(64);
 
         write_frame(&mut client, payload, largest()).await.unwrap();
