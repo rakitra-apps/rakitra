@@ -81,7 +81,7 @@ pub(super) async fn current(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let caller = match Caller::of(&app.database, peer, &method, &headers, app.now()).await {
+    let caller = match Caller::of(&app.database, peer, &method, &headers, &app.clock).await {
         Ok(caller) => caller,
         Err(error) => return unauthenticated(&error),
     };
@@ -108,7 +108,7 @@ pub(super) async fn sign_out(
     headers: HeaderMap,
 ) -> Response {
     let now = app.now();
-    let caller = match Caller::of(&app.database, peer, &method, &headers, now).await {
+    let caller = match Caller::of(&app.database, peer, &method, &headers, &app.clock).await {
         Ok(caller) => caller,
         Err(error @ AuthError::Invalid) if carries_cookie(&headers) => {
             return clear_cookie(unauthenticated(&error));
@@ -155,7 +155,7 @@ pub(super) async fn reauth(
         peer,
         request.method(),
         request.headers(),
-        now,
+        &app.clock,
     )
     .await;
     let caller = match checked {
@@ -239,20 +239,24 @@ fn not_signed_in(error: SignInError) -> Response {
     }
 }
 
-/// A session as the API shows it.
+/// A user, as the API shows them.
+pub(super) fn user_info(user: &rakitra_db::User) -> UserInfo {
+    UserInfo {
+        id: user.id.to_string(),
+        username: user.username.as_str().to_owned(),
+        role: match user.role {
+            rakitra_db::Role::Owner => Role::Owner,
+            // Not sendable: the answer becomes an internal error.
+            _ => Role::Unknown,
+        },
+    }
+}
+
+/// `session`, as the API shows it.
 pub(super) fn info(session: &Session) -> SessionInfo {
-    let user = &session.user;
     SessionInfo {
         id: session.id.to_string(),
-        user: UserInfo {
-            id: user.id.to_string(),
-            username: user.username.as_str().to_owned(),
-            role: match user.role {
-                rakitra_db::Role::Owner => Role::Owner,
-                // Not sendable: the answer becomes an internal error.
-                _ => Role::Unknown,
-            },
-        },
+        user: user_info(&session.user),
         created_at_unix_ms: session.created_at_unix_ms,
         last_seen_at_unix_ms: session.last_seen_at_unix_ms,
         expires_at_unix_ms: session.expires_at_unix_ms,

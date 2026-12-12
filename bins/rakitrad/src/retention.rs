@@ -26,25 +26,23 @@ pub(crate) async fn after_a_period() -> bool {
 /// warning: more than any clock skew a working server has.
 const FUTURE_SLACK_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Purges now, then each time `next` completes with `true`, until it
-/// completes with `false`.
+/// Purges each time `next` completes with `true`, until it completes
+/// with `false`. The purge at start is [`purge`], which rakitrad runs
+/// itself before it says it is ready.
 pub(crate) async fn keep<F, Fut>(database: Database, retention: AuditRetention, mut next: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    loop {
+    while next().await {
         purge(&database, retention).await;
-        if !next().await {
-            return;
-        }
     }
 }
 
 /// One purge: first the sessions that ended more than
 /// [`SESSION_GRACE_MS`] ago, then audit events past their retention, each
 /// logged, followed by a look at the oldest event left.
-async fn purge(database: &Database, retention: AuditRetention) {
+pub(crate) async fn purge(database: &Database, retention: AuditRetention) {
     match database
         .purge_sessions(crate::session::time(
             now_unix_ms().saturating_sub(SESSION_GRACE_MS),
@@ -172,13 +170,7 @@ mod tests {
 
     /// One turn; asking `next` again after it said stop fails the test.
     async fn once(database: &Database) {
-        let mut asked = false;
-        keep(database.clone(), AuditRetention::default(), move || {
-            assert!(!asked, "asked for another turn after being told to stop");
-            asked = true;
-            async { false }
-        })
-        .await;
+        purge(database, AuditRetention::default()).await;
     }
 
     fn actions(events: &[rakitra_db::AuditEvent]) -> Vec<&str> {
@@ -249,7 +241,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failures_are_logged_and_each_turn_runs_again() {
+    async fn failures_are_logged_and_each_turn_that_goes_on_purges() {
         let f = fixture();
         let log = rakitra_testkit::log::capture();
         f.database.clone().close().await.unwrap();
@@ -270,18 +262,18 @@ mod tests {
         let text = log.text();
         assert_eq!(
             text.matches("audit retention stopped on an error; batches already done stay done, the rest waits for the next run error=\"the database writer has stopped\"").count(),
-            3,
+            2,
             "{text}"
         );
         assert_eq!(
             text.matches("reading the oldest audit event failed error=\"the database is closed\"")
                 .count(),
-            3,
+            2,
             "{text}"
         );
         assert_eq!(
             text.matches("removing sessions that ended failed; they wait for the next run error=\"the database writer has stopped\"").count(),
-            3,
+            2,
             "{text}"
         );
     }

@@ -20,9 +20,10 @@
 //! minutes.
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use axum::http::{HeaderMap, Method};
-use rakitra_db::{Actor, Database, Role};
+use rakitra_db::{Actor, Clock, Database, Keep, Role};
 
 pub use crate::server::Peer;
 use crate::session::{AuthError, Authenticated, authenticate};
@@ -42,6 +43,10 @@ pub struct Caller {
     /// Who it is.
     pub principal: Principal,
     actor: Actor,
+    /// The actor of operations that need sudo mode: a user's acts through
+    /// their session, which must still be in sudo mode when each change is
+    /// written.
+    sudo_actor: Actor,
 }
 
 /// What a caller asks to do.
@@ -205,9 +210,9 @@ impl std::fmt::Display for Denied {
 impl std::error::Error for Denied {}
 
 impl Caller {
-    /// The caller of a `method` request with `headers` from `peer` at
-    /// `now_unix_ms`: the user of the session it carries, or root when it
-    /// carries none and comes from root.
+    /// The caller of a `method` request with `headers` from `peer`, at the
+    /// time `clock` tells: the user of the session it carries, or root when
+    /// it carries none and comes from root.
     ///
     /// # Errors
     ///
@@ -218,10 +223,10 @@ impl Caller {
         peer: Peer,
         method: &Method,
         headers: &HeaderMap,
-        now_unix_ms: i64,
+        clock: &Clock,
     ) -> Result<Self, AuthError> {
         let source = peer.source();
-        let principal = match authenticate(database, method, headers, now_unix_ms).await {
+        let principal = match authenticate(database, method, headers, clock()).await {
             Ok(found) => Principal::User(Box::new(found)),
             Err(AuthError::Missing) if peer.is_root() => Principal::Root,
             Err(error) => return Err(error),
@@ -231,7 +236,18 @@ impl Caller {
             Principal::Root => "root",
         };
         let actor = Actor::new(name, &source).map_err(AuthError::Database)?;
-        Ok(Self { principal, actor })
+        let sudo_actor = match &principal {
+            Principal::User(found) => actor.clone().in_sudo(Keep {
+                session: found.session.id,
+                clock: Arc::clone(clock),
+            }),
+            Principal::Root => actor.clone(),
+        };
+        Ok(Self {
+            principal,
+            actor,
+            sudo_actor,
+        })
     }
 
     /// The caller's own session and the actor to audit under, to read,
@@ -279,10 +295,13 @@ impl Caller {
                     // A role this build does not know may do nothing.
                     _ => return Err(Denied::Forbidden),
                 }
-                if operation.needs_sudo() && !session.in_sudo(now_unix_ms) {
+                if !operation.needs_sudo() {
+                    return Ok(&self.actor);
+                }
+                if !session.in_sudo(now_unix_ms) {
                     return Err(Denied::ReauthRequired);
                 }
-                Ok(&self.actor)
+                Ok(&self.sudo_actor)
             }
         }
     }
@@ -365,7 +384,8 @@ mod tests {
     }
 
     async fn caller(f: &Fixture, uid: u32, headers: &HeaderMap) -> Result<Caller, AuthError> {
-        Caller::of(&f.db, Peer::new(uid), &Method::POST, headers, NOW + 1).await
+        let clock: Clock = Arc::new(|| NOW + 1);
+        Caller::of(&f.db, Peer::new(uid), &Method::POST, headers, &clock).await
     }
 
     #[tokio::test]
@@ -393,6 +413,11 @@ mod tests {
         let f = fixture().await;
         let user = caller(&f, 1000, &bearer(&f.token)).await.unwrap();
         let after = NOW + SUDO_WINDOW_MS;
+        let plain = actor("ops", "socket:uid=1000");
+        let guarded = plain.clone().in_sudo(Keep {
+            session: user.session().unwrap().0.session.id,
+            clock: Arc::new(|| 0),
+        });
 
         for operation in ALL {
             let within = user.check(operation, after - 1);
@@ -402,7 +427,12 @@ mod tests {
                 assert_eq!(past.unwrap_err(), Denied::Forbidden);
                 continue;
             }
-            assert_eq!(within.unwrap(), &actor("ops", "socket:uid=1000"));
+            let expected = if operation.needs_sudo() {
+                &guarded
+            } else {
+                &plain
+            };
+            assert_eq!(within.unwrap(), expected, "{operation:?}");
             if operation.needs_sudo() {
                 assert_eq!(past.unwrap_err(), Denied::ReauthRequired, "{operation:?}");
             } else {
@@ -437,6 +467,26 @@ mod tests {
         assert_eq!(found.session.user.username.as_str(), "ops");
         assert_eq!(found.token.hash().as_bytes(), f.token.hash().as_bytes());
         assert_eq!(actor_of, &actor("ops", "socket:uid=1000"));
+    }
+
+    #[tokio::test]
+    async fn a_sudo_permit_acts_through_the_callers_session() {
+        let f = fixture().await;
+        let root = caller(&f, 0, &HeaderMap::new()).await.unwrap();
+        let user = caller(&f, 1000, &bearer(&f.token)).await.unwrap();
+        let id = user.session().unwrap().0.session.id;
+        let guarded = actor("ops", "socket:uid=1000").in_sudo(Keep {
+            session: id,
+            clock: Arc::new(|| 0),
+        });
+
+        let sudo = user.authorize::<ops::ManageUsers>(NOW + 1).unwrap();
+        let plain = user.authorize::<ops::Read>(NOW + 1).unwrap();
+        let emergency = root.authorize::<ops::ResetPassword>(NOW + 1).unwrap();
+
+        assert_eq!(sudo.actor(), &guarded);
+        assert_eq!(plain.actor(), &actor("ops", "socket:uid=1000"));
+        assert_eq!(emergency.actor(), &actor("root", "socket:uid=0"));
     }
 
     #[tokio::test]
