@@ -465,8 +465,8 @@ async fn the_worker_runs_what_it_is_woken_for() {
     let release = f.live_release(f.app.id).await;
     let db = f.db().clone();
     let deployer = Arc::new(f.deployer);
-    let (deploys, forgotten) = deployer.handle();
-    let worker = tokio::spawn(Arc::clone(&deployer).work(forgotten));
+    let deploys = deployer.handle();
+    let worker = tokio::spawn(Arc::clone(&deployer).work());
     let deployment = db
         .queue_deployment(
             &owner(),
@@ -477,7 +477,7 @@ async fn the_worker_runs_what_it_is_woken_for() {
         .await
         .unwrap();
 
-    deploys.queued();
+    deploys.wake();
     let live = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let stored = db.deployment(deployment.id).await.unwrap().unwrap();
@@ -836,67 +836,76 @@ async fn recording_a_failure_waits_between_tries_but_not_after_the_last() {
 }
 
 #[tokio::test]
-async fn the_worker_cleans_up_after_a_deleted_app() {
+async fn the_worker_cleans_up_after_a_deleted_app_and_frees_its_name() {
     let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
     let units = f.dir.path().join("units");
-    fs::write(units.join("rakitra-gone--20007.service"), "").unwrap();
-    let gone = f.dir.path().join("apps/gone/releases");
-    fs::create_dir_all(&gone).unwrap();
+    fs::write(units.join("rakitra-web--20000.service"), "").unwrap();
+    fs::create_dir_all(f.dir.path().join("staging")).unwrap();
+    fs::write(f.dir.path().join("staging/web.env"), "A=1\n").unwrap();
+    let db = f.db().clone();
+    db.delete_app(&owner(), f.app.id).await.unwrap();
+    assert_eq!(
+        db.app_cleanups().await.unwrap(),
+        std::slice::from_ref(&f.app.name)
+    );
     let deployer = Arc::new(f.deployer);
-    let (deploys, forgotten) = deployer.handle();
-    let worker = tokio::spawn(Arc::clone(&deployer).work(forgotten));
+    let deploys = deployer.handle();
+    let worker = tokio::spawn(Arc::clone(&deployer).work());
 
-    deploys.forget("gone".parse().unwrap());
-    let calls = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let calls = match &deployer.driver {
-                Driver::Fake(fake) => fake.calls(),
-                Driver::Native(_) => unreachable!(),
-            };
-            if calls.iter().any(|c| c == "remove-app gone")
-                && !f.dir.path().join("apps/gone").exists()
-            {
-                return calls;
-            }
+    deploys.wake();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !db.app_cleanups().await.unwrap().is_empty() {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
 
-    assert!(calls.contains(&"remove gone 20007".to_owned()), "{calls:?}");
+    let calls = match &deployer.driver {
+        Driver::Fake(fake) => fake.calls(),
+        Driver::Native(_) => unreachable!(),
+    };
+    assert!(calls.contains(&"remove web 20000".to_owned()), "{calls:?}");
+    assert!(calls.contains(&"remove-app web".to_owned()), "{calls:?}");
+    assert!(!f.dir.path().join("apps/web").exists());
+    assert!(!f.dir.path().join("staging/web.env").exists());
+    let _ = release;
     worker.abort();
 }
 
 #[tokio::test]
-async fn cleanup_that_fails_for_a_deleted_app_is_logged() {
+async fn a_cleanup_that_fails_keeps_the_name_for_the_next_try() {
     let log = rakitra_testkit::log::capture();
     let f = fixture().await;
+    f.db().delete_app(&owner(), f.app.id).await.unwrap();
+    f.driver().failing.lock().unwrap().push("remove-app");
+
+    f.deployer.clean_up().await;
+
+    assert_eq!(
+        f.db().app_cleanups().await.unwrap(),
+        std::slice::from_ref(&f.app.name)
+    );
+    assert!(log.text().contains("removing web's data and user failed"));
+    // Units that cannot be listed fail it too.
     let units = f.dir.path().join("units");
     fs::remove_dir(&units).unwrap();
     fs::write(&units, "").unwrap();
-    f.driver().failing.lock().unwrap().push("remove-app");
-
-    f.deployer.forget(&"gone".parse().unwrap()).await;
-
-    let text = log.text();
-    assert!(text.contains("listing units failed"), "{text}");
-    assert!(
-        text.contains("removing gone's data and user failed"),
-        "{text}"
+    f.deployer.clean_up().await;
+    assert_eq!(
+        f.db().app_cleanups().await.unwrap(),
+        std::slice::from_ref(&f.app.name)
     );
+    fs::remove_file(&units).unwrap();
+    fs::create_dir(&units).unwrap();
+
+    f.deployer.clean_up().await;
+
+    assert_eq!(f.db().app_cleanups().await.unwrap(), []);
 }
 
 #[test]
-fn a_detached_handle_only_logs() {
-    let log = rakitra_testkit::log::capture();
-    let deploys = Deploys::detached();
-
-    deploys.queued();
-    deploys.forget("gone".parse().unwrap());
-
-    assert!(
-        log.text()
-            .contains("cannot clean up after this deleted app")
-    );
+fn a_detached_handle_wakes_nobody() {
+    Deploys::detached().wake();
 }

@@ -99,6 +99,21 @@ pub(crate) const APP_BY_NAME: &str = "SELECT id, environment_id, server_id, name
 pub(crate) const APPS: &str = "SELECT id, environment_id, server_id, name, memory_bytes, \
      cpu_percent, created_at FROM apps WHERE environment_id = ?1 ORDER BY name";
 
+pub(crate) const APP_NAME_CLEANING: &str =
+    "SELECT EXISTS (SELECT 1 FROM app_cleanups WHERE name = ?1)";
+
+pub(crate) const INSERT_APP_CLEANUP: &str =
+    "INSERT OR IGNORE INTO app_cleanups (name, deleted_at) VALUES (?1, ?2)";
+
+pub(crate) const APP_CLEANUPS: &str = "SELECT name FROM app_cleanups ORDER BY deleted_at, name";
+
+pub(crate) const DELETE_APP_CLEANUP: &str = "DELETE FROM app_cleanups WHERE name = ?1";
+
+pub(crate) const DELETE_APP_INSTANCES: &str = "DELETE FROM instances WHERE app_id = ?1";
+
+pub(crate) const LIVE_RELEASE_OF: &str =
+    "SELECT release_id FROM instances WHERE app_id = ?1 AND role = 'live'";
+
 pub(crate) const APP_NAME_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM apps WHERE name = ?1)";
 
 pub(crate) const APP_HAS_DOMAINS: &str = "SELECT EXISTS (SELECT 1 FROM domains WHERE app_id = ?1)";
@@ -452,9 +467,6 @@ pub(crate) const SET_INSTANCE_ROLE: &str = "UPDATE instances SET role = ?2 WHERE
 
 pub(crate) const DELETE_INSTANCE: &str = "DELETE FROM instances WHERE port = ?1";
 
-pub(crate) const APP_HAS_INSTANCES: &str =
-    "SELECT EXISTS (SELECT 1 FROM instances WHERE app_id = ?1)";
-
 pub(crate) const DELETE_APP_DEPLOYMENTS: &str = "DELETE FROM deployments WHERE app_id = ?1";
 
 pub(crate) const DELETE_APP_RELEASE_ARGS: &str = "DELETE FROM release_args \
@@ -515,7 +527,10 @@ pub(crate) const WRITES: &[&str] = &[
     APP_INSTANCE,
     SET_INSTANCE_ROLE,
     DELETE_INSTANCE,
-    APP_HAS_INSTANCES,
+    APP_NAME_CLEANING,
+    INSERT_APP_CLEANUP,
+    DELETE_APP_CLEANUP,
+    DELETE_APP_INSTANCES,
     DELETE_APP_DEPLOYMENTS,
     DELETE_APP_RELEASE_ARGS,
     DELETE_APP_RELEASES,
@@ -598,6 +613,8 @@ pub(crate) const READS: &[&str] = &[
     RELEASE,
     RELEASES,
     RELEASE_ARGS,
+    APP_CLEANUPS,
+    LIVE_RELEASE_OF,
     DEPLOYMENT,
     DEPLOYMENTS,
     DEPLOYMENTS_IN,

@@ -289,9 +289,8 @@ pub async fn create_app(
     Ok(database.create_app(permit.actor(), &new).await?)
 }
 
-/// Deletes an app that has no domain, env var, instance or deployment
-/// under way left, and answers its name, for the deploy engine to clean up
-/// after it.
+/// Deletes an app that has no domain, env var or deployment under way
+/// left; the deploy engine then removes what ran of it on the server.
 ///
 /// # Errors
 ///
@@ -302,10 +301,8 @@ pub async fn delete_app(
     database: &Database,
     permit: Authorized<'_, ops::Change>,
     id: AppId,
-) -> Result<AppName, WorkloadError> {
-    let app = found(database.app(id).await?)?;
-    database.delete_app(permit.actor(), id).await?;
-    Ok(app.name)
+) -> Result<(), WorkloadError> {
+    Ok(database.delete_app(permit.actor(), id).await?)
 }
 
 /// Every server, by name.

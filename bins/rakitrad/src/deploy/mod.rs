@@ -18,7 +18,7 @@ use rakitra_db::{
 };
 use rakitra_ipc::helper::{Program, UnitSpec};
 use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::Notify;
 use tracing::{info, warn};
 
 mod layout;
@@ -112,65 +112,50 @@ impl Driver {
     }
 }
 
-/// Logs a step that failed. Steps after going live, and recovery's, are
-/// done again by the next recovery, so a failure there stops nothing.
-fn log_failure<E: std::fmt::Display>(what: &str, outcome: Result<(), E>) {
-    if let Err(error) = outcome {
-        warn!(error = format!("{error:#}"), "{what} failed");
+/// Logs a step that failed, and says whether it went through. Steps after
+/// going live, and recovery's, are done again by the next recovery, so a
+/// failure there stops nothing.
+fn log_failure<E: std::fmt::Display>(what: &str, outcome: Result<(), E>) -> bool {
+    match outcome {
+        Ok(()) => true,
+        Err(error) => {
+            warn!(error = format!("{error:#}"), "{what} failed");
+            false
+        }
     }
 }
 
-/// How many deleted apps may wait for the engine to clean up after them.
-const FORGET_QUEUE: usize = 64;
-
-/// What the API holds of the deploy engine: a way to wake it for a queued
-/// deployment, and a way to hand it a deleted app to clean up after.
+/// What the API holds of the deploy engine: a way to wake it, for a queued
+/// deployment or a deleted app to clean up after.
 #[derive(Debug, Clone)]
 pub(crate) struct Deploys {
     wake: Arc<Notify>,
-    forget: mpsc::Sender<AppName>,
 }
 
 impl Deploys {
-    /// A handle on no engine: waking does nothing and a deleted app is only
-    /// logged. For tests that do not deploy.
+    /// A handle on no engine: waking does nothing. For tests that do not
+    /// deploy.
     pub(crate) fn detached() -> Self {
-        let (forget, _) = mpsc::channel(1);
         Self {
             wake: Arc::new(Notify::new()),
-            forget,
         }
     }
 
-    /// A handle whose waking and deleted apps a test can watch.
+    /// A handle whose waking a test can watch.
     #[cfg(test)]
-    pub(crate) fn for_tests() -> (Self, Arc<Notify>, mpsc::Receiver<AppName>) {
+    pub(crate) fn for_tests() -> (Self, Arc<Notify>) {
         let wake = Arc::new(Notify::new());
-        let (forget, forgotten) = mpsc::channel(FORGET_QUEUE);
-        let deploys = Self {
-            wake: Arc::clone(&wake),
-            forget,
-        };
-        (deploys, wake, forgotten)
+        (
+            Self {
+                wake: Arc::clone(&wake),
+            },
+            wake,
+        )
     }
 
-    /// Tells the engine a deployment was queued.
-    pub(crate) fn queued(&self) {
+    /// Wakes the engine: a deployment was queued or an app deleted.
+    pub(crate) fn wake(&self) {
         self.wake.notify_one();
-    }
-
-    /// Hands the engine a deleted app: its units, data, user and directory
-    /// go. A full or closed queue leaves them, with a warning, for the
-    /// operator.
-    pub(crate) fn forget(&self, app: AppName) {
-        if let Err(error) = self.forget.try_send(app) {
-            let app = match &error {
-                mpsc::error::TrySendError::Full(app) | mpsc::error::TrySendError::Closed(app) => {
-                    app
-                }
-            };
-            warn!(%app, "the deploy engine cannot clean up after this deleted app now");
-        }
     }
 }
 
@@ -212,53 +197,76 @@ impl Deployer {
         })
     }
 
-    /// The handle the API holds, and the queue of deleted apps that
-    /// [`Self::work`] takes.
-    pub(crate) fn handle(&self) -> (Deploys, mpsc::Receiver<AppName>) {
-        let (forget, forgotten) = mpsc::channel(FORGET_QUEUE);
-        let deploys = Deploys {
+    /// The handle the API holds.
+    pub(crate) fn handle(&self) -> Deploys {
+        Deploys {
             wake: Arc::clone(&self.wake),
-            forget,
-        };
-        (deploys, forgotten)
+        }
     }
 
-    /// Recovers, then works through the queues, and cleans up after deleted
-    /// apps, waiting to be woken in between, for ever. Recovery runs here
+    /// Recovers, then cleans up after deleted apps and works through the
+    /// queues, waiting to be woken in between, for ever. Recovery runs here
     /// rather than before the API opens, because it may wait on the helper;
     /// nothing is deployed before it is done.
-    pub(crate) async fn work(self: Arc<Self>, mut forgotten: mpsc::Receiver<AppName>) {
+    pub(crate) async fn work(self: Arc<Self>) {
         self.recover().await;
         loop {
+            self.clean_up().await;
             self.drain().await;
-            tokio::select! {
-                () = self.wake.notified() => {}
-                Some(app) = forgotten.recv() => self.forget(&app).await,
+            self.wake.notified().await;
+        }
+    }
+
+    /// Cleans up after each deleted app still in `app_cleanups`, and frees
+    /// its name once everything of it is gone. One that fails stays for the
+    /// next wake or start.
+    pub(crate) async fn clean_up(&self) {
+        let names = match self.database.app_cleanups().await {
+            Ok(names) => names,
+            Err(error) => {
+                warn!(%error, "reading the apps to clean up after failed");
+                return;
+            }
+        };
+        for name in names {
+            if self.forget(&name).await {
+                log_failure(
+                    &format!("freeing the name {name}"),
+                    self.database.finish_app_cleanup(&self.actor, &name).await,
+                );
             }
         }
     }
 
-    /// Cleans up after a deleted app: units left of it, its data, its env
-    /// file and its user (through the helper), and its directory.
-    async fn forget(&self, app: &AppName) {
+    /// Removes what runs on the server of a deleted app: units left of it,
+    /// its data, env file and user (through the helper), its directory and
+    /// its staged env file. Whether all of it went.
+    async fn forget(&self, app: &AppName) -> bool {
         info!(%app, "cleaning up after a deleted app");
-        match on_disk(&self.layout, Layout::units).await {
+        let mut done = match on_disk(&self.layout, Layout::units).await {
             Ok(units) => {
+                let mut all = true;
                 for (_, port) in units.into_iter().filter(|(owner, _)| owner == app) {
-                    self.remove_instance(app, port).await;
+                    all &= self.remove_instance(app, port).await;
                 }
+                all
             }
             Err(error) => log_failure("listing units", Err::<(), _>(error)),
-        }
-        log_failure(
+        };
+        done &= log_failure(
             &format!("removing {app}'s data and user"),
             self.driver.remove_app(app).await,
         );
         let name = app.clone();
-        log_failure(
-            &format!("removing {app}'s directory"),
-            on_disk(&self.layout, move |layout| layout.remove_app(&name)).await,
+        done &= log_failure(
+            &format!("removing {app}'s directories"),
+            on_disk(&self.layout, move |layout| {
+                layout.remove_app(&name)?;
+                layout.remove_env(&name)
+            })
+            .await,
         );
+        done
     }
 
     /// Runs queued deployments until none can start.
@@ -472,12 +480,13 @@ impl Deployer {
         }
     }
 
-    /// Removes an instance's unit through the helper, logging a failure.
-    async fn remove_instance(&self, app: &AppName, port: AppPort) {
+    /// Removes an instance's unit through the helper, logging a failure;
+    /// whether it went.
+    async fn remove_instance(&self, app: &AppName, port: AppPort) -> bool {
         log_failure(
             &format!("removing instance {app} on port {}", port.get()),
             self.driver.remove_instance(app, port).await,
-        );
+        )
     }
 
     /// Points `current` at a release, logging a failure.
@@ -655,7 +664,9 @@ impl Deployer {
             }
             match self.stray_releases(&name, known).await {
                 Ok(strays) => self.remove_releases(&name, strays).await,
-                Err(error) => log_failure("finding stray releases", Err::<(), _>(error)),
+                Err(error) => {
+                    log_failure("finding stray releases", Err::<(), _>(error));
+                }
             }
         }
     }

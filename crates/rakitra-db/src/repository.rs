@@ -432,6 +432,9 @@ impl Database {
                 let name = app.name.as_str();
                 let taken = DbError::Duplicate { what: "app name" };
                 refuse_if(tx, sql::APP_NAME_TAKEN, [name], taken)?;
+                // A deleted app of the name is still being cleaned up.
+                let taken = DbError::Duplicate { what: "app name" };
+                refuse_if(tx, sql::APP_NAME_CLEANING, [name], taken)?;
                 // At most 2^40 bytes, which an i64 holds. Were it ever not,
                 // the CHECK on the column would refuse the saturated value.
                 let memory = app
@@ -490,15 +493,16 @@ impl Database {
         .await
     }
 
-    /// Deletes an app that has no domains, env vars, instances or
-    /// deployments under way left, with its deployments and releases. Its
-    /// directory and any unit left of it are the caller's to remove.
+    /// Deletes an app that has no domains, env vars or deployments under
+    /// way left, with its instances, deployments and releases, and records
+    /// it in `app_cleanups` for the deploy engine to remove what runs on
+    /// the server. Until that is done, no new app takes its name.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown app, [`DbError::InUse`] while
-    /// it has domains, env vars, instances or deployments under way, and
-    /// the errors of writing.
+    /// it has domains, env vars or deployments under way, and the errors of
+    /// writing.
     pub async fn delete_app(&self, actor: &Actor, id: AppId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
@@ -517,20 +521,19 @@ impl Database {
                 refuse_if(tx, sql::APP_HAS_ENV_VARS, [&key], used)?;
                 let used = DbError::InUse {
                     what: "app",
-                    by: "instances",
-                };
-                refuse_if(tx, sql::APP_HAS_INSTANCES, [&key], used)?;
-                let used = DbError::InUse {
-                    what: "app",
                     by: "deployments under way",
                 };
                 refuse_if(tx, sql::APP_HAS_UNFINISHED_DEPLOYMENTS, [&key], used)?;
-                // Its history goes with it, by name rather than in a
-                // cascade; the audit log keeps the record.
+                // Its instances and history go with it, by name rather than
+                // in a cascade; the audit log keeps the record. What runs
+                // on the server goes after: the deploy engine works through
+                // app_cleanups.
+                tx.execute(sql::DELETE_APP_INSTANCES, [&key])?;
                 tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASE_ARGS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASES, [&key])?;
                 tx.execute(sql::DELETE_APP, [&key])?;
+                tx.execute(sql::INSERT_APP_CLEANUP, params![app.name.as_str(), now])?;
                 Ok(((), target(app.name.as_str(), &app.id)))
             })
         })

@@ -12,10 +12,10 @@ use rakitra_api::{
     MAX_DEPLOYMENT_LIMIT, NewDeploymentRequest, ProgramPlace, ReleaseInfo, Releases,
 };
 use rakitra_core::DeploymentId;
-use rakitra_db::{Deployment, Release, StartProgram};
-use serde::de::IntoDeserializer as _;
-use serde::de::value::{Error as ValueError, StrDeserializer};
-use serde::{Deserialize, Serialize};
+use rakitra_db::{
+    Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Release, StartProgram,
+};
+use serde::Serialize;
 use tracing::error;
 
 use super::{App, answer, failure};
@@ -99,7 +99,7 @@ pub(super) async fn create(
     let NewDeploymentRequest::Rollback { release_id } = new;
     let queued = deployments::rollback(&app.database, permit, id, &release_id).await;
     if queued.is_ok() {
-        app.deploys.queued();
+        app.deploys.wake();
     }
     respond(
         StatusCode::ACCEPTED,
@@ -165,24 +165,31 @@ fn respond<T: Serialize>(status: StatusCode, body: Result<T, DeployError>) -> Re
     }
 }
 
-/// The API's value named `name`, as the database and the API spell the
-/// same names; a name the API does not know is an error.
-fn named<'de, T: Deserialize<'de>>(name: &'de str) -> Result<T, ValueError> {
-    let name: StrDeserializer<'_, ValueError> = name.into_deserializer();
-    T::deserialize(name)
-}
-
 /// A deployment, as the API shows it.
 fn deployment_info(deployment: &Deployment) -> DeploymentInfo {
     DeploymentInfo {
         id: deployment.id.to_string(),
         app_id: deployment.app_id.to_string(),
         release_id: deployment.release_id.map(|id| id.to_string()),
-        kind: named(deployment.kind.as_str()).unwrap_or(ApiKind::Unknown),
-        state: named(deployment.state.as_str()).unwrap_or(ApiState::Unknown),
-        failure: deployment
-            .failure
-            .map(|failure| named(failure.as_str()).unwrap_or(ApiFailure::Unknown)),
+        kind: match deployment.kind {
+            DeploymentKind::Rollback => ApiKind::Rollback,
+            DeploymentKind::Upload => ApiKind::Upload,
+            DeploymentKind::Git => ApiKind::Git,
+        },
+        state: match deployment.state {
+            DeploymentState::Queued => ApiState::Queued,
+            DeploymentState::Building => ApiState::Building,
+            DeploymentState::Starting => ApiState::Starting,
+            DeploymentState::Switching => ApiState::Switching,
+            DeploymentState::Live => ApiState::Live,
+            DeploymentState::Failed => ApiState::Failed,
+        },
+        failure: deployment.failure.map(|failure| match failure {
+            DeploymentFailure::Interrupted => ApiFailure::Interrupted,
+            DeploymentFailure::BuildFailed => ApiFailure::BuildFailed,
+            DeploymentFailure::StartFailed => ApiFailure::StartFailed,
+            DeploymentFailure::HelperFailed => ApiFailure::HelperFailed,
+        }),
         actor: deployment.actor.clone(),
         created_at_unix_ms: deployment.created_at_unix_ms,
         finished_at_unix_ms: deployment.finished_at_unix_ms,
@@ -462,20 +469,15 @@ mod tests {
             .await;
 
         assert_eq!(deleted.status, 204, "{deleted:?}");
-        let handed = f.forgotten.lock().unwrap().try_recv().unwrap();
-        assert_eq!(handed.as_str(), "web");
+        tokio::time::timeout(Duration::from_secs(5), f.woken.notified())
+            .await
+            .unwrap();
+        let waiting = f.app.database.app_cleanups().await.unwrap();
+        assert_eq!(waiting, ["web".parse().unwrap()]);
     }
 
     #[test]
-    fn every_name_maps_to_the_api() {
-        assert_eq!(named::<ApiKind>("git").unwrap(), ApiKind::Git);
-        assert_eq!(named::<ApiState>("switching").unwrap(), ApiState::Switching);
-        assert_eq!(
-            named::<ApiFailure>("helper_failed").unwrap(),
-            ApiFailure::HelperFailed
-        );
-        // A name the API does not know reads as Unknown, never fails.
-        assert_eq!(named::<ApiKind>("later").unwrap(), ApiKind::Unknown);
+    fn a_page_takes_a_deployment_id_and_defaults_its_limit() {
         assert_eq!(
             page(Some("before=0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f")),
             Some(Page {

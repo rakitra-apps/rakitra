@@ -94,15 +94,12 @@ pub async fn releases(
     _permit: Authorized<'_, ops::Read>,
     app: AppId,
 ) -> Result<Vec<(Release, bool)>, DeployError> {
-    let releases = database.releases(app).await?;
-    let instances = database.instances().await?;
+    let (releases, live) = database.releases_and_live(app).await?;
     Ok(releases
         .into_iter()
         .map(|release| {
-            let live = instances.iter().any(|instance| {
-                instance.release_id == release.id && instance.role == rakitra_db::InstanceRole::Live
-            });
-            (release, live)
+            let is_live = Some(release.id) == live;
+            (release, is_live)
         })
         .collect())
 }

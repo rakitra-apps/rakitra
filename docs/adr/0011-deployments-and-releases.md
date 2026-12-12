@@ -158,5 +158,7 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - `GET /v1/apps/{id}/deployments` membaca per halaman dengan `before` (id deployment terakhir yang sudah dibaca) dan `limit` (1–100, default 20). Query dengan parameter lain, parameter ganda, nilai kosong, atau `limit` yang bukan angka desimal polos dijawab `400 bad_request`.
 - Rollback ke rilis yang belum pernah live dijawab `409 conflict`, sedangkan rilis yang tidak disimpan app itu (termasuk teks yang bukan id) dijawab `404 release_not_found`.
 - `GET /v1/apps/{id}/releases` menandai rilis yang sedang live dengan `"live": true`.
-- Menghapus app (`DELETE /v1/apps/{id}`) menyerahkan namanya ke mesin deploy lewat antrean terbatas (64). Mesin itu menghapus unit sisa app tersebut, data, env file, dan user-nya lewat helper, lalu direktorinya. Antrean yang penuh hanya meninggalkan peringatan di log.
+- Menghapus app (`DELETE /v1/apps/{id}`) juga menghapus instance-nya dari database, sehingga app yang pernah live bisa dihapus. Hanya deployment yang belum selesai yang menahannya.
+- Nama app yang dihapus dicatat di tabel `app_cleanups` (migrasi `0008`), di transaksi yang sama dengan penghapusannya. Mesin deploy, saat dibangunkan dan saat start, menghapus unit app itu, data, env file, dan user-nya lewat helper, direktorinya, serta env file yang di-stage. Baris itu baru dihapus (dicatat sebagai `app.cleanup`) bila semua langkah berhasil. Langkah yang gagal diulang, juga setelah restart.
+- Selama namanya masih di `app_cleanups`, app baru tidak bisa memakai nama itu (`409 name_taken`), sehingga pembersihan tidak pernah mengenai app baru yang sama namanya.
 

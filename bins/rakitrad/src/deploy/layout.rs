@@ -75,6 +75,16 @@ impl Layout {
         remove_tree(&self.app(app))
     }
 
+    /// Removes an app's staged env file, if it is there.
+    pub(crate) fn remove_env(&self, app: &AppName) -> Result<()> {
+        let path = self.env_staging.join(format!("{app}.env"));
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
+        }
+    }
+
     /// The apps that have a directory, by name; other entries are skipped.
     pub(crate) fn apps(&self) -> Result<Vec<AppName>> {
         Ok(names(&self.apps)?
