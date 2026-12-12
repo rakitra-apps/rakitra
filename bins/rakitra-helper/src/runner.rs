@@ -21,6 +21,12 @@ pub(crate) const USERDEL: &str = "/usr/sbin/userdel";
 /// `systemctl`.
 pub(crate) const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
+/// `systemd-run`, which starts a build step as a transient unit.
+pub(crate) const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
+
+/// `cp`, which a build's first step runs as the app's user.
+pub(crate) const CP: &str = "/bin/cp";
+
 /// How long one program may run. `systemctl stop` waits for the app to stop,
 /// which its unit bounds at 30 seconds.
 pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -32,6 +38,8 @@ pub(crate) struct SystemCommand {
     pub(crate) program: &'static str,
     /// Its arguments, without the program name.
     pub(crate) args: Vec<OsString>,
+    /// How long it may run, when not the runner's default.
+    pub(crate) timeout: Option<Duration>,
 }
 
 impl SystemCommand {
@@ -44,7 +52,15 @@ impl SystemCommand {
         Self {
             program,
             args: args.into_iter().map(Into::into).collect(),
+            timeout: None,
         }
+    }
+
+    /// The same command, allowed to run for `timeout`.
+    #[must_use]
+    pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = Some(timeout);
+        self
     }
 }
 
@@ -104,7 +120,8 @@ impl Runner for ProcessRunner {
             .kill_on_drop(true)
             .spawn()
             .map_err(RunError::Spawn)?;
-        match tokio::time::timeout(self.timeout, child.wait()).await {
+        let timeout = command.timeout.unwrap_or(self.timeout);
+        match tokio::time::timeout(timeout, child.wait()).await {
             Ok(Ok(status)) if status.success() => Ok(()),
             Ok(Ok(status)) => Err(RunError::Exit(status.code())),
             Ok(Err(error)) => Err(RunError::Spawn(error)),
@@ -308,6 +325,20 @@ pub(crate) mod tests {
                 .unwrap_err();
             assert!(matches!(error, RunError::TimedOut), "{error:?}");
             assert!(started.elapsed() < Duration::from_secs(10));
+        });
+    }
+
+    #[test]
+    fn a_command_with_its_own_timeout_overrides_the_runners() {
+        while_forking(async {
+            let command = SystemCommand::new("/usr/bin/sleep", ["60"])
+                .with_timeout(Duration::from_millis(100));
+            let started = std::time::Instant::now();
+            let error = runner(RUN_TIMEOUT).run(&command).await.unwrap_err();
+            assert!(matches!(error, RunError::TimedOut), "{error:?}");
+            assert!(started.elapsed() < Duration::from_secs(10));
+            assert_eq!(command.timeout, Some(Duration::from_millis(100)));
+            assert_eq!(SystemCommand::new(CP, ["x"]).timeout, None);
         });
     }
 

@@ -18,6 +18,7 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
+mod build;
 mod env_file;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -183,6 +184,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         paths: Paths::system(config.env_staging_dir.clone()),
         rakitrad_uid: config.allowed_uid,
         runner: ProcessRunner::default(),
+        building: std::sync::atomic::AtomicBool::new(false),
     });
     if let Err(failure) = system.tidy().await {
         // Leftovers are hidden files; serving matters more than them.

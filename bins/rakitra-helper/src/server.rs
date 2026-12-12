@@ -17,9 +17,12 @@ use crate::runner::Runner;
 use crate::system::System;
 
 /// How long the helper waits for open connections when it stops: as long as
-/// `rakitrad` waits for an answer, so a request that changes the system is
-/// not killed half-way. The helper's own unit must allow more than this
-/// before it kills the helper (`TimeoutStopSec=`).
+/// `rakitrad` waits for an ordinary answer, so a request that changes the
+/// system is not killed half-way. The helper's own unit must allow more
+/// than this before it kills the helper (`TimeoutStopSec=`). A build can
+/// run far longer: when the wait is over, its `systemd-run` is killed and
+/// `rakitrad` sees the connection close, while the build's own unit runs
+/// on until its `RuntimeMaxSec=` and is collected by systemd.
 pub(crate) const DRAIN_TIMEOUT: Duration = HELPER_ANSWER_TIMEOUT;
 
 /// How long to pause after a failed `accept`, so a persistent error (such as
@@ -256,7 +259,7 @@ mod tests {
             answer.into_body(),
             HelperResponse::Version {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol: 2
+                protocol: 3
             }
         );
     }
@@ -291,7 +294,7 @@ mod tests {
 
         let result = send_raw(
             &helper.path,
-            format!(r#"{{"v":2,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":3,"id":"{id}","body":"reboot"}}"#).as_bytes(),
         )
         .await;
 
@@ -310,7 +313,7 @@ mod tests {
     async fn other_protocol_versions_are_refused_as_such() {
         let helper = start(own_uid(), 4);
 
-        let result = send_raw(&helper.path, br#"{"v":3,"id":"x","body":"ping"}"#).await;
+        let result = send_raw(&helper.path, br#"{"v":4,"id":"x","body":"ping"}"#).await;
 
         assert!(
             matches!(
@@ -371,7 +374,7 @@ mod tests {
     async fn frames_at_the_helper_limit_are_read() {
         let helper = start(own_uid(), 4);
         let id = RequestId::generate();
-        let message = format!(r#"{{"v":2,"id":"{id}","body":"ping"}}"#);
+        let message = format!(r#"{{"v":3,"id":"{id}","body":"ping"}}"#);
         let mut payload = message.into_bytes();
         payload.resize(64 * 1024, b' ');
 
@@ -470,7 +473,7 @@ mod tests {
         let id = RequestId::generate();
         write_frame(
             &mut stream,
-            format!(r#"{{"v":2,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":3,"id":"{id}","body":"reboot"}}"#).as_bytes(),
             helper_limits(),
         )
         .await
