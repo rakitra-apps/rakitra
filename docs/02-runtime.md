@@ -37,7 +37,7 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   Sejak langkah 3.4 ([ADR 0012](adr/0012-builds-and-toolchains.md)), crate `rakitra-build` mengenali tiga tipe dari file di akar sumber, sesuai urutan ini:
   | File | Tipe | Build | Start |
   |---|---|---|---|
-  | `go.mod` | Go | `go build -o .rakitra/app` untuk package `main` di akar, atau satu-satunya direktori di `cmd/` | `.rakitra/app` |
+  | `go.mod` | Go | `go build -o .rakitra/app` untuk package `main` di akar, atau satu-satunya direktori di `cmd/` (nama polos: huruf, angka, `._-`) | `.rakitra/app` |
   | `package.json` (+ `package-lock.json` wajib) | Node | `npm ci`, lalu `npm run build` bila ada script `build` | script `start` yang hanya `node <argumen polos>` dijalankan langsung dengan `node`; script `start` lain lewat `npm start`; tanpa script `start`: `node <main>`, atau `node server.js` |
   | `index.html` | static | tidak ada | tidak ada proses; dilayani `rakitra-proxy` (M5) |
 

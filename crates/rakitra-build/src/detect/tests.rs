@@ -408,3 +408,22 @@ fn a_go_file_that_cannot_be_read_is_a_read_error() {
         })
     ));
 }
+
+#[test]
+fn the_fixed_limits_are_as_documented() {
+    assert_eq!(MAX_PACKAGE_JSON, 1024 * 1024);
+    assert_eq!(MAX_GO_MOD, 256 * 1024);
+    assert_eq!(GO_HEADER, 8 * 1024);
+    assert_eq!(MAX_DIR_ENTRIES, 4096);
+}
+
+#[test]
+fn package_main_is_looked_for_in_the_first_8_kib_only() {
+    let padding = "/".repeat(8 * 1024 - 1);
+    let late = format!("{padding}\npackage main\n");
+    let result = plan(&[("go.mod", "module m\n"), ("a.go", &late)]);
+    assert!(matches!(result, Err(DetectError::NoMainPackage)));
+    let short = "/".repeat(8 * 1024 - 14);
+    let early = format!("{short}\npackage main");
+    assert!(plan(&[("go.mod", "module m\n"), ("a.go", &early)]).is_ok());
+}

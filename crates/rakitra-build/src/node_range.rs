@@ -374,6 +374,24 @@ mod tests {
         assert!(matches(&format!(">{max}.1.{max}"), v(max, 2, 0)));
     }
 
+    #[test]
+    fn the_limits_hold_exactly() {
+        let padded = format!("22{}", " ".repeat(MAX_LEN - 2));
+        assert!(matches(&padded, v(22, 1, 0)));
+        let words = vec![">=1"; MAX_PARTS].join(" ");
+        assert!(matches(&words, v(22, 1, 0)));
+        let alternatives = vec!["1"; MAX_PARTS].join(" || ");
+        assert!(matches(&alternatives, v(1, 2, 3)));
+    }
+
+    #[test]
+    fn numbers_are_plain_digits_only() {
+        for range in ["+5", "^+22", "22.+1", " 2 2.x", "２２"] {
+            let parsed = NodeRange::parse(range);
+            assert!(parsed.is_none() || range == " 2 2.x", "{range:?}");
+        }
+    }
+
     proptest! {
         #[test]
         fn an_exact_version_matches_only_itself(

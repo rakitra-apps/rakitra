@@ -201,9 +201,11 @@ fn is_regular(dir: &Path, name: &'static str) -> Result<bool, DetectError> {
 /// following a symlink.
 fn read_regular(dir: &Path, name: &'static str, limit: u64) -> Result<Vec<u8>, DetectError> {
     let read = |source| DetectError::Read { file: name, source };
+    // Only a regular file gets here (`is_regular`), so the open cannot wait
+    // on a FIFO; O_NOFOLLOW keeps it off a symlink all the same.
     let file = File::options()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(name))
         .map_err(read)?;
     if !file.metadata().map_err(read)?.file_type().is_file() {
@@ -290,42 +292,32 @@ fn go_directive(go_mod: &[u8]) -> Result<Option<Version>, DetectError> {
 }
 
 /// The main package: the module's root when a top-level `.go` file says
-/// `package main`, otherwise the only directory under `cmd/`.
+/// `package main`, otherwise the only directory under `cmd/`. Only regular
+/// files and real directories count: symlinks are not followed.
 fn main_package(source: &Path) -> Result<Option<ReleasePath>, DetectError> {
-    for (name, _) in entries(source, ".")? {
-        let Some(name) = name.strip_suffix(".go").filter(|n| !n.ends_with("_test")) else {
-            continue;
-        };
-        if is_main(source, &format!("{name}.go"))? {
+    let top = entries(source, ".")?;
+    for (name, kind) in &top {
+        let is_go = name
+            .strip_suffix(".go")
+            .is_some_and(|stem| !stem.ends_with("_test"));
+        if is_go && kind.is_file() && is_main(source, name)? {
             return Ok(None);
         }
     }
-    let cmd = source.join("cmd");
-    match fs::symlink_metadata(&cmd) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => return Err(DetectError::NoMainPackage),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Err(DetectError::NoMainPackage);
-        }
-        Err(source) => {
-            return Err(DetectError::Read {
-                file: "cmd",
-                source,
-            });
-        }
+    if !top
+        .iter()
+        .any(|(name, kind)| name == "cmd" && kind.is_dir())
+    {
+        return Err(DetectError::NoMainPackage);
     }
-    let dirs: Vec<String> = entries(&cmd, "cmd")?
+    let dirs: Vec<String> = entries(&source.join("cmd"), "cmd")?
         .into_iter()
         .filter_map(|(name, kind)| kind.is_dir().then_some(name))
         .collect();
     match dirs.as_slice() {
         // The name goes into a command line: plain names only, so that no
         // `$` or `%` is ever read as a variable or a specifier there.
-        [only] if !plain_name(only) => Err(DetectError::NoMainPackage),
-        [only] => format!("cmd/{only}")
-            .parse()
-            .map(Some)
-            .map_err(|_| DetectError::NoMainPackage),
+        [only] if plain_name(only) => Ok(Some(crate::fixed(&format!("cmd/{only}")))),
         _ => Err(DetectError::NoMainPackage),
     }
 }
@@ -353,25 +345,18 @@ fn plain_name(name: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// Whether the top-level Go file `name` is in package `main`. A file that
-/// is not regular is skipped, not followed.
+/// Whether the top-level Go file `name`, a regular file, is in package
+/// `main`.
 fn is_main(source: &Path, name: &str) -> Result<bool, DetectError> {
     let read = |source| DetectError::Read {
         file: "a .go file",
         source,
     };
-    let file = match File::options()
+    let file = File::options()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NOFOLLOW)
         .open(source.join(name))
-    {
-        Ok(file) => file,
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Ok(false),
-        Err(error) => return Err(read(error)),
-    };
-    if !file.metadata().map_err(read)?.file_type().is_file() {
-        return Ok(false);
-    }
+        .map_err(read)?;
     let mut head = Vec::new();
     file.take(GO_HEADER).read_to_end(&mut head).map_err(read)?;
     Ok(String::from_utf8_lossy(&head)

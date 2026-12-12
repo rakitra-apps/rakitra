@@ -29,14 +29,11 @@ pub(crate) fn new_dir(path: &Path) -> io::Result<()> {
 pub(crate) fn make_dir(path: &Path) -> io::Result<()> {
     match DirBuilder::new().mode(DIR_MODE).create(path) {
         Ok(()) => fs::set_permissions(path, Permissions::from_mode(DIR_MODE)),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if fs::symlink_metadata(path)?.file_type().is_dir() {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        }
-        Err(error) => Err(error),
+        // Already there: fine when it is a directory, not a symlink to one.
+        Err(error) => match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_dir() => Ok(()),
+            _ => Err(error),
+        },
     }
 }
 
@@ -51,7 +48,8 @@ pub(crate) fn make_dir(path: &Path) -> io::Result<()> {
 /// written through a symlink), and every name after them is a real entry
 /// or another symlink held to the same rule.
 pub(crate) fn symlink_stays_inside(depth: usize, target: &str) -> bool {
-    if target.is_empty() || target.starts_with('/') || target.len() > 1024 {
+    // An empty target is refused below, as an empty component.
+    if target.starts_with('/') || target.len() > 1024 {
         return false;
     }
     if target.chars().any(char::is_control) {

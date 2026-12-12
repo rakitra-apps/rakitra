@@ -242,3 +242,11 @@ async fn file_work_that_panics_is_an_io_error() {
         })
     ));
 }
+
+#[test]
+fn the_fixed_limits_are_as_documented() {
+    assert_eq!(MAX_ARCHIVE, 512 * 1024 * 1024);
+    assert_eq!(EXTRACT.max_bytes, 2 * 1024 * 1024 * 1024);
+    assert_eq!(EXTRACT.max_entries, 100_000);
+    assert_eq!(EXTRACT.symlinks, Symlinks::Inside);
+}

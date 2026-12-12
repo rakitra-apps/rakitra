@@ -529,3 +529,19 @@ fn a_destination_that_cannot_be_written_is_a_write_error() {
     let result = extract_tar_gz(&archive[..], missing, &OPTIONS);
     assert!(matches!(result, Err(ArchiveError::Write(_))));
 }
+
+#[test]
+fn the_fixed_limits_are_as_documented() {
+    assert_eq!(MAX_META, 64 * 1024);
+    assert_eq!(STREAM_OVERHEAD_PER_ENTRY, 2048);
+}
+
+#[test]
+fn a_metadata_entry_of_exactly_64_kib_is_read() {
+    let data = vec![b'a'; 64 * 1024];
+    let archive = gz(&[Raw {
+        data: &data,
+        ..raw(b"global", EntryType::XGlobalHeader)
+    }]);
+    assert!(extract(&archive, &OPTIONS).1.is_ok());
+}

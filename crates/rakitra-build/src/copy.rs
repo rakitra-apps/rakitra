@@ -163,7 +163,9 @@ impl Copy<'_> {
     fn file(&mut self, source: &Path, seen: &fs::Metadata, target: &Path) -> Result<(), CopyError> {
         let file = File::options()
             .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            // Never through a symlink. Only a regular file gets here (it was
+            // looked at first), so the open cannot wait on a FIFO.
+            .custom_flags(libc::O_NOFOLLOW)
             .open(source)
             .map_err(CopyError::Read)?;
         let opened = file.metadata().map_err(CopyError::Read)?;
@@ -362,6 +364,15 @@ mod tests {
         };
         let result = copy.file(&from.path().join("b"), &seen, &out.path().join("b"));
         assert!(matches!(result, Err(CopyError::Changed)));
+        let result = copy.file(&from.path().join("a"), &seen, &out.path().join("missing/a"));
+        assert!(matches!(result, Err(CopyError::Write(_))));
+        // A symlink swapped in is not even opened.
+        symlink(from.path().join("a"), from.path().join("link")).unwrap();
+        let result = copy.file(&from.path().join("link"), &seen, &out.path().join("link"));
+        assert!(
+            matches!(result, Err(CopyError::Read(ref e)) if e.raw_os_error() == Some(libc::ELOOP)),
+            "{result:?}"
+        );
         let result = copy.file(&from.path().join("a"), &seen, &out.path().join("missing/a"));
         assert!(matches!(result, Err(CopyError::Write(_))));
     }
