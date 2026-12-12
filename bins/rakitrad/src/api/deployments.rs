@@ -429,6 +429,7 @@ mod tests {
         assert_eq!(older.json()["deployments"].as_array().unwrap().len(), 1);
         assert_ne!(older.json()["deployments"][0]["id"], id.as_str());
         for bad in [
+            "?limit=99999",
             "?limit=0",
             "?limit=101",
             "?limit=+1",
@@ -486,5 +487,117 @@ mod tests {
             })
         );
         assert_eq!(page(None).map(|p| p.limit), Some(20));
+    }
+
+    #[tokio::test]
+    async fn every_kind_state_and_failure_is_shown() {
+        let f = fixture().await;
+        let db = &f.app.database;
+        let app = web(db).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let engine = owner();
+        // A git deployment failed while building, an upload while starting,
+        // and one more of each kind of failure through the database.
+        for (kind, failure) in [
+            (
+                DeploymentKind::Git,
+                rakitra_db::DeploymentFailure::BuildFailed,
+            ),
+            (
+                DeploymentKind::Upload,
+                rakitra_db::DeploymentFailure::StartFailed,
+            ),
+            (
+                DeploymentKind::Upload,
+                rakitra_db::DeploymentFailure::HelperFailed,
+            ),
+            (
+                DeploymentKind::Upload,
+                rakitra_db::DeploymentFailure::Interrupted,
+            ),
+        ] {
+            let queued = db.queue_deployment(&engine, app, kind, None).await.unwrap();
+            db.take_queued_deployment(app).await.unwrap();
+            db.fail_deployment(&engine, queued.id, failure)
+                .await
+                .unwrap();
+        }
+        let building = db
+            .queue_deployment(&engine, app, DeploymentKind::Git, None)
+            .await
+            .unwrap();
+        db.take_queued_deployment(app).await.unwrap();
+        let start = StartCommand {
+            program: StartProgram::Toolchain("node@22/bin/node".parse().unwrap()),
+            args: Vec::new(),
+        };
+        db.release_built(&engine, building.id, ReleaseId::generate(), &start)
+            .await
+            .unwrap();
+
+        let listed = f
+            .send(
+                "GET",
+                &at(APP_DEPLOYMENTS_PATH, &app.to_string()),
+                &auth,
+                None,
+            )
+            .await
+            .json();
+        let releases = f
+            .send("GET", &at(APP_RELEASES_PATH, &app.to_string()), &auth, None)
+            .await
+            .json();
+
+        let shown: Vec<(String, String, String)> = listed["deployments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (
+                    d["kind"].as_str().unwrap().to_owned(),
+                    d["state"].as_str().unwrap().to_owned(),
+                    d["failure"].as_str().unwrap_or("-").to_owned(),
+                )
+            })
+            .collect();
+        let expected = [
+            ("git", "starting", "-"),
+            ("upload", "failed", "interrupted"),
+            ("upload", "failed", "helper_failed"),
+            ("upload", "failed", "start_failed"),
+            ("git", "failed", "build_failed"),
+        ];
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(a, b, c)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned()))
+            .collect();
+        assert_eq!(shown, expected);
+        assert_eq!(releases["releases"][0]["program_place"], "toolchain");
+        assert_eq!(releases["releases"][0]["live"], false);
+    }
+
+    #[tokio::test]
+    async fn queued_building_and_switching_deployments_are_shown_as_such() {
+        let f = fixture().await;
+        let db = &f.app.database;
+        let app = web(db).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let queued = db
+            .queue_deployment(&owner(), app, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+        let path = at(DEPLOYMENT_PATH, &queued.id.to_string());
+        let state = async || f.send("GET", &path, &auth, None).await.json()["state"].clone();
+
+        assert_eq!(state().await, "queued");
+        db.take_queued_deployment(app).await.unwrap();
+        assert_eq!(state().await, "building");
+        db.force_deployment_state(queued.id, rakitra_db::DeploymentState::Switching)
+            .await
+            .unwrap();
+        assert_eq!(state().await, "switching");
     }
 }

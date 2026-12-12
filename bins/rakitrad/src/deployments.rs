@@ -124,3 +124,42 @@ pub async fn rollback(
         .queue_deployment(permit.actor(), app, DeploymentKind::Rollback, Some(release))
         .await?)
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn errors_say_what_went_wrong_and_come_from_the_database() {
+        let cases = [
+            (
+                DbError::NotFound { what: "app" },
+                "there is no such app or deployment",
+            ),
+            (
+                DbError::NotFound { what: "release" },
+                "the app keeps no release with that id",
+            ),
+            (
+                DbError::Invalid {
+                    what: "deployment",
+                    rule: "x",
+                },
+                "the release was never live",
+            ),
+            (
+                DbError::Full {
+                    what: "app",
+                    of: "queued deployments",
+                    max: 10,
+                },
+                "the app's deployment queue is full",
+            ),
+            (DbError::Closed, "the database failed"),
+        ];
+        for (from, text) in cases {
+            assert_eq!(DeployError::from(from).to_string(), text);
+        }
+    }
+}
