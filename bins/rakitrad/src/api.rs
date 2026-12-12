@@ -52,6 +52,10 @@ macro_rules! body {
 
 mod account;
 mod app_config;
+mod audit;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod matrix;
 mod session;
 mod users;
 mod workloads;
@@ -70,11 +74,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DOMAINS_PATH, APP_ENV_PATH,
-    APP_ENV_VAR_PATH, APP_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody,
-    ErrorCode, HEALTH_PATH, Health, JSON, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
-    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
-    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
-    VERSION_PATH, VersionInfo,
+    APP_ENV_VAR_PATH, APP_PATH, AUDIT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
+    ErrorBody, ErrorCode, HEALTH_PATH, Health, JSON, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH,
+    TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH,
+    USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -227,6 +231,7 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
             get(app_config::domain).delete(app_config::remove_domain),
         )
         .route(APP_ENV_PATH, get(app_config::env_vars))
+        .route(AUDIT_PATH, get(audit::events))
         .route(
             APP_ENV_VAR_PATH,
             get(app_config::reveal_env_var)
@@ -562,7 +567,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 40);
+        assert_eq!(seen, 41);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

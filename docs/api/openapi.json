@@ -1209,6 +1209,98 @@
         ]
       }
     },
+    "/v1/audit": {
+      "get": {
+        "summary": "Audit events, oldest first, a page at a time",
+        "operationId": "audit_events",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The seq of the last event already read; 0, the default, for the start",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most events to answer",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "maximum": 1000,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The events",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditEvents"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "after or limit is not a number in range, or the query holds anything else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/domains/{id}": {
       "get": {
         "summary": "A domain",
@@ -3158,6 +3250,70 @@
               "$ref": "#/components/schemas/AppInfo"
             },
             "description": "Every app of the environment, by name."
+          }
+        }
+      },
+      "AuditEventInfo": {
+        "type": "object",
+        "description": "An event of the audit log.",
+        "required": [
+          "seq",
+          "id",
+          "at_unix_ms",
+          "actor",
+          "action",
+          "target",
+          "source"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "What was done, such as `project.create` or `env.reveal`."
+          },
+          "actor": {
+            "type": "string",
+            "description": "Who acted: a username, `root` or `rakitrad`."
+          },
+          "at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was recorded, in Unix milliseconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its place in the log: later events have larger numbers. Pass the\nlast one as `after` for the next page."
+          },
+          "source": {
+            "type": "string",
+            "description": "Where the request came from, such as `socket:uid=1000`."
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What it was done to, such as `shop (<id>)`; `null` when nothing in\nparticular."
+          }
+        }
+      },
+      "AuditEvents": {
+        "type": "object",
+        "description": "The answer of `GET /v1/audit`.",
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEventInfo"
+            },
+            "description": "The events, oldest first. Fewer than `limit` means the log ends\nthere, for now."
           }
         }
       },

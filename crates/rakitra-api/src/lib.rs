@@ -21,6 +21,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 mod app_config;
+mod audit;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,7 @@ pub use app_config::{
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, DOMAIN_PATH, DomainInfo, Domains, EnvValue,
     EnvValueRequest, EnvVarInfo, EnvVars, NewDomainRequest,
 };
+pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
 pub use workloads::{
     APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
     Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
@@ -116,6 +118,7 @@ pub const PATHS: &[&str] = &[
     APP_DOMAINS_PATH,
     APP_ENV_PATH,
     APP_ENV_VAR_PATH,
+    AUDIT_PATH,
     DOMAIN_PATH,
     ENVIRONMENT_PATH,
     ENVIRONMENT_APPS_PATH,
@@ -723,6 +726,8 @@ impl ErrorCode {
     EnvVars,
     EnvValueRequest,
     EnvValue,
+    AuditEventInfo,
+    AuditEvents,
     ErrorBody,
     ErrorDetail,
     ErrorCode
@@ -773,7 +778,7 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    app_config::add_paths(workloads::add_paths(account_paths())).build()
+    audit::add_paths(app_config::add_paths(workloads::add_paths(account_paths()))).build()
 }
 
 /// The paths of sessions, accounts, users and rakitrad itself.
@@ -1644,6 +1649,7 @@ mod tests {
                 (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_ENV_PATH.to_owned(), set(&["get"])),
                 (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
+                (AUDIT_PATH.to_owned(), set(&["get"])),
                 (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
@@ -1751,7 +1757,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (32, 5));
+        assert_eq!((signed, by_root), (33, 5));
     }
 
     #[test]
