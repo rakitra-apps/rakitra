@@ -14,6 +14,8 @@
 //! a 17th time, and purging expired ones, are not, since no one decided
 //! them.
 
+use std::sync::Arc;
+
 use rakitra_auth::SessionTokenHash;
 use rakitra_core::{SessionId, UserId};
 use rusqlite::params;
@@ -41,6 +43,31 @@ pub struct SessionTime {
     pub now_unix_ms: i64,
     /// How long a session may go unused, in milliseconds.
     pub idle_timeout_ms: i64,
+}
+
+/// A clock: now, in Unix milliseconds.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+/// The session a user changes their own credentials from. The change keeps
+/// it, revokes the user's other sessions, and goes through only if, when
+/// it is written, the session is still theirs and in sudo mode by `clock`,
+/// read inside the transaction: a change that waited (for its body, for
+/// Argon2id, or for the writer) past sudo mode, or whose session another
+/// change revoked meanwhile, is refused with [`DbError::SudoEnded`].
+#[derive(Clone)]
+pub struct Keep {
+    /// The session.
+    pub session: SessionId,
+    /// The clock sudo mode was set by.
+    pub clock: Clock,
+}
+
+impl std::fmt::Debug for Keep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Keep")
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A client's `User-Agent`, kept to tell sessions apart in a list: printable
@@ -312,24 +339,31 @@ impl Database {
         .await
     }
 
-    /// Revokes `user`'s session `id` (`session.revoke`).
+    /// Revokes `user`'s session `id` (`session.revoke`), if it is still good
+    /// at `time`.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user, or a session that is not
-    /// theirs or is gone already, and the errors of writing.
+    /// theirs or no longer good, and the errors of writing.
     pub async fn revoke_session(
         &self,
         actor: &Actor,
         user: UserId,
         id: SessionId,
-        now_unix_ms: i64,
+        time: SessionTime,
     ) -> Result<(), DbError> {
         let actor = actor.clone();
         self.write(move |conn| {
-            change(conn, &actor, "session.revoke", now_unix_ms, |tx| {
+            change(conn, &actor, "session.revoke", time.now_unix_ms, |tx| {
                 let owner = find_user(tx, user)?;
-                let gone = tx.execute(sql::DELETE_SESSION, [id.to_string(), user.to_string()])?;
+                let row = params![
+                    id.to_string(),
+                    user.to_string(),
+                    time.now_unix_ms,
+                    time.idle_timeout_ms
+                ];
+                let gone = tx.execute(sql::DELETE_GOOD_SESSION, row)?;
                 if gone == 0 {
                     return Err(DbError::NotFound { what: "session" });
                 }

@@ -103,6 +103,10 @@ pub enum DbError {
         /// The most allowed.
         max: usize,
     },
+    /// A change to a user's own credentials came from a session that, by
+    /// the time it was written, was gone or no longer in sudo mode.
+    #[error("the session making the change is no longer in sudo mode")]
+    SudoEnded,
     /// Sealing or opening a secret failed: a missing key, a value changed
     /// outside Rakitra, or the system's random source. The message never
     /// holds a key, value or sealed byte.

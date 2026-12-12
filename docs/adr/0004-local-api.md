@@ -112,3 +112,12 @@ Endpoint pertama yang menerima body (login, autentikasi ulang) datang di langkah
 - Password, kode, dan token di tipe API memakai `Secret`, yang tidak tercetak oleh `Debug`. `rakitrad` langsung memindahkannya ke `SecretString`.
 - Dokumen OpenAPI mencantumkan skema keamanan `bearer` dan `cookie`, dipakai oleh operasi yang butuh sesi.
 - Anggaran binary `rakitrad` naik dari 4 MiB ke 5 MiB (keputusan owner, 2026-12-12). Login membuat Argon2id, TOTP, normalisasi Unicode, dan parsing JSON request terjangkau dari `main`, sehingga tidak lagi dibuang linker: build musl x86_64 naik dari 3785 KiB ke 4258 KiB. `opt-level = "s"` akan memangkasnya ke 2881 KiB, tetapi di bawah `lto = "fat"` override per package tidak berlaku, sehingga Argon2id ikut sekitar 20 % lebih lambat. Owner memilih tetap `opt-level = 3`.
+
+## Amandemen 2.5b
+
+Endpoint akun sendiri (langkah 2.5b) menambah kode error berikut, dengan aturan yang sama seperti di atas:
+
+- `conflict` 409: permintaan tidak cocok dengan state saat ini, misalnya konfirmasi TOTP tanpa pendaftaran yang menunggu, atau menghapus TOTP yang belum aktif. Client membaca state-nya lagi sebelum mencoba ulang.
+- `password_too_short`, `password_too_long`, `password_character` 422: password baru melanggar aturan password.
+- `code_rejected` 422: kode TOTP untuk konfirmasi pendaftaran salah.
+- Path dengan id (misalnya `/v1/account/sessions/{id}`) menjawab id yang tidak terbaca dengan `404 not_found`, sama seperti id yang tidak ada.

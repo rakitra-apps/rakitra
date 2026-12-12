@@ -23,7 +23,10 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa::openapi::header::HeaderBuilder;
-use utoipa::openapi::path::{HttpMethod, Operation, OperationBuilder, PathItem, PathItemBuilder};
+use utoipa::openapi::path::{
+    HttpMethod, Operation, OperationBuilder, ParameterBuilder, ParameterIn, PathItem,
+    PathItemBuilder,
+};
 use utoipa::openapi::request_body::RequestBodyBuilder;
 use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::security::{
@@ -51,8 +54,38 @@ pub const SESSION_PATH: &str = "/v1/session";
 /// ([`ReauthRequest`]).
 pub const REAUTH_PATH: &str = "/v1/session/reauth";
 
+/// `GET`: the caller's own sessions ([`Sessions`]).
+pub const ACCOUNT_SESSIONS_PATH: &str = "/v1/account/sessions";
+
+/// `DELETE`: revokes one of the caller's own sessions, by its id.
+pub const ACCOUNT_SESSION_PATH: &str = "/v1/account/sessions/{id}";
+
+/// `PUT`: sets the caller's own password ([`NewPasswordRequest`]). Sudo
+/// mode.
+pub const PASSWORD_PATH: &str = "/v1/account/password";
+
+/// The caller's own TOTP, in sudo mode: `POST` starts enrolling
+/// ([`TotpEnrollment`]), `PUT` confirms it with a code
+/// ([`TotpConfirmation`]) and answers new [`RecoveryCodes`], `DELETE`
+/// removes it.
+pub const TOTP_PATH: &str = "/v1/account/totp";
+
+/// `POST`: replaces the caller's own recovery codes ([`RecoveryCodes`]).
+/// Sudo mode.
+pub const RECOVERY_CODES_PATH: &str = "/v1/account/recovery-codes";
+
 /// Every path of the API, in the order of the `OpenAPI` document: sorted.
-pub const PATHS: &[&str] = &[HEALTH_PATH, SESSION_PATH, REAUTH_PATH, VERSION_PATH];
+pub const PATHS: &[&str] = &[
+    PASSWORD_PATH,
+    RECOVERY_CODES_PATH,
+    ACCOUNT_SESSIONS_PATH,
+    ACCOUNT_SESSION_PATH,
+    TOTP_PATH,
+    HEALTH_PATH,
+    SESSION_PATH,
+    REAUTH_PATH,
+    VERSION_PATH,
+];
 
 /// The media type of every body.
 pub const JSON: &str = "application/json";
@@ -208,6 +241,52 @@ pub struct CurrentSession {
     pub csrf_token: Option<Secret>,
 }
 
+/// The answer of `GET /v1/account/sessions`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Sessions {
+    /// The id of the session the request came with.
+    pub current: String,
+    /// Every session of the caller's that is still good, the one used last
+    /// first.
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// The body of `PUT /v1/account/password`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewPasswordRequest {
+    /// The new password: 12 characters or more, at most 1024 bytes once
+    /// normalized, without control, unassigned or private-use characters.
+    pub password: Secret,
+}
+
+/// The answer of `POST /v1/account/totp`: a secret waiting to be confirmed.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TotpEnrollment {
+    /// The `otpauth://` URI to show as a QR code, or to type its `secret`
+    /// into an authenticator app. Shown this once.
+    pub otpauth_uri: Secret,
+    /// When the secret is forgotten unless confirmed, in Unix
+    /// milliseconds.
+    pub expires_at_unix_ms: i64,
+}
+
+/// The body of `PUT /v1/account/totp`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TotpConfirmation {
+    /// A code the authenticator app shows for the new secret.
+    pub code: Secret,
+}
+
+/// New recovery codes, shown this once. Each signs in once, in place of a
+/// TOTP code.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RecoveryCodes {
+    /// The codes, as `XXXX-XXXX-XXXX-XXXX`.
+    pub codes: Vec<Secret>,
+}
+
 /// A session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SessionInfo {
@@ -313,11 +392,23 @@ pub enum ErrorCode {
     NotFound,
     /// The path exists but not for this method (405).
     MethodNotAllowed,
+    /// The request does not fit the current state, such as confirming a
+    /// TOTP secret that was never started or has expired (409).
+    Conflict,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
     /// The body is not sent as `application/json` (415).
     UnsupportedMediaType,
+    /// A new password has fewer than 12 characters (422).
+    PasswordTooShort,
+    /// A new password is longer than 1024 bytes once normalized (422).
+    PasswordTooLong,
+    /// A new password holds a control, unassigned or private-use
+    /// character, or too many combining marks in a row (422).
+    PasswordCharacter,
+    /// The code is wrong (422).
+    CodeRejected,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// Something failed inside rakitrad (500).
@@ -333,7 +424,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 19] = [
         Self::BadRequest,
         Self::Unauthorized,
         Self::SignInFailed,
@@ -343,8 +434,13 @@ impl ErrorCode {
         Self::ReauthRequired,
         Self::NotFound,
         Self::MethodNotAllowed,
+        Self::Conflict,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
+        Self::PasswordTooShort,
+        Self::PasswordTooLong,
+        Self::PasswordCharacter,
+        Self::CodeRejected,
         Self::TooManyRequests,
         Self::Internal,
         Self::Unavailable,
@@ -359,8 +455,13 @@ impl ErrorCode {
             Self::CsrfFailed | Self::Forbidden | Self::ReauthRequired => 403,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
+            Self::Conflict => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
+            Self::PasswordTooShort
+            | Self::PasswordTooLong
+            | Self::PasswordCharacter
+            | Self::CodeRejected => 422,
             Self::TooManyRequests => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -380,8 +481,13 @@ impl ErrorCode {
             Self::ReauthRequired => "reauth_required",
             Self::NotFound => "not_found",
             Self::MethodNotAllowed => "method_not_allowed",
+            Self::Conflict => "conflict",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
+            Self::PasswordTooShort => "password_too_short",
+            Self::PasswordTooLong => "password_too_long",
+            Self::PasswordCharacter => "password_character",
+            Self::CodeRejected => "code_rejected",
             Self::TooManyRequests => "too_many_requests",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
@@ -402,8 +508,13 @@ impl ErrorCode {
             Self::ReauthRequired => "re-authenticate first; this needs a recent sign-in",
             Self::NotFound => "there is no such path in this API",
             Self::MethodNotAllowed => "this path does not accept that method",
+            Self::Conflict => "this does not fit the current state; read it and try again",
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
+            Self::PasswordTooShort => "the password needs at least 12 characters",
+            Self::PasswordTooLong => "the password may hold at most 1024 bytes",
+            Self::PasswordCharacter => "the password holds a character it may not",
+            Self::CodeRejected => "the code is wrong",
             Self::TooManyRequests => "too many tries; wait as Retry-After says",
             Self::Internal => "rakitrad failed to answer; see its log",
             Self::Unavailable => "rakitrad cannot serve right now; see its log",
@@ -425,6 +536,11 @@ impl ErrorCode {
     Transport,
     SignedIn,
     CurrentSession,
+    Sessions,
+    NewPasswordRequest,
+    TotpEnrollment,
+    TotpConfirmation,
+    RecoveryCodes,
     SessionInfo,
     UserInfo,
     Role,
@@ -497,6 +613,31 @@ pub fn openapi() -> OpenApi {
         )
         .path(SESSION_PATH, session_item())
         .path(
+            ACCOUNT_SESSIONS_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Get, own_sessions())
+                .build(),
+        )
+        .path(
+            ACCOUNT_SESSION_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Delete, revoke_own_session())
+                .build(),
+        )
+        .path(
+            PASSWORD_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Put, set_password())
+                .build(),
+        )
+        .path(TOTP_PATH, totp_item())
+        .path(
+            RECOVERY_CODES_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Post, new_recovery_codes())
+                .build(),
+        )
+        .path(
             REAUTH_PATH,
             PathItemBuilder::new()
                 .operation(HttpMethod::Post, reauth())
@@ -555,6 +696,126 @@ fn session_item() -> PathItem {
         .operation(HttpMethod::Delete, sign_out)
         .build()
 }
+
+/// `GET /v1/account/sessions`.
+fn own_sessions() -> Operation {
+    signed_in(operation(
+        "own_sessions",
+        "The caller's own sessions that are still good",
+        ok("The sessions", "Sessions").response("401", error(NO_SESSION)),
+    ))
+}
+
+/// `DELETE /v1/account/sessions/{id}`.
+fn revoke_own_session() -> Operation {
+    let mut revoke = signed_in(operation(
+        "revoke_own_session",
+        "Revokes one of the caller's own sessions",
+        Responses::builder()
+            .response("204", ResponseBuilder::new().description("Revoked").build())
+            .response("401", error(NO_SESSION))
+            .response("403", error(CSRF))
+            .response("404", error("No such session of the caller's")),
+    ));
+    revoke.parameters = Some(vec![
+        ParameterBuilder::new()
+            .name("id")
+            .parameter_in(ParameterIn::Path)
+            .required(Required::True)
+            .description(Some("The session's id"))
+            .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
+            .build(),
+    ]);
+    revoke
+}
+
+/// `PUT /v1/account/password`.
+fn set_password() -> Operation {
+    signed_in(with_body(
+        operation(
+            "set_password",
+            "Sets the caller's own password; every other session of theirs is revoked",
+            Responses::builder()
+                .response("204", ResponseBuilder::new().description("Set").build())
+                .response("401", error(NO_SESSION))
+                .response("403", error(SUDO))
+                .response(
+                    "422",
+                    error("password_too_short, password_too_long or password_character"),
+                )
+                .response(
+                    "429",
+                    error("Too many passwords are being hashed; see Retry-After"),
+                ),
+        ),
+        "NewPasswordRequest",
+    ))
+}
+
+/// `/v1/account/totp`: start, confirm and remove TOTP.
+fn totp_item() -> PathItem {
+    let start = signed_in(operation(
+        "start_totp",
+        "Makes a new TOTP secret for the caller, to confirm from this session \
+         within 10 minutes or before its sudo mode ends, whichever is first",
+        ok("The secret", "TotpEnrollment")
+            .response("401", error(NO_SESSION))
+            .response("403", error(SUDO))
+            .response("429", error("Too many enrollments wait; see Retry-After")),
+    ));
+    let confirm = signed_in(with_body(
+        operation(
+            "confirm_totp",
+            "Confirms the secret started with a code, turning TOTP on with new \
+             recovery codes; every other session of the caller's is revoked",
+            ok("TOTP is on", "RecoveryCodes")
+                .response("401", error(NO_SESSION))
+                .response("403", error(SUDO))
+                .response(
+                    "409",
+                    error("No secret was started for this session, or it expired"),
+                )
+                .response("422", error("The code is wrong")),
+        ),
+        "TotpConfirmation",
+    ));
+    let remove = signed_in(operation(
+        "remove_totp",
+        "Turns the caller's TOTP off; every other session of theirs is revoked",
+        Responses::builder()
+            .response("204", ResponseBuilder::new().description("Removed").build())
+            .response("401", error(NO_SESSION))
+            .response("403", error(SUDO))
+            .response("409", error("The caller has no TOTP")),
+    ));
+    PathItemBuilder::new()
+        .operation(HttpMethod::Post, start)
+        .operation(HttpMethod::Put, confirm)
+        .operation(HttpMethod::Delete, remove)
+        .build()
+}
+
+/// `POST /v1/account/recovery-codes`.
+fn new_recovery_codes() -> Operation {
+    signed_in(operation(
+        "new_recovery_codes",
+        "Replaces the caller's recovery codes; every other session of theirs is revoked",
+        ok("The new codes", "RecoveryCodes")
+            .response("401", error(NO_SESSION))
+            .response("403", error(SUDO))
+            .response("409", error("The caller has no TOTP")),
+    ))
+}
+
+/// Why a signed-in operation answers 401.
+const NO_SESSION: &str = "No session came with the request";
+
+/// Why a cookie request answers 403.
+const CSRF: &str = "The CSRF token is missing or wrong";
+
+/// Why a sensitive operation answers 403.
+const SUDO: &str = "csrf_failed, forbidden for a role this build does not know, or \
+                    reauth_required outside sudo mode";
 
 /// `POST /v1/session/reauth`.
 fn reauth() -> Operation {
@@ -817,6 +1078,11 @@ mod tests {
                     "this path does not accept that method"
                 ),
                 (
+                    409,
+                    "conflict",
+                    "this does not fit the current state; read it and try again"
+                ),
+                (
                     413,
                     "payload_too_large",
                     "the request body is too large for this endpoint"
@@ -826,6 +1092,22 @@ mod tests {
                     "unsupported_media_type",
                     "send the body as application/json"
                 ),
+                (
+                    422,
+                    "password_too_short",
+                    "the password needs at least 12 characters"
+                ),
+                (
+                    422,
+                    "password_too_long",
+                    "the password may hold at most 1024 bytes"
+                ),
+                (
+                    422,
+                    "password_character",
+                    "the password holds a character it may not"
+                ),
+                (422, "code_rejected", "the code is wrong"),
                 (
                     429,
                     "too_many_requests",
@@ -921,6 +1203,11 @@ mod tests {
         assert_eq!(
             methods(&document),
             [
+                (PASSWORD_PATH.to_owned(), set(&["put"])),
+                (RECOVERY_CODES_PATH.to_owned(), set(&["post"])),
+                (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
+                (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
+                (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
                 (HEALTH_PATH.to_owned(), set(&["get"])),
                 (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
                 (REAUTH_PATH.to_owned(), set(&["post"])),
@@ -984,23 +1271,36 @@ mod tests {
         let paths = &document["paths"];
         let either = json!([{"bearer": []}, {"cookie": []}]);
 
-        for (path, method) in [
-            (SESSION_PATH, "get"),
-            (SESSION_PATH, "delete"),
-            (REAUTH_PATH, "post"),
-        ] {
-            assert_eq!(paths[path][method]["security"], either, "{method} {path}");
-        }
-        for (path, method) in [
+        let public = [
             (HEALTH_PATH, "get"),
             (VERSION_PATH, "get"),
             (SESSION_PATH, "post"),
-        ] {
-            assert!(
-                paths[path][method].get("security").is_none(),
-                "{method} {path}"
-            );
+        ];
+        let mut signed = 0;
+
+        for (path, item) in paths.as_object().unwrap() {
+            for (method, operation) in item.as_object().unwrap() {
+                if public.contains(&(path.as_str(), method.as_str())) {
+                    assert!(operation.get("security").is_none(), "{method} {path}");
+                } else {
+                    assert_eq!(operation["security"], either, "{method} {path}");
+                    signed += 1;
+                }
+            }
         }
+        assert_eq!(signed, 10);
+    }
+
+    #[test]
+    fn a_path_with_an_id_documents_it() {
+        let document = document();
+        let parameters = &document["paths"][ACCOUNT_SESSION_PATH]["delete"]["parameters"];
+
+        assert_eq!(parameters[0]["name"], "id");
+        assert_eq!(parameters[0]["in"], "path");
+        assert_eq!(parameters[0]["required"], true);
+        assert_eq!(parameters[0]["schema"]["type"], "string");
+        assert_eq!(parameters.as_array().unwrap().len(), 1);
     }
 
     #[test]
@@ -1016,10 +1316,26 @@ mod tests {
                 "required": true
             })
         );
-        assert_eq!(
-            body(REAUTH_PATH, "post")["content"][JSON]["schema"]["$ref"],
-            "#/components/schemas/ReauthRequest"
-        );
+        for (path, method, name) in [
+            (REAUTH_PATH, "post", "ReauthRequest"),
+            (PASSWORD_PATH, "put", "NewPasswordRequest"),
+            (TOTP_PATH, "put", "TotpConfirmation"),
+        ] {
+            assert_eq!(
+                body(path, method)["content"][JSON]["schema"]["$ref"],
+                format!("#/components/schemas/{name}"),
+                "{method} {path}"
+            );
+            assert_eq!(body(path, method)["required"], true, "{method} {path}");
+        }
+        for (path, method) in [
+            (TOTP_PATH, "post"),
+            (TOTP_PATH, "delete"),
+            (RECOVERY_CODES_PATH, "post"),
+            (ACCOUNT_SESSIONS_PATH, "get"),
+        ] {
+            assert_eq!(body(path, method), Value::Null, "{method} {path}");
+        }
         for (path, method) in [
             (HEALTH_PATH, "get"),
             (SESSION_PATH, "get"),
@@ -1226,6 +1542,86 @@ mod tests {
         assert_eq!(document["info"]["title"], "Rakitra API");
         assert_eq!(document["info"]["version"], API_VERSION.to_string());
         assert_eq!(document["info"]["license"]["identifier"], "AGPL-3.0-only");
+    }
+
+    #[test]
+    fn account_answers_serialize_as_documented() {
+        let sessions = Sessions {
+            current: "a".to_owned(),
+            sessions: vec![session_info()],
+        };
+        let enrollment = TotpEnrollment {
+            otpauth_uri: Secret::new("otpauth://totp/x".to_owned()),
+            expires_at_unix_ms: 5,
+        };
+        let codes = RecoveryCodes {
+            codes: vec![Secret::new("AAAA-BBBB-CCCC-DDDD".to_owned())],
+        };
+
+        let sessions = serde_json::to_value(&sessions).unwrap();
+        let enrollment = serde_json::to_value(&enrollment).unwrap();
+        let codes = serde_json::to_value(&codes).unwrap();
+
+        assert_eq!(sessions["current"], "a");
+        assert_eq!(sessions["sessions"][0]["user"]["username"], "ops");
+        assert_eq!(
+            enrollment,
+            json!({"otpauth_uri": "otpauth://totp/x", "expires_at_unix_ms": 5})
+        );
+        assert_eq!(codes, json!({"codes": ["AAAA-BBBB-CCCC-DDDD"]}));
+        for (name, value) in [
+            ("Sessions", &sessions),
+            ("TotpEnrollment", &enrollment),
+            ("RecoveryCodes", &codes),
+        ] {
+            let (names, required) = properties(name);
+            assert_eq!((names.clone(), required), (keys(value), names), "{name}");
+        }
+        assert!(
+            !format!(
+                "{:?}",
+                RecoveryCodes {
+                    codes: vec![Secret::new("x".to_owned())]
+                }
+            )
+            .contains('x')
+        );
+    }
+
+    #[test]
+    fn account_requests_take_exactly_their_fields() {
+        let password: NewPasswordRequest =
+            serde_json::from_value(json!({"password": "a long new password"})).unwrap();
+        let code: TotpConfirmation = serde_json::from_value(json!({"code": "287082"})).unwrap();
+
+        assert_eq!(password.password.expose(), "a long new password");
+        assert_eq!(code.code.expose(), "287082");
+        assert!(
+            serde_json::from_value::<NewPasswordRequest>(json!({"password": "x", "old": "y"}))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<NewPasswordRequest>(json!({})).is_err());
+        assert!(
+            serde_json::from_value::<TotpConfirmation>(json!({"code": "1", "secret": "s"}))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<TotpConfirmation>(json!({"code": 287_082})).is_err());
+        assert_eq!(
+            serde_json::to_value(NewPasswordRequest {
+                password: Secret::new("p".to_owned())
+            })
+            .unwrap(),
+            json!({"password": "p"})
+        );
+        assert_eq!(
+            serde_json::to_value(TotpConfirmation {
+                code: Secret::new("1".to_owned())
+            })
+            .unwrap(),
+            json!({"code": "1"})
+        );
+        assert_eq!(properties("NewPasswordRequest").1, set(&["password"]));
+        assert_eq!(properties("TotpConfirmation").1, set(&["code"]));
     }
 
     #[test]

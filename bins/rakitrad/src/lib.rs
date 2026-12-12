@@ -28,6 +28,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
 pub mod access;
+pub mod account;
 mod api;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]

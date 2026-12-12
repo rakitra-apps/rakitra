@@ -25,7 +25,7 @@ use crate::env::Rekeyed;
 use crate::model::Actor;
 use crate::repository::{change, find, one, refuse_if, rows};
 use crate::sessions::{
-    NewSession, Reauthentication, Session, UserAgent, find_session, open_session,
+    Keep, NewSession, Reauthentication, Session, UserAgent, find_session, open_session,
 };
 use crate::workload::{parse, target};
 use crate::{Database, DbError, sql};
@@ -166,15 +166,67 @@ fn stored_step(stored: Option<i64>) -> Result<Option<u64>, DbError> {
         .transpose()
 }
 
-/// Revokes every session of user `key` but `keep`, inside `tx`: a stolen
-/// session does not outlive the credential it was opened with.
-fn revoke_others(
+/// A TOTP step as stored: it must fit in 63 bits.
+fn stored_as(step: u64) -> Result<i64, DbError> {
+    i64::try_from(step).map_err(|_| DbError::Invalid {
+        what: "TOTP step",
+        rule: "a step fits in 63 bits",
+    })
+}
+
+/// Recovery code hashes as stored, refused unless every one differs: one
+/// code in two slots could be spent twice.
+fn distinct(hashes: &[RecoveryHash; RECOVERY_CODE_COUNT]) -> Result<Vec<[u8; 32]>, DbError> {
+    let hashes: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
+    let mut sorted = hashes.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() == hashes.len() {
+        Ok(hashes)
+    } else {
+        Err(DbError::Invalid {
+            what: "recovery codes",
+            rule: "every code differs",
+        })
+    }
+}
+
+/// Replaces user `key`'s recovery codes with `hashes`, inside `tx`.
+fn replace_recovery(
     tx: &rusqlite::Connection,
     key: &str,
-    keep: Option<SessionId>,
+    hashes: &[[u8; 32]],
+    now: i64,
 ) -> Result<(), DbError> {
-    let keep = keep.map(|session| session.to_string());
-    tx.execute(sql::DELETE_SESSIONS_OF, params![key, keep])?;
+    tx.execute(sql::DELETE_KIND, params![key, "recovery"])?;
+    for (slot, hash) in (0_i64..).zip(hashes) {
+        tx.execute(sql::INSERT_RECOVERY, params![key, slot, hash, now])?;
+    }
+    Ok(())
+}
+
+/// Revokes every session of user `key` but `keep`, inside `tx`: a stolen
+/// session does not outlive the credential it was opened with. A `keep`
+/// that is not the user's session in sudo mode refuses the change.
+fn revoke_others(tx: &rusqlite::Connection, key: &str, keep: Option<Keep>) -> Result<(), DbError> {
+    let kept = match keep {
+        Some(keep) => {
+            let session = keep.session.to_string();
+            let now = (keep.clock)();
+            let held = rows(
+                tx,
+                sql::SUDO_SESSION,
+                params![session, key, now],
+                |(held,): (bool,)| Ok(held),
+            )?;
+            if held != [true] {
+                return Err(DbError::SudoEnded);
+            }
+            Some(session)
+        }
+        None => None,
+    };
+    tx.execute(sql::DELETE_SESSIONS_OF, params![key, kept])?;
     Ok(())
 }
 
@@ -589,19 +641,19 @@ impl Database {
     }
 
     /// Replaces a user's password and revokes every session of theirs but
-    /// `keep` (the one changing it, if it is theirs), in one transaction: a
-    /// stolen session does not outlive the password it was opened with. A
-    /// `keep` that is not one of the user's sessions keeps nothing.
+    /// `keep` (the one changing it), in one transaction: a stolen session
+    /// does not outlive the password it was opened with.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user, and the errors of writing.
+    /// [`DbError::NotFound`] for an unknown user, [`DbError::SudoEnded`] for
+    /// a `keep` no longer in sudo mode, and the errors of writing.
     pub async fn set_password(
         &self,
         actor: &Actor,
         id: UserId,
         password: &PasswordHash,
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hash = password.as_bytes().to_vec();
@@ -627,7 +679,8 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user, [`DbError::Invalid`] for
-    /// a step above 63 bits, [`DbError::Crypto`] when sealing fails, and the
+    /// a step above 63 bits, [`DbError::Crypto`] when sealing fails,
+    /// [`DbError::SudoEnded`] for a `keep` no longer in sudo mode, and the
     /// errors of writing.
     pub async fn set_totp(
         &self,
@@ -636,25 +689,59 @@ impl Database {
         id: UserId,
         secret: &TotpSecret,
         confirmed: Option<u64>,
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
     ) -> Result<(), DbError> {
-        let confirmed = confirmed
-            .map(|step| {
-                i64::try_from(step).map_err(|_| DbError::Invalid {
-                    what: "TOTP step",
-                    rule: "a step fits in 63 bits",
-                })
-            })
-            .transpose()?;
+        let confirmed = confirmed.map(stored_as).transpose()?;
         let sealed = keyring.seal_totp(id, secret.expose_secret())?;
         let key_id = i64::from(keyring.active().get());
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "user.totp.set", now, |tx| {
                 let user = find_user(tx, id)?;
-                let row = params![id.to_string(), sealed, key_id, confirmed, now];
-                tx.execute(sql::SET_TOTP, row)?;
-                revoke_others(tx, &id.to_string(), keep)?;
+                let key = id.to_string();
+                revoke_others(tx, &key, keep)?;
+                tx.execute(sql::SET_TOTP, params![key, sealed, key_id, confirmed, now])?;
+                Ok(((), user_target(&user)))
+            })
+        })
+        .await
+    }
+
+    /// Turns TOTP on for a user from `keep`, one of their sessions: the
+    /// secret of `confirmed`, with the step of the code that confirmed it
+    /// (which counts as taken), and new recovery codes `hashes`, in one transaction
+    /// (`user.recovery.set`, `user.totp.set`) that revokes every other
+    /// session of theirs. Either both are stored or neither.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown user, [`DbError::Invalid`] for
+    /// a step above 63 bits or two equal hashes, [`DbError::Crypto`] when
+    /// sealing fails, [`DbError::SudoEnded`] for a `keep` no longer in sudo
+    /// mode, and the errors of writing.
+    pub async fn enroll_totp(
+        &self,
+        actor: &Actor,
+        keyring: &Keyring,
+        id: UserId,
+        confirmed: (&TotpSecret, u64),
+        hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
+        keep: Keep,
+    ) -> Result<(), DbError> {
+        let (secret, step) = confirmed;
+        let confirmed = stored_as(step)?;
+        let hashes = distinct(hashes)?;
+        let sealed = keyring.seal_totp(id, secret.expose_secret())?;
+        let key_id = i64::from(keyring.active().get());
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "user.totp.set", now, |tx| {
+                let user = find_user(tx, id)?;
+                let key = id.to_string();
+                revoke_others(tx, &key, Some(keep))?;
+                tx.execute(sql::SET_TOTP, params![key, sealed, key_id, confirmed, now])?;
+                replace_recovery(tx, &key, &hashes, now)?;
+                audit(tx, &actor, "user.recovery.set", &user_target(&user), now)?;
                 Ok(((), user_target(&user)))
             })
         })
@@ -666,25 +753,27 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user or one without TOTP, and
-    /// the errors of writing.
+    /// [`DbError::NotFound`] for an unknown user or one without TOTP,
+    /// [`DbError::SudoEnded`] for a `keep` no longer in sudo mode, and the
+    /// errors of writing.
     pub async fn remove_totp(
         &self,
         actor: &Actor,
         id: UserId,
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "user.totp.remove", now, |tx| {
                 let user = find_user(tx, id)?;
-                let removed = tx.execute(sql::DELETE_KIND, params![id.to_string(), "totp"])?;
+                let key = id.to_string();
+                revoke_others(tx, &key, keep)?;
+                let removed = tx.execute(sql::DELETE_KIND, params![key, "totp"])?;
                 if removed == 0 {
                     return Err(DbError::NotFound {
                         what: "TOTP secret",
                     });
                 }
-                revoke_others(tx, &id.to_string(), keep)?;
                 Ok(((), user_target(&user)))
             })
         })
@@ -795,34 +884,64 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Invalid`] for two equal hashes, [`DbError::NotFound`] for
-    /// an unknown user, and the errors of writing.
+    /// an unknown user, [`DbError::SudoEnded`] for a
+    /// `keep` no longer in sudo mode, and the errors of writing.
     pub async fn set_recovery_codes(
         &self,
         actor: &Actor,
         id: UserId,
         hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
+    ) -> Result<(), DbError> {
+        self.store_recovery(actor, id, hashes, keep, false).await
+    }
+
+    /// Replaces the recovery codes of a user with TOTP from `keep`, one of
+    /// their sessions, as [`Database::set_recovery_codes`] does. Recovery
+    /// codes stand in for TOTP codes, so a user without TOTP gets none; the
+    /// check is in the same transaction, so TOTP turned off meanwhile
+    /// leaves no codes behind.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown user or one without TOTP, and
+    /// those of [`Database::set_recovery_codes`].
+    pub async fn renew_recovery_codes(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
+        keep: Keep,
+    ) -> Result<(), DbError> {
+        self.store_recovery(actor, id, hashes, Some(keep), true)
+            .await
+    }
+
+    /// Stores `hashes` as a user's recovery codes, if they have TOTP when
+    /// `with_totp`.
+    async fn store_recovery(
+        &self,
+        actor: &Actor,
+        id: UserId,
+        hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
+        keep: Option<Keep>,
+        with_totp: bool,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
-        let hashes: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
-        let mut distinct = hashes.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        if distinct.len() != hashes.len() {
-            return Err(DbError::Invalid {
-                what: "recovery codes",
-                rule: "every code differs",
-            });
-        }
+        let hashes = distinct(hashes)?;
         self.write(move |conn| {
             change(conn, &actor, "user.recovery.set", now, |tx| {
                 let user = find_user(tx, id)?;
                 let key = id.to_string();
-                tx.execute(sql::DELETE_KIND, params![key, "recovery"])?;
-                for (slot, hash) in (0_i64..).zip(&hashes) {
-                    tx.execute(sql::INSERT_RECOVERY, params![key, slot, hash, now])?;
-                }
                 revoke_others(tx, &key, keep)?;
+                if with_totp
+                    && rows(tx, sql::HAS_TOTP, [&key], |(has,): (bool,)| Ok(has))? != [true]
+                {
+                    return Err(DbError::NotFound {
+                        what: "TOTP secret",
+                    });
+                }
+                replace_recovery(tx, &key, &hashes, now)?;
                 Ok(((), user_target(&user)))
             })
         })

@@ -25,10 +25,10 @@ use rakitra_api::{
 };
 use rakitra_db::Session;
 use secrecy::{ExposeSecret, SecretString};
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use tracing::error;
 
-use super::{App, Json, answer, denied, failure, throttled, unauthenticated};
+use super::{App, Json, Shown, answer, denied, failure, throttled, unauthenticated};
 use crate::access::{Caller, Peer};
 use crate::login::{self, Attempt, Reauth, SecondFactor, SignInError};
 use crate::session::{AuthError, CLEAR_COOKIE, carries_cookie, session_cookie};
@@ -46,16 +46,6 @@ struct SignedInBody<'a> {
 struct CurrentBody<'a> {
     session: SessionInfo,
     csrf_token: Option<Shown<'a>>,
-}
-
-/// A secret of ours, written into an answer straight from where it is
-/// kept.
-struct Shown<'a>(&'a SecretString);
-
-impl Serialize for Shown<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.expose_secret())
-    }
 }
 
 /// `POST /v1/session`: signs in.
@@ -104,7 +94,7 @@ pub(super) async fn current(
         StatusCode::OK,
         &CurrentBody {
             session: info(&found.session),
-            csrf_token: csrf.as_ref().map(Shown),
+            csrf_token: csrf.as_ref().map(Shown::secret),
         },
     )
 }
@@ -214,8 +204,8 @@ fn signed_in(signed: &login::SignedIn, transport: Transport, now_unix_ms: i64) -
         StatusCode::OK,
         &SignedInBody {
             session: info(&signed.session),
-            token: token.as_ref().map(Shown),
-            csrf_token: csrf.as_ref().map(Shown),
+            token: token.as_ref().map(Shown::secret),
+            csrf_token: csrf.as_ref().map(Shown::secret),
         },
     );
     if transport == Transport::Cookie && response.status() == StatusCode::OK {
@@ -250,7 +240,7 @@ fn not_signed_in(error: SignInError) -> Response {
 }
 
 /// A session as the API shows it.
-fn info(session: &Session) -> SessionInfo {
+pub(super) fn info(session: &Session) -> SessionInfo {
     let user = &session.user;
     SessionInfo {
         id: session.id.to_string(),
@@ -290,7 +280,7 @@ fn secret(typed: Secret) -> SecretString {
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(super) mod tests {
     use std::fmt::Write as _;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -311,26 +301,27 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, AuthError, SUDO_WINDOW_MS};
     use crate::throttle::RetryAfter;
 
-    const NOW: i64 = 1_796_947_200_000;
-    const MINUTE_MS: i64 = 60_000;
+    pub(crate) const NOW: i64 = 1_796_947_200_000;
+    pub(crate) const MINUTE_MS: i64 = 60_000;
 
-    struct Fixture {
+    pub(crate) struct Fixture {
         /// Sign-ins one test at a time, as in `login`'s tests.
         _turn: tokio::sync::MutexGuard<'static, ()>,
-        running: Running,
+        pub(crate) running: Running,
         clock: Arc<AtomicI64>,
-        keyring: Arc<Keyring>,
-        user: User,
+        pub(crate) app: App,
+        pub(crate) keyring: Arc<Keyring>,
+        pub(crate) user: User,
     }
 
     impl Fixture {
-        fn at(&self, now_unix_ms: i64) {
+        pub(crate) fn at(&self, now_unix_ms: i64) {
             self.clock.store(now_unix_ms, Ordering::SeqCst);
         }
 
         /// Sends `method target` with `headers` and, if any, `body` as
         /// JSON.
-        async fn send(
+        pub(crate) async fn send(
             &self,
             method: &str,
             target: &str,
@@ -356,17 +347,17 @@ mod tests {
             self.raw(raw.as_bytes()).await
         }
 
-        async fn raw(&self, raw: &[u8]) -> Answer {
+        pub(crate) async fn raw(&self, raw: &[u8]) -> Answer {
             exchange(&self.running.path, raw).await.unwrap()
         }
 
-        async fn sign_in(&self, body: &Value) -> Answer {
+        pub(crate) async fn sign_in(&self, body: &Value) -> Answer {
             let agent = [("User-Agent", "rakitra-test/1".to_owned())];
             self.send("POST", SESSION_PATH, &agent, Some(body)).await
         }
 
         /// Signs `ops` in with `transport`; the answer must be a success.
-        async fn signed_in(&self, transport: &str) -> Answer {
+        pub(crate) async fn signed_in(&self, transport: &str) -> Answer {
             let answer = self
                 .sign_in(&json!({"username": "ops", "password": PASSWORD, "transport": transport}))
                 .await;
@@ -374,24 +365,25 @@ mod tests {
             answer
         }
 
-        async fn current(&self, headers: &[(&str, String)]) -> Answer {
+        pub(crate) async fn current(&self, headers: &[(&str, String)]) -> Answer {
             self.send("GET", SESSION_PATH, headers, None).await
         }
     }
 
-    async fn fixture() -> Fixture {
+    pub(crate) async fn fixture() -> Fixture {
         let turn = TURN.lock().await;
         let clock = Arc::new(AtomicI64::new(NOW));
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
         let keyring = Arc::new(Keyring::new([key]).unwrap());
         let (time, keys) = (Arc::clone(&clock), Arc::clone(&keyring));
-        let running = start_with(settings(), move |database| {
+        let mut kept = None;
+        let running = start_with(settings(), |database| {
             let now = move || time.load(Ordering::SeqCst);
-            router(
-                App::new(database, keys, Arc::new(now)),
-                Duration::from_secs(30),
-            )
+            let app = App::new(database, keys, Arc::new(now));
+            kept = Some(app.clone());
+            router(app, Duration::from_secs(30))
         });
+        let app = kept.unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
         let user = running
             .database
@@ -407,6 +399,7 @@ mod tests {
             _turn: turn,
             running,
             clock,
+            app,
             keyring,
             user,
         }
@@ -414,7 +407,7 @@ mod tests {
 
     /// Gives `ops` RFC 6238's secret, which shows 287082 at second 59, and
     /// returns its recovery codes.
-    async fn enroll(f: &Fixture) -> Vec<String> {
+    pub(crate) async fn enroll(f: &Fixture) -> Vec<String> {
         let actor = Actor::new("owner", "socket").unwrap();
         let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
         let db = &f.running.database;
@@ -432,23 +425,23 @@ mod tests {
             .collect()
     }
 
-    fn bearer(answer: &Answer) -> (&'static str, String) {
+    pub(crate) fn bearer(answer: &Answer) -> (&'static str, String) {
         let token = answer.json()["token"].as_str().unwrap().to_owned();
         ("Authorization", format!("Bearer {token}"))
     }
 
     /// The cookie a cookie sign-in set, as the browser sends it back.
-    fn cookie(answer: &Answer) -> (&'static str, String) {
+    pub(crate) fn cookie(answer: &Answer) -> (&'static str, String) {
         let set = answer.header("set-cookie").unwrap();
         ("Cookie", set.split(';').next().unwrap().to_owned())
     }
 
-    fn csrf_of(answer: &Answer) -> (&'static str, String) {
+    pub(crate) fn csrf_of(answer: &Answer) -> (&'static str, String) {
         let token = answer.json()["csrf_token"].as_str().unwrap().to_owned();
         ("X-CSRF-Token", token)
     }
 
-    async fn parts(response: Response) -> (u16, Option<String>, Value) {
+    pub(crate) async fn parts(response: Response) -> (u16, Option<String>, Value) {
         let status = response.status().as_u16();
         let retry = response
             .headers()
@@ -458,7 +451,7 @@ mod tests {
         (status, retry, serde_json::from_slice(&body).unwrap())
     }
 
-    fn error_json(code: ErrorCode) -> Value {
+    pub(crate) fn error_json(code: ErrorCode) -> Value {
         serde_json::to_value(ErrorBody::new(code)).unwrap()
     }
 

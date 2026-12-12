@@ -333,6 +333,19 @@ pub(crate) const INSERT_ROTATED_SESSION: &str = "INSERT INTO sessions \
 
 pub(crate) const DELETE_SESSION: &str = "DELETE FROM sessions WHERE id = ?1 AND user_id = ?2";
 
+// User ?2's session ?1, if it is still good at ?3 with an idle timeout of ?4.
+pub(crate) const DELETE_GOOD_SESSION: &str = "DELETE FROM sessions \
+     WHERE id = ?1 AND user_id = ?2 AND expires_at > ?3 AND last_seen_at > ?3 - ?4";
+
+// Whether user ?2's session ?1 is in sudo mode at ?3. Sudo mode ends before
+// the idle timeout can, so a session in it is also not idle.
+pub(crate) const SUDO_SESSION: &str = "SELECT EXISTS (SELECT 1 FROM sessions \
+     WHERE id = ?1 AND user_id = ?2 AND sudo_until > ?3 AND expires_at > ?3)";
+
+// Whether user ?1 has a TOTP secret.
+pub(crate) const HAS_TOTP: &str =
+    "SELECT EXISTS (SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp')";
+
 // Every session of user ?1 but ?2 (NULL keeps none).
 pub(crate) const DELETE_SESSIONS_OF: &str =
     "DELETE FROM sessions WHERE user_id = ?1 AND id IS NOT ?2";
@@ -403,6 +416,9 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_SESSION,
     DELETE_SESSIONS_OF,
     PURGE_SESSIONS,
+    SUDO_SESSION,
+    DELETE_GOOD_SESSION,
+    HAS_TOTP,
 ];
 
 /// The statements the readers run.

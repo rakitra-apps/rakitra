@@ -6,6 +6,7 @@
 //! [`MAX_BODY_BYTES`] and as `application/json`; another request that
 //! declares one, or one that declares more, is refused unread.
 
+mod account;
 mod session;
 
 use std::sync::Arc;
@@ -19,19 +20,22 @@ use axum::http::header::{
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    API_VERSION, ErrorBody, ErrorCode, HEALTH_PATH, Health, JSON, REAUTH_PATH, SESSION_PATH,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, ErrorBody, ErrorCode, HEALTH_PATH,
+    Health, JSON, PASSWORD_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SESSION_PATH, TOTP_PATH,
     VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
 use rakitra_ipc::PROTOCOL_VERSION;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tracing::{error, warn};
 
-use crate::access::Denied;
+use crate::access::{Caller, Denied, Peer};
+use crate::account::Enrollments;
 use crate::session::AuthError;
 use crate::throttle::Throttle;
 
@@ -45,8 +49,25 @@ const INTERNAL_BODY: &str =
 /// What a 401 answer names as the way to authenticate.
 const CHALLENGE: &str = "Bearer realm=\"rakitra\"";
 
+/// A secret of ours, written into an answer straight from where it is
+/// kept, without another copy.
+struct Shown<'a>(&'a str);
+
+impl<'a> Shown<'a> {
+    /// `secret`, to show.
+    fn secret(secret: &'a SecretString) -> Self {
+        Self(secret.expose_secret())
+    }
+}
+
+impl Serialize for Shown<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0)
+    }
+}
+
 /// Now, in Unix milliseconds.
-pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+pub(crate) use rakitra_db::Clock;
 
 /// What the routes share: the database, the keys that open TOTP secrets,
 /// the sign-in throttle and the clock.
@@ -55,6 +76,7 @@ pub(crate) struct App {
     database: Database,
     keyring: Arc<Keyring>,
     throttle: Arc<Throttle>,
+    enrollments: Arc<Enrollments>,
     clock: Clock,
 }
 
@@ -66,6 +88,7 @@ impl App {
             database,
             keyring,
             throttle,
+            enrollments: Arc::default(),
             clock,
         }
     }
@@ -108,6 +131,16 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
                 .delete(session::sign_out),
         )
         .route(REAUTH_PATH, post(session::reauth))
+        .route(ACCOUNT_SESSIONS_PATH, get(account::own_sessions))
+        .route(ACCOUNT_SESSION_PATH, delete(account::revoke_own_session))
+        .route(PASSWORD_PATH, put(account::set_password))
+        .route(
+            TOTP_PATH,
+            post(account::start_totp)
+                .put(account::confirm_totp)
+                .delete(account::remove_totp),
+        )
+        .route(RECOVERY_CODES_PATH, post(account::new_recovery_codes))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(app)
@@ -264,6 +297,19 @@ fn unauthenticated(error: &AuthError) -> Response {
     }
 }
 
+/// The caller of a request from `peer` with `method` and `headers`, or the
+/// answer when it has none.
+async fn caller_of(
+    app: &App,
+    peer: Peer,
+    method: &Method,
+    headers: &HeaderMap,
+) -> Result<Caller, Response> {
+    Caller::of(&app.database, peer, method, headers, app.now())
+        .await
+        .map_err(|error| unauthenticated(&error))
+}
+
 /// The answer to a caller who may not do what it asked.
 fn denied(denied: Denied) -> Response {
     failure(match denied {
@@ -406,7 +452,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 6);
+        assert_eq!(seen, 13);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
