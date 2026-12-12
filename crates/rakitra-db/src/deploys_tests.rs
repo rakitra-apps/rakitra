@@ -995,3 +995,22 @@ async fn deployment_events_name_the_app() {
         Some(format!("web ({}): start_failed", failing.id).as_str())
     );
 }
+
+#[tokio::test]
+async fn every_kind_reads_back() {
+    let f = fixture().await;
+    let release = live_release(&f.db, f.app.id).await;
+    let cases = [
+        (DeploymentKind::Rollback, Some(release.id)),
+        (DeploymentKind::Upload, None),
+        (DeploymentKind::Git, None),
+    ];
+    for (kind, release) in cases {
+        let queued =
+            f.db.queue_deployment(&owner(), f.app.id, kind, release)
+                .await
+                .unwrap();
+        let stored = f.db.deployment(queued.id).await.unwrap().unwrap();
+        assert_eq!(stored.kind, kind);
+    }
+}
