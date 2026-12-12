@@ -751,6 +751,7 @@ dependencies = [
  "rakitra-core",
  "rakitra-crypto",
  "rakitra-db",
+ "rakitra-helper",
  "rakitra-ipc",
  "rakitra-testkit",
  "rakitrad",
@@ -759,6 +760,20 @@ dependencies = [
  "serde_json",
  "tokio",
  "unicode-normalization",
+]
+
+[[package]]
+name = "rakitra-helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "rakitra-core",
+ "rakitra-ipc",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

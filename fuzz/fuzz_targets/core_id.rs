@@ -5,7 +5,8 @@
 
 use libfuzzer_sys::fuzz_target;
 use rakitra_core::{
-    AppId, AuditEventId, DomainId, EnvironmentId, ProjectId, RequestId, ServerId, UserId,
+    AppId, AuditEventId, DomainId, EnvironmentId, ProjectId, ReleaseId, RequestId, ServerId,
+    SessionId, UserId,
 };
 
 fuzz_target!(|text: &str| {
@@ -23,6 +24,8 @@ fuzz_target!(|text: &str| {
         text.parse::<AppId>().map(|id| id.to_string()),
         text.parse::<DomainId>().map(|id| id.to_string()),
         text.parse::<UserId>().map(|id| id.to_string()),
+        text.parse::<SessionId>().map(|id| id.to_string()),
+        text.parse::<ReleaseId>().map(|id| id.to_string()),
     ];
     for id in others.into_iter().flatten() {
         assert_eq!(id, text);
