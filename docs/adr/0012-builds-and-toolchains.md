@@ -82,3 +82,16 @@ Perjelasan saat implementasi crate `rakitra-build`, tanpa mengubah keputusan:
 - **Static site** dideteksi di 3.4, tetapi baru bisa di-deploy di M5, saat `rakitra-proxy` melayaninya. Tabel `releases` menyimpan program start yang wajib ada, jadi rilis tanpa proses butuh perubahan skema di langkah itu.
 - **`rakitra.toml`** (langkah 1 dari deteksi) dan tipe **binary** belum dikerjakan: membacanya butuh parser TOML, dependensi yang belum disetujui, dan skemanya diatur ADR tersendiri ([adr/README](README.md)). Sampai itu diputuskan, deteksi mulai dari `go.mod`.
 - Binary Node resmi dibangun untuk glibc, sehingga tidak berjalan di Alpine. Toolchain Node untuk musl menyusul di M9.
+
+## Amandemen 3.4b
+
+Perjelasan saat implementasi request helper `run_build`, tanpa mengubah keputusan:
+
+- **Request** `run_build { spec }` dengan `spec` berisi app, id rilis, nama direktori toolchain (`<nama>@<x.y.z>`), dan 1–8 langkah bertipe: `npm_ci`, `npm_run_build`, `go_build { package }`. Package Go hanya berisi nama polos (huruf, angka, `._-`). Semua nilai ini diperiksa saat request di-parse. Protokol IPC naik ke versi 3, dan jawaban build ditunggu `rakitrad` selama 30 menit + 150 detik.
+- **Sumber** diletakkan `rakitrad` di `/srv/rakitra/apps/<app>/sources/<release>` dan **direktori build** adalah `/var/cache/rakitra-build/<app>`, dibuat systemd dari `CacheDirectory=` milik `rk-<app>` dengan mode `0755` dan `UMask=0022`, supaya `rakitrad` bisa membaca hasilnya. Cache npm dan Go ada di direktori yang sama.
+- **Setiap langkah** adalah satu `systemd-run --wait --collect` dengan unit `rakitra-build-<app>`: dua langkah pertama (`rm -rf work`, lalu `cp -R <sumber> work`) dijalankan sebagai user app juga, dan helper sendiri tidak pernah menyentuh isi sumber. Batas `RuntimeMaxSec` setiap langkah adalah sisa dari 30 menit.
+- **Environment** build tetap: `PATH` dengan `bin` toolchain di depan, `HOME` dan cache npm/Go di direktori build, `GOTOOLCHAIN=local` (Go lain tidak pernah diunduh), `CGO_ENABLED=0`, `GOTELEMETRY=off`, dan tanpa notifikasi npm. Go dibangun dengan `-trimpath`.
+- **Kegagalan** langkah milik app (`npm`, `go`, waktu habis, memori habis) dilaporkan sebagai `build_failed`, sedangkan kegagalan menyiapkan direktori build atau user dan toolchain yang tidak ada dilaporkan sebagai kegagalan helper. Build berhenti di langkah pertama yang gagal.
+- **Unit build yang tertinggal** (misalnya `rakitrad` restart di tengah build) dibiarkan selesai sendiri oleh `RuntimeMaxSec`. Selama ia masih ada, build berikutnya untuk app itu gagal di langkah pertama dan bisa diulang.
+- **Unit instance** dengan program dari toolchain kini mendapat `Environment=PATH=<toolchain>/bin:/usr/local/bin:/usr/bin:/bin`, karena `npm` adalah script `#!/usr/bin/env node` dan `npm start` menjalankan perintah yang juga butuh `node` di `PATH`.
+- **Sandbox** unit instance dan unit build memakai satu daftar direktif di helper, sehingga keduanya tidak bisa berbeda tanpa disengaja.

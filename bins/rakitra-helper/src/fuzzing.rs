@@ -2,9 +2,8 @@
 //! `fuzzing` feature, which no release build has (see lib.rs).
 
 use std::path::PathBuf;
-use std::time::Duration;
 
-use rakitra_ipc::helper::{BuildSpec, UnitSpec};
+use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, UnitSpec};
 
 use crate::build::{Stage, command};
 use crate::system::Paths;
@@ -30,7 +29,7 @@ pub fn build_commands(spec: &BuildSpec) -> Vec<Vec<String>> {
         .into_iter()
         .chain(spec.steps.as_slice().iter().map(Stage::Step))
         .map(|stage| {
-            let command = command(&paths, spec, stage, Duration::from_secs(1800), 2);
+            let command = command(&paths, spec, stage, BUILD_TIME_LIMIT, 2);
             std::iter::once(command.program.to_owned())
                 .chain(
                     command

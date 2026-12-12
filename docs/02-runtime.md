@@ -27,7 +27,9 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   /srv/rakitra/apps/<app>/        # milik rakitrad, 0755; root tidak bekerja di sini
     releases/<release-id>/        # hasil build immutable, juga working directory
     current -> releases/…         # symlink
-  /srv/rakitra/toolchains/        # toolchain per versi, misalnya node@22
+    sources/<release-id>/         # sumber yang di-build (sejak 3.4)
+  /srv/rakitra/toolchains/        # toolchain per versi, misalnya node@24.24.0
+  /var/cache/rakitra-build/<app>/ # direktori build: CacheDirectory, milik rk-<app>, 0755
   /var/lib/rakitra-apps/<app>/    # data persisten: StateDirectory, milik rk-<app>, 0700
   /etc/rakitra/env/<app>.env      # env file berisi secret: root, 0600, di direktori root 0700
   ```
@@ -42,6 +44,7 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   | `index.html` | static | tidak ada | tidak ada proses; dilayani `rakitra-proxy` (M5) |
 
   File penanda dibaca hanya bila berupa file biasa (symlink ditolak, tidak diikuti) dan dengan batas ukuran. Versi Node diambil dari `engines.node` bila cocok dengan versi yang di-pin, selain itu versi terbaru yang di-pin. Go selalu memakai versi terbaru yang di-pin, karena Go menjaga kompatibilitas ke belakang; `go.mod` yang meminta versi lebih baru ditolak dengan pesan yang menyebut kedua versi.
+  Build berjalan sebagai `rk-<app>` lewat request helper `run_build`: setiap langkah adalah unit sementara `rakitra-build-<app>` (`systemd-run --wait`) dengan sandbox yang sama seperti unit app, `MemoryMax=1G`, `CPUQuota` sebanyak core server, dan sisa dari 30 menit untuk seluruh build. Langkah pertama menghapus `work/` build sebelumnya dan menyalin sumber ke sana sebagai user app, sehingga root tidak pernah menyalin isi sumber. Yang bisa ditulis build hanya direktori cache-nya dan `/tmp` privatnya; jaringan tetap terbuka untuk `npm ci` dan `go mod download`.
   Toolchain yang di-pin (Node 22, 24, 26 dan Go 1.26, 1.27, untuk x86_64 dan aarch64) diunduh `rakitrad` dengan `curl` sistem, dicek SHA-256-nya, diekstrak, lalu di-`rename` ke tempatnya. Arsip diekstrak tanpa path absolut atau `..`, tanpa hard link, device, atau FIFO, dengan symlink yang hanya boleh menunjuk ke dalam, dan dengan batas ukuran dan jumlah entri.
 - **Static site** tidak butuh proses sama sekali. File langsung dilayani oleh `rakitra-proxy`, jadi biayanya 0 MB RAM.
 
