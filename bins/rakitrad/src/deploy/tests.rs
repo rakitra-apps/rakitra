@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use rakitra_core::{AppId, ReleaseId};
 use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRole, StartCommand};
-use rakitra_ipc::helper::HelperFailure;
+use rakitra_ipc::helper::{BuildSpec, HelperFailure};
 use rakitra_runtime::{InstanceStatus, RuntimeError, StatusError};
 
 use super::*;
@@ -106,6 +106,10 @@ impl RuntimeDriver for FakeDriver {
 
     fn remove_app(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send {
         self.record("remove-app", app.as_str())
+    }
+
+    fn build(&self, spec: &BuildSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        self.record("build", &format!("{} {}", spec.app, spec.release))
     }
 
     fn status(

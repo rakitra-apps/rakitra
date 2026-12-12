@@ -5,7 +5,7 @@
 //! - a frame is a 4-byte big-endian length and a JSON payload
 //!   ([`read_frame`], [`write_frame`]); each link sets its own [`Limits`],
 //!   at most 1 MiB per frame;
-//! - the payload is an [`Envelope`], `{"v":2,"id":"…","body":…}`, whose
+//! - the payload is an [`Envelope`], `{"v":3,"id":"…","body":…}`, whose
 //!   version must equal [`PROTOCOL_VERSION`] exactly, or a refusal
 //!   ([`Rejection`], [`send_rejection`]);
 //! - one connection carries one request and one response;
@@ -22,6 +22,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod build;
 mod envelope;
 mod error;
 mod frame;

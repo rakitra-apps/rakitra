@@ -6,8 +6,8 @@
 //! [`HelperClient`], and an instance's status is read with
 //! `systemctl show`, which needs no privilege (ADR 0010).
 //!
-//! Building, health checks, logs and stats join the trait in the roadmap
-//! steps that bring them.
+//! Building joined in step 3.4 (ADR 0012); health checks, logs and stats
+//! join the trait in the roadmap steps that bring them.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
@@ -16,7 +16,7 @@ use std::future::Future;
 
 use rakitra_core::{AppName, AppPort};
 use rakitra_ipc::IpcError;
-use rakitra_ipc::helper::{HelperFailure, UnitSpec};
+use rakitra_ipc::helper::{BuildSpec, HelperFailure, UnitSpec};
 
 mod client;
 mod native;
@@ -93,6 +93,10 @@ pub trait RuntimeDriver: Send + Sync {
     /// Removes an app whose instances are all removed: its data, its env
     /// file and its user.
     fn remove_app(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Builds a release from the source `rakitrad` put in place, as the
+    /// app's user. Waits for the whole build: up to 30 minutes.
+    fn build(&self, spec: &BuildSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
     /// What an instance is doing.
     fn status(

@@ -1,7 +1,13 @@
 //! Entry points for the fuzz targets in `fuzz/`. Compiled only with the
 //! `fuzzing` feature, which no release build has (see lib.rs).
 
-use rakitra_ipc::helper::UnitSpec;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use rakitra_ipc::helper::{BuildSpec, UnitSpec};
+
+use crate::build::{Stage, command};
+use crate::system::Paths;
 
 /// The unit the helper writes for `spec`.
 #[must_use]
@@ -13,6 +19,28 @@ pub fn render_unit(spec: &UnitSpec) -> String {
 #[must_use]
 pub fn program_path(spec: &UnitSpec) -> String {
     crate::unit::program_path(spec)
+}
+
+/// The command lines of every step of `spec`, at the real places: the
+/// program, then its arguments.
+#[must_use]
+pub fn build_commands(spec: &BuildSpec) -> Vec<Vec<String>> {
+    let paths = Paths::system(PathBuf::from("/var/lib/rakitra/env-staging"));
+    [Stage::Clean, Stage::Copy]
+        .into_iter()
+        .chain(spec.steps.as_slice().iter().map(Stage::Step))
+        .map(|stage| {
+            let command = command(&paths, spec, stage, Duration::from_secs(1800), 2);
+            std::iter::once(command.program.to_owned())
+                .chain(
+                    command
+                        .args
+                        .iter()
+                        .map(|arg| arg.to_string_lossy().into_owned()),
+                )
+                .collect()
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -33,6 +61,21 @@ mod tests {
         };
 
         assert_eq!(render_unit(&spec), crate::unit::render(&spec));
+        let build = BuildSpec {
+            app: "web".parse().unwrap(),
+            release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
+            toolchain: "go@1.27.5".parse().unwrap(),
+            steps: vec![rakitra_ipc::helper::BuildStep::NpmCi]
+                .try_into()
+                .unwrap(),
+        };
+        let commands = build_commands(&build);
+        assert_eq!(commands.len(), 3);
+        assert_eq!(commands[0][0], "/usr/bin/systemd-run");
+        assert_eq!(
+            commands[2][commands[2].len() - 2..],
+            ["/srv/rakitra/toolchains/go@1.27.5/bin/npm", "ci"]
+        );
         assert_eq!(
             program_path(&spec),
             "/srv/rakitra/toolchains/node@22/bin/node"
