@@ -5,19 +5,18 @@
 //! nothing from the answer.
 
 use axum::Extension;
-use axum::extract::{FromRequest, Request, State};
+use axum::extract::{Request, State};
 use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{ErrorCode, NewPasswordRequest, NewUserRequest, Users};
 use rakitra_core::UserId;
 use secrecy::SecretString;
-use serde::de::DeserializeOwned;
 use tracing::error;
 
 use super::account::refused as not_written;
 use super::session::user_info;
-use super::{App, Json, answer, caller_of, denied, failure};
+use super::{App, answer, body, caller_of, denied, failure, path_segment};
 use crate::access::{Caller, Peer, Principal, ops};
 use crate::session::CLEAR_COOKIE;
 use crate::users::{self, UserError};
@@ -195,17 +194,7 @@ pub(super) async fn revoke_sessions(
 /// The user a `/v1/users/{id}…` path names. An id that does not parse,
 /// percent escapes included, names nobody.
 fn user_id(uri: &Uri) -> Option<UserId> {
-    uri.path()
-        .split('/')
-        .nth(3)
-        .and_then(|segment| segment.parse().ok())
-}
-
-/// The JSON body of `request`, or the answer refusing it.
-pub(super) async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
-    Json::<T>::from_request(request, &())
-        .await
-        .map(|Json(body)| body)
+    path_segment(uri, 3)
 }
 
 /// `204` for a change to user `id`, which ends every session of theirs,

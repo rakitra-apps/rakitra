@@ -86,6 +86,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **2.5b**: akun sendiri: daftar dan cabut sesi sendiri, ganti password, daftarkan TOTP (secret dibuat server dan menunggu di memori sampai dikonfirmasi dengan kode), hapus TOTP, dan recovery code baru. Mengganti kredensial butuh mode sudo dan mencabut sesi lain. Kode error baru `conflict` dan `422` ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25b)). (#50)
   - **2.5c**: user: daftar, buat, hapus (owner terakhir tetap ada), reset password, reset faktor kedua, dan cabut semua sesi seorang user, termasuk jalur darurat root tanpa sesi dan pembuatan owner pertama. Operasi sudo diperiksa lagi saat ditulis lewat sesi pemanggil ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25c)). (#51)
   - **2.5d**: project, environment, app, dan server: daftar, baca, buat, dan hapus (daftar saja untuk server). Menghapus project butuh mode sudo. `rakitrad` mendaftarkan server `main` saat start pertama, dan app berjalan di sana kecuali menyebut server lain ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25d)). (#52)
+  - **2.5e**: domain dan env var sebuah app: daftar, tambah, baca, dan hapus domain; daftar nama env var, set, hapus, dan lihat nilainya. Melihat nilai butuh mode sudo dan dicatat di log audit sebagai `env.reveal` dalam transaksi yang membaca nilai itu ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25e)). (#53)
 
 ## M3 · Runtime native systemd (single-server)
 

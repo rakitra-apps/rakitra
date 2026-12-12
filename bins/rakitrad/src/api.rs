@@ -6,7 +6,52 @@
 //! [`MAX_BODY_BYTES`] and as `application/json`; another request that
 //! declares one, or one that declares more, is refused unread.
 
+/// The caller of a request, or, returned from the handler, the answer
+/// when it has none.
+macro_rules! caller {
+    ($app:expr, $peer:expr, $method:expr, $headers:expr) => {
+        match $crate::api::caller_of(&$app, $peer, $method, $headers).await {
+            Ok(caller) => caller,
+            Err(refused) => return refused,
+        }
+    };
+}
+
+/// The caller's permit for the operation `$op`, or, returned from the
+/// handler, the answer denying it.
+macro_rules! permit {
+    ($caller:expr, $app:expr, $op:ty) => {
+        match $caller.authorize::<$op>($app.now()) {
+            Ok(permit) => permit,
+            Err(why) => return $crate::api::denied(why),
+        }
+    };
+}
+
+/// The id in `$uri`, or, returned from the handler, `404` when it names
+/// nothing.
+macro_rules! id {
+    ($uri:expr) => {
+        match $crate::api::path_segment($uri, 3) {
+            Some(id) => id,
+            None => return $crate::api::failure(rakitra_api::ErrorCode::NotFound),
+        }
+    };
+}
+
+/// The JSON body of `$request`, or, returned from the handler, the answer
+/// refusing it.
+macro_rules! body {
+    ($request:expr, $type:ty) => {
+        match $crate::api::body::<$type>($request).await {
+            Ok(body) => body,
+            Err(refused) => return refused,
+        }
+    };
+}
+
 mod account;
+mod app_config;
 mod session;
 mod users;
 mod workloads;
@@ -24,11 +69,12 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_PATH, ENVIRONMENT_APPS_PATH,
-    ENVIRONMENT_PATH, ErrorBody, ErrorCode, HEALTH_PATH, Health, JSON, PASSWORD_PATH,
-    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH,
-    SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
-    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DOMAINS_PATH, APP_ENV_PATH,
+    APP_ENV_VAR_PATH, APP_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody,
+    ErrorCode, HEALTH_PATH, Health, JSON, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
+    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -172,6 +218,21 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
         )
         .route(APP_PATH, get(workloads::app).delete(workloads::delete_app))
         .route(SERVERS_PATH, get(workloads::servers))
+        .route(
+            APP_DOMAINS_PATH,
+            get(app_config::domains).post(app_config::add_domain),
+        )
+        .route(
+            DOMAIN_PATH,
+            get(app_config::domain).delete(app_config::remove_domain),
+        )
+        .route(APP_ENV_PATH, get(app_config::env_vars))
+        .route(
+            APP_ENV_VAR_PATH,
+            get(app_config::reveal_env_var)
+                .put(app_config::set_env_var)
+                .delete(app_config::delete_env_var),
+        )
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(app)
@@ -341,6 +402,24 @@ async fn caller_of(
         .map_err(|error| unauthenticated(&error))
 }
 
+/// Segment `n` of the path of `uri`, counted from the empty one before
+/// the first `/`, as a `T`: the `{id}` of `/v1/<things>/{id}…` is
+/// segment 3. A segment that does not parse, percent escapes included,
+/// names nothing.
+fn path_segment<T: std::str::FromStr>(uri: &axum::http::Uri, n: usize) -> Option<T> {
+    uri.path()
+        .split('/')
+        .nth(n)
+        .and_then(|segment| segment.parse().ok())
+}
+
+/// The JSON body of `request`, or the answer refusing it.
+async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+    Json::<T>::from_request(request, &())
+        .await
+        .map(|Json(body)| body)
+}
+
 /// The answer to a caller who may not do what it asked.
 fn denied(denied: Denied) -> Response {
     failure(match denied {
@@ -483,7 +562,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 32);
+        assert_eq!(seen, 40);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
