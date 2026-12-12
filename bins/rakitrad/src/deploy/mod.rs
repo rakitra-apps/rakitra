@@ -58,7 +58,8 @@ const BUILD_SLOT_POLL: Duration = Duration::from_secs(15);
 
 /// How much of a build is copied into a release: `node_modules` included.
 const RELEASE_LIMITS: CopyLimits = CopyLimits {
-    max_bytes: 2 * 1024 * 1024 * 1024,
+    // 2 GiB.
+    max_bytes: 2_147_483_648,
     max_entries: 200_000,
 };
 
@@ -757,21 +758,18 @@ impl Deployer {
     /// another build, for as long as a build may take.
     async fn build_when_free(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
         let asked = tokio::time::Instant::now();
-        let mut waiting = false;
-        loop {
-            match self.driver.build(spec).await {
-                Err(RuntimeError::Refused(HelperFailure::InUse))
-                    if asked.elapsed() < BUILD_ANSWER_TIMEOUT =>
-                {
-                    if !waiting {
-                        info!(app = %spec.app, "the helper is busy with another build; waiting");
-                        waiting = true;
-                    }
-                    tokio::time::sleep(BUILD_SLOT_POLL).await;
-                }
-                built => return built,
-            }
+        let busy = |built: &Result<(), RuntimeError>| {
+            matches!(built, Err(RuntimeError::Refused(HelperFailure::InUse)))
+        };
+        let mut built = self.driver.build(spec).await;
+        if busy(&built) {
+            info!(app = %spec.app, "the helper is busy with another build; waiting");
         }
+        while busy(&built) && asked.elapsed() < BUILD_ANSWER_TIMEOUT {
+            tokio::time::sleep(BUILD_SLOT_POLL).await;
+            built = self.driver.build(spec).await;
+        }
+        built
     }
 
     /// Removes the sources of an app that no queued deployment builds.

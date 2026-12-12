@@ -1443,7 +1443,11 @@ async fn a_build_waits_while_the_helper_is_busy_with_another() {
 
     let stored = f.stored(&deployment).await;
     assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
-    assert!(started.elapsed() >= BUILD_SLOT_POLL * 2);
+    let waited = started.elapsed();
+    assert!(
+        waited >= BUILD_SLOT_POLL * 2 && waited < BUILD_SLOT_POLL * 3,
+        "{waited:?}"
+    );
     let builds = f
         .driver()
         .calls()
@@ -1471,7 +1475,7 @@ async fn a_helper_busy_for_longer_than_any_build_fails_the_deployment() {
     let waited = started.elapsed();
     assert!(waited >= BUILD_ANSWER_TIMEOUT, "{waited:?}");
     assert!(
-        waited < BUILD_ANSWER_TIMEOUT + BUILD_SLOT_POLL * 2,
+        waited < BUILD_ANSWER_TIMEOUT + BUILD_SLOT_POLL,
         "{waited:?}"
     );
     assert_eq!(f.releases(), []);
