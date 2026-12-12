@@ -1014,3 +1014,23 @@ async fn every_kind_reads_back() {
         assert_eq!(stored.kind, kind);
     }
 }
+
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn tests_can_force_a_state_only_a_crash_leaves() {
+    let f = fixture().await;
+    let (_, deployment, _) = starting(&f.db, f.app.id).await;
+
+    f.db.force_deployment_state(deployment.id, DeploymentState::Live)
+        .await
+        .unwrap();
+
+    let stored = f.db.deployment(deployment.id).await.unwrap().unwrap();
+    assert_eq!(stored.state, DeploymentState::Live);
+    assert!(stored.finished_at_unix_ms.is_some());
+    f.db.force_deployment_state(deployment.id, DeploymentState::Starting)
+        .await
+        .unwrap();
+    let stored = f.db.deployment(deployment.id).await.unwrap().unwrap();
+    assert_eq!(stored.finished_at_unix_ms, None);
+}

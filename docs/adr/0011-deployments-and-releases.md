@@ -143,3 +143,13 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - Deployment di `switching` tidak digagalkan oleh pemulihan 3.3: state itu baru dipakai di 5.6, yang menentukan pemulihannya karena proxy mungkin sudah pindah ke instance `next`.
 - Entri audit `deployment.live` menyebut rilisnya, dan `deployment.fail` menyebut alasannya, karena baris deployment ikut terhapus bersama app-nya.
 
+## Amandemen 3.3b
+
+- "Dicek hidup" berarti `active`, lalu tetap `active` tanpa restart selama 3 detik, semuanya dalam 30 detik. Service `Type=simple` sudah `active` begitu prosesnya dibuat, termasuk app yang langsung crash saat boot. `inactive` atau `deactivating` setelah start langsung dihitung gagal.
+- Sebelum unit instance baru ditulis, unit app yang sama yang tertinggal di port itu dihapus. Unit seperti itu bisa tertinggal bila penghapusan instance sebelumnya gagal setelah database melepas port-nya.
+- Bagian pemulihan yang menyentuh helper dan disk berjalan di task mesin deploy, setelah socket API siap dan sebelum antrean dikerjakan, sehingga helper yang lambat tidak menahan start `rakitrad`. Langkah pemulihan yang gagal dicatat di log, dan langkah lain tetap berjalan.
+- Pemulihan hanya menyentuh app yang dikenal database. Unit dan direktori app lain dibiarkan dengan peringatan, sehingga database baru atau milik instalasi lain tidak pernah menghapus app sungguhan. Direktori app yang dihapus lewat API dibereskan saat penghapusan itu (langkah 3.3c).
+- Mencatat kegagalan deploy dicoba sampai 5 kali dengan jeda yang berlipat. Bila tetap gagal, antrean app itu menunggu pemulihan pada start berikutnya.
+- Env file di-stage di `<data-dir>/env-staging/<app>.env`, sesuai default `--env-staging-dir` helper. Di 3.3 file itu kosong; isinya datang di 3.7.
+- Anggaran binary `rakitrad` naik dari 5 MiB ke 6 MiB (keputusan owner, 2026-12-12). Mesin deploy dan crate `rakitra-runtime` membawa build musl x86_64 ke 5422 KiB. `opt-level = "s"` akan memberi 3686 KiB, tetapi di bawah `lto = "fat"` override per paket tidak berlaku, sehingga Argon2id juga ikut melambat. Owner memilih tetap `opt-level = 3`.
+

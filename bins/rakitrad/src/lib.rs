@@ -31,6 +31,7 @@ pub mod access;
 pub mod account;
 mod api;
 pub mod app_config;
+mod deploy;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
@@ -50,6 +51,7 @@ pub mod workloads;
 compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
 
 use keys::KeyDir;
+use rakitra_runtime::NativeDriver;
 use socket::{ROOT_UID, SocketDir};
 
 /// Where the database lives unless `--data-dir` says otherwise.
@@ -97,6 +99,8 @@ struct Config {
     audit_retention: AuditRetention,
     /// The directory that holds `master-<id>.key`.
     key_dir: KeyDir,
+    /// Where releases, units and staged env files are.
+    layout: deploy::Layout,
 }
 
 fn command() -> Command {
@@ -183,8 +187,10 @@ fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
     let audit_retention = matches
         .get_one::<AuditRetention>("audit-retention-days")
         .copied();
+    let data_dir = data_dir.unwrap_or_default();
     Config {
-        data_dir: data_dir.unwrap_or_default(),
+        layout: deploy::Layout::installed(&data_dir),
+        data_dir,
         socket_dir: socket_dir.unwrap_or_default(),
         audit_retention: audit_retention.unwrap_or_default(),
         key_dir,
@@ -308,7 +314,9 @@ struct Keys {
 /// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
 /// re-seals env vars and TOTP secrets still on an older key
-/// (only when `keys` says there are some), and serves the API on it until
+/// (only when `keys` says there are some), recovers deployments cut short
+/// by the last stop and then works through deployment queues (ADR 0011),
+/// and serves the API on it until
 /// `shutdown` completes. A start that fails before that never purges nor
 /// re-seals.
 async fn serve(
@@ -322,6 +330,11 @@ async fn serve(
     workloads::register_main(&database)
         .await
         .context("registering the main server")?;
+    let deployer = Arc::new(deploy::Deployer::new(
+        database.clone(),
+        deploy::Driver::Native(NativeDriver::default()),
+        config.layout.clone(),
+    )?);
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;
@@ -329,6 +342,7 @@ async fn serve(
     info!(socket = %bound.path().display(), "rakitrad listening");
     retention::purge(&database, config.audit_retention).await;
     ready();
+    let deploying = tokio::spawn(Arc::clone(&deployer).work());
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -369,9 +383,14 @@ async fn serve(
     // transaction, so a rotation cut short leaves no row half done, and the
     // next start goes on with the rest.
     retaining.abort();
-    // Retention only ends when cancelled. A panic in either task aborts
-    // the whole process in a release build (panic = "abort").
+    // A deployment cut short here is failed and cleaned up by the next
+    // start's recovery.
+    deploying.abort();
+    // Retention and the deploy engine only end when cancelled. A panic in
+    // either task aborts the whole process in a release build
+    // (panic = "abort").
     let _ = retaining.await;
+    let _ = deploying.await;
     stop_resealing(resealing).await;
     bound.close()
 }
@@ -479,6 +498,11 @@ mod tests {
             socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
             audit_retention: AuditRetention::default(),
             key_dir: given(&key_dir(parent.path(), &[1])),
+            layout: deploy::Layout {
+                apps: parent.path().join("apps"),
+                units: parent.path().join("units"),
+                env_staging: parent.path().join("staging"),
+            },
         };
         (parent, config)
     }
@@ -494,6 +518,7 @@ mod tests {
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
                 audit_retention: AuditRetention::default(),
                 key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
+                layout: deploy::Layout::installed(Path::new("/var/lib/rakitra")),
             }
         );
         assert_eq!(config.audit_retention.days(), 365);

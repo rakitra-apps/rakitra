@@ -814,6 +814,7 @@ dependencies = [
  "rakitra-crypto",
  "rakitra-db",
  "rakitra-ipc",
+ "rakitra-runtime",
  "rakitra-testkit",
  "secrecy",
  "serde",

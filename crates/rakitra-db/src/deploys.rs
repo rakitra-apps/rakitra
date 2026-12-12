@@ -878,6 +878,32 @@ impl Database {
         .await
     }
 
+    /// Puts a deployment in `state`, finished now when that ends it, as
+    /// nothing but a crash or another process could: for tests of code that
+    /// meets such a deployment. Only with the `testing` feature, which a
+    /// release build never has.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn force_deployment_state(
+        &self,
+        id: DeploymentId,
+        state: DeploymentState,
+    ) -> Result<(), DbError> {
+        self.write(move |conn| {
+            conn.execute(
+                "UPDATE deployments SET state = ?2, \
+                 finished_at = CASE WHEN ?2 IN ('live', 'failed') THEN ?3 END WHERE id = ?1",
+                params![id.to_string(), state.as_str(), now_unix_ms()],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Every instance, by port.
     ///
     /// # Errors

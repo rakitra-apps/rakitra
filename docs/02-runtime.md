@@ -61,11 +61,30 @@ PostgreSQL, MySQL/MariaDB, Redis/Valkey, MongoDB (container saja). Mode native m
 
 Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `rakitrad` start, deploy yang belum selesai dideteksi dan dibereskan: dilanjutkan atau di-rollback, tidak pernah dibiarkan setengah jadi.
 
+Sejak langkah 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), deploy dikerjakan mesin deploy di `rakitrad`, satu deploy per app, berurutan menurut antrean:
+
+1. Siapkan user `rk-<app>`, pasang env file, dan buka instance `next` di port terkecil yang bebas.
+2. Tulis dan start unit-nya lewat helper. Unit app yang sama yang tertinggal di port itu dihapus dulu. Instance harus `active` menurut `systemctl show`, lalu tetap `active` tanpa restart selama 3 detik, semuanya dalam 30 detik. Service `Type=simple` sudah `active` begitu prosesnya dibuat, walaupun langsung crash saat boot. `failed`, `inactive`, unit yang tidak bisa dimuat, restart berulang, atau waktu habis berarti `start_failed`.
+3. Satu transaksi database membuatnya live. Setelah itu, `current` diarahkan ke rilisnya, instance lama dihapus, dan direktori rilis yang dipangkas retensi dihapus.
+
+Gagal sebelum langkah 3 berarti deploy `failed`, dan instance `next` dihapus. Pekerjaan disk (menghapus rilis, mengganti `current`) berjalan di thread terpisah, sehingga direktori besar tidak menahan API.
+
+Saat start, sebelum antrean dikerjakan, `rakitrad` memulihkan diri:
+
+- deploy di `building` atau `starting` digagalkan (`interrupted`);
+- unit app yang tidak punya baris instance dihapus;
+- `current` diarahkan ke rilis yang live;
+- direktori rilis yang tidak tercatat dihapus.
+
+Pemulihan berjalan setelah API siap, karena bisa menunggu helper, tetapi tidak ada deploy yang dikerjakan sebelum pemulihan selesai. Setiap langkah yang gagal (misalnya helper tidak menjawab) dicatat di log, langkah lain tetap berjalan, dan semuanya diulang pada start berikutnya.
+
+Unit dan direktori milik app yang tidak dikenal database tidak pernah disentuh, hanya dicatat sebagai peringatan. Jadi `rakitrad` yang dijalankan dengan database baru atau milik instalasi lain tidak menghapus app yang sungguhan ada.
+
 ## Anggaran resource
 
 | Komponen | RAM (target) | Ukuran binary |
 |---|---|---|
-| `rakitrad` | ≤ 25 MB | ≤ 5 MB |
+| `rakitrad` | ≤ 25 MB | ≤ 6 MB |
 | `rakitra-proxy` | ≤ 15 MB | belum ditetapkan |
 | `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
 | **Total Rakitra** | **≤ ~45 MB** | |
