@@ -1,0 +1,390 @@
+//! Env files, which hold an app's secrets, and the app's data.
+//!
+//! `rakitrad` writes an app's env file into its own staging directory. The
+//! helper copies it into a directory only root reads, because systemd reads
+//! `EnvironmentFile=` as root: a path `rakitrad` controls could be swapped
+//! for a symlink to a root file (ADR 0010).
+//!
+//! The staged file is opened without following a symlink and without
+//! blocking on a FIFO, then checked on the open file: a regular file, owned
+//! by `rakitrad`, with one link. `rakitrad` can thus only make the helper
+//! read a file it could read itself.
+
+use std::fs::{DirBuilder, File, OpenOptions};
+use std::io::{self, ErrorKind, Read as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::path::Path;
+
+use rakitra_core::AppName;
+use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
+
+use crate::runner::Runner;
+use crate::system::{Failure, System, blocking, remove_if_present, replace_file};
+use crate::unit;
+
+/// The name of an app's env file, in staging and installed.
+fn file_name(app: &AppName) -> String {
+    format!("{app}.env")
+}
+
+/// Opens the staged file and checks it.
+fn open_staged(path: &Path, owner: u32) -> Result<File, Failure> {
+    let refused = |what: String| Failure::new(HelperFailure::StagingRefused, what);
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| refused(format!("opening {}: {error}", path.display())))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| Failure::io("looking at", path, &error))?;
+    if !metadata.file_type().is_file() {
+        return Err(refused(format!("{} is not a regular file", path.display())));
+    }
+    if metadata.uid() != owner {
+        return Err(refused(format!(
+            "{} is owned by uid {}, not rakitrad",
+            path.display(),
+            metadata.uid()
+        )));
+    }
+    if metadata.nlink() != 1 {
+        return Err(refused(format!(
+            "{} has more than one link",
+            path.display()
+        )));
+    }
+    if metadata.len() > MAX_ENV_FILE_LEN {
+        return Err(Failure::new(
+            HelperFailure::TooLarge,
+            format!("{} is larger than 2 MiB", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Copies the staged env file of `app` into the env directory, root-owned
+/// and `0600`, replacing the one there.
+pub(crate) async fn install<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
+    let name = file_name(app);
+    let staged = system.paths.env_staging.join(&name);
+    let dir = system.paths.env.clone();
+    let owner = system.rakitrad_uid;
+    blocking(move || {
+        let source = open_staged(&staged, owner)?;
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|error| Failure::io("creating", &dir, &error))?;
+        replace_file(&dir, &name, 0o600, |target, path| {
+            // In blocks, never the whole file in memory; one byte more than
+            // the limit tells a file that grew after the check.
+            let mut limited = source.take(MAX_ENV_FILE_LEN.saturating_add(1));
+            let copied = io::copy(&mut limited, target)
+                .map_err(|error| Failure::io("copying into", path, &error))?;
+            if copied > MAX_ENV_FILE_LEN {
+                return Err(Failure::new(
+                    HelperFailure::TooLarge,
+                    format!("{} grew past 2 MiB while copied", staged.display()),
+                ));
+            }
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// Removes the app's data directory and env file, once no unit of the app
+/// is left. Both may already be gone.
+pub(crate) async fn remove_app_data<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+) -> Result<(), Failure> {
+    if unit::any_left(&system.paths.units, app).await? {
+        return Err(Failure::new(
+            HelperFailure::InUse,
+            format!("app {app} still has a unit"),
+        ));
+    }
+    let data = system.paths.app_data.join(app.as_str());
+    let env = system.paths.env.join(file_name(app));
+    blocking(move || {
+        // remove_dir_all does not follow symlinks inside the tree, and on
+        // a symlink it removes the link only.
+        match std::fs::remove_dir_all(&data) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(Failure::io("removing", &data, &error)),
+        }
+        remove_if_present(&env)
+    })
+    .await
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use rakitra_ipc::helper::{HelperRequest, HelperResponse};
+
+    use super::*;
+    use crate::runner::tests::forking;
+    use crate::system::tests::{Fixture, app};
+
+    fn failed(reason: HelperFailure) -> HelperResponse {
+        HelperResponse::Failed { reason }
+    }
+
+    fn install() -> HelperRequest {
+        HelperRequest::InstallEnvFile { app: app() }
+    }
+
+    fn staged(fixture: &Fixture) -> std::path::PathBuf {
+        fixture.system.paths.env_staging.join("web.env")
+    }
+
+    fn installed(fixture: &Fixture) -> std::path::PathBuf {
+        fixture.system.paths.env.join("web.env")
+    }
+
+    #[tokio::test]
+    async fn the_staged_file_is_copied_root_only() {
+        let fixture = Fixture::new();
+        std::fs::write(staged(&fixture), "DATABASE_URL=\"postgres://x\"\n").unwrap();
+
+        assert_eq!(fixture.ask(install()).await, HelperResponse::Done);
+
+        let path = installed(&fixture);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "DATABASE_URL=\"postgres://x\"\n"
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let dir_mode = std::fs::metadata(&fixture.system.paths.env)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+        // The staged file stays; rakitrad owns it.
+        assert!(staged(&fixture).exists());
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn installing_again_replaces_the_file() {
+        let fixture = Fixture::new();
+        std::fs::write(staged(&fixture), "A=1\n").unwrap();
+        assert_eq!(fixture.ask(install()).await, HelperResponse::Done);
+        std::fs::write(staged(&fixture), "").unwrap();
+
+        assert_eq!(fixture.ask(install()).await, HelperResponse::Done);
+
+        assert_eq!(std::fs::read_to_string(installed(&fixture)).unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn a_missing_staged_file_is_refused() {
+        let fixture = Fixture::new();
+
+        assert_eq!(
+            fixture.ask(install()).await,
+            failed(HelperFailure::StagingRefused)
+        );
+        assert!(!installed(&fixture).exists());
+    }
+
+    #[tokio::test]
+    async fn a_symlink_is_not_followed() {
+        let fixture = Fixture::new();
+        let secret = fixture.dir.path().join("shadow");
+        std::fs::write(&secret, "root:secret\n").unwrap();
+        std::os::unix::fs::symlink(&secret, staged(&fixture)).unwrap();
+
+        assert_eq!(
+            fixture.ask(install()).await,
+            failed(HelperFailure::StagingRefused)
+        );
+        assert!(!installed(&fixture).exists());
+    }
+
+    #[tokio::test]
+    async fn a_fifo_does_not_block_and_is_refused() {
+        let fixture = Fixture::new();
+        let made = {
+            let _forking = forking();
+            std::process::Command::new("/usr/bin/mkfifo")
+                .arg(staged(&fixture))
+                .status()
+                .unwrap()
+        };
+        assert!(made.success());
+
+        // Without O_NONBLOCK this would wait for a writer forever.
+        let response =
+            tokio::time::timeout(std::time::Duration::from_secs(10), fixture.ask(install()))
+                .await
+                .unwrap();
+
+        assert_eq!(response, failed(HelperFailure::StagingRefused));
+    }
+
+    #[tokio::test]
+    async fn a_directory_is_refused() {
+        let fixture = Fixture::new();
+        std::fs::create_dir(staged(&fixture)).unwrap();
+
+        assert_eq!(
+            fixture.ask(install()).await,
+            failed(HelperFailure::StagingRefused)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_file_with_another_owner_is_refused() {
+        let mut fixture = Fixture::new();
+        std::fs::write(staged(&fixture), "A=1\n").unwrap();
+        // The file is the test's own; pretend rakitrad is someone else.
+        fixture.system.rakitrad_uid = fixture.system.rakitrad_uid.wrapping_add(1);
+
+        assert_eq!(
+            fixture.ask(install()).await,
+            failed(HelperFailure::StagingRefused)
+        );
+        assert!(!installed(&fixture).exists());
+    }
+
+    #[tokio::test]
+    async fn a_file_with_a_second_link_is_refused() {
+        let fixture = Fixture::new();
+        let other = fixture.dir.path().join("other");
+        std::fs::write(&other, "A=1\n").unwrap();
+        std::fs::hard_link(&other, staged(&fixture)).unwrap();
+
+        assert_eq!(
+            fixture.ask(install()).await,
+            failed(HelperFailure::StagingRefused)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_size_limit_is_2_mib() {
+        let limit = usize::try_from(MAX_ENV_FILE_LEN).unwrap();
+        let fixture = Fixture::new();
+        std::fs::write(staged(&fixture), vec![b'x'; limit]).unwrap();
+        assert_eq!(fixture.ask(install()).await, HelperResponse::Done);
+        assert_eq!(
+            std::fs::metadata(installed(&fixture)).unwrap().len(),
+            MAX_ENV_FILE_LEN
+        );
+
+        std::fs::write(staged(&fixture), vec![b'y'; limit + 1]).unwrap();
+        assert_eq!(
+            fixture.ask(install()).await,
+            failed(HelperFailure::TooLarge)
+        );
+        // The installed file is still the earlier one.
+        assert_eq!(
+            std::fs::metadata(installed(&fixture)).unwrap().len(),
+            MAX_ENV_FILE_LEN
+        );
+    }
+
+    #[tokio::test]
+    async fn an_env_directory_that_cannot_be_made_is_an_io_failure() {
+        let fixture = Fixture::new();
+        std::fs::write(staged(&fixture), "A=1\n").unwrap();
+        std::fs::write(&fixture.system.paths.env, "").unwrap();
+
+        assert_eq!(fixture.ask(install()).await, failed(HelperFailure::Io));
+    }
+
+    #[tokio::test]
+    async fn remove_app_data_removes_data_and_env_file() {
+        let fixture = Fixture::new();
+        let data = fixture.system.paths.app_data.join("web");
+        std::fs::create_dir_all(data.join("uploads")).unwrap();
+        std::fs::write(data.join("uploads").join("a.png"), "x").unwrap();
+        // A symlink inside the data points outside; only the link goes.
+        let outside = fixture.dir.path().join("outside");
+        std::fs::write(&outside, "keep").unwrap();
+        std::os::unix::fs::symlink(&outside, data.join("link")).unwrap();
+        std::fs::create_dir_all(&fixture.system.paths.env).unwrap();
+        std::fs::write(installed(&fixture), "A=1\n").unwrap();
+        let other = fixture.system.paths.app_data.join("web2");
+        std::fs::create_dir(&other).unwrap();
+
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert!(!data.exists());
+        assert!(!installed(&fixture).exists());
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+        assert!(other.exists());
+    }
+
+    #[tokio::test]
+    async fn remove_app_data_is_done_when_nothing_is_there() {
+        let fixture = Fixture::new();
+
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+
+        assert_eq!(response, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn a_data_symlink_is_removed_without_following_it() {
+        let fixture = Fixture::new();
+        let outside = fixture.dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("keep"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, fixture.system.paths.app_data.join("web")).unwrap();
+
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert!(outside.join("keep").exists());
+    }
+
+    #[tokio::test]
+    async fn data_is_kept_while_a_unit_is_left() {
+        let fixture = Fixture::new();
+        let data = fixture.system.paths.app_data.join("web");
+        std::fs::create_dir(&data).unwrap();
+        let unit = fixture
+            .system
+            .paths
+            .units
+            .join("rakitra-web--20001.service");
+        std::fs::write(unit, "").unwrap();
+
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+
+        assert_eq!(response, failed(HelperFailure::InUse));
+        assert!(data.exists());
+    }
+
+    #[tokio::test]
+    async fn data_that_cannot_be_removed_is_an_io_failure() {
+        let fixture = Fixture::new();
+        // The data root is a file, so its "web" cannot be looked at.
+        std::fs::remove_dir(&fixture.system.paths.app_data).unwrap();
+        std::fs::write(&fixture.system.paths.app_data, "").unwrap();
+
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+
+        assert_eq!(response, failed(HelperFailure::Io));
+    }
+}

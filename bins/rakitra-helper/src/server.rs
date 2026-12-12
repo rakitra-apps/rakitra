@@ -6,14 +6,15 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rakitra_ipc::helper::{HelperRequest, HelperResponse, helper_limits};
-use rakitra_ipc::{
-    Envelope, PROTOCOL_VERSION, Rejection, receive, require_peer_uid, send, send_rejection,
-};
+use rakitra_ipc::helper::{HelperRequest, helper_limits};
+use rakitra_ipc::{Envelope, Rejection, receive, require_peer_uid, send, send_rejection};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use tracing::{info, warn};
+
+use crate::runner::Runner;
+use crate::system::System;
 
 /// How long the helper waits for open connections when it stops.
 pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -39,9 +40,10 @@ pub(crate) struct Settings {
 ///
 /// The peer is checked before a connection takes one of the
 /// `max_connections` slots, so other users cannot crowd `rakitrad` out.
-pub(crate) async fn serve(
+pub(crate) async fn serve<R: Runner>(
     listener: &UnixListener,
     settings: Settings,
+    system: Arc<System<R>>,
     shutdown: impl Future<Output = ()>,
 ) {
     let permits = Arc::new(Semaphore::new(settings.max_connections));
@@ -63,8 +65,9 @@ pub(crate) async fn serve(
                         warn!(max_connections = settings.max_connections, "too many connections, closing a new one");
                         continue;
                     };
+                    let system = Arc::clone(&system);
                     connections.spawn(async move {
-                        handle(stream).await;
+                        handle(stream, &system).await;
                         drop(permit);
                     });
                 }
@@ -94,11 +97,11 @@ pub(crate) async fn serve(
 }
 
 /// Handles one connection from a checked peer: read one request, answer it.
-async fn handle(mut stream: UnixStream) {
+async fn handle<R: Runner>(mut stream: UnixStream, system: &System<R>) {
     let limits = helper_limits();
     match receive::<_, HelperRequest>(&mut stream, limits).await {
         Ok(request) => {
-            let response = respond(request.body());
+            let response = system.answer(request.body()).await;
             info!(request_id = %request.id(), request = ?request.body(), "handled a request");
             if let Err(error) =
                 send(&mut stream, &Envelope::new(request.id(), response), limits).await
@@ -114,17 +117,6 @@ async fn handle(mut stream: UnixStream) {
                 warn!(error = %Chain(&error), "sending the refusal failed");
             }
         }
-    }
-}
-
-/// The answer to an allowlisted request.
-fn respond(request: &HelperRequest) -> HelperResponse {
-    match request {
-        HelperRequest::Ping => HelperResponse::Pong,
-        HelperRequest::Version => HelperResponse::Version {
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            protocol: PROTOCOL_VERSION,
-        },
     }
 }
 
@@ -149,15 +141,20 @@ mod tests {
     use std::path::Path;
 
     use rakitra_core::RequestId;
+    use rakitra_ipc::helper::HelperResponse;
     use rakitra_ipc::{IpcError, Limits, write_frame};
     use tokio::io::AsyncWriteExt;
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::runner::tests::no_forking;
+    use crate::system::tests::Fixture;
 
     /// A running helper on a temporary socket.
     struct Running {
+        _no_forking: std::sync::RwLockWriteGuard<'static, ()>,
         _dir: tempfile::TempDir,
+        _places: tempfile::TempDir,
         path: std::path::PathBuf,
         stop: oneshot::Sender<()>,
         task: tokio::task::JoinHandle<()>,
@@ -181,15 +178,22 @@ mod tests {
         let path = dir.path().join("helper.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let (stop, stopped) = oneshot::channel();
+        let Fixture {
+            dir: places,
+            system,
+        } = Fixture::new();
+        let system = Arc::new(system);
         let task = tokio::spawn(async move {
-            serve(&listener, settings, async {
+            serve(&listener, settings, system, async {
                 // A dropped sender also means stop.
                 let _ = stopped.await;
             })
             .await;
         });
         Running {
+            _no_forking: no_forking(),
             _dir: dir,
+            _places: places,
             path,
             stop,
             task,
@@ -215,22 +219,6 @@ mod tests {
         let roomy = Limits::new(rakitra_ipc::MAX_FRAME_LEN, Duration::from_secs(5)).unwrap();
         write_frame(&mut stream, payload, roomy).await?;
         receive(&mut stream, helper_limits()).await
-    }
-
-    #[test]
-    fn ping_is_answered_with_pong() {
-        assert_eq!(respond(&HelperRequest::Ping), HelperResponse::Pong);
-    }
-
-    #[test]
-    fn version_reports_the_package_and_protocol_versions() {
-        assert_eq!(
-            respond(&HelperRequest::Version),
-            HelperResponse::Version {
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol: 1
-            }
-        );
     }
 
     #[tokio::test]
@@ -265,7 +253,7 @@ mod tests {
             answer.into_body(),
             HelperResponse::Version {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol: 1
+                protocol: 2
             }
         );
     }
@@ -300,7 +288,7 @@ mod tests {
 
         let result = send_raw(
             &helper.path,
-            format!(r#"{{"v":1,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":2,"id":"{id}","body":"reboot"}}"#).as_bytes(),
         )
         .await;
 
@@ -319,7 +307,7 @@ mod tests {
     async fn other_protocol_versions_are_refused_as_such() {
         let helper = start(own_uid(), 4);
 
-        let result = send_raw(&helper.path, br#"{"v":2,"id":"x","body":"ping"}"#).await;
+        let result = send_raw(&helper.path, br#"{"v":3,"id":"x","body":"ping"}"#).await;
 
         assert!(
             matches!(
@@ -380,7 +368,7 @@ mod tests {
     async fn frames_at_the_helper_limit_are_read() {
         let helper = start(own_uid(), 4);
         let id = RequestId::generate();
-        let message = format!(r#"{{"v":1,"id":"{id}","body":"ping"}}"#);
+        let message = format!(r#"{{"v":2,"id":"{id}","body":"ping"}}"#);
         let mut payload = message.into_bytes();
         payload.resize(64 * 1024, b' ');
 
@@ -479,7 +467,7 @@ mod tests {
         let id = RequestId::generate();
         write_frame(
             &mut stream,
-            format!(r#"{{"v":1,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":2,"id":"{id}","body":"reboot"}}"#).as_bytes(),
             helper_limits(),
         )
         .await

@@ -1,0 +1,432 @@
+//! Carries out the requests that change the system (ADR 0010).
+//!
+//! Every path, user name and unit name is built here from an app's typed
+//! name and port, never taken from `rakitrad`. The places are fixed; only
+//! tests move them into a temporary directory.
+
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+
+use rakitra_core::{AppName, AppPort};
+use rakitra_ipc::PROTOCOL_VERSION;
+use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
+use tracing::warn;
+
+use crate::runner::{RunError, Runner};
+use crate::{env_file, unit, users};
+
+/// Where the helper reads and writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paths {
+    /// The user database, `/etc/passwd`.
+    pub(crate) passwd: PathBuf,
+    /// Where systemd units are written, `/etc/systemd/system`.
+    pub(crate) units: PathBuf,
+    /// Where env files are installed, `/etc/rakitra/env`, root `0700`.
+    pub(crate) env: PathBuf,
+    /// Where `rakitrad` stages env files: one of its own directories.
+    pub(crate) env_staging: PathBuf,
+    /// Where apps keep their data, `/var/lib/rakitra-apps`. systemd creates
+    /// each app's directory from the unit's `StateDirectory=`.
+    pub(crate) app_data: PathBuf,
+}
+
+impl Paths {
+    /// The real places, with `rakitrad`'s staging directory.
+    pub(crate) fn system(env_staging: PathBuf) -> Self {
+        Self {
+            passwd: PathBuf::from("/etc/passwd"),
+            units: PathBuf::from("/etc/systemd/system"),
+            env: PathBuf::from(unit::ENV_DIR),
+            env_staging,
+            app_data: Path::new("/var/lib").join(unit::STATE_DIR),
+        }
+    }
+}
+
+/// What the helper needs to change the system.
+#[derive(Debug)]
+pub(crate) struct System<R> {
+    /// Where it reads and writes.
+    pub(crate) paths: Paths,
+    /// The uid of `rakitrad`, which must own staged env files.
+    pub(crate) rakitrad_uid: u32,
+    /// Runs `useradd`, `userdel` and `systemctl`.
+    pub(crate) runner: R,
+}
+
+/// Why a request was not carried out, with the detail for the helper's log.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    /// What `rakitrad` is told.
+    pub(crate) reason: HelperFailure,
+    /// What the log says.
+    pub(crate) detail: String,
+}
+
+impl Failure {
+    pub(crate) fn new(reason: HelperFailure, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+        }
+    }
+
+    /// A failed file operation on `path`.
+    pub(crate) fn io(what: &str, path: &Path, error: &std::io::Error) -> Self {
+        Self::new(
+            HelperFailure::Io,
+            format!("{what} {}: {error}", path.display()),
+        )
+    }
+
+    /// A system program that did not succeed.
+    pub(crate) fn run(what: &str, error: &RunError) -> Self {
+        let reason = match error {
+            RunError::TimedOut => HelperFailure::TimedOut,
+            RunError::Spawn(_) | RunError::Exit(_) => HelperFailure::CommandFailed,
+        };
+        Self::new(reason, format!("{what}: {error}"))
+    }
+}
+
+/// The name of the Linux user an app runs as.
+pub(crate) fn user_name(app: &AppName) -> String {
+    format!("rk-{app}")
+}
+
+/// The name of the unit of one instance of an app. App names never contain
+/// `--`, so the name always splits back into the app and the port.
+pub(crate) fn unit_name(app: &AppName, port: AppPort) -> String {
+    format!("{}{}.service", unit_prefix(app), port.get())
+}
+
+/// What the names of an app's units start with.
+pub(crate) fn unit_prefix(app: &AppName) -> String {
+    format!("rakitra-{app}--")
+}
+
+impl<R: Runner> System<R> {
+    /// Answers an allowlisted request, carrying it out if it changes the
+    /// system.
+    pub(crate) async fn answer(&self, request: &HelperRequest) -> HelperResponse {
+        let outcome = match request {
+            HelperRequest::Ping => return HelperResponse::Pong,
+            HelperRequest::Version => {
+                return HelperResponse::Version {
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    protocol: PROTOCOL_VERSION,
+                };
+            }
+            HelperRequest::CreateAppUser { app } => users::create(self, app).await,
+            HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
+            HelperRequest::WriteUnit { spec } => unit::write(self, spec).await,
+            HelperRequest::RemoveUnit { app, port } => unit::remove(self, app, *port).await,
+            HelperRequest::Service { app, port, action } => {
+                unit::service(self, app, *port, *action).await
+            }
+            HelperRequest::InstallEnvFile { app } => env_file::install(self, app).await,
+            HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
+        };
+        match outcome {
+            Ok(()) => HelperResponse::Done,
+            Err(failure) => {
+                warn!(reason = ?failure.reason, detail = %failure.detail, "a request failed");
+                HelperResponse::Failed {
+                    reason: failure.reason,
+                }
+            }
+        }
+    }
+}
+
+/// Runs blocking file work off the async threads.
+pub(crate) async fn blocking<T, F>(work: F) -> Result<T, Failure>
+where
+    F: FnOnce() -> Result<T, Failure> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::task::spawn_blocking(work).await {
+        Ok(outcome) => outcome,
+        // The release build aborts on panic, so only a cancelled runtime
+        // ends up here.
+        Err(error) => Err(Failure::new(
+            HelperFailure::Io,
+            format!("file work did not finish: {error}"),
+        )),
+    }
+}
+
+/// Writes `bytes` to `dir/name` as [`replace_file`] does.
+pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), Failure> {
+    replace_file(dir, name, mode, |file, path| {
+        file.write_all(bytes)
+            .map_err(|error| Failure::io("writing", path, &error))
+    })
+}
+
+/// Replaces `dir/name` so that readers see the old file or the new one,
+/// never a part: `fill` writes a new file next to it, which is flushed to
+/// disk and then renamed over it. The new file has `mode` from the start.
+/// When `fill` fails, the new file is removed and the old one stays.
+pub(crate) fn replace_file(
+    dir: &Path,
+    name: &str,
+    mode: u32,
+    fill: impl FnOnce(&mut File, &Path) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let temporary = dir.join(format!(".{name}.tmp"));
+    let target = dir.join(name);
+    // A leftover from a crash would make create_new fail.
+    remove_if_present(&temporary)?;
+    let mut created = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&temporary)
+        .map_err(|error| Failure::io("creating", &temporary, &error))?;
+    let filled = fill(&mut created, &temporary).and_then(|()| {
+        created
+            .sync_all()
+            .map_err(|error| Failure::io("flushing", &temporary, &error))
+    });
+    drop(created);
+    let renamed = filled.and_then(|()| {
+        std::fs::rename(&temporary, &target)
+            .map_err(|error| Failure::io("renaming over", &target, &error))
+    });
+    if let Err(failure) = renamed {
+        // The failure that matters is the one above; a temporary file that
+        // cannot be removed is removed by the next write.
+        let _ = std::fs::remove_file(&temporary);
+        return Err(failure);
+    }
+    File::open(dir)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| Failure::io("flushing", dir, &error))
+}
+
+/// Removes `path`, if it exists.
+pub(crate) fn remove_if_present(path: &Path) -> Result<(), Failure> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Failure::io("removing", path, &error)),
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+    use crate::runner::tests::FakeRunner;
+
+    pub(crate) fn app() -> AppName {
+        "web".parse().unwrap()
+    }
+
+    pub(crate) fn port() -> AppPort {
+        "20001".parse().unwrap()
+    }
+
+    /// A helper whose places are in a temporary directory and whose system
+    /// programs are faked.
+    pub(crate) struct Fixture {
+        pub(crate) dir: tempfile::TempDir,
+        pub(crate) system: System<FakeRunner>,
+    }
+
+    impl Fixture {
+        pub(crate) fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let paths = Paths {
+                passwd: root.join("passwd"),
+                units: root.join("units"),
+                env: root.join("etc-rakitra-env"),
+                env_staging: root.join("staging"),
+                app_data: root.join("rakitra-apps"),
+            };
+            for made in [&paths.units, &paths.env_staging, &paths.app_data] {
+                std::fs::create_dir(made).unwrap();
+            }
+            let system = System {
+                paths,
+                rakitrad_uid: rakitra_testkit::own_uid().unwrap(),
+                runner: FakeRunner::default(),
+            };
+            Self { dir, system }
+        }
+
+        pub(crate) async fn ask(&self, request: HelperRequest) -> HelperResponse {
+            self.system.answer(&request).await
+        }
+
+        pub(crate) fn passwd(&self, text: &str) {
+            std::fs::write(&self.system.paths.passwd, text).unwrap();
+        }
+
+        pub(crate) fn runner(&self) -> &FakeRunner {
+            &self.system.runner
+        }
+
+        pub(crate) fn ran(&self) -> Vec<String> {
+            self.system.runner.lines()
+        }
+    }
+
+    #[tokio::test]
+    async fn ping_and_version_need_no_system_change() {
+        let fixture = Fixture::new();
+
+        assert_eq!(fixture.ask(HelperRequest::Ping).await, HelperResponse::Pong);
+        assert_eq!(
+            fixture.ask(HelperRequest::Version).await,
+            HelperResponse::Version {
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                protocol: PROTOCOL_VERSION,
+            }
+        );
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn names_are_built_from_the_app_and_port() {
+        assert_eq!(user_name(&app()), "rk-web");
+        assert_eq!(unit_name(&app(), port()), "rakitra-web--20001.service");
+        assert_eq!(unit_prefix(&app()), "rakitra-web--");
+        // The longest app name still makes a user name Linux accepts.
+        let longest: AppName = "a".repeat(29).parse().unwrap();
+        assert_eq!(user_name(&longest).len(), 32);
+    }
+
+    #[test]
+    fn the_real_places_are_fixed() {
+        let paths = Paths::system(PathBuf::from("/var/lib/rakitra/env-staging"));
+        assert_eq!(
+            paths,
+            Paths {
+                passwd: PathBuf::from("/etc/passwd"),
+                units: PathBuf::from("/etc/systemd/system"),
+                env: PathBuf::from("/etc/rakitra/env"),
+                env_staging: PathBuf::from("/var/lib/rakitra/env-staging"),
+                app_data: PathBuf::from("/var/lib/rakitra-apps"),
+            }
+        );
+    }
+
+    #[test]
+    fn failures_of_programs_map_to_reasons() {
+        let timed_out = Failure::run("x", &RunError::TimedOut);
+        assert_eq!(timed_out.reason, HelperFailure::TimedOut);
+        assert_eq!(timed_out.detail, "x: the program did not finish in time");
+        let exit = Failure::run("x", &RunError::Exit(Some(3)));
+        assert_eq!(exit.reason, HelperFailure::CommandFailed);
+        let spawn = Failure::run("x", &RunError::Spawn(std::io::Error::other("no")));
+        assert_eq!(spawn.reason, HelperFailure::CommandFailed);
+    }
+
+    #[test]
+    fn write_atomic_replaces_the_file_with_its_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.service");
+        std::fs::write(&target, "old").unwrap();
+        // A leftover from a crash does not get in the way.
+        std::fs::write(dir.path().join(".a.service.tmp"), "half").unwrap();
+
+        write_atomic(dir.path(), "a.service", b"new", 0o600).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["a.service"]);
+    }
+
+    #[test]
+    fn a_failed_fill_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("a.env");
+        std::fs::write(&target, "old").unwrap();
+
+        let failure = replace_file(dir.path(), "a.env", 0o600, |_, _| {
+            Err(Failure::new(HelperFailure::TooLarge, "too big"))
+        })
+        .unwrap_err();
+
+        assert_eq!(failure.reason, HelperFailure::TooLarge);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
+        assert!(!dir.path().join(".a.env.tmp").exists());
+    }
+
+    #[test]
+    fn writing_into_a_missing_directory_is_an_io_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing");
+
+        let failure = write_atomic(&missing, "a", b"x", 0o644).unwrap_err();
+
+        assert_eq!(failure.reason, HelperFailure::Io);
+        assert!(
+            failure.detail.starts_with("creating "),
+            "{}",
+            failure.detail
+        );
+    }
+
+    #[test]
+    fn renaming_over_a_directory_fails_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a").join("inside"), "x").unwrap();
+
+        let failure = write_atomic(dir.path(), "a", b"x", 0o644).unwrap_err();
+
+        assert_eq!(failure.reason, HelperFailure::Io);
+        assert!(
+            failure.detail.starts_with("renaming over "),
+            "{}",
+            failure.detail
+        );
+        assert!(!dir.path().join(".a.tmp").exists());
+    }
+
+    #[test]
+    fn a_temporary_that_cannot_be_removed_is_an_io_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the temporary file goes cannot be removed as a
+        // file.
+        std::fs::create_dir(dir.path().join(".a.tmp")).unwrap();
+
+        let failure = write_atomic(dir.path(), "a", b"x", 0o644).unwrap_err();
+
+        assert_eq!(failure.reason, HelperFailure::Io);
+        assert!(
+            failure.detail.starts_with("removing "),
+            "{}",
+            failure.detail
+        );
+    }
+
+    #[test]
+    fn remove_if_present_ignores_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x");
+        remove_if_present(&path).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        remove_if_present(&path).unwrap();
+        assert!(!path.exists());
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(
+            remove_if_present(&path).unwrap_err().reason,
+            HelperFailure::Io
+        );
+    }
+}
