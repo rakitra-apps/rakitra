@@ -1,9 +1,9 @@
 # 0010 · Runtime native di systemd: operasi helper, unit, dan tata letak file
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-12
 - **Pengusul**: Claude Code
-- **Disetujui oleh**: (diisi saat diterima)
+- **Disetujui oleh**: owner, 2026-12-12 (`systemctl` tanpa `zbus`, env file disalin helper, file app di luar data dir, status lewat `rakitrad`)
 - **Memperbarui**: [02-runtime](../02-runtime.md) (struktur rilis), [09-platform-support](../09-platform-support.md) (letak `ServiceManager`)
 
 ## Konteks
