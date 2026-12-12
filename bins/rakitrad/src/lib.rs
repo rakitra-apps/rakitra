@@ -318,15 +318,9 @@ async fn serve(
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
-    if workloads::register_main(&database)
+    workloads::register_main(&database)
         .await
-        .context("registering the main server")?
-    {
-        info!(
-            name = workloads::MAIN_SERVER,
-            "registered this server as the main server"
-        );
-    }
+        .context("registering the main server")?;
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;

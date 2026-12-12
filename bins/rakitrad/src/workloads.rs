@@ -12,6 +12,8 @@ use rakitra_core::{
 };
 use rakitra_db::{Actor, App, Database, DbError, Environment, NewApp, Project, Server, ServerRole};
 
+use tracing::info;
+
 use crate::access::{Authorized, ops};
 
 /// The name rakitrad gives the main server it registers.
@@ -330,7 +332,8 @@ async fn main_server(database: &Database) -> Result<Server, WorkloadError> {
 
 /// Registers this server as the main server, named [`MAIN_SERVER`], when
 /// there is none yet: on the first start, so an app always has a server to
-/// run on. Audited as `rakitrad` from `start`. Returns whether it did.
+/// run on. Audited as `rakitrad` from `start`, and logged. Returns
+/// whether it did.
 ///
 /// Only one rakitrad runs on a data directory, so nothing else adds a
 /// main server between the look and the write.
@@ -355,6 +358,10 @@ pub async fn register_main(database: &Database) -> anyhow::Result<bool> {
     let actor = Actor::new("rakitrad", "start")?;
     let name: ServerName = MAIN_SERVER.parse()?;
     database.add_server(&actor, &name, ServerRole::Main).await?;
+    info!(
+        name = MAIN_SERVER,
+        "registered this server as the main server"
+    );
     Ok(true)
 }
 
