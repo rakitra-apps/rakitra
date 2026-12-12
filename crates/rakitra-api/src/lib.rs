@@ -20,6 +20,8 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod workloads;
+
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa::openapi::header::HeaderBuilder;
@@ -35,6 +37,13 @@ use utoipa::openapi::security::{
 use utoipa::openapi::{
     ContentBuilder, InfoBuilder, LicenseBuilder, OpenApi, PathsBuilder, Ref, Required,
     ResponseBuilder, Responses, ResponsesBuilder,
+};
+
+pub use workloads::{
+    APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
+    Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, ProjectInfo, Projects, SERVERS_PATH,
+    ServerInfo, ServerRole, Servers,
 };
 
 /// The major version of the API, the `1` in `/v1`.
@@ -98,7 +107,14 @@ pub const PATHS: &[&str] = &[
     ACCOUNT_SESSIONS_PATH,
     ACCOUNT_SESSION_PATH,
     TOTP_PATH,
+    APP_PATH,
+    ENVIRONMENT_PATH,
+    ENVIRONMENT_APPS_PATH,
     HEALTH_PATH,
+    PROJECTS_PATH,
+    PROJECT_PATH,
+    PROJECT_ENVIRONMENTS_PATH,
+    SERVERS_PATH,
     SESSION_PATH,
     REAUTH_PATH,
     USERS_PATH,
@@ -440,6 +456,12 @@ pub enum ErrorCode {
     UsernameTaken,
     /// The last owner cannot be deleted: nobody could sign in again (409).
     LastOwner,
+    /// Another project, environment of the same project, or app already
+    /// has the name (409).
+    NameTaken,
+    /// Something still belongs to it, such as an environment to a project:
+    /// delete that first (409).
+    InUse,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -456,6 +478,12 @@ pub enum ErrorCode {
     CodeRejected,
     /// The username breaks the rules for usernames (422).
     UsernameInvalid,
+    /// The name breaks the rules for names (422).
+    NameInvalid,
+    /// The memory limit is not a size rakitrad takes (422).
+    MemoryInvalid,
+    /// The CPU limit is not a quota rakitrad takes (422).
+    CpuInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// Something failed inside rakitrad (500).
@@ -471,7 +499,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 27] = [
         Self::BadRequest,
         Self::Unauthorized,
         Self::SignInFailed,
@@ -484,6 +512,8 @@ impl ErrorCode {
         Self::Conflict,
         Self::UsernameTaken,
         Self::LastOwner,
+        Self::NameTaken,
+        Self::InUse,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -491,6 +521,9 @@ impl ErrorCode {
         Self::PasswordCharacter,
         Self::CodeRejected,
         Self::UsernameInvalid,
+        Self::NameInvalid,
+        Self::MemoryInvalid,
+        Self::CpuInvalid,
         Self::TooManyRequests,
         Self::Internal,
         Self::Unavailable,
@@ -505,14 +538,21 @@ impl ErrorCode {
             Self::CsrfFailed | Self::Forbidden | Self::ReauthRequired => 403,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
-            Self::Conflict | Self::UsernameTaken | Self::LastOwner => 409,
+            Self::Conflict
+            | Self::UsernameTaken
+            | Self::LastOwner
+            | Self::NameTaken
+            | Self::InUse => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
             | Self::PasswordTooLong
             | Self::PasswordCharacter
             | Self::CodeRejected
-            | Self::UsernameInvalid => 422,
+            | Self::UsernameInvalid
+            | Self::NameInvalid
+            | Self::MemoryInvalid
+            | Self::CpuInvalid => 422,
             Self::TooManyRequests => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -535,6 +575,8 @@ impl ErrorCode {
             Self::Conflict => "conflict",
             Self::UsernameTaken => "username_taken",
             Self::LastOwner => "last_owner",
+            Self::NameTaken => "name_taken",
+            Self::InUse => "in_use",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::PasswordTooShort => "password_too_short",
@@ -542,6 +584,9 @@ impl ErrorCode {
             Self::PasswordCharacter => "password_character",
             Self::CodeRejected => "code_rejected",
             Self::UsernameInvalid => "username_invalid",
+            Self::NameInvalid => "name_invalid",
+            Self::MemoryInvalid => "memory_invalid",
+            Self::CpuInvalid => "cpu_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
@@ -565,6 +610,8 @@ impl ErrorCode {
             Self::Conflict => "this does not fit the current state; read it and try again",
             Self::UsernameTaken => "another user has that username",
             Self::LastOwner => "the last owner stays, or nobody could sign in",
+            Self::NameTaken => "that name is taken",
+            Self::InUse => "something still belongs to it; delete that first",
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
             Self::PasswordTooShort => "the password needs at least 12 characters",
@@ -573,6 +620,15 @@ impl ErrorCode {
             Self::CodeRejected => "the code is wrong",
             Self::UsernameInvalid => {
                 "a username is 1 to 32 lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; root and rakitrad are kept"
+            }
+            Self::NameInvalid => {
+                "a name is lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; at most 29 characters for an app, 63 for the rest"
+            }
+            Self::MemoryInvalid => {
+                "a memory limit is a whole number followed by K, M or G, from 16M to 1024G"
+            }
+            Self::CpuInvalid => {
+                "a CPU limit is a whole number of percent of one core, from 1% to 10000%"
             }
             Self::TooManyRequests => "too many tries; wait as Retry-After says",
             Self::Internal => "rakitrad failed to answer; see its log",
@@ -605,6 +661,18 @@ impl ErrorCode {
     SessionInfo,
     UserInfo,
     Role,
+    ProjectInfo,
+    Projects,
+    NewProjectRequest,
+    EnvironmentInfo,
+    Environments,
+    NewEnvironmentRequest,
+    AppInfo,
+    Apps,
+    NewAppRequest,
+    ServerInfo,
+    ServerRole,
+    Servers,
     ErrorBody,
     ErrorDetail,
     ErrorCode
@@ -655,6 +723,11 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
+    workloads::add_paths(account_paths()).build()
+}
+
+/// The paths of sessions, accounts, users and rakitrad itself.
+fn account_paths() -> PathsBuilder {
     let health = operation(
         "health",
         "Whether rakitrad is serving and its database can be read",
@@ -735,7 +808,6 @@ fn paths() -> utoipa::openapi::Paths {
                 .operation(HttpMethod::Delete, revoke_sessions())
                 .build(),
         )
-        .build()
 }
 
 /// `/v1/users`: list users and create one.
@@ -1168,7 +1240,7 @@ mod tests {
     use super::*;
 
     /// The document as JSON, the form clients read.
-    fn document() -> Value {
+    pub(crate) fn document() -> Value {
         serde_json::to_value(openapi()).unwrap()
     }
 
@@ -1177,7 +1249,7 @@ mod tests {
     }
 
     /// The property names of an object schema, and the required ones.
-    fn properties(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    pub(crate) fn properties(name: &str) -> (BTreeSet<String>, BTreeSet<String>) {
         let schema = schema(name);
         let names = schema["properties"]
             .as_object()
@@ -1327,6 +1399,12 @@ mod tests {
                     "last_owner",
                     "the last owner stays, or nobody could sign in"
                 ),
+                (409, "name_taken", "that name is taken"),
+                (
+                    409,
+                    "in_use",
+                    "something still belongs to it; delete that first"
+                ),
                 (
                     413,
                     "payload_too_large",
@@ -1357,6 +1435,21 @@ mod tests {
                     422,
                     "username_invalid",
                     "a username is 1 to 32 lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; root and rakitrad are kept"
+                ),
+                (
+                    422,
+                    "name_invalid",
+                    "a name is lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; at most 29 characters for an app, 63 for the rest"
+                ),
+                (
+                    422,
+                    "memory_invalid",
+                    "a memory limit is a whole number followed by K, M or G, from 16M to 1024G"
+                ),
+                (
+                    422,
+                    "cpu_invalid",
+                    "a CPU limit is a whole number of percent of one core, from 1% to 10000%"
                 ),
                 (
                     429,
@@ -1442,7 +1535,7 @@ mod tests {
             .collect()
     }
 
-    fn set(names: &[&str]) -> BTreeSet<String> {
+    pub(crate) fn set(names: &[&str]) -> BTreeSet<String> {
         names.iter().map(|&name| name.to_owned()).collect()
     }
 
@@ -1458,7 +1551,14 @@ mod tests {
                 (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
                 (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
                 (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
+                (APP_PATH.to_owned(), set(&["get", "delete"])),
+                (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
+                (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
                 (HEALTH_PATH.to_owned(), set(&["get"])),
+                (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
+                (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
+                (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
+                (SERVERS_PATH.to_owned(), set(&["get"])),
                 (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
                 (REAUTH_PATH.to_owned(), set(&["post"])),
                 (USERS_PATH.to_owned(), set(&["get", "post"])),
@@ -1558,7 +1658,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (11, 5));
+        assert_eq!((signed, by_root), (24, 5));
     }
 
     #[test]
@@ -1568,6 +1668,16 @@ mod tests {
         for (path, method) in [
             (ACCOUNT_SESSION_PATH, "delete"),
             (USER_PATH, "delete"),
+            (PROJECT_PATH, "get"),
+            (PROJECT_PATH, "delete"),
+            (PROJECT_ENVIRONMENTS_PATH, "get"),
+            (PROJECT_ENVIRONMENTS_PATH, "post"),
+            (ENVIRONMENT_PATH, "get"),
+            (ENVIRONMENT_PATH, "delete"),
+            (ENVIRONMENT_APPS_PATH, "get"),
+            (ENVIRONMENT_APPS_PATH, "post"),
+            (APP_PATH, "get"),
+            (APP_PATH, "delete"),
             (USER_PASSWORD_PATH, "put"),
             (USER_SECOND_FACTOR_PATH, "delete"),
             (USER_SESSIONS_PATH, "delete"),
@@ -1640,6 +1750,9 @@ mod tests {
             (TOTP_PATH, "put", "TotpConfirmation"),
             (USERS_PATH, "post", "NewUserRequest"),
             (USER_PASSWORD_PATH, "put", "NewPasswordRequest"),
+            (PROJECTS_PATH, "post", "NewProjectRequest"),
+            (PROJECT_ENVIRONMENTS_PATH, "post", "NewEnvironmentRequest"),
+            (ENVIRONMENT_APPS_PATH, "post", "NewAppRequest"),
         ] {
             assert_eq!(
                 body(path, method)["content"][JSON]["schema"]["$ref"],
