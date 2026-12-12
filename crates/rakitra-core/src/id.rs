@@ -175,6 +175,11 @@ define_id! {
     ReleaseId
 }
 
+define_id! {
+    /// Identifies a deployment: one attempt to make a release live.
+    DeploymentId
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -243,6 +248,7 @@ mod tests {
         check::<UserId>("UserId");
         check::<SessionId>("SessionId");
         check::<ReleaseId>("ReleaseId");
+        check::<DeploymentId>("DeploymentId");
         // Each kind is its own type; generating one of each also works.
         let ids = [
             ServerId::generate().to_string(),

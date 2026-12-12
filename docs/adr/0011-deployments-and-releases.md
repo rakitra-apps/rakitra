@@ -126,3 +126,20 @@ queued → building → starting → switching → live
   - Pemulihan dites untuk setiap state dengan failpoint di setiap langkah, termasuk tepat sebelum dan sesudah transaksi switch.
   - Property test alokasi port: tidak pernah ada port ganda, dan selalu port terkecil yang bebas.
   - Test sistem di VM untuk instance sungguhan menyusul bersama 3.4/3.5, saat sudah ada rilis untuk dijalankan.
+
+## Amandemen 3.3a
+
+Perjelasan saat implementasi, tanpa mengubah keputusan:
+
+- Argumen start disimpan di tabel `release_args` (satu baris per argumen), bukan sebagai array JSON. `rakitra-db` tidak memakai parser JSON, dan setiap argumen jadi bisa diberi `CHECK` sendiri.
+- `instances` memakai `port` sebagai kunci, tanpa kolom `id`: port sudah unik di seluruh server dan menamai unit-nya.
+- Kolom `actor` di `deployments` mengikuti aturan teks audit (1–256 byte). Bagian aturan yang bisa ditulis di SQL dicek `CHECK`, sisanya oleh `Actor::new`.
+- Di 3.3, transaksi switch membawa deployment langsung dari `starting` ke `live`. State `switching` disediakan untuk 5.6, saat proxy pindah upstream di antara dua langkah itu.
+- Langkah sesudah transaksi switch (mengganti `current`, menghentikan instance lama, menghapus direktori rilis yang dipangkas) dikerjakan mesin deploy, lalu sekali lagi oleh pemulihan saat start, yang menyamakan disk dan systemd dengan database.
+- Menghapus app (yang tidak punya instance dan deployment yang belum selesai lagi) ikut menghapus deployment dan rilisnya di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Direktori rilisnya dihapus oleh pemulihan saat start.
+- Rollback hanya boleh ke rilis yang pernah live. Rilis yang belum pernah live hanya milik deployment build yang membuatnya, dan ikut dihapus bila deployment itu gagal.
+- `live_at` berisi saat terakhir rilis itu live, sehingga rilis hasil rollback dihitung sebagai yang paling baru. Retensi menyimpan 5 rilis di luar rilis yang dipakai instance, dan tidak menghapus rilis yang dirujuk deployment yang belum selesai.
+- Build yang selesai menyimpan rilisnya lewat `release_built`, di transaksi yang sama dengan pencatatan rilis itu di deployment, lalu membawa deployment dari `building` ke `starting`. Hanya rollback yang menyebut rilis saat masuk antrean.
+- Deployment di `switching` tidak digagalkan oleh pemulihan 3.3: state itu baru dipakai di 5.6, yang menentukan pemulihannya karena proxy mungkin sudah pindah ke instance `next`.
+- Entri audit `deployment.live` menyebut rilisnya, dan `deployment.fail` menyebut alasannya, karena baris deployment ikut terhapus bersama app-nya.
+
