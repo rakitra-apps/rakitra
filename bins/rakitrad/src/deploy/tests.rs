@@ -938,3 +938,45 @@ async fn a_cleanup_that_fails_keeps_the_name_for_the_next_try() {
 fn a_detached_handle_wakes_nobody() {
     Deploys::detached().wake();
 }
+
+#[tokio::test]
+async fn a_cleanup_removes_only_its_apps_units_and_needs_all_of_them_gone() {
+    let f = fixture().await;
+    let units = f.dir.path().join("units");
+    for name in [
+        "rakitra-web--20001.service",
+        "rakitra-web--20002.service",
+        "rakitra-shop--20003.service",
+    ] {
+        fs::write(units.join(name), "").unwrap();
+    }
+    f.db().delete_app(&owner(), f.app.id).await.unwrap();
+    // The first of web's two units cannot be removed; the second can.
+    f.driver().failing.lock().unwrap().push("remove");
+
+    assert!(!f.deployer.clean_up().await);
+
+    let calls = f.driver().calls();
+    assert!(calls.contains(&"remove web 20001".to_owned()), "{calls:?}");
+    assert!(calls.contains(&"remove web 20002".to_owned()), "{calls:?}");
+    assert!(!calls.iter().any(|c| c.contains("shop")), "{calls:?}");
+    assert_eq!(
+        f.db().app_cleanups().await.unwrap(),
+        std::slice::from_ref(&f.app.name)
+    );
+}
+
+#[tokio::test]
+async fn a_staged_env_file_that_cannot_go_keeps_the_cleanup() {
+    let f = fixture().await;
+    f.db().delete_app(&owner(), f.app.id).await.unwrap();
+    // A directory where the env file would be cannot be removed as a file.
+    fs::create_dir_all(f.dir.path().join("staging/web.env")).unwrap();
+
+    assert!(!f.deployer.clean_up().await);
+
+    assert_eq!(
+        f.db().app_cleanups().await.unwrap(),
+        std::slice::from_ref(&f.app.name)
+    );
+}
