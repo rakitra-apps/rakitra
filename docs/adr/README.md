@@ -33,3 +33,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0007](0007-audit-retention.md) | Retensi `audit_log` dan backup pra-migrasi | Diterima |
 | [0008](0008-secret-encryption.md) | Enkripsi secret: format, master key, dan rotasi | Diterima |
 | [0009](0009-api-authentication.md) | Autentikasi dan otorisasi API `rakitrad` | Diterima |
+| [0010](0010-native-runtime-systemd.md) | Runtime native di systemd: operasi helper, unit, dan tata letak file | Diterima |
