@@ -152,7 +152,12 @@ async fn a_missing_toolchain_or_source_runs_nothing() {
     );
 
     let fixture = ready();
-    let source = fixture.system.paths.apps.join("web/sources").join(DEPLOYMENT);
+    let source = fixture
+        .system
+        .paths
+        .apps
+        .join("web/sources")
+        .join(DEPLOYMENT);
     std::fs::remove_dir(&source).unwrap();
     assert_eq!(
         build(&fixture, vec![BuildStep::NpmCi]).await,
