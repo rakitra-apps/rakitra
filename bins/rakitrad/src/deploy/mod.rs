@@ -744,15 +744,29 @@ impl Deployer {
     }
 
     /// Removes the sources of an app that no queued deployment builds.
-    async fn recover_sources(&self, name: &AppName, queued: &BTreeSet<DeploymentId>) {
+    ///
+    /// The queue is read after the sources are listed: a deployment is
+    /// queued before its source is written, and nothing is taken from the
+    /// queue during recovery, so a source listed here whose deployment is
+    /// not queued then is never built.
+    async fn recover_sources(&self, name: &AppName) {
         let app = name.clone();
         let sources = match on_disk(&self.layout, move |layout| layout.sources(&app)).await {
+            Ok(sources) if sources.is_empty() => return,
             Ok(sources) => sources,
             Err(error) => {
                 log_failure("listing sources", Err::<(), _>(error));
                 return;
             }
         };
+        let queued: BTreeSet<DeploymentId> =
+            match self.database.deployments_in(DeploymentState::Queued).await {
+                Ok(queued) => queued.into_iter().map(|d| d.id).collect(),
+                Err(error) => {
+                    warn!(app = %name, %error, "reading the deployment queue failed; sources stay");
+                    return;
+                }
+            };
         for deployment in sources.into_iter().filter(|id| !queued.contains(id)) {
             info!(app = %name, %deployment, "removing a source no queued deployment builds");
             self.remove_source(name, deployment).await;
@@ -828,15 +842,6 @@ impl Deployer {
                 return;
             }
         };
-        // Sources stay when the queue cannot be read: one may be queued.
-        let queued: Option<BTreeSet<DeploymentId>> =
-            match self.database.deployments_in(DeploymentState::Queued).await {
-                Ok(queued) => Some(queued.into_iter().map(|d| d.id).collect()),
-                Err(error) => {
-                    warn!(%error, "reading the deployment queue failed; sources stay");
-                    None
-                }
-            };
         for name in on_disk_apps {
             let Some(known) = apps.get(&name) else {
                 warn!(app = %name, "leaving the directory of an app this database does not know");
@@ -845,9 +850,7 @@ impl Deployer {
             if let Some(live) = known.live {
                 self.point_current(&name, live).await;
             }
-            if let Some(queued) = &queued {
-                self.recover_sources(&name, queued).await;
-            }
+            self.recover_sources(&name).await;
             match self.stray_releases(&name, known).await {
                 Ok(strays) => self.remove_releases(&name, strays).await,
                 Err(error) => {

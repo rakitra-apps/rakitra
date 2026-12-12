@@ -1382,3 +1382,15 @@ fn a_build_plan_becomes_the_helpers_request() {
     let none = build_spec(&"web".parse().unwrap(), deployment, node(), &[]);
     assert_eq!(none.unwrap_err(), "the steps: a build has 1 to 8 steps");
 }
+
+#[tokio::test]
+async fn sources_stay_when_the_queue_cannot_be_read() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, NODE_APP);
+    f.db().clone().close().await.unwrap();
+
+    f.deployer.recover_sources(&f.app.name).await;
+
+    assert!(f.source_dir(&deployment).exists());
+}
