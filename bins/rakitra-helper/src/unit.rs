@@ -306,7 +306,7 @@ mod tests {
             app: app(),
             port: port(),
             release: RELEASE.parse().unwrap(),
-            program: Program::Toolchain("node@22/bin/node".parse().unwrap()),
+            program: Program::Toolchain("node@22.0.0/bin/node".parse().unwrap()),
             args: args(&["server.js", "--name=a b"]),
             memory: Some("256M".parse().unwrap()),
             cpu: Some("50%".parse().unwrap()),
@@ -382,10 +382,10 @@ After=network.target
 Type=simple
 User=rk-web
 Group=rk-web
-ExecStart=\"/srv/rakitra/toolchains/node@22/bin/node\" \"server.js\" \"--name=a b\"
+ExecStart=\"/srv/rakitra/toolchains/node@22.0.0/bin/node\" \"server.js\" \"--name=a b\"
 WorkingDirectory=/srv/rakitra/apps/web/releases/{RELEASE}
 Environment=PORT=20001
-Environment=PATH=/srv/rakitra/toolchains/node@22/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/srv/rakitra/toolchains/node@22.0.0/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/rakitra/env/web.env
 StateDirectory=rakitra-apps/web
 StateDirectoryMode=0700

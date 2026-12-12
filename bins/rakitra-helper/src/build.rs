@@ -10,20 +10,24 @@
 //!
 //! The steps, in order:
 //!
-//! 1. the helper removes `<cache>/work`, the previous build's tree, with
+//! 1. the helper stops every build unit still running: with the build slot
+//!    held, any such unit was left behind, by a helper that stopped during
+//!    a build or by a step that outlived its limit;
+//! 2. the helper removes `<cache>/work`, the previous build's tree, with
 //!    `remove_dir_all`, which never follows a symlink: the app's user could
 //!    not remove a directory it had made read-only, and nothing of the app
-//!    runs while the helper holds the build slot;
-//! 2. `cp -R <source> <cache>/work`, a copy of the source `rakitrad` put in
+//!    runs any more;
+//! 3. `cp -R <source> <cache>/work`, a copy of the source `rakitrad` put in
 //!    `/srv/rakitra/apps/<app>/sources/<release>`, made by the app's user so
 //!    that nothing the source holds is ever copied as root;
-//! 3. the build's own steps, in `<cache>/work`, with the toolchain's `bin`
+//! 4. the build's own steps, in `<cache>/work`, with the toolchain's `bin`
 //!    first in `PATH`.
 //!
 //! One build runs at a time on the whole server (ADR 0012). Another one
 //! asked for meanwhile is refused as `in_use`, so a build that `rakitrad`
 //! gave up on (it restarted, say) never shares its tree with the next, and
 //! builds never take more than one of the helper's connection slots.
+//! Removing an app's data holds the same slot.
 //!
 //! Each command line is fixed here; from `rakitrad` come only typed names.
 //! `rakitrad` copies the result into the release afterwards (step 3.4c).
@@ -36,7 +40,7 @@ use rakitra_core::AppName;
 use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, BuildStep, HelperFailure};
 use tokio::time::Instant;
 
-use crate::runner::{CP, RunError, Runner, SYSTEMD_RUN, SystemCommand};
+use crate::runner::{CP, RunError, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
 use crate::unit::{SANDBOX, SYSTEM_PATH};
 use crate::users;
@@ -58,17 +62,41 @@ const GRACE: Duration = Duration::from_secs(60);
 /// kills it: well inside [`GRACE`].
 const STOP_TIMEOUT_SEC: u32 = 15;
 
-/// The one build slot, held for as long as a build runs.
-struct Slot<'a>(&'a AtomicBool);
+/// Every build unit, whatever its app.
+const ALL_BUILDS: &str = "rakitra-build-*.service";
+
+/// The one build slot, held for as long as a build runs, or an app's build
+/// directory is removed.
+pub(crate) struct Slot<'a>(&'a AtomicBool);
 
 impl<'a> Slot<'a> {
-    /// Takes the slot, or `None` while another build holds it.
-    fn take(building: &'a AtomicBool) -> Option<Self> {
+    /// Takes the slot, or refuses with `in_use` while it is held: `what`
+    /// says what must wait.
+    pub(crate) fn take(building: &'a AtomicBool, what: &str) -> Result<Self, Failure> {
         building
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .ok()
             .map(|_| Self(building))
+            .map_err(|_| {
+                Failure::new(
+                    HelperFailure::InUse,
+                    format!("a build is running; {what} must wait"),
+                )
+            })
     }
+}
+
+/// Stops every build unit still running. Called with the slot held, so each
+/// one was left behind and nothing waits for it.
+pub(crate) async fn stop_builds<R: Runner>(
+    system: &System<R>,
+    _slot: &Slot<'_>,
+) -> Result<(), Failure> {
+    let command = SystemCommand::new(SYSTEMCTL, ["stop", "--no-ask-password", "--", ALL_BUILDS]);
+    system
+        .runner
+        .run(&command)
+        .await
+        .map_err(|error| Failure::run("stopping the builds left behind", &error))
 }
 
 impl Drop for Slot<'_> {
@@ -209,21 +237,6 @@ async fn is_dir(path: &Path) -> Result<bool, Failure> {
 
 /// Runs the build `spec` to the end, or to its first failing step.
 pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &BuildSpec) -> Result<(), Failure> {
-    let Some(_slot) = Slot::take(&system.building) else {
-        return Err(Failure::new(
-            HelperFailure::InUse,
-            format!("another build is running; {} must wait", spec.app),
-        ));
-    };
-    run_within(system, spec, BUILD_TIME_LIMIT).await
-}
-
-/// [`run`], with `total` for the whole build.
-async fn run_within<R: Runner>(
-    system: &System<R>,
-    spec: &BuildSpec,
-    total: Duration,
-) -> Result<(), Failure> {
     users::require_ours(system, &spec.app).await?;
     let paths = &system.paths;
     let toolchain = paths.toolchains.join(spec.toolchain.as_str());
@@ -244,27 +257,48 @@ async fn run_within<R: Runner>(
             format!("the source {} is not a directory", source.display()),
         ));
     }
+    let slot = Slot::take(&system.building, &format!("the build of {}", spec.app))?;
+    run_within(system, spec, &slot, BUILD_TIME_LIMIT).await
+}
+
+/// The time left of `total` since `start`, or a build failure once none is.
+fn time_left(total: Duration, start: Instant) -> Result<Duration, Failure> {
+    let left = total.saturating_sub(start.elapsed());
+    if left.is_zero() {
+        return Err(Failure::new(
+            HelperFailure::BuildFailed,
+            "the build ran out of time",
+        ));
+    }
+    Ok(left)
+}
+
+/// [`run`] once the slot is held, with `total` for the whole build,
+/// removing the previous tree included.
+async fn run_within<R: Runner>(
+    system: &System<R>,
+    spec: &BuildSpec,
+    slot: &Slot<'_>,
+    total: Duration,
+) -> Result<(), Failure> {
+    let start = Instant::now();
+    stop_builds(system, slot).await?;
+    let paths = &system.paths;
     let work = paths.build_cache.join(spec.app.as_str()).join("work");
-    blocking(move || match std::fs::remove_dir_all(&work) {
+    let remove = blocking(move || match std::fs::remove_dir_all(&work) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(Failure::io("removing the previous build", &work, &error)),
-    })
-    .await?;
+    });
+    tokio::time::timeout(time_left(total, start)?, remove)
+        .await
+        .map_err(|_| Failure::run("removing the previous build", &RunError::TimedOut))??;
     let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
-    let start = Instant::now();
     let stages = [Stage::Copy]
         .into_iter()
         .chain(spec.steps.as_slice().iter().map(Stage::Step));
     for stage in stages {
-        let left = total.saturating_sub(start.elapsed());
-        if left.is_zero() {
-            return Err(Failure::new(
-                HelperFailure::BuildFailed,
-                "the build ran out of time",
-            ));
-        }
-        let command = command(paths, spec, stage, left, cpus);
+        let command = command(paths, spec, stage, time_left(total, start)?, cpus);
         if let Err(error) = system.runner.run(&command).await {
             return Err(match (stage, &error) {
                 // A step that ran and failed, or that systemd stopped at its
@@ -275,6 +309,7 @@ async fn run_within<R: Runner>(
                 ),
                 // Copying the source, a systemd-run that cannot start, or
                 // one that outlived the step's limit: the host's problem.
+                // A unit left running is stopped before the next build.
                 (Stage::Copy, _) => Failure::run("copying the source", &error),
                 (Stage::Step(_), RunError::Spawn(_) | RunError::TimedOut) => {
                     Failure::run("running a build step", &error)

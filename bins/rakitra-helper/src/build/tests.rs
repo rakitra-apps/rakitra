@@ -4,6 +4,7 @@ use super::*;
 use crate::system::tests::{Fixture, app};
 
 const RELEASE: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
+const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service";
 const OURS: &str = "rk-web:x:998:998:rakitra app web:/nonexistent:/usr/sbin/nologin\n";
 
 fn spec(steps: Vec<BuildStep>) -> BuildSpec {
@@ -41,10 +42,18 @@ fn failed(reason: HelperFailure) -> HelperResponse {
     HelperResponse::Failed { reason }
 }
 
-/// What ran after `--`: the step's own command line.
-fn steps_run(fixture: &Fixture) -> Vec<String> {
+/// The `systemd-run` lines that ran.
+fn units_run(fixture: &Fixture) -> Vec<String> {
     fixture
         .ran()
+        .into_iter()
+        .filter(|line| line.starts_with("/usr/bin/systemd-run "))
+        .collect()
+}
+
+/// What ran after `--` in each unit: the step's own command line.
+fn steps_run(fixture: &Fixture) -> Vec<String> {
+    units_run(fixture)
         .iter()
         .map(|line| line.split(" -- ").skip(1).collect::<Vec<_>>().join(" -- "))
         .collect()
@@ -76,7 +85,10 @@ async fn a_build_cleans_copies_and_runs_its_steps_as_the_app_user() {
             format!("{npm} run build"),
         ]
     );
-    for line in fixture.ran() {
+    let ran = fixture.ran();
+    assert_eq!(ran[0], STOP);
+    assert_eq!(ran.len(), 4);
+    for line in &ran[1..] {
         assert!(
             line.starts_with("/usr/bin/systemd-run --quiet --wait --collect"),
             "{line}"
@@ -176,7 +188,7 @@ async fn a_failing_step_is_a_build_failure_and_stops_the_build() {
         build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
         failed(HelperFailure::BuildFailed)
     );
-    assert_eq!(fixture.ran().len(), 2);
+    assert_eq!(units_run(&fixture).len(), 2);
 }
 
 #[tokio::test]
@@ -202,7 +214,7 @@ async fn failing_to_prepare_the_tree_is_the_helpers_failure() {
         build(&fixture, vec![BuildStep::NpmCi]).await,
         failed(HelperFailure::CommandFailed)
     );
-    assert_eq!(fixture.ran().len(), 1);
+    assert_eq!(units_run(&fixture).len(), 1);
 
     let fixture = ready();
     fixture.runner().fail_next("/bin/cp", None);
@@ -240,7 +252,27 @@ async fn a_previous_tree_that_cannot_be_removed_runs_nothing() {
         build(&fixture, vec![BuildStep::NpmCi]).await,
         failed(HelperFailure::Io)
     );
-    assert_eq!(fixture.ran(), Vec::<String>::new());
+    assert_eq!(fixture.ran(), [STOP]);
+}
+
+#[tokio::test]
+async fn builds_left_behind_are_stopped_before_the_tree_is_touched() {
+    let fixture = ready();
+    let work = fixture.system.paths.build_cache.join("web/work");
+    std::fs::create_dir_all(&work).unwrap();
+    fixture.runner().fail_next(" stop ", Some(1));
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::CommandFailed)
+    );
+    assert_eq!(fixture.ran(), [STOP]);
+    assert!(work.exists());
+    assert!(
+        !fixture
+            .system
+            .building
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
 }
 
 #[tokio::test]
@@ -287,9 +319,13 @@ async fn one_build_runs_at_a_time() {
 #[tokio::test]
 async fn a_build_out_of_time_stops_before_its_next_step() {
     let fixture = ready();
+    let work = fixture.system.paths.build_cache.join("web/work");
+    std::fs::create_dir_all(&work).unwrap();
+    let slot = Slot::take(&fixture.system.building, "a test").unwrap();
     let result = run_within(
         &fixture.system,
         &spec(vec![BuildStep::NpmCi]),
+        &slot,
         Duration::ZERO,
     )
     .await;
@@ -300,7 +336,32 @@ async fn a_build_out_of_time_stops_before_its_next_step() {
             ..
         })
     ));
-    assert_eq!(fixture.ran(), Vec::<String>::new());
+    assert_eq!(fixture.ran(), [STOP]);
+    assert!(work.exists());
+}
+
+#[test]
+fn the_time_left_counts_from_the_start() {
+    let start = Instant::now();
+    let left = time_left(Duration::from_secs(3600), start).unwrap();
+    assert!(left > Duration::from_secs(3500) && left <= Duration::from_secs(3600));
+    let error = time_left(Duration::ZERO, start).unwrap_err();
+    assert_eq!(error.reason, HelperFailure::BuildFailed);
+    assert_eq!(error.detail, "the build ran out of time");
+}
+
+#[test]
+fn the_slot_is_refused_while_held_and_free_once_dropped() {
+    let building = AtomicBool::new(false);
+    let slot = Slot::take(&building, "x").unwrap();
+    let error = Slot::take(&building, "the build of web").err().unwrap();
+    assert_eq!(error.reason, HelperFailure::InUse);
+    assert_eq!(
+        error.detail,
+        "a build is running; the build of web must wait"
+    );
+    drop(slot);
+    assert!(Slot::take(&building, "x").is_ok());
 }
 
 #[test]

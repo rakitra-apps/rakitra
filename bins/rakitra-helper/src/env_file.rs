@@ -22,7 +22,7 @@ use crate::runner::Runner;
 use crate::system::{
     Failure, System, blocking, remove_if_present, remove_temporaries, replace_file,
 };
-use crate::unit;
+use crate::{build, unit};
 
 /// The name of an app's env file, in staging and installed.
 fn file_name(app: &AppName) -> String {
@@ -109,6 +109,9 @@ pub(crate) async fn remove_app_data<R: Runner>(
             format!("app {app} still has a unit"),
         ));
     }
+    // No build may write into the build directory while it goes.
+    let slot = build::Slot::take(&system.building, &format!("removing app {app}"))?;
+    build::stop_builds(system, &slot).await?;
     let data = system.paths.app_data.join(app.as_str());
     let build = system.paths.build_cache.join(app.as_str());
     let env_dir = system.paths.env.clone();
@@ -359,6 +362,44 @@ mod tests {
         assert!(other.exists());
         assert!(!build.exists());
         assert!(other_build.exists());
+        assert_eq!(
+            fixture.ran(),
+            ["/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service"]
+        );
+        assert!(
+            !fixture
+                .system
+                .building
+                .load(std::sync::atomic::Ordering::Acquire)
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_removed_while_a_build_runs_or_cannot_be_stopped() {
+        let fixture = Fixture::new();
+        let build = fixture.system.paths.build_cache.join("web/work");
+        std::fs::create_dir_all(&build).unwrap();
+        fixture
+            .system
+            .building
+            .store(true, std::sync::atomic::Ordering::Release);
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+        assert_eq!(response, failed(HelperFailure::InUse));
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+        assert!(build.exists());
+
+        fixture
+            .system
+            .building
+            .store(false, std::sync::atomic::Ordering::Release);
+        fixture.runner().fail_next(" stop ", Some(1));
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        assert!(build.exists());
     }
 
     #[tokio::test]
