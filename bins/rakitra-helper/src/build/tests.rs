@@ -170,6 +170,8 @@ async fn a_missing_toolchain_or_source_runs_nothing() {
     let blocked = fixture.system.paths.toolchains.join("node@24.24.0");
     std::fs::remove_dir(&blocked).unwrap();
     std::fs::write(fixture.system.paths.toolchains.join("file"), "").unwrap();
+    // Only what is not there is "not a directory"; any other error is one.
+    assert!(!is_dir(&blocked).await.unwrap());
     let error = is_dir(&fixture.system.paths.toolchains.join("file/x")).await;
     assert!(matches!(
         error,
