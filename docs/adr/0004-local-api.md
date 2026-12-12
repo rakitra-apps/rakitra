@@ -147,3 +147,8 @@ Endpoint domain dan env var (langkah 2.5e) menambah aturan berikut:
 - Path env var memakai dua parameter, `{id}` app dan `{name}` env var. Nama yang tidak sesuai aturan tidak menunjuk apa pun (`404`), kecuali saat di-set (`422 env_name_invalid`).
 - Nilai env var hanya keluar dari `GET /v1/apps/{id}/env/{name}`, yang butuh mode sudo dan dicatat di log audit. Daftar env var tidak pernah memuat nilai.
 - `HEAD` ke path itu dijawab `405 method_not_allowed` dengan `Allow: GET, PUT, DELETE`, bukan seperti `GET` tanpa body, supaya tidak ada nilai yang dibuka dan dicatat tanpa pernah ditampilkan. Sesi tetap diperiksa lebih dulu, jadi tanpa sesi jawabannya `401` seperti method lain.
+
+## Amandemen 2.5f
+
+- `GET /v1/audit` membaca log audit per halaman, dari yang terlama, dengan parameter query `after` (seq, default 0) dan `limit` (1–1000, default 100). Query yang memuat apa pun selain keduanya, masing-masing paling banyak sekali, dipisah satu `&`, dan berupa angka desimal polos dalam rentang, dijawab `400 bad_request`. Query kosong (`?` saja) berarti nilai default.
+- Matriks otorisasi berjalan sejak 2.5f ([tabel](../api/authorization.md)). Schemathesis belum dipasang, karena memerlukan alat baru di toolchain yang butuh persetujuan owner.
