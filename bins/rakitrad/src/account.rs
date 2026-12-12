@@ -236,7 +236,7 @@ pub async fn set_password(
 }
 
 /// Makes a new TOTP secret for `own`'s user, to confirm from `own` before
-/// it is forgotten ([`Enrollments::hold`]): its `otpauth://` URI, shown
+/// it is forgotten (see [`Enrollments`]): its `otpauth://` URI, shown
 /// once, and when it is forgotten.
 ///
 /// # Errors
