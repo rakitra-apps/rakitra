@@ -363,7 +363,10 @@ pub(crate) mod tests {
     /// The real routes, behind `settings`.
     pub(crate) fn start(settings: Settings, request_timeout: Duration) -> Running {
         start_with(settings, |database| {
-            crate::api::router(database, request_timeout)
+            crate::api::router(
+                crate::api::App::with_test_key(database).unwrap(),
+                request_timeout,
+            )
         })
     }
 
@@ -494,7 +497,7 @@ pub(crate) mod tests {
         let peer = Peer::of(&server).unwrap();
         let serving = tokio::spawn(connection(
             server,
-            crate::api::router(database, PATIENCE),
+            crate::api::router(crate::api::App::with_test_key(database).unwrap(), PATIENCE),
             peer,
             deadlines,
             stopping,

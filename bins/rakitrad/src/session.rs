@@ -32,7 +32,7 @@ pub const SUDO_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 /// The session cookie's name. `__Host-` makes the browser keep it only
 /// when it was set over HTTPS, for `/`, and without a `Domain`.
-pub const SESSION_COOKIE: &str = "__Host-rakitra-session";
+pub use rakitra_api::SESSION_COOKIE;
 
 /// The header that carries the CSRF token.
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -185,6 +185,12 @@ fn cookie(headers: &HeaderMap) -> Result<Option<SecretString>, AuthError> {
         }
     }
     Ok(found)
+}
+
+/// Whether `headers` carry the session cookie, whatever its value.
+#[must_use]
+pub fn carries_cookie(headers: &HeaderMap) -> bool {
+    !matches!(cookie(headers), Ok(None))
 }
 
 /// `bytes` as a secret. A token is ASCII, so anything else becomes text no
@@ -567,6 +573,22 @@ mod tests {
                 idle_timeout_ms: IDLE_TIMEOUT_MS
             }
         );
+    }
+
+    #[test]
+    fn a_session_cookie_is_seen_whatever_its_value() {
+        let carries = |pairs: &[(&'static str, String)]| carries_cookie(&headers(pairs));
+
+        assert!(!carries(&[]));
+        assert!(!carries(&[("cookie", "theme=dark".to_owned())]));
+        assert!(!carries(&[("authorization", "Bearer rks1_x".to_owned())]));
+        assert!(carries(&[("cookie", format!("{SESSION_COOKIE}=junk"))]));
+        assert!(carries(&[("cookie", format!("{SESSION_COOKIE}="))]));
+        // Twice is ambiguous, and still a cookie to drop.
+        assert!(carries(&[(
+            "cookie",
+            format!("{SESSION_COOKIE}=a; {SESSION_COOKIE}=b")
+        )]));
     }
 
     #[test]

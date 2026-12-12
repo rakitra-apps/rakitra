@@ -5,10 +5,12 @@
 //! again at the next turn.
 
 use std::future::Future;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use rakitra_db::{AuditRetention, Database, DbError};
 use tracing::{info, warn};
+
+use crate::now_unix_ms;
 
 /// Time between two purges.
 pub(crate) const PERIOD: Duration = Duration::from_hours(24);
@@ -117,14 +119,6 @@ pub(crate) fn chain(error: &DbError) -> String {
         source = cause.source();
     }
     text
-}
-
-/// The current time in Unix milliseconds; 0 if the clock is before 1970.
-fn now_unix_ms() -> i64 {
-    let since = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO);
-    i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
 }
 
 #[cfg(test)]
