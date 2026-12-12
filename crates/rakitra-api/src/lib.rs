@@ -745,7 +745,10 @@ fn users_item() -> PathItem {
         "Every user, by username",
         ok("The users", "Users")
             .response("401", error(NO_SESSION))
-            .response("403", error(CSRF)),
+            .response(
+                "403",
+                error("forbidden for a role this build does not know"),
+            ),
     ));
     let create = emergency(with_body(
         operation(

@@ -819,7 +819,7 @@
             }
           },
           "403": {
-            "description": "The CSRF token is missing or wrong",
+            "description": "forbidden for a role this build does not know",
             "content": {
               "application/json": {
                 "schema": {
