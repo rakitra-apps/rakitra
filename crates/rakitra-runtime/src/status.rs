@@ -36,6 +36,9 @@ pub enum InstanceState {
     Failed,
     /// systemd knows no unit of this name.
     NotFound,
+    /// systemd could not load the unit, or it is masked
+    /// (`LoadState` such as `bad-setting`, `error` or `masked`).
+    Broken,
     /// A state this build does not know.
     Other,
 }
@@ -91,9 +94,8 @@ impl Default for Systemctl {
 
 impl Systemctl {
     /// Another program in `systemctl`'s place. For tests.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn at(program: PathBuf) -> Self {
+    #[cfg(test)]
+    pub(crate) const fn at(program: PathBuf) -> Self {
         Self { program }
     }
 
@@ -179,10 +181,9 @@ pub(crate) fn parse(text: &str) -> Result<InstanceStatus, StatusError> {
     if lines.next().is_some() {
         return Err(StatusError::Malformed("more lines than asked for"));
     }
-    let state = if load == "not-found" {
-        InstanceState::NotFound
-    } else {
-        match active {
+    let state = match load {
+        "not-found" => InstanceState::NotFound,
+        "loaded" => match active {
             "active" => InstanceState::Active,
             "activating" => InstanceState::Activating,
             "deactivating" => InstanceState::Deactivating,
@@ -190,7 +191,8 @@ pub(crate) fn parse(text: &str) -> Result<InstanceStatus, StatusError> {
             "inactive" => InstanceState::Inactive,
             "failed" => InstanceState::Failed,
             _ => InstanceState::Other,
-        }
+        },
+        _ => InstanceState::Broken,
     };
     Ok(InstanceStatus {
         state,
@@ -248,6 +250,14 @@ mod tests {
     fn an_unknown_unit_is_not_found_whatever_its_state() {
         let status = parse(&show("not-found", "inactive", "0", "0")).unwrap();
         assert_eq!(status.state, InstanceState::NotFound);
+    }
+
+    #[test]
+    fn a_unit_systemd_cannot_load_is_broken_whatever_its_state() {
+        for load in ["bad-setting", "error", "masked", "merged", ""] {
+            let status = parse(&show(load, "inactive", "0", "0")).unwrap();
+            assert_eq!(status.state, InstanceState::Broken, "{load}");
+        }
     }
 
     #[test]

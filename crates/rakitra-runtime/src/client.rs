@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use rakitra_core::RequestId;
-use rakitra_ipc::helper::{HelperRequest, HelperResponse, helper_answer_limits, helper_limits};
+use rakitra_ipc::helper::{
+    HELPER_FRAME_TIMEOUT, HelperRequest, HelperResponse, helper_answer_limits, helper_limits,
+};
 use rakitra_ipc::{Envelope, IpcError, receive, require_peer_uid, send};
 use tokio::net::UnixStream;
 
@@ -44,9 +46,8 @@ impl HelperClient {
 
     /// A client that expects the helper to run as `uid`. For tests, which
     /// cannot run a helper as root.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn expecting_uid(socket: PathBuf, uid: u32) -> Self {
+    #[cfg(test)]
+    pub(crate) const fn expecting_uid(socket: PathBuf, uid: u32) -> Self {
         Self {
             socket,
             helper_uid: uid,
@@ -58,23 +59,41 @@ impl HelperClient {
     ///
     /// # Errors
     ///
-    /// The socket cannot be reached, the peer is not the helper, or the
-    /// exchange fails (see [`IpcError`]).
-    pub async fn ask(&self, request: HelperRequest) -> Result<HelperResponse, IpcError> {
-        let mut stream = UnixStream::connect(&self.socket)
+    /// [`RuntimeError::Helper`] when the socket cannot be reached, the peer
+    /// is not the helper, or the exchange fails, and
+    /// [`RuntimeError::UnexpectedAnswer`] when the answer carries another
+    /// request's id.
+    pub async fn ask(&self, request: HelperRequest) -> Result<HelperResponse, RuntimeError> {
+        let id = RequestId::generate();
+        let answer = self
+            .exchange(id, request)
             .await
+            .map_err(RuntimeError::Helper)?;
+        if answer.id() != id {
+            return Err(RuntimeError::UnexpectedAnswer);
+        }
+        Ok(answer.into_body())
+    }
+
+    async fn exchange(
+        &self,
+        id: RequestId,
+        request: HelperRequest,
+    ) -> Result<Envelope<HelperResponse>, IpcError> {
+        let connect = UnixStream::connect(&self.socket);
+        let mut stream = tokio::time::timeout(HELPER_FRAME_TIMEOUT, connect)
+            .await
+            .map_err(|_| IpcError::Io(std::io::ErrorKind::TimedOut.into()))?
             .map_err(IpcError::Io)?;
         require_peer_uid(&stream, self.helper_uid)?;
-        let id = RequestId::generate();
         send(&mut stream, &Envelope::new(id, request), helper_limits()).await?;
-        let answer: Envelope<HelperResponse> = receive(&mut stream, helper_answer_limits()).await?;
-        Ok(answer.into_body())
+        receive(&mut stream, helper_answer_limits()).await
     }
 
     /// Sends a request that changes the system and turns the answer into a
     /// result.
     pub(crate) async fn carry_out(&self, request: HelperRequest) -> Result<(), RuntimeError> {
-        match self.ask(request).await.map_err(RuntimeError::Helper)? {
+        match self.ask(request).await? {
             HelperResponse::Done => Ok(()),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
             HelperResponse::Pong | HelperResponse::Version { .. } => {
@@ -169,7 +188,10 @@ pub(crate) mod tests {
         let error = client.ask(HelperRequest::Ping).await.unwrap_err();
 
         assert!(
-            matches!(error, IpcError::PeerNotAllowed { allowed: 0, .. }),
+            matches!(
+                error,
+                RuntimeError::Helper(IpcError::PeerNotAllowed { allowed: 0, .. })
+            ),
             "{error:?}"
         );
         assert_eq!(helper.asked(), []);
@@ -183,7 +205,32 @@ pub(crate) mod tests {
 
         let error = client.ask(HelperRequest::Ping).await.unwrap_err();
 
-        assert!(matches!(error, IpcError::Io(_)), "{error:?}");
+        assert!(
+            matches!(error, RuntimeError::Helper(IpcError::Io(_))),
+            "{error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_another_request_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let task = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _: Envelope<HelperRequest> = receive(&mut stream, helper_limits()).await.unwrap();
+            let other = Envelope::new(RequestId::generate(), HelperResponse::Done);
+            send(&mut stream, &other, helper_limits()).await.unwrap();
+        });
+        let client = HelperClient::expecting_uid(socket, own_uid());
+        let request = HelperRequest::CreateAppUser {
+            app: "web".parse().unwrap(),
+        };
+
+        let error = client.carry_out(request).await.unwrap_err();
+
+        assert!(matches!(error, RuntimeError::UnexpectedAnswer), "{error:?}");
+        task.await.unwrap();
     }
 
     #[tokio::test]
