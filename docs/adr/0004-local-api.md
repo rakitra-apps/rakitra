@@ -129,3 +129,11 @@ Endpoint user (langkah 2.5c) menambah aturan berikut:
 - Kode error baru: `username_taken` dan `last_owner` 409, `username_invalid` 422. Pesan `not_found` menjadi "there is no such path, or nothing at it", karena kini juga dipakai untuk id yang tidak ada.
 - `POST /v1/users` menjawab `201` dengan user baru di body.
 - Operasi jalur darurat (ADR 0009) mencantumkan persyaratan keamanan kosong di samping `bearer` dan `cookie` di dokumen OpenAPI: root di socket boleh memanggilnya tanpa sesi.
+
+## Amandemen 2.5d
+
+Endpoint project, environment, app, dan server (langkah 2.5d) menambah aturan berikut:
+
+- Kode error baru: `name_taken` dan `in_use` 409, serta `name_invalid`, `memory_invalid`, dan `cpu_invalid` 422.
+- Path koleksi di bawah induknya (`/v1/projects/{id}/environments`, `/v1/environments/{id}/apps`) dijawab `404 not_found` bila induknya tidak ada. Id di body yang tidak ada (`server_id`) juga dijawab `404`.
+- `POST` yang membuat sesuatu menjawab `201` dengan yang dibuat di body. `DELETE` menjawab `204`.

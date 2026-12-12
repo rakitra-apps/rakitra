@@ -69,6 +69,7 @@ ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserI
 - Setiap `CHECK` menuliskan aturan yang sama dengan tipe di `rakitra-core` ([aturan nama dan nilai](06-interfaces.md#aturan-nama-dan-nilai)): ID UUIDv7 kanonik, nama, hostname, batas memori, dan CPU. Jadi database tetap menolak nilai yang salah walaupun ada bug di Rust. Test mencoba nilai yang sama ke keduanya, termasuk lewat property test, dan memastikan jawabannya sama. Test dijalankan di koneksi writer yang sudah di-hardening, sehingga `CHECK` terbukti berjalan dengan `trusted_schema=OFF`.
 - `length(x) = length(CAST(x AS BLOB))` di `CHECK` berarti ASCII tanpa NUL: `length()` menghitung karakter sampai NUL pertama, sedangkan panjang blob menghitung setiap byte.
 - Penghapusan selalu `RESTRICT`: project yang masih punya environment, environment yang masih punya app, server yang masih menjalankan app, dan app yang masih punya domain (atau, sejak migrasi `0004`, env var) tidak bisa dihapus. Tidak ada yang terhapus berantai.
+- `rakitrad` mendaftarkan server tempat ia berjalan sebagai server `main` saat start pertama, sebelum socket dibuka, kalau belum ada server `main`. Pendaftaran itu dicatat di log audit sebagai `server.add` oleh `rakitrad` dari `start`. Tanpa baris itu, app tidak punya server untuk dijalankan.
 - Port app belum disimpan. Port milik instance yang sedang berjalan, dan ikut tabel deploy di langkah 3.3.
 - Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri ([rencana Fase 1](roadmap/fase-1.md#m1--domain-data-dan-crypto)).
 
