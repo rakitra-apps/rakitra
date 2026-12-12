@@ -303,7 +303,6 @@ mod tests {
     };
     use super::super::tests::assert_error;
     use super::*;
-    use crate::account::ENROLL_WINDOW_MS;
     use crate::login::tests::PASSWORD;
     use crate::server::tests::Answer;
 
@@ -370,6 +369,18 @@ mod tests {
         );
         assert_error(&again, ErrorCode::NotFound);
         assert_eq!(f.current(&[bearer(&first)]).await.status, 200);
+        // A bearer session revoking itself has no cookie to drop.
+        let itself = f
+            .send(
+                "DELETE",
+                &revoke_path(&session_id(&first)),
+                &[bearer(&first)],
+                None,
+            )
+            .await;
+        assert_eq!(itself.status, 204, "{itself:?}");
+        assert_eq!(itself.header("set-cookie"), None);
+        assert_error(&f.current(&[bearer(&first)]).await, ErrorCode::Unauthorized);
     }
 
     #[tokio::test]
@@ -528,10 +539,8 @@ mod tests {
             uri.starts_with("otpauth://totp/Rakitra:ops?secret="),
             "{uri}"
         );
-        assert_eq!(
-            started.json()["expires_at_unix_ms"],
-            59_000 + ENROLL_WINDOW_MS
-        );
+        // Ten minutes on, which is also when sudo mode ends.
+        assert_eq!(started.json()["expires_at_unix_ms"], 659_000);
         assert_error(&wrong, ErrorCode::CodeRejected);
         assert_eq!(confirmed.status, 200, "{confirmed:?}");
         let codes: Vec<String> = confirmed.json()["codes"]

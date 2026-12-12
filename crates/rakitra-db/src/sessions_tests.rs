@@ -1195,3 +1195,17 @@ async fn totp_and_its_recovery_codes_are_enrolled_together_or_not_at_all() {
     let stored = f.db.recovery_codes(f.user.id).await.unwrap();
     assert_eq!(stored[0].hash.as_bytes(), fresh[0].as_bytes());
 }
+
+#[test]
+fn a_kept_session_prints_its_id_but_not_its_clock() {
+    let id = SessionId::generate();
+    let keep = Keep {
+        session: id,
+        clock: std::sync::Arc::new(|| 1),
+    };
+
+    assert_eq!(
+        format!("{keep:?}"),
+        format!("Keep {{ session: {id:?}, .. }}")
+    );
+}
