@@ -1,0 +1,531 @@
+use std::fs;
+use std::io::Write as _;
+use std::os::unix::fs::MetadataExt;
+
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use tar::{Builder, Header};
+use tempfile::TempDir;
+
+use super::*;
+
+const OPTIONS: Extract = Extract {
+    max_bytes: 1024 * 1024,
+    max_entries: 100,
+    strip: 0,
+    symlinks: Symlinks::Inside,
+};
+
+/// An entry written byte by byte, so that the tests can write what
+/// `tar::Builder` would refuse to.
+struct Raw<'a> {
+    name: &'a [u8],
+    kind: EntryType,
+    mode: u32,
+    data: &'a [u8],
+    link: &'a [u8],
+}
+
+const fn raw(name: &[u8], kind: EntryType) -> Raw<'_> {
+    Raw {
+        name,
+        kind,
+        mode: 0o644,
+        data: b"",
+        link: b"",
+    }
+}
+
+fn gz(entries: &[Raw<'_>]) -> Vec<u8> {
+    let mut builder = Builder::new(Vec::new());
+    for entry in entries {
+        let mut header = Header::new_gnu();
+        let old = header.as_old_mut();
+        let name = old.name.get_mut(..entry.name.len()).expect("name too long");
+        name.copy_from_slice(entry.name);
+        let link = old
+            .linkname
+            .get_mut(..entry.link.len())
+            .expect("link too long");
+        link.copy_from_slice(entry.link);
+        header.set_entry_type(entry.kind);
+        header.set_mode(entry.mode);
+        header.set_size(u64::try_from(entry.data.len()).unwrap_or(0));
+        header.set_cksum();
+        builder.append(&header, entry.data).unwrap();
+    }
+    compress(&builder.into_inner().unwrap())
+}
+
+fn compress(tar: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(tar).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// One pax record: its length, counting the digits of the length itself.
+fn pax_record(key: &str, value: &str) -> Vec<u8> {
+    let record = format!(" {key}={value}\n");
+    let mut digits: usize = 1;
+    loop {
+        let total = digits.saturating_add(record.len());
+        if total.to_string().len() == digits {
+            return format!("{total}{record}").into_bytes();
+        }
+        digits = digits.saturating_add(1);
+    }
+}
+
+fn extract(archive: &[u8], options: &Extract) -> (TempDir, Result<Extracted, ArchiveError>) {
+    let dest = tempfile::tempdir().unwrap();
+    let result = extract_tar_gz(archive, dest.path(), options);
+    (dest, result)
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().mode() & 0o7777
+}
+
+#[test]
+fn files_directories_and_inside_symlinks_are_extracted_with_plain_modes() {
+    let archive = gz(&[
+        raw(b"node-v1/", EntryType::Directory),
+        raw(b"node-v1/bin/", EntryType::Directory),
+        Raw {
+            mode: 0o4755,
+            data: b"#!node",
+            ..raw(b"./node-v1/bin/node", EntryType::Regular)
+        },
+        Raw {
+            mode: 0o2666,
+            data: b"readme",
+            ..raw(b"node-v1/lib/deep/README", EntryType::Regular)
+        },
+        Raw {
+            link: b"../lib/deep/README",
+            ..raw(b"node-v1/bin/readme", EntryType::Symlink)
+        },
+        raw(b"node-v1/empty", EntryType::Continuous),
+    ]);
+    let (dest, result) = extract(
+        &archive,
+        &Extract {
+            strip: 1,
+            ..OPTIONS
+        },
+    );
+    let done = result.unwrap();
+    assert_eq!(
+        done,
+        Extracted {
+            entries: 6,
+            bytes: 12
+        }
+    );
+    let root = dest.path();
+    assert_eq!(
+        fs::read(root.join("bin/node")).ok().as_deref(),
+        Some(&b"#!node"[..])
+    );
+    assert_eq!(mode(&root.join("bin/node")), 0o755);
+    assert_eq!(mode(&root.join("lib/deep/README")), 0o644);
+    assert_eq!(mode(&root.join("lib/deep")), 0o755);
+    assert_eq!(mode(&root.join("bin")), 0o755);
+    assert_eq!(
+        fs::read(root.join("bin/readme")).ok().as_deref(),
+        Some(&b"readme"[..])
+    );
+    assert_eq!(fs::read(root.join("empty")).ok().as_deref(), Some(&b""[..]));
+    assert!(!root.join("node-v1").exists());
+}
+
+#[test]
+fn paths_that_are_not_plain_and_relative_are_refused() {
+    for name in [
+        &b"/etc/passwd"[..],
+        b"../escape",
+        b"a/../../escape",
+        b"a//b",
+        b"a/./b",
+        b"a\nb",
+        b"\xff\xfe",
+        b"",
+        b"./",
+    ] {
+        let archive = gz(&[Raw {
+            data: b"x",
+            ..raw(name, EntryType::Regular)
+        }]);
+        let (dest, result) = extract(&archive, &OPTIONS);
+        assert!(
+            matches!(result, Err(ArchiveError::BadPath)),
+            "{name:?}: {result:?}"
+        );
+        assert_eq!(fs::read_dir(dest.path()).map(Iterator::count).ok(), Some(0));
+    }
+}
+
+#[test]
+fn stripping_drops_the_top_directory_but_not_a_file_beside_it() {
+    let archive = gz(&[
+        raw(b"go/", EntryType::Directory),
+        raw(b"./", EntryType::Directory),
+    ]);
+    let (_dest, result) = extract(
+        &archive,
+        &Extract {
+            strip: 1,
+            ..OPTIONS
+        },
+    );
+    assert!(result.is_ok());
+    let archive = gz(&[raw(b"stray", EntryType::Regular)]);
+    let (_dest, result) = extract(
+        &archive,
+        &Extract {
+            strip: 1,
+            ..OPTIONS
+        },
+    );
+    assert!(matches!(result, Err(ArchiveError::BadPath)));
+    let archive = gz(&[raw(b"go/x", EntryType::Regular)]);
+    let (dest, result) = extract(
+        &archive,
+        &Extract {
+            strip: 2,
+            ..OPTIONS
+        },
+    );
+    assert!(matches!(result, Err(ArchiveError::BadPath)));
+    assert!(!dest.path().join("go").exists());
+}
+
+#[test]
+fn links_devices_and_fifos_are_refused() {
+    for (kind, what) in [
+        (EntryType::Link, "hard link"),
+        (EntryType::Char, "device"),
+        (EntryType::Block, "device"),
+        (EntryType::Fifo, "FIFO"),
+        (EntryType::GNUSparse, "sparse file"),
+        (EntryType::new(b'Z'), "entry of an unknown kind"),
+    ] {
+        let archive = gz(&[Raw {
+            link: b"target",
+            ..raw(b"x", kind)
+        }]);
+        let (_dest, result) = extract(&archive, &OPTIONS);
+        match result {
+            Err(error @ ArchiveError::Unsupported(found)) => {
+                assert_eq!(found, what);
+                assert!(error.to_string().contains(what));
+            }
+            other => panic!("{kind:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn symlinks_are_refused_or_kept_inside() {
+    let inside = gz(&[Raw {
+        link: b"target",
+        ..raw(b"link", EntryType::Symlink)
+    }]);
+    let (_dest, result) = extract(
+        &inside,
+        &Extract {
+            symlinks: Symlinks::Refuse,
+            ..OPTIONS
+        },
+    );
+    assert!(matches!(result, Err(ArchiveError::SymlinkRefused)));
+    for target in [&b"/etc"[..], b"../x", b"a/../../x", b"", b"\xff"] {
+        let archive = gz(&[Raw {
+            link: target,
+            ..raw(b"dir/link", EntryType::Symlink)
+        }]);
+        let (_dest, result) = extract(&archive, &OPTIONS);
+        let ok = target == b"../x";
+        assert_eq!(result.is_ok(), ok, "{target:?}: {result:?}");
+        if !ok {
+            assert!(matches!(result, Err(ArchiveError::SymlinkOutside)));
+        }
+    }
+}
+
+#[test]
+fn nothing_is_written_through_a_symlink() {
+    for second in [
+        Raw {
+            data: b"pwned",
+            ..raw(b"lib/passwd", EntryType::Regular)
+        },
+        raw(b"lib/sub/", EntryType::Directory),
+        raw(b"lib/", EntryType::Directory),
+        Raw {
+            data: b"over",
+            ..raw(b"lib", EntryType::Regular)
+        },
+    ] {
+        let archive = gz(&[
+            raw(b"real/", EntryType::Directory),
+            Raw {
+                link: b"real",
+                ..raw(b"lib", EntryType::Symlink)
+            },
+            second,
+        ]);
+        let (dest, result) = extract(&archive, &OPTIONS);
+        assert!(
+            matches!(result, Err(ArchiveError::ThroughSymlink)),
+            "{result:?}"
+        );
+        assert_eq!(
+            fs::read_dir(dest.path().join("real"))
+                .map(Iterator::count)
+                .ok(),
+            Some(0)
+        );
+    }
+}
+
+#[test]
+fn two_entries_on_one_path_fail_instead_of_overwriting() {
+    let archive = gz(&[
+        Raw {
+            data: b"first",
+            ..raw(b"a", EntryType::Regular)
+        },
+        Raw {
+            data: b"second",
+            ..raw(b"a", EntryType::Regular)
+        },
+    ]);
+    let (dest, result) = extract(&archive, &OPTIONS);
+    assert!(matches!(result, Err(ArchiveError::Write(_))));
+    assert_eq!(
+        fs::read(dest.path().join("a")).ok().as_deref(),
+        Some(&b"first"[..])
+    );
+    let archive = gz(&[
+        raw(b"a", EntryType::Regular),
+        raw(b"a/b", EntryType::Regular),
+    ]);
+    assert!(matches!(
+        extract(&archive, &OPTIONS).1,
+        Err(ArchiveError::Write(_))
+    ));
+    let archive = gz(&[
+        raw(b"a", EntryType::Regular),
+        raw(b"a/", EntryType::Directory),
+    ]);
+    assert!(matches!(
+        extract(&archive, &OPTIONS).1,
+        Err(ArchiveError::Write(_))
+    ));
+}
+
+#[test]
+fn the_byte_limit_holds_exactly() {
+    let data = [7_u8; 100];
+    let archive = gz(&[
+        Raw {
+            data: &data,
+            ..raw(b"a", EntryType::Regular)
+        },
+        Raw {
+            data: &data,
+            ..raw(b"b", EntryType::Regular)
+        },
+    ]);
+    let (_dest, result) = extract(
+        &archive,
+        &Extract {
+            max_bytes: 200,
+            ..OPTIONS
+        },
+    );
+    assert_eq!(result.ok().map(|done| done.bytes), Some(200));
+    let (_dest, result) = extract(
+        &archive,
+        &Extract {
+            max_bytes: 199,
+            ..OPTIONS
+        },
+    );
+    match result {
+        Err(error @ ArchiveError::TooLarge { limit: 199 }) => {
+            assert!(error.to_string().contains("199"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_entry_limit_holds_exactly() {
+    let entries = [
+        raw(b"a/", EntryType::Directory),
+        raw(b"b/", EntryType::Directory),
+    ];
+    let archive = gz(&entries);
+    assert!(
+        extract(
+            &archive,
+            &Extract {
+                max_entries: 2,
+                ..OPTIONS
+            }
+        )
+        .1
+        .is_ok()
+    );
+    let (_dest, result) = extract(
+        &archive,
+        &Extract {
+            max_entries: 1,
+            ..OPTIONS
+        },
+    );
+    assert!(matches!(
+        result,
+        Err(ArchiveError::TooManyEntries { limit: 1 })
+    ));
+}
+
+#[test]
+fn a_bomb_stops_at_the_stream_limit() {
+    // A directory entry's data is skipped, not written, so only the bound
+    // on the decompressed stream can stop it.
+    let data = vec![0_u8; 64 * 1024];
+    let archive = gz(&[Raw {
+        data: &data,
+        ..raw(b"dir/", EntryType::Directory)
+    }]);
+    let options = Extract {
+        max_bytes: 1024,
+        max_entries: 2,
+        ..OPTIONS
+    };
+    let (_dest, result) = extract(&archive, &options);
+    assert!(
+        matches!(result, Err(ArchiveError::TooLarge { limit: 1024 })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn what_is_not_a_tar_gz_is_a_read_error() {
+    for bytes in [&b"not gzip"[..], &compress(b"not a tar archive at all")[..]] {
+        let (_dest, result) = extract(bytes, &OPTIONS);
+        assert!(matches!(result, Err(ArchiveError::Read(_))), "{result:?}");
+    }
+    // An empty gzip stream is an empty archive.
+    assert!(extract(&compress(b""), &OPTIONS).1.is_ok());
+}
+
+#[test]
+fn long_names_and_pax_paths_are_followed() {
+    let long = format!("{}/file", "d".repeat(150));
+    let pax = [pax_record("path", "from/pax"), pax_record("mtime", "1")].concat();
+    let link_pax = pax_record("linkpath", "../pax/target");
+    let mut long_name = long.clone().into_bytes();
+    long_name.push(0);
+    let archive = gz(&[
+        Raw {
+            data: &long_name,
+            ..raw(b"././@LongLink", EntryType::GNULongName)
+        },
+        Raw {
+            data: b"long",
+            ..raw(b"short", EntryType::Regular)
+        },
+        Raw {
+            data: &pax,
+            ..raw(b"PaxHeader", EntryType::XHeader)
+        },
+        Raw {
+            data: b"pax",
+            ..raw(b"ignored", EntryType::Regular)
+        },
+        Raw {
+            data: b"comment=x\n",
+            ..raw(b"global", EntryType::XGlobalHeader)
+        },
+        Raw {
+            data: b"../from/pax\0",
+            ..raw(b"././@LongLink", EntryType::GNULongLink)
+        },
+        raw(b"links/a", EntryType::Symlink),
+        Raw {
+            data: &link_pax,
+            ..raw(b"PaxHeader", EntryType::XHeader)
+        },
+        raw(b"links/b", EntryType::Symlink),
+    ]);
+    let (dest, result) = extract(&archive, &OPTIONS);
+    result.unwrap();
+    let root = dest.path();
+    assert_eq!(
+        fs::read(root.join(&long)).ok().as_deref(),
+        Some(&b"long"[..])
+    );
+    assert_eq!(
+        fs::read(root.join("from/pax")).ok().as_deref(),
+        Some(&b"pax"[..])
+    );
+    assert!(!root.join("short").exists() && !root.join("ignored").exists());
+    assert_eq!(
+        fs::read(root.join("links/a")).ok().as_deref(),
+        Some(&b"pax"[..])
+    );
+    assert_eq!(
+        fs::read_link(root.join("links/b")).ok(),
+        Some("../pax/target".into())
+    );
+}
+
+#[test]
+fn metadata_entries_are_capped_and_pax_size_is_refused() {
+    let big = vec![b'a'; usize::try_from(MAX_META).unwrap_or(0) + 1];
+    for kind in [
+        EntryType::GNULongName,
+        EntryType::GNULongLink,
+        EntryType::XHeader,
+        EntryType::XGlobalHeader,
+    ] {
+        let archive = gz(&[Raw {
+            data: &big,
+            ..raw(b"meta", kind)
+        }]);
+        let (_dest, result) = extract(&archive, &OPTIONS);
+        assert!(
+            matches!(result, Err(ArchiveError::MetaTooLarge)),
+            "{kind:?}"
+        );
+    }
+    let archive = gz(&[
+        Raw {
+            data: b"11 size=99\n",
+            ..raw(b"PaxHeader", EntryType::XHeader)
+        },
+        raw(b"a", EntryType::Regular),
+    ]);
+    let (_dest, result) = extract(&archive, &OPTIONS);
+    assert!(matches!(result, Err(ArchiveError::Unsupported("pax size"))));
+    let archive = gz(&[Raw {
+        data: b"zz path\n",
+        ..raw(b"PaxHeader", EntryType::XHeader)
+    }]);
+    assert!(matches!(
+        extract(&archive, &OPTIONS).1,
+        Err(ArchiveError::Read(_))
+    ));
+}
+
+#[test]
+fn a_destination_that_cannot_be_written_is_a_write_error() {
+    let archive = gz(&[raw(b"a/b", EntryType::Regular)]);
+    let missing = Path::new("/nonexistent/rakitra-build-test");
+    let result = extract_tar_gz(&archive[..], missing, &OPTIONS);
+    assert!(matches!(result, Err(ArchiveError::Write(_))));
+}
