@@ -375,18 +375,24 @@ pub(crate) const RELEASES: &str = "SELECT id, app_id, program_kind, program, cre
 pub(crate) const RELEASE_ARGS: &str =
     "SELECT position, arg FROM release_args WHERE release_id = ?1 ORDER BY position";
 
-pub(crate) const RELEASE_GONE_LIVE: &str =
-    "UPDATE releases SET live_at = ?2 WHERE id = ?1 AND live_at IS NULL";
+pub(crate) const RELEASE_WENT_LIVE: &str = "UPDATE releases SET live_at = ?2 WHERE id = ?1";
 
-// The releases of an app that retention removes: never live, or live but
-// not among the ?2 newest to have gone live, and not run by an instance.
-pub(crate) const RELEASES_TO_PRUNE: &str = "SELECT id FROM releases r \
-     WHERE app_id = ?1 \
+// The releases of an app that retention removes: they went live once, are
+// not run by an instance, are not named by a deployment that has not
+// ended, and are not among the ?2 that went live last besides those.
+pub(crate) const RELEASES_TO_PRUNE: &str = "WITH kept AS ( \
+         SELECT id FROM releases r WHERE app_id = ?1 AND live_at IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.release_id = r.id) \
+         ORDER BY live_at DESC, id DESC LIMIT ?2) \
+     SELECT id FROM releases r WHERE app_id = ?1 AND live_at IS NOT NULL \
+     AND id NOT IN (SELECT id FROM kept) \
      AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.release_id = r.id) \
-     AND live_at IS NOT NULL \
-     AND id NOT IN (SELECT id FROM releases WHERE app_id = ?1 AND live_at IS NOT NULL \
-                    ORDER BY live_at DESC, id DESC LIMIT ?2) \
+     AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.release_id = r.id \
+                     AND d.state NOT IN ('live', 'failed')) \
      ORDER BY id";
+
+pub(crate) const APP_HAS_UNFINISHED_DEPLOYMENTS: &str = "SELECT EXISTS (SELECT 1 FROM deployments \
+     WHERE app_id = ?1 AND state NOT IN ('live', 'failed'))";
 
 pub(crate) const DELETE_RELEASE_ARGS: &str = "DELETE FROM release_args WHERE release_id = ?1";
 
@@ -420,6 +426,9 @@ pub(crate) const SET_DEPLOYMENT_STATE: &str = "UPDATE deployments SET state = ?2
 
 pub(crate) const FINISH_DEPLOYMENT: &str = "UPDATE deployments \
      SET state = ?2, failure = ?3, finished_at = ?4 WHERE id = ?1";
+
+pub(crate) const RELEASE_BUILT: &str =
+    "UPDATE deployments SET release_id = ?2, state = 'starting' WHERE id = ?1";
 
 pub(crate) const FORGET_DEPLOYMENT_RELEASE: &str =
     "UPDATE deployments SET release_id = NULL WHERE id = ?1";
@@ -486,7 +495,8 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_RELEASE_ARG,
     RELEASE,
     RELEASE_ARGS,
-    RELEASE_GONE_LIVE,
+    RELEASE_WENT_LIVE,
+    APP_HAS_UNFINISHED_DEPLOYMENTS,
     RELEASES_TO_PRUNE,
     DELETE_RELEASE_ARGS,
     DELETE_RELEASE,
@@ -499,6 +509,7 @@ pub(crate) const WRITES: &[&str] = &[
     SET_DEPLOYMENT_STATE,
     FINISH_DEPLOYMENT,
     FORGET_DEPLOYMENT_RELEASE,
+    RELEASE_BUILT,
     INSERT_INSTANCE,
     FREE_PORT,
     APP_INSTANCE,

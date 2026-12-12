@@ -168,18 +168,18 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 
 | Tabel | Kolom | Aturan |
 |---|---|---|
-| `releases` | `id`, `app_id`, `program_kind`, `program`, `created_at`, `live_at` | `program_kind` berisi `release` atau `toolchain`. `program` adalah path relatif tanpa komponen kosong, `.`, `..`, atau NUL, paling panjang 1024 byte. `live_at` terisi saat rilis pertama kali live. |
+| `releases` | `id`, `app_id`, `program_kind`, `program`, `created_at`, `live_at` | `program_kind` berisi `release` atau `toolchain`. `program` adalah path relatif tanpa komponen kosong, `.`, `..`, atau NUL, paling panjang 1024 byte. `live_at` berisi saat terakhir rilis itu live. |
 | `release_args` | `release_id`, `position`, `arg` | Argumen perintah start, berurutan dari posisi 0, paling banyak 64. Setiap argumen 1–4096 byte tanpa NUL. |
 | `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind`: `rollback`, `upload`, `git`. `state`: `queued`, `building`, `starting`, `switching`, `live`, `failed`. Hanya deployment `failed` yang punya `failure`, dan hanya yang selesai yang punya `finished_at`. `release_id` menjadi `NULL` bila retensi menghapus rilisnya. |
 | `instances` | `port`, `app_id`, `release_id`, `role`, `created_at` | `port` (20000–29999) adalah kuncinya, jadi satu port hanya milik satu instance. `role` berisi `live` atau `next`, paling banyak satu dari masing-masing per app. |
 
 - Satu deployment yang sedang dikerjakan (`building`, `starting`, `switching`) per app dijaga unique index parsial. Paling banyak 10 deployment `queued` per app dijaga trigger. Keduanya berlaku juga untuk query di luar Rust.
 - Sisa aturan `ReleasePath` dan `CommandArg` (karakter kontrol Unicode, panjang per komponen) tidak bisa dituliskan sederhana di SQL. Rust memeriksanya saat menulis, dan sekali lagi saat membaca: baris yang tidak lolos dilaporkan sebagai `DbError::Corrupt`.
-- Antrean diambil dari yang tertua. Rollback langsung masuk `starting`, sedangkan yang lain masuk `building`.
+- Antrean diambil dari yang tertua. Rollback langsung masuk `starting`, dan hanya boleh ke rilis milik app itu yang pernah live. Yang lain masuk `building`, lalu `starting` setelah build mencatat rilisnya (`release_built`).
 - Port instance baru adalah port terkecil yang bebas, dipilih di transaksi yang sama dengan pembuatan instance.
-- Live adalah satu transaksi bersama entri audit `deployment.live`. Instance `next` menjadi `live`, instance `live` lama keluar dari tabel, `live_at` rilis diisi, dan rilis yang pernah live di luar 5 terbaru dihapus beserta argumennya. Rilis yang sedang dipakai instance tidak dihapus.
+- Live adalah satu transaksi bersama entri audit `deployment.live`. Instance `next` (yang harus menjalankan rilis deployment itu) menjadi `live`, instance `live` lama keluar dari tabel, dan `live_at` rilis diisi waktu sekarang, juga untuk rollback. Rilis yang pernah live dihapus beserta argumennya, kecuali 5 yang paling baru live di luar rilis yang sedang dipakai instance. Rilis yang dirujuk deployment yang belum selesai juga tidak dihapus.
 - Gagal dicatat sebagai `deployment.fail`. Instance `next` keluar dari tabel, dan rilis yang dibuat untuk deployment itu dan belum pernah live ikut dihapus. Rilis milik rollback tidak ikut dihapus, karena pernah live.
-- App yang masih punya instance tidak bisa dihapus. Saat app dihapus, deployment, rilis, dan argumennya ikut dihapus di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Log audit tetap menyimpan jejaknya.
+- App yang masih punya instance atau deployment yang belum selesai tidak bisa dihapus. Saat app dihapus, deployment, rilis, dan argumennya ikut dihapus di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Log audit tetap menyimpan jejaknya.
 
 ## Backup
 

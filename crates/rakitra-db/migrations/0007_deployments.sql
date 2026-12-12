@@ -32,7 +32,7 @@ CREATE TABLE releases (
         AND program NOT GLOB '*/.' AND program NOT GLOB '*/..'
         AND instr(program, '/./') = 0 AND instr(program, '/../') = 0
     ),
-    -- Unix time in milliseconds; live_at once it first went live.
+    -- Unix time in milliseconds; live_at when it last went live.
     created_at INTEGER NOT NULL,
     live_at INTEGER
 ) STRICT;

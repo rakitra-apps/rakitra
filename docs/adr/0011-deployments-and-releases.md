@@ -136,5 +136,8 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - Kolom `actor` di `deployments` mengikuti aturan teks audit (1–256 byte). Bagian aturan yang bisa ditulis di SQL dicek `CHECK`, sisanya oleh `Actor::new`.
 - Di 3.3, transaksi switch membawa deployment langsung dari `starting` ke `live`. State `switching` disediakan untuk 5.6, saat proxy pindah upstream di antara dua langkah itu.
 - Langkah sesudah transaksi switch (mengganti `current`, menghentikan instance lama, menghapus direktori rilis yang dipangkas) dikerjakan mesin deploy, lalu sekali lagi oleh pemulihan saat start, yang menyamakan disk dan systemd dengan database.
-- Menghapus app (yang tidak punya instance lagi) ikut menghapus deployment dan rilisnya di transaksi yang sama, secara eksplisit dan bukan lewat cascade.
+- Menghapus app (yang tidak punya instance dan deployment yang belum selesai lagi) ikut menghapus deployment dan rilisnya di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Direktori rilisnya dihapus oleh pemulihan saat start.
+- Rollback hanya boleh ke rilis yang pernah live. Rilis yang belum pernah live hanya milik deployment build yang membuatnya, dan ikut dihapus bila deployment itu gagal.
+- `live_at` berisi saat terakhir rilis itu live, sehingga rilis hasil rollback dihitung sebagai yang paling baru. Retensi menyimpan 5 rilis di luar rilis yang dipakai instance, dan tidak menghapus rilis yang dirujuk deployment yang belum selesai.
+- Build yang selesai mencatat rilisnya lewat `release_built`, yang membawa deployment dari `building` ke `starting`.
 
