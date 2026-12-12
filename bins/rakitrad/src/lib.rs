@@ -41,6 +41,7 @@ pub mod session;
 mod socket;
 pub mod throttle;
 pub mod users;
+pub mod workloads;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
 // a release build has them off and stops here.
@@ -302,7 +303,8 @@ struct Keys {
     stale: bool,
 }
 
-/// Sets up the socket and, once it is bound, purges what is past its
+/// Registers this server as the main server on the first start, sets up
+/// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
 /// re-seals env vars and TOTP secrets still on an older key
 /// (only when `keys` says there are some), and serves the API on it until
@@ -316,6 +318,9 @@ async fn serve(
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
+    workloads::register_main(&database)
+        .await
+        .context("registering the main server")?;
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;
@@ -750,7 +755,54 @@ mod tests {
         let events = database.audit_events(0, 10).await.unwrap();
         database.close().await.unwrap();
         let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
-        assert_eq!(actions, ["audit.purge"]);
+        assert_eq!(actions, ["server.add", "audit.purge"]);
+        assert_eq!(events[0].actor, "rakitrad");
+        assert_eq!(events[0].source, "start");
+    }
+
+    #[tokio::test]
+    async fn run_until_registers_the_main_server_only_once() {
+        let (_parent, config) = fixture();
+
+        run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap();
+        run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap();
+
+        let database = Database::open(&config.data_dir).unwrap();
+        let servers = database.servers().await.unwrap();
+        database.close().await.unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].role, rakitra_db::ServerRole::Main);
+        assert_eq!(servers[0].name.as_str(), workloads::MAIN_SERVER);
+    }
+
+    #[tokio::test]
+    async fn run_until_refuses_a_worker_named_main_before_the_socket() {
+        let (_parent, config) = fixture();
+        let database = Database::open(&config.data_dir).unwrap();
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        database
+            .add_server(
+                &actor,
+                &"main".parse().unwrap(),
+                rakitra_db::ServerRole::Worker,
+            )
+            .await
+            .unwrap();
+        database.close().await.unwrap();
+
+        let error = run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{error:#}").starts_with("registering the main server: a worker is named main"),
+            "{error:#}"
+        );
+        assert!(!config.socket_dir.as_path().join("api.sock").exists());
     }
 
     #[tokio::test]
@@ -860,9 +912,10 @@ mod tests {
         let database = Database::open(&config.data_dir).unwrap();
         let events = database.audit_events(0, 10).await.unwrap();
         database.close().await.unwrap();
-        // A start that failed never purged.
+        // A start that failed never purged; the main server it registered
+        // before the socket stays registered for the next start.
         let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
-        assert_eq!(actions, ["settings.update"]);
+        assert_eq!(actions, ["settings.update", "server.add"]);
     }
 
     #[test]

@@ -202,7 +202,7 @@ fn user_id(uri: &Uri) -> Option<UserId> {
 }
 
 /// The JSON body of `request`, or the answer refusing it.
-async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
+pub(super) async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
     Json::<T>::from_request(request, &())
         .await
         .map(|Json(body)| body)
@@ -497,6 +497,33 @@ mod tests {
 
         assert_eq!(status, 500);
         assert_eq!(body, error_json(ErrorCode::Internal));
+    }
+
+    #[tokio::test]
+    async fn an_id_that_does_not_parse_names_nobody() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let password = json!({"password": NEW_PASSWORD});
+
+        let answers = [
+            f.send(
+                "PUT",
+                &at(USER_PASSWORD_PATH, "%FF"),
+                &auth,
+                Some(&password),
+            )
+            .await,
+            f.send("DELETE", &at(USER_SECOND_FACTOR_PATH, "nope"), &auth, None)
+                .await,
+            f.send("DELETE", &at(USER_SESSIONS_PATH, "nope"), &auth, None)
+                .await,
+        ];
+
+        for answer in answers {
+            assert_error(&answer, ErrorCode::NotFound);
+        }
+        assert_eq!(f.current(&auth).await.status, 200);
     }
 
     #[tokio::test]
