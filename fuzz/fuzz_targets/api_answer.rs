@@ -7,8 +7,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use rakitra_api::{
-    ErrorBody, ErrorCode, Health, HealthStatus, Role, SessionInfo, Sessions, UserInfo, Users,
-    VersionInfo,
+    AppInfo, Apps, EnvironmentInfo, Environments, ErrorBody, ErrorCode, Health, HealthStatus,
+    ProjectInfo, Projects, Role, ServerInfo, ServerRole, Servers, SessionInfo, Sessions, UserInfo,
+    Users, VersionInfo,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -41,5 +42,15 @@ fuzz_target!(|data: &[u8]| {
     });
     round_trip::<Sessions>(data, |listed| {
         listed.sessions.iter().any(|session| session.user.role == Role::Unknown)
+    });
+    round_trip::<ProjectInfo>(data, |_| false);
+    round_trip::<Projects>(data, |_| false);
+    round_trip::<EnvironmentInfo>(data, |_| false);
+    round_trip::<Environments>(data, |_| false);
+    round_trip::<AppInfo>(data, |_| false);
+    round_trip::<Apps>(data, |_| false);
+    round_trip::<ServerInfo>(data, |server| server.role == ServerRole::Unknown);
+    round_trip::<Servers>(data, |listed| {
+        listed.servers.iter().any(|server| server.role == ServerRole::Unknown)
     });
 });

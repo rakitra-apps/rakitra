@@ -1,0 +1,801 @@
+//! Projects, environments, apps and servers (step 2.5d). Each handler
+//! knows its caller and checks its permit before it reads a path id or a
+//! body, so a caller who may not ask learns nothing from the answer.
+
+use axum::Extension;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use rakitra_api::{
+    AppInfo, Apps, EnvironmentInfo, Environments, ErrorCode, NewAppRequest, NewEnvironmentRequest,
+    NewProjectRequest, ProjectInfo, Projects, ServerInfo, ServerRole, Servers,
+};
+use rakitra_db::{App as AppRow, Environment, Project, Server};
+use serde::de::IntoDeserializer as _;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::{Deserialize as _, Serialize};
+use tracing::error;
+
+use super::users::body;
+use super::{App, answer, caller_of, denied, failure};
+use crate::access::{Peer, ops};
+use crate::workloads::{self, TypedApp, WorkloadError};
+
+/// The caller of a request, or the answer when it has none.
+macro_rules! caller {
+    ($app:expr, $peer:expr, $method:expr, $headers:expr) => {
+        match caller_of(&$app, $peer, $method, $headers).await {
+            Ok(caller) => caller,
+            Err(refused) => return refused,
+        }
+    };
+}
+
+/// The caller's permit for the operation `$op`, or the answer denying it.
+macro_rules! permit {
+    ($caller:expr, $app:expr, $op:ty) => {
+        match $caller.authorize::<$op>($app.now()) {
+            Ok(permit) => permit,
+            Err(why) => return denied(why),
+        }
+    };
+}
+
+/// The id in `$uri`, or `404` when it names nothing.
+macro_rules! id {
+    ($uri:expr) => {
+        match path_id($uri) {
+            Some(id) => id,
+            None => return failure(ErrorCode::NotFound),
+        }
+    };
+}
+
+/// The JSON body of `$request`, or the answer refusing it.
+macro_rules! body {
+    ($request:expr, $type:ty) => {
+        match body::<$type>($request).await {
+            Ok(body) => body,
+            Err(refused) => return refused,
+        }
+    };
+}
+
+/// `GET /v1/projects`.
+pub(super) async fn projects(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let found = workloads::projects(&app.database, permit).await;
+    respond(
+        StatusCode::OK,
+        found.map(|found| Projects {
+            projects: found.iter().map(project_info).collect(),
+        }),
+    )
+}
+
+/// `POST /v1/projects`.
+pub(super) async fn create_project(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let new = body!(request, NewProjectRequest);
+    let made = workloads::create_project(&app.database, permit, &new.name).await;
+    respond(StatusCode::CREATED, made.map(|found| project_info(&found)))
+}
+
+/// `GET /v1/projects/{id}`.
+pub(super) async fn project(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = workloads::project(&app.database, permit, id).await;
+    respond(StatusCode::OK, found.map(|found| project_info(&found)))
+}
+
+/// `DELETE /v1/projects/{id}`.
+pub(super) async fn delete_project(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::DeleteProject);
+    let id = id!(&uri);
+    gone(workloads::delete_project(&app.database, permit, id).await)
+}
+
+/// `GET /v1/projects/{id}/environments`.
+pub(super) async fn environments(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = workloads::environments(&app.database, permit, id).await;
+    respond(
+        StatusCode::OK,
+        found.map(|found| Environments {
+            environments: found.iter().map(environment_info).collect(),
+        }),
+    )
+}
+
+/// `POST /v1/projects/{id}/environments`.
+pub(super) async fn create_environment(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let project = id!(request.uri());
+    let new = body!(request, NewEnvironmentRequest);
+    let made = workloads::create_environment(&app.database, permit, project, &new.name).await;
+    respond(
+        StatusCode::CREATED,
+        made.map(|found| environment_info(&found)),
+    )
+}
+
+/// `GET /v1/environments/{id}`.
+pub(super) async fn environment(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = workloads::environment(&app.database, permit, id).await;
+    respond(StatusCode::OK, found.map(|found| environment_info(&found)))
+}
+
+/// `DELETE /v1/environments/{id}`.
+pub(super) async fn delete_environment(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    gone(workloads::delete_environment(&app.database, permit, id).await)
+}
+
+/// `GET /v1/environments/{id}/apps`.
+pub(super) async fn apps(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = workloads::apps(&app.database, permit, id).await;
+    respond(
+        StatusCode::OK,
+        found.map(|found| Apps {
+            apps: found.iter().map(app_info).collect(),
+        }),
+    )
+}
+
+/// `POST /v1/environments/{id}/apps`.
+pub(super) async fn create_app(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let environment = id!(request.uri());
+    let new = body!(request, NewAppRequest);
+    let typed = TypedApp {
+        name: &new.name,
+        server: new.server_id.as_deref(),
+        memory: new.memory.as_deref(),
+        cpu: new.cpu.as_deref(),
+    };
+    let made = workloads::create_app(&app.database, permit, environment, typed).await;
+    respond(StatusCode::CREATED, made.map(|found| app_info(&found)))
+}
+
+/// `GET /v1/apps/{id}`.
+pub(super) async fn app(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = workloads::app(&app.database, permit, id).await;
+    respond(StatusCode::OK, found.map(|found| app_info(&found)))
+}
+
+/// `DELETE /v1/apps/{id}`.
+pub(super) async fn delete_app(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    gone(workloads::delete_app(&app.database, permit, id).await)
+}
+
+/// `GET /v1/servers`.
+pub(super) async fn servers(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let found = workloads::servers(&app.database, permit).await;
+    respond(
+        StatusCode::OK,
+        found.map(|found| Servers {
+            servers: found.iter().map(server_info).collect(),
+        }),
+    )
+}
+
+/// The id a `/v1/<things>/{id}…` path names. An id that does not parse,
+/// percent escapes included, names nothing.
+fn path_id<T: std::str::FromStr>(uri: &Uri) -> Option<T> {
+    uri.path()
+        .split('/')
+        .nth(3)
+        .and_then(|segment| segment.parse().ok())
+}
+
+/// `body` with `status`, or the answer to what went wrong.
+fn respond<T: Serialize>(status: StatusCode, body: Result<T, WorkloadError>) -> Response {
+    match body {
+        Ok(body) => answer(status, &body),
+        Err(error) => refused(&error),
+    }
+}
+
+/// `204` for something deleted, or the answer to what went wrong.
+fn gone(result: Result<(), WorkloadError>) -> Response {
+    match result {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => refused(&error),
+    }
+}
+
+/// The answer to an operation that did not go through.
+fn refused(error: &WorkloadError) -> Response {
+    failure(match error {
+        WorkloadError::NameInvalid => ErrorCode::NameInvalid,
+        WorkloadError::MemoryInvalid => ErrorCode::MemoryInvalid,
+        WorkloadError::CpuInvalid => ErrorCode::CpuInvalid,
+        WorkloadError::NotFound => ErrorCode::NotFound,
+        WorkloadError::NameTaken => ErrorCode::NameTaken,
+        WorkloadError::InUse => ErrorCode::InUse,
+        WorkloadError::SudoEnded => ErrorCode::ReauthRequired,
+        WorkloadError::Internal(cause) => {
+            error!(
+                error = format!("{cause:#}"),
+                "a project, app or server operation failed"
+            );
+            ErrorCode::Internal
+        }
+    })
+}
+
+/// A project, as the API shows it.
+fn project_info(project: &Project) -> ProjectInfo {
+    ProjectInfo {
+        id: project.id.to_string(),
+        name: project.name.to_string(),
+        created_at_unix_ms: project.created_at_unix_ms,
+    }
+}
+
+/// An environment, as the API shows it.
+fn environment_info(environment: &Environment) -> EnvironmentInfo {
+    EnvironmentInfo {
+        id: environment.id.to_string(),
+        project_id: environment.project_id.to_string(),
+        name: environment.name.to_string(),
+        created_at_unix_ms: environment.created_at_unix_ms,
+    }
+}
+
+/// An app, as the API shows it.
+fn app_info(app: &AppRow) -> AppInfo {
+    AppInfo {
+        id: app.id.to_string(),
+        environment_id: app.environment_id.to_string(),
+        server_id: app.server_id.to_string(),
+        name: app.name.to_string(),
+        memory: app.memory.map(|memory| memory.to_string()),
+        cpu: app.cpu.map(|cpu| cpu.to_string()),
+        created_at_unix_ms: app.created_at_unix_ms,
+    }
+}
+
+/// A server's role, as the API names it. A role the API does not know
+/// becomes [`ServerRole::Unknown`], which never serializes: the answer
+/// fails rather than call it something else.
+fn role(role: rakitra_db::ServerRole) -> ServerRole {
+    let name: StrDeserializer<'_, ValueError> = role.as_str().into_deserializer();
+    ServerRole::deserialize(name).unwrap_or(ServerRole::Unknown)
+}
+
+/// A server, as the API shows it.
+fn server_info(server: &Server) -> ServerInfo {
+    ServerInfo {
+        id: server.id.to_string(),
+        name: server.name.to_string(),
+        role: role(server.role),
+        created_at_unix_ms: server.created_at_unix_ms,
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use rakitra_api::{
+        APP_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
+        PROJECTS_PATH, SERVERS_PATH,
+    };
+    use rakitra_core::{AppId, EnvironmentId, ProjectId, ServerId};
+    use rakitra_db::Actor;
+    use serde_json::{Value, json};
+
+    use super::super::session::tests::{
+        Fixture, MINUTE_MS, NOW, bearer, cookie, csrf_of, error_json, fixture, parts,
+    };
+    use super::super::tests::assert_error;
+    use super::*;
+    use crate::server::tests::Answer;
+
+    fn at(path: &str, id: &str) -> String {
+        path.replace("{id}", id)
+    }
+
+    fn id_of(answer: &Answer) -> String {
+        answer.json()["id"].as_str().unwrap().to_owned()
+    }
+
+    /// The names in a listing under `key`.
+    fn names(answer: &Answer, key: &str) -> Vec<String> {
+        answer.json()[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// A project `shop` with an environment `production`, by `auth`; their
+    /// ids.
+    async fn shop(f: &Fixture, auth: &[(&str, String)]) -> (String, String) {
+        let project = f
+            .send("POST", PROJECTS_PATH, auth, Some(&json!({"name": "shop"})))
+            .await;
+        assert_eq!(project.status, 201, "{project:?}");
+        let project = id_of(&project);
+        let environment = f
+            .send(
+                "POST",
+                &at(PROJECT_ENVIRONMENTS_PATH, &project),
+                auth,
+                Some(&json!({"name": "production"})),
+            )
+            .await;
+        assert_eq!(environment.status, 201, "{environment:?}");
+        (project, id_of(&environment))
+    }
+
+    async fn create_app(
+        f: &Fixture,
+        auth: &[(&str, String)],
+        environment: &str,
+        body: &Value,
+    ) -> Answer {
+        f.send(
+            "POST",
+            &at(ENVIRONMENT_APPS_PATH, environment),
+            auth,
+            Some(body),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn an_owner_builds_and_tears_down_a_project() {
+        let f = fixture().await;
+        assert!(workloads::register_main(&f.app.database).await.unwrap());
+        assert!(!workloads::register_main(&f.app.database).await.unwrap());
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+
+        let (project, environment) = shop(&f, &auth).await;
+        let made = create_app(
+            &f,
+            &auth,
+            &environment,
+            &json!({"name": "web", "memory": "512M", "cpu": "50%"}),
+        )
+        .await;
+        let app = id_of(&made);
+        let projects = f.send("GET", PROJECTS_PATH, &auth, None).await;
+        let one = f
+            .send("GET", &at(PROJECT_PATH, &project), &auth, None)
+            .await;
+        let environments = f
+            .send("GET", &at(PROJECT_ENVIRONMENTS_PATH, &project), &auth, None)
+            .await;
+        let env_one = f
+            .send("GET", &at(ENVIRONMENT_PATH, &environment), &auth, None)
+            .await;
+        let apps = f
+            .send("GET", &at(ENVIRONMENT_APPS_PATH, &environment), &auth, None)
+            .await;
+        let app_one = f.send("GET", &at(APP_PATH, &app), &auth, None).await;
+        let servers = f.send("GET", SERVERS_PATH, &auth, None).await;
+
+        assert_eq!(made.status, 201, "{made:?}");
+        let main = &servers.json()["servers"][0];
+        assert_eq!(main["name"], "main");
+        assert_eq!(main["role"], "main");
+        assert_eq!(made.json()["server_id"], main["id"]);
+        assert_eq!(made.json()["environment_id"], environment.as_str());
+        assert_eq!(made.json()["memory"], "512M");
+        assert_eq!(made.json()["cpu"], "50%");
+        assert_eq!(names(&projects, "projects"), ["shop"]);
+        assert_eq!(one.json()["name"], "shop");
+        assert_eq!(names(&environments, "environments"), ["production"]);
+        assert_eq!(env_one.json()["project_id"], project.as_str());
+        assert_eq!(names(&apps, "apps"), ["web"]);
+        assert_eq!(app_one.json(), made.json());
+
+        let deleted = [
+            f.send("DELETE", &at(APP_PATH, &app), &auth, None).await,
+            f.send("DELETE", &at(ENVIRONMENT_PATH, &environment), &auth, None)
+                .await,
+            f.send("DELETE", &at(PROJECT_PATH, &project), &auth, None)
+                .await,
+        ];
+        for answer in deleted {
+            assert_eq!(answer.status, 204, "{answer:?}");
+        }
+        let after = f.send("GET", PROJECTS_PATH, &auth, None).await;
+        assert_eq!(names(&after, "projects"), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn an_app_without_limits_runs_on_the_server_named() {
+        let f = fixture().await;
+        let actor = Actor::new("owner", "socket").unwrap();
+        let worker = f
+            .app
+            .database
+            .add_server(
+                &actor,
+                &"edge".parse().unwrap(),
+                rakitra_db::ServerRole::Worker,
+            )
+            .await
+            .unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (_, environment) = shop(&f, &auth).await;
+
+        let nowhere = create_app(&f, &auth, &environment, &json!({"name": "web"})).await;
+        let made = create_app(
+            &f,
+            &auth,
+            &environment,
+            &json!({"name": "web", "server_id": worker.id.to_string()}),
+        )
+        .await;
+        let servers = f.send("GET", SERVERS_PATH, &auth, None).await;
+
+        // Without a main server, an app has nowhere to run by default.
+        assert_error(&nowhere, ErrorCode::NotFound);
+        assert_eq!(made.status, 201, "{made:?}");
+        assert_eq!(made.json()["server_id"], worker.id.to_string());
+        assert_eq!(made.json()["memory"], Value::Null);
+        assert_eq!(made.json()["cpu"], Value::Null);
+        assert_eq!(servers.json()["servers"][0]["role"], "worker");
+    }
+
+    #[tokio::test]
+    async fn names_and_limits_follow_the_rules() {
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (project, environment) = shop(&f, &auth).await;
+        let named = |name: &str| json!({"name": name});
+
+        let bad_project = f
+            .send("POST", PROJECTS_PATH, &auth, Some(&named("Shop")))
+            .await;
+        let taken_project = f
+            .send("POST", PROJECTS_PATH, &auth, Some(&named("shop")))
+            .await;
+        let longest = "a".repeat(63);
+        let long_project = f
+            .send("POST", PROJECTS_PATH, &auth, Some(&named(&longest)))
+            .await;
+        let environments = at(PROJECT_ENVIRONMENTS_PATH, &project);
+        let bad_environment = f
+            .send("POST", &environments, &auth, Some(&named("prod-")))
+            .await;
+        let taken_environment = f
+            .send("POST", &environments, &auth, Some(&named("production")))
+            .await;
+        let app_at = |body: Value| {
+            let environment = environment.clone();
+            let auth = auth.clone();
+            let f = &f;
+            async move { create_app(f, &auth, &environment, &body).await }
+        };
+        let too_long = app_at(named(&"a".repeat(30))).await;
+        let longest_app = app_at(named(&"a".repeat(29))).await;
+        let taken_app = app_at(named(&"a".repeat(29))).await;
+        let no_unit = app_at(json!({"name": "web", "memory": "512"})).await;
+        let too_small = app_at(json!({"name": "web", "memory": "15M"})).await;
+        let no_cpu = app_at(json!({"name": "web", "cpu": "0%"})).await;
+        let bare_cpu = app_at(json!({"name": "web", "cpu": "50"})).await;
+        let bad_server = app_at(json!({"name": "web", "server_id": "nope"})).await;
+        let no_server =
+            app_at(json!({"name": "web", "server_id": ServerId::generate().to_string()})).await;
+        let unknown_field = app_at(json!({"name": "web", "replicas": 2})).await;
+
+        assert_error(&bad_project, ErrorCode::NameInvalid);
+        assert_error(&taken_project, ErrorCode::NameTaken);
+        assert_eq!(long_project.status, 201, "{long_project:?}");
+        assert_error(&bad_environment, ErrorCode::NameInvalid);
+        assert_error(&taken_environment, ErrorCode::NameTaken);
+        assert_error(&too_long, ErrorCode::NameInvalid);
+        assert_eq!(longest_app.status, 201, "{longest_app:?}");
+        assert_error(&taken_app, ErrorCode::NameTaken);
+        assert_error(&no_unit, ErrorCode::MemoryInvalid);
+        assert_error(&too_small, ErrorCode::MemoryInvalid);
+        assert_error(&no_cpu, ErrorCode::CpuInvalid);
+        assert_error(&bare_cpu, ErrorCode::CpuInvalid);
+        assert_error(&bad_server, ErrorCode::NotFound);
+        assert_error(&no_server, ErrorCode::NotFound);
+        assert_error(&unknown_field, ErrorCode::BadRequest);
+    }
+
+    #[tokio::test]
+    async fn what_still_holds_something_stays() {
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let (project, environment) = shop(&f, &auth).await;
+        let app = id_of(&create_app(&f, &auth, &environment, &json!({"name": "web"})).await);
+        let actor = Actor::new("owner", "socket").unwrap();
+        f.app
+            .database
+            .add_domain(
+                &actor,
+                app.parse::<AppId>().unwrap(),
+                &"shop.example.com".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let answers = [
+            f.send("DELETE", &at(PROJECT_PATH, &project), &auth, None)
+                .await,
+            f.send("DELETE", &at(ENVIRONMENT_PATH, &environment), &auth, None)
+                .await,
+            f.send("DELETE", &at(APP_PATH, &app), &auth, None).await,
+        ];
+
+        for answer in answers {
+            assert_error(&answer, ErrorCode::InUse);
+        }
+    }
+
+    #[tokio::test]
+    async fn what_does_not_exist_is_not_found() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let project = ProjectId::generate().to_string();
+        let environment = EnvironmentId::generate().to_string();
+        let app = AppId::generate().to_string();
+        let named = json!({"name": "web"});
+
+        let answers = [
+            f.send("GET", &at(PROJECT_PATH, &project), &auth, None)
+                .await,
+            f.send("DELETE", &at(PROJECT_PATH, &project), &auth, None)
+                .await,
+            f.send("GET", &at(PROJECT_ENVIRONMENTS_PATH, &project), &auth, None)
+                .await,
+            f.send(
+                "POST",
+                &at(PROJECT_ENVIRONMENTS_PATH, &project),
+                &auth,
+                Some(&named),
+            )
+            .await,
+            f.send("GET", &at(ENVIRONMENT_PATH, &environment), &auth, None)
+                .await,
+            f.send("DELETE", &at(ENVIRONMENT_PATH, &environment), &auth, None)
+                .await,
+            f.send("GET", &at(ENVIRONMENT_APPS_PATH, &environment), &auth, None)
+                .await,
+            f.send("GET", &at(APP_PATH, &app), &auth, None).await,
+            f.send("DELETE", &at(APP_PATH, &app), &auth, None).await,
+            // Ids that do not parse, percent escapes included.
+            f.send("GET", &at(PROJECT_PATH, "%FF"), &auth, None).await,
+            f.send("GET", &at(ENVIRONMENT_PATH, "nope"), &auth, None)
+                .await,
+            f.send("GET", &at(APP_PATH, &project), &auth, None).await,
+            f.send(
+                "POST",
+                &at(ENVIRONMENT_APPS_PATH, "nope"),
+                &auth,
+                Some(&named),
+            )
+            .await,
+        ];
+
+        for answer in answers {
+            assert_error(&answer, ErrorCode::NotFound);
+        }
+    }
+
+    #[tokio::test]
+    async fn deleting_a_project_needs_sudo_mode_and_changes_need_the_csrf_token() {
+        let f = fixture().await;
+        let signed = f.signed_in("cookie").await;
+        let auth = [cookie(&signed), csrf_of(&signed)];
+        let (project, _) = shop(&f, &auth).await;
+        let empty = f
+            .send(
+                "POST",
+                PROJECTS_PATH,
+                &auth,
+                Some(&json!({"name": "empty"})),
+            )
+            .await;
+        let empty = id_of(&empty);
+        f.at(NOW + 11 * MINUTE_MS);
+
+        let forged = f
+            .send(
+                "POST",
+                PROJECTS_PATH,
+                &[cookie(&signed)],
+                Some(&json!({"name": "blog"})),
+            )
+            .await;
+        let late = f
+            .send("DELETE", &at(PROJECT_PATH, &empty), &auth, None)
+            .await;
+        let changed = f
+            .send("POST", PROJECTS_PATH, &auth, Some(&json!({"name": "blog"})))
+            .await;
+        let read = f
+            .send("GET", &at(PROJECT_PATH, &project), &auth, None)
+            .await;
+
+        assert_error(&forged, ErrorCode::CsrfFailed);
+        assert_error(&late, ErrorCode::ReauthRequired);
+        assert_eq!(changed.status, 201, "{changed:?}");
+        assert_eq!(read.status, 200, "{read:?}");
+    }
+
+    #[tokio::test]
+    async fn sudo_mode_that_ends_before_the_delete_is_written_keeps_the_project() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let made = f
+            .send("POST", PROJECTS_PATH, &auth, Some(&json!({"name": "shop"})))
+            .await;
+        let id: ProjectId = id_of(&made).parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(auth[0].0, auth[0].1.parse().unwrap());
+        let caller = crate::access::Caller::of(
+            &f.app.database,
+            Peer::new(1000),
+            &Method::DELETE,
+            &headers,
+            &f.app.clock,
+        )
+        .await
+        .unwrap();
+        let permit = caller.authorize::<ops::DeleteProject>(NOW).unwrap();
+        f.at(NOW + 11 * MINUTE_MS);
+
+        let late = workloads::delete_project(&f.app.database, permit, id).await;
+
+        assert!(matches!(late, Err(WorkloadError::SudoEnded)), "{late:?}");
+        assert!(f.app.database.project(id).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn every_endpoint_needs_a_session_even_for_root() {
+        let f = fixture().await;
+        let state = || State(f.app.clone());
+        let root = || Extension(Peer::new(0));
+        let nobody = HeaderMap::new();
+
+        let anonymous = f.send("GET", PROJECTS_PATH, &[], None).await;
+        let as_root = [
+            projects(state(), root(), Method::GET, nobody.clone()).await,
+            servers(state(), root(), Method::GET, nobody.clone()).await,
+            delete_project(
+                state(),
+                root(),
+                at(PROJECT_PATH, &ProjectId::generate().to_string())
+                    .parse()
+                    .unwrap(),
+                Method::DELETE,
+                nobody.clone(),
+            )
+            .await,
+        ];
+
+        assert_error(&anonymous, ErrorCode::Unauthorized);
+        for answer in as_root {
+            let (status, _, body) = parts(answer).await;
+            assert_eq!(status, 401);
+            assert_eq!(body, error_json(ErrorCode::Unauthorized));
+        }
+    }
+
+    #[tokio::test]
+    async fn failures_inside_answer_what_the_caller_can_act_on() {
+        for (error, code) in [
+            (WorkloadError::SudoEnded, ErrorCode::ReauthRequired),
+            (
+                WorkloadError::Internal(anyhow::anyhow!("disk on fire")),
+                ErrorCode::Internal,
+            ),
+        ] {
+            let (status, _, body) = parts(refused(&error)).await;
+            assert_eq!(status, code.status());
+            assert_eq!(body, error_json(code));
+        }
+    }
+}

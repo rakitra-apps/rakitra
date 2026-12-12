@@ -9,6 +9,7 @@
 mod account;
 mod session;
 mod users;
+mod workloads;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,10 +24,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, ErrorBody, ErrorCode, HEALTH_PATH,
-    Health, JSON, PASSWORD_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SESSION_PATH, TOTP_PATH,
-    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
-    VERSION_PATH, VersionInfo,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_PATH, ENVIRONMENT_APPS_PATH,
+    ENVIRONMENT_PATH, ErrorBody, ErrorCode, HEALTH_PATH, Health, JSON, PASSWORD_PATH,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH,
+    SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
+    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -148,6 +150,28 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
         .route(USER_PASSWORD_PATH, put(users::reset_password))
         .route(USER_SECOND_FACTOR_PATH, delete(users::reset_second_factor))
         .route(USER_SESSIONS_PATH, delete(users::revoke_sessions))
+        .route(
+            PROJECTS_PATH,
+            get(workloads::projects).post(workloads::create_project),
+        )
+        .route(
+            PROJECT_PATH,
+            get(workloads::project).delete(workloads::delete_project),
+        )
+        .route(
+            PROJECT_ENVIRONMENTS_PATH,
+            get(workloads::environments).post(workloads::create_environment),
+        )
+        .route(
+            ENVIRONMENT_PATH,
+            get(workloads::environment).delete(workloads::delete_environment),
+        )
+        .route(
+            ENVIRONMENT_APPS_PATH,
+            get(workloads::apps).post(workloads::create_app),
+        )
+        .route(APP_PATH, get(workloads::app).delete(workloads::delete_app))
+        .route(SERVERS_PATH, get(workloads::servers))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(app)
@@ -459,7 +483,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 19);
+        assert_eq!(seen, 32);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
