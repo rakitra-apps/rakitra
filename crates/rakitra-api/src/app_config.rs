@@ -1,0 +1,373 @@
+//! An app's domains and env vars (step 2.5e): their types and their paths
+//! in the document.
+//!
+//! An env var's value is a [`Secret`]: it goes in when set and comes out
+//! only from `GET /v1/apps/{id}/env/{name}`, which needs sudo mode and is
+//! written to the audit log. Listing the env vars shows their names only.
+
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use utoipa::openapi::path::{
+    HttpMethod, Operation, ParameterBuilder, ParameterIn, PathItem, PathItemBuilder,
+};
+use utoipa::openapi::schema::{ObjectBuilder, Type};
+use utoipa::openapi::{PathsBuilder, Required, ResponseBuilder, Responses};
+
+use super::workloads::{Body, CHANGE_FORBIDDEN, Parent, collection, item, read};
+use super::{NO_SESSION, SUDO, Secret, error, ok, operation, signed_in, with_body, with_id};
+
+/// `GET`: an app's domains ([`Domains`]); `POST`: add one
+/// ([`NewDomainRequest`]).
+pub const APP_DOMAINS_PATH: &str = "/v1/apps/{id}/domains";
+
+/// `GET`: one domain ([`DomainInfo`]); `DELETE`: remove it.
+pub const DOMAIN_PATH: &str = "/v1/domains/{id}";
+
+/// `GET`: the names of an app's env vars ([`EnvVars`]).
+pub const APP_ENV_PATH: &str = "/v1/apps/{id}/env";
+
+/// `GET`: an env var's value ([`EnvValue`]), in sudo mode and audited;
+/// `PUT`: set it ([`EnvValueRequest`]); `DELETE`: delete it.
+pub const APP_ENV_VAR_PATH: &str = "/v1/apps/{id}/env/{name}";
+
+/// A domain an app answers for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct DomainInfo {
+    /// Its id.
+    pub id: String,
+    /// The app it belongs to.
+    pub app_id: String,
+    /// The hostname, such as `shop.example.com`, or a wildcard, such as
+    /// `*.example.com`; unique in the installation.
+    pub host: String,
+    /// When it was added, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+}
+
+/// The answer of `GET /v1/apps/{id}/domains`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Domains {
+    /// Every domain of the app, by host, each hostname before the wildcard
+    /// over it.
+    pub domains: Vec<DomainInfo>,
+}
+
+/// The body of `POST /v1/apps/{id}/domains`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewDomainRequest {
+    /// A hostname, such as `shop.example.com`, or a wildcard, such as
+    /// `*.example.com`. Uppercase letters are read as lowercase.
+    pub host: String,
+}
+
+/// An env var, without its value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EnvVarInfo {
+    /// Its name.
+    pub name: String,
+    /// When it was first set, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+    /// When its value last changed, in Unix milliseconds.
+    pub updated_at_unix_ms: i64,
+}
+
+/// The answer of `GET /v1/apps/{id}/env`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct EnvVars {
+    /// Every env var of the app, by name.
+    pub env_vars: Vec<EnvVarInfo>,
+}
+
+/// The body of `PUT /v1/apps/{id}/env/{name}`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnvValueRequest {
+    /// The value: UTF-8 without NUL, at most 65536 bytes, within the body's
+    /// own limit of 64 KiB.
+    pub value: Secret,
+}
+
+/// The answer of `GET /v1/apps/{id}/env/{name}`: an env var's value.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct EnvValue {
+    /// Its name.
+    pub name: String,
+    /// Its value.
+    pub value: Secret,
+}
+
+/// The description of an app's id in a path.
+const APP_ID: &str = "The app's id";
+
+/// `paths`, with the paths of this module.
+pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
+    paths
+        .path(
+            APP_DOMAINS_PATH,
+            collection(
+                ("domains", "Every domain of an app", "Domains"),
+                ("add_domain", "Adds a domain to an app", "DomainInfo"),
+                Body {
+                    schema: "NewDomainRequest",
+                    invalid: "domain_invalid",
+                    taken: "domain_taken",
+                },
+                Some(Parent {
+                    id: APP_ID,
+                    missing: "No such app",
+                    missing_on_create: "No such app",
+                }),
+            ),
+        )
+        .path(DOMAIN_PATH, domain_item())
+        .path(APP_ENV_PATH, env_item())
+        .path(APP_ENV_VAR_PATH, env_var_item())
+}
+
+/// `/v1/domains/{id}`: read a domain and remove it.
+fn domain_item() -> PathItem {
+    let remove = signed_in(operation(
+        "remove_domain",
+        "Removes a domain from its app",
+        Responses::builder()
+            .response("204", ResponseBuilder::new().description("Removed").build())
+            .response("401", error(NO_SESSION))
+            .response("403", error(CHANGE_FORBIDDEN))
+            .response("404", error("No such domain")),
+    ));
+    item(
+        ("domain", "A domain", "DomainInfo", "No such domain"),
+        remove,
+        "The domain's id",
+    )
+}
+
+/// `GET /v1/apps/{id}/env`.
+fn env_item() -> PathItem {
+    let list = with_id(
+        signed_in(operation(
+            "env_vars",
+            "The names of an app's env vars, by name, without their values",
+            read("Found", "EnvVars").response("404", error("No such app")),
+        )),
+        APP_ID,
+    );
+    PathItemBuilder::new()
+        .operation(HttpMethod::Get, list)
+        .build()
+}
+
+/// `/v1/apps/{id}/env/{name}`: reveal, set and delete an env var.
+fn env_var_item() -> PathItem {
+    const MISSING: &str = "No such app or env var";
+    let reveal = operation(
+        "env_value",
+        "An env var's value. Needs sudo mode; each one shown is written to \
+         the audit log",
+        ok("The value", "EnvValue")
+            .response("401", error(NO_SESSION))
+            .response("403", error(SUDO))
+            .response("404", error(MISSING)),
+    );
+    let set = with_body(
+        operation(
+            "set_env_var",
+            "Sets an env var, creating it or replacing its value",
+            ok("Set", "EnvVarInfo")
+                .response("401", error(NO_SESSION))
+                .response("403", error(CHANGE_FORBIDDEN))
+                .response("404", error("No such app"))
+                .response("409", error("too_many_env_vars"))
+                .response("422", error("env_name_invalid or env_value_invalid")),
+        ),
+        "EnvValueRequest",
+    );
+    let remove = operation(
+        "delete_env_var",
+        "Deletes an env var",
+        Responses::builder()
+            .response("204", ResponseBuilder::new().description("Deleted").build())
+            .response("401", error(NO_SESSION))
+            .response("403", error(CHANGE_FORBIDDEN))
+            .response("404", error(MISSING)),
+    );
+    let named = |operation: Operation| with_name(with_id(signed_in(operation), APP_ID));
+    PathItemBuilder::new()
+        .operation(HttpMethod::Get, named(reveal))
+        .operation(HttpMethod::Put, named(set))
+        .operation(HttpMethod::Delete, named(remove))
+        .build()
+}
+
+/// `operation`, also taking the env var's `name` in its path.
+fn with_name(mut operation: Operation) -> Operation {
+    operation.parameters.get_or_insert_with(Vec::new).push(
+        ParameterBuilder::new()
+            .name("name")
+            .parameter_in(ParameterIn::Path)
+            .required(Required::True)
+            .description(Some(
+                "The env var's name: letters, digits and _, not starting with a digit",
+            ))
+            .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
+            .build(),
+    );
+    operation
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::super::tests::{document, properties, set};
+    use super::*;
+
+    #[test]
+    fn domain_and_env_answers_serialize_as_documented() {
+        let domains = Domains {
+            domains: vec![DomainInfo {
+                id: "d".to_owned(),
+                app_id: "a".to_owned(),
+                host: "*.example.com".to_owned(),
+                created_at_unix_ms: 1,
+            }],
+        };
+        let env = EnvVars {
+            env_vars: vec![EnvVarInfo {
+                name: "TOKEN".to_owned(),
+                created_at_unix_ms: 2,
+                updated_at_unix_ms: 3,
+            }],
+        };
+        let value = EnvValue {
+            name: "TOKEN".to_owned(),
+            value: Secret::new("s3cret".to_owned()),
+        };
+
+        assert_eq!(
+            serde_json::to_value(&domains).unwrap(),
+            json!({"domains": [{"id": "d", "app_id": "a", "host": "*.example.com", "created_at_unix_ms": 1}]})
+        );
+        assert_eq!(
+            serde_json::to_value(&env).unwrap(),
+            json!({"env_vars": [{"name": "TOKEN", "created_at_unix_ms": 2, "updated_at_unix_ms": 3}]})
+        );
+        assert_eq!(
+            serde_json::to_value(&value).unwrap(),
+            json!({"name": "TOKEN", "value": "s3cret"})
+        );
+        assert!(!format!("{value:?}").contains("s3cret"));
+        for (name, fields) in [
+            ("Domains", set(&["domains"])),
+            (
+                "DomainInfo",
+                set(&["id", "app_id", "host", "created_at_unix_ms"]),
+            ),
+            ("EnvVars", set(&["env_vars"])),
+            (
+                "EnvVarInfo",
+                set(&["name", "created_at_unix_ms", "updated_at_unix_ms"]),
+            ),
+            ("EnvValue", set(&["name", "value"])),
+        ] {
+            let (names, required) = properties(name);
+            assert_eq!((names, required), (fields.clone(), fields), "{name}");
+        }
+    }
+
+    #[test]
+    fn domain_and_env_requests_take_exactly_their_fields() {
+        let domain: NewDomainRequest =
+            serde_json::from_value(json!({"host": "shop.example.com"})).unwrap();
+        let value: EnvValueRequest = serde_json::from_value(json!({"value": "v"})).unwrap();
+
+        assert_eq!(domain.host, "shop.example.com");
+        assert_eq!(value.value.expose(), "v");
+        for refused in [json!({}), json!({"host": "a.example.com", "app": "web"})] {
+            assert!(serde_json::from_value::<NewDomainRequest>(refused).is_err());
+        }
+        for refused in [json!({}), json!({"value": "v", "secret": true})] {
+            assert!(serde_json::from_value::<EnvValueRequest>(refused).is_err());
+        }
+        for (name, field) in [("NewDomainRequest", "host"), ("EnvValueRequest", "value")] {
+            let (names, required) = properties(name);
+            assert_eq!((names, required), (set(&[field]), set(&[field])), "{name}");
+        }
+    }
+
+    #[test]
+    fn an_env_var_path_takes_the_app_id_and_the_name() {
+        let document = document();
+
+        for method in ["get", "put", "delete"] {
+            let parameters = &document["paths"][APP_ENV_VAR_PATH][method]["parameters"];
+            let names: Vec<&str> = parameters
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|parameter| parameter["name"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["id", "name"], "{method}");
+            assert_eq!(parameters[1]["in"], "path");
+            assert_eq!(parameters[1]["required"], true);
+        }
+    }
+
+    #[test]
+    fn domain_and_env_operations_document_their_answers() {
+        let document = document();
+        let responses = |path: &str, method: &str| -> Vec<String> {
+            document["paths"][path][method]["responses"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        };
+        let description = |path: &str, method: &str, status: &str| -> Value {
+            document["paths"][path][method]["responses"][status]["description"].clone()
+        };
+
+        assert_eq!(
+            responses(APP_DOMAINS_PATH, "post"),
+            ["201", "400", "401", "403", "404", "409", "422", "default"]
+        );
+        assert_eq!(description(APP_DOMAINS_PATH, "post", "409"), "domain_taken");
+        assert_eq!(
+            description(APP_DOMAINS_PATH, "post", "422"),
+            "domain_invalid"
+        );
+        assert_eq!(
+            responses(DOMAIN_PATH, "delete"),
+            ["204", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            responses(APP_ENV_PATH, "get"),
+            ["200", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            responses(APP_ENV_VAR_PATH, "get"),
+            ["200", "401", "403", "404", "default"]
+        );
+        assert_eq!(description(APP_ENV_VAR_PATH, "get", "403"), SUDO);
+        assert_eq!(
+            responses(APP_ENV_VAR_PATH, "put"),
+            ["200", "400", "401", "403", "404", "409", "422", "default"]
+        );
+        assert_eq!(
+            description(APP_ENV_VAR_PATH, "put", "422"),
+            "env_name_invalid or env_value_invalid"
+        );
+        assert_eq!(
+            responses(APP_ENV_VAR_PATH, "delete"),
+            ["204", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            document["paths"][APP_ENV_VAR_PATH]["get"]["responses"]["200"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/EnvValue"
+        );
+    }
+}

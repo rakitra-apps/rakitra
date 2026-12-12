@@ -20,6 +20,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod app_config;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +40,10 @@ use utoipa::openapi::{
     ResponseBuilder, Responses, ResponsesBuilder,
 };
 
+pub use app_config::{
+    APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, DOMAIN_PATH, DomainInfo, Domains, EnvValue,
+    EnvValueRequest, EnvVarInfo, EnvVars, NewDomainRequest,
+};
 pub use workloads::{
     APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
     Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
@@ -108,6 +113,10 @@ pub const PATHS: &[&str] = &[
     ACCOUNT_SESSION_PATH,
     TOTP_PATH,
     APP_PATH,
+    APP_DOMAINS_PATH,
+    APP_ENV_PATH,
+    APP_ENV_VAR_PATH,
+    DOMAIN_PATH,
     ENVIRONMENT_PATH,
     ENVIRONMENT_APPS_PATH,
     HEALTH_PATH,
@@ -462,6 +471,10 @@ pub enum ErrorCode {
     /// Something still belongs to it, such as an environment to a project:
     /// delete that first (409).
     InUse,
+    /// Another app already has the domain (409).
+    DomainTaken,
+    /// The app already has as many env vars as it may (409).
+    TooManyEnvVars,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -484,6 +497,12 @@ pub enum ErrorCode {
     MemoryInvalid,
     /// The CPU limit is not a quota rakitrad takes (422).
     CpuInvalid,
+    /// The domain is neither a hostname nor a wildcard (422).
+    DomainInvalid,
+    /// The env var name breaks the rules for env var names (422).
+    EnvNameInvalid,
+    /// The env var value is not one rakitrad can store (422).
+    EnvValueInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// Something failed inside rakitrad (500).
@@ -499,7 +518,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 32] = [
         Self::BadRequest,
         Self::Unauthorized,
         Self::SignInFailed,
@@ -514,6 +533,8 @@ impl ErrorCode {
         Self::LastOwner,
         Self::NameTaken,
         Self::InUse,
+        Self::DomainTaken,
+        Self::TooManyEnvVars,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -524,6 +545,9 @@ impl ErrorCode {
         Self::NameInvalid,
         Self::MemoryInvalid,
         Self::CpuInvalid,
+        Self::DomainInvalid,
+        Self::EnvNameInvalid,
+        Self::EnvValueInvalid,
         Self::TooManyRequests,
         Self::Internal,
         Self::Unavailable,
@@ -542,7 +566,9 @@ impl ErrorCode {
             | Self::UsernameTaken
             | Self::LastOwner
             | Self::NameTaken
-            | Self::InUse => 409,
+            | Self::InUse
+            | Self::DomainTaken
+            | Self::TooManyEnvVars => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
@@ -552,7 +578,10 @@ impl ErrorCode {
             | Self::UsernameInvalid
             | Self::NameInvalid
             | Self::MemoryInvalid
-            | Self::CpuInvalid => 422,
+            | Self::CpuInvalid
+            | Self::DomainInvalid
+            | Self::EnvNameInvalid
+            | Self::EnvValueInvalid => 422,
             Self::TooManyRequests => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -577,6 +606,8 @@ impl ErrorCode {
             Self::LastOwner => "last_owner",
             Self::NameTaken => "name_taken",
             Self::InUse => "in_use",
+            Self::DomainTaken => "domain_taken",
+            Self::TooManyEnvVars => "too_many_env_vars",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::PasswordTooShort => "password_too_short",
@@ -587,6 +618,9 @@ impl ErrorCode {
             Self::NameInvalid => "name_invalid",
             Self::MemoryInvalid => "memory_invalid",
             Self::CpuInvalid => "cpu_invalid",
+            Self::DomainInvalid => "domain_invalid",
+            Self::EnvNameInvalid => "env_name_invalid",
+            Self::EnvValueInvalid => "env_value_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
@@ -612,6 +646,8 @@ impl ErrorCode {
             Self::LastOwner => "the last owner stays, or nobody could sign in",
             Self::NameTaken => "that name is taken",
             Self::InUse => "something still belongs to it; delete that first",
+            Self::DomainTaken => "another app has that domain",
+            Self::TooManyEnvVars => "an app holds at most 256 env vars",
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
             Self::PasswordTooShort => "the password needs at least 12 characters",
@@ -630,6 +666,13 @@ impl ErrorCode {
             Self::CpuInvalid => {
                 "a CPU limit is a whole number of percent of one core, from 1% to 10000%"
             }
+            Self::DomainInvalid => {
+                "a domain is a hostname such as shop.example.com, or a wildcard such as *.example.com"
+            }
+            Self::EnvNameInvalid => {
+                "an env var name is 1 to 128 letters, digits and _, not starting with a digit; rakitra sets PORT and every RAKITRA_* variable"
+            }
+            Self::EnvValueInvalid => "an env var value is UTF-8 without NUL, at most 65536 bytes",
             Self::TooManyRequests => "too many tries; wait as Retry-After says",
             Self::Internal => "rakitrad failed to answer; see its log",
             Self::Unavailable => "rakitrad cannot serve right now; see its log",
@@ -673,6 +716,13 @@ impl ErrorCode {
     ServerInfo,
     ServerRole,
     Servers,
+    DomainInfo,
+    Domains,
+    NewDomainRequest,
+    EnvVarInfo,
+    EnvVars,
+    EnvValueRequest,
+    EnvValue,
     ErrorBody,
     ErrorDetail,
     ErrorCode
@@ -723,7 +773,7 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    workloads::add_paths(account_paths()).build()
+    app_config::add_paths(workloads::add_paths(account_paths())).build()
 }
 
 /// The paths of sessions, accounts, users and rakitrad itself.
@@ -1366,7 +1416,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..14],
+            error_table()[..16],
             [
                 (
                     400,
@@ -1414,6 +1464,12 @@ mod tests {
                     "in_use",
                     "something still belongs to it; delete that first"
                 ),
+                (409, "domain_taken", "another app has that domain"),
+                (
+                    409,
+                    "too_many_env_vars",
+                    "an app holds at most 256 env vars"
+                ),
             ]
         );
     }
@@ -1421,7 +1477,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[14..],
+            error_table()[16..],
             [
                 (
                     413,
@@ -1468,6 +1524,21 @@ mod tests {
                     422,
                     "cpu_invalid",
                     "a CPU limit is a whole number of percent of one core, from 1% to 10000%"
+                ),
+                (
+                    422,
+                    "domain_invalid",
+                    "a domain is a hostname such as shop.example.com, or a wildcard such as *.example.com"
+                ),
+                (
+                    422,
+                    "env_name_invalid",
+                    "an env var name is 1 to 128 letters, digits and _, not starting with a digit; rakitra sets PORT and every RAKITRA_* variable"
+                ),
+                (
+                    422,
+                    "env_value_invalid",
+                    "an env var value is UTF-8 without NUL, at most 65536 bytes"
                 ),
                 (
                     429,
@@ -1570,6 +1641,10 @@ mod tests {
                 (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
                 (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
                 (APP_PATH.to_owned(), set(&["get", "delete"])),
+                (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
+                (APP_ENV_PATH.to_owned(), set(&["get"])),
+                (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
+                (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
                 (HEALTH_PATH.to_owned(), set(&["get"])),
@@ -1676,7 +1751,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (24, 5));
+        assert_eq!((signed, by_root), (32, 5));
     }
 
     #[test]
@@ -1696,6 +1771,11 @@ mod tests {
             (ENVIRONMENT_APPS_PATH, "post"),
             (APP_PATH, "get"),
             (APP_PATH, "delete"),
+            (APP_DOMAINS_PATH, "get"),
+            (APP_DOMAINS_PATH, "post"),
+            (DOMAIN_PATH, "get"),
+            (DOMAIN_PATH, "delete"),
+            (APP_ENV_PATH, "get"),
             (USER_PASSWORD_PATH, "put"),
             (USER_SECOND_FACTOR_PATH, "delete"),
             (USER_SESSIONS_PATH, "delete"),
@@ -1771,6 +1851,8 @@ mod tests {
             (PROJECTS_PATH, "post", "NewProjectRequest"),
             (PROJECT_ENVIRONMENTS_PATH, "post", "NewEnvironmentRequest"),
             (ENVIRONMENT_APPS_PATH, "post", "NewAppRequest"),
+            (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
+            (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
         ] {
             assert_eq!(
                 body(path, method)["content"][JSON]["schema"]["$ref"],

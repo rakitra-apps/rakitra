@@ -178,10 +178,11 @@ pub struct Servers {
 }
 
 /// Why a read answers 403.
-const READ_FORBIDDEN: &str = "forbidden for a role this build does not know";
+pub(super) const READ_FORBIDDEN: &str = "forbidden for a role this build does not know";
 
 /// Why a change that needs no sudo mode answers 403.
-const CHANGE_FORBIDDEN: &str = "csrf_failed, or forbidden for a role this build does not know";
+pub(super) const CHANGE_FORBIDDEN: &str =
+    "csrf_failed, or forbidden for a role this build does not know";
 
 /// `paths`, with the paths of this module.
 pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
@@ -191,7 +192,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             collection(
                 ("projects", "Every project, by name", "Projects"),
                 ("create_project", "Creates a project", "ProjectInfo"),
-                "NewProjectRequest",
+                Body::named("NewProjectRequest"),
                 None,
             ),
         )
@@ -221,7 +222,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                     "Creates an environment in a project",
                     "EnvironmentInfo",
                 ),
-                "NewEnvironmentRequest",
+                Body::named("NewEnvironmentRequest"),
                 Some(Parent {
                     id: "The project's id",
                     missing: "No such project",
@@ -257,7 +258,11 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                      server_id names another",
                     "AppInfo",
                 ),
-                "NewAppRequest",
+                Body {
+                    schema: "NewAppRequest",
+                    invalid: "name_invalid, memory_invalid or cpu_invalid",
+                    taken: "name_taken",
+                },
                 Some(Parent {
                     id: "The environment's id",
                     missing: "No such environment",
@@ -294,7 +299,7 @@ fn servers_item() -> PathItem {
 }
 
 /// Responses with a `200` of the schema `name`, for a read.
-fn read(description: &str, name: &str) -> ResponsesBuilder {
+pub(super) fn read(description: &str, name: &str) -> ResponsesBuilder {
     ok(description, name)
         .response("401", error(NO_SESSION))
         .response("403", error(READ_FORBIDDEN))
@@ -303,20 +308,40 @@ fn read(description: &str, name: &str) -> ResponsesBuilder {
 /// The thing a collection lives under: the description of its id, and of
 /// the 404 of listing and of creating.
 #[derive(Clone, Copy)]
-struct Parent<'a> {
-    id: &'a str,
-    missing: &'a str,
-    missing_on_create: &'a str,
+pub(super) struct Parent<'a> {
+    pub(super) id: &'a str,
+    pub(super) missing: &'a str,
+    pub(super) missing_on_create: &'a str,
+}
+
+/// The body a collection's create takes: its schema, and the 422 and 409
+/// it answers.
+#[derive(Clone, Copy)]
+pub(super) struct Body<'a> {
+    pub(super) schema: &'a str,
+    pub(super) invalid: &'a str,
+    pub(super) taken: &'a str,
+}
+
+impl<'a> Body<'a> {
+    /// A body that only holds a name.
+    const fn named(schema: &'a str) -> Self {
+        Self {
+            schema,
+            invalid: "name_invalid",
+            taken: "name_taken",
+        }
+    }
 }
 
 /// A path that lists things and creates one: `list` and `create` are each
-/// an operation id, its summary and the schema it answers; `body` is the
-/// schema `create` takes. `parent` is the thing a path under another
+/// an operation id, its summary and the schema it answers; `body` is what
+/// `create` takes. `parent` is the thing a path under another
 /// thing lives under.
-fn collection(
+pub(super) fn collection(
     list: (&str, &str, &str),
     create: (&str, &str, &str),
-    body: &str,
+    body: Body<'_>,
     parent: Option<Parent<'_>>,
 ) -> PathItem {
     let mut listed = read("Found", list.2);
@@ -328,16 +353,11 @@ fn collection(
         listed = listed.response("404", error(parent.missing));
         made = made.response("404", error(parent.missing_on_create));
     }
-    let invalid = if body == "NewAppRequest" {
-        "name_invalid, memory_invalid or cpu_invalid"
-    } else {
-        "name_invalid"
-    };
     let made = made
-        .response("409", error("name_taken"))
-        .response("422", error(invalid));
+        .response("409", error(body.taken))
+        .response("422", error(body.invalid));
     let mut list = signed_in(operation(list.0, list.1, listed));
-    let mut create = signed_in(with_body(operation(create.0, create.1, made), body));
+    let mut create = signed_in(with_body(operation(create.0, create.1, made), body.schema));
     if let Some(parent) = parent {
         list = with_id(list, parent.id);
         create = with_id(create, parent.id);
@@ -350,7 +370,7 @@ fn collection(
 
 /// A path to one thing, read with `get` (operation id, summary, schema,
 /// and the 404) and deleted with `delete`; `id` describes its id.
-fn item(get: (&str, &str, &str, &str), delete: Operation, id: &str) -> PathItem {
+pub(super) fn item(get: (&str, &str, &str, &str), delete: Operation, id: &str) -> PathItem {
     let read = signed_in(operation(
         get.0,
         get.1,
@@ -364,7 +384,7 @@ fn item(get: (&str, &str, &str, &str), delete: Operation, id: &str) -> PathItem 
 
 /// A `DELETE` that answers 403 for `forbidden`, 404 for `missing` and
 /// 409 `in_use` while something still belongs to it.
-fn delete(id: &str, summary: &str, forbidden: &str, missing: &str) -> Operation {
+pub(super) fn delete(id: &str, summary: &str, forbidden: &str, missing: &str) -> Operation {
     signed_in(operation(
         id,
         summary,
