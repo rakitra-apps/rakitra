@@ -149,35 +149,55 @@ pub(crate) mod tests {
 
     /// Records each command and answers with the first scripted result for
     /// its program, or success.
-    #[derive(Debug, Default)]
+    /// Something a test does while a fake program runs.
+    pub(crate) type Hook = Box<dyn FnOnce() + Send>;
+
+    #[derive(Default)]
     pub(crate) struct FakeRunner {
         pub(crate) ran: Mutex<Vec<SystemCommand>>,
         pub(crate) failures: Mutex<Vec<(&'static str, Option<i32>)>>,
+        /// Run as the next run of a program, to change the system under it.
+        pub(crate) hooks: Mutex<Vec<(&'static str, Hook)>>,
+    }
+
+    impl std::fmt::Debug for FakeRunner {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("FakeRunner")
+                .field("ran", &self.ran)
+                .finish_non_exhaustive()
+        }
     }
 
     impl FakeRunner {
-        /// Makes the next run of `program` exit with `code`
-        /// (`None`: time out; `Some(-1)`: fail to start).
-        pub(crate) fn fail_next(&self, program: &'static str, code: Option<i32>) {
-            self.failures.lock().unwrap().push((program, code));
+        /// Runs `hook` during the next run whose line contains `matching`.
+        pub(crate) fn during_next(
+            &self,
+            matching: &'static str,
+            hook: impl FnOnce() + Send + 'static,
+        ) {
+            self.hooks.lock().unwrap().push((matching, Box::new(hook)));
+        }
+
+        /// Makes the next run whose line contains `matching` exit with
+        /// `code` (`None`: time out; `Some(-1)`: fail to start).
+        pub(crate) fn fail_next(&self, matching: &'static str, code: Option<i32>) {
+            self.failures.lock().unwrap().push((matching, code));
         }
 
         /// What ran, as "program arg arg …" lines.
         pub(crate) fn lines(&self) -> Vec<String> {
-            self.ran
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|command| {
-                    let mut line = command.program.to_owned();
-                    for arg in &command.args {
-                        line.push(' ');
-                        line.push_str(&arg.to_string_lossy());
-                    }
-                    line
-                })
-                .collect()
+            self.ran.lock().unwrap().iter().map(line).collect()
         }
+    }
+
+    /// A command as "program arg arg …".
+    fn line(command: &SystemCommand) -> String {
+        let mut line = command.program.to_owned();
+        for arg in &command.args {
+            line.push(' ');
+            line.push_str(&arg.to_string_lossy());
+        }
+        line
     }
 
     impl Runner for FakeRunner {
@@ -186,8 +206,22 @@ pub(crate) mod tests {
             command: &SystemCommand,
         ) -> impl Future<Output = Result<(), RunError>> + Send {
             self.ran.lock().unwrap().push(command.clone());
+            let text = line(command);
+            let hook = {
+                let mut hooks = self.hooks.lock().unwrap();
+                hooks
+                    .iter()
+                    .position(|(matching, _)| text.contains(matching))
+                    .map(|index| hooks.remove(index).1)
+            };
+            if let Some(hook) = hook {
+                hook();
+            }
             let mut failures = self.failures.lock().unwrap();
-            let outcome = match failures.iter().position(|(p, _)| *p == command.program) {
+            let outcome = match failures
+                .iter()
+                .position(|(matching, _)| text.contains(matching))
+            {
                 None => Ok(()),
                 Some(index) => match failures.remove(index).1 {
                     None => Err(RunError::TimedOut),
@@ -197,6 +231,13 @@ pub(crate) mod tests {
             };
             std::future::ready(outcome)
         }
+    }
+
+    #[test]
+    fn rakitrad_waits_longer_than_two_programs_run() {
+        let two_runs = RUN_TIMEOUT.saturating_mul(2);
+        assert!(rakitra_ipc::helper::HELPER_ANSWER_TIMEOUT > two_runs);
+        assert!(crate::server::DRAIN_TIMEOUT >= rakitra_ipc::helper::HELPER_ANSWER_TIMEOUT);
     }
 
     #[test]

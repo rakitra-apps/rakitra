@@ -32,15 +32,16 @@ enum Account {
     Theirs,
 }
 
-/// Looks `rk-<app>` up in the user database.
+/// Looks `rk-<app>` up in the user database. The file is read as bytes:
+/// another user's comment need not be UTF-8.
 async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
     let path = passwd.to_owned();
     let user = user_name(app);
     let mark = comment(app);
     blocking(move || {
-        let mut text = String::new();
+        let mut text = Vec::new();
         std::fs::File::open(&path)
-            .and_then(|file| file.take(MAX_PASSWD_LEN + 1).read_to_string(&mut text))
+            .and_then(|file| file.take(MAX_PASSWD_LEN + 1).read_to_end(&mut text))
             .map_err(|error| Failure::io("reading", &path, &error))?;
         if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_PASSWD_LEN {
             return Err(Failure::new(
@@ -48,11 +49,11 @@ async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
                 format!("{} is larger than 8 MiB", path.display()),
             ));
         }
-        for line in text.lines() {
-            let mut fields = line.split(':');
-            if fields.next() == Some(user.as_str()) {
+        for line in text.split(|&byte| byte == b'\n') {
+            let mut fields = line.split(|&byte| byte == b':');
+            if fields.next() == Some(user.as_bytes()) {
                 // name:password:uid:gid:comment:home:shell
-                let ours = fields.nth(3) == Some(mark.as_str());
+                let ours = fields.nth(3) == Some(mark.as_bytes());
                 return Ok(if ours { Account::Ours } else { Account::Theirs });
             }
         }
@@ -89,11 +90,14 @@ pub(crate) async fn create<R: Runner>(system: &System<R>, app: &AppName) -> Resu
             user_name(app),
         ],
     );
-    system
-        .runner
-        .run(&command)
-        .await
-        .map_err(|error| Failure::run("useradd", &error))
+    match system.runner.run(&command).await {
+        Ok(()) => Ok(()),
+        // Another request for the same app may have made the user first.
+        Err(error) => match account(&system.paths.passwd, app).await? {
+            Account::Ours => Ok(()),
+            Account::Missing | Account::Theirs => Err(Failure::run("useradd", &error)),
+        },
+    }
 }
 
 /// Deletes `rk-<app>` and its group, if the helper made it. A user that is
@@ -226,6 +230,48 @@ mod tests {
 
             assert_eq!(response, failed(reason));
         }
+    }
+
+    #[tokio::test]
+    async fn useradd_failing_because_the_user_just_appeared_is_judged_again() {
+        for (comment, expected) in [
+            ("rakitra app web", HelperResponse::Done),
+            ("someone", failed(HelperFailure::CommandFailed)),
+        ] {
+            let fixture = Fixture::new();
+            fixture.passwd("");
+            fixture.runner().fail_next(USERADD, Some(9));
+            // Another request, or someone else, made the user meanwhile.
+            let passwd = fixture.system.paths.passwd.clone();
+            let line = format!("rk-web:x:998:998:{comment}:/nonexistent:/usr/sbin/nologin\n");
+            fixture
+                .runner()
+                .during_next(USERADD, move || std::fs::write(passwd, line).unwrap());
+
+            let response = fixture
+                .ask(HelperRequest::CreateAppUser { app: app() })
+                .await;
+
+            assert_eq!(response, expected, "{comment}");
+            assert_eq!(fixture.ran(), [USERADD_WEB]);
+        }
+    }
+
+    #[tokio::test]
+    async fn another_users_comment_need_not_be_utf8() {
+        let fixture = Fixture::new();
+        let mut passwd = b"jose:x:1000:1000:Jos\xe9:/home/jose:/bin/bash\n".to_vec();
+        passwd.extend_from_slice(
+            b"rk-web:x:998:998:rakitra app web:/nonexistent:/usr/sbin/nologin\n",
+        );
+        std::fs::write(&fixture.system.paths.passwd, passwd).unwrap();
+
+        let response = fixture
+            .ask(HelperRequest::DeleteAppUser { app: app() })
+            .await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(fixture.ran(), ["/usr/sbin/userdel rk-web"]);
     }
 
     #[tokio::test]

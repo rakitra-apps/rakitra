@@ -63,6 +63,15 @@ pub(crate) fn program_path(spec: &UnitSpec) -> String {
 }
 
 /// The text of the unit for `spec`.
+///
+/// - `EnvironmentFile=` is required: `rakitrad` installs one before it
+///   starts an instance, empty when the app has no env vars, so an app never
+///   starts without its secrets by mistake.
+/// - Variables from the env file win over `Environment=`. `rakitrad` never
+///   writes `PORT` there (an `EnvVarName` cannot be `PORT`); the port itself
+///   is held by `SocketBindAllow=`, whatever the variable says.
+/// - `SocketBindAllow=` limits the port, not the address: keeping the app off
+///   other interfaces is the firewall's work (ADR 0010, step 6.3).
 pub(crate) fn render(spec: &UnitSpec) -> String {
     let app = &spec.app;
     let port = spec.port.get();
@@ -167,7 +176,8 @@ async fn exists(path: PathBuf) -> Result<bool, Failure> {
 }
 
 /// Stops and disables one instance, removes its unit, and reloads systemd.
-/// An instance without a unit counts as removed.
+/// An instance whose unit is already gone is only reloaded: an earlier
+/// attempt may have removed the file and then failed to reload.
 pub(crate) async fn remove<R: Runner>(
     system: &System<R>,
     app: &AppName,
@@ -176,7 +186,7 @@ pub(crate) async fn remove<R: Runner>(
     let name = unit_name(app, port);
     let path = system.paths.units.join(&name);
     if !exists(path.clone()).await? {
-        return Ok(());
+        return reload(system).await;
     }
     system
         .runner
@@ -495,7 +505,7 @@ WantedBy=multi-user.target
     }
 
     #[tokio::test]
-    async fn removing_a_missing_unit_is_done_without_systemctl() {
+    async fn removing_a_missing_unit_only_reloads() {
         let fixture = Fixture::new();
 
         let response = fixture
@@ -506,7 +516,46 @@ WantedBy=multi-user.target
             .await;
 
         assert_eq!(response, HelperResponse::Done);
-        assert_eq!(fixture.ran(), Vec::<String>::new());
+        assert_eq!(
+            fixture.ran(),
+            ["/usr/bin/systemctl --no-ask-password --quiet daemon-reload"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_after_a_failed_reload_reloads() {
+        let fixture = Fixture::new();
+        let path = fixture
+            .system
+            .paths
+            .units
+            .join("rakitra-web--20001.service");
+        std::fs::write(&path, "x").unwrap();
+        let remove = || HelperRequest::RemoveUnit {
+            app: app(),
+            port: port(),
+        };
+        fixture.runner().fail_next("daemon-reload", None);
+
+        let first = fixture.ask(remove()).await;
+        let second = fixture.ask(remove()).await;
+
+        assert_eq!(
+            first,
+            HelperResponse::Failed {
+                reason: HelperFailure::TimedOut
+            }
+        );
+        assert!(!path.exists());
+        assert_eq!(second, HelperResponse::Done);
+        assert_eq!(
+            fixture.ran(),
+            [
+                "/usr/bin/systemctl --no-ask-password --quiet disable --now rakitra-web--20001.service",
+                "/usr/bin/systemctl --no-ask-password --quiet daemon-reload",
+                "/usr/bin/systemctl --no-ask-password --quiet daemon-reload"
+            ]
+        );
     }
 
     #[tokio::test]

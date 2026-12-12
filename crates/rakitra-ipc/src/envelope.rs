@@ -647,7 +647,7 @@ mod tests {
     fn rejections_answer_message_errors_only() {
         let message_errors = [
             (
-                IpcError::VersionMismatch { ours: 2, theirs: 2 },
+                IpcError::VersionMismatch { ours: 2, theirs: 3 },
                 Rejection::VersionMismatch,
             ),
             (IpcError::EmptyFrame, Rejection::InvalidFrame),

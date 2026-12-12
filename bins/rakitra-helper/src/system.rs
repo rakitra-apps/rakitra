@@ -8,6 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rakitra_core::{AppName, AppPort};
 use rakitra_ipc::PROTOCOL_VERSION;
@@ -159,6 +160,9 @@ where
     }
 }
 
+/// Numbers the temporary files of [`replace_file`].
+static TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
 /// Writes `bytes` to `dir/name` as [`replace_file`] does.
 pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), Failure> {
     replace_file(dir, name, mode, |file, path| {
@@ -177,9 +181,24 @@ pub(crate) fn replace_file(
     mode: u32,
     fill: impl FnOnce(&mut File, &Path) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
-    let temporary = dir.join(format!(".{name}.tmp"));
+    // Each write has its own temporary file, so writes of the same file at
+    // once each rename a whole file: the last one wins, none is cut short.
+    let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
+    replace_file_through(dir, name, number, mode, fill)
+}
+
+/// [`replace_file`] through the temporary file numbered `number`.
+fn replace_file_through(
+    dir: &Path,
+    name: &str,
+    number: u64,
+    mode: u32,
+    fill: impl FnOnce(&mut File, &Path) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    let temporary = dir.join(format!(".{name}.{number}.tmp"));
     let target = dir.join(name);
-    // A leftover from a crash would make create_new fail.
+    // A leftover of the same name can only be from a helper that crashed,
+    // and would make create_new fail.
     remove_if_present(&temporary)?;
     let mut created = OpenOptions::new()
         .write(true)
@@ -330,24 +349,68 @@ pub(crate) mod tests {
         assert_eq!(spawn.reason, HelperFailure::CommandFailed);
     }
 
+    /// The names in `dir`, sorted.
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn write(dir: &Path, name: &str, number: u64) -> Result<(), Failure> {
+        replace_file_through(dir, name, number, 0o644, |file, path| {
+            file.write_all(b"x")
+                .map_err(|error| Failure::io("writing", path, &error))
+        })
+    }
+
     #[test]
     fn write_atomic_replaces_the_file_with_its_mode() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("a.service");
         std::fs::write(&target, "old").unwrap();
-        // A leftover from a crash does not get in the way.
-        std::fs::write(dir.path().join(".a.service.tmp"), "half").unwrap();
 
         write_atomic(dir.path(), "a.service", b"new", 0o600).unwrap();
 
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
         let mode = std::fs::metadata(&target).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        let names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["a.service"]);
+        assert_eq!(names(dir.path()), ["a.service"]);
+    }
+
+    #[test]
+    fn a_leftover_temporary_of_the_same_number_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(".a.7.tmp"), "half").unwrap();
+        std::fs::write(dir.path().join(".a.8.tmp"), "other").unwrap();
+
+        write(dir.path(), "a", 7).unwrap();
+
+        assert_eq!(std::fs::read_to_string(dir.path().join("a")).unwrap(), "x");
+        assert_eq!(names(dir.path()), [".a.8.tmp", "a"]);
+    }
+
+    #[test]
+    fn writes_at_once_each_leave_a_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let contents: Vec<String> = (0..8).map(|n| n.to_string().repeat(100_000)).collect();
+
+        std::thread::scope(|scope| {
+            for content in &contents {
+                let dir = dir.path();
+                scope.spawn(move || {
+                    for _ in 0..10 {
+                        write_atomic(dir, "a.env", content.as_bytes(), 0o600).unwrap();
+                    }
+                });
+            }
+        });
+
+        let last = std::fs::read_to_string(dir.path().join("a.env")).unwrap();
+        assert!(contents.contains(&last), "a mixed or cut file");
+        assert_eq!(names(dir.path()), ["a.env"]);
     }
 
     #[test]
@@ -363,7 +426,7 @@ pub(crate) mod tests {
 
         assert_eq!(failure.reason, HelperFailure::TooLarge);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old");
-        assert!(!dir.path().join(".a.env.tmp").exists());
+        assert_eq!(names(dir.path()), ["a.env"]);
     }
 
     #[test]
@@ -395,7 +458,7 @@ pub(crate) mod tests {
             "{}",
             failure.detail
         );
-        assert!(!dir.path().join(".a.tmp").exists());
+        assert_eq!(names(dir.path()), ["a"]);
     }
 
     #[test]
@@ -403,9 +466,9 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A directory where the temporary file goes cannot be removed as a
         // file.
-        std::fs::create_dir(dir.path().join(".a.tmp")).unwrap();
+        std::fs::create_dir(dir.path().join(".a.3.tmp")).unwrap();
 
-        let failure = write_atomic(dir.path(), "a", b"x", 0o644).unwrap_err();
+        let failure = write(dir.path(), "a", 3).unwrap_err();
 
         assert_eq!(failure.reason, HelperFailure::Io);
         assert!(

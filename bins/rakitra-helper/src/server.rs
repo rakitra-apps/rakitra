@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rakitra_ipc::helper::{HelperRequest, helper_limits};
+use rakitra_ipc::helper::{HELPER_ANSWER_TIMEOUT, HelperRequest, helper_limits};
 use rakitra_ipc::{Envelope, Rejection, receive, require_peer_uid, send, send_rejection};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
@@ -16,8 +16,11 @@ use tracing::{info, warn};
 use crate::runner::Runner;
 use crate::system::System;
 
-/// How long the helper waits for open connections when it stops.
-pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the helper waits for open connections when it stops: as long as
+/// `rakitrad` waits for an answer, so a request that changes the system is
+/// not killed half-way. The helper's own unit must allow more than this
+/// before it kills the helper (`TimeoutStopSec=`).
+pub(crate) const DRAIN_TIMEOUT: Duration = HELPER_ANSWER_TIMEOUT;
 
 /// How long to pause after a failed `accept`, so a persistent error (such as
 /// running out of file descriptors) does not turn into a busy loop.

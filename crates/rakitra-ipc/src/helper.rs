@@ -21,6 +21,12 @@ pub const HELPER_MAX_FRAME_LEN: usize = 64 * 1024;
 /// How long one frame on the helper link may take.
 pub const HELPER_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long `rakitrad` waits for the helper's answer to one request. The
+/// longest request runs two system programs one after the other, such as
+/// `systemctl disable --now` and then `systemctl daemon-reload`, each
+/// bounded at 60 seconds by the helper, plus some file work.
+pub const HELPER_ANSWER_TIMEOUT: Duration = Duration::from_secs(150);
+
 /// The limits of the helper link.
 ///
 /// # Panics
@@ -29,6 +35,21 @@ pub const HELPER_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 #[must_use]
 pub fn helper_limits() -> Limits {
     match Limits::new(HELPER_MAX_FRAME_LEN, HELPER_FRAME_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// The limits for reading the helper's answer: the waiting for its first
+/// byte is part of a frame's time, and the helper answers only once the
+/// request is carried out ([`HELPER_ANSWER_TIMEOUT`]).
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn helper_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, HELPER_ANSWER_TIMEOUT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
     }
@@ -241,6 +262,14 @@ mod tests {
 
         assert_eq!(limits.max_len(), 65_536);
         assert_eq!(limits.timeout(), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn answers_are_awaited_for_150_seconds() {
+        let limits = helper_answer_limits();
+
+        assert_eq!(limits.max_len(), 65_536);
+        assert_eq!(limits.timeout(), Duration::from_secs(150));
     }
 
     fn app() -> AppName {
