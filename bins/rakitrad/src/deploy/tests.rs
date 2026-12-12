@@ -712,6 +712,8 @@ async fn an_unrecorded_failure_still_removes_the_next_instance() {
 
     let removed = format!("remove web {}", next.port.get());
     assert!(f.driver().calls().contains(&removed));
+    // The deployment stays as it was: failing it was refused.
+    assert_eq!(f.stored(&taken).await.state, DeploymentState::Live);
 }
 
 #[tokio::test]
@@ -765,4 +767,69 @@ async fn a_unit_of_a_known_app_without_a_directory_is_removed() {
     f.deployer.recover().await;
 
     assert_eq!(f.driver().calls(), ["remove web 29999"]);
+}
+
+#[tokio::test]
+async fn an_instance_must_stay_active_for_the_settle_time() {
+    let mut f = fixture().await;
+    // Settling never ends within the patience, so a failure read after two
+    // active reads still counts.
+    f.deployer.settle = Duration::from_secs(3600);
+    f.deployer.patience = Duration::from_secs(5);
+    let release = f.live_release(f.app.id).await;
+    let deployment = f.rollback(release.id).await;
+    *f.driver().statuses.lock().unwrap() = script(&[
+        InstanceState::Active,
+        InstanceState::Active,
+        InstanceState::Failed,
+    ]);
+
+    f.deployer.drain().await;
+
+    assert_eq!(
+        f.stored(&deployment).await.failure,
+        Some(DeploymentFailure::StartFailed)
+    );
+}
+
+#[tokio::test]
+async fn a_step_that_fails_after_going_live_is_logged() {
+    let log = rakitra_testkit::log::capture();
+    let f = fixture().await;
+    let old = f.live_release(f.app.id).await;
+    f.live_release(f.app.id).await;
+    f.rollback(old.id).await;
+    f.driver().failing.lock().unwrap().push("remove");
+
+    f.deployer.drain().await;
+
+    let text = log.text();
+    assert!(
+        text.contains("removing instance web on port 20001 failed"),
+        "{text}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn recording_a_failure_waits_between_tries_but_not_after_the_last() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.rollback(release.id).await;
+    let taken = f
+        .db()
+        .take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    f.db().clone().close().await.unwrap();
+
+    let started = tokio::time::Instant::now();
+    let recorded = f
+        .deployer
+        .record_failure(&taken, DeploymentFailure::StartFailed)
+        .await;
+
+    assert_eq!(recorded, None);
+    // Pauses of 1, 2, 4 and 8 polls between five tries.
+    assert_eq!(started.elapsed(), f.deployer.poll.saturating_mul(15));
 }
