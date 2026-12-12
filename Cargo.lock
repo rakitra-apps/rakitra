@@ -764,6 +764,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-runtime"
+version = "0.1.0"
+dependencies = [
+ "rakitra-core",
+ "rakitra-ipc",
+ "rakitra-testkit",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "rakitra-testkit"
 version = "0.1.0"
 dependencies = [

@@ -10,7 +10,7 @@ use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rakitra_core::{AppName, AppPort};
+use rakitra_core::AppName;
 use rakitra_ipc::PROTOCOL_VERSION;
 use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
@@ -105,17 +105,6 @@ impl Failure {
 /// The name of the Linux user an app runs as.
 pub(crate) fn user_name(app: &AppName) -> String {
     format!("rk-{app}")
-}
-
-/// The name of the unit of one instance of an app. App names never contain
-/// `--`, so the name always splits back into the app and the port.
-pub(crate) fn unit_name(app: &AppName, port: AppPort) -> String {
-    format!("{}{}.service", unit_prefix(app), port.get())
-}
-
-/// What the names of an app's units start with.
-pub(crate) fn unit_prefix(app: &AppName) -> String {
-    format!("rakitra-{app}--")
 }
 
 impl<R: Runner> System<R> {
@@ -287,6 +276,8 @@ pub(crate) fn remove_if_present(path: &Path) -> Result<(), Failure> {
 pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
+    use rakitra_core::AppPort;
+
     use super::*;
     use crate::runner::tests::FakeRunner;
 
@@ -362,8 +353,6 @@ pub(crate) mod tests {
     #[test]
     fn names_are_built_from_the_app_and_port() {
         assert_eq!(user_name(&app()), "rk-web");
-        assert_eq!(unit_name(&app(), port()), "rakitra-web--20001.service");
-        assert_eq!(unit_prefix(&app()), "rakitra-web--");
         // The longest app name still makes a user name Linux accepts.
         let longest: AppName = "a".repeat(29).parse().unwrap();
         assert_eq!(user_name(&longest).len(), 32);

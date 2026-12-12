@@ -107,7 +107,7 @@ rakitra/
 │   ├── rakitra-api/          # tipe API + OpenAPI (utoipa)
 │   ├── rakitra-db/           # SQLite, migrasi, repository
 │   ├── rakitra-auth/         # argon2, totp, webauthn, oidc, sesi, rbac
-│   ├── rakitra-runtime/      # trait RuntimeDriver & ServiceManager: systemd, openrc, podman, docker
+│   ├── rakitra-runtime/      # trait RuntimeDriver: native (helper + systemctl show), lalu podman, docker
 │   ├── rakitra-build/        # deteksi & build per bahasa
 │   ├── rakitra-ipc/          # protokol UDS antar binary
 │   ├── rakitra-crypto/       # enkripsi secret (ADR 0008), signing
