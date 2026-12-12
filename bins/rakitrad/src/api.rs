@@ -53,6 +53,9 @@ macro_rules! body {
 mod account;
 mod app_config;
 mod audit;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod matrix;
 mod session;
 mod users;
 mod workloads;
