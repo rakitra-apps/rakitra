@@ -10,13 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use rakitra_core::{AppName, AppPort, ReleaseId};
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentState, Failed,
     InstanceRole, StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{Program, UnitSpec};
-use rakitra_runtime::{InstanceState, RuntimeDriver};
+use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
 use tokio::sync::Notify;
 use tracing::{info, warn};
 
@@ -42,11 +43,80 @@ const RECORD_TRIES: u32 = 5;
 /// A step that failed, with what the log says about it.
 type Failure = (DeploymentFailure, String);
 
+/// The runtime a [`Deployer`] drives: one type, so the engine's code is
+/// built once, and the tests run the same code production does.
+#[derive(Debug)]
+pub(crate) enum Driver {
+    /// Apps as systemd services, through `rakitra-helper`.
+    Native(NativeDriver),
+    /// A fake that records what it is asked.
+    #[cfg(test)]
+    Fake(tests::FakeDriver),
+}
+
+impl Driver {
+    async fn prepare_app(&self, app: &AppName) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.prepare_app(app).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.prepare_app(app).await,
+        }
+    }
+
+    async fn install_env(&self, app: &AppName) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.install_env(app).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.install_env(app).await,
+        }
+    }
+
+    async fn write_instance(&self, spec: &UnitSpec) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.write_instance(spec).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.write_instance(spec).await,
+        }
+    }
+
+    async fn start(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.start(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.start(app, port).await,
+        }
+    }
+
+    async fn remove_instance(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.remove_instance(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.remove_instance(app, port).await,
+        }
+    }
+
+    async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.status(app, port).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.status(app, port).await,
+        }
+    }
+}
+
+/// Logs a step that failed. Steps after going live, and recovery's, are
+/// done again by the next recovery, so a failure there stops nothing.
+fn log_failure<E: std::fmt::Display>(what: &str, outcome: Result<(), E>) {
+    if let Err(error) = outcome {
+        warn!(error = format!("{error:#}"), "{what} failed");
+    }
+}
+
 /// Runs deployments with a runtime driver.
 #[derive(Debug)]
-pub(crate) struct Deployer<D> {
+pub(crate) struct Deployer {
     database: Database,
-    driver: D,
+    driver: Driver,
     layout: Layout,
     actor: Actor,
     wake: Arc<Notify>,
@@ -65,9 +135,9 @@ where
     tokio::task::spawn_blocking(move || work(&layout)).await?
 }
 
-impl<D: RuntimeDriver + 'static> Deployer<D> {
+impl Deployer {
     /// An engine that records its changes as `rakitrad` from `deploy`.
-    pub(crate) fn new(database: Database, driver: D, layout: Layout) -> anyhow::Result<Self> {
+    pub(crate) fn new(database: Database, driver: Driver, layout: Layout) -> anyhow::Result<Self> {
         Ok(Self {
             database,
             driver,
@@ -258,29 +328,11 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
     /// What follows the switch: `current`, the old instance, pruned
     /// releases. Each step that fails is done again by recovery.
     async fn after_live(&self, app: &AppName, went: &WentLive) {
-        let (name, release) = (app.clone(), went.live.release_id);
-        if let Err(error) = on_disk(&self.layout, move |l| l.point_current(&name, release)).await {
-            warn!(
-                error = format!("{error:#}"),
-                "pointing current at the live release failed"
-            );
+        self.point_current(app, went.live.release_id).await;
+        if let Some(old) = &went.replaced {
+            self.remove_instance(app, old.port).await;
         }
-        if let Some(old) = &went.replaced
-            && let Err(error) = self.driver.remove_instance(app, old.port).await
-        {
-            warn!(%error, port = old.port.get(), "removing the replaced instance failed");
-        }
-        for release in went.pruned.clone() {
-            let name = app.clone();
-            if let Err(error) =
-                on_disk(&self.layout, move |l| l.remove_release(&name, release)).await
-            {
-                warn!(
-                    error = format!("{error:#}"),
-                    "removing a pruned release failed"
-                );
-            }
-        }
+        self.remove_releases(app, went.pruned.clone()).await;
     }
 
     /// Records a failure, trying again for a while, and removes what the
@@ -291,37 +343,15 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
             self.stop_next(deployment).await;
             return;
         };
-        if failed.next.is_none() && failed.pruned.is_none() {
+        let Ok(Some(app)) = self.database.app(deployment.app_id).await else {
+            warn!(deployment = %deployment.id, "reading the app to clean up failed; recovery will");
             return;
-        }
-        let app = match self.database.app(deployment.app_id).await {
-            Ok(Some(app)) => app,
-            Ok(None) => return,
-            Err(error) => {
-                warn!(
-                    %error,
-                    port = failed.next.map(|next| next.port.get()),
-                    "reading the app to clean up after a failure failed; recovery will"
-                );
-                return;
-            }
         };
-        if let Some(next) = failed.next
-            && let Err(error) = self.driver.remove_instance(&app.name, next.port).await
-        {
-            warn!(%error, port = next.port.get(), "removing the failed instance failed");
+        if let Some(next) = failed.next {
+            self.remove_instance(&app.name, next.port).await;
         }
-        if let Some(release) = failed.pruned {
-            let name = app.name.clone();
-            if let Err(error) =
-                on_disk(&self.layout, move |l| l.remove_release(&name, release)).await
-            {
-                warn!(
-                    error = format!("{error:#}"),
-                    "removing the failed release failed"
-                );
-            }
-        }
+        self.remove_releases(&app.name, failed.pruned.into_iter().collect())
+            .await;
     }
 
     /// Removes the next instance of a deployment whose failure could not be
@@ -337,11 +367,43 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
         let next = instances
             .into_iter()
             .find(|i| i.app_id == deployment.app_id && i.role == InstanceRole::Next);
-        if let Some(next) = next
-            && let Err(error) = self.driver.remove_instance(&app.name, next.port).await
-        {
-            warn!(%error, port = next.port.get(), "removing the failed instance failed");
+        if let Some(next) = next {
+            self.remove_instance(&app.name, next.port).await;
         }
+    }
+
+    /// Removes an instance's unit through the helper, logging a failure.
+    async fn remove_instance(&self, app: &AppName, port: AppPort) {
+        log_failure(
+            &format!("removing instance {app} on port {}", port.get()),
+            self.driver.remove_instance(app, port).await,
+        );
+    }
+
+    /// Points `current` at a release, logging a failure.
+    async fn point_current(&self, app: &AppName, release: ReleaseId) {
+        let name = app.clone();
+        log_failure(
+            &format!("pointing {app}'s current at {release}"),
+            on_disk(&self.layout, move |l| l.point_current(&name, release)).await,
+        );
+    }
+
+    /// Removes release directories, logging each one that fails.
+    async fn remove_releases(&self, app: &AppName, releases: Vec<ReleaseId>) {
+        let name = app.clone();
+        let removed = on_disk(&self.layout, move |layout| {
+            for release in releases {
+                info!(app = %name, %release, "removing a release directory");
+                log_failure(
+                    &format!("removing release {release}"),
+                    layout.remove_release(&name, release),
+                );
+            }
+            Ok(())
+        })
+        .await;
+        log_failure("removing release directories", removed);
     }
 
     async fn record_failure(
@@ -418,21 +480,34 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
     /// its live release.
     async fn known_apps(&self) -> anyhow::Result<BTreeMap<AppName, Known>> {
         let instances = self.database.instances().await?;
+        // Every app named on disk, by a directory or a unit, that the
+        // database knows; and every app with an instance.
+        let mut names: BTreeSet<AppName> = on_disk(&self.layout, Layout::apps)
+            .await?
+            .into_iter()
+            .collect();
+        let units = on_disk(&self.layout, Layout::units)
+            .await
+            .unwrap_or_default();
+        names.extend(units.into_iter().map(|(app, _)| app));
         let mut apps = BTreeMap::new();
-        for name in on_disk(&self.layout, Layout::apps).await? {
+        for name in names {
             if let Some(app) = self.database.app_by_name(&name).await? {
                 apps.insert(name, Known::new(app));
             }
         }
         for instance in instances {
-            if let Some(app) = self.database.app(instance.app_id).await? {
-                let known = apps
-                    .entry(app.name.clone())
-                    .or_insert_with(|| Known::new(app));
-                known.ports.insert(instance.port);
-                if instance.role == InstanceRole::Live {
-                    known.live = Some(instance.release_id);
-                }
+            let app = self
+                .database
+                .app(instance.app_id)
+                .await?
+                .context("an instance of an app the database does not have")?;
+            let known = apps
+                .entry(app.name.clone())
+                .or_insert_with(|| Known::new(app));
+            known.ports.insert(instance.port);
+            if instance.role == InstanceRole::Live {
+                known.live = Some(instance.release_id);
             }
         }
         Ok(apps)
@@ -455,9 +530,7 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
                 continue;
             }
             info!(%app, port = port.get(), "removing a unit no instance names");
-            if let Err(error) = self.driver.remove_instance(&app, port).await {
-                warn!(%error, %app, port = port.get(), "removing a stray unit failed");
-            }
+            self.remove_instance(&app, port).await;
         }
     }
 
@@ -478,20 +551,21 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
                 continue;
             };
             if let Some(live) = known.live {
-                let app = name.clone();
-                if let Err(error) =
-                    on_disk(&self.layout, move |l| l.point_current(&app, live)).await
-                {
-                    warn!(error = format!("{error:#}"), app = %name, "pointing current failed");
-                }
+                self.point_current(&name, live).await;
             }
-            if let Err(error) = self.remove_stray_releases(&name, known).await {
-                warn!(error = format!("{error:#}"), app = %name, "removing stray releases failed");
+            match self.stray_releases(&name, known).await {
+                Ok(strays) => self.remove_releases(&name, strays).await,
+                Err(error) => log_failure("finding stray releases", Err::<(), _>(error)),
             }
         }
     }
 
-    async fn remove_stray_releases(&self, name: &AppName, known: &Known) -> anyhow::Result<()> {
+    /// The release directories of an app that the database does not keep.
+    async fn stray_releases(
+        &self,
+        name: &AppName,
+        known: &Known,
+    ) -> anyhow::Result<Vec<ReleaseId>> {
         let kept: BTreeSet<ReleaseId> = self
             .database
             .releases(known.app.id)
@@ -500,18 +574,11 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
             .map(|release| release.id)
             .collect();
         let app = name.clone();
-        on_disk(&self.layout, move |layout| {
-            for release in layout.releases(&app)? {
-                if !kept.contains(&release) {
-                    info!(%app, %release, "removing a release directory nothing names");
-                    if let Err(error) = layout.remove_release(&app, release) {
-                        warn!(error = format!("{error:#}"), %app, %release, "removing failed");
-                    }
-                }
-            }
-            Ok(())
-        })
-        .await
+        let on_disk_releases = on_disk(&self.layout, move |layout| layout.releases(&app)).await?;
+        Ok(on_disk_releases
+            .into_iter()
+            .filter(|release| !kept.contains(release))
+            .collect())
     }
 }
 

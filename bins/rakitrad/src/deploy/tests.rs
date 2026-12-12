@@ -17,7 +17,7 @@ use super::*;
 
 /// A runtime that records what it is asked and fails as scripted.
 #[derive(Debug, Default)]
-struct FakeDriver {
+pub(crate) struct FakeDriver {
     calls: Mutex<Vec<String>>,
     /// Calls (by name) that fail the next time they are made.
     failing: Mutex<Vec<&'static str>>,
@@ -136,7 +136,7 @@ fn script(states: &[InstanceState]) -> VecDeque<Option<(InstanceState, u32)>> {
 
 struct Fixture {
     dir: tempfile::TempDir,
-    deployer: Deployer<FakeDriver>,
+    deployer: Deployer,
     app: App,
 }
 
@@ -175,7 +175,8 @@ async fn fixture() -> Fixture {
     };
     fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
     fs::create_dir_all(&layout.units).unwrap();
-    let mut deployer = Deployer::new(database, FakeDriver::default(), layout).unwrap();
+    let fake = Driver::Fake(FakeDriver::default());
+    let mut deployer = Deployer::new(database, fake, layout).unwrap();
     deployer.patience = Duration::from_millis(500);
     deployer.settle = Duration::from_millis(5);
     deployer.poll = Duration::from_millis(1);
@@ -188,7 +189,10 @@ impl Fixture {
     }
 
     fn driver(&self) -> &FakeDriver {
-        &self.deployer.driver
+        match &self.deployer.driver {
+            Driver::Fake(fake) => fake,
+            Driver::Native(_) => unreachable!("the fixture runs the fake"),
+        }
     }
 
     /// A release built and gone live through the database alone, with its
@@ -708,4 +712,57 @@ async fn an_unrecorded_failure_still_removes_the_next_instance() {
 
     let removed = format!("remove web {}", next.port.get());
     assert!(f.driver().calls().contains(&removed));
+}
+
+#[tokio::test]
+async fn cleanup_that_fails_after_going_live_is_only_logged() {
+    let f = fixture().await;
+    let old = f.live_release(f.app.id).await;
+    f.live_release(f.app.id).await;
+    let deployment = f.rollback(old.id).await;
+    // The replaced instance cannot be removed, nor current be pointed.
+    f.driver().failing.lock().unwrap().push("remove");
+    fs::remove_dir_all(f.dir.path().join("apps/web")).unwrap();
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
+    assert!(f.driver().calls().contains(&"remove web 20001".to_owned()));
+}
+
+#[tokio::test]
+async fn a_failed_instance_that_cannot_be_removed_is_left_for_recovery() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let deployment = f.rollback(release.id).await;
+    *f.driver().statuses.lock().unwrap() = script(&[InstanceState::Failed]);
+    f.driver().failing.lock().unwrap().push("remove");
+
+    f.deployer.drain().await;
+
+    assert_eq!(
+        f.stored(&deployment).await.failure,
+        Some(DeploymentFailure::StartFailed)
+    );
+    // Its unit stays until recovery removes the unit nothing names.
+    fs::write(f.dir.path().join("units/rakitra-web--20001.service"), "").unwrap();
+    f.deployer.recover().await;
+    let removals = f
+        .driver()
+        .calls()
+        .iter()
+        .filter(|c| *c == "remove web 20001")
+        .count();
+    assert_eq!(removals, 2);
+}
+
+#[tokio::test]
+async fn a_unit_of_a_known_app_without_a_directory_is_removed() {
+    let f = fixture().await;
+    fs::remove_dir_all(f.dir.path().join("apps/web")).unwrap();
+    fs::write(f.dir.path().join("units/rakitra-web--29999.service"), "").unwrap();
+
+    f.deployer.recover().await;
+
+    assert_eq!(f.driver().calls(), ["remove web 29999"]);
 }

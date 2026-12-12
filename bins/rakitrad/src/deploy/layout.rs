@@ -247,6 +247,17 @@ mod tests {
     }
 
     #[test]
+    fn names_that_are_not_text_are_skipped() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let odd = std::ffi::OsStr::from_bytes(b"web\xff");
+        fs::write(dir.path().join(odd), "").unwrap();
+        fs::write(dir.path().join("web"), "").unwrap();
+
+        assert_eq!(names(dir.path()).unwrap(), ["web"]);
+    }
+
+    #[test]
     fn only_rakitra_units_are_read() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());

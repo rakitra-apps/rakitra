@@ -332,7 +332,7 @@ async fn serve(
         .context("registering the main server")?;
     let deployer = Arc::new(deploy::Deployer::new(
         database.clone(),
-        NativeDriver::default(),
+        deploy::Driver::Native(NativeDriver::default()),
         config.layout.clone(),
     )?);
     socket::prepare_dir(&config.socket_dir, uid, || {
