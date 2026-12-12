@@ -52,7 +52,9 @@ mod tests {
             app: "web".parse().unwrap(),
             port: "20001".parse().unwrap(),
             release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
-            program: rakitra_ipc::helper::Program::Toolchain("node@22/bin/node".parse().unwrap()),
+            program: rakitra_ipc::helper::Program::Toolchain(
+                "node@22.0.0/bin/node".parse().unwrap(),
+            ),
             args: Vec::new().try_into().unwrap(),
             memory: None,
             cpu: None,
@@ -76,7 +78,7 @@ mod tests {
         );
         assert_eq!(
             program_path(&spec),
-            "/srv/rakitra/toolchains/node@22/bin/node"
+            "/srv/rakitra/toolchains/node@22.0.0/bin/node"
         );
     }
 }
