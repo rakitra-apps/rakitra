@@ -212,12 +212,46 @@ pub struct UnitSpec {
 
 /// Where the program an instance starts lives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    try_from = "ProgramWire"
+)]
 pub enum Program {
     /// A file inside the release, such as `bin/server`.
     Release(ReleasePath),
-    /// A file inside the toolchains directory, such as `node@22/bin/node`.
+    /// A file inside a toolchain, such as `node@24.24.0/bin/node`: its first
+    /// part is a [`ToolchainDir`], which the helper also writes into the
+    /// unit's `PATH`.
     Toolchain(ReleasePath),
+}
+
+/// [`Program`] as it is read, before its toolchain is checked.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ProgramWire {
+    Release(ReleasePath),
+    Toolchain(ReleasePath),
+}
+
+/// A toolchain program whose first part is not a toolchain's directory, or
+/// that names only the directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a toolchain program is a file inside a toolchain, such as node@24.24.0/bin/node")]
+pub struct BadToolchainProgram;
+
+impl TryFrom<ProgramWire> for Program {
+    type Error = BadToolchainProgram;
+
+    fn try_from(wire: ProgramWire) -> Result<Self, Self::Error> {
+        match wire {
+            ProgramWire::Release(path) => Ok(Self::Release(path)),
+            ProgramWire::Toolchain(path) => match path.as_str().split_once('/') {
+                Some((dir, _)) if dir.parse::<ToolchainDir>().is_ok() => Ok(Self::Toolchain(path)),
+                _ => Err(BadToolchainProgram),
+            },
+        }
+    }
 }
 
 /// The arguments of a start command: at most [`MAX_UNIT_ARGS`].
@@ -383,7 +417,7 @@ mod tests {
             app: app(),
             port: port(),
             release: RELEASE.parse().unwrap(),
-            program: Program::Toolchain("node@22/bin/node".parse().unwrap()),
+            program: Program::Toolchain("node@22.0.0/bin/node".parse().unwrap()),
             args: vec!["server.js".parse().unwrap()].try_into().unwrap(),
             memory: Some("256M".parse().unwrap()),
             cpu: None,
@@ -392,7 +426,7 @@ mod tests {
 
     fn spec_json() -> String {
         format!(
-            r#"{{"app":"web","port":20001,"release":"{RELEASE}","program":{{"toolchain":"node@22/bin/node"}},"args":["server.js"],"memory":"256M","cpu":null}}"#
+            r#"{{"app":"web","port":20001,"release":"{RELEASE}","program":{{"toolchain":"node@22.0.0/bin/node"}},"args":["server.js"],"memory":"256M","cpu":null}}"#
         )
     }
 
@@ -504,8 +538,12 @@ mod tests {
             good.replace("20001", "8080"),
             good.replace("20001", r#""20001""#),
             good.replace(RELEASE, "latest"),
-            good.replace("node@22/bin/node", "/usr/bin/node"),
-            good.replace("node@22/bin/node", "../bin/sh"),
+            good.replace("node@22.0.0/bin/node", "/usr/bin/node"),
+            good.replace("node@22.0.0/bin/node", "../bin/sh"),
+            good.replace("node@22.0.0/bin/node", "node@22/bin/node"),
+            good.replace("node@22.0.0/bin/node", "x NODE_OPTIONS=x/bin/node"),
+            good.replace("node@22.0.0/bin/node", "%h@1.2.3/bin/node"),
+            good.replace("node@22.0.0/bin/node", "node@22.0.0"),
             good.replace(r#"{"toolchain""#, r#"{"system""#),
             good.replace(
                 r#""server.js""#,

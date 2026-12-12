@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rakitra_core::AppName;
 use rakitra_ipc::PROTOCOL_VERSION;
@@ -67,6 +67,9 @@ pub(crate) struct System<R> {
     pub(crate) rakitrad_uid: u32,
     /// Runs `useradd`, `userdel` and `systemctl`.
     pub(crate) runner: R,
+    /// Whether a build is running: one at a time on the whole server
+    /// (ADR 0012), so a build never takes more than one connection slot.
+    pub(crate) building: AtomicBool,
 }
 
 /// Why a request was not carried out, with the detail for the helper's log.
@@ -335,6 +338,7 @@ pub(crate) mod tests {
                 paths,
                 rakitrad_uid: rakitra_testkit::own_uid().unwrap(),
                 runner: FakeRunner::default(),
+                building: AtomicBool::new(false),
             };
             Self { dir, system }
         }

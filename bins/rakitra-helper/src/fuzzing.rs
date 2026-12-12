@@ -25,8 +25,7 @@ pub fn program_path(spec: &UnitSpec) -> String {
 #[must_use]
 pub fn build_commands(spec: &BuildSpec) -> Vec<Vec<String>> {
     let paths = Paths::system(PathBuf::from("/var/lib/rakitra/env-staging"));
-    [Stage::Clean, Stage::Copy]
-        .into_iter()
+    std::iter::once(Stage::Copy)
         .chain(spec.steps.as_slice().iter().map(Stage::Step))
         .map(|stage| {
             let command = command(&paths, spec, stage, BUILD_TIME_LIMIT, 2);
@@ -69,10 +68,10 @@ mod tests {
                 .unwrap(),
         };
         let commands = build_commands(&build);
-        assert_eq!(commands.len(), 3);
+        assert_eq!(commands.len(), 2);
         assert_eq!(commands[0][0], "/usr/bin/systemd-run");
         assert_eq!(
-            commands[2][commands[2].len() - 2..],
+            commands[1][commands[1].len() - 2..],
             ["/srv/rakitra/toolchains/go@1.27.5/bin/npm", "ci"]
         );
         assert_eq!(
