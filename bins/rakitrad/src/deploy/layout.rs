@@ -8,7 +8,9 @@
 
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -202,15 +204,23 @@ impl Layout {
 /// Makes `path` a directory with [`APP_DIR_MODE`], whatever the umask, or
 /// leaves the directory there. A link there is refused.
 fn make_app_dir(path: &Path) -> Result<()> {
-    match DirBuilder::new().mode(APP_DIR_MODE).create(path) {
-        Ok(()) => {}
-        Err(error) => match fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_dir() => {}
-            _ => return Err(error).with_context(|| format!("creating {}", path.display())),
-        },
+    if let Err(error) = DirBuilder::new().mode(APP_DIR_MODE).create(path)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error).with_context(|| format!("creating {}", path.display()));
     }
-    // A directory made before, or under a tighter umask, opens up too.
-    fs::set_permissions(path, fs::Permissions::from_mode(APP_DIR_MODE))
+    // The mode is set through the directory opened, and only when that is
+    // the directory seen without following a link: a directory made
+    // before, or under a tighter umask, opens up too.
+    let seen = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
+    let dir = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let opened = dir
+        .metadata()
+        .with_context(|| format!("reading {}", path.display()))?;
+    if !seen.file_type().is_dir() || (seen.dev(), seen.ino()) != (opened.dev(), opened.ino()) {
+        anyhow::bail!("{} is not a directory", path.display());
+    }
+    dir.set_permissions(fs::Permissions::from_mode(APP_DIR_MODE))
         .with_context(|| format!("setting the mode of {}", path.display()))
 }
 

@@ -438,7 +438,11 @@ impl Deployer {
                 &"none is pinned for this server's architecture",
             )
         })?;
-        info!(app = %app.name, toolchain = %toolchain.dir_name(), "making sure the toolchain is installed");
+        info!(
+            app = %app.name,
+            toolchain = %toolchain.dir_name(),
+            "making sure the toolchain is installed"
+        );
         toolchains.ensure(toolchain).await.map_err(|e| {
             build_failed(
                 "installing the toolchain",
@@ -452,19 +456,9 @@ impl Deployer {
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         info!(app = %app.name, %deployment, "building");
-        let asked = tokio::time::Instant::now();
-        loop {
-            match self.driver.build(&spec).await {
-                Err(RuntimeError::Refused(HelperFailure::InUse))
-                    if asked.elapsed() < BUILD_ANSWER_TIMEOUT =>
-                {
-                    info!(app = %app.name, %deployment, "the helper is busy with another build; waiting");
-                    tokio::time::sleep(BUILD_SLOT_POLL).await;
-                }
-                built => break built,
-            }
-        }
-        .map_err(|error| match error {
+        self.build_when_free(&spec)
+            .await
+            .map_err(|error| match error {
                 RuntimeError::Refused(HelperFailure::BuildFailed) => build_failed(
                     "building",
                     &"a build step failed; its log is in the journal",
@@ -757,6 +751,27 @@ impl Deployer {
         };
         self.recover_units(&apps).await;
         self.recover_directories(&apps).await;
+    }
+
+    /// Has the helper build `spec`, asking again while it is busy with
+    /// another build, for as long as a build may take.
+    async fn build_when_free(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
+        let asked = tokio::time::Instant::now();
+        let mut waiting = false;
+        loop {
+            match self.driver.build(spec).await {
+                Err(RuntimeError::Refused(HelperFailure::InUse))
+                    if asked.elapsed() < BUILD_ANSWER_TIMEOUT =>
+                {
+                    if !waiting {
+                        info!(app = %spec.app, "the helper is busy with another build; waiting");
+                        waiting = true;
+                    }
+                    tokio::time::sleep(BUILD_SLOT_POLL).await;
+                }
+                built => return built,
+            }
+        }
     }
 
     /// Removes the sources of an app that no queued deployment builds.
