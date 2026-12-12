@@ -48,12 +48,14 @@ pub struct SessionTime {
 /// A clock: now, in Unix milliseconds.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-/// The session a user changes their own credentials from. The change keeps
-/// it, revokes the user's other sessions, and goes through only if, when
-/// it is written, the session is still theirs and in sudo mode by `clock`,
-/// read inside the transaction: a change that waited (for its body, for
-/// Argon2id, or for the writer) past sudo mode, or whose session another
-/// change revoked meanwhile, is refused with [`DbError::SudoEnded`].
+/// A session in sudo mode by `clock`, read inside the transaction that
+/// needs it: one an actor acts through ([`Actor::in_sudo`]), or the one a
+/// user changes their own credentials from. That change keeps it, revokes
+/// the user's other sessions, and goes through only if, when it is
+/// written, the session is still theirs and in sudo mode: a change that
+/// waited (for its body, for Argon2id, or for the writer) past sudo mode,
+/// or whose session another change revoked meanwhile, is refused with
+/// [`DbError::SudoEnded`].
 #[derive(Clone)]
 pub struct Keep {
     /// The session.

@@ -121,3 +121,11 @@ Endpoint akun sendiri (langkah 2.5b) menambah kode error berikut, dengan aturan 
 - `password_too_short`, `password_too_long`, `password_character` 422: password baru melanggar aturan password.
 - `code_rejected` 422: kode TOTP untuk konfirmasi pendaftaran salah.
 - Path dengan id (misalnya `/v1/account/sessions/{id}`) menjawab id yang tidak terbaca dengan `404 not_found`, sama seperti id yang tidak ada.
+
+## Amandemen 2.5c
+
+Endpoint user (langkah 2.5c) menambah aturan berikut:
+
+- Kode error baru: `username_taken` dan `last_owner` 409, `username_invalid` 422. Pesan `not_found` menjadi "there is no such path, or nothing at it", karena kini juga dipakai untuk id yang tidak ada.
+- `POST /v1/users` menjawab `201` dengan user baru di body.
+- Operasi jalur darurat (ADR 0009) mencantumkan persyaratan keamanan kosong di samping `bearer` dan `cookie` di dokumen OpenAPI: root di socket boleh memanggilnya tanpa sesi.

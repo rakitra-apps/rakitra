@@ -74,6 +74,23 @@ pub const TOTP_PATH: &str = "/v1/account/totp";
 /// Sudo mode.
 pub const RECOVERY_CODES_PATH: &str = "/v1/account/recovery-codes";
 
+/// List users (`GET`), or create one (`POST`): the first owner, by root
+/// without a session while there is no user, or any other, by an owner.
+pub const USERS_PATH: &str = "/v1/users";
+
+/// Delete a user (`DELETE`).
+pub const USER_PATH: &str = "/v1/users/{id}";
+
+/// Reset a user's password (`PUT`), revoking every session of theirs.
+pub const USER_PASSWORD_PATH: &str = "/v1/users/{id}/password";
+
+/// Remove a user's TOTP and recovery codes (`DELETE`), revoking every
+/// session of theirs.
+pub const USER_SECOND_FACTOR_PATH: &str = "/v1/users/{id}/second-factor";
+
+/// Revoke every session of a user (`DELETE`).
+pub const USER_SESSIONS_PATH: &str = "/v1/users/{id}/sessions";
+
 /// Every path of the API, in the order of the `OpenAPI` document: sorted.
 pub const PATHS: &[&str] = &[
     PASSWORD_PATH,
@@ -84,6 +101,11 @@ pub const PATHS: &[&str] = &[
     HEALTH_PATH,
     SESSION_PATH,
     REAUTH_PATH,
+    USERS_PATH,
+    USER_PATH,
+    USER_PASSWORD_PATH,
+    USER_SECOND_FACTOR_PATH,
+    USER_SESSIONS_PATH,
     VERSION_PATH,
 ];
 
@@ -251,6 +273,25 @@ pub struct Sessions {
     pub sessions: Vec<SessionInfo>,
 }
 
+/// The answer of `GET /v1/users`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Users {
+    /// Every user, by username.
+    pub users: Vec<UserInfo>,
+}
+
+/// The body of `POST /v1/users`. Every user is an owner until roles come.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewUserRequest {
+    /// The name to sign in with: 1 to 32 lowercase letters, digits and
+    /// single hyphens, starting with a letter and not ending with a hyphen.
+    /// `root` and `rakitrad` are kept for Rakitra.
+    pub username: String,
+    /// The password, by the rules of [`NewPasswordRequest`].
+    pub password: Secret,
+}
+
 /// The body of `PUT /v1/account/password`.
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -395,6 +436,10 @@ pub enum ErrorCode {
     /// The request does not fit the current state, such as confirming a
     /// TOTP secret that was never started or has expired (409).
     Conflict,
+    /// Another user already has the username (409).
+    UsernameTaken,
+    /// The last owner cannot be deleted: nobody could sign in again (409).
+    LastOwner,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -409,6 +454,8 @@ pub enum ErrorCode {
     PasswordCharacter,
     /// The code is wrong (422).
     CodeRejected,
+    /// The username breaks the rules for usernames (422).
+    UsernameInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// Something failed inside rakitrad (500).
@@ -424,7 +471,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 22] = [
         Self::BadRequest,
         Self::Unauthorized,
         Self::SignInFailed,
@@ -435,12 +482,15 @@ impl ErrorCode {
         Self::NotFound,
         Self::MethodNotAllowed,
         Self::Conflict,
+        Self::UsernameTaken,
+        Self::LastOwner,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
         Self::PasswordTooLong,
         Self::PasswordCharacter,
         Self::CodeRejected,
+        Self::UsernameInvalid,
         Self::TooManyRequests,
         Self::Internal,
         Self::Unavailable,
@@ -455,13 +505,14 @@ impl ErrorCode {
             Self::CsrfFailed | Self::Forbidden | Self::ReauthRequired => 403,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
-            Self::Conflict => 409,
+            Self::Conflict | Self::UsernameTaken | Self::LastOwner => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
             | Self::PasswordTooLong
             | Self::PasswordCharacter
-            | Self::CodeRejected => 422,
+            | Self::CodeRejected
+            | Self::UsernameInvalid => 422,
             Self::TooManyRequests => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -482,12 +533,15 @@ impl ErrorCode {
             Self::NotFound => "not_found",
             Self::MethodNotAllowed => "method_not_allowed",
             Self::Conflict => "conflict",
+            Self::UsernameTaken => "username_taken",
+            Self::LastOwner => "last_owner",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::PasswordTooShort => "password_too_short",
             Self::PasswordTooLong => "password_too_long",
             Self::PasswordCharacter => "password_character",
             Self::CodeRejected => "code_rejected",
+            Self::UsernameInvalid => "username_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
@@ -506,15 +560,20 @@ impl ErrorCode {
             Self::CsrfFailed => "the CSRF token is missing or wrong",
             Self::Forbidden => "this is not allowed",
             Self::ReauthRequired => "re-authenticate first; this needs a recent sign-in",
-            Self::NotFound => "there is no such path in this API",
+            Self::NotFound => "there is no such path, or nothing at it",
             Self::MethodNotAllowed => "this path does not accept that method",
             Self::Conflict => "this does not fit the current state; read it and try again",
+            Self::UsernameTaken => "another user has that username",
+            Self::LastOwner => "the last owner stays, or nobody could sign in",
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
             Self::PasswordTooShort => "the password needs at least 12 characters",
             Self::PasswordTooLong => "the password may hold at most 1024 bytes",
             Self::PasswordCharacter => "the password holds a character it may not",
             Self::CodeRejected => "the code is wrong",
+            Self::UsernameInvalid => {
+                "a username is 1 to 32 lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; root and rakitrad are kept"
+            }
             Self::TooManyRequests => "too many tries; wait as Retry-After says",
             Self::Internal => "rakitrad failed to answer; see its log",
             Self::Unavailable => "rakitrad cannot serve right now; see its log",
@@ -537,6 +596,8 @@ impl ErrorCode {
     SignedIn,
     CurrentSession,
     Sessions,
+    Users,
+    NewUserRequest,
     NewPasswordRequest,
     TotpEnrollment,
     TotpConfirmation,
@@ -588,6 +649,12 @@ pub fn openapi() -> OpenApi {
         SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE))),
     );
     document.components = Some(components);
+    document.paths = paths();
+    document
+}
+
+/// Every path of the API.
+fn paths() -> utoipa::openapi::Paths {
     let health = operation(
         "health",
         "Whether rakitrad is serving and its database can be read",
@@ -598,7 +665,7 @@ pub fn openapi() -> OpenApi {
         "The versions this rakitrad speaks",
         ok("The versions", "VersionInfo"),
     );
-    document.paths = PathsBuilder::new()
+    PathsBuilder::new()
         .path(
             HEALTH_PATH,
             PathItemBuilder::new()
@@ -643,8 +710,180 @@ pub fn openapi() -> OpenApi {
                 .operation(HttpMethod::Post, reauth())
                 .build(),
         )
-        .build();
-    document
+        .path(USERS_PATH, users_item())
+        .path(
+            USER_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Delete, delete_user())
+                .build(),
+        )
+        .path(
+            USER_PASSWORD_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Put, reset_password())
+                .build(),
+        )
+        .path(
+            USER_SECOND_FACTOR_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Delete, reset_second_factor())
+                .build(),
+        )
+        .path(
+            USER_SESSIONS_PATH,
+            PathItemBuilder::new()
+                .operation(HttpMethod::Delete, revoke_sessions())
+                .build(),
+        )
+        .build()
+}
+
+/// `/v1/users`: list users and create one.
+fn users_item() -> PathItem {
+    let list = emergency(operation(
+        "users",
+        "Every user, by username",
+        ok("The users", "Users")
+            .response("401", error(NO_SESSION))
+            .response(
+                "403",
+                error("forbidden for a role this build does not know"),
+            ),
+    ));
+    let create = emergency(with_body(
+        operation(
+            "create_user",
+            "Creates a user, an owner. Root without a session may create only \
+             the first owner, while there is no user",
+            Responses::builder()
+                .response("201", json_response("The new user", "UserInfo"))
+                .response("401", error(NO_SESSION))
+                .response("403", error(SUDO))
+                .response(
+                    "409",
+                    error("username_taken, or conflict for root once a user exists"),
+                )
+                .response(
+                    "422",
+                    error("username_invalid, or a password the rules refuse"),
+                )
+                .response(
+                    "429",
+                    error("Too many passwords are being hashed; see Retry-After"),
+                ),
+        ),
+        "NewUserRequest",
+    ));
+    PathItemBuilder::new()
+        .operation(HttpMethod::Get, list)
+        .operation(HttpMethod::Post, create)
+        .build()
+}
+
+/// `DELETE /v1/users/{id}`.
+fn delete_user() -> Operation {
+    with_id(
+        signed_in(operation(
+            "delete_user",
+            "Deletes a user, their credentials and their sessions",
+            Responses::builder()
+                .response("204", ResponseBuilder::new().description("Deleted").build())
+                .response("401", error(NO_SESSION))
+                .response("403", error(SUDO))
+                .response("404", error(NO_USER))
+                .response("409", error("last_owner")),
+        )),
+        "The user's id",
+    )
+}
+
+/// `PUT /v1/users/{id}/password`.
+fn reset_password() -> Operation {
+    with_id(
+        emergency(with_body(
+            operation(
+                "reset_password",
+                "Sets a user's password and revokes every session of theirs",
+                Responses::builder()
+                    .response("204", ResponseBuilder::new().description("Set").build())
+                    .response("401", error(NO_SESSION))
+                    .response("403", error(SUDO))
+                    .response("404", error(NO_USER))
+                    .response(
+                        "422",
+                        error("password_too_short, password_too_long or password_character"),
+                    )
+                    .response(
+                        "429",
+                        error("Too many passwords are being hashed; see Retry-After"),
+                    ),
+            ),
+            "NewPasswordRequest",
+        )),
+        "The user's id",
+    )
+}
+
+/// `DELETE /v1/users/{id}/second-factor`.
+fn reset_second_factor() -> Operation {
+    with_id(
+        emergency(operation(
+            "reset_second_factor",
+            "Removes a user's TOTP and recovery codes, whichever they have, and \
+             revokes every session of theirs; they enroll again after signing in",
+            Responses::builder()
+                .response("204", ResponseBuilder::new().description("Removed").build())
+                .response("401", error(NO_SESSION))
+                .response("403", error(SUDO))
+                .response("404", error(NO_USER)),
+        )),
+        "The user's id",
+    )
+}
+
+/// `DELETE /v1/users/{id}/sessions`.
+fn revoke_sessions() -> Operation {
+    with_id(
+        emergency(operation(
+            "revoke_sessions",
+            "Revokes every session of a user, the caller's own included",
+            Responses::builder()
+                .response("204", ResponseBuilder::new().description("Revoked").build())
+                .response("401", error(NO_SESSION))
+                .response("403", error(SUDO))
+                .response("404", error(NO_USER)),
+        )),
+        "The user's id",
+    )
+}
+
+/// Why an operation on a user answers 404.
+const NO_USER: &str = "No such user";
+
+/// `operation`, taking the `id` in its path.
+fn with_id(mut operation: Operation, what: &str) -> Operation {
+    operation.parameters = Some(vec![
+        ParameterBuilder::new()
+            .name("id")
+            .parameter_in(ParameterIn::Path)
+            .required(Required::True)
+            .description(Some(what))
+            .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
+            .build(),
+    ]);
+    operation
+}
+
+/// `operation`, for a signed-in caller, or for root on the socket without
+/// a session (the emergency path, ADR 0009).
+fn emergency(mut operation: Operation) -> Operation {
+    let none: [&str; 0] = [];
+    operation.security = Some(vec![
+        SecurityRequirement::new(BEARER, none),
+        SecurityRequirement::new(COOKIE, none),
+        SecurityRequirement::default(),
+    ]);
+    operation
 }
 
 /// `/v1/session`: sign in, read the session, sign out.
@@ -1012,7 +1251,7 @@ mod tests {
 
         assert_eq!(
             value,
-            json!({"error": {"code": "not_found", "message": "there is no such path in this API"}})
+            json!({"error": {"code": "not_found", "message": "there is no such path, or nothing at it"}})
         );
         let (names, required) = properties("ErrorBody");
         assert_eq!((names.clone(), required), (keys(&value), names));
@@ -1071,7 +1310,7 @@ mod tests {
                     "reauth_required",
                     "re-authenticate first; this needs a recent sign-in"
                 ),
-                (404, "not_found", "there is no such path in this API"),
+                (404, "not_found", "there is no such path, or nothing at it"),
                 (
                     405,
                     "method_not_allowed",
@@ -1081,6 +1320,12 @@ mod tests {
                     409,
                     "conflict",
                     "this does not fit the current state; read it and try again"
+                ),
+                (409, "username_taken", "another user has that username"),
+                (
+                    409,
+                    "last_owner",
+                    "the last owner stays, or nobody could sign in"
                 ),
                 (
                     413,
@@ -1108,6 +1353,11 @@ mod tests {
                     "the password holds a character it may not"
                 ),
                 (422, "code_rejected", "the code is wrong"),
+                (
+                    422,
+                    "username_invalid",
+                    "a username is 1 to 32 lowercase letters, digits and single hyphens, starting with a letter and not ending with a hyphen; root and rakitrad are kept"
+                ),
                 (
                     429,
                     "too_many_requests",
@@ -1211,6 +1461,11 @@ mod tests {
                 (HEALTH_PATH.to_owned(), set(&["get"])),
                 (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
                 (REAUTH_PATH.to_owned(), set(&["post"])),
+                (USERS_PATH.to_owned(), set(&["get", "post"])),
+                (USER_PATH.to_owned(), set(&["delete"])),
+                (USER_PASSWORD_PATH.to_owned(), set(&["put"])),
+                (USER_SECOND_FACTOR_PATH.to_owned(), set(&["delete"])),
+                (USER_SESSIONS_PATH.to_owned(), set(&["delete"])),
                 (VERSION_PATH.to_owned(), set(&["get"])),
             ]
         );
@@ -1223,7 +1478,9 @@ mod tests {
             for (method, operation) in item.as_object().unwrap() {
                 let responses = keys(&operation["responses"]);
                 assert!(
-                    responses.contains("200") || responses.contains("204"),
+                    ["200", "201", "204"]
+                        .iter()
+                        .any(|status| responses.contains(*status)),
                     "{method} {path}"
                 );
                 assert!(responses.contains("default"), "{method} {path}");
@@ -1270,37 +1527,98 @@ mod tests {
         );
         let paths = &document["paths"];
         let either = json!([{"bearer": []}, {"cookie": []}]);
+        let or_root = json!([{"bearer": []}, {"cookie": []}, {}]);
 
         let public = [
             (HEALTH_PATH, "get"),
             (VERSION_PATH, "get"),
             (SESSION_PATH, "post"),
         ];
-        let mut signed = 0;
+        // Root on the socket may call these without a session (ADR 0009).
+        let emergency = [
+            (USERS_PATH, "get"),
+            (USERS_PATH, "post"),
+            (USER_PASSWORD_PATH, "put"),
+            (USER_SECOND_FACTOR_PATH, "delete"),
+            (USER_SESSIONS_PATH, "delete"),
+        ];
+        let (mut signed, mut by_root) = (0, 0);
 
         for (path, item) in paths.as_object().unwrap() {
             for (method, operation) in item.as_object().unwrap() {
-                if public.contains(&(path.as_str(), method.as_str())) {
+                let at = (path.as_str(), method.as_str());
+                if public.contains(&at) {
                     assert!(operation.get("security").is_none(), "{method} {path}");
+                } else if emergency.contains(&at) {
+                    assert_eq!(operation["security"], or_root, "{method} {path}");
+                    by_root += 1;
                 } else {
                     assert_eq!(operation["security"], either, "{method} {path}");
                     signed += 1;
                 }
             }
         }
-        assert_eq!(signed, 10);
+        assert_eq!((signed, by_root), (11, 5));
     }
 
     #[test]
     fn a_path_with_an_id_documents_it() {
         let document = document();
-        let parameters = &document["paths"][ACCOUNT_SESSION_PATH]["delete"]["parameters"];
 
-        assert_eq!(parameters[0]["name"], "id");
-        assert_eq!(parameters[0]["in"], "path");
-        assert_eq!(parameters[0]["required"], true);
-        assert_eq!(parameters[0]["schema"]["type"], "string");
-        assert_eq!(parameters.as_array().unwrap().len(), 1);
+        for (path, method) in [
+            (ACCOUNT_SESSION_PATH, "delete"),
+            (USER_PATH, "delete"),
+            (USER_PASSWORD_PATH, "put"),
+            (USER_SECOND_FACTOR_PATH, "delete"),
+            (USER_SESSIONS_PATH, "delete"),
+        ] {
+            let parameters = &document["paths"][path][method]["parameters"];
+            assert_eq!(parameters[0]["name"], "id", "{method} {path}");
+            assert_eq!(parameters[0]["in"], "path");
+            assert_eq!(parameters[0]["required"], true);
+            assert_eq!(parameters[0]["schema"]["type"], "string");
+            assert_eq!(parameters.as_array().unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn user_requests_and_answers_are_as_documented() {
+        let new: NewUserRequest =
+            serde_json::from_value(json!({"username": "dev", "password": "a long password"}))
+                .unwrap();
+        let users = Users {
+            users: vec![UserInfo {
+                id: "u".to_owned(),
+                username: "dev".to_owned(),
+                role: Role::Owner,
+            }],
+        };
+
+        assert_eq!(
+            (new.username.as_str(), new.password.expose().as_str()),
+            ("dev", "a long password")
+        );
+        for refused in [
+            json!({"username": "dev", "password": "p", "role": "owner"}),
+            json!({"username": "dev"}),
+            json!({"password": "p"}),
+        ] {
+            assert!(
+                serde_json::from_value::<NewUserRequest>(refused.clone()).is_err(),
+                "{refused}"
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(&users).unwrap(),
+            json!({"users": [{"id": "u", "username": "dev", "role": "owner"}]})
+        );
+        let (names, required) = properties("Users");
+        assert_eq!((names.clone(), required), (set(&["users"]), names));
+        let (names, required) = properties("NewUserRequest");
+        assert_eq!(
+            (names.clone(), required),
+            (set(&["username", "password"]), names)
+        );
     }
 
     #[test]
@@ -1320,6 +1638,8 @@ mod tests {
             (REAUTH_PATH, "post", "ReauthRequest"),
             (PASSWORD_PATH, "put", "NewPasswordRequest"),
             (TOTP_PATH, "put", "TotpConfirmation"),
+            (USERS_PATH, "post", "NewUserRequest"),
+            (USER_PASSWORD_PATH, "put", "NewPasswordRequest"),
         ] {
             assert_eq!(
                 body(path, method)["content"][JSON]["schema"]["$ref"],

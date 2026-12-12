@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use rakitra_auth::{
-    AuthError, NewPassword, RECOVERY_CODE_COUNT, RecoveryCode, RecoveryHash, TotpCode, TotpSecret,
-    generate_recovery_codes,
+    AuthError, NewPassword, PasswordHash, RECOVERY_CODE_COUNT, RecoveryCode, RecoveryHash,
+    TotpCode, TotpSecret, generate_recovery_codes,
 };
 use rakitra_core::{SessionId, UserId};
 use rakitra_crypto::Keyring;
@@ -100,7 +100,7 @@ fn internal(error: impl Into<anyhow::Error>) -> AccountError {
 }
 
 /// The error of writing a change kept by a session in sudo mode.
-fn written(error: DbError) -> AccountError {
+pub(crate) fn written(error: DbError) -> AccountError {
     match error {
         DbError::SudoEnded => AccountError::SudoEnded,
         other => internal(other),
@@ -168,11 +168,20 @@ impl Enrollments {
         Ok(expires_at_unix_ms)
     }
 
+    /// Forgets any secret `user` has waiting: their sessions are gone, so
+    /// nobody could confirm it.
+    pub(crate) fn forget(&self, user: UserId) {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, waiting| waiting.user != user);
+    }
+
     /// The secret waiting for `session` and the step `code` shows for it,
     /// taken out of waiting, if `code` matches at `now_unix_ms`. A wrong
     /// code leaves the secret waiting, for a mistyped code to be tried
     /// again.
-    fn confirm(
+    pub(crate) fn confirm(
         &self,
         session: SessionId,
         code: &TotpCode,
@@ -226,20 +235,32 @@ pub async fn set_password(
     own: &Session,
     password: &SecretString,
 ) -> Result<(), AccountError> {
+    let hash = hash_password(password).await?;
+    database
+        .set_password(permit.actor(), own.user.id, &hash, Some(keep(own, clock)))
+        .await
+        .map_err(written)
+}
+
+/// The hash of a new `password`, by the password rules.
+///
+/// # Errors
+///
+/// [`AccountError::PasswordTooShort`], [`AccountError::PasswordTooLong`]
+/// or [`AccountError::PasswordCharacter`] for a password the rules refuse,
+/// [`AccountError::Busy`] when Argon2id is busy, and
+/// [`AccountError::Internal`].
+pub async fn hash_password(password: &SecretString) -> Result<PasswordHash, AccountError> {
     let password = NewPassword::new(password).map_err(|error| match error {
         AuthError::PasswordTooShort { .. } => AccountError::PasswordTooShort,
         AuthError::PasswordTooLong { .. } => AccountError::PasswordTooLong,
         AuthError::PasswordCharacter => AccountError::PasswordCharacter,
         other => internal(other),
     })?;
-    let hash = hash_new(password).await.map_err(|error| match error {
+    hash_new(password).await.map_err(|error| match error {
         SignInError::Busy => AccountError::Busy,
         other => internal(other),
-    })?;
-    database
-        .set_password(permit.actor(), own.user.id, &hash, Some(keep(own, clock)))
-        .await
-        .map_err(written)
+    })
 }
 
 /// Makes a new TOTP secret for `own`'s user, to confirm from `own` before
@@ -435,6 +456,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn forgetting_a_user_drops_only_their_waiting_secrets() {
+        let held = Enrollments::default();
+        let (theirs, other) = (session(), session());
+        held.hold(&theirs, rfc_secret(), NOW).unwrap();
+        held.hold(&other, rfc_secret(), NOW).unwrap();
+
+        held.forget(theirs.user.id);
+
+        let gone = held.confirm(theirs.id, &code("287082"), NOW);
+        assert!(matches!(gone, Err(AccountError::NothingStarted)));
+        assert!(held.confirm(other.id, &code("287082"), NOW).is_ok());
+    }
+
+    #[test]
     fn a_secret_waits_for_its_own_session_until_it_expires() {
         let held = Enrollments::default();
         let (own, other) = (session(), session());
@@ -598,7 +633,7 @@ pub(crate) mod tests {
         let mut headers = HeaderMap::new();
         let value = format!("Bearer {}", token.to_text().expose_secret());
         headers.insert("authorization", HeaderValue::from_str(&value).unwrap());
-        let caller = Caller::of(&db, Peer::new(1000), &Method::PUT, &headers, NOW)
+        let caller = Caller::of(&db, Peer::new(1000), &Method::PUT, &headers, &clock())
             .await
             .unwrap();
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();

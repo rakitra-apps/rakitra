@@ -6,6 +6,7 @@ use std::str::FromStr;
 use rakitra_core::AuditEventId;
 
 use crate::DbError;
+use crate::sessions::Keep;
 
 /// The longest setting key, in bytes.
 pub const MAX_SETTING_KEY_LEN: usize = 128;
@@ -96,13 +97,41 @@ impl NewAuditEvent {
 /// Who changes something, and through which source: the actor and source
 /// of the audit event every change records. Both follow the rules of
 /// [`NewAuditEvent`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// An actor may act through a session in sudo mode ([`Actor::in_sudo`]):
+/// then each change it makes is written only if, inside its transaction,
+/// that session is still good and in sudo mode, or it is refused with
+/// [`DbError::SudoEnded`]. A sensitive change that waited past sudo mode,
+/// or whose session was revoked meanwhile, does not go through.
+#[derive(Debug, Clone)]
 pub struct Actor {
     pub(crate) name: String,
     pub(crate) source: String,
+    pub(crate) sudo: Option<Keep>,
 }
 
+/// Actors are the same when they audit the same and act through the same
+/// session, whatever clock it is read by.
+impl PartialEq for Actor {
+    fn eq(&self, other: &Self) -> bool {
+        let session = |actor: &Self| actor.sudo.as_ref().map(|keep| keep.session);
+        self.name == other.name && self.source == other.source && session(self) == session(other)
+    }
+}
+
+impl Eq for Actor {}
+
 impl Actor {
+    /// This actor, acting through `session`, which must be in sudo mode
+    /// when each of its changes is written.
+    #[must_use]
+    pub fn in_sudo(self, session: Keep) -> Self {
+        Self {
+            sudo: Some(session),
+            ..self
+        }
+    }
+
     /// `name` acting through `source` (for example `socket`, `ssh` or an IP
     /// address).
     ///
@@ -113,6 +142,7 @@ impl Actor {
         Ok(Self {
             name: audit_text("audit actor", name)?,
             source: audit_text("audit source", source)?,
+            sudo: None,
         })
     }
 }

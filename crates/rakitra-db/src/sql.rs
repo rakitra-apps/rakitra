@@ -342,6 +342,10 @@ pub(crate) const DELETE_GOOD_SESSION: &str = "DELETE FROM sessions \
 pub(crate) const SUDO_SESSION: &str = "SELECT EXISTS (SELECT 1 FROM sessions \
      WHERE id = ?1 AND user_id = ?2 AND sudo_until > ?3 AND expires_at > ?3)";
 
+// Whether session ?1 is in sudo mode at ?2, whoever's it is.
+pub(crate) const IN_SUDO: &str = "SELECT EXISTS (SELECT 1 FROM sessions \
+     WHERE id = ?1 AND sudo_until > ?2 AND expires_at > ?2)";
+
 // Whether user ?1 has a TOTP secret.
 pub(crate) const HAS_TOTP: &str =
     "SELECT EXISTS (SELECT 1 FROM credentials WHERE user_id = ?1 AND kind = 'totp')";
@@ -419,6 +423,7 @@ pub(crate) const WRITES: &[&str] = &[
     SUDO_SESSION,
     DELETE_GOOD_SESSION,
     HAS_TOTP,
+    IN_SUDO,
 ];
 
 /// The statements the readers run.

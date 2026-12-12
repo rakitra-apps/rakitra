@@ -40,6 +40,7 @@ mod server;
 pub mod session;
 mod socket;
 pub mod throttle;
+pub mod users;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
 // a release build has them off and stops here.
@@ -301,8 +302,9 @@ struct Keys {
     stale: bool,
 }
 
-/// Sets up the socket and, once it is bound, keeps the audit log within
-/// its retention, re-seals env vars and TOTP secrets still on an older key
+/// Sets up the socket and, once it is bound, purges what is past its
+/// retention before saying it is ready, keeps purging every period,
+/// re-seals env vars and TOTP secrets still on an older key
 /// (only when `keys` says there are some), and serves the API on it until
 /// `shutdown` completes. A start that fails before that never purges nor
 /// re-seals.
@@ -319,6 +321,7 @@ async fn serve(
     })?;
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
+    retention::purge(&database, config.audit_retention).await;
     ready();
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
