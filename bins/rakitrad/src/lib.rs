@@ -32,6 +32,7 @@ pub mod account;
 mod api;
 pub mod app_config;
 mod deploy;
+pub mod deployments;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
@@ -335,6 +336,7 @@ async fn serve(
         deploy::Driver::Native(NativeDriver::default()),
         config.layout.clone(),
     )?);
+    let (deploys, forgotten) = deployer.handle();
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;
@@ -342,7 +344,7 @@ async fn serve(
     info!(socket = %bound.path().display(), "rakitrad listening");
     retention::purge(&database, config.audit_retention).await;
     ready();
-    let deploying = tokio::spawn(Arc::clone(&deployer).work());
+    let deploying = tokio::spawn(Arc::clone(&deployer).work(forgotten));
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -371,7 +373,7 @@ async fn serve(
     server::serve(
         bound.listener(),
         api::router(
-            api::App::new(database, keys.keyring, Arc::new(now_unix_ms)),
+            api::App::new(database, keys.keyring, Arc::new(now_unix_ms)).with_deploys(deploys),
             REQUEST_TIMEOUT,
         ),
         settings,

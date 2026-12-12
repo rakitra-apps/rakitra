@@ -22,6 +22,7 @@
 
 mod app_config;
 mod audit;
+mod deployments;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,11 @@ pub use app_config::{
     EnvValueRequest, EnvVarInfo, EnvVars, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
+pub use deployments::{
+    APP_DEPLOYMENTS_PATH, APP_RELEASES_PATH, DEFAULT_DEPLOYMENT_LIMIT, DEPLOYMENT_PATH,
+    DeploymentFailure, DeploymentInfo, DeploymentKind, DeploymentState, Deployments,
+    MAX_DEPLOYMENT_LIMIT, NewDeploymentRequest, ProgramPlace, ReleaseInfo, Releases,
+};
 pub use workloads::{
     APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
     Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
@@ -115,10 +121,13 @@ pub const PATHS: &[&str] = &[
     ACCOUNT_SESSION_PATH,
     TOTP_PATH,
     APP_PATH,
+    APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH,
     APP_ENV_PATH,
     APP_ENV_VAR_PATH,
+    APP_RELEASES_PATH,
     AUDIT_PATH,
+    DEPLOYMENT_PATH,
     DOMAIN_PATH,
     ENVIRONMENT_PATH,
     ENVIRONMENT_APPS_PATH,
@@ -459,6 +468,8 @@ pub enum ErrorCode {
     ReauthRequired,
     /// No such path (404).
     NotFound,
+    /// The app keeps no release with that id (404).
+    ReleaseNotFound,
     /// The path exists but not for this method (405).
     MethodNotAllowed,
     /// The request does not fit the current state, such as confirming a
@@ -478,6 +489,8 @@ pub enum ErrorCode {
     DomainTaken,
     /// The app already has as many env vars as it may (409).
     TooManyEnvVars,
+    /// The app already has as many deployments waiting as it may (409).
+    DeployQueueFull,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -521,7 +534,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 34] = [
         Self::BadRequest,
         Self::Unauthorized,
         Self::SignInFailed,
@@ -530,6 +543,7 @@ impl ErrorCode {
         Self::Forbidden,
         Self::ReauthRequired,
         Self::NotFound,
+        Self::ReleaseNotFound,
         Self::MethodNotAllowed,
         Self::Conflict,
         Self::UsernameTaken,
@@ -538,6 +552,7 @@ impl ErrorCode {
         Self::InUse,
         Self::DomainTaken,
         Self::TooManyEnvVars,
+        Self::DeployQueueFull,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -563,7 +578,7 @@ impl ErrorCode {
             Self::BadRequest => 400,
             Self::Unauthorized | Self::SignInFailed | Self::SecondFactorRequired => 401,
             Self::CsrfFailed | Self::Forbidden | Self::ReauthRequired => 403,
-            Self::NotFound => 404,
+            Self::NotFound | Self::ReleaseNotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Conflict
             | Self::UsernameTaken
@@ -571,7 +586,8 @@ impl ErrorCode {
             | Self::NameTaken
             | Self::InUse
             | Self::DomainTaken
-            | Self::TooManyEnvVars => 409,
+            | Self::TooManyEnvVars
+            | Self::DeployQueueFull => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
@@ -603,6 +619,7 @@ impl ErrorCode {
             Self::Forbidden => "forbidden",
             Self::ReauthRequired => "reauth_required",
             Self::NotFound => "not_found",
+            Self::ReleaseNotFound => "release_not_found",
             Self::MethodNotAllowed => "method_not_allowed",
             Self::Conflict => "conflict",
             Self::UsernameTaken => "username_taken",
@@ -611,6 +628,7 @@ impl ErrorCode {
             Self::InUse => "in_use",
             Self::DomainTaken => "domain_taken",
             Self::TooManyEnvVars => "too_many_env_vars",
+            Self::DeployQueueFull => "deploy_queue_full",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::PasswordTooShort => "password_too_short",
@@ -643,6 +661,7 @@ impl ErrorCode {
             Self::Forbidden => "this is not allowed",
             Self::ReauthRequired => "re-authenticate first; this needs a recent sign-in",
             Self::NotFound => "there is no such path, or nothing at it",
+            Self::ReleaseNotFound => "the app keeps no release with that id",
             Self::MethodNotAllowed => "this path does not accept that method",
             Self::Conflict => "this does not fit the current state; read it and try again",
             Self::UsernameTaken => "another user has that username",
@@ -651,6 +670,7 @@ impl ErrorCode {
             Self::InUse => "something still belongs to it; delete that first",
             Self::DomainTaken => "an app already has that domain",
             Self::TooManyEnvVars => "an app holds at most 256 env vars",
+            Self::DeployQueueFull => "at most 10 deployments of an app may wait; try again later",
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
             Self::PasswordTooShort => "the password needs at least 12 characters",
@@ -728,6 +748,15 @@ impl ErrorCode {
     EnvValue,
     AuditEventInfo,
     AuditEvents,
+    DeploymentKind,
+    DeploymentState,
+    DeploymentFailure,
+    DeploymentInfo,
+    Deployments,
+    ProgramPlace,
+    ReleaseInfo,
+    Releases,
+    NewDeploymentRequest,
     ErrorBody,
     ErrorDetail,
     ErrorCode
@@ -778,7 +807,10 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    audit::add_paths(app_config::add_paths(workloads::add_paths(account_paths()))).build()
+    deployments::add_paths(audit::add_paths(app_config::add_paths(
+        workloads::add_paths(account_paths()),
+    )))
+    .build()
 }
 
 /// The paths of sessions, accounts, users and rakitrad itself.
@@ -1421,7 +1453,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..16],
+            error_table()[..18],
             [
                 (
                     400,
@@ -1447,6 +1479,11 @@ mod tests {
                     "re-authenticate first; this needs a recent sign-in"
                 ),
                 (404, "not_found", "there is no such path, or nothing at it"),
+                (
+                    404,
+                    "release_not_found",
+                    "the app keeps no release with that id"
+                ),
                 (
                     405,
                     "method_not_allowed",
@@ -1475,6 +1512,11 @@ mod tests {
                     "too_many_env_vars",
                     "an app holds at most 256 env vars"
                 ),
+                (
+                    409,
+                    "deploy_queue_full",
+                    "at most 10 deployments of an app may wait; try again later"
+                ),
             ]
         );
     }
@@ -1482,7 +1524,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[16..],
+            error_table()[18..],
             [
                 (
                     413,
@@ -1646,10 +1688,13 @@ mod tests {
                 (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
                 (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
                 (APP_PATH.to_owned(), set(&["get", "delete"])),
+                (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_ENV_PATH.to_owned(), set(&["get"])),
                 (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
+                (APP_RELEASES_PATH.to_owned(), set(&["get"])),
                 (AUDIT_PATH.to_owned(), set(&["get"])),
+                (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
                 (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
@@ -1677,7 +1722,7 @@ mod tests {
             for (method, operation) in item.as_object().unwrap() {
                 let responses = keys(&operation["responses"]);
                 assert!(
-                    ["200", "201", "204"]
+                    ["200", "201", "202", "204"]
                         .iter()
                         .any(|status| responses.contains(*status)),
                     "{method} {path}"
@@ -1757,7 +1802,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (33, 5));
+        assert_eq!((signed, by_root), (37, 5));
     }
 
     #[test]

@@ -70,6 +70,11 @@ impl Layout {
         remove_tree(&path)
     }
 
+    /// Removes an app's whole directory, if it is there.
+    pub(crate) fn remove_app(&self, app: &AppName) -> Result<()> {
+        remove_tree(&self.app(app))
+    }
+
     /// The apps that have a directory, by name; other entries are skipped.
     pub(crate) fn apps(&self) -> Result<Vec<AppName>> {
         Ok(names(&self.apps)?

@@ -191,7 +191,9 @@ pub struct Failed {
 }
 
 impl DeploymentKind {
-    const fn as_str(self) -> &'static str {
+    /// The name as stored and as the API shows it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Rollback => "rollback",
             Self::Upload => "upload",
@@ -201,7 +203,9 @@ impl DeploymentKind {
 }
 
 impl DeploymentState {
-    const fn as_str(self) -> &'static str {
+    /// The name as stored and as the API shows it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Building => "building",
@@ -214,7 +218,9 @@ impl DeploymentState {
 }
 
 impl DeploymentFailure {
-    const fn as_str(self) -> &'static str {
+    /// The name as stored and as the API shows it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Interrupted => "interrupted",
             Self::BuildFailed => "build_failed",

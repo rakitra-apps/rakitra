@@ -465,7 +465,8 @@ async fn the_worker_runs_what_it_is_woken_for() {
     let release = f.live_release(f.app.id).await;
     let db = f.db().clone();
     let deployer = Arc::new(f.deployer);
-    let worker = tokio::spawn(Arc::clone(&deployer).work());
+    let (deploys, forgotten) = deployer.handle();
+    let worker = tokio::spawn(Arc::clone(&deployer).work(forgotten));
     let deployment = db
         .queue_deployment(
             &owner(),
@@ -476,7 +477,7 @@ async fn the_worker_runs_what_it_is_woken_for() {
         .await
         .unwrap();
 
-    deployer.wake.notify_one();
+    deploys.queued();
     let live = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let stored = db.deployment(deployment.id).await.unwrap().unwrap();
@@ -832,4 +833,70 @@ async fn recording_a_failure_waits_between_tries_but_not_after_the_last() {
     assert_eq!(recorded, None);
     // Pauses of 1, 2, 4 and 8 polls between five tries.
     assert_eq!(started.elapsed(), f.deployer.poll.saturating_mul(15));
+}
+
+#[tokio::test]
+async fn the_worker_cleans_up_after_a_deleted_app() {
+    let f = fixture().await;
+    let units = f.dir.path().join("units");
+    fs::write(units.join("rakitra-gone--20007.service"), "").unwrap();
+    let gone = f.dir.path().join("apps/gone/releases");
+    fs::create_dir_all(&gone).unwrap();
+    let deployer = Arc::new(f.deployer);
+    let (deploys, forgotten) = deployer.handle();
+    let worker = tokio::spawn(Arc::clone(&deployer).work(forgotten));
+
+    deploys.forget("gone".parse().unwrap());
+    let calls = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let calls = match &deployer.driver {
+                Driver::Fake(fake) => fake.calls(),
+                Driver::Native(_) => unreachable!(),
+            };
+            if calls.iter().any(|c| c == "remove-app gone")
+                && !f.dir.path().join("apps/gone").exists()
+            {
+                return calls;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    assert!(calls.contains(&"remove gone 20007".to_owned()), "{calls:?}");
+    worker.abort();
+}
+
+#[tokio::test]
+async fn cleanup_that_fails_for_a_deleted_app_is_logged() {
+    let log = rakitra_testkit::log::capture();
+    let f = fixture().await;
+    let units = f.dir.path().join("units");
+    fs::remove_dir(&units).unwrap();
+    fs::write(&units, "").unwrap();
+    f.driver().failing.lock().unwrap().push("remove-app");
+
+    f.deployer.forget(&"gone".parse().unwrap()).await;
+
+    let text = log.text();
+    assert!(text.contains("listing units failed"), "{text}");
+    assert!(
+        text.contains("removing gone's data and user failed"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_detached_handle_only_logs() {
+    let log = rakitra_testkit::log::capture();
+    let deploys = Deploys::detached();
+
+    deploys.queued();
+    deploys.forget("gone".parse().unwrap());
+
+    assert!(
+        log.text()
+            .contains("cannot clean up after this deleted app")
+    );
 }

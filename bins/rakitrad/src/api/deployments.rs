@@ -1,0 +1,488 @@
+//! Deployments and releases (step 3.3, ADR 0011). Each handler knows its
+//! caller and checks its permit before it reads a path id, a query or a
+//! body.
+
+use axum::Extension;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::Response;
+use rakitra_api::{
+    DEFAULT_DEPLOYMENT_LIMIT, DeploymentFailure as ApiFailure, DeploymentInfo,
+    DeploymentKind as ApiKind, DeploymentState as ApiState, Deployments, ErrorCode,
+    MAX_DEPLOYMENT_LIMIT, NewDeploymentRequest, ProgramPlace, ReleaseInfo, Releases,
+};
+use rakitra_core::DeploymentId;
+use rakitra_db::{Deployment, Release, StartProgram};
+use serde::de::IntoDeserializer as _;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::{Deserialize, Serialize};
+use tracing::error;
+
+use super::{App, answer, failure};
+use crate::access::{Peer, ops};
+use crate::deployments::{self, DeployError};
+
+/// A page of deployments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Page {
+    before: Option<DeploymentId>,
+    limit: u16,
+}
+
+/// The page a query asks for: `before` (a deployment id) and `limit` (1 to
+/// 100), each at most once, and nothing else. `None` for anything else.
+fn page(query: Option<&str>) -> Option<Page> {
+    let (mut before, mut limit) = (None, None);
+    let pairs = query
+        .filter(|query| !query.is_empty())
+        .map(|query| query.split('&'));
+    for pair in pairs.into_iter().flatten() {
+        let (key, value) = pair.split_once('=')?;
+        let slot = match key {
+            "before" => &mut before,
+            "limit" => &mut limit,
+            _ => return None,
+        };
+        if slot.is_some() || value.is_empty() {
+            return None;
+        }
+        *slot = Some(value);
+    }
+    let before = match before {
+        None => None,
+        Some(text) => Some(text.parse().ok()?),
+    };
+    let limit = match limit {
+        None => DEFAULT_DEPLOYMENT_LIMIT,
+        // Only plain digits: no sign, no space, no escape.
+        Some(text) if text.bytes().all(|b| b.is_ascii_digit()) => text.parse().ok()?,
+        Some(_) => return None,
+    };
+    (1..=MAX_DEPLOYMENT_LIMIT)
+        .contains(&limit)
+        .then_some(Page { before, limit })
+}
+
+/// `GET /v1/apps/{id}/deployments`.
+pub(super) async fn deployments(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let Some(page) = page(uri.query()) else {
+        return failure(ErrorCode::BadRequest);
+    };
+    let found = deployments::deployments(&app.database, permit, id, page.before, page.limit).await;
+    respond(
+        StatusCode::OK,
+        found.map(|found| Deployments {
+            deployments: found.iter().map(deployment_info).collect(),
+        }),
+    )
+}
+
+/// `POST /v1/apps/{id}/deployments`.
+pub(super) async fn create(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(request.uri());
+    let new = body!(request, NewDeploymentRequest);
+    let NewDeploymentRequest::Rollback { release_id } = new;
+    let queued = deployments::rollback(&app.database, permit, id, &release_id).await;
+    if queued.is_ok() {
+        app.deploys.queued();
+    }
+    respond(
+        StatusCode::ACCEPTED,
+        queued.map(|found| deployment_info(&found)),
+    )
+}
+
+/// `GET /v1/deployments/{id}`.
+pub(super) async fn deployment(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = deployments::deployment(&app.database, permit, id).await;
+    respond(StatusCode::OK, found.map(|found| deployment_info(&found)))
+}
+
+/// `GET /v1/apps/{id}/releases`.
+pub(super) async fn releases(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let id = id!(&uri);
+    let found = deployments::releases(&app.database, permit, id).await;
+    respond(
+        StatusCode::OK,
+        found.map(|found| Releases {
+            releases: found
+                .iter()
+                .map(|(release, live)| release_info(release, *live))
+                .collect(),
+        }),
+    )
+}
+
+/// `body` with `status`, or the answer to what went wrong.
+fn respond<T: Serialize>(status: StatusCode, body: Result<T, DeployError>) -> Response {
+    match body {
+        Ok(body) => answer(status, &body),
+        Err(error) => failure(match error {
+            DeployError::NotFound => ErrorCode::NotFound,
+            DeployError::ReleaseNotFound => ErrorCode::ReleaseNotFound,
+            DeployError::NeverLive => ErrorCode::Conflict,
+            DeployError::QueueFull => ErrorCode::DeployQueueFull,
+            DeployError::Internal(cause) => {
+                error!(
+                    error = format!("{cause:#}"),
+                    "a deployment operation failed"
+                );
+                ErrorCode::Internal
+            }
+        }),
+    }
+}
+
+/// The API's value named `name`, as the database and the API spell the
+/// same names; a name the API does not know is an error.
+fn named<'de, T: Deserialize<'de>>(name: &'de str) -> Result<T, ValueError> {
+    let name: StrDeserializer<'_, ValueError> = name.into_deserializer();
+    T::deserialize(name)
+}
+
+/// A deployment, as the API shows it.
+fn deployment_info(deployment: &Deployment) -> DeploymentInfo {
+    DeploymentInfo {
+        id: deployment.id.to_string(),
+        app_id: deployment.app_id.to_string(),
+        release_id: deployment.release_id.map(|id| id.to_string()),
+        kind: named(deployment.kind.as_str()).unwrap_or(ApiKind::Unknown),
+        state: named(deployment.state.as_str()).unwrap_or(ApiState::Unknown),
+        failure: deployment
+            .failure
+            .map(|failure| named(failure.as_str()).unwrap_or(ApiFailure::Unknown)),
+        actor: deployment.actor.clone(),
+        created_at_unix_ms: deployment.created_at_unix_ms,
+        finished_at_unix_ms: deployment.finished_at_unix_ms,
+    }
+}
+
+/// A release, as the API shows it.
+fn release_info(release: &Release, live: bool) -> ReleaseInfo {
+    let (program_place, program) = match &release.start.program {
+        StartProgram::Release(path) => (ProgramPlace::Release, path.to_string()),
+        StartProgram::Toolchain(path) => (ProgramPlace::Toolchain, path.to_string()),
+    };
+    ReleaseInfo {
+        id: release.id.to_string(),
+        app_id: release.app_id.to_string(),
+        program_place,
+        program,
+        args: release.start.args.iter().map(ToString::to_string).collect(),
+        live,
+        created_at_unix_ms: release.created_at_unix_ms,
+        live_at_unix_ms: release.live_at_unix_ms,
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::time::Duration;
+
+    use rakitra_api::{APP_DEPLOYMENTS_PATH, APP_PATH, APP_RELEASES_PATH, DEPLOYMENT_PATH};
+    use rakitra_core::{AppId, ReleaseId};
+    use rakitra_db::{Actor, Database, DeploymentKind, NewApp, StartCommand, StartProgram};
+    use serde_json::json;
+
+    use super::super::session::tests::{Fixture, bearer, fixture};
+    use super::super::tests::assert_error;
+    use super::*;
+
+    fn at(path: &str, id: &str) -> String {
+        path.replace("{id}", id)
+    }
+
+    fn owner() -> Actor {
+        Actor::new("owner", "socket").unwrap()
+    }
+
+    /// The app `web`, straight in the database; its id.
+    async fn web(db: &Database) -> AppId {
+        crate::workloads::register_main(db).await.unwrap();
+        let server = db.servers().await.unwrap()[0].id;
+        let project = db
+            .create_project(&owner(), &"shop".parse().unwrap())
+            .await
+            .unwrap();
+        let environment = db
+            .create_environment(&owner(), project.id, &"production".parse().unwrap())
+            .await
+            .unwrap();
+        let new = NewApp {
+            environment_id: environment.id,
+            server_id: server,
+            name: "web".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        db.create_app(&owner(), &new).await.unwrap().id
+    }
+
+    /// A release of `app` built and gone live through the database alone,
+    /// or only built when `live` is false; its id.
+    async fn release(db: &Database, app: AppId, live: bool) -> ReleaseId {
+        let queued = db
+            .queue_deployment(&owner(), app, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+        db.take_queued_deployment(app).await.unwrap();
+        let start = StartCommand {
+            program: StartProgram::Release("bin/server".parse().unwrap()),
+            args: vec!["--port=$PORT".parse().unwrap()],
+        };
+        let (_, release) = db
+            .release_built(&owner(), queued.id, ReleaseId::generate(), &start)
+            .await
+            .unwrap();
+        if live {
+            db.open_next_instance(queued.id).await.unwrap();
+            db.go_live(&owner(), queued.id).await.unwrap();
+        }
+        release.id
+    }
+
+    async fn rollback(
+        f: &Fixture,
+        auth: &[(&str, String)],
+        app: &str,
+        release: &str,
+    ) -> crate::server::tests::Answer {
+        let body = json!({"kind": "rollback", "release_id": release});
+        f.send("POST", &at(APP_DEPLOYMENTS_PATH, app), auth, Some(&body))
+            .await
+    }
+
+    #[tokio::test]
+    async fn an_owner_rolls_back_and_reads_the_deployment() {
+        let f = fixture().await;
+        let db = &f.app.database;
+        let app = web(db).await;
+        let first = release(db, app, true).await;
+        let second = release(db, app, true).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+
+        let queued = rollback(&f, &auth, &app.to_string(), &first.to_string()).await;
+        tokio::time::timeout(Duration::from_secs(5), f.woken.notified())
+            .await
+            .unwrap();
+        let id = queued.json()["id"].as_str().unwrap().to_owned();
+        let one = f.send("GET", &at(DEPLOYMENT_PATH, &id), &auth, None).await;
+        let listed = f
+            .send(
+                "GET",
+                &at(APP_DEPLOYMENTS_PATH, &app.to_string()),
+                &auth,
+                None,
+            )
+            .await;
+        let releases = f
+            .send("GET", &at(APP_RELEASES_PATH, &app.to_string()), &auth, None)
+            .await;
+
+        assert_eq!(queued.status, 202, "{queued:?}");
+        let body = queued.json();
+        assert_eq!(body["kind"], "rollback");
+        assert_eq!(body["state"], "queued");
+        assert_eq!(body["release_id"], first.to_string());
+        assert_eq!(body["actor"], "ops");
+        assert_eq!(body["failure"], serde_json::Value::Null);
+        assert_eq!(one.json(), body);
+        let listed = listed.json();
+        let ids: Vec<&str> = listed["deployments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[0], id);
+        let releases = releases.json();
+        let kept = releases["releases"].as_array().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0]["id"], second.to_string());
+        assert_eq!(kept[0]["live"], true);
+        assert_eq!(kept[1]["live"], false);
+        assert_eq!(kept[0]["program_place"], "release");
+        assert_eq!(kept[0]["program"], "bin/server");
+        assert_eq!(kept[0]["args"], json!(["--port=$PORT"]));
+    }
+
+    #[tokio::test]
+    async fn a_rollback_needs_a_release_the_app_kept_live() {
+        let f = fixture().await;
+        let db = &f.app.database;
+        let app = web(db).await;
+        let built = release(db, app, false).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let app = app.to_string();
+
+        let never = rollback(&f, &auth, &app, &built.to_string()).await;
+        let unknown = rollback(&f, &auth, &app, &ReleaseId::generate().to_string()).await;
+        let garbage = rollback(&f, &auth, &app, "latest").await;
+        let nowhere = rollback(
+            &f,
+            &auth,
+            &AppId::generate().to_string(),
+            &built.to_string(),
+        )
+        .await;
+        let other_kind = f
+            .send(
+                "POST",
+                &at(APP_DEPLOYMENTS_PATH, &app),
+                &auth,
+                Some(&json!({"kind": "upload"})),
+            )
+            .await;
+
+        assert_error(&never, ErrorCode::Conflict);
+        assert_error(&unknown, ErrorCode::ReleaseNotFound);
+        assert_error(&garbage, ErrorCode::ReleaseNotFound);
+        assert_error(&nowhere, ErrorCode::NotFound);
+        assert_error(&other_kind, ErrorCode::BadRequest);
+    }
+
+    #[tokio::test]
+    async fn at_most_10_deployments_wait() {
+        let f = fixture().await;
+        let db = &f.app.database;
+        let app = web(db).await;
+        let live = release(db, app, true).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        for _ in 0..10 {
+            db.queue_deployment(&owner(), app, DeploymentKind::Rollback, Some(live))
+                .await
+                .unwrap();
+        }
+
+        let full = rollback(&f, &auth, &app.to_string(), &live.to_string()).await;
+
+        assert_error(&full, ErrorCode::DeployQueueFull);
+    }
+
+    #[tokio::test]
+    async fn pages_and_missing_things_are_answered() {
+        let f = fixture().await;
+        let db = &f.app.database;
+        let app = web(db).await;
+        release(db, app, true).await;
+        release(db, app, true).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let list = |query: &str| {
+            let path = format!("{}{query}", at(APP_DEPLOYMENTS_PATH, &app.to_string()));
+            let (f, auth) = (&f, auth.clone());
+            async move { f.send("GET", &path, &auth, None).await }
+        };
+
+        let newest = list("?limit=1").await;
+        let id = newest.json()["deployments"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let older = list(&format!("?before={id}&limit=100")).await;
+
+        assert_eq!(newest.json()["deployments"].as_array().unwrap().len(), 1);
+        assert_eq!(older.json()["deployments"].as_array().unwrap().len(), 1);
+        assert_ne!(older.json()["deployments"][0]["id"], id.as_str());
+        for bad in [
+            "?limit=0",
+            "?limit=101",
+            "?limit=+1",
+            "?before=x",
+            "?limit=1&limit=2",
+            "?x=1",
+            "?limit",
+            "?limit=",
+        ] {
+            assert_error(&list(bad).await, ErrorCode::BadRequest);
+        }
+        assert_eq!(list("?").await.status, 200);
+        let nowhere = AppId::generate().to_string();
+        for path in [
+            at(APP_DEPLOYMENTS_PATH, &nowhere),
+            at(APP_RELEASES_PATH, &nowhere),
+            at(
+                DEPLOYMENT_PATH,
+                &rakitra_core::DeploymentId::generate().to_string(),
+            ),
+        ] {
+            assert_error(
+                &f.send("GET", &path, &auth, None).await,
+                ErrorCode::NotFound,
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deleted_app_goes_to_the_deploy_engine() {
+        let f = fixture().await;
+        let app = web(&f.app.database).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+
+        let deleted = f
+            .send("DELETE", &at(APP_PATH, &app.to_string()), &auth, None)
+            .await;
+
+        assert_eq!(deleted.status, 204, "{deleted:?}");
+        let handed = f.forgotten.lock().unwrap().try_recv().unwrap();
+        assert_eq!(handed.as_str(), "web");
+    }
+
+    #[test]
+    fn every_name_maps_to_the_api() {
+        assert_eq!(named::<ApiKind>("git").unwrap(), ApiKind::Git);
+        assert_eq!(named::<ApiState>("switching").unwrap(), ApiState::Switching);
+        assert_eq!(
+            named::<ApiFailure>("helper_failed").unwrap(),
+            ApiFailure::HelperFailed
+        );
+        // A name the API does not know reads as Unknown, never fails.
+        assert_eq!(named::<ApiKind>("later").unwrap(), ApiKind::Unknown);
+        assert_eq!(
+            page(Some("before=0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f")),
+            Some(Page {
+                before: Some("0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f".parse().unwrap()),
+                limit: DEFAULT_DEPLOYMENT_LIMIT,
+            })
+        );
+        assert_eq!(page(None).map(|p| p.limit), Some(20));
+    }
+}
