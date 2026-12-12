@@ -14,6 +14,8 @@
 //! a 17th time, and purging expired ones, are not, since no one decided
 //! them.
 
+use std::sync::Arc;
+
 use rakitra_auth::SessionTokenHash;
 use rakitra_core::{SessionId, UserId};
 use rusqlite::params;
@@ -43,18 +45,29 @@ pub struct SessionTime {
     pub idle_timeout_ms: i64,
 }
 
+/// A clock: now, in Unix milliseconds.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
 /// The session a user changes their own credentials from. The change keeps
 /// it, revokes the user's other sessions, and goes through only if, when
-/// it is written, the session is still theirs and in sudo mode at
-/// `now_unix_ms`: a change that waited (for its body, or for Argon2id)
-/// past sudo mode, or whose session another change revoked meanwhile, is
-/// refused with [`DbError::SudoEnded`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// it is written, the session is still theirs and in sudo mode by `clock`,
+/// read inside the transaction: a change that waited (for its body, for
+/// Argon2id, or for the writer) past sudo mode, or whose session another
+/// change revoked meanwhile, is refused with [`DbError::SudoEnded`].
+#[derive(Clone)]
 pub struct Keep {
     /// The session.
     pub session: SessionId,
-    /// Now, in Unix milliseconds, on the clock sudo mode was set by.
-    pub now_unix_ms: i64,
+    /// The clock sudo mode was set by.
+    pub clock: Clock,
+}
+
+impl std::fmt::Debug for Keep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Keep")
+            .field("session", &self.session)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A client's `User-Agent`, kept to tell sessions apart in a list: printable

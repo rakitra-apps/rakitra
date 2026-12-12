@@ -1052,11 +1052,18 @@ async fn a_second_factor_reset_removes_both_and_every_session() {
     let session = f.db.sign_in_with(&actor, f.user.id, proof, new);
     let keep = Some(crate::Keep {
         session: session.await.unwrap().unwrap().id,
-        now_unix_ms: now,
+        clock: std::sync::Arc::new(move || now),
     });
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None, keep)
-        .await
-        .unwrap();
+    f.db.set_totp(
+        &owner(),
+        &ring(&[1]),
+        f.user.id,
+        &secret(),
+        None,
+        keep.clone(),
+    )
+    .await
+    .unwrap();
     f.db.set_recovery_codes(&owner(), f.user.id, &hashes, keep)
         .await
         .unwrap();

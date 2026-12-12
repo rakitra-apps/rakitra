@@ -418,12 +418,12 @@ pub(crate) const WRITES: &[&str] = &[
     PURGE_SESSIONS,
     SUDO_SESSION,
     DELETE_GOOD_SESSION,
+    HAS_TOTP,
 ];
 
 /// The statements the readers run.
 #[cfg(test)]
 pub(crate) const READS: &[&str] = &[
-    HAS_TOTP,
     GET_SETTING,
     AUDIT_AFTER,
     SCHEMA_VERSION,

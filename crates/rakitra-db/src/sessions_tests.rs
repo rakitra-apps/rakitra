@@ -73,7 +73,7 @@ fn new_at(start: i64) -> (SessionToken, NewSession) {
 fn kept(session: &Session, now: i64) -> Keep {
     Keep {
         session: session.id,
-        now_unix_ms: now,
+        clock: std::sync::Arc::new(move || now),
     }
 }
 
@@ -1042,20 +1042,32 @@ async fn a_change_of_credentials_needs_its_session_in_sudo_mode() {
     // Sudo mode ends at START + 10 min, and the absolute timeout at 12 h.
     let sudo_end = START + 10 * 60_000;
     let refusals = [
-        Some(kept(&own, sudo_end)),
-        Some(kept(&theirs, START + 1)),
-        Some(kept(&revoked, START + 1)),
-        Some(kept(&own, START + 12 * HOUR)),
+        kept(&own, sudo_end),
+        kept(&theirs, START + 1),
+        kept(&revoked, START + 1),
+        kept(&own, START + 12 * HOUR),
     ];
 
     for keep in refusals {
+        let k = || Some(keep.clone());
         let results = [
-            f.db.set_password(&owner(), f.user.id, &hash, keep).await,
-            f.db.set_totp(&owner(), &ring, f.user.id, &secret, None, keep)
+            f.db.set_password(&owner(), f.user.id, &hash, k()).await,
+            f.db.set_totp(&owner(), &ring, f.user.id, &secret, None, k())
                 .await,
-            f.db.remove_totp(&owner(), f.user.id, keep).await,
-            f.db.set_recovery_codes(&owner(), f.user.id, &hashes, keep)
+            f.db.remove_totp(&owner(), f.user.id, k()).await,
+            f.db.set_recovery_codes(&owner(), f.user.id, &hashes, k())
                 .await,
+            f.db.renew_recovery_codes(&owner(), f.user.id, &hashes, keep.clone())
+                .await,
+            f.db.enroll_totp(
+                &owner(),
+                &ring,
+                f.user.id,
+                (&secret, 1),
+                &hashes,
+                keep.clone(),
+            )
+            .await,
         ];
         for result in results {
             assert!(
@@ -1066,13 +1078,120 @@ async fn a_change_of_credentials_needs_its_session_in_sudo_mode() {
     }
 
     assert_eq!(actions(&f.db).await.len(), before);
-    assert!(f.db.has_totp(f.user.id).await.unwrap());
+    let totp = f.db.totp(&ring, f.user.id).await.unwrap().unwrap();
+    assert_eq!(totp.last_step, None);
     assert!(f.db.recovery_codes(f.user.id).await.unwrap().is_empty());
     assert!(find(&f.db, &a, START + 1).await.is_some());
     // The last millisecond of sudo mode still counts.
     f.db.remove_totp(&owner(), f.user.id, Some(kept(&own, sudo_end - 1)))
         .await
         .unwrap();
-    assert!(!f.db.has_totp(f.user.id).await.unwrap());
-    assert!(!f.db.has_totp(UserId::generate()).await.unwrap());
+    assert!(f.db.totp(&ring, f.user.id).await.unwrap().is_none());
+    // Without TOTP, sudo mode is still checked first.
+    let late =
+        f.db.remove_totp(&owner(), f.user.id, Some(kept(&own, sudo_end)))
+            .await;
+    assert!(matches!(late, Err(DbError::SudoEnded)), "{late:?}");
+}
+
+#[tokio::test]
+async fn totp_and_its_recovery_codes_are_enrolled_together_or_not_at_all() {
+    let f = fixture().await;
+    let ring = crate::accounts_tests::ring(&[1]);
+    let secret = crate::accounts_tests::secret();
+    let (_, hashes) = crate::accounts_tests::recovery();
+    let (_, own) = open(&f.db, &f.user, START).await;
+    let (other, _) = open(&f.db, &f.user, START).await;
+    let mut twice = hashes.clone();
+    twice[1] = twice[0].clone();
+    let before = actions(&f.db).await.len();
+
+    let doubled =
+        f.db.enroll_totp(
+            &owner(),
+            &ring,
+            f.user.id,
+            (&secret, 7),
+            &twice,
+            kept(&own, START + 1),
+        )
+        .await;
+    let huge =
+        f.db.enroll_totp(
+            &owner(),
+            &ring,
+            f.user.id,
+            (&secret, u64::MAX),
+            &hashes,
+            kept(&own, START + 1),
+        )
+        .await;
+    let codes_first =
+        f.db.renew_recovery_codes(&owner(), f.user.id, &hashes, kept(&own, START + 1))
+            .await;
+
+    assert!(
+        matches!(
+            doubled,
+            Err(DbError::Invalid {
+                what: "recovery codes",
+                ..
+            })
+        ),
+        "{doubled:?}"
+    );
+    assert!(
+        matches!(
+            huge,
+            Err(DbError::Invalid {
+                what: "TOTP step",
+                ..
+            })
+        ),
+        "{huge:?}"
+    );
+    assert!(
+        matches!(
+            codes_first,
+            Err(DbError::NotFound {
+                what: "TOTP secret"
+            })
+        ),
+        "{codes_first:?}"
+    );
+    assert_eq!(actions(&f.db).await.len(), before);
+    assert!(f.db.totp(&ring, f.user.id).await.unwrap().is_none());
+    assert!(find(&f.db, &other, START + 1).await.is_some());
+
+    f.db.enroll_totp(
+        &owner(),
+        &ring,
+        f.user.id,
+        (&secret, 7),
+        &hashes,
+        kept(&own, START + 1),
+    )
+    .await
+    .unwrap();
+
+    let totp = f.db.totp(&ring, f.user.id).await.unwrap().unwrap();
+    assert_eq!(totp.last_step, Some(7));
+    assert_eq!(f.db.recovery_codes(f.user.id).await.unwrap().len(), 10);
+    assert!(find(&f.db, &other, START + 1).await.is_none());
+    let target = Some(format!("ops ({})", f.user.id));
+    let all = actions(&f.db).await;
+    assert_eq!(
+        all[before..],
+        [
+            ("user.recovery.set".to_owned(), target.clone()),
+            ("user.totp.set".to_owned(), target.clone()),
+        ]
+    );
+    // With TOTP on, codes are renewed.
+    let (_, fresh) = crate::accounts_tests::recovery();
+    f.db.renew_recovery_codes(&owner(), f.user.id, &fresh, kept(&own, START + 2))
+        .await
+        .unwrap();
+    let stored = f.db.recovery_codes(f.user.id).await.unwrap();
+    assert_eq!(stored[0].hash.as_bytes(), fresh[0].as_bytes());
 }
