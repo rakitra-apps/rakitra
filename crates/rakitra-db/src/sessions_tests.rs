@@ -1209,3 +1209,67 @@ fn a_kept_session_prints_its_id_but_not_its_clock() {
         format!("Keep {{ session: {id:?}, .. }}")
     );
 }
+
+#[tokio::test]
+async fn an_actor_in_sudo_mode_changes_only_while_its_session_is() {
+    let f = fixture().await;
+    let hash = crate::accounts_tests::hash();
+    let (_, own) = open(&f.db, &f.user, START).await;
+    let (_, gone) = open(&f.db, &f.user, START).await;
+    f.db.revoke_session(&owner(), f.user.id, gone.id, at(START))
+        .await
+        .unwrap();
+    let sudo_end = START + 10 * 60_000;
+    let as_of = |session: &Session, now: i64| owner().in_sudo(kept(session, now));
+    let before = actions(&f.db).await.len();
+
+    let refused = [
+        f.db.create_user(
+            &as_of(&own, sudo_end),
+            &"dev".parse().unwrap(),
+            Role::Owner,
+            &hash,
+        )
+        .await,
+        f.db.create_user(
+            &as_of(&gone, START + 1),
+            &"dev".parse().unwrap(),
+            Role::Owner,
+            &hash,
+        )
+        .await,
+    ];
+    let made =
+        f.db.create_user(
+            &as_of(&own, sudo_end - 1),
+            &"dev".parse().unwrap(),
+            Role::Owner,
+            &hash,
+        )
+        .await;
+
+    for result in refused {
+        assert!(matches!(result, Err(DbError::SudoEnded)), "{result:?}");
+    }
+    assert_eq!(made.unwrap().username.as_str(), "dev");
+    assert_eq!(actions(&f.db).await.len(), before + 1);
+}
+
+#[test]
+fn actors_are_equal_by_what_they_audit_and_the_session_they_act_through() {
+    let id = SessionId::generate();
+    let keep = |now: i64| Keep {
+        session: id,
+        clock: std::sync::Arc::new(move || now),
+    };
+    let other = Keep {
+        session: SessionId::generate(),
+        clock: std::sync::Arc::new(|| 1),
+    };
+
+    assert_eq!(owner().in_sudo(keep(1)), owner().in_sudo(keep(2)));
+    assert_ne!(owner().in_sudo(keep(1)), owner().in_sudo(other));
+    assert_ne!(owner().in_sudo(keep(1)), owner());
+    assert_ne!(owner(), actor());
+    assert_ne!(owner(), Actor::new("ops", "elsewhere").unwrap());
+}

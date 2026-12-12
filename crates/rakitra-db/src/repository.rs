@@ -90,7 +90,8 @@ pub(crate) fn refuse_if(
 }
 
 /// Runs `work` and records its audit event in one transaction. `work`
-/// returns its result and the audit target.
+/// returns its result and the audit target. An actor acting through a
+/// session in sudo mode is checked first, in the same transaction.
 pub(crate) fn change<T>(
     conn: &mut Connection,
     actor: &Actor,
@@ -99,6 +100,19 @@ pub(crate) fn change<T>(
     work: impl FnOnce(&Connection) -> Result<(T, String), DbError>,
 ) -> Result<T, DbError> {
     let tx = conn.transaction()?;
+    if let Some(sudo) = &actor.sudo {
+        let session = sudo.session.to_string();
+        let now = (sudo.clock)();
+        let held = rows(
+            &tx,
+            sql::IN_SUDO,
+            params![session, now],
+            |(held,): (bool,)| Ok(held),
+        )?;
+        if held != [true] {
+            return Err(DbError::SudoEnded);
+        }
+    }
     let (done, target) = work(&tx)?;
     let id = AuditEventId::generate().to_string();
     tx.execute(
