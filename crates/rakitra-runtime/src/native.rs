@@ -1,7 +1,7 @@
 //! The native runtime: apps as systemd services under their own user.
 
 use rakitra_core::{AppName, AppPort};
-use rakitra_ipc::helper::{HelperRequest, ServiceAction, UnitSpec, unit_name};
+use rakitra_ipc::helper::{BuildSpec, HelperRequest, ServiceAction, UnitSpec, unit_name};
 
 use crate::{HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
 
@@ -86,6 +86,12 @@ impl RuntimeDriver for NativeDriver {
             .await
     }
 
+    async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::RunBuild { spec: spec.clone() })
+            .await
+    }
+
     async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
         self.systemctl
             .show(&unit_name(app, port))
@@ -162,6 +168,29 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_build_is_one_helper_request() {
+        let helper = FakeHelper::start(vec![HelperResponse::Failed {
+            reason: HelperFailure::BuildFailed,
+        }]);
+        let spec = BuildSpec {
+            app: app(),
+            release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
+            toolchain: "go@1.27.5".parse().unwrap(),
+            steps: vec![rakitra_ipc::helper::BuildStep::GoBuild { package: None }]
+                .try_into()
+                .unwrap(),
+        };
+
+        let error = driver(&helper).build(&spec).await.unwrap_err();
+
+        assert!(matches!(
+            error,
+            RuntimeError::Refused(HelperFailure::BuildFailed)
+        ));
+        assert_eq!(helper.asked(), [HelperRequest::RunBuild { spec }]);
     }
 
     #[tokio::test]

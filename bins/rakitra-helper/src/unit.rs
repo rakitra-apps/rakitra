@@ -31,6 +31,30 @@ pub(crate) const STATE_DIR: &str = "rakitra-apps";
 /// The most processes and threads an instance may have.
 const TASKS_MAX: u32 = 512;
 
+/// The sandbox of every unit the helper starts for an app: its instances
+/// and its builds (ADR 0010, ADR 0012).
+pub(crate) const SANDBOX: &[&str] = &[
+    "NoNewPrivileges=yes",
+    "CapabilityBoundingSet=",
+    "AmbientCapabilities=",
+    "ProtectSystem=strict",
+    "ProtectHome=yes",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectKernelLogs=yes",
+    "ProtectControlGroups=yes",
+    "ProtectClock=yes",
+    "ProtectHostname=yes",
+    "RestrictSUIDSGID=yes",
+    "RestrictNamespaces=yes",
+    "RestrictRealtime=yes",
+    "LockPersonality=yes",
+    "SystemCallArchitectures=native",
+    "SystemCallFilter=@system-service",
+];
+
 /// Writes `text` as one word of `ExecStart=`: in double quotes, with `\`
 /// and `"` escaped for systemd's quoting, `%` doubled against specifier
 /// expansion and `$` doubled against variable expansion. Control
@@ -63,6 +87,22 @@ pub(crate) fn program_path(spec: &UnitSpec) -> String {
         Program::Toolchain(path) => format!("{TOOLCHAINS_DIR}/{path}"),
     }
 }
+
+/// For a program from a toolchain, `PATH` with the toolchain's `bin`
+/// first: `npm` is a script whose `#!/usr/bin/env node` must find that
+/// toolchain's `node`, and so must what `npm start` runs.
+fn toolchain_path(spec: &UnitSpec) -> String {
+    match &spec.program {
+        Program::Release(_) => String::new(),
+        Program::Toolchain(path) => {
+            let toolchain = path.as_str().split('/').next().unwrap_or_default();
+            format!("Environment=PATH={TOOLCHAINS_DIR}/{toolchain}/bin:{SYSTEM_PATH}\n")
+        }
+    }
+}
+
+/// The system's own directories in `PATH`, after a toolchain's.
+pub(crate) const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
 /// The text of the unit for `spec`.
 ///
@@ -104,7 +144,7 @@ Group={user}
 ExecStart={exec}
 WorkingDirectory={release}
 Environment=PORT={port}
-EnvironmentFile={ENV_DIR}/{app}.env
+{path}EnvironmentFile={ENV_DIR}/{app}.env
 StateDirectory={STATE_DIR}/{app}
 StateDirectoryMode=0700
 UMask=0077
@@ -112,32 +152,19 @@ Restart=on-failure
 RestartSec=2
 TimeoutStopSec=30
 {limits}TasksMax={TASKS_MAX}
-NoNewPrivileges=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectControlGroups=yes
-ProtectClock=yes
-ProtectHostname=yes
-RestrictSUIDSGID=yes
-RestrictNamespaces=yes
-RestrictRealtime=yes
-LockPersonality=yes
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SocketBindAllow=tcp:{port}
+{sandbox}SocketBindAllow=tcp:{port}
 SocketBindDeny=any
 
 [Install]
 WantedBy=multi-user.target
 ",
         release = release_dir(spec),
+        sandbox = SANDBOX.iter().fold(String::new(), |mut lines, line| {
+            lines.push_str(line);
+            lines.push('\n');
+            lines
+        }),
+        path = toolchain_path(spec),
     )
 }
 
@@ -279,7 +306,7 @@ mod tests {
             app: app(),
             port: port(),
             release: RELEASE.parse().unwrap(),
-            program: Program::Toolchain("node@22/bin/node".parse().unwrap()),
+            program: Program::Toolchain("node@22.0.0/bin/node".parse().unwrap()),
             args: args(&["server.js", "--name=a b"]),
             memory: Some("256M".parse().unwrap()),
             cpu: Some("50%".parse().unwrap()),
@@ -355,9 +382,10 @@ After=network.target
 Type=simple
 User=rk-web
 Group=rk-web
-ExecStart=\"/srv/rakitra/toolchains/node@22/bin/node\" \"server.js\" \"--name=a b\"
+ExecStart=\"/srv/rakitra/toolchains/node@22.0.0/bin/node\" \"server.js\" \"--name=a b\"
 WorkingDirectory=/srv/rakitra/apps/web/releases/{RELEASE}
 Environment=PORT=20001
+Environment=PATH=/srv/rakitra/toolchains/node@22.0.0/bin:/usr/local/bin:/usr/bin:/bin
 EnvironmentFile=/etc/rakitra/env/web.env
 StateDirectory=rakitra-apps/web
 StateDirectoryMode=0700
@@ -417,6 +445,17 @@ WantedBy=multi-user.target
     }
 
     #[test]
+    fn only_a_toolchain_program_gets_the_toolchains_path() {
+        let mut spec = spec();
+        spec.program = Program::Toolchain("go@1.27.5/bin/go".parse().unwrap());
+        assert!(render(&spec).contains(
+            "\nEnvironment=PATH=/srv/rakitra/toolchains/go@1.27.5/bin:/usr/local/bin:/usr/bin:/bin\n"
+        ));
+        spec.program = Program::Release(".rakitra/app".parse().unwrap());
+        assert!(!render(&spec).contains("PATH"));
+    }
+
+    #[test]
     fn arguments_cannot_add_lines_or_directives() {
         let mut spec = spec();
         spec.args = args(&["x User=root", "\" ExecStartPre=+/bin/sh \"", "%u", "$USER"]);
@@ -424,8 +463,11 @@ WantedBy=multi-user.target
 
         let text = render(&spec);
 
+        // A release program has no toolchain PATH line; nothing else may
+        // differ in count.
         let plain = render(&self::spec());
-        assert_eq!(text.lines().count(), plain.lines().count());
+        assert_eq!(text.lines().count() + 1, plain.lines().count());
+        assert!(!text.contains("Environment=PATH="));
         let starts: Vec<_> = text.lines().filter(|l| l.starts_with("User=")).collect();
         assert_eq!(starts, ["User=rk-web"]);
         assert!(!text.lines().any(|l| l.starts_with("ExecStartPre")));

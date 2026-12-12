@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::Limits;
 
+pub use crate::build::{
+    BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, GoPackage, MAX_BUILD_STEPS,
+    ParseBuildNameError, ToolchainDir,
+};
+
 /// The largest frame on the helper link: 64 KiB keeps a connection well
 /// inside the helper's 3 MB memory budget.
 pub const HELPER_MAX_FRAME_LEN: usize = 64 * 1024;
@@ -26,6 +31,12 @@ pub const HELPER_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 /// `systemctl disable --now` and then `systemctl daemon-reload`, each
 /// bounded at 60 seconds by the helper, plus some file work.
 pub const HELPER_ANSWER_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// How long `rakitrad` waits for the answer to [`HelperRequest::RunBuild`]:
+/// the build's own limit, plus the time of an ordinary request for the
+/// helper's work around it.
+pub const BUILD_ANSWER_TIMEOUT: Duration =
+    Duration::from_secs(BUILD_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
 
 /// The limits of the helper link.
 ///
@@ -52,6 +63,20 @@ pub fn helper_limits() -> Limits {
 #[must_use]
 pub fn helper_answer_limits() -> Limits {
     match Limits::new(HELPER_MAX_FRAME_LEN, HELPER_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// The limits for reading the answer to a build: as
+/// [`helper_answer_limits`], with [`BUILD_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn build_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, BUILD_ANSWER_TIMEOUT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
     }
@@ -132,6 +157,32 @@ pub enum HelperRequest {
         /// The app.
         app: AppName,
     },
+    /// Builds a release from its source, as the app's user (ADR 0012).
+    /// The answer comes when the build is over: read it with
+    /// [`build_answer_limits`].
+    RunBuild {
+        /// What to build.
+        spec: BuildSpec,
+    },
+}
+
+impl HelperRequest {
+    /// The limits to read the answer to this request with.
+    #[must_use]
+    pub fn answer_limits(&self) -> Limits {
+        match self {
+            Self::RunBuild { .. } => build_answer_limits(),
+            Self::Ping
+            | Self::Version
+            | Self::CreateAppUser { .. }
+            | Self::DeleteAppUser { .. }
+            | Self::WriteUnit { .. }
+            | Self::RemoveUnit { .. }
+            | Self::Service { .. }
+            | Self::InstallEnvFile { .. }
+            | Self::RemoveAppData { .. } => helper_answer_limits(),
+        }
+    }
 }
 
 /// What one instance of an app runs, as the helper writes it into a unit.
@@ -161,12 +212,46 @@ pub struct UnitSpec {
 
 /// Where the program an instance starts lives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[serde(
+    rename_all = "snake_case",
+    deny_unknown_fields,
+    try_from = "ProgramWire"
+)]
 pub enum Program {
     /// A file inside the release, such as `bin/server`.
     Release(ReleasePath),
-    /// A file inside the toolchains directory, such as `node@22/bin/node`.
+    /// A file inside a toolchain, such as `node@24.24.0/bin/node`: its first
+    /// part is a [`ToolchainDir`], which the helper also writes into the
+    /// unit's `PATH`.
     Toolchain(ReleasePath),
+}
+
+/// [`Program`] as it is read, before its toolchain is checked.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum ProgramWire {
+    Release(ReleasePath),
+    Toolchain(ReleasePath),
+}
+
+/// A toolchain program whose first part is not a toolchain's directory, or
+/// that names only the directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a toolchain program is a file inside a toolchain, such as node@24.24.0/bin/node")]
+pub struct BadToolchainProgram;
+
+impl TryFrom<ProgramWire> for Program {
+    type Error = BadToolchainProgram;
+
+    fn try_from(wire: ProgramWire) -> Result<Self, Self::Error> {
+        match wire {
+            ProgramWire::Release(path) => Ok(Self::Release(path)),
+            ProgramWire::Toolchain(path) => match path.as_str().split_once('/') {
+                Some((dir, _)) if dir.parse::<ToolchainDir>().is_ok() => Ok(Self::Toolchain(path)),
+                _ => Err(BadToolchainProgram),
+            },
+        }
+    }
 }
 
 /// The arguments of a start command: at most [`MAX_UNIT_ARGS`].
@@ -262,6 +347,9 @@ pub enum HelperFailure {
     TimedOut,
     /// Reading or writing a file failed.
     Io,
+    /// A build step failed: the app's code, its dependencies, or the
+    /// build's limits on time and memory.
+    BuildFailed,
 }
 
 #[cfg(test)]
@@ -287,6 +375,26 @@ mod tests {
     }
 
     #[test]
+    fn builds_are_awaited_for_their_limit_and_150_seconds() {
+        let limits = build_answer_limits();
+        assert_eq!(limits.max_len(), 65_536);
+        assert_eq!(limits.timeout(), Duration::from_secs(1950));
+        let build = HelperRequest::RunBuild {
+            spec: serde_json::from_str(&format!(
+                r#"{{"app":"web","release":"{RELEASE}","toolchain":"go@1.27.5","steps":["npm_ci"]}}"#
+            ))
+            .unwrap(),
+        };
+        assert_eq!(build.answer_limits().timeout(), Duration::from_secs(1950));
+        for other in [
+            HelperRequest::Ping,
+            HelperRequest::RemoveAppData { app: app() },
+        ] {
+            assert_eq!(other.answer_limits().timeout(), Duration::from_secs(150));
+        }
+    }
+
+    #[test]
     fn answers_are_awaited_for_150_seconds() {
         let limits = helper_answer_limits();
 
@@ -309,7 +417,7 @@ mod tests {
             app: app(),
             port: port(),
             release: RELEASE.parse().unwrap(),
-            program: Program::Toolchain("node@22/bin/node".parse().unwrap()),
+            program: Program::Toolchain("node@22.0.0/bin/node".parse().unwrap()),
             args: vec!["server.js".parse().unwrap()].try_into().unwrap(),
             memory: Some("256M".parse().unwrap()),
             cpu: None,
@@ -318,7 +426,7 @@ mod tests {
 
     fn spec_json() -> String {
         format!(
-            r#"{{"app":"web","port":20001,"release":"{RELEASE}","program":{{"toolchain":"node@22/bin/node"}},"args":["server.js"],"memory":"256M","cpu":null}}"#
+            r#"{{"app":"web","port":20001,"release":"{RELEASE}","program":{{"toolchain":"node@22.0.0/bin/node"}},"args":["server.js"],"memory":"256M","cpu":null}}"#
         )
     }
 
@@ -430,8 +538,12 @@ mod tests {
             good.replace("20001", "8080"),
             good.replace("20001", r#""20001""#),
             good.replace(RELEASE, "latest"),
-            good.replace("node@22/bin/node", "/usr/bin/node"),
-            good.replace("node@22/bin/node", "../bin/sh"),
+            good.replace("node@22.0.0/bin/node", "/usr/bin/node"),
+            good.replace("node@22.0.0/bin/node", "../bin/sh"),
+            good.replace("node@22.0.0/bin/node", "node@22/bin/node"),
+            good.replace("node@22.0.0/bin/node", "x NODE_OPTIONS=x/bin/node"),
+            good.replace("node@22.0.0/bin/node", "%h@1.2.3/bin/node"),
+            good.replace("node@22.0.0/bin/node", "node@22.0.0"),
             good.replace(r#"{"toolchain""#, r#"{"system""#),
             good.replace(
                 r#""server.js""#,
@@ -461,7 +573,7 @@ b""#,
             },
             HelperResponse::Version {
                 version: "0.1.0".to_owned(),
-                protocol: 2,
+                protocol: 3,
             },
         ] {
             let envelope = Envelope::new(id, response);
@@ -474,12 +586,12 @@ b""#,
     fn version_response_json_is_explicit() {
         let response = HelperResponse::Version {
             version: "0.1.0".to_owned(),
-            protocol: 2,
+            protocol: 3,
         };
 
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
-            r#"{"version":{"version":"0.1.0","protocol":2}}"#
+            r#"{"version":{"version":"0.1.0","protocol":3}}"#
         );
     }
 
@@ -556,7 +668,7 @@ b""#,
     fn version_response_requires_both_fields() {
         for json in [
             r#"{"version":{"version":"0.1.0"}}"#,
-            r#"{"version":{"protocol":2}}"#,
+            r#"{"version":{"protocol":3}}"#,
         ] {
             assert!(
                 serde_json::from_str::<HelperResponse>(json).is_err(),

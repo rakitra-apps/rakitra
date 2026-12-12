@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rakitra_core::AppName;
 use rakitra_ipc::PROTOCOL_VERSION;
@@ -16,7 +16,7 @@ use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
 
 use crate::runner::{RunError, Runner};
-use crate::{env_file, unit, users};
+use crate::{build, env_file, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +32,14 @@ pub(crate) struct Paths {
     /// Where apps keep their data, `/var/lib/rakitra-apps`. systemd creates
     /// each app's directory from the unit's `StateDirectory=`.
     pub(crate) app_data: PathBuf,
+    /// `rakitrad`'s app directories, `/srv/rakitra/apps`, where it puts the
+    /// source of each build.
+    pub(crate) apps: PathBuf,
+    /// The toolchains, `/srv/rakitra/toolchains`.
+    pub(crate) toolchains: PathBuf,
+    /// The build directories, `/var/cache/rakitra-build`. systemd creates
+    /// each app's from the build unit's `CacheDirectory=`.
+    pub(crate) build_cache: PathBuf,
 }
 
 impl Paths {
@@ -43,6 +51,9 @@ impl Paths {
             env: PathBuf::from(unit::ENV_DIR),
             env_staging,
             app_data: Path::new("/var/lib").join(unit::STATE_DIR),
+            apps: PathBuf::from(unit::APPS_DIR),
+            toolchains: PathBuf::from(unit::TOOLCHAINS_DIR),
+            build_cache: Path::new("/var/cache").join(build::CACHE_DIR),
         }
     }
 }
@@ -56,6 +67,9 @@ pub(crate) struct System<R> {
     pub(crate) rakitrad_uid: u32,
     /// Runs `useradd`, `userdel` and `systemctl`.
     pub(crate) runner: R,
+    /// Whether a build is running: one at a time on the whole server
+    /// (ADR 0012), so a build never takes more than one connection slot.
+    pub(crate) building: AtomicBool,
 }
 
 /// Why a request was not carried out, with the detail for the helper's log.
@@ -128,6 +142,7 @@ impl<R: Runner> System<R> {
             }
             HelperRequest::InstallEnvFile { app } => env_file::install(self, app).await,
             HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
+            HelperRequest::RunBuild { spec } => build::run(self, spec).await,
         };
         match outcome {
             Ok(()) => HelperResponse::Done,
@@ -306,14 +321,24 @@ pub(crate) mod tests {
                 env: root.join("etc-rakitra-env"),
                 env_staging: root.join("staging"),
                 app_data: root.join("rakitra-apps"),
+                apps: root.join("apps"),
+                toolchains: root.join("toolchains"),
+                build_cache: root.join("build-cache"),
             };
-            for made in [&paths.units, &paths.env_staging, &paths.app_data] {
+            for made in [
+                &paths.units,
+                &paths.env_staging,
+                &paths.app_data,
+                &paths.apps,
+                &paths.toolchains,
+            ] {
                 std::fs::create_dir(made).unwrap();
             }
             let system = System {
                 paths,
                 rakitrad_uid: rakitra_testkit::own_uid().unwrap(),
                 runner: FakeRunner::default(),
+                building: AtomicBool::new(false),
             };
             Self { dir, system }
         }
@@ -369,6 +394,9 @@ pub(crate) mod tests {
                 env: PathBuf::from("/etc/rakitra/env"),
                 env_staging: PathBuf::from("/var/lib/rakitra/env-staging"),
                 app_data: PathBuf::from("/var/lib/rakitra-apps"),
+                apps: PathBuf::from("/srv/rakitra/apps"),
+                toolchains: PathBuf::from("/srv/rakitra/toolchains"),
+                build_cache: PathBuf::from("/var/cache/rakitra-build"),
             }
         );
     }

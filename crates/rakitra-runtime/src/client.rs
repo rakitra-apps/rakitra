@@ -3,9 +3,7 @@
 use std::path::PathBuf;
 
 use rakitra_core::RequestId;
-use rakitra_ipc::helper::{
-    HELPER_FRAME_TIMEOUT, HelperRequest, HelperResponse, helper_answer_limits, helper_limits,
-};
+use rakitra_ipc::helper::{HELPER_FRAME_TIMEOUT, HelperRequest, HelperResponse, helper_limits};
 use rakitra_ipc::{Envelope, IpcError, receive, require_peer_uid, send};
 use tokio::net::UnixStream;
 
@@ -54,8 +52,9 @@ impl HelperClient {
         }
     }
 
-    /// Sends `request` and waits for the answer, for as long as the
-    /// longest request takes (`HELPER_ANSWER_TIMEOUT`).
+    /// Sends `request` and waits for the answer, for as long as that kind
+    /// of request may take: `HELPER_ANSWER_TIMEOUT`, or for a build
+    /// `BUILD_ANSWER_TIMEOUT`.
     ///
     /// # Errors
     ///
@@ -86,8 +85,9 @@ impl HelperClient {
             .map_err(|_| IpcError::Io(std::io::ErrorKind::TimedOut.into()))?
             .map_err(IpcError::Io)?;
         require_peer_uid(&stream, self.helper_uid)?;
+        let answer_limits = request.answer_limits();
         send(&mut stream, &Envelope::new(id, request), helper_limits()).await?;
-        receive(&mut stream, helper_answer_limits()).await
+        receive(&mut stream, answer_limits).await
     }
 
     /// Sends a request that changes the system and turns the answer into a
@@ -243,7 +243,7 @@ pub(crate) mod tests {
             HelperResponse::Pong,
             HelperResponse::Version {
                 version: "0.1.0".to_owned(),
-                protocol: 2,
+                protocol: 3,
             },
         ]);
         let client = helper.client();
