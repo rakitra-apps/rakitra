@@ -1,0 +1,128 @@
+# 0011 · Deployment, rilis, dan instance: data, state machine, dan pemulihan
+
+- **Status**: Diterima
+- **Tanggal**: 2026-12-12
+- **Pengusul**: Claude Code
+- **Disetujui oleh**: owner, 2026-12-12 (deploy terputus digagalkan lalu dibereskan, deploy kedua diantrekan, 5 rilis terakhir disimpan, API asinkron dengan rollback di 3.3)
+- **Memperbarui**: [08-data](../08-data.md) (tabel baru), [02-runtime](../02-runtime.md) (zero-downtime dan pemulihan)
+
+## Konteks
+
+Langkah 3.3 butuh tiga hal yang belum dirancang di `docs/`:
+
+1. **Skema data** untuk deployment, rilis, dan port per instance.
+2. **State machine deploy**: urutan langkahnya, dan apa yang terjadi kalau `rakitrad` mati di tengah jalan. 02-runtime meminta deploy yang terputus "dilanjutkan atau di-rollback, tidak pernah dibiarkan setengah jadi".
+3. **Endpoint API deployment**, yang dipindah dari 2.5 ke 3.3.
+
+Batasan yang berlaku:
+
+- Sumber deploy (upload, Git) baru datang di 3.5, dan build di 3.4. Jadi di 3.3 belum ada cara membuat rilis baru dari luar.
+- Zero-downtime (instance baru di port baru, health check, proxy pindah) adalah langkah 5.6. Namun data dan state machine sebaiknya sudah mendukungnya sekarang, agar tidak perlu migrasi ulang.
+- Unit systemd dan path ditulis helper per instance (`rakitra-<app>--<port>.service`, [ADR 0010](0010-native-runtime-systemd.md)). Working directory instance adalah `releases/<id>` sendiri, bukan `current`.
+- Database adalah satu-satunya sumber kebenaran. Disk dan systemd disesuaikan dengan database, bukan sebaliknya.
+
+## Pilihan yang dipertimbangkan
+
+### A. Deploy yang terputus
+
+1. **Dilanjutkan.** `rakitrad` mengingat langkah terakhir dan meneruskannya saat start.
+   - Kelebihan: deploy yang hampir selesai tidak perlu diulang.
+   - Kekurangan: setiap langkah harus bisa dilanjutkan dari titik mana pun. Build yang terputus pun tidak bisa dilanjutkan, hanya diulang. Kodenya jauh lebih rumit, dan lebih banyak tempat untuk bug.
+2. **Digagalkan lalu dibereskan.** Deploy yang belum mencapai titik switch ditandai `failed` dengan alasan `interrupted`. Instance dan direktori rilis setengah jadi dihapus. Rilis yang live sebelumnya tetap live, karena belum pernah diganti.
+   - Kelebihan: satu jalur pemulihan, sederhana dan mudah dites. Hasilnya selalu sama dengan "deploy gagal".
+   - Kekurangan: deploy yang terputus harus diulang pengguna.
+
+### B. Deploy kedua saat deploy pertama masih berjalan
+
+1. **Ditolak** dengan `409 deploy_in_progress`.
+2. **Antre** di belakang yang pertama.
+3. **Membatalkan** yang pertama.
+
+Antrean dan pembatalan menambah state dan kasus tepi. Antrean build global (3.4) adalah hal lain: itu soal satu build sekaligus untuk seluruh server.
+
+### C. Berapa rilis lama yang disimpan
+
+1. **Semua.** Disk penuh perlahan.
+2. **5 rilis terakhir yang pernah live, ditambah yang sedang live.** Rollback instan ke 5 rilis sebelumnya, dan rilis yang lebih lama dihapus dari disk dan database setelah deploy berhasil.
+3. **Bisa diatur per app.** Butuh setting baru; bisa ditambahkan nanti di atas pilihan 2.
+
+## Keputusan
+
+Pilihan **A2, B2, dan C2**. Rinciannya sebagai berikut.
+
+### Data (migrasi `0007`)
+
+| Tabel | Kolom | Aturan |
+|---|---|---|
+| `releases` | `id`, `app_id`, `program_kind`, `program`, `args`, `created_at`, `live_at` | Satu build yang tidak berubah lagi, di `/srv/rakitra/apps/<app>/releases/<id>`. `program_kind` berisi `release` atau `toolchain`, `program` berisi path relatif dengan aturan `ReleasePath`, dan `args` berisi array JSON argumen (`CommandArg`, paling banyak 64). `live_at` terisi saat rilis pertama kali live. |
+| `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind` berisi `rollback` (sejak 3.3), `upload` atau `git` (sejak 3.5). `release_id` boleh `NULL` selama build berjalan. `state` dan `failure` dijelaskan di bawah. |
+| `instances` | `id`, `app_id`, `release_id`, `port`, `role`, `created_at` | `port` unik di seluruh server (20000–29999). `role` berisi `live` atau `next`, dan paling banyak ada satu `live` dan satu `next` per app (unique index parsial). |
+
+- Semua `CHECK` menuliskan aturan tipe di `rakitra-core`, seperti migrasi sebelumnya.
+- Penghapusan tetap `RESTRICT`: app yang masih punya rilis, deployment, atau instance tidak bisa dihapus.
+- **Antrean per app (B2).** Deploy yang datang saat deploy lain untuk app yang sama sedang berjalan masuk ke state `queued` dan dikerjakan berurutan menurut waktu dibuatnya. Satu deployment yang sedang dikerjakan per app dijaga unique index parsial pada `deployments(app_id) WHERE state IN ('building', 'starting', 'switching')`, sehingga aturan ini berlaku juga untuk query di luar kode Rust.
+- Antrean dibatasi: paling banyak 10 deployment `queued` per app. Yang berikutnya ditolak `409 deploy_queue_full`, dan tidak ada yang tersimpan.
+
+### State machine
+
+```
+queued → building → starting → switching → live
+   └─────────┴──────────┴───────────→ failed
+```
+
+| State | Yang terjadi | Kalau `rakitrad` mati di sini |
+|---|---|---|
+| `queued` | menunggu giliran di antrean app | tetap `queued`, dan antrean dilanjutkan setelah start, karena belum ada yang diubah |
+| `building` | build ke `releases/<id>` (3.4); rollback langsung lompat ke `starting` | `failed`; direktori rilis setengah jadi dihapus |
+| `starting` | port dialokasikan, instance `next` ditulis dan di-start lewat helper, lalu dicek hidup | `failed`; instance `next` dihapus (unit, port), rilis tetap ada bila sudah lengkap |
+| `switching` | satu transaksi: `next` menjadi `live`, `live` lama dihapus dari tabel, deployment menjadi `live`; setelah itu symlink `current` diganti dan instance lama dihentikan | dilanjutkan sampai selesai, karena database sudah memutuskan |
+| `live` | selesai | — |
+| `failed` | selesai, dengan `failure`: `interrupted`, `build_failed`, `start_failed`, `helper_failed` | — |
+
+- **Titik switch adalah satu transaksi database.** Sebelum transaksi itu, deploy yang terputus selalu digagalkan (A2). Sesudahnya, pemulihan menyelesaikan sisanya (mengganti `current`, menghentikan dan menghapus instance lama), karena langkah itu idempoten dan hasilnya sudah ditentukan database. Jadi tidak ada kasus "setengah live".
+- **Pemulihan saat start**, sebelum socket API dibuka:
+  1. Deployment di `building` atau `starting` menjadi `failed` (`interrupted`), dicatat di log audit sebagai `deployment.fail`. Deployment di `switching` diselesaikan. Deployment `queued` tetap di antrean.
+  2. Instance `next` tanpa deployment aktif dihapus lewat helper.
+  3. Unit `rakitra-<app>--<port>.service` di disk yang tidak punya baris `instances` dihapus lewat helper, dan sebaliknya.
+  4. Symlink `current` setiap app disamakan dengan rilis instance `live`.
+  5. Direktori di `releases/` yang tidak punya baris `releases` dihapus.
+- **"Dicek hidup" di 3.3** berarti unit berstatus `active` menurut `systemctl show` dalam 30 detik. Health check HTTP/TCP datang di 5.6.
+- **Mengganti `current`** dilakukan dengan symlink baru bernama sementara lalu `rename`, sehingga pembaca selalu melihat target lama atau baru.
+- Di 3.3, instance lama dihentikan sesudah switch, bukan setelah proxy pindah dan koneksi di-drain. Urutan zero-downtime penuh menunggu 5.6, di atas state yang sama.
+
+### Alokasi port
+
+- Port terkecil di 20000–29999 yang tidak ada di `instances`, dipilih di transaksi yang sama dengan pembuatan instance `next`. Unique index menolak dua alokasi bersamaan.
+- Port yang sedang dipakai proses lain di server tidak terdeteksi dari database. Instance seperti itu gagal start (`SocketBindAllow` tidak mengizinkan port lain), deploy menjadi `failed` (`start_failed`), dan percobaan berikutnya memakai port lain karena port gagal dilepas lagi.
+
+### Retensi rilis (C2)
+
+- Setelah deploy berhasil, rilis yang tidak live dan tidak termasuk 5 rilis terakhir yang pernah live (`live_at` terbaru) dihapus: barisnya di transaksi yang sama, direktorinya sesudahnya. Rilis yang belum pernah live (deploy gagal) dihapus bersama deploy-nya.
+
+### API (langkah 3.3)
+
+| Endpoint | Isi | Otorisasi |
+|---|---|---|
+| `GET /v1/apps/{id}/deployments` | daftar deployment app, terbaru dulu, per halaman (`before`, `limit`) | sesi |
+| `GET /v1/deployments/{id}` | satu deployment | sesi |
+| `GET /v1/apps/{id}/releases` | rilis yang disimpan, dengan penanda live | sesi |
+| `POST /v1/apps/{id}/deployments` | body `{"kind": "rollback", "release_id": …}`. Jawabannya `202` dengan deployment `queued`, dan deploy berjalan di latar belakang, setelah deploy lain untuk app itu selesai (B2). | sesi; `409 deploy_queue_full` bila sudah ada 10 yang menunggu |
+
+- Kode error baru: `deploy_queue_full` (409) dan `release_not_found` (404, untuk rilis milik app lain atau yang sudah dihapus).
+- `kind` lain (`upload`, `git`) ditambahkan di 3.5 pada endpoint yang sama.
+- Setiap perubahan dicatat di log audit: `deployment.create`, `deployment.live`, `deployment.fail`, `release.prune`.
+
+## Konsekuensi
+
+- **Lebih mudah**:
+  - Satu jalur pemulihan untuk semua kegagalan sebelum switch, dan satu langkah idempoten sesudahnya.
+  - Zero-downtime (5.6) hanya mengubah isi state `starting` dan `switching`, bukan skemanya.
+- **Lebih sulit**:
+  - Deploy yang terputus harus diulang pengguna.
+  - Antrean menambah satu state yang menunggu. Batas 10 per app menahan ukurannya, dan deploy yang menunggu tidak memegang resource apa pun.
+  - Rollback lebih jauh dari 5 rilis butuh deploy ulang dari sumbernya.
+- **Dokumen yang diperbarui**: 08-data (migrasi 0007), 02-runtime (pemulihan, retensi rilis), 04-security dan `docs/api/authorization.md` (baris endpoint baru), openapi.json, roadmap 3.3, CHANGELOG.
+- **Test**:
+  - Pemulihan dites untuk setiap state dengan failpoint di setiap langkah, termasuk tepat sebelum dan sesudah transaksi switch.
+  - Property test alokasi port: tidak pernah ada port ganda, dan selalu port terkecil yang bebas.
+  - Test sistem di VM untuk instance sungguhan menyusul bersama 3.4/3.5, saat sudah ada rilis untuk dijalankan.
