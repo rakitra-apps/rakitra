@@ -41,6 +41,7 @@ pub mod session;
 mod socket;
 pub mod throttle;
 pub mod users;
+pub mod workloads;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
 // a release build has them off and stops here.
@@ -302,7 +303,8 @@ struct Keys {
     stale: bool,
 }
 
-/// Sets up the socket and, once it is bound, purges what is past its
+/// Registers this server as the main server on the first start, sets up
+/// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
 /// re-seals env vars and TOTP secrets still on an older key
 /// (only when `keys` says there are some), and serves the API on it until
@@ -316,6 +318,15 @@ async fn serve(
     ready: Ready,
     shutdown: Shutdown,
 ) -> Result<()> {
+    if workloads::register_main(&database)
+        .await
+        .context("registering the main server")?
+    {
+        info!(
+            name = workloads::MAIN_SERVER,
+            "registered this server as the main server"
+        );
+    }
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;
@@ -750,7 +761,9 @@ mod tests {
         let events = database.audit_events(0, 10).await.unwrap();
         database.close().await.unwrap();
         let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
-        assert_eq!(actions, ["audit.purge"]);
+        assert_eq!(actions, ["server.add", "audit.purge"]);
+        assert_eq!(events[0].actor, "rakitrad");
+        assert_eq!(events[0].source, "start");
     }
 
     #[tokio::test]
@@ -860,9 +873,10 @@ mod tests {
         let database = Database::open(&config.data_dir).unwrap();
         let events = database.audit_events(0, 10).await.unwrap();
         database.close().await.unwrap();
-        // A start that failed never purged.
+        // A start that failed never purged; the main server it registered
+        // before the socket stays registered for the next start.
         let actions: Vec<&str> = events.iter().map(|event| event.action.as_str()).collect();
-        assert_eq!(actions, ["settings.update"]);
+        assert_eq!(actions, ["settings.update", "server.add"]);
     }
 
     #[test]
