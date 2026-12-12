@@ -131,6 +131,10 @@ pub(super) async fn reveal_env_var(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
+    // A HEAD would reveal, and audit, a value it never shows.
+    if method == Method::HEAD {
+        return failure(ErrorCode::MethodNotAllowed);
+    }
     let caller = caller!(app, peer, &method, &headers);
     let permit = permit!(caller, app, ops::ViewSecret);
     let id = id!(&uri);
@@ -162,8 +166,8 @@ pub(super) async fn delete_env_var(
     gone(app_config::delete_env_var(&app.database, permit, id, env_name(&uri)).await)
 }
 
-/// [`rakitra_api::EnvValue`], written straight from where the value is
-/// kept, without another copy.
+/// [`rakitra_api::EnvValue`], serialized from where the value is kept,
+/// without another `String` of it.
 #[derive(Serialize)]
 struct Revealed<'a> {
     name: &'a str,
@@ -533,6 +537,75 @@ mod tests {
         .await;
 
         assert!(matches!(late, Err(ConfigError::SudoEnded)), "{late:?}");
+    }
+
+    #[tokio::test]
+    async fn a_head_never_reveals_a_value() {
+        let f = fixture().await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        set(&f, &auth, &var(&web, "TOKEN"), "v").await;
+
+        let head = f.send("HEAD", &var(&web, "TOKEN"), &auth, None).await;
+
+        assert_eq!(head.status, 405, "{head:?}");
+        let events = f.app.database.audit_events(0, 100).await.unwrap();
+        assert!(events.iter().all(|event| event.action != "env.reveal"));
+    }
+
+    #[tokio::test]
+    async fn a_value_too_long_to_store_is_refused_before_the_database() {
+        let f = fixture().await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let mut headers = HeaderMap::new();
+        let (name, value) = bearer(&signed);
+        headers.insert(name, value.parse().unwrap());
+        let caller = crate::access::Caller::of(
+            &f.app.database,
+            Peer::new(1000),
+            &Method::PUT,
+            &headers,
+            &f.app.clock,
+        )
+        .await
+        .unwrap();
+        let long = SecretString::from("v".repeat(rakitra_crypto::MAX_ENV_VALUE_LEN + 1));
+        let longest = SecretString::from("v".repeat(rakitra_crypto::MAX_ENV_VALUE_LEN));
+        let app: AppId = web.parse().unwrap();
+
+        let refused = app_config::set_env_var(
+            &f.app.database,
+            &f.app.keyring,
+            caller.authorize::<ops::Change>(NOW).unwrap(),
+            app,
+            ("LONG", &long),
+        )
+        .await;
+        let stored = app_config::set_env_var(
+            &f.app.database,
+            &f.app.keyring,
+            caller.authorize::<ops::Change>(NOW).unwrap(),
+            app,
+            ("LONGEST", &longest),
+        )
+        .await;
+
+        assert!(
+            matches!(refused, Err(ConfigError::EnvValueInvalid)),
+            "{refused:?}"
+        );
+        assert!(stored.is_ok(), "{stored:?}");
+    }
+
+    #[test]
+    fn the_env_var_limit_the_api_names_is_the_databases() {
+        assert!(
+            ErrorCode::TooManyEnvVars
+                .message()
+                .contains(&MAX_ENV_VARS_PER_APP.to_string())
+        );
     }
 
     #[tokio::test]

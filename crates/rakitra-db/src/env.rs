@@ -270,10 +270,12 @@ impl Database {
     }
 
     /// The value of an app's env var for a person to see, opened with
-    /// `keyring`: like [`Database::env_var`], but written to the audit log
-    /// as `env.reveal` (the variable and its app, never the value) in the
-    /// transaction that reads it. An actor in sudo mode
-    /// ([`Actor::in_sudo`]) must still be in it then.
+    /// `keyring`: like [`Database::env_var`], and then written to the
+    /// audit log as `env.reveal` (the variable and its app, never the
+    /// value), in a transaction that finds the variable still there. Only
+    /// a value that opened is audited, and only an audited one is
+    /// returned. An actor in sudo mode ([`Actor::in_sudo`]) must still be
+    /// in it when the event is written.
     ///
     /// # Errors
     ///
@@ -286,18 +288,18 @@ impl Database {
         app_id: AppId,
         name: &EnvVarName,
     ) -> Result<SecretString, DbError> {
+        let value = self.env_var(keyring, app_id, name).await?;
         let (actor, owned, now) = (actor.clone(), name.clone(), now_unix_ms());
-        let (key_id, sealed) = self
-            .write(move |conn| {
-                change(conn, &actor, "env.reveal", now, |tx| {
-                    let app_key = app_id.to_string();
-                    let app = find(tx, sql::APP, [&app_key], workload::app, "app")?;
-                    let value = sealed_value(tx, &app_key, owned.as_str())?;
-                    Ok((value, target(&owned, &app.name)))
-                })
+        self.write(move |conn| {
+            change(conn, &actor, "env.reveal", now, |tx| {
+                let app_key = app_id.to_string();
+                let app = find(tx, sql::APP, [&app_key], workload::app, "app")?;
+                sealed_value(tx, &app_key, owned.as_str())?;
+                Ok(((), target(&owned, &app.name)))
             })
-            .await?;
-        open_value(keyring, app_id, name, key_id, &sealed)
+        })
+        .await?;
+        Ok(value)
     }
 
     /// Every env var of an app, by name, without values.

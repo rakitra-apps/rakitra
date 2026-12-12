@@ -146,3 +146,4 @@ Endpoint domain dan env var (langkah 2.5e) menambah aturan berikut:
 - Kode error baru: `domain_taken` dan `too_many_env_vars` 409, serta `domain_invalid`, `env_name_invalid`, dan `env_value_invalid` 422.
 - Path env var memakai dua parameter, `{id}` app dan `{name}` env var. Nama yang tidak sesuai aturan tidak menunjuk apa pun (`404`), kecuali saat di-set (`422 env_name_invalid`).
 - Nilai env var hanya keluar dari `GET /v1/apps/{id}/env/{name}`, yang butuh mode sudo dan dicatat di log audit. Daftar env var tidak pernah memuat nilai.
+- `HEAD` ke path itu dijawab `405 method_not_allowed`, bukan seperti `GET` tanpa body, supaya tidak ada nilai yang dibuka dan dicatat tanpa pernah ditampilkan.

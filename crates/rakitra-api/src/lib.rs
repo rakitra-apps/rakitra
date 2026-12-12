@@ -471,7 +471,7 @@ pub enum ErrorCode {
     /// Something still belongs to it, such as an environment to a project:
     /// delete that first (409).
     InUse,
-    /// Another app already has the domain (409).
+    /// An app, this one or another, already has the domain (409).
     DomainTaken,
     /// The app already has as many env vars as it may (409).
     TooManyEnvVars,
@@ -646,7 +646,7 @@ impl ErrorCode {
             Self::LastOwner => "the last owner stays, or nobody could sign in",
             Self::NameTaken => "that name is taken",
             Self::InUse => "something still belongs to it; delete that first",
-            Self::DomainTaken => "another app has that domain",
+            Self::DomainTaken => "an app already has that domain",
             Self::TooManyEnvVars => "an app holds at most 256 env vars",
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
@@ -1464,7 +1464,7 @@ mod tests {
                     "in_use",
                     "something still belongs to it; delete that first"
                 ),
-                (409, "domain_taken", "another app has that domain"),
+                (409, "domain_taken", "an app already has that domain"),
                 (
                     409,
                     "too_many_env_vars",

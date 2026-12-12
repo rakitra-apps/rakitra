@@ -575,6 +575,8 @@ async fn a_revealed_value_that_was_changed_outside_does_not_open() {
             .await;
 
     assert!(matches!(changed, Err(DbError::Crypto(_))), "{changed:?}");
+    // A value that did not open was never shown, so nothing is audited.
+    assert_eq!(new_events(&f.db).await.len(), 1);
 }
 
 #[tokio::test]

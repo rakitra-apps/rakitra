@@ -83,8 +83,9 @@ pub struct EnvVars {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EnvValueRequest {
-    /// The value: UTF-8 without NUL, at most 65536 bytes, within the body's
-    /// own limit of 64 KiB.
+    /// The value: UTF-8 without NUL, at most 65536 bytes. The whole body
+    /// may hold at most 64 KiB, so the API takes a value somewhat smaller,
+    /// less its JSON and escapes; a larger body answers 413.
     pub value: Secret,
 }
 
@@ -208,7 +209,8 @@ fn with_name(mut operation: Operation) -> Operation {
             .parameter_in(ParameterIn::Path)
             .required(Required::True)
             .description(Some(
-                "The env var's name: letters, digits and _, not starting with a digit",
+                "The env var's name, sent as is: 1 to 128 letters, digits and _, not \
+                 starting with a digit; PORT and RAKITRA_* are set by rakitra",
             ))
             .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
             .build(),
