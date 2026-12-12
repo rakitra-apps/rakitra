@@ -38,6 +38,10 @@ mod accounts_tests;
 mod backups;
 mod connection;
 mod database;
+mod deploys;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod deploys_tests;
 mod env;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -62,6 +66,11 @@ mod workload;
 
 pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
 pub use database::{Database, MAX_AUDIT_PAGE};
+pub use deploys::{
+    Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance, InstanceRole,
+    KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, StartCommand,
+    StartProgram, WentLive,
+};
 pub use env::{EnvVar, MAX_ENV_VARS_PER_APP, Rekeyed};
 pub use error::DbError;
 pub use migrate::SCHEMA_VERSION;

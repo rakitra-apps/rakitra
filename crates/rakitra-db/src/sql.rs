@@ -358,6 +358,110 @@ pub(crate) const DELETE_SESSIONS_OF: &str =
 pub(crate) const PURGE_SESSIONS: &str =
     "DELETE FROM sessions WHERE expires_at <= ?1 OR last_seen_at <= ?1 - ?2";
 
+// Releases, deployments and instances (migration 0007, ADR 0011).
+
+pub(crate) const INSERT_RELEASE: &str = "INSERT INTO releases \
+     (id, app_id, program_kind, program, created_at, live_at) VALUES (?1, ?2, ?3, ?4, ?5, NULL)";
+
+pub(crate) const INSERT_RELEASE_ARG: &str =
+    "INSERT INTO release_args (release_id, position, arg) VALUES (?1, ?2, ?3)";
+
+pub(crate) const RELEASE: &str = "SELECT id, app_id, program_kind, program, created_at, live_at \
+     FROM releases WHERE id = ?1";
+
+pub(crate) const RELEASES: &str = "SELECT id, app_id, program_kind, program, created_at, live_at \
+     FROM releases WHERE app_id = ?1 ORDER BY created_at DESC, id DESC";
+
+pub(crate) const RELEASE_ARGS: &str =
+    "SELECT position, arg FROM release_args WHERE release_id = ?1 ORDER BY position";
+
+pub(crate) const RELEASE_WENT_LIVE: &str = "UPDATE releases SET live_at = ?2 WHERE id = ?1";
+
+// The releases of an app that retention removes: they went live once, are
+// not run by an instance, are not named by a deployment that has not
+// ended, and are not among the ?2 that went live last besides those.
+pub(crate) const RELEASES_TO_PRUNE: &str = "WITH kept AS ( \
+         SELECT id FROM releases r WHERE app_id = ?1 AND live_at IS NOT NULL \
+         AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.release_id = r.id) \
+         ORDER BY live_at DESC, id DESC LIMIT ?2) \
+     SELECT id FROM releases r WHERE app_id = ?1 AND live_at IS NOT NULL \
+     AND id NOT IN (SELECT id FROM kept) \
+     AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.release_id = r.id) \
+     AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.release_id = r.id \
+                     AND d.state NOT IN ('live', 'failed')) \
+     ORDER BY id";
+
+pub(crate) const APP_HAS_UNFINISHED_DEPLOYMENTS: &str = "SELECT EXISTS (SELECT 1 FROM deployments \
+     WHERE app_id = ?1 AND state NOT IN ('live', 'failed'))";
+
+pub(crate) const DELETE_RELEASE_ARGS: &str = "DELETE FROM release_args WHERE release_id = ?1";
+
+pub(crate) const DELETE_RELEASE: &str = "DELETE FROM releases WHERE id = ?1";
+
+pub(crate) const INSERT_DEPLOYMENT: &str = "INSERT INTO deployments \
+     (id, app_id, release_id, kind, state, failure, actor, created_at, finished_at) \
+     VALUES (?1, ?2, ?3, ?4, 'queued', NULL, ?5, ?6, NULL)";
+
+pub(crate) const DEPLOYMENT: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
+     created_at, finished_at FROM deployments WHERE id = ?1";
+
+pub(crate) const DEPLOYMENTS: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
+     created_at, finished_at FROM deployments WHERE app_id = ?1 AND id < ?2 \
+     ORDER BY id DESC LIMIT ?3";
+
+pub(crate) const QUEUED_COUNT: &str =
+    "SELECT count(*) FROM deployments WHERE app_id = ?1 AND state = 'queued'";
+
+pub(crate) const DEPLOYMENT_AT_WORK: &str = "SELECT EXISTS (SELECT 1 FROM deployments \
+     WHERE app_id = ?1 AND state IN ('building', 'starting', 'switching'))";
+
+pub(crate) const NEXT_QUEUED: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
+     created_at, finished_at FROM deployments WHERE app_id = ?1 AND state = 'queued' \
+     ORDER BY id LIMIT 1";
+
+pub(crate) const DEPLOYMENTS_IN: &str = "SELECT id, app_id, release_id, kind, state, failure, \
+     actor, created_at, finished_at FROM deployments WHERE state = ?1 ORDER BY id";
+
+pub(crate) const SET_DEPLOYMENT_STATE: &str = "UPDATE deployments SET state = ?2 WHERE id = ?1";
+
+pub(crate) const FINISH_DEPLOYMENT: &str = "UPDATE deployments \
+     SET state = ?2, failure = ?3, finished_at = ?4 WHERE id = ?1";
+
+pub(crate) const RELEASE_BUILT: &str =
+    "UPDATE deployments SET release_id = ?2, state = 'starting' WHERE id = ?1";
+
+pub(crate) const FORGET_DEPLOYMENT_RELEASE: &str =
+    "UPDATE deployments SET release_id = NULL WHERE id = ?1";
+
+pub(crate) const INSERT_INSTANCE: &str = "INSERT INTO instances \
+     (port, app_id, release_id, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)";
+
+// The lowest port from 20000 to 29999 no instance has.
+pub(crate) const FREE_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
+         SELECT 20000 UNION ALL SELECT port + 1 FROM ports WHERE port < 29999) \
+     SELECT port FROM ports WHERE port NOT IN (SELECT port FROM instances) \
+     ORDER BY port LIMIT 1";
+
+pub(crate) const INSTANCES: &str =
+    "SELECT port, app_id, release_id, role, created_at FROM instances ORDER BY port";
+
+pub(crate) const APP_INSTANCE: &str = "SELECT port, app_id, release_id, role, created_at \
+     FROM instances WHERE app_id = ?1 AND role = ?2";
+
+pub(crate) const SET_INSTANCE_ROLE: &str = "UPDATE instances SET role = ?2 WHERE port = ?1";
+
+pub(crate) const DELETE_INSTANCE: &str = "DELETE FROM instances WHERE port = ?1";
+
+pub(crate) const APP_HAS_INSTANCES: &str =
+    "SELECT EXISTS (SELECT 1 FROM instances WHERE app_id = ?1)";
+
+pub(crate) const DELETE_APP_DEPLOYMENTS: &str = "DELETE FROM deployments WHERE app_id = ?1";
+
+pub(crate) const DELETE_APP_RELEASE_ARGS: &str = "DELETE FROM release_args \
+     WHERE release_id IN (SELECT id FROM releases WHERE app_id = ?1)";
+
+pub(crate) const DELETE_APP_RELEASES: &str = "DELETE FROM releases WHERE app_id = ?1";
+
 /// The statements the writer runs.
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
@@ -387,6 +491,34 @@ pub(crate) const WRITES: &[&str] = &[
     APP_NAME_TAKEN,
     APP_HAS_DOMAINS,
     DELETE_APP,
+    INSERT_RELEASE,
+    INSERT_RELEASE_ARG,
+    RELEASE,
+    RELEASE_ARGS,
+    RELEASE_WENT_LIVE,
+    APP_HAS_UNFINISHED_DEPLOYMENTS,
+    RELEASES_TO_PRUNE,
+    DELETE_RELEASE_ARGS,
+    DELETE_RELEASE,
+    INSERT_DEPLOYMENT,
+    DEPLOYMENT,
+    QUEUED_COUNT,
+    DEPLOYMENT_AT_WORK,
+    NEXT_QUEUED,
+    DEPLOYMENTS_IN,
+    SET_DEPLOYMENT_STATE,
+    FINISH_DEPLOYMENT,
+    FORGET_DEPLOYMENT_RELEASE,
+    RELEASE_BUILT,
+    INSERT_INSTANCE,
+    FREE_PORT,
+    APP_INSTANCE,
+    SET_INSTANCE_ROLE,
+    DELETE_INSTANCE,
+    APP_HAS_INSTANCES,
+    DELETE_APP_DEPLOYMENTS,
+    DELETE_APP_RELEASE_ARGS,
+    DELETE_APP_RELEASES,
     INSERT_DOMAIN,
     DOMAIN,
     DOMAIN_TAKEN,
@@ -463,4 +595,11 @@ pub(crate) const READS: &[&str] = &[
     SESSION_BY_TOKEN,
     SESSION,
     SESSIONS_OF,
+    RELEASE,
+    RELEASES,
+    RELEASE_ARGS,
+    DEPLOYMENT,
+    DEPLOYMENTS,
+    DEPLOYMENTS_IN,
+    INSTANCES,
 ];

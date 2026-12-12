@@ -490,12 +490,15 @@ impl Database {
         .await
     }
 
-    /// Deletes an app that has no domains or env vars left.
+    /// Deletes an app that has no domains, env vars, instances or
+    /// deployments under way left, with its deployments and releases. Their
+    /// directories are removed by the deploy engine's recovery.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown app, [`DbError::InUse`] while
-    /// it has domains or env vars, and the errors of writing.
+    /// it has domains, env vars, instances or deployments under way, and
+    /// the errors of writing.
     pub async fn delete_app(&self, actor: &Actor, id: AppId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
@@ -512,6 +515,21 @@ impl Database {
                     by: "env vars",
                 };
                 refuse_if(tx, sql::APP_HAS_ENV_VARS, [&key], used)?;
+                let used = DbError::InUse {
+                    what: "app",
+                    by: "instances",
+                };
+                refuse_if(tx, sql::APP_HAS_INSTANCES, [&key], used)?;
+                let used = DbError::InUse {
+                    what: "app",
+                    by: "deployments under way",
+                };
+                refuse_if(tx, sql::APP_HAS_UNFINISHED_DEPLOYMENTS, [&key], used)?;
+                // Its history goes with it, by name rather than in a
+                // cascade; the audit log keeps the record.
+                tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;
+                tx.execute(sql::DELETE_APP_RELEASE_ARGS, [&key])?;
+                tx.execute(sql::DELETE_APP_RELEASES, [&key])?;
                 tx.execute(sql::DELETE_APP, [&key])?;
                 Ok(((), target(app.name.as_str(), &app.id)))
             })
