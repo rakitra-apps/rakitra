@@ -305,7 +305,7 @@ async fn caller_of(
     method: &Method,
     headers: &HeaderMap,
 ) -> Result<Caller, Response> {
-    Caller::of(&app.database, peer, method, headers, app.now())
+    Caller::of(&app.database, peer, method, headers, &app.clock)
         .await
         .map_err(|error| unauthenticated(&error))
 }

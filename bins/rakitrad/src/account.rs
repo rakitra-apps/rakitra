@@ -598,7 +598,7 @@ pub(crate) mod tests {
         let mut headers = HeaderMap::new();
         let value = format!("Bearer {}", token.to_text().expose_secret());
         headers.insert("authorization", HeaderValue::from_str(&value).unwrap());
-        let caller = Caller::of(&db, Peer::new(1000), &Method::PUT, &headers, NOW)
+        let caller = Caller::of(&db, Peer::new(1000), &Method::PUT, &headers, &clock())
             .await
             .unwrap();
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();

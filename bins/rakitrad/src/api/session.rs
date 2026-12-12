@@ -81,7 +81,7 @@ pub(super) async fn current(
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let caller = match Caller::of(&app.database, peer, &method, &headers, app.now()).await {
+    let caller = match Caller::of(&app.database, peer, &method, &headers, &app.clock).await {
         Ok(caller) => caller,
         Err(error) => return unauthenticated(&error),
     };
@@ -108,7 +108,7 @@ pub(super) async fn sign_out(
     headers: HeaderMap,
 ) -> Response {
     let now = app.now();
-    let caller = match Caller::of(&app.database, peer, &method, &headers, now).await {
+    let caller = match Caller::of(&app.database, peer, &method, &headers, &app.clock).await {
         Ok(caller) => caller,
         Err(error @ AuthError::Invalid) if carries_cookie(&headers) => {
             return clear_cookie(unauthenticated(&error));
@@ -155,7 +155,7 @@ pub(super) async fn reauth(
         peer,
         request.method(),
         request.headers(),
-        now,
+        &app.clock,
     )
     .await;
     let caller = match checked {
