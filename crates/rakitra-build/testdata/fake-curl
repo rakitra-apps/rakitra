@@ -1,0 +1,16 @@
+#!/bin/sh
+# A stand-in for curl in rakitra-build's tests, committed rather than
+# written by them: a script written and run at once can fail with ETXTBSY
+# while another test forks. The test's directory is two levels above
+# --output: the arguments and the environment are logged there, and its
+# `behavior` file runs with $out set to the output path.
+out=
+prev=
+for a in "$@"; do
+    [ "$prev" = --output ] && out=$a
+    prev=$a
+done
+dir=$(dirname "$out")/../..
+for a in "$@"; do echo "$a"; done > "$dir/args"
+env >> "$dir/args"
+. "$dir/behavior"
