@@ -1,9 +1,9 @@
 # 0012 · Build dan toolchain: di mana build berjalan, dari mana toolchain datang
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-13
 - **Pengusul**: Claude Code
-- **Disetujui oleh**: (diisi saat diterima)
+- **Disetujui oleh**: owner, 2026-12-13 (build sebagai `rk-<app>` lewat helper, `curl` sistem, checksum di-pin, crate `tar` dan `flate2`)
 - **Memperbarui**: [02-runtime](../02-runtime.md) (builder), [ADR 0010](0010-native-runtime-systemd.md) (allowlist helper)
 
 ## Konteks
@@ -47,7 +47,7 @@ Batasan yang berlaku:
    - Kelebihan: bisa di-fuzz, dan path traversal, symlink, serta ukuran bisa dicek per entri. Langkah 3.5 juga membutuhkannya untuk artefak upload yang tidak tepercaya, jadi dipakai dua kali.
    - Kekurangan: dua dependensi baru, keduanya kecil.
 
-## Usulan
+## Keputusan
 
 **A2, B2, C1, D2.**
 
