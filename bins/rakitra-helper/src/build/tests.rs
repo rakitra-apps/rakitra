@@ -71,7 +71,6 @@ async fn a_build_cleans_copies_and_runs_its_steps_as_the_app_user() {
     assert_eq!(
         steps_run(&fixture),
         [
-            format!("/bin/rm -rf -- {work}"),
             format!("/bin/cp -R -- {source} {work}"),
             format!("{npm} ci"),
             format!("{npm} run build"),
@@ -111,9 +110,9 @@ async fn go_builds_its_package_or_the_module_root() {
         .display()
         .to_string();
     let ran = steps_run(&fixture);
-    assert_eq!(ran[2], format!("{go} build -trimpath -o .rakitra/app ."));
+    assert_eq!(ran[1], format!("{go} build -trimpath -o .rakitra/app ."));
     assert_eq!(
-        ran[3],
+        ran[2],
         format!("{go} build -trimpath -o .rakitra/app ./cmd/server")
     );
 }
@@ -177,20 +176,28 @@ async fn a_failing_step_is_a_build_failure_and_stops_the_build() {
         build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
         failed(HelperFailure::BuildFailed)
     );
-    assert_eq!(fixture.ran().len(), 3);
+    assert_eq!(fixture.ran().len(), 2);
+}
 
-    let fixture = ready();
-    fixture.runner().fail_next(" run build", None);
-    assert_eq!(
-        build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
-        failed(HelperFailure::BuildFailed)
-    );
+#[tokio::test]
+async fn a_step_systemd_run_cannot_start_or_outlives_is_the_helpers_failure() {
+    for (code, reason) in [
+        (Some(-1), HelperFailure::CommandFailed),
+        (None, HelperFailure::TimedOut),
+    ] {
+        let fixture = ready();
+        fixture.runner().fail_next(" run build", code);
+        assert_eq!(
+            build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
+            failed(reason)
+        );
+    }
 }
 
 #[tokio::test]
 async fn failing_to_prepare_the_tree_is_the_helpers_failure() {
     let fixture = ready();
-    fixture.runner().fail_next("/bin/rm", Some(1));
+    fixture.runner().fail_next("/bin/cp", Some(1));
     assert_eq!(
         build(&fixture, vec![BuildStep::NpmCi]).await,
         failed(HelperFailure::CommandFailed)
@@ -203,7 +210,78 @@ async fn failing_to_prepare_the_tree_is_the_helpers_failure() {
         build(&fixture, vec![BuildStep::NpmCi]).await,
         failed(HelperFailure::TimedOut)
     );
-    assert_eq!(fixture.ran().len(), 2);
+}
+
+#[tokio::test]
+async fn the_previous_tree_is_removed_by_the_helper_without_following_links() {
+    let fixture = ready();
+    let work = fixture.system.paths.build_cache.join("web/work");
+    std::fs::create_dir_all(work.join("dist")).unwrap();
+    let outside = fixture.dir.path().join("outside");
+    std::fs::write(&outside, "keep").unwrap();
+    std::os::unix::fs::symlink(&outside, work.join("dist/link")).unwrap();
+    // As root the helper also removes what the app made read-only; a
+    // test, which does not run as root, cannot show that part.
+
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        HelperResponse::Done
+    );
+
+    assert!(!work.exists());
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
+}
+
+#[tokio::test]
+async fn a_previous_tree_that_cannot_be_removed_runs_nothing() {
+    let fixture = ready();
+    std::fs::write(&fixture.system.paths.build_cache, "").unwrap();
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::Io)
+    );
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn one_build_runs_at_a_time() {
+    let fixture = ready();
+    fixture
+        .system
+        .building
+        .store(true, std::sync::atomic::Ordering::Release);
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::InUse)
+    );
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+
+    fixture
+        .system
+        .building
+        .store(false, std::sync::atomic::Ordering::Release);
+    fixture.runner().fail_next(" ci", Some(1));
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::BuildFailed)
+    );
+    // The slot is free again after a failed build, and after a good one.
+    assert!(
+        !fixture
+            .system
+            .building
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        HelperResponse::Done
+    );
+    assert!(
+        !fixture
+            .system
+            .building
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
 }
 
 #[tokio::test]
@@ -245,6 +323,7 @@ fn each_step_gets_the_time_left_and_the_servers_cpus() {
         .collect();
     assert!(args.contains(&"--property=RuntimeMaxSec=90".to_owned()));
     assert!(args.contains(&"--property=CPUQuota=400%".to_owned()));
+    assert!(args.contains(&"--property=TimeoutStopSec=15".to_owned()));
     let work = fixture.system.paths.build_cache.join("web/work");
     assert!(args.contains(&format!("--property=WorkingDirectory={}", work.display())));
 
@@ -255,7 +334,7 @@ fn each_step_gets_the_time_left_and_the_servers_cpus() {
     let clean = command(
         &fixture.system.paths,
         &spec,
-        Stage::Clean,
+        Stage::Copy,
         Duration::from_secs(1),
         1,
     );
@@ -281,7 +360,7 @@ fn every_word_is_plain_text_for_systemd_run() {
     let fixture = Fixture::new();
     let spec = spec(vec![go(Some("cmd/a-b.c_d"))]);
     for stage in [
-        Stage::Clean,
+        Stage::Copy,
         Stage::Copy,
         Stage::Step(&spec.steps.as_slice()[0]),
     ] {

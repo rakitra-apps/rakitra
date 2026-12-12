@@ -17,9 +17,12 @@ use crate::runner::Runner;
 use crate::system::System;
 
 /// How long the helper waits for open connections when it stops: as long as
-/// `rakitrad` waits for an answer, so a request that changes the system is
-/// not killed half-way. The helper's own unit must allow more than this
-/// before it kills the helper (`TimeoutStopSec=`).
+/// `rakitrad` waits for an ordinary answer, so a request that changes the
+/// system is not killed half-way. The helper's own unit must allow more
+/// than this before it kills the helper (`TimeoutStopSec=`). A build can
+/// run far longer: when the wait is over, its `systemd-run` is killed and
+/// `rakitrad` sees the connection close, while the build's own unit runs
+/// on until its `RuntimeMaxSec=` and is collected by systemd.
 pub(crate) const DRAIN_TIMEOUT: Duration = HELPER_ANSWER_TIMEOUT;
 
 /// How long to pause after a failed `accept`, so a persistent error (such as

@@ -10,24 +10,33 @@
 //!
 //! The steps, in order:
 //!
-//! 1. `rm -rf <cache>/work`, the previous build's tree;
+//! 1. the helper removes `<cache>/work`, the previous build's tree, with
+//!    `remove_dir_all`, which never follows a symlink: the app's user could
+//!    not remove a directory it had made read-only, and nothing of the app
+//!    runs while the helper holds the build slot;
 //! 2. `cp -R <source> <cache>/work`, a copy of the source `rakitrad` put in
 //!    `/srv/rakitra/apps/<app>/sources/<release>`, made by the app's user so
 //!    that nothing the source holds is ever copied as root;
 //! 3. the build's own steps, in `<cache>/work`, with the toolchain's `bin`
 //!    first in `PATH`.
 //!
+//! One build runs at a time on the whole server (ADR 0012). Another one
+//! asked for meanwhile is refused as `in_use`, so a build that `rakitrad`
+//! gave up on (it restarted, say) never shares its tree with the next, and
+//! builds never take more than one of the helper's connection slots.
+//!
 //! Each command line is fixed here; from `rakitrad` come only typed names.
 //! `rakitrad` copies the result into the release afterwards (step 3.4c).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rakitra_core::AppName;
 use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, BuildStep, HelperFailure};
 use tokio::time::Instant;
 
-use crate::runner::{CP, RM, Runner, SYSTEMD_RUN, SystemCommand};
+use crate::runner::{CP, RunError, Runner, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
 use crate::unit::{SANDBOX, SYSTEM_PATH};
 use crate::users;
@@ -45,11 +54,32 @@ const TASKS_MAX: u32 = 1024;
 /// systemd enforces, to stop the step and report.
 const GRACE: Duration = Duration::from_secs(60);
 
+/// How long systemd gives a step to stop once its time is up, before it
+/// kills it: well inside [`GRACE`].
+const STOP_TIMEOUT_SEC: u32 = 15;
+
+/// The one build slot, held for as long as a build runs.
+struct Slot<'a>(&'a AtomicBool);
+
+impl<'a> Slot<'a> {
+    /// Takes the slot, or `None` while another build holds it.
+    fn take(building: &'a AtomicBool) -> Option<Self> {
+        building
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(building))
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// What one step of a build does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage<'a> {
-    /// Removes the previous build's tree.
-    Clean,
     /// Copies the source into the build's tree.
     Copy,
     /// One of the build's own steps.
@@ -96,7 +126,7 @@ pub(crate) fn command(
     .collect();
     args.push(format!("--unit={}", unit_name(app)));
     let working_dir = match stage {
-        Stage::Clean | Stage::Copy => &cache,
+        Stage::Copy => &cache,
         Stage::Step(_) => &work,
     };
     let mut properties = vec![
@@ -111,6 +141,7 @@ pub(crate) fn command(
         format!("CPUQuota={cpu_percent}%"),
         format!("TasksMax={TASKS_MAX}"),
         format!("RuntimeMaxSec={}", limit.as_secs().max(1)),
+        format!("TimeoutStopSec={STOP_TIMEOUT_SEC}"),
     ];
     properties.extend(SANDBOX.iter().map(|line| (*line).to_owned()));
     for (name, value) in [
@@ -136,7 +167,6 @@ pub(crate) fn command(
     );
     args.push("--".to_owned());
     match stage {
-        Stage::Clean => args.extend([RM.to_owned(), "-rf".to_owned(), "--".to_owned(), work]),
         Stage::Copy => args.extend([
             CP.to_owned(),
             "-R".to_owned(),
@@ -179,6 +209,12 @@ async fn is_dir(path: &Path) -> Result<bool, Failure> {
 
 /// Runs the build `spec` to the end, or to its first failing step.
 pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &BuildSpec) -> Result<(), Failure> {
+    let Some(_slot) = Slot::take(&system.building) else {
+        return Err(Failure::new(
+            HelperFailure::InUse,
+            format!("another build is running; {} must wait", spec.app),
+        ));
+    };
     run_within(system, spec, BUILD_TIME_LIMIT).await
 }
 
@@ -208,9 +244,16 @@ async fn run_within<R: Runner>(
             format!("the source {} is not a directory", source.display()),
         ));
     }
+    let work = paths.build_cache.join(spec.app.as_str()).join("work");
+    blocking(move || match std::fs::remove_dir_all(&work) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(Failure::io("removing the previous build", &work, &error)),
+    })
+    .await?;
     let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
     let start = Instant::now();
-    let stages = [Stage::Clean, Stage::Copy]
+    let stages = [Stage::Copy]
         .into_iter()
         .chain(spec.steps.as_slice().iter().map(Stage::Step));
     for stage in stages {
@@ -223,13 +266,19 @@ async fn run_within<R: Runner>(
         }
         let command = command(paths, spec, stage, left, cpus);
         if let Err(error) = system.runner.run(&command).await {
-            return Err(match stage {
-                // Preparing the tree is the helper's work, not the app's.
-                Stage::Clean | Stage::Copy => Failure::run("preparing the build", &error),
-                Stage::Step(step) => Failure::new(
+            return Err(match (stage, &error) {
+                // A step that ran and failed, or that systemd stopped at its
+                // limit, is the app's build failing.
+                (Stage::Step(step), RunError::Exit(_)) => Failure::new(
                     HelperFailure::BuildFailed,
                     format!("the build step {step:?} failed: {error}"),
                 ),
+                // Copying the source, a systemd-run that cannot start, or
+                // one that outlived the step's limit: the host's problem.
+                (Stage::Copy, _) => Failure::run("copying the source", &error),
+                (Stage::Step(_), RunError::Spawn(_) | RunError::TimedOut) => {
+                    Failure::run("running a build step", &error)
+                }
             });
         }
     }

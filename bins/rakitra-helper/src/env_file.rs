@@ -110,16 +110,21 @@ pub(crate) async fn remove_app_data<R: Runner>(
         ));
     }
     let data = system.paths.app_data.join(app.as_str());
+    let build = system.paths.build_cache.join(app.as_str());
     let env_dir = system.paths.env.clone();
     let env = env_dir.join(file_name(app));
     let temporaries = format!("{}.", file_name(app));
     blocking(move || {
         // remove_dir_all does not follow symlinks inside the tree, and on
         // a symlink it removes the link only.
-        match std::fs::remove_dir_all(&data) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(Failure::io("removing", &data, &error)),
+        // The build directory holds a copy of the source and the caches:
+        // a new app of the same name must not inherit them.
+        for dir in [&data, &build] {
+            match std::fs::remove_dir_all(dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(Failure::io("removing", dir, &error)),
+            }
         }
         // Copies of the secrets a failed install left behind go too.
         remove_temporaries(&env_dir, &temporaries)?;
@@ -335,6 +340,11 @@ mod tests {
         std::fs::write(&others, "B=1\n").unwrap();
         let other = fixture.system.paths.app_data.join("web2");
         std::fs::create_dir(&other).unwrap();
+        let build = fixture.system.paths.build_cache.join("web");
+        std::fs::create_dir_all(build.join("work/node_modules")).unwrap();
+        std::os::unix::fs::symlink(&outside, build.join("work/link")).unwrap();
+        let other_build = fixture.system.paths.build_cache.join("web2");
+        std::fs::create_dir_all(&other_build).unwrap();
 
         let response = fixture
             .ask(HelperRequest::RemoveAppData { app: app() })
@@ -347,6 +357,24 @@ mod tests {
         assert!(others.exists());
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
         assert!(other.exists());
+        assert!(!build.exists());
+        assert!(other_build.exists());
+    }
+
+    #[tokio::test]
+    async fn a_build_directory_that_cannot_be_removed_fails() {
+        let fixture = Fixture::new();
+        // A file where the cache directory should be cannot be listed.
+        std::fs::write(&fixture.system.paths.build_cache, "").unwrap();
+        let blocked = fixture.system.paths.build_cache.join("web");
+        let error = std::fs::remove_dir_all(&blocked).unwrap_err();
+        assert_ne!(error.kind(), ErrorKind::NotFound);
+
+        let response = fixture
+            .ask(HelperRequest::RemoveAppData { app: app() })
+            .await;
+
+        assert_eq!(response, failed(HelperFailure::Io));
     }
 
     #[tokio::test]

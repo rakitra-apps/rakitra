@@ -2,7 +2,7 @@
 //! command lines the root helper would run (ADR 0012). Whatever decodes
 //! must give lines that run as the app's user in the app's build unit,
 //! whose words systemd reads as plain text (no `$` or `%` beyond the fixed
-//! CPU quota), and whose program is `rm`, `cp` or the named toolchain's.
+//! CPU quota), and whose program is `cp` or the named toolchain's.
 
 #![no_main]
 
@@ -15,7 +15,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let commands = build_commands(&spec);
-    assert_eq!(commands.len(), spec.steps.as_slice().len() + 2);
+    assert_eq!(commands.len(), spec.steps.as_slice().len() + 1);
     let unit = format!("--unit=rakitra-build-{}", spec.app);
     let user = format!("--property=User=rk-{}", spec.app);
     let toolchain_bin = format!("/srv/rakitra/toolchains/{}/bin/", spec.toolchain);
@@ -33,7 +33,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(line[1..split].iter().all(|word| word.starts_with("--")));
         let program = &line[split + 1];
         assert!(
-            program == "/bin/rm" || program == "/bin/cp" || program.starts_with(&toolchain_bin),
+            program == "/bin/cp" || program.starts_with(&toolchain_bin),
             "{program}"
         );
         assert!(!program.contains(".."), "{program}");

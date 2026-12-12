@@ -24,10 +24,7 @@ pub(crate) const SYSTEMCTL: &str = "/usr/bin/systemctl";
 /// `systemd-run`, which starts a build step as a transient unit.
 pub(crate) const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 
-/// `rm` and `cp`, which a build's first steps run as the app's user.
-pub(crate) const RM: &str = "/bin/rm";
-
-/// See [`RM`].
+/// `cp`, which a build's first step runs as the app's user.
 pub(crate) const CP: &str = "/bin/cp";
 
 /// How long one program may run. `systemctl stop` waits for the app to stop,
@@ -341,7 +338,7 @@ pub(crate) mod tests {
             assert!(matches!(error, RunError::TimedOut), "{error:?}");
             assert!(started.elapsed() < Duration::from_secs(10));
             assert_eq!(command.timeout, Some(Duration::from_millis(100)));
-            assert_eq!(SystemCommand::new(RM, ["x"]).timeout, None);
+            assert_eq!(SystemCommand::new(CP, ["x"]).timeout, None);
         });
     }
 
