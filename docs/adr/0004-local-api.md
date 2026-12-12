@@ -96,7 +96,7 @@ Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-
   - [02-runtime](../02-runtime.md#anggaran-resource): cara mengukur `rakitrad`;
   - [08-data](../08-data.md): `Database::check`;
   - [coding-standards](../dev/coding-standards.md): profil `rakitrad`.
-- Gate anggaran `rakitra-budget` kini juga mengukur `rakitrad`. Bebannya 16 klien × 250 request lewat socket, sepersepuluhnya ke path yang tidak ada. Anggarannya: RAM ≤ 25 MB dan binary ≤ 4 MiB (ditetapkan owner, 2026-12-10; build musl x86_64 pertama 3385 KiB).
+- Gate anggaran `rakitra-budget` kini juga mengukur `rakitrad`. Bebannya 16 klien × 250 request lewat socket, sepersepuluhnya ke path yang tidak ada. Anggarannya: RAM ≤ 25 MB dan binary ≤ 4 MiB (ditetapkan owner, 2026-12-10; build musl x86_64 pertama 3385 KiB). Anggaran binary dinaikkan owner ke 5 MiB pada 2026-12-12 (langkah 2.5a), lihat amandemen di bawah.
 - Build musl `rakitrad` butuh `musl-gcc` (paket `musl-tools`) karena SQLite di-bundle. Job CI `resource budget` memasangnya.
 - Matriks otorisasi dari OpenAPI ([testing](../dev/testing.md#matriks-otorisasi)) dan Schemathesis mulai dipakai di fase 1, saat ada endpoint yang butuh sesi.
 
@@ -111,3 +111,4 @@ Endpoint pertama yang menerima body (login, autentikasi ulang) datang di langkah
 - Kode error baru: `bad_request` 400; `unauthorized`, `sign_in_failed`, `second_factor_required` 401; `csrf_failed`, `forbidden`, `reauth_required` 403; `unsupported_media_type` 415; `too_many_requests` 429. Jawaban `401` membawa `WWW-Authenticate: Bearer realm="rakitra"`, dan jawaban `429` membawa `Retry-After` dalam detik.
 - Password, kode, dan token di tipe API memakai `Secret`, yang tidak tercetak oleh `Debug`. `rakitrad` langsung memindahkannya ke `SecretString`.
 - Dokumen OpenAPI mencantumkan skema keamanan `bearer` dan `cookie`, dipakai oleh operasi yang butuh sesi.
+- Anggaran binary `rakitrad` naik dari 4 MiB ke 5 MiB (keputusan owner, 2026-12-12). Login membuat Argon2id, TOTP, normalisasi Unicode, dan parsing JSON request terjangkau dari `main`, sehingga tidak lagi dibuang linker: build musl x86_64 naik dari 3785 KiB ke 4258 KiB. `opt-level = "s"` akan memangkasnya ke 2881 KiB, tetapi di bawah `lto = "fat"` override per package tidak berlaku, sehingga Argon2id ikut sekitar 20 % lebih lambat. Owner memilih tetap `opt-level = 3`.
