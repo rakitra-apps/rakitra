@@ -70,11 +70,6 @@ impl Layout {
         remove_tree(&path)
     }
 
-    /// Removes an app's whole directory, if it is there.
-    pub(crate) fn remove_app(&self, app: &AppName) -> Result<()> {
-        remove_tree(&self.app(app))
-    }
-
     /// The apps that have a directory, by name; other entries are skipped.
     pub(crate) fn apps(&self) -> Result<Vec<AppName>> {
         Ok(names(&self.apps)?
@@ -235,7 +230,7 @@ mod tests {
         layout.remove_release(&web(), release).unwrap();
         layout.remove_release(&web(), release).unwrap();
         assert_eq!(layout.releases(&web()).unwrap(), []);
-        layout.remove_app(&web()).unwrap();
+        remove_tree(&layout.app(&web())).unwrap();
         assert_eq!(layout.apps().unwrap(), []);
         assert_eq!(layout.releases(&web()).unwrap(), []);
     }

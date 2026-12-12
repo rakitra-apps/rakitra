@@ -310,12 +310,12 @@ struct Keys {
     stale: bool,
 }
 
-/// Registers this server as the main server on the first start, recovers
-/// deployments cut short by the last stop (ADR 0011), sets up
+/// Registers this server as the main server on the first start, sets up
 /// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
 /// re-seals env vars and TOTP secrets still on an older key
-/// (only when `keys` says there are some), works through deployment queues,
+/// (only when `keys` says there are some), recovers deployments cut short
+/// by the last stop and then works through deployment queues (ADR 0011),
 /// and serves the API on it until
 /// `shutdown` completes. A start that fails before that never purges nor
 /// re-seals.
@@ -335,7 +335,6 @@ async fn serve(
         NativeDriver::default(),
         config.layout.clone(),
     )?);
-    deployer.recover().await;
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;

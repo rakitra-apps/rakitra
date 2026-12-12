@@ -21,8 +21,9 @@ struct FakeDriver {
     calls: Mutex<Vec<String>>,
     /// Calls (by name) that fail the next time they are made.
     failing: Mutex<Vec<&'static str>>,
-    /// What status says, in turn; `None` is an error. Active once empty.
-    statuses: Mutex<VecDeque<Option<InstanceState>>>,
+    /// What status says, in turn, with the restart count; `None` is an
+    /// error. Active without restarts once empty.
+    statuses: Mutex<VecDeque<Option<(InstanceState, u32)>>>,
 }
 
 impl FakeDriver {
@@ -114,19 +115,23 @@ impl RuntimeDriver for FakeDriver {
     ) -> impl Future<Output = Result<InstanceStatus, RuntimeError>> + Send {
         ready(match self.statuses.lock().unwrap().pop_front() {
             Some(None) => Err(RuntimeError::Status(StatusError::TimedOut)),
-            Some(Some(state)) => Ok(status(state)),
-            None => Ok(status(InstanceState::Active)),
+            Some(Some((state, restarts))) => Ok(status(state, restarts)),
+            None => Ok(status(InstanceState::Active, 0)),
         })
     }
 }
 
-fn status(state: InstanceState) -> InstanceStatus {
+fn status(state: InstanceState, restarts: u32) -> InstanceStatus {
     InstanceStatus {
         state,
         sub_state: "running".to_owned(),
         main_pid: None,
-        restarts: 0,
+        restarts,
     }
+}
+
+fn script(states: &[InstanceState]) -> VecDeque<Option<(InstanceState, u32)>> {
+    states.iter().map(|state| Some((*state, 0))).collect()
 }
 
 struct Fixture {
@@ -171,7 +176,8 @@ async fn fixture() -> Fixture {
     fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
     fs::create_dir_all(&layout.units).unwrap();
     let mut deployer = Deployer::new(database, FakeDriver::default(), layout).unwrap();
-    deployer.patience = Duration::from_millis(200);
+    deployer.patience = Duration::from_millis(500);
+    deployer.settle = Duration::from_millis(5);
     deployer.poll = Duration::from_millis(1);
     Fixture { dir, deployer, app }
 }
@@ -325,18 +331,31 @@ async fn a_helper_failure_fails_the_deployment_and_removes_its_instance() {
 
 #[tokio::test]
 async fn an_instance_that_does_not_come_up_fails_the_start() {
+    use InstanceState::{Activating, Active, Broken, Deactivating, Failed, Inactive, NotFound};
+    let crash_loop = vec![
+        Some((Active, 0)),
+        Some((Activating, 1)),
+        Some((Active, 1)),
+        Some((Active, 2)),
+    ];
     let cases = [
-        vec![Some(InstanceState::Failed)],
-        vec![Some(InstanceState::Broken)],
-        vec![Some(InstanceState::NotFound)],
+        script(&[Failed]),
+        script(&[Broken]),
+        script(&[NotFound]),
+        script(&[Inactive]),
+        script(&[Deactivating]),
+        // Active at first, then gone.
+        script(&[Active, Inactive]),
         // Never active within the patience.
-        vec![Some(InstanceState::Activating); 10_000],
+        script(&[Activating; 10_000]),
+        // Active, but restarted again and again.
+        crash_loop.into_iter().cycle().take(10_000).collect(),
     ];
     for statuses in cases {
         let f = fixture().await;
         let release = f.live_release(f.app.id).await;
         let deployment = f.rollback(release.id).await;
-        *f.driver().statuses.lock().unwrap() = statuses.into();
+        *f.driver().statuses.lock().unwrap() = statuses;
 
         f.deployer.drain().await;
 
@@ -347,14 +366,49 @@ async fn an_instance_that_does_not_come_up_fails_the_start() {
 }
 
 #[tokio::test]
+async fn a_unit_left_on_the_port_is_removed_first() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    // The database gives 20001 (20000 is live), where an earlier instance's unit stayed.
+    fs::write(f.dir.path().join("units/rakitra-web--20001.service"), "").unwrap();
+    let deployment = f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
+    let calls = f.driver().calls();
+    let removed = calls.iter().position(|c| c == "remove web 20001").unwrap();
+    let written = calls
+        .iter()
+        .position(|c| c.starts_with("write web 20001"))
+        .unwrap();
+    assert!(removed < written, "{calls:?}");
+}
+
+#[tokio::test]
+async fn a_leftover_that_cannot_be_removed_fails_the_deployment() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    fs::write(f.dir.path().join("units/rakitra-web--20001.service"), "").unwrap();
+    f.driver().failing.lock().unwrap().push("remove");
+    let deployment = f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::HelperFailed));
+}
+
+#[tokio::test]
 async fn a_status_that_cannot_be_read_is_asked_again() {
     let f = fixture().await;
     let release = f.live_release(f.app.id).await;
     let deployment = f.rollback(release.id).await;
     *f.driver().statuses.lock().unwrap() = vec![
         None,
-        Some(InstanceState::Activating),
-        Some(InstanceState::Active),
+        Some((InstanceState::Activating, 0)),
+        Some((InstanceState::Reloading, 0)),
+        Some((InstanceState::Other, 0)),
     ]
     .into();
 
@@ -463,8 +517,7 @@ async fn recovery_fails_what_was_cut_short_and_matches_the_disk() {
     let cut = f.rollback(live.id).await;
     f.db().take_queued_deployment(f.app.id).await.unwrap();
     let next = f.db().open_next_instance(cut.id).await.unwrap();
-    // A unit no instance names, an app directory of an app that is gone,
-    // and a release directory nothing names.
+    // A unit no instance names, and a release directory nothing names.
     let units = f.dir.path().join("units");
     fs::write(units.join("rakitra-web--29999.service"), "").unwrap();
     fs::write(
@@ -472,7 +525,6 @@ async fn recovery_fails_what_was_cut_short_and_matches_the_disk() {
         "",
     )
     .unwrap();
-    fs::create_dir_all(f.dir.path().join("apps/gone/releases")).unwrap();
     let stray = ReleaseId::generate();
     fs::create_dir_all(f.release_dir(stray)).unwrap();
 
@@ -490,33 +542,84 @@ async fn recovery_fails_what_was_cut_short_and_matches_the_disk() {
         f.current(),
         Some(Path::new(&format!("releases/{}", other.id)).to_path_buf())
     );
-    assert!(!f.dir.path().join("apps/gone").exists());
     assert!(!f.release_dir(stray).exists());
     assert!(f.release_dir(live.id).exists());
 }
 
 #[tokio::test]
-async fn recovery_goes_on_when_the_helper_does_not_answer() {
+async fn recovery_leaves_apps_the_database_does_not_know() {
     let f = fixture().await;
-    fs::write(f.dir.path().join("units/rakitra-web--29999.service"), "").unwrap();
-    f.driver().failing.lock().unwrap().push("remove");
-    fs::create_dir_all(f.dir.path().join("apps/gone")).unwrap();
+    let units = f.dir.path().join("units");
+    fs::write(units.join("rakitra-shop--20000.service"), "").unwrap();
+    let theirs = f
+        .dir
+        .path()
+        .join("apps/shop/releases")
+        .join(ReleaseId::generate().to_string());
+    fs::create_dir_all(&theirs).unwrap();
 
     f.deployer.recover().await;
 
-    assert!(!f.dir.path().join("apps/gone").exists());
+    assert_eq!(f.driver().calls(), Vec::<String>::new());
+    assert!(theirs.exists());
 }
 
 #[tokio::test]
-async fn recovery_reports_a_disk_it_cannot_read() {
+async fn recovery_goes_on_past_a_step_that_fails() {
     let f = fixture().await;
+    f.live_release(f.app.id).await;
+    let units = f.dir.path().join("units");
+    fs::write(units.join("rakitra-web--29998.service"), "").unwrap();
+    fs::write(units.join("rakitra-web--29999.service"), "").unwrap();
+    f.driver().failing.lock().unwrap().push("remove");
+    let stray = ReleaseId::generate();
+    fs::create_dir_all(f.release_dir(stray)).unwrap();
+
+    f.deployer.recover().await;
+
+    let calls = f.driver().calls();
+    assert!(calls.contains(&"remove web 29999".to_owned()), "{calls:?}");
+    assert!(!f.release_dir(stray).exists());
+}
+
+#[tokio::test]
+async fn recovery_goes_on_when_it_cannot_read_the_disk() {
+    let f = fixture().await;
+    f.live_release(f.app.id).await;
     let units = f.dir.path().join("units");
     fs::remove_dir(&units).unwrap();
     fs::write(&units, "").unwrap();
+    let stray = ReleaseId::generate();
+    fs::create_dir_all(f.release_dir(stray)).unwrap();
 
-    let result = f.deployer.reconcile().await;
-
-    assert!(result.is_err());
-    // recover only logs it.
     f.deployer.recover().await;
+
+    // Units could not be listed; release directories were still put right.
+    assert!(!f.release_dir(stray).exists());
+    let apps = f.dir.path().join("apps");
+    fs::remove_dir_all(&apps).unwrap();
+    fs::write(&apps, "").unwrap();
+    f.deployer.recover().await;
+}
+
+#[tokio::test]
+async fn a_failure_that_cannot_be_recorded_is_left_for_recovery() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let deployment = f.rollback(release.id).await;
+    let taken = f
+        .db()
+        .take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    f.db().clone().close().await.unwrap();
+
+    f.deployer
+        .fail(&taken, (DeploymentFailure::StartFailed, "test".to_owned()))
+        .await;
+    f.deployer.recover().await;
+    f.deployer.drain().await;
+
+    assert_eq!(taken.id, deployment.id);
 }
