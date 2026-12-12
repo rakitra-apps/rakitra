@@ -10,6 +10,454 @@
     "version": "1"
   },
   "paths": {
+    "/v1/account/password": {
+      "put": {
+        "summary": "Sets the caller's own password; every other session of theirs is revoked",
+        "operationId": "set_password",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPasswordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Set"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "password_too_short, password_too_long or password_character",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many passwords are being hashed; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/account/recovery-codes": {
+      "post": {
+        "summary": "Replaces the caller's recovery codes; every other session of theirs is revoked",
+        "operationId": "new_recovery_codes",
+        "responses": {
+          "200": {
+            "description": "The new codes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/account/sessions": {
+      "get": {
+        "summary": "The caller's own sessions that are still good",
+        "operationId": "own_sessions",
+        "responses": {
+          "200": {
+            "description": "The sessions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sessions"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/account/sessions/{id}": {
+      "delete": {
+        "summary": "Revokes one of the caller's own sessions",
+        "operationId": "revoke_own_session",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The session's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The CSRF token is missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such session of the caller's",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/account/totp": {
+      "put": {
+        "summary": "Confirms the secret started with a code, turning TOTP on with new recovery codes; every other session of the caller's is revoked",
+        "operationId": "confirm_totp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpConfirmation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "TOTP is on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No secret was started for this session, or it expired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The code is wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Makes a new TOTP secret for the caller, to confirm within 10 minutes",
+        "operationId": "start_totp",
+        "responses": {
+          "200": {
+            "description": "The secret",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TotpEnrollment"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Turns the caller's TOTP off; every other session of theirs is revoked",
+        "operationId": "remove_totp",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller has no TOTP",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/health": {
       "get": {
         "summary": "Whether rakitrad is serving and its database can be read",
@@ -407,8 +855,13 @@
           "reauth_required",
           "not_found",
           "method_not_allowed",
+          "conflict",
           "payload_too_large",
           "unsupported_media_type",
+          "password_too_short",
+          "password_too_long",
+          "password_character",
+          "code_rejected",
           "too_many_requests",
           "internal",
           "unavailable"
@@ -452,6 +905,20 @@
           "ok"
         ]
       },
+      "NewPasswordRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/account/password`.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The new password: 12 characters or more, at most 1024 bytes once\nnormalized, without control, unassigned or private-use characters."
+          }
+        },
+        "additionalProperties": false
+      },
       "ReauthRequest": {
         "type": "object",
         "description": "The body of `POST /v1/session/reauth`: proving the password again for\nsudo mode.",
@@ -476,6 +943,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "RecoveryCodes": {
+        "type": "object",
+        "description": "New recovery codes, shown this once. Each signs in once, in place of a\nTOTP code.",
+        "required": [
+          "codes"
+        ],
+        "properties": {
+          "codes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Secret"
+            },
+            "description": "The codes, as `XXXX-XXXX-XXXX-XXXX`."
+          }
+        }
       },
       "Role": {
         "type": "string",
@@ -578,6 +1061,27 @@
           }
         }
       },
+      "Sessions": {
+        "type": "object",
+        "description": "The answer of `GET /v1/account/sessions`.",
+        "required": [
+          "current",
+          "sessions"
+        ],
+        "properties": {
+          "current": {
+            "type": "string",
+            "description": "The id of the session the request came with."
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionInfo"
+            },
+            "description": "Every session of the caller's that is still good, the one used last\nfirst."
+          }
+        }
+      },
       "SignInRequest": {
         "type": "object",
         "description": "The body of `POST /v1/session`: signing in.",
@@ -647,6 +1151,39 @@
                 "description": "With the bearer transport, the session's token: shown this once.\n`null` with the cookie transport."
               }
             ]
+          }
+        }
+      },
+      "TotpConfirmation": {
+        "type": "object",
+        "description": "The body of `PUT /v1/account/totp`.",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "A code the authenticator app shows for the new secret."
+          }
+        },
+        "additionalProperties": false
+      },
+      "TotpEnrollment": {
+        "type": "object",
+        "description": "The answer of `POST /v1/account/totp`: a secret waiting to be confirmed.",
+        "required": [
+          "otpauth_uri",
+          "expires_at_unix_ms"
+        ],
+        "properties": {
+          "expires_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the secret is forgotten unless confirmed, in Unix\nmilliseconds."
+          },
+          "otpauth_uri": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The `otpauth://` URI to show as a QR code, or to type its `secret`\ninto an authenticator app. Shown this once."
           }
         }
       },
