@@ -7,9 +7,9 @@
 
 use libfuzzer_sys::fuzz_target;
 use rakitra_api::{
-    AppInfo, Apps, EnvironmentInfo, Environments, ErrorBody, ErrorCode, Health, HealthStatus,
-    ProjectInfo, Projects, Role, ServerInfo, ServerRole, Servers, SessionInfo, Sessions, UserInfo,
-    Users, VersionInfo,
+    AppInfo, Apps, DomainInfo, Domains, EnvVarInfo, EnvVars, EnvironmentInfo, Environments,
+    ErrorBody, ErrorCode, Health, HealthStatus, ProjectInfo, Projects, Role, ServerInfo,
+    ServerRole, Servers, SessionInfo, Sessions, UserInfo, Users, VersionInfo,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -41,7 +41,10 @@ fuzz_target!(|data: &[u8]| {
         listed.users.iter().any(|user| user.role == Role::Unknown)
     });
     round_trip::<Sessions>(data, |listed| {
-        listed.sessions.iter().any(|session| session.user.role == Role::Unknown)
+        listed
+            .sessions
+            .iter()
+            .any(|session| session.user.role == Role::Unknown)
     });
     round_trip::<ProjectInfo>(data, |_| false);
     round_trip::<Projects>(data, |_| false);
@@ -50,7 +53,14 @@ fuzz_target!(|data: &[u8]| {
     round_trip::<AppInfo>(data, |_| false);
     round_trip::<Apps>(data, |_| false);
     round_trip::<ServerInfo>(data, |server| server.role == ServerRole::Unknown);
+    round_trip::<DomainInfo>(data, |_| false);
+    round_trip::<Domains>(data, |_| false);
+    round_trip::<EnvVarInfo>(data, |_| false);
+    round_trip::<EnvVars>(data, |_| false);
     round_trip::<Servers>(data, |listed| {
-        listed.servers.iter().any(|server| server.role == ServerRole::Unknown)
+        listed
+            .servers
+            .iter()
+            .any(|server| server.role == ServerRole::Unknown)
     });
 });
