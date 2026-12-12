@@ -28,7 +28,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 | Simulasi jaringan | `turmoil` | `crates/*/tests/` | Setiap PR |
 | Fault injection | `rakitra_core::failpoint` (fitur `failpoints`, hanya di build test; [cara pakai](#fault-injection)) | `tests/failpoints.rs` per crate | Setiap PR |
 | ACME | Pebble + `pebble-challtestsrv` | `tests/e2e/` | Setiap PR yang menyentuh proxy/dns |
-| API | Schemathesis (property-based dari OpenAPI), matriks otorisasi | `tests/api/` | Setiap PR |
+| API | Matriks otorisasi; Schemathesis (property-based dari OpenAPI) belum dipasang | `bins/rakitrad/src/api/matrix.rs`, tabel di `docs/api/authorization.md` | Setiap PR |
 | Proxy | `h2spec`, Autobahn (WebSocket), test request smuggling, `testssl.sh` | `tests/proxy/` | Setiap PR yang menyentuh proxy |
 | Sistem / end-to-end | VM QEMU per distro dari cloud image resmi, 1 vCPU / 512 MB ([ADR 0006](../adr/0006-system-test-vm.md), [cara pakai](#test-sistem)) | `tools/vm/` (`just system <image>`); bukan di `tests/`, karena coverage harness-nya ikut diukur | PR yang menyentuh `rakitra-helper`, runtime, proxy, installer, atau `rakitra-run`: distro yang terdampak. Sebelum rilis: semua tier 1 (`just system-all`) |
 | Anggaran resource | ukur RSS idle & under load, ukuran binary pada build release musl statis ([cara mengukur](../02-runtime.md#anggaran-resource)) | `tools/budget/` (`just budget`); bukan di `tests/`, karena `cargo llvm-cov` tidak mengukur coverage path di bawah `tests/` | Setiap PR |
@@ -130,7 +130,11 @@ Crate `fail` tidak dipakai, karena ia menarik `rand` 0.8, `rand_core` 0.6, dan `
 
 ### Matriks otorisasi
 
-Digenerate dari OpenAPI: setiap endpoint × {tanpa sesi, sesi kedaluwarsa, sesi dicabut, `viewer`, `developer`, `admin`, `owner`, project lain, tanpa token CSRF} → hasil yang diharapkan. Tabel hasil yang diharapkan di-commit dan di-review. Endpoint baru tanpa baris di tabel = CI gagal.
+Barisnya diambil dari OpenAPI: setiap operasi × jenis pemanggil → hasil yang diharapkan. Tabel hasil yang diharapkan ada di [docs/api/authorization.md](../api/authorization.md), di-commit dan di-review. Test `api::matrix` di `rakitrad` mengirim setiap sel dan membandingkan jawabannya dengan tabel. Operasi baru tanpa baris di tabel, atau baris untuk operasi yang sudah tidak ada, membuat CI gagal. Pesan gagalnya memuat baris yang sebenarnya dijawab, jadi baris baru tinggal disalin lalu diperiksa sebelum di-commit.
+
+- Kolom saat ini: tanpa sesi, sesi kedaluwarsa, sesi dicabut, root tanpa sesi, bearer dalam dan di luar mode sudo, serta cookie dengan dan tanpa token CSRF.
+- Kolom `viewer`, `developer`, `admin`, dan project lain ditambahkan bersama RBAC di fase 2.
+- Sel bernilai `ok` bila pemanggil lolos pemeriksaan sesi dan izin, apa pun jawaban berikutnya (biasanya `404` atau `400`, karena id-nya dibuat baru). Selain itu, sel berisi kode error 401 atau 403-nya.
 
 ### Web UI
 
