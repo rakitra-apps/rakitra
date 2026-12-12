@@ -7,6 +7,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod command;
 mod domain;
 mod env;
 pub mod failpoint;
@@ -18,12 +19,13 @@ mod port;
 mod resource;
 mod text;
 
+pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
 pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{
-    AppId, AuditEventId, DomainId, EnvironmentId, ParseIdError, ProjectId, RequestId, ServerId,
-    SessionId, UserId,
+    AppId, AuditEventId, DomainId, EnvironmentId, ParseIdError, ProjectId, ReleaseId, RequestId,
+    ServerId, SessionId, UserId,
 };
 pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};
 pub use path::{ParseReleasePathError, ReleasePath};
