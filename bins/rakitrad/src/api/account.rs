@@ -131,7 +131,7 @@ pub(super) async fn set_password(
         Err(refused) => return refused,
     };
     let password = SecretString::from(body.password.expose());
-    match account::set_password(&app.database, &*app.clock, permit, own, &password).await {
+    match account::set_password(&app.database, &app.clock, permit, own, &password).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => refused(error),
     }
@@ -184,15 +184,14 @@ pub(super) async fn confirm_totp(
         Err(refused) => return refused,
     };
     let code = SecretString::from(body.code.expose());
-    let now = app.now();
     let confirmed = account::confirm_totp(
         &app.database,
         &app.keyring,
         &app.enrollments,
+        &app.clock,
         permit,
         own,
         &code,
-        now,
     )
     .await;
     match confirmed {
@@ -216,7 +215,7 @@ pub(super) async fn remove_totp(
         Ok(allowed) => allowed,
         Err(refused) => return refused,
     };
-    match account::remove_totp(&app.database, permit, own, app.now()).await {
+    match account::remove_totp(&app.database, &app.clock, permit, own).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => refused(error),
     }
@@ -237,7 +236,7 @@ pub(super) async fn new_recovery_codes(
         Ok(allowed) => allowed,
         Err(refused) => return refused,
     };
-    match account::new_recovery_codes(&app.database, permit, own, app.now()).await {
+    match account::new_recovery_codes(&app.database, &app.clock, permit, own).await {
         Ok(codes) => recovery_codes(&codes),
         Err(error) => refused(error),
     }

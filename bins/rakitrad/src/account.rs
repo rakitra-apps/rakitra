@@ -4,9 +4,10 @@
 //! user's, keeping the one that made it.
 //!
 //! Each change is written only if, by then, the session is still in sudo
-//! mode ([`Keep`]): a request that waited for its body or for Argon2id past
-//! sudo mode, or whose session another change revoked meanwhile, is
-//! refused with [`AccountError::SudoEnded`].
+//! mode, checked inside its transaction ([`Keep`]): a request that waited
+//! for its body, Argon2id or the writer past sudo mode, or whose session
+//! another change revoked meanwhile, is refused with
+//! [`AccountError::SudoEnded`].
 //!
 //! Enrolling TOTP takes two requests. The first makes a secret here and
 //! shows it once; it waits in memory, for that session only, until a code
@@ -16,7 +17,7 @@
 //! from the client. A restart forgets it, and the user starts again.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rakitra_auth::{
     AuthError, NewPassword, RECOVERY_CODE_COUNT, RecoveryCode, RecoveryHash, TotpCode, TotpSecret,
@@ -24,7 +25,7 @@ use rakitra_auth::{
 };
 use rakitra_core::{SessionId, UserId};
 use rakitra_crypto::Keyring;
-use rakitra_db::{Database, DbError, Keep, Session};
+use rakitra_db::{Clock, Database, DbError, Keep, Session};
 use secrecy::SecretString;
 
 use crate::access::{Authorized, ops};
@@ -106,11 +107,11 @@ fn written(error: DbError) -> AccountError {
     }
 }
 
-/// `own`, kept by a change written at `now_unix_ms`.
-const fn keep(own: &Session, now_unix_ms: i64) -> Keep {
+/// `own`, kept by a change written when `clock` says, read as it is.
+fn keep(own: &Session, clock: &Clock) -> Keep {
     Keep {
         session: own.id,
-        now_unix_ms,
+        clock: Arc::clone(clock),
     }
 }
 
@@ -203,8 +204,7 @@ impl Enrollments {
 }
 
 /// Sets `own`'s user's password to `password`, revoking every other
-/// session of theirs (`user.password`). `now` is read once the password is
-/// hashed, to check sudo mode when it is written.
+/// session of theirs (`user.password`).
 ///
 /// # Errors
 ///
@@ -214,7 +214,7 @@ impl Enrollments {
 /// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
 pub async fn set_password(
     database: &Database,
-    now: &(dyn Fn() -> i64 + Send + Sync),
+    clock: &Clock,
     permit: Authorized<'_, ops::ChangeOwnCredentials>,
     own: &Session,
     password: &SecretString,
@@ -230,7 +230,7 @@ pub async fn set_password(
         other => internal(other),
     })?;
     database
-        .set_password(permit.actor(), own.user.id, &hash, Some(keep(own, now())))
+        .set_password(permit.actor(), own.user.id, &hash, Some(keep(own, clock)))
         .await
         .map_err(written)
 }
@@ -257,14 +257,10 @@ pub fn start_totp(
     Ok((uri, expires))
 }
 
-/// Confirms the secret waiting for `own` with `code` at `now_unix_ms`, read
-/// once the request's body is:
-/// TOTP is on for its user (`user.totp.set`, the code's step counted as
-/// taken), with new recovery codes (`user.recovery.set`), returned to show
-/// once. Every other session of the user's is revoked.
-///
-/// The two are stored one after the other: if the second fails, TOTP is
-/// on and the user makes new recovery codes with [`new_recovery_codes`].
+/// Confirms the secret waiting for `own` with `code`: TOTP is on for its
+/// user, the code's step counted as taken, with new recovery codes
+/// returned to show once, all in one transaction that revokes every other
+/// session of theirs (`user.totp.set`, `user.recovery.set`).
 ///
 /// # Errors
 ///
@@ -275,25 +271,26 @@ pub async fn confirm_totp(
     database: &Database,
     keyring: &Keyring,
     enrollments: &Enrollments,
+    clock: &Clock,
     permit: Authorized<'_, ops::ChangeOwnCredentials>,
     own: &Session,
     code: &SecretString,
-    now_unix_ms: i64,
 ) -> Result<Vec<RecoveryCode>, AccountError> {
     let code = TotpCode::new(code).map_err(|_| AccountError::CodeRejected)?;
-    let (secret, step) = enrollments.confirm(own.id, &code, now_unix_ms)?;
+    let (secret, step) = enrollments.confirm(own.id, &code, clock())?;
+    let (codes, hashes) = recovery_codes()?;
     database
-        .set_totp(
+        .enroll_totp(
             permit.actor(),
             keyring,
             own.user.id,
-            &secret,
-            Some(step),
-            Some(keep(own, now_unix_ms)),
+            (&secret, step),
+            &hashes,
+            keep(own, clock),
         )
         .await
         .map_err(written)?;
-    store_recovery_codes(database, permit, own, now_unix_ms).await
+    Ok(codes)
 }
 
 /// Turns `own`'s user's TOTP off (`user.totp.remove`), revoking every
@@ -306,26 +303,19 @@ pub async fn confirm_totp(
 /// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
 pub async fn remove_totp(
     database: &Database,
+    clock: &Clock,
     permit: Authorized<'_, ops::ChangeOwnCredentials>,
     own: &Session,
-    now_unix_ms: i64,
 ) -> Result<(), AccountError> {
-    match database
-        .remove_totp(permit.actor(), own.user.id, Some(keep(own, now_unix_ms)))
+    database
+        .remove_totp(permit.actor(), own.user.id, Some(keep(own, clock)))
         .await
-    {
-        Ok(()) => Ok(()),
-        Err(DbError::NotFound {
-            what: "TOTP secret",
-        }) => Err(AccountError::NoTotp),
-        Err(error) => Err(written(error)),
-    }
+        .map_err(without_totp)
 }
 
 /// Replaces `own`'s user's recovery codes (`user.recovery.set`), revoking
 /// every other session of theirs, and returns the new ones to show once.
-/// They stand in for TOTP codes, so only a user with TOTP gets them; one
-/// who turns TOTP off at the same time keeps codes no sign-in asks for.
+/// They stand in for TOTP codes, so only a user with TOTP gets them.
 ///
 /// # Errors
 ///
@@ -333,40 +323,39 @@ pub async fn remove_totp(
 /// [`AccountError::SudoEnded`], and [`AccountError::Internal`].
 pub async fn new_recovery_codes(
     database: &Database,
+    clock: &Clock,
     permit: Authorized<'_, ops::ChangeOwnCredentials>,
     own: &Session,
-    now_unix_ms: i64,
 ) -> Result<Vec<RecoveryCode>, AccountError> {
-    if !database.has_totp(own.user.id).await.map_err(internal)? {
-        return Err(AccountError::NoTotp);
-    }
-    store_recovery_codes(database, permit, own, now_unix_ms).await
+    let (codes, hashes) = recovery_codes()?;
+    database
+        .renew_recovery_codes(permit.actor(), own.user.id, &hashes, keep(own, clock))
+        .await
+        .map_err(without_totp)?;
+    Ok(codes)
 }
 
-/// Makes and stores new recovery codes for `own`'s user.
-async fn store_recovery_codes(
-    database: &Database,
-    permit: Authorized<'_, ops::ChangeOwnCredentials>,
-    own: &Session,
-    now_unix_ms: i64,
-) -> Result<Vec<RecoveryCode>, AccountError> {
+/// New recovery codes, and their hashes to store.
+fn recovery_codes() -> Result<(Vec<RecoveryCode>, [RecoveryHash; RECOVERY_CODE_COUNT]), AccountError>
+{
     let (codes, hashes): (Vec<RecoveryCode>, Vec<RecoveryHash>) = generate_recovery_codes()
         .map_err(internal)?
         .into_iter()
         .unzip();
-    let hashes: [RecoveryHash; RECOVERY_CODE_COUNT] = hashes
+    let hashes = hashes
         .try_into()
         .map_err(|_| internal(anyhow::anyhow!("the wrong number of recovery codes")))?;
-    database
-        .set_recovery_codes(
-            permit.actor(),
-            own.user.id,
-            &hashes,
-            Some(keep(own, now_unix_ms)),
-        )
-        .await
-        .map_err(written)?;
-    Ok(codes)
+    Ok((codes, hashes))
+}
+
+/// The error of a change that needs TOTP.
+fn without_totp(error: DbError) -> AccountError {
+    match error {
+        DbError::NotFound {
+            what: "TOTP secret",
+        } => AccountError::NoTotp,
+        other => written(other),
+    }
 }
 
 #[cfg(test)]
@@ -621,19 +610,24 @@ mod tests {
                 &self.db,
                 &self.keyring,
                 &held,
+                &clock(),
                 self.permit(),
                 own,
                 &code,
-                NOW,
             )
             .await
             .unwrap();
         }
     }
 
+    /// A clock that always says `now`.
+    fn clock_at(now: i64) -> Clock {
+        Arc::new(move || now)
+    }
+
     /// The clock of the tests that use the service: always `NOW`.
-    fn now() -> i64 {
-        NOW
+    fn clock() -> Clock {
+        clock_at(NOW)
     }
 
     fn secret(text: &str) -> SecretString {
@@ -649,16 +643,16 @@ mod tests {
             (&"x".repeat(5_000), "too long"),
             ("a control \u{7}character", "character"),
         ] {
-            let refused = set_password(&f.db, &now, f.permit(), f.own(), &secret(typed)).await;
+            let refused = set_password(&f.db, &clock(), f.permit(), f.own(), &secret(typed)).await;
             let error = refused.unwrap_err();
             assert!(error.to_string().contains(expected), "{typed:.20}: {error}");
             assert!(std::error::Error::source(&error).is_none());
         }
-        let short = set_password(&f.db, &now, f.permit(), f.own(), &secret("short")).await;
+        let short = set_password(&f.db, &clock(), f.permit(), f.own(), &secret("short")).await;
         assert!(matches!(short, Err(AccountError::PasswordTooShort)));
         let long = set_password(
             &f.db,
-            &now,
+            &clock(),
             f.permit(),
             f.own(),
             &secret(&"x".repeat(5_000)),
@@ -667,7 +661,7 @@ mod tests {
         assert!(matches!(long, Err(AccountError::PasswordTooLong)));
         let odd = set_password(
             &f.db,
-            &now,
+            &clock(),
             f.permit(),
             f.own(),
             &secret("a control \u{7}character"),
@@ -683,7 +677,7 @@ mod tests {
 
         set_password(
             &f.db,
-            &now,
+            &clock(),
             f.permit(),
             f.own(),
             &secret("a brand new password"),
@@ -711,7 +705,7 @@ mod tests {
 
         let busy = set_password(
             &f.db,
-            &now,
+            &clock(),
             f.permit(),
             f.own(),
             &secret("a brand new password"),
@@ -741,20 +735,20 @@ mod tests {
             &f.db,
             &f.keyring,
             &held,
+            &clock(),
             f.permit(),
             f.own(),
             &secret("12"),
-            NOW,
         )
         .await;
         let codes = confirm_totp(
             &f.db,
             &f.keyring,
             &held,
+            &clock(),
             f.permit(),
             f.own(),
             &secret("287 082"),
-            NOW,
         )
         .await
         .unwrap();
@@ -790,16 +784,16 @@ mod tests {
             &f.db,
             &f.keyring,
             &held,
+            &clock(),
             f.permit(),
             f.own(),
             &secret("287082"),
-            NOW,
         )
         .await
         .unwrap();
 
-        let removed = remove_totp(&f.db, f.permit(), f.own(), NOW).await;
-        let again = remove_totp(&f.db, f.permit(), f.own(), NOW).await;
+        let removed = remove_totp(&f.db, &clock(), f.permit(), f.own()).await;
+        let again = remove_totp(&f.db, &clock(), f.permit(), f.own()).await;
 
         assert!(removed.is_ok());
         assert!(matches!(again, Err(AccountError::NoTotp)));
@@ -815,13 +809,13 @@ mod tests {
     async fn new_recovery_codes_replace_the_old_ones_only_with_totp() {
         let f = fixture().await;
         let user = f.own().user.id;
-        let none = new_recovery_codes(&f.db, f.permit(), f.own(), NOW).await;
+        let none = new_recovery_codes(&f.db, &clock(), f.permit(), f.own()).await;
         f.enroll().await;
 
-        let first = new_recovery_codes(&f.db, f.permit(), f.own(), NOW)
+        let first = new_recovery_codes(&f.db, &clock(), f.permit(), f.own())
             .await
             .unwrap();
-        let second = new_recovery_codes(&f.db, f.permit(), f.own(), NOW)
+        let second = new_recovery_codes(&f.db, &clock(), f.permit(), f.own())
             .await
             .unwrap();
 
@@ -851,14 +845,14 @@ mod tests {
 
         let password = set_password(
             &f.db,
-            &now,
+            &clock(),
             f.permit(),
             f.own(),
             &secret("a brand new password"),
         )
         .await;
-        let removed = remove_totp(&f.db, f.permit(), f.own(), NOW).await;
-        let codes = new_recovery_codes(&f.db, f.permit(), f.own(), NOW).await;
+        let removed = remove_totp(&f.db, &clock(), f.permit(), f.own()).await;
+        let codes = new_recovery_codes(&f.db, &clock(), f.permit(), f.own()).await;
 
         for error in [
             password.unwrap_err(),
@@ -876,18 +870,17 @@ mod tests {
         let f = fixture().await;
         f.enroll().await;
         let ended = NOW + SUDO_WINDOW_MS;
-        let late = || ended;
 
         let password = set_password(
             &f.db,
-            &late,
+            &clock_at(ended),
             f.permit(),
             f.own(),
             &secret("a brand new password"),
         )
         .await;
-        let codes = new_recovery_codes(&f.db, f.permit(), f.own(), ended).await;
-        let removed = remove_totp(&f.db, f.permit(), f.own(), ended).await;
+        let codes = new_recovery_codes(&f.db, &clock_at(ended), f.permit(), f.own()).await;
+        let removed = remove_totp(&f.db, &clock_at(ended), f.permit(), f.own()).await;
         // Revoked meanwhile, the session cannot confirm what it started.
         let held = Enrollments::default();
         held.hold(f.own(), rfc_secret(), NOW).unwrap();
@@ -896,7 +889,8 @@ mod tests {
         f.db.revoke_sessions(&actor, user, None, NOW).await.unwrap();
         let code = secret("287082");
         let own = f.own();
-        let confirmed = confirm_totp(&f.db, &f.keyring, &held, f.permit(), own, &code, NOW).await;
+        let confirmed =
+            confirm_totp(&f.db, &f.keyring, &held, &clock(), f.permit(), own, &code).await;
 
         for refused in [
             password.map(|()| Vec::new()),
@@ -910,7 +904,7 @@ mod tests {
                 refused.map(|codes| codes.len())
             );
         }
-        assert!(f.db.has_totp(user).await.unwrap());
+        assert!(f.db.totp(&f.keyring, user).await.unwrap().is_some());
         assert!(
             f.db.password_hash(user)
                 .await

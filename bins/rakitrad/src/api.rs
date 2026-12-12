@@ -67,7 +67,7 @@ impl Serialize for Shown<'_> {
 }
 
 /// Now, in Unix milliseconds.
-pub(crate) type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+pub(crate) use rakitra_db::Clock;
 
 /// What the routes share: the database, the keys that open TOTP secrets,
 /// the sign-in throttle and the clock.
