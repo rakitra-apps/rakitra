@@ -43,6 +43,20 @@ pub struct SessionTime {
     pub idle_timeout_ms: i64,
 }
 
+/// The session a user changes their own credentials from. The change keeps
+/// it, revokes the user's other sessions, and goes through only if, when
+/// it is written, the session is still theirs and in sudo mode at
+/// `now_unix_ms`: a change that waited (for its body, or for Argon2id)
+/// past sudo mode, or whose session another change revoked meanwhile, is
+/// refused with [`DbError::SudoEnded`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keep {
+    /// The session.
+    pub session: SessionId,
+    /// Now, in Unix milliseconds, on the clock sudo mode was set by.
+    pub now_unix_ms: i64,
+}
+
 /// A client's `User-Agent`, kept to tell sessions apart in a list: printable
 /// ASCII, at most [`UserAgent::MAX_LEN`] bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,24 +326,31 @@ impl Database {
         .await
     }
 
-    /// Revokes `user`'s session `id` (`session.revoke`).
+    /// Revokes `user`'s session `id` (`session.revoke`), if it is still good
+    /// at `time`.
     ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user, or a session that is not
-    /// theirs or is gone already, and the errors of writing.
+    /// theirs or no longer good, and the errors of writing.
     pub async fn revoke_session(
         &self,
         actor: &Actor,
         user: UserId,
         id: SessionId,
-        now_unix_ms: i64,
+        time: SessionTime,
     ) -> Result<(), DbError> {
         let actor = actor.clone();
         self.write(move |conn| {
-            change(conn, &actor, "session.revoke", now_unix_ms, |tx| {
+            change(conn, &actor, "session.revoke", time.now_unix_ms, |tx| {
                 let owner = find_user(tx, user)?;
-                let gone = tx.execute(sql::DELETE_SESSION, [id.to_string(), user.to_string()])?;
+                let row = params![
+                    id.to_string(),
+                    user.to_string(),
+                    time.now_unix_ms,
+                    time.idle_timeout_ms
+                ];
+                let gone = tx.execute(sql::DELETE_GOOD_SESSION, row)?;
                 if gone == 0 {
                     return Err(DbError::NotFound { what: "session" });
                 }

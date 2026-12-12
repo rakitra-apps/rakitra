@@ -7,8 +7,8 @@ use rakitra_core::{SessionId, UserId};
 use rusqlite::params;
 
 use crate::{
-    Actor, Database, DbError, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Role, Session,
-    SessionTime, SignInProof, TOUCH_EVERY_MS, User, UserAgent,
+    Actor, Database, DbError, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Role,
+    Session, SessionTime, SignInProof, TOUCH_EVERY_MS, User, UserAgent,
 };
 
 /// The start of every test session: 2026-12-11 in Unix milliseconds.
@@ -67,6 +67,14 @@ fn new_at(start: i64) -> (SessionToken, NewSession) {
         user_agent: UserAgent::lossy("rakitra-cli/0.1"),
     };
     (token, new)
+}
+
+/// `session`, kept by a change of credentials written at `now`.
+fn kept(session: &Session, now: i64) -> Keep {
+    Keep {
+        session: session.id,
+        now_unix_ms: now,
+    }
 }
 
 /// Signs `user` in with a password at `start`.
@@ -361,7 +369,7 @@ async fn revoking_a_session_ends_it_and_is_audited() {
     let f = fixture().await;
     let (token, session) = open(&f.db, &f.user, START).await;
 
-    f.db.revoke_session(&owner(), f.user.id, session.id, START + 1)
+    f.db.revoke_session(&owner(), f.user.id, session.id, at(START + 1))
         .await
         .unwrap();
 
@@ -383,11 +391,11 @@ async fn only_an_existing_session_of_that_user_is_revoked() {
     let before = actions(&f.db).await.len();
 
     let results = [
-        f.db.revoke_session(&owner(), other.id, session.id, START)
+        f.db.revoke_session(&owner(), other.id, session.id, at(START))
             .await,
-        f.db.revoke_session(&owner(), f.user.id, SessionId::generate(), START)
+        f.db.revoke_session(&owner(), f.user.id, SessionId::generate(), at(START))
             .await,
-        f.db.revoke_session(&owner(), UserId::generate(), session.id, START)
+        f.db.revoke_session(&owner(), UserId::generate(), session.id, at(START))
             .await,
     ];
 
@@ -495,7 +503,7 @@ async fn a_new_password_revokes_every_other_session() {
     let (a, _) = open(&f.db, &f.user, START).await;
     let (b, keep) = open(&f.db, &f.user, START).await;
 
-    f.db.set_password(&owner(), f.user.id, &hash, Some(keep.id))
+    f.db.set_password(&owner(), f.user.id, &hash, Some(kept(&keep, START + 1)))
         .await
         .unwrap();
     assert!(find(&f.db, &a, START + 1).await.is_none());
@@ -623,9 +631,14 @@ async fn reauth_never_shortens_an_open_window_and_refuses_one_already_over() {
     let f = fixture().await;
     let (_, session) = open(&f.db, &f.user, START).await;
     let (_, hashes) = crate::accounts_tests::recovery();
-    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(session.id))
-        .await
-        .unwrap();
+    f.db.set_recovery_codes(
+        &owner(),
+        f.user.id,
+        &hashes,
+        Some(kept(&session, START + 1)),
+    )
+    .await
+    .unwrap();
     let code = SignInProof::Recovery {
         slot: 0,
         hash: *hashes[0].as_bytes(),
@@ -668,7 +681,7 @@ async fn a_new_second_factor_revokes_every_other_session() {
     let (second, _) = open(&f.db, &f.user, START).await;
     let (third, _) = open(&f.db, &f.user, START).await;
 
-    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(keep.id))
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(kept(&keep, START + 1)))
         .await
         .unwrap();
     assert!(find(&f.db, &second, START + 1).await.is_none());
@@ -676,9 +689,16 @@ async fn a_new_second_factor_revokes_every_other_session() {
     assert!(find(&f.db, &first, START + 1).await.is_some());
 
     let (fourth, _) = open(&f.db, &f.user, START).await;
-    f.db.set_totp(&owner(), &ring, f.user.id, &secret, None, Some(keep.id))
-        .await
-        .unwrap();
+    f.db.set_totp(
+        &owner(),
+        &ring,
+        f.user.id,
+        &secret,
+        None,
+        Some(kept(&keep, START + 1)),
+    )
+    .await
+    .unwrap();
     assert!(find(&f.db, &fourth, START + 1).await.is_none());
     assert!(find(&f.db, &first, START + 1).await.is_some());
 
@@ -693,7 +713,7 @@ async fn a_reauth_is_audited_on_the_database_clock_with_its_recovery_code() {
     let old = 1_000_000_000_000;
     let (_, session) = open(&f.db, &f.user, old).await;
     let (_, hashes) = crate::accounts_tests::recovery();
-    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(session.id))
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, Some(kept(&session, old + 1)))
         .await
         .unwrap();
     let code = SignInProof::Recovery {
@@ -965,4 +985,94 @@ async fn reauth_with_a_clock_gone_back_before_the_session_is_refused() {
         .unwrap()
         .unwrap();
     assert_eq!(raised.sudo_until_unix_ms, Some(START + 1));
+}
+
+#[tokio::test]
+async fn a_session_no_longer_good_is_not_revoked() {
+    let f = fixture().await;
+    let (_, idle) = open(&f.db, &f.user, START).await;
+    let (_, late) = open(&f.db, &f.user, START + IDLE).await;
+    let before = actions(&f.db).await.len();
+
+    // Idle for exactly the timeout, and past its absolute end.
+    let idled =
+        f.db.revoke_session(&owner(), f.user.id, idle.id, at(START + IDLE))
+            .await;
+    let ended = late.expires_at_unix_ms;
+    let over =
+        f.db.revoke_session(&owner(), f.user.id, late.id, at(ended))
+            .await;
+
+    for refused in [idled, over] {
+        assert!(
+            matches!(refused, Err(DbError::NotFound { what: "session" })),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(actions(&f.db).await.len(), before);
+    // One idle timeout before its end, the late one is still revoked.
+    f.db.revoke_session(&owner(), f.user.id, late.id, at(START + IDLE + 1))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_change_of_credentials_needs_its_session_in_sudo_mode() {
+    let f = fixture().await;
+    let hash = crate::accounts_tests::hash();
+    let ring = crate::accounts_tests::ring(&[1]);
+    let secret = crate::accounts_tests::secret();
+    let (_, hashes) = crate::accounts_tests::recovery();
+    let other = add_user(&f.db, "dev").await;
+    let (a, own) = open(&f.db, &f.user, START).await;
+    let (_, theirs) = open(&f.db, &other, START).await;
+    let (_, revoked) = open(&f.db, &f.user, START).await;
+    // Turning TOTP on from `own` revokes `revoked`.
+    f.db.set_totp(
+        &owner(),
+        &ring,
+        f.user.id,
+        &secret,
+        None,
+        Some(kept(&own, START)),
+    )
+    .await
+    .unwrap();
+    let before = actions(&f.db).await.len();
+    // Sudo mode ends at START + 10 min, and the absolute timeout at 12 h.
+    let sudo_end = START + 10 * 60_000;
+    let refusals = [
+        Some(kept(&own, sudo_end)),
+        Some(kept(&theirs, START + 1)),
+        Some(kept(&revoked, START + 1)),
+        Some(kept(&own, START + 12 * HOUR)),
+    ];
+
+    for keep in refusals {
+        let results = [
+            f.db.set_password(&owner(), f.user.id, &hash, keep).await,
+            f.db.set_totp(&owner(), &ring, f.user.id, &secret, None, keep)
+                .await,
+            f.db.remove_totp(&owner(), f.user.id, keep).await,
+            f.db.set_recovery_codes(&owner(), f.user.id, &hashes, keep)
+                .await,
+        ];
+        for result in results {
+            assert!(
+                matches!(result, Err(DbError::SudoEnded)),
+                "{keep:?}: {result:?}"
+            );
+        }
+    }
+
+    assert_eq!(actions(&f.db).await.len(), before);
+    assert!(f.db.has_totp(f.user.id).await.unwrap());
+    assert!(f.db.recovery_codes(f.user.id).await.unwrap().is_empty());
+    assert!(find(&f.db, &a, START + 1).await.is_some());
+    // The last millisecond of sudo mode still counts.
+    f.db.remove_totp(&owner(), f.user.id, Some(kept(&own, sudo_end - 1)))
+        .await
+        .unwrap();
+    assert!(!f.db.has_totp(f.user.id).await.unwrap());
+    assert!(!f.db.has_totp(UserId::generate()).await.unwrap());
 }

@@ -25,7 +25,7 @@ use crate::env::Rekeyed;
 use crate::model::Actor;
 use crate::repository::{change, find, one, refuse_if, rows};
 use crate::sessions::{
-    NewSession, Reauthentication, Session, UserAgent, find_session, open_session,
+    Keep, NewSession, Reauthentication, Session, UserAgent, find_session, open_session,
 };
 use crate::workload::{parse, target};
 use crate::{Database, DbError, sql};
@@ -167,14 +167,26 @@ fn stored_step(stored: Option<i64>) -> Result<Option<u64>, DbError> {
 }
 
 /// Revokes every session of user `key` but `keep`, inside `tx`: a stolen
-/// session does not outlive the credential it was opened with.
-fn revoke_others(
-    tx: &rusqlite::Connection,
-    key: &str,
-    keep: Option<SessionId>,
-) -> Result<(), DbError> {
-    let keep = keep.map(|session| session.to_string());
-    tx.execute(sql::DELETE_SESSIONS_OF, params![key, keep])?;
+/// session does not outlive the credential it was opened with. A `keep`
+/// that is not the user's session in sudo mode refuses the change.
+fn revoke_others(tx: &rusqlite::Connection, key: &str, keep: Option<Keep>) -> Result<(), DbError> {
+    let kept = match keep {
+        Some(keep) => {
+            let session = keep.session.to_string();
+            let held = rows(
+                tx,
+                sql::SUDO_SESSION,
+                params![session, key, keep.now_unix_ms],
+                |(held,): (bool,)| Ok(held),
+            )?;
+            if held != [true] {
+                return Err(DbError::SudoEnded);
+            }
+            Some(session)
+        }
+        None => None,
+    };
+    tx.execute(sql::DELETE_SESSIONS_OF, params![key, kept])?;
     Ok(())
 }
 
@@ -589,19 +601,19 @@ impl Database {
     }
 
     /// Replaces a user's password and revokes every session of theirs but
-    /// `keep` (the one changing it, if it is theirs), in one transaction: a
-    /// stolen session does not outlive the password it was opened with. A
-    /// `keep` that is not one of the user's sessions keeps nothing.
+    /// `keep` (the one changing it), in one transaction: a stolen session
+    /// does not outlive the password it was opened with.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user, and the errors of writing.
+    /// [`DbError::NotFound`] for an unknown user, [`DbError::SudoEnded`] for
+    /// a `keep` no longer in sudo mode, and the errors of writing.
     pub async fn set_password(
         &self,
         actor: &Actor,
         id: UserId,
         password: &PasswordHash,
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hash = password.as_bytes().to_vec();
@@ -627,7 +639,8 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown user, [`DbError::Invalid`] for
-    /// a step above 63 bits, [`DbError::Crypto`] when sealing fails, and the
+    /// a step above 63 bits, [`DbError::Crypto`] when sealing fails,
+    /// [`DbError::SudoEnded`] for a `keep` no longer in sudo mode, and the
     /// errors of writing.
     pub async fn set_totp(
         &self,
@@ -636,7 +649,7 @@ impl Database {
         id: UserId,
         secret: &TotpSecret,
         confirmed: Option<u64>,
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
     ) -> Result<(), DbError> {
         let confirmed = confirmed
             .map(|step| {
@@ -666,13 +679,14 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown user or one without TOTP, and
-    /// the errors of writing.
+    /// [`DbError::NotFound`] for an unknown user or one without TOTP,
+    /// [`DbError::SudoEnded`] for a `keep` no longer in sudo mode, and the
+    /// errors of writing.
     pub async fn remove_totp(
         &self,
         actor: &Actor,
         id: UserId,
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
@@ -714,6 +728,19 @@ impl Database {
             })
         })
         .await
+    }
+
+    /// Whether a user has a TOTP secret, without opening it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of reading.
+    pub async fn has_totp(&self, id: UserId) -> Result<bool, DbError> {
+        let key = id.to_string();
+        let found = self
+            .read(move |conn| rows(conn, sql::HAS_TOTP, [key], |(has,): (bool,)| Ok(has)))
+            .await?;
+        Ok(found == [true])
     }
 
     /// A user's TOTP secret, opened, and the last step taken; `None` when
@@ -795,13 +822,14 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::Invalid`] for two equal hashes, [`DbError::NotFound`] for
-    /// an unknown user, and the errors of writing.
+    /// an unknown user, [`DbError::SudoEnded`] for a
+    /// `keep` no longer in sudo mode, and the errors of writing.
     pub async fn set_recovery_codes(
         &self,
         actor: &Actor,
         id: UserId,
         hashes: &[RecoveryHash; RECOVERY_CODE_COUNT],
-        keep: Option<SessionId>,
+        keep: Option<Keep>,
     ) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         let hashes: Vec<[u8; 32]> = hashes.iter().map(|hash| *hash.as_bytes()).collect();
