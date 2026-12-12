@@ -8,6 +8,7 @@
 
 mod account;
 mod session;
+mod users;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,6 +25,7 @@ use axum::routing::{delete, get, post, put};
 use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, ErrorBody, ErrorCode, HEALTH_PATH,
     Health, JSON, PASSWORD_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
     VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
@@ -141,6 +143,11 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
                 .delete(account::remove_totp),
         )
         .route(RECOVERY_CODES_PATH, post(account::new_recovery_codes))
+        .route(USERS_PATH, get(users::list).post(users::create))
+        .route(USER_PATH, delete(users::delete))
+        .route(USER_PASSWORD_PATH, put(users::reset_password))
+        .route(USER_SECOND_FACTOR_PATH, delete(users::reset_second_factor))
+        .route(USER_SESSIONS_PATH, delete(users::revoke_sessions))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(app)
@@ -452,7 +459,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 13);
+        assert_eq!(seen, 19);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

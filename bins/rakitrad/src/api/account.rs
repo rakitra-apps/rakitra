@@ -275,7 +275,7 @@ fn recovery_codes(codes: &[RecoveryCode]) -> Response {
 }
 
 /// The answer to a change that did not go through.
-fn refused(error: AccountError) -> Response {
+pub(super) fn refused(error: AccountError) -> Response {
     match error {
         AccountError::PasswordTooShort => failure(ErrorCode::PasswordTooShort),
         AccountError::PasswordTooLong => failure(ErrorCode::PasswordTooLong),

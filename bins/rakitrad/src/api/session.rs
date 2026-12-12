@@ -239,20 +239,24 @@ fn not_signed_in(error: SignInError) -> Response {
     }
 }
 
-/// A session as the API shows it.
+/// A user, as the API shows them.
+pub(super) fn user_info(user: &rakitra_db::User) -> UserInfo {
+    UserInfo {
+        id: user.id.to_string(),
+        username: user.username.as_str().to_owned(),
+        role: match user.role {
+            rakitra_db::Role::Owner => Role::Owner,
+            // Not sendable: the answer becomes an internal error.
+            _ => Role::Unknown,
+        },
+    }
+}
+
+/// `session`, as the API shows it.
 pub(super) fn info(session: &Session) -> SessionInfo {
-    let user = &session.user;
     SessionInfo {
         id: session.id.to_string(),
-        user: UserInfo {
-            id: user.id.to_string(),
-            username: user.username.as_str().to_owned(),
-            role: match user.role {
-                rakitra_db::Role::Owner => Role::Owner,
-                // Not sendable: the answer becomes an internal error.
-                _ => Role::Unknown,
-            },
-        },
+        user: user_info(&session.user),
         created_at_unix_ms: session.created_at_unix_ms,
         last_seen_at_unix_ms: session.last_seen_at_unix_ms,
         expires_at_unix_ms: session.expires_at_unix_ms,

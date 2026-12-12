@@ -384,14 +384,8 @@ mod tests {
     }
 
     async fn caller(f: &Fixture, uid: u32, headers: &HeaderMap) -> Result<Caller, AuthError> {
-        Caller::of(
-            &f.db,
-            Peer::new(uid),
-            &Method::POST,
-            headers,
-            &(Arc::new(|| NOW + 1) as Clock),
-        )
-        .await
+        let clock: Clock = Arc::new(|| NOW + 1);
+        Caller::of(&f.db, Peer::new(uid), &Method::POST, headers, &clock).await
     }
 
     #[tokio::test]
