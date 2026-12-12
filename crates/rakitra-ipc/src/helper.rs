@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use rakitra_core::{AppName, AppPort, CommandArg, CpuQuota, MemorySize, ReleaseId, ReleasePath};
 use serde::{Deserialize, Serialize};
 
 use crate::Limits;
@@ -19,6 +20,12 @@ pub const HELPER_MAX_FRAME_LEN: usize = 64 * 1024;
 
 /// How long one frame on the helper link may take.
 pub const HELPER_FRAME_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long `rakitrad` waits for the helper's answer to one request. The
+/// longest request runs two system programs one after the other, such as
+/// `systemctl disable --now` and then `systemctl daemon-reload`, each
+/// bounded at 60 seconds by the helper, plus some file work.
+pub const HELPER_ANSWER_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// The limits of the helper link.
 ///
@@ -33,7 +40,34 @@ pub fn helper_limits() -> Limits {
     }
 }
 
+/// The limits for reading the helper's answer: the waiting for its first
+/// byte is part of a frame's time, and the helper answers only once the
+/// request is carried out ([`HELPER_ANSWER_TIMEOUT`]). `rakitrad`'s helper
+/// client (step 3.2) reads every answer with these, never with
+/// [`helper_limits`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn helper_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, HELPER_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// The most arguments an app's start command may have.
+pub const MAX_UNIT_ARGS: usize = 64;
+
+/// The largest env file the helper installs: 2 MiB, about what the kernel
+/// lets a process start with in arguments and environment together.
+pub const MAX_ENV_FILE_LEN: u64 = 2 * 1024 * 1024;
+
 /// What `rakitrad` may ask the helper to do.
+///
+/// The requests that change the system name an app, and the helper builds
+/// every path, user name and unit name from it (ADR 0010).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum HelperRequest {
@@ -41,6 +75,133 @@ pub enum HelperRequest {
     Ping,
     /// Asks which build of the helper is running.
     Version,
+    /// Creates the system user `rk-<app>` the app runs as.
+    CreateAppUser {
+        /// The app.
+        app: AppName,
+    },
+    /// Deletes the user `rk-<app>`, if Rakitra created it.
+    DeleteAppUser {
+        /// The app.
+        app: AppName,
+    },
+    /// Writes the systemd unit of one instance of an app and reloads systemd.
+    WriteUnit {
+        /// What the unit runs.
+        spec: UnitSpec,
+    },
+    /// Stops one instance of an app and removes its unit.
+    RemoveUnit {
+        /// The app.
+        app: AppName,
+        /// The port that tells its instances apart.
+        port: AppPort,
+    },
+    /// Starts, stops or restarts one instance of an app.
+    Service {
+        /// The app.
+        app: AppName,
+        /// The port that tells its instances apart.
+        port: AppPort,
+        /// What to do.
+        action: ServiceAction,
+    },
+    /// Copies the app's env file from `rakitrad`'s staging directory into
+    /// the directory only root reads.
+    InstallEnvFile {
+        /// The app.
+        app: AppName,
+    },
+    /// Removes the app's persistent data and its env file, once it has no
+    /// unit left.
+    RemoveAppData {
+        /// The app.
+        app: AppName,
+    },
+}
+
+/// What one instance of an app runs, as the helper writes it into a unit.
+///
+/// Everything else in the unit, such as the user, the sandbox and the
+/// paths, is fixed by the helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitSpec {
+    /// The app.
+    pub app: AppName,
+    /// The port the instance listens on, which also names its unit.
+    pub port: AppPort,
+    /// The release it runs, which is also its working directory.
+    pub release: ReleaseId,
+    /// The program to start.
+    pub program: Program,
+    /// The program's arguments, passed as they are, without a shell.
+    pub args: UnitArgs,
+    /// The memory limit, or none of its own.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub memory: Option<MemorySize>,
+    /// The CPU limit, or none of its own.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub cpu: Option<CpuQuota>,
+}
+
+/// Where the program an instance starts lives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Program {
+    /// A file inside the release, such as `bin/server`.
+    Release(ReleasePath),
+    /// A file inside the toolchains directory, such as `node@22/bin/node`.
+    Toolchain(ReleasePath),
+}
+
+/// The arguments of a start command: at most [`MAX_UNIT_ARGS`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct UnitArgs(Vec<CommandArg>);
+
+impl UnitArgs {
+    /// The arguments, in order.
+    #[must_use]
+    pub fn as_slice(&self) -> &[CommandArg] {
+        &self.0
+    }
+}
+
+/// More than [`MAX_UNIT_ARGS`] arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a start command has at most 64 arguments")]
+pub struct TooManyArgs;
+
+impl TryFrom<Vec<CommandArg>> for UnitArgs {
+    type Error = TooManyArgs;
+
+    fn try_from(args: Vec<CommandArg>) -> Result<Self, Self::Error> {
+        if args.len() > MAX_UNIT_ARGS {
+            return Err(TooManyArgs);
+        }
+        Ok(Self(args))
+    }
+}
+
+impl<'de> Deserialize<'de> for UnitArgs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The frame limit bounds the list before it is counted.
+        let args = Vec::<CommandArg>::deserialize(deserializer)?;
+        Self::try_from(args).map_err(serde::de::Error::custom)
+    }
+}
+
+/// What [`HelperRequest::Service`] does to an instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServiceAction {
+    /// Starts it, if it is not running.
+    Start,
+    /// Stops it, if it is running.
+    Stop,
+    /// Stops it if it is running, then starts it.
+    Restart,
 }
 
 /// The helper's answer to a [`HelperRequest`].
@@ -56,6 +217,37 @@ pub enum HelperResponse {
         /// The IPC protocol version it speaks.
         protocol: u16,
     },
+    /// The request was carried out, or there was nothing left to do.
+    Done,
+    /// The request was not carried out.
+    Failed {
+        /// Why not.
+        reason: HelperFailure,
+    },
+}
+
+/// Why the helper did not carry out a request.
+///
+/// The reasons name a kind of failure, never a path or a program's output:
+/// the helper's log has the details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperFailure {
+    /// The user or file exists, but Rakitra did not make it.
+    NotRakitra,
+    /// Something still uses it: a process of the user, or a unit of the app.
+    InUse,
+    /// The staged env file is missing, or is not a regular file owned by
+    /// `rakitrad` with one link.
+    StagingRefused,
+    /// The staged env file is larger than [`MAX_ENV_FILE_LEN`].
+    TooLarge,
+    /// A system program, such as `useradd` or `systemctl`, failed.
+    CommandFailed,
+    /// A system program did not finish in time.
+    TimedOut,
+    /// Reading or writing a file failed.
+    Io,
 }
 
 #[cfg(test)]
@@ -75,10 +267,81 @@ mod tests {
     }
 
     #[test]
+    fn answers_are_awaited_for_150_seconds() {
+        let limits = helper_answer_limits();
+
+        assert_eq!(limits.max_len(), 65_536);
+        assert_eq!(limits.timeout(), Duration::from_secs(150));
+    }
+
+    fn app() -> AppName {
+        "web".parse().unwrap()
+    }
+
+    fn port() -> AppPort {
+        "20001".parse().unwrap()
+    }
+
+    const RELEASE: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
+
+    fn spec() -> UnitSpec {
+        UnitSpec {
+            app: app(),
+            port: port(),
+            release: RELEASE.parse().unwrap(),
+            program: Program::Toolchain("node@22/bin/node".parse().unwrap()),
+            args: vec!["server.js".parse().unwrap()].try_into().unwrap(),
+            memory: Some("256M".parse().unwrap()),
+            cpu: None,
+        }
+    }
+
+    fn spec_json() -> String {
+        format!(
+            r#"{{"app":"web","port":20001,"release":"{RELEASE}","program":{{"toolchain":"node@22/bin/node"}},"args":["server.js"],"memory":"256M","cpu":null}}"#
+        )
+    }
+
+    #[test]
     fn requests_have_the_documented_json_form() {
         let cases = [
-            (HelperRequest::Ping, r#""ping""#),
-            (HelperRequest::Version, r#""version""#),
+            (HelperRequest::Ping, r#""ping""#.to_owned()),
+            (HelperRequest::Version, r#""version""#.to_owned()),
+            (
+                HelperRequest::CreateAppUser { app: app() },
+                r#"{"create_app_user":{"app":"web"}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::DeleteAppUser { app: app() },
+                r#"{"delete_app_user":{"app":"web"}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::WriteUnit { spec: spec() },
+                format!(r#"{{"write_unit":{{"spec":{}}}}}"#, spec_json()),
+            ),
+            (
+                HelperRequest::RemoveUnit {
+                    app: app(),
+                    port: port(),
+                },
+                r#"{"remove_unit":{"app":"web","port":20001}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::Service {
+                    app: app(),
+                    port: port(),
+                    action: ServiceAction::Restart,
+                },
+                r#"{"service":{"app":"web","port":20001,"action":"restart"}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::InstallEnvFile { app: app() },
+                r#"{"install_env_file":{"app":"web"}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::RemoveAppData { app: app() },
+                r#"{"remove_app_data":{"app":"web"}}"#.to_owned(),
+            ),
         ];
         for (request, json) in cases {
             let payload = Envelope::new(RequestId::generate(), request.clone())
@@ -86,6 +349,84 @@ mod tests {
                 .unwrap();
             let text = String::from_utf8(payload).unwrap();
             assert!(text.ends_with(&format!(r#""body":{json}}}"#)), "{text}");
+            assert_eq!(
+                serde_json::from_str::<HelperRequest>(&json).unwrap(),
+                request
+            );
+        }
+    }
+
+    #[test]
+    fn every_action_and_program_kind_has_its_name() {
+        for (action, json) in [
+            (ServiceAction::Start, r#""start""#),
+            (ServiceAction::Stop, r#""stop""#),
+            (ServiceAction::Restart, r#""restart""#),
+        ] {
+            assert_eq!(serde_json::to_string(&action).unwrap(), json);
+            assert_eq!(serde_json::from_str::<ServiceAction>(json).unwrap(), action);
+        }
+        let release = Program::Release("bin/server".parse().unwrap());
+        assert_eq!(
+            serde_json::to_string(&release).unwrap(),
+            r#"{"release":"bin/server"}"#
+        );
+    }
+
+    #[test]
+    fn a_unit_spec_takes_up_to_64_arguments() {
+        let arg: CommandArg = "a".parse().unwrap();
+        let most = UnitArgs::try_from(vec![arg.clone(); MAX_UNIT_ARGS]).unwrap();
+        assert_eq!(most.as_slice().len(), 64);
+        assert_eq!(
+            UnitArgs::try_from(vec![arg; MAX_UNIT_ARGS + 1]),
+            Err(TooManyArgs)
+        );
+        let none: &[CommandArg] = &[];
+        assert_eq!(UnitArgs::default().as_slice(), none);
+
+        let json = |count: usize| {
+            let args = vec![r#""a""#; count].join(",");
+            spec_json().replace(r#"["server.js"]"#, &format!("[{args}]"))
+        };
+        assert!(serde_json::from_str::<UnitSpec>(&json(0)).is_ok());
+        assert!(serde_json::from_str::<UnitSpec>(&json(64)).is_ok());
+        let error = serde_json::from_str::<UnitSpec>(&json(65)).unwrap_err();
+        assert!(
+            error.to_string().contains("at most 64 arguments"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_unit_spec_refuses_what_its_types_refuse() {
+        let good = spec_json();
+        let cases = [
+            // The limits must be written, even when there is none.
+            good.replace(r#","cpu":null"#, ""),
+            good.replace(r#","memory":"256M""#, ""),
+            good.replace(r#""app":"web""#, r#""app":"Web""#),
+            good.replace(r#""app":"web""#, r#""app":"web--1""#),
+            good.replace("20001", "8080"),
+            good.replace("20001", r#""20001""#),
+            good.replace(RELEASE, "latest"),
+            good.replace("node@22/bin/node", "/usr/bin/node"),
+            good.replace("node@22/bin/node", "../bin/sh"),
+            good.replace(r#"{"toolchain""#, r#"{"system""#),
+            good.replace(
+                r#""server.js""#,
+                r#""a
+b""#,
+            ),
+            good.replace(r#""server.js""#, r#""""#),
+            good.replace(r#""256M""#, r#""256MB""#),
+            good.replace(r#""cpu":null"#, r#""cpu":"0%""#),
+            good.replace(r#""cpu":null"#, r#""cpu":null,"user":"root""#),
+            good.replace(r#""args":["server.js"]"#, r#""args":"server.js""#),
+        ];
+        for json in cases {
+            let result = serde_json::from_str::<UnitSpec>(&json);
+            assert!(result.is_err(), "{json} was accepted as {result:?}");
         }
     }
 
@@ -94,9 +435,13 @@ mod tests {
         let id = RequestId::generate();
         for response in [
             HelperResponse::Pong,
+            HelperResponse::Done,
+            HelperResponse::Failed {
+                reason: HelperFailure::InUse,
+            },
             HelperResponse::Version {
                 version: "0.1.0".to_owned(),
-                protocol: 1,
+                protocol: 2,
             },
         ] {
             let envelope = Envelope::new(id, response);
@@ -109,13 +454,43 @@ mod tests {
     fn version_response_json_is_explicit() {
         let response = HelperResponse::Version {
             version: "0.1.0".to_owned(),
-            protocol: 1,
+            protocol: 2,
         };
 
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
-            r#"{"version":{"version":"0.1.0","protocol":1}}"#
+            r#"{"version":{"version":"0.1.0","protocol":2}}"#
         );
+    }
+
+    #[test]
+    fn failures_have_the_documented_json_form() {
+        for (reason, name) in [
+            (HelperFailure::NotRakitra, "not_rakitra"),
+            (HelperFailure::InUse, "in_use"),
+            (HelperFailure::StagingRefused, "staging_refused"),
+            (HelperFailure::TooLarge, "too_large"),
+            (HelperFailure::CommandFailed, "command_failed"),
+            (HelperFailure::TimedOut, "timed_out"),
+            (HelperFailure::Io, "io"),
+        ] {
+            let response = HelperResponse::Failed { reason };
+            let json = format!(r#"{{"failed":{{"reason":"{name}"}}}}"#);
+            assert_eq!(serde_json::to_string(&response).unwrap(), json);
+            assert_eq!(
+                serde_json::from_str::<HelperResponse>(&json).unwrap(),
+                response
+            );
+        }
+        assert_eq!(
+            serde_json::to_string(&HelperResponse::Done).unwrap(),
+            r#""done""#
+        );
+    }
+
+    #[test]
+    fn the_env_file_limit_is_2_mib() {
+        assert_eq!(MAX_ENV_FILE_LEN, 2_097_152);
     }
 
     #[test]
@@ -127,6 +502,19 @@ mod tests {
             r#"{"version":{"verbose":true}}"#,
             r#"["ping"]"#,
             "null",
+            r#"{"run":{"command":"id"}}"#,
+            r#"{"create_app_user":{"app":"web","uid":0}}"#,
+            r#"{"create_app_user":{"user":"root"}}"#,
+            r#"{"create_app_user":{}}"#,
+            r#""create_app_user""#,
+            r#"{"remove_unit":{"app":"web"}}"#,
+            r#"{"remove_unit":{"app":"web","port":19999}}"#,
+            r#"{"service":{"app":"web","port":20001,"action":"enable"}}"#,
+            r#"{"service":{"app":"web","port":20001,"action":"Start"}}"#,
+            r#"{"install_env_file":{"app":"web","staging":"/etc/shadow"}}"#,
+            r#"{"remove_app_data":{"app":"../etc"}}"#,
+            r#"{"write_unit":{"spec":null}}"#,
+            r#"{"write_unit":{"unit":"[Service]\nUser=root"}}"#,
         ];
         for body in cases {
             let result = serde_json::from_str::<HelperRequest>(body);
@@ -148,7 +536,7 @@ mod tests {
     fn version_response_requires_both_fields() {
         for json in [
             r#"{"version":{"version":"0.1.0"}}"#,
-            r#"{"version":{"protocol":1}}"#,
+            r#"{"version":{"protocol":2}}"#,
         ] {
             assert!(
                 serde_json::from_str::<HelperResponse>(json).is_err(),

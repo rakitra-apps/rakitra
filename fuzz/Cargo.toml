@@ -20,6 +20,8 @@ rakitra-auth = { path = "../crates/rakitra-auth" }
 rakitra-core = { path = "../crates/rakitra-core" }
 rakitra-crypto = { path = "../crates/rakitra-crypto" }
 rakitra-db = { path = "../crates/rakitra-db" }
+# Its hidden entry points, built only for fuzzing (ADR 0005, ADR 0010).
+rakitra-helper = { path = "../bins/rakitra-helper", features = ["fuzzing"] }
 rakitra-ipc = { path = "../crates/rakitra-ipc" }
 rakitra-testkit = { path = "../crates/rakitra-testkit" }
 secrecy = { version = "0.10", default-features = false }
@@ -47,6 +49,13 @@ bench = false
 [[bin]]
 name = "helper_request"
 path = "fuzz_targets/helper_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "helper_unit"
+path = "fuzz_targets/helper_unit.rs"
 test = false
 doc = false
 bench = false

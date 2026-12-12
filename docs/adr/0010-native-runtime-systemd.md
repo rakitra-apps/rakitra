@@ -127,3 +127,21 @@ Program harus berupa path absolut yang sudah dinormalisasi, berada di bawah dire
   - Fuzz target baru untuk setiap request helper dan untuk render unit.
   - Test anggaran helper diperluas dengan request baru.
   - Test sistem di VM untuk user, unit, dan service.
+
+## Amandemen 3.1
+
+Perjelasan saat implementasi, tanpa mengubah keputusan:
+
+- `install_env_file` hanya membawa `{ app }`. Direktori staging tidak dikirim `rakitrad`, tetapi diberikan ke helper lewat `--env-staging-dir` oleh unit service yang ditulis installer (default `/var/lib/rakitra/env-staging`). Dengan begitu, sesuai aturan di atas, tidak ada path yang diterima utuh dari `rakitrad`. Pemeriksaan kepemilikan file tetap berlaku.
+- Flag `O_NOFOLLOW` dan `O_NONBLOCK` diambil dari crate `libc`, yang ditambahkan sebagai dependensi langsung helper. Persetujuan owner: 2026-12-12. Crate ini sudah ada di dependency tree lewat `tokio`, dan hanya konstantanya yang dipakai.
+- Start mengaktifkan unit (`systemctl enable --now`) agar app hidup lagi setelah reboot. Stop menonaktifkannya (`disable --now`), sedangkan restart hanya `restart`. Unit memuat `[Install] WantedBy=multi-user.target`, `TasksMax=512`, `TimeoutStopSec=30`, dan `UMask=0077`.
+- `remove_unit` untuk unit yang tidak ada dianggap selesai tanpa memanggil `systemctl`. Unit yang gagal dihentikan tidak dihapus.
+- Program milik helper dijalankan dengan batas waktu 60 detik. `userdel` yang keluar dengan kode 8 (user masih punya proses) dijawab `in_use`.
+- `remove_unit` untuk unit yang filenya sudah tidak ada tetap menjalankan `disable --now` dan `daemon-reload`, karena percobaan sebelumnya mungkin sudah menghapus file lalu gagal me-reload. Kegagalan `disable` di jalur ini hanya dicatat di log, karena berarti systemd sudah tidak mengenal unit itu.
+- Helper baru menjawab setelah request selesai dikerjakan. Request terpanjang menjalankan dua program berturut-turut, jadi `rakitrad` menunggu jawaban sampai 150 detik (`HELPER_ANSWER_TIMEOUT`, dibaca dengan `helper_answer_limits()`). Saat berhenti, helper juga menunggu request yang sedang berjalan selama 150 detik, sehingga unit service helper yang ditulis installer (M6) harus memakai `TimeoutStopSec=` lebih dari itu.
+- File sementara untuk unit dan env file diberi nomor unik per penulisan, sehingga dua penulisan bersamaan masing-masing mengganti file secara utuh. Yang terakhir menang, dan tidak ada file yang terpotong. `useradd` yang keluar dengan kode 9 (nama sudah dipakai) dicek ulang di `/etc/passwd`: user bertanda Rakitra berarti selesai, dan user tanpa tanda itu berarti `not_rakitra`. Kegagalan `useradd` lain, termasuk yang dihentikan karena batas waktu, tetap gagal. File sementara yang tertinggal (setelah crash, atau karena gagal dihapus) dihapus saat helper start, dan sisa env file sebuah app ikut dihapus bersama datanya.
+- `/etc/passwd` dibaca sebagai byte, karena komentar user lain belum tentu UTF-8.
+- `EnvironmentFile=` wajib ada: `rakitrad` selalu memasang env file sebelum start, termasuk file kosong untuk app tanpa env var. Dengan begitu, app tidak pernah berjalan tanpa secret-nya karena salah urutan.
+- Variabel dari env file menimpa `Environment=PORT=`. `rakitrad` tidak pernah menulis `PORT` ke env file, karena `EnvVarName` menolaknya, dan port-nya sendiri tetap dikunci `SocketBindAllow=`.
+- `SocketBindAllow=` hanya membatasi port, bukan alamat. App yang listen di `0.0.0.0:<port>` belum tertahan oleh unit, sementara direktif yang membatasi alamat (`IPAddressAllow=`) juga memblokir koneksi keluar app. Menahan port 20000–29999 dari interface selain loopback menjadi tugas firewall di langkah 6.3, untuk semua profil keamanan.
+

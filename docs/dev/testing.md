@@ -74,8 +74,9 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 |---|---|
 | `ipc_envelope`, `ipc_frame` | payload dan aliran frame IPC |
 | `helper_request` | request ke `rakitra-helper` (hanya allowlist yang lolos) |
-| `core_id` | semua ID domain (`RequestId`, `AuditEventId`, `ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`, `UserId`) |
-| `core_domain` | nilai domain: nama, hostname, wildcard, domain app, port, path di dalam rilis, nama env var, memori, CPU ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)) |
+| `helper_unit` | byte apa pun sebagai spec unit: unit yang ditulis helper hanya berisi baris miliknya sendiri, dan `ExecStart=` terbaca kembali per kata persis sebagai program dan argumen yang diminta ([ADR 0010](../adr/0010-native-runtime-systemd.md)) |
+| `core_id` | semua ID domain (`RequestId`, `AuditEventId`, `ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`, `UserId`, `SessionId`, `ReleaseId`) |
+| `core_domain` | nilai domain: nama, hostname, wildcard, domain app, port, path di dalam rilis, argumen perintah start, nama env var, memori, CPU ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)) |
 | `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
 | `api_answer` | jawaban API, seperti dibaca client |
 | `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |

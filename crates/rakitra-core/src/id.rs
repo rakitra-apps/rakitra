@@ -170,6 +170,11 @@ define_id! {
     SessionId
 }
 
+define_id! {
+    /// Identifies a release: one build of an app, kept in its own directory.
+    ReleaseId
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -237,6 +242,7 @@ mod tests {
         check::<DomainId>("DomainId");
         check::<UserId>("UserId");
         check::<SessionId>("SessionId");
+        check::<ReleaseId>("ReleaseId");
         // Each kind is its own type; generating one of each also works.
         let ids = [
             ServerId::generate().to_string(),

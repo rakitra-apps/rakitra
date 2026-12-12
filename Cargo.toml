@@ -65,6 +65,10 @@ tracing-subscriber = { version = "0.3.20", default-features = false, features = 
 # reason thiserror is held below), and utoipa 6 does not build without it.
 utoipa = { version = "5.5", default-features = false, features = ["macros"] }
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
+# Open flags for rakitra-helper (O_NOFOLLOW, O_NONBLOCK), whose values differ
+# by architecture. Constants only; already in the graph through tokio.
+# Approved by the owner 2026-12-12 (ADR 0010).
+libc = { version = "0.2", default-features = false }
 
 # Dev-only
 proptest = { version = "1.12", default-features = false, features = ["std"] }

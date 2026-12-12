@@ -125,7 +125,7 @@ Pengecekan otorisasi terjadi di lapisan service (`rakitrad::access`), bukan hany
 - Master key (32 byte acak) diberikan ke `rakitrad` sebagai systemd credential (`LoadCredentialEncrypted`): at-rest terenkripsi ke TPM2 kalau ada, atau ke host key milik root, dan user `rakitrad` tidak bisa membaca sumbernya di disk. Key per tujuan diturunkan dengan HKDF-SHA256. Setiap ciphertext menyimpan id key-nya, sehingga key bisa dirotasi tanpa membuat nilai lama tak terbaca. Cara memuat key di OpenRC diputuskan di M9.
 - Batas perlindungannya: file database dan salinannya yang bocor tanpa key tetap aman, tetapi eksekusi kode di dalam `rakitrad` dan root di server bisa membaca secret, karena `rakitrad` memegang key di memori. Kehilangan key berarti secret hilang, jadi salinan key disimpan terpisah dari backup database.
 - Secrets tidak pernah ditampilkan ulang secara utuh di UI tanpa re-auth.
-- Secret disuntikkan ke aplikasi native lewat `LoadCredential`/env file 0600 milik user app, bukan lewat argumen command line.
+- Secret disuntikkan ke aplikasi native lewat env file `/etc/rakitra/env/<app>.env` milik root dengan mode `0600`, yang dibaca systemd sebelum proses app berjalan, bukan lewat argumen command line. App sendiri tidak bisa membaca atau mengubah file itu. Helper yang memasangnya, karena systemd membaca file itu sebagai root dan path milik `rakitrad` bisa diganti symlink ke file root ([ADR 0010](adr/0010-native-runtime-systemd.md)).
 - Di dalam kode, secret selalu dibungkus `secrecy::SecretString` agar tidak bisa ter-log atau ter-`Debug` secara tidak sengaja.
 
 ### Memuat master key

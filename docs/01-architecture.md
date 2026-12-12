@@ -55,6 +55,9 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
     - Helper berjalan sebagai root dan mengubah grup serta mode, jadi jalurnya harus aman. `--socket-dir` harus path absolut tanpa `.` atau `..`. Setiap direktori di atasnya harus direktori sungguhan (bukan symlink), milik root (atau helper), dan tidak bisa ditulis grup/user lain kecuali ber-sticky bit. Itulah sebabnya `/run/rakitra` milik root.
     - Grup dan mode direktori diubah lewat handle yang sudah dicek sama dengan direktori yang diperiksa.
     - File `helper.lock` (`0600`) di direktori itu mencegah helper kedua mengambil alih socket helper yang masih hidup. Saat berhenti, helper hanya menghapus socket yang dibuatnya sendiri.
+    - Allowlist-nya ada di `rakitra_ipc::helper` ([ADR 0010](adr/0010-native-runtime-systemd.md)): membuat dan menghapus user `rk-<app>`, menulis dan menghapus unit systemd, start/stop/restart instance, memasang env file, dan menghapus data app. Path, nama user, dan nama unit dibentuk helper dari nama app dan port yang sudah bertipe. `useradd`, `userdel`, dan `systemctl` dijalankan dengan path absolut, tanpa shell, dengan environment kosong, tanpa output, dan dengan batas waktu 60 detik.
+    - Env file di-stage `rakitrad` di direktori yang diberikan lewat `--env-staging-dir` (default `/var/lib/rakitra/env-staging`), lalu disalin helper ke `/etc/rakitra/env`. Helper membukanya tanpa mengikuti symlink dan tanpa memblokir, lalu menolak yang bukan file biasa milik `rakitrad` dengan satu link, atau yang lebih besar dari 2 MiB.
+    - Status service tidak lewat helper: membacanya tidak butuh root.
   - `/run/rakitra/proxy/proxy.sock`: `rakitrad` mendorong konfigurasi ke proxy. Direktorinya milik user proxy, dengan grup `rakitrad`.
 - **API publik**: REST/JSON (axum) + SSE/WebSocket untuk log & event realtime. Skema OpenAPI digenerate dari kode Rust (utoipa); client TypeScript untuk Svelte dan client Rust untuk CLI digenerate dari skema yang sama.
 - **Helper protocol**: request bertipe ketat (enum Rust, serde, `deny_unknown_fields`), bukan perintah shell bebas. Contoh: `WriteUnit { app_id, spec }`, `ApplyFirewall { profile }`, `AddWgPeer { pubkey, ip, ttl }`.
@@ -128,6 +131,6 @@ rakitra/
 └── referensi/                # PDF desain
 ```
 
-**Crate utama**: `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (SQLite bundled, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `zbus` (systemd D-Bus), `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
+**Crate utama**: `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (SQLite bundled, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
 
 Setiap dependensi baru harus lolos aturan di [dev/coding-standards](dev/coding-standards.md#dependensi).

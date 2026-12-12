@@ -9,21 +9,41 @@
 
 use std::ffi::OsString;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Arg, ArgMatches, Command, value_parser};
 use tokio::signal::unix::{SignalKind, signal};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
+mod env_file;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzzing;
+mod runner;
 mod server;
 mod socket;
+mod system;
+mod unit;
+mod users;
 
+// The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
+// a release build has them off and stops here.
+#[cfg(all(feature = "fuzzing", not(debug_assertions)))]
+compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
+
+use runner::ProcessRunner;
 use socket::SocketDir;
+use system::{Paths, System};
 
 /// Where the socket directory lives unless `--socket-dir` says otherwise.
 const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/helper";
+
+/// Where `rakitrad` stages env files unless `--env-staging-dir` says
+/// otherwise: inside its data directory.
+const DEFAULT_ENV_STAGING_DIR: &str = "/var/lib/rakitra/env-staging";
 
 /// Connections served at once; more are closed straight away.
 const MAX_CONNECTIONS: usize = 8;
@@ -45,6 +65,8 @@ struct Config {
     allowed_uid: u32,
     /// The group of `rakitrad`, which may enter the socket directory.
     allowed_gid: u32,
+    /// Where `rakitrad` stages env files for the helper to install.
+    env_staging_dir: PathBuf,
 }
 
 fn command() -> Command {
@@ -75,6 +97,16 @@ fn command() -> Command {
                 .default_value(DEFAULT_SOCKET_DIR)
                 .value_parser(|text: &str| SocketDir::new(Path::new(text))),
         )
+        .arg(
+            Arg::new("env-staging-dir")
+                .long("env-staging-dir")
+                .value_name("DIR")
+                .help("where rakitrad stages env files: absolute, without . or ..")
+                .default_value(DEFAULT_ENV_STAGING_DIR)
+                .value_parser(|text: &str| {
+                    SocketDir::new(Path::new(text)).map(|dir| dir.as_path().to_owned())
+                }),
+        )
 }
 
 /// Reads the settings from command-line arguments (without the program name).
@@ -97,11 +129,13 @@ fn config_from(matches: &ArgMatches) -> Config {
     let uid = matches.get_one::<u32>("allowed-uid").copied();
     let gid = matches.get_one::<u32>("allowed-gid").copied();
     let dir = matches.get_one::<SocketDir>("socket-dir").cloned();
-    // clap guarantees all three: two are required, one has a default.
+    let staging = matches.get_one::<PathBuf>("env-staging-dir").cloned();
+    // clap guarantees all four: two are required, two have a default.
     Config {
         socket_dir: dir.unwrap_or_default(),
         allowed_uid: uid.unwrap_or(u32::MAX),
         allowed_gid: gid.unwrap_or(u32::MAX),
+        env_staging_dir: staging.unwrap_or_default(),
     }
 }
 
@@ -145,7 +179,16 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         max_connections: MAX_CONNECTIONS,
         drain_timeout: server::DRAIN_TIMEOUT,
     };
-    server::serve(bound.listener(), settings, shutdown).await;
+    let system = Arc::new(System {
+        paths: Paths::system(config.env_staging_dir.clone()),
+        rakitrad_uid: config.allowed_uid,
+        runner: ProcessRunner::default(),
+    });
+    if let Err(failure) = system.tidy().await {
+        // Leftovers are hidden files; serving matters more than them.
+        warn!(detail = %failure.detail, "removing leftover temporary files failed");
+    }
+    server::serve(bound.listener(), settings, system, shutdown).await;
     bound.close()?;
     info!("rakitra-helper stopped");
     Ok(())
@@ -212,9 +255,40 @@ mod tests {
             Config {
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/helper")).unwrap(),
                 allowed_uid: 998,
-                allowed_gid: 997
+                allowed_gid: 997,
+                env_staging_dir: PathBuf::from("/var/lib/rakitra/env-staging"),
             }
         );
+    }
+
+    #[test]
+    fn env_staging_dir_can_be_changed_and_is_cleaned() {
+        let config = parse_args(args(&[
+            "--allowed-uid",
+            "1",
+            "--allowed-gid",
+            "2",
+            "--env-staging-dir",
+            "/srv//staging/",
+        ]))
+        .unwrap();
+
+        assert_eq!(config.env_staging_dir, Path::new("/srv/staging"));
+    }
+
+    #[test]
+    fn env_staging_dir_must_be_absolute_and_clean() {
+        for dir in ["staging", "/srv/../etc", "/", ""] {
+            let result = parse_args(args(&[
+                "--allowed-uid",
+                "1",
+                "--allowed-gid",
+                "2",
+                "--env-staging-dir",
+                dir,
+            ]));
+            assert!(result.is_err(), "{dir:?} was accepted");
+        }
     }
 
     #[test]
@@ -342,6 +416,7 @@ mod tests {
             socket_dir: SocketDir::new(&parent.path().join("helper")).unwrap(),
             allowed_uid: parent.uid(),
             allowed_gid: parent.gid(),
+            env_staging_dir: parent.path().join("staging"),
         };
         (parent, config)
     }

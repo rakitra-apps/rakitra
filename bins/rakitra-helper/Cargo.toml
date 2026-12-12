@@ -11,13 +11,19 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+libc.workspace = true
+rakitra-core.workspace = true
 rakitra-ipc.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[features]
+# Hidden entry points for the fuzz targets in fuzz/. Never in a release build:
+# lib.rs refuses to compile it without debug assertions.
+fuzzing = []
+
 [dev-dependencies]
-rakitra-core.workspace = true
 rakitra-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

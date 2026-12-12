@@ -15,8 +15,18 @@ fuzz_target!(|data: &[u8]| {
     let Ok(request) = Envelope::<HelperRequest>::from_payload(data) else {
         return;
     };
+    // Every variant is named, so a new request fails to build here until
+    // this target is looked at again.
     match request.body() {
-        HelperRequest::Ping | HelperRequest::Version => {}
+        HelperRequest::Ping
+        | HelperRequest::Version
+        | HelperRequest::CreateAppUser { .. }
+        | HelperRequest::DeleteAppUser { .. }
+        | HelperRequest::WriteUnit { .. }
+        | HelperRequest::RemoveUnit { .. }
+        | HelperRequest::Service { .. }
+        | HelperRequest::InstallEnvFile { .. }
+        | HelperRequest::RemoveAppData { .. } => {}
     }
     let payload = request
         .to_payload(helper_limits())

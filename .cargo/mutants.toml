@@ -1,0 +1,9 @@
+# cargo-mutants settings (docs/dev/testing.md#mutation-testing).
+#
+# Only mutants that cannot be told apart by behaviour are excluded here,
+# each with its reason.
+exclude_re = [
+    # O_NOFOLLOW and O_NONBLOCK share no bit, so `|` and `^` give the same
+    # flags. (`&` gives 0 and is caught by the symlink test.)
+    'bins/rakitra-helper/src/env_file\.rs:.*replace \| with \^ in open_staged',
+]

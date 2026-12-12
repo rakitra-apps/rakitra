@@ -92,10 +92,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M3 · Runtime native systemd (single-server)
 
-- [ ] **3.1** 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart/status service, tulis env file `0600`. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru.
-- [ ] **3.2** 📝 📦 Crate `rakitra-runtime`: trait `ServiceManager` + implementasi systemd. Unit digenerate dengan semua direktif hardening di [02-runtime](../02-runtime.md#native-systemd-atau-openrc), `MemoryMax`/`CPUQuota`/`TasksMax`, `SocketBindAllow`. ADR: kontrol systemd lewat D-Bus (`zbus`) atau `systemctl` tanpa shell.
-- [ ] **3.3** Layout rilis `/var/lib/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start. Termasuk migrasi tabel `deployments` dan `releases` (state machine deploy dan port per instance), serta endpoint API deployment beserta barisnya di [matriks otorisasi](../api/authorization.md) (dipindah dari 2.5).
-- [ ] **3.4** 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/var/lib/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build.
+- [ ] **3.1** 🔄 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart service, pasang env file `0600`, dan hapus data app. Status service dibaca `rakitrad` sendiri, karena tidak butuh root. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru ([ADR 0010](../adr/0010-native-runtime-systemd.md)).
+- [ ] **3.2** Crate `rakitra-runtime`: trait `RuntimeDriver` dan implementasi native yang memanggil helper untuk operasi root dan `systemctl show` untuk status. Kontrol systemd lewat `systemctl` tanpa shell, dan unit disusun helper dengan semua direktif hardening ([ADR 0010](../adr/0010-native-runtime-systemd.md)).
+- [ ] **3.3** Layout rilis `/srv/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start. Termasuk migrasi tabel `deployments` dan `releases` (state machine deploy dan port per instance), serta endpoint API deployment beserta barisnya di [matriks otorisasi](../api/authorization.md) (dipindah dari 2.5).
+- [ ] **3.4** 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/srv/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build.
 - [ ] **3.5** 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran).
 - [ ] **3.6** 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang.
 - [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `0600` milik user app; log app dari journald, bisa di-stream (SSE).
@@ -118,9 +118,9 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M6 · Installer & `rakitra setup` (Debian/Ubuntu)
 
-- [ ] **6.1** Packaging: unit systemd untuk `rakitrad`, `rakitra-helper`, `rakitra-proxy` (dengan hardening), `tmpfiles.d` untuk `/run/rakitra`, pembuatan user sistem. Workflow rilis ikut membangun `rakitra-proxy` dan `rakitra`.
+- [ ] **6.1** Packaging: unit systemd untuk `rakitrad`, `rakitra-helper` (`TimeoutStopSec=` lebih dari 150 detik, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), `rakitra-proxy` (dengan hardening), `tmpfiles.d` untuk `/run/rakitra`, pembuatan user sistem. Workflow rilis ikut membangun `rakitra-proxy` dan `rakitra`.
 - [ ] **6.2** 🔒 `install.sh` (POSIX sh, lolos shellcheck): deteksi distro & arsitektur, unduh rilis, verifikasi cosign + SHA-256 sebelum memasang, gagal tertutup bila verifikasi tidak bisa dilakukan.
-- [ ] **6.3** 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert).
+- [ ] **6.3** 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443, dan port app 20000–29999 hanya dari loopback di semua profil, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert).
 - [ ] **6.4** `rakitra setup`: wizard profil strict/standard/custom, admin pertama + TOTP, domain panel, mode panel. Bisa diulang tanpa merusak (idempoten) dan bisa non-interaktif.
 
 ## M7 · Web UI dasar
