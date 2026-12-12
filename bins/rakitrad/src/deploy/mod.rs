@@ -36,6 +36,10 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// How often its status is read while it starts.
 const POLL: Duration = Duration::from_millis(500);
 
+/// How long a cleanup that failed waits before it is tried again, unless
+/// the engine is woken sooner.
+const CLEANUP_RETRY: Duration = Duration::from_secs(60);
+
 /// How often recording a failure is tried before the app's queue is left
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
@@ -95,6 +99,14 @@ impl Driver {
         }
     }
 
+    async fn remove_app(&self, app: &AppName) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.remove_app(app).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.remove_app(app).await,
+        }
+    }
+
     async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
         match self {
             Self::Native(driver) => driver.status(app, port).await,
@@ -104,11 +116,50 @@ impl Driver {
     }
 }
 
-/// Logs a step that failed. Steps after going live, and recovery's, are
-/// done again by the next recovery, so a failure there stops nothing.
-fn log_failure<E: std::fmt::Display>(what: &str, outcome: Result<(), E>) {
-    if let Err(error) = outcome {
-        warn!(error = format!("{error:#}"), "{what} failed");
+/// Logs a step that failed, and says whether it went through. Steps after
+/// going live, and recovery's, are done again by the next recovery, so a
+/// failure there stops nothing.
+fn log_failure<E: std::fmt::Display>(what: &str, outcome: Result<(), E>) -> bool {
+    match outcome {
+        Ok(()) => true,
+        Err(error) => {
+            warn!(error = format!("{error:#}"), "{what} failed");
+            false
+        }
+    }
+}
+
+/// What the API holds of the deploy engine: a way to wake it, for a queued
+/// deployment or a deleted app to clean up after.
+#[derive(Debug, Clone)]
+pub(crate) struct Deploys {
+    wake: Arc<Notify>,
+}
+
+impl Deploys {
+    /// A handle on no engine: waking does nothing. For tests that do not
+    /// deploy.
+    pub(crate) fn detached() -> Self {
+        Self {
+            wake: Arc::new(Notify::new()),
+        }
+    }
+
+    /// A handle whose waking a test can watch.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> (Self, Arc<Notify>) {
+        let wake = Arc::new(Notify::new());
+        (
+            Self {
+                wake: Arc::clone(&wake),
+            },
+            wake,
+        )
+    }
+
+    /// Wakes the engine: a deployment was queued or an app deleted.
+    pub(crate) fn wake(&self) {
+        self.wake.notify_one();
     }
 }
 
@@ -123,6 +174,7 @@ pub(crate) struct Deployer {
     patience: Duration,
     settle: Duration,
     poll: Duration,
+    retry: Duration,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -147,18 +199,91 @@ impl Deployer {
             patience: PATIENCE,
             settle: SETTLE,
             poll: POLL,
+            retry: CLEANUP_RETRY,
         })
     }
 
-    /// Recovers, then works through the queues and waits to be woken, for
-    /// ever. Recovery runs here rather than before the API opens, because
-    /// it may wait on the helper; nothing is deployed before it is done.
+    /// The handle the API holds.
+    pub(crate) fn handle(&self) -> Deploys {
+        Deploys {
+            wake: Arc::clone(&self.wake),
+        }
+    }
+
+    /// Recovers, then cleans up after deleted apps and works through the
+    /// queues, waiting to be woken in between, for ever. Recovery runs here
+    /// rather than before the API opens, because it may wait on the helper;
+    /// nothing is deployed before it is done.
     pub(crate) async fn work(self: Arc<Self>) {
         self.recover().await;
         loop {
+            // Deployments first: a cleanup stuck on the helper must not
+            // hold them up.
             self.drain().await;
-            self.wake.notified().await;
+            if self.clean_up().await {
+                self.wake.notified().await;
+            } else {
+                // Some cleanup is left: try again after a while, or sooner
+                // when woken.
+                tokio::select! {
+                    () = self.wake.notified() => {}
+                    () = tokio::time::sleep(self.retry) => {}
+                }
+            }
         }
+    }
+
+    /// Cleans up after each deleted app still in `app_cleanups`, and frees
+    /// its name and ports once everything of it is gone; whether none is
+    /// left. One that fails stays for the next try.
+    pub(crate) async fn clean_up(&self) -> bool {
+        let names = match self.database.app_cleanups().await {
+            Ok(names) => names,
+            Err(error) => {
+                warn!(%error, "reading the apps to clean up after failed");
+                return false;
+            }
+        };
+        let mut all = true;
+        for name in names {
+            all &= self.forget(&name).await
+                && log_failure(
+                    &format!("freeing the name {name}"),
+                    self.database.finish_app_cleanup(&self.actor, &name).await,
+                );
+        }
+        all
+    }
+
+    /// Removes what runs on the server of a deleted app: units left of it,
+    /// its data, env file and user (through the helper), its directory and
+    /// its staged env file. Whether all of it went.
+    async fn forget(&self, app: &AppName) -> bool {
+        info!(%app, "cleaning up after a deleted app");
+        let mut done = match on_disk(&self.layout, Layout::units).await {
+            Ok(units) => {
+                let mut all = true;
+                for (_, port) in units.into_iter().filter(|(owner, _)| owner == app) {
+                    all &= self.remove_instance(app, port).await;
+                }
+                all
+            }
+            Err(error) => log_failure("listing units", Err::<(), _>(error)),
+        };
+        done &= log_failure(
+            &format!("removing {app}'s data and user"),
+            self.driver.remove_app(app).await,
+        );
+        let name = app.clone();
+        done &= log_failure(
+            &format!("removing {app}'s directories"),
+            on_disk(&self.layout, move |layout| {
+                layout.remove_app(&name)?;
+                layout.remove_env(&name)
+            })
+            .await,
+        );
+        done
     }
 
     /// Runs queued deployments until none can start.
@@ -372,12 +497,13 @@ impl Deployer {
         }
     }
 
-    /// Removes an instance's unit through the helper, logging a failure.
-    async fn remove_instance(&self, app: &AppName, port: AppPort) {
+    /// Removes an instance's unit through the helper, logging a failure;
+    /// whether it went.
+    async fn remove_instance(&self, app: &AppName, port: AppPort) -> bool {
         log_failure(
             &format!("removing instance {app} on port {}", port.get()),
             self.driver.remove_instance(app, port).await,
-        );
+        )
     }
 
     /// Points `current` at a release, logging a failure.
@@ -555,7 +681,9 @@ impl Deployer {
             }
             match self.stray_releases(&name, known).await {
                 Ok(strays) => self.remove_releases(&name, strays).await,
-                Err(error) => log_failure("finding stray releases", Err::<(), _>(error)),
+                Err(error) => {
+                    log_failure("finding stray releases", Err::<(), _>(error));
+                }
             }
         }
     }

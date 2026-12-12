@@ -53,6 +53,7 @@ macro_rules! body {
 mod account;
 mod app_config;
 mod audit;
+mod deployments;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod matrix;
@@ -73,12 +74,13 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DOMAINS_PATH, APP_ENV_PATH,
-    APP_ENV_VAR_PATH, APP_PATH, AUDIT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
-    ErrorBody, ErrorCode, HEALTH_PATH, Health, JSON, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH,
-    PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH,
-    TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH,
-    USERS_PATH, VERSION_PATH, VersionInfo,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
+    APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_PATH, APP_RELEASES_PATH, AUDIT_PATH,
+    DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode,
+    HEALTH_PATH, Health, JSON, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
+    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -128,6 +130,7 @@ pub(crate) use rakitra_db::Clock;
 #[derive(Clone)]
 pub(crate) struct App {
     database: Database,
+    deploys: crate::deploy::Deploys,
     keyring: Arc<Keyring>,
     throttle: Arc<Throttle>,
     enrollments: Arc<Enrollments>,
@@ -140,6 +143,7 @@ impl App {
         let throttle = Arc::new(Throttle::new(clock()));
         Self {
             database,
+            deploys: crate::deploy::Deploys::detached(),
             keyring,
             throttle,
             enrollments: Arc::default(),
@@ -164,6 +168,11 @@ impl App {
             Arc::new(keyring),
             Arc::new(crate::now_unix_ms),
         ))
+    }
+
+    /// The same state, talking to the deploy engine through `deploys`.
+    pub(crate) fn with_deploys(self, deploys: crate::deploy::Deploys) -> Self {
+        Self { deploys, ..self }
     }
 
     /// Now, in Unix milliseconds.
@@ -232,6 +241,12 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
         )
         .route(APP_ENV_PATH, get(app_config::env_vars))
         .route(AUDIT_PATH, get(audit::events))
+        .route(
+            APP_DEPLOYMENTS_PATH,
+            get(deployments::deployments).post(deployments::create),
+        )
+        .route(DEPLOYMENT_PATH, get(deployments::deployment))
+        .route(APP_RELEASES_PATH, get(deployments::releases))
         .route(
             APP_ENV_VAR_PATH,
             get(app_config::reveal_env_var)
@@ -535,7 +550,7 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
                 "ipc": 2,
-                "schema": 7,
+                "schema": 8,
             })
         );
         assert_hardened(&answer);
@@ -567,7 +582,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 41);
+        assert_eq!(seen, 45);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

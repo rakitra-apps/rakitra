@@ -212,7 +212,14 @@ pub(super) async fn delete_app(
     let caller = caller!(app, peer, &method, &headers);
     let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
-    gone(workloads::delete_app(&app.database, permit, id).await)
+    match workloads::delete_app(&app.database, permit, id).await {
+        Ok(()) => {
+            // The engine removes what ran on the server (app_cleanups).
+            app.deploys.wake();
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(error) => refused(&error),
+    }
 }
 
 /// `GET /v1/servers`.
