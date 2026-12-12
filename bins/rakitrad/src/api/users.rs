@@ -500,6 +500,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_id_that_does_not_parse_names_nobody() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let password = json!({"password": NEW_PASSWORD});
+
+        let answers = [
+            f.send(
+                "PUT",
+                &at(USER_PASSWORD_PATH, "%FF"),
+                &auth,
+                Some(&password),
+            )
+            .await,
+            f.send("DELETE", &at(USER_SECOND_FACTOR_PATH, "nope"), &auth, None)
+                .await,
+            f.send("DELETE", &at(USER_SESSIONS_PATH, "nope"), &auth, None)
+                .await,
+        ];
+
+        for answer in answers {
+            assert_error(&answer, ErrorCode::NotFound);
+        }
+        assert_eq!(f.current(&auth).await.status, 200);
+    }
+
+    #[tokio::test]
     async fn deleting_oneself_drops_ones_cookie() {
         let f = fixture().await;
         let signed = f.signed_in("cookie").await;
