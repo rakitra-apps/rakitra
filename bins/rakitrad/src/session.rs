@@ -30,6 +30,10 @@ pub const ABSOLUTE_TIMEOUT_MS: i64 = 12 * 60 * 60 * 1000;
 /// re-authenticating: 10 minutes.
 pub const SUDO_WINDOW_MS: i64 = 10 * 60 * 1000;
 
+// Sudo mode must end before a session can idle out: a change of
+// credentials checks only sudo mode when it is written (`rakitra_db::Keep`).
+const _: () = assert!(SUDO_WINDOW_MS < IDLE_TIMEOUT_MS);
+
 /// The session cookie's name. `__Host-` makes the browser keep it only
 /// when it was set over HTTPS, for `/`, and without a `Domain`.
 pub use rakitra_api::SESSION_COOKIE;

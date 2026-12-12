@@ -1046,11 +1046,24 @@ async fn a_second_factor_reset_removes_both_and_every_session() {
     // Signed in before enrolling, which keeps that one session.
     let proof = crate::SignInProof::Password;
     let actor = owner();
-    let session = f.db.sign_in_with(&actor, f.user.id, proof, fresh());
-    let keep = Some(session.await.unwrap().unwrap().id);
-    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None, keep)
-        .await
-        .unwrap();
+    let mut new = fresh();
+    new.sudo_until_unix_ms = Some(new.at_unix_ms + 600_000);
+    let now = new.at_unix_ms + 1;
+    let session = f.db.sign_in_with(&actor, f.user.id, proof, new);
+    let keep = Some(crate::Keep {
+        session: session.await.unwrap().unwrap().id,
+        clock: std::sync::Arc::new(move || now),
+    });
+    f.db.set_totp(
+        &owner(),
+        &ring(&[1]),
+        f.user.id,
+        &secret(),
+        None,
+        keep.clone(),
+    )
+    .await
+    .unwrap();
     f.db.set_recovery_codes(&owner(), f.user.id, &hashes, keep)
         .await
         .unwrap();

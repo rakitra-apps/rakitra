@@ -18,7 +18,7 @@
 //! 2.3): a delayed account or source, or a flood, is answered with
 //! [`SignInError::Throttled`] before any password is hashed.
 
-use rakitra_auth::{AuthError, PasswordHash, RecoveryHash, SessionToken, TotpCode};
+use rakitra_auth::{AuthError, NewPassword, PasswordHash, RecoveryHash, SessionToken, TotpCode};
 use rakitra_core::Username;
 use rakitra_crypto::Keyring;
 use rakitra_db::{
@@ -388,6 +388,12 @@ const MAX_SIGN_INS: usize = 4;
 /// The places for [`MAX_SIGN_INS`].
 static SIGN_INS: Semaphore = Semaphore::const_new(MAX_SIGN_INS);
 
+/// The places for [`MAX_SIGN_INS`], for a test to fill.
+#[cfg(test)]
+pub(crate) fn sign_in_places() -> &'static Semaphore {
+    &SIGN_INS
+}
+
 /// An account's TOTP, as far as signing in cares.
 enum TotpState {
     /// No TOTP: the password is enough.
@@ -424,6 +430,31 @@ async fn verify(
     .map_err(internal)?;
     match verified {
         Ok(matches) => Ok(matches),
+        Err(AuthError::Busy) => Err(SignInError::Busy),
+        Err(error) => Err(internal(error)),
+    }
+}
+
+/// Hashes a new password off the async runtime, in one of the places
+/// sign-ins take ([`MAX_SIGN_INS`]): a flood of password changes cannot
+/// starve sign-ins of Argon2id, nor the other way round.
+///
+/// # Errors
+///
+/// [`SignInError::Busy`] when every place is taken, and
+/// [`SignInError::Internal`] when hashing fails.
+pub(crate) async fn hash_new(password: NewPassword) -> Result<PasswordHash, SignInError> {
+    let Ok(place) = SIGN_INS.try_acquire() else {
+        return Err(SignInError::Busy);
+    };
+    let hashed = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        PasswordHash::new(&password)
+    })
+    .await
+    .map_err(internal)?;
+    match hashed {
+        Ok(hash) => Ok(hash),
         Err(AuthError::Busy) => Err(SignInError::Busy),
         Err(error) => Err(internal(error)),
     }

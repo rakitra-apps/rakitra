@@ -71,7 +71,7 @@ pub use model::{
 };
 pub use retention::{AuditRetention, ParseAuditRetentionError};
 pub use sessions::{
-    MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime, TOUCH_EVERY_MS,
-    UserAgent,
+    Clock, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime,
+    TOUCH_EVERY_MS, UserAgent,
 };
 pub use workload::{App, Domain, Environment, NewApp, Project, Server, ServerRole};
