@@ -1,9 +1,9 @@
 # 0011 · Deployment, rilis, dan instance: data, state machine, dan pemulihan
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-12
 - **Pengusul**: Claude Code
-- **Disetujui oleh**: (diisi saat diterima)
+- **Disetujui oleh**: owner, 2026-12-12 (deploy terputus digagalkan lalu dibereskan, deploy kedua diantrekan, 5 rilis terakhir disimpan, API asinkron dengan rollback di 3.3)
 - **Memperbarui**: [08-data](../08-data.md) (tabel baru), [02-runtime](../02-runtime.md) (zero-downtime dan pemulihan)
 
 ## Konteks
@@ -48,7 +48,7 @@ Antrean dan pembatalan menambah state dan kasus tepi. Antrean build global (3.4)
 
 ## Keputusan
 
-Pilihan **A2, B1, dan C2**. Rinciannya sebagai berikut.
+Pilihan **A2, B2, dan C2**. Rinciannya sebagai berikut.
 
 ### Data (migrasi `0007`)
 
@@ -60,7 +60,8 @@ Pilihan **A2, B1, dan C2**. Rinciannya sebagai berikut.
 
 - Semua `CHECK` menuliskan aturan tipe di `rakitra-core`, seperti migrasi sebelumnya.
 - Penghapusan tetap `RESTRICT`: app yang masih punya rilis, deployment, atau instance tidak bisa dihapus.
-- Satu deployment aktif per app dijaga unique index parsial pada `deployments(app_id) WHERE state NOT IN ('live', 'failed')`. Dengan begitu pilihan B1 berlaku juga untuk query di luar kode Rust.
+- **Antrean per app (B2).** Deploy yang datang saat deploy lain untuk app yang sama sedang berjalan masuk ke state `queued` dan dikerjakan berurutan menurut waktu dibuatnya. Satu deployment yang sedang dikerjakan per app dijaga unique index parsial pada `deployments(app_id) WHERE state IN ('building', 'starting', 'switching')`, sehingga aturan ini berlaku juga untuk query di luar kode Rust.
+- Antrean dibatasi: paling banyak 10 deployment `queued` per app. Yang berikutnya ditolak `409 deploy_queue_full`, dan tidak ada yang tersimpan.
 
 ### State machine
 
@@ -71,7 +72,7 @@ queued → building → starting → switching → live
 
 | State | Yang terjadi | Kalau `rakitrad` mati di sini |
 |---|---|---|
-| `queued` | menunggu giliran build | `failed` (`interrupted`) |
+| `queued` | menunggu giliran di antrean app | tetap `queued`, dan antrean dilanjutkan setelah start, karena belum ada yang diubah |
 | `building` | build ke `releases/<id>` (3.4); rollback langsung lompat ke `starting` | `failed`; direktori rilis setengah jadi dihapus |
 | `starting` | port dialokasikan, instance `next` ditulis dan di-start lewat helper, lalu dicek hidup | `failed`; instance `next` dihapus (unit, port), rilis tetap ada bila sudah lengkap |
 | `switching` | satu transaksi: `next` menjadi `live`, `live` lama dihapus dari tabel, deployment menjadi `live`; setelah itu symlink `current` diganti dan instance lama dihentikan | dilanjutkan sampai selesai, karena database sudah memutuskan |
@@ -80,7 +81,7 @@ queued → building → starting → switching → live
 
 - **Titik switch adalah satu transaksi database.** Sebelum transaksi itu, deploy yang terputus selalu digagalkan (A2). Sesudahnya, pemulihan menyelesaikan sisanya (mengganti `current`, menghentikan dan menghapus instance lama), karena langkah itu idempoten dan hasilnya sudah ditentukan database. Jadi tidak ada kasus "setengah live".
 - **Pemulihan saat start**, sebelum socket API dibuka:
-  1. Deployment di `queued`, `building`, atau `starting` menjadi `failed` (`interrupted`), dicatat di log audit sebagai `deployment.fail`.
+  1. Deployment di `building` atau `starting` menjadi `failed` (`interrupted`), dicatat di log audit sebagai `deployment.fail`. Deployment di `switching` diselesaikan. Deployment `queued` tetap di antrean.
   2. Instance `next` tanpa deployment aktif dihapus lewat helper.
   3. Unit `rakitra-<app>--<port>.service` di disk yang tidak punya baris `instances` dihapus lewat helper, dan sebaliknya.
   4. Symlink `current` setiap app disamakan dengan rilis instance `live`.
@@ -105,9 +106,9 @@ queued → building → starting → switching → live
 | `GET /v1/apps/{id}/deployments` | daftar deployment app, terbaru dulu, per halaman (`before`, `limit`) | sesi |
 | `GET /v1/deployments/{id}` | satu deployment | sesi |
 | `GET /v1/apps/{id}/releases` | rilis yang disimpan, dengan penanda live | sesi |
-| `POST /v1/apps/{id}/deployments` | body `{"kind": "rollback", "release_id": …}`. Jawabannya `202` dengan deployment `queued`, dan deploy berjalan di latar belakang. | sesi; `409 deploy_in_progress` bila ada yang aktif (B1) |
+| `POST /v1/apps/{id}/deployments` | body `{"kind": "rollback", "release_id": …}`. Jawabannya `202` dengan deployment `queued`, dan deploy berjalan di latar belakang, setelah deploy lain untuk app itu selesai (B2). | sesi; `409 deploy_queue_full` bila sudah ada 10 yang menunggu |
 
-- Kode error baru: `deploy_in_progress` (409) dan `release_not_found` (404, untuk rilis milik app lain atau yang sudah dihapus).
+- Kode error baru: `deploy_queue_full` (409) dan `release_not_found` (404, untuk rilis milik app lain atau yang sudah dihapus).
 - `kind` lain (`upload`, `git`) ditambahkan di 3.5 pada endpoint yang sama.
 - Setiap perubahan dicatat di log audit: `deployment.create`, `deployment.live`, `deployment.fail`, `release.prune`.
 
@@ -118,6 +119,7 @@ queued → building → starting → switching → live
   - Zero-downtime (5.6) hanya mengubah isi state `starting` dan `switching`, bukan skemanya.
 - **Lebih sulit**:
   - Deploy yang terputus harus diulang pengguna.
+  - Antrean menambah satu state yang menunggu. Batas 10 per app menahan ukurannya, dan deploy yang menunggu tidak memegang resource apa pun.
   - Rollback lebih jauh dari 5 rilis butuh deploy ulang dari sumbernya.
 - **Dokumen yang diperbarui**: 08-data (migrasi 0007), 02-runtime (pemulihan, retensi rilis), 04-security dan `docs/api/authorization.md` (baris endpoint baru), openapi.json, roadmap 3.3, CHANGELOG.
 - **Test**:
