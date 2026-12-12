@@ -649,6 +649,12 @@ pub fn openapi() -> OpenApi {
         SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE))),
     );
     document.components = Some(components);
+    document.paths = paths();
+    document
+}
+
+/// Every path of the API.
+fn paths() -> utoipa::openapi::Paths {
     let health = operation(
         "health",
         "Whether rakitrad is serving and its database can be read",
@@ -659,7 +665,7 @@ pub fn openapi() -> OpenApi {
         "The versions this rakitrad speaks",
         ok("The versions", "VersionInfo"),
     );
-    document.paths = PathsBuilder::new()
+    PathsBuilder::new()
         .path(
             HEALTH_PATH,
             PathItemBuilder::new()
@@ -729,8 +735,7 @@ pub fn openapi() -> OpenApi {
                 .operation(HttpMethod::Delete, revoke_sessions())
                 .build(),
         )
-        .build();
-    document
+        .build()
 }
 
 /// `/v1/users`: list users and create one.
