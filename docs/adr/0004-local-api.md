@@ -150,5 +150,5 @@ Endpoint domain dan env var (langkah 2.5e) menambah aturan berikut:
 
 ## Amandemen 2.5f
 
-- `GET /v1/audit` membaca log audit per halaman, dari yang terlama, dengan parameter query `after` (seq, default 0) dan `limit` (1–1000, default 100). Query yang memuat apa pun selain keduanya, masing-masing paling banyak sekali dan berupa angka desimal polos dalam rentang, dijawab `400 bad_request`.
+- `GET /v1/audit` membaca log audit per halaman, dari yang terlama, dengan parameter query `after` (seq, default 0) dan `limit` (1–1000, default 100). Query yang memuat apa pun selain keduanya, masing-masing paling banyak sekali, dipisah satu `&`, dan berupa angka desimal polos dalam rentang, dijawab `400 bad_request`. Query kosong (`?` saja) berarti nilai default.
 - Matriks otorisasi berjalan sejak 2.5f ([tabel](../api/authorization.md)). Schemathesis belum dipasang, karena memerlukan alat baru di toolchain yang butuh persetujuan owner.

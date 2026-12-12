@@ -20,7 +20,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 |---|---|---|---|
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
-| M2 | Autentikasi & API | 5 | ✅ 5/5 |
+| M2 | Autentikasi & API | 5 | ⏸️ 4/5 |
 | M3 | Runtime native systemd (single-server) | 7 | ⬜ |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
@@ -81,14 +81,14 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - `rakitrad::throttle`: penundaan per username sejak percobaan salah ke-5 (1 detik, berlipat dua, paling lama 15 menit), per asal sejak percobaan ke-10 yang tidak berhasil login (IPv4, IPv6 /64, atau uid socket; paling lama 1 jam), dan token bucket global (10 percobaan, bertambah satu setiap 500 ms). Percobaan dihitung saat masuk dan diselesaikan dengan tiket, jadi request paralel tidak melewati penundaan. Tabelnya dibatasi 1.024 username dan 4.096 asal. Dipasang di `sign_in` dan `reauth` sebelum Argon2id ([04-security](../04-security.md#autentikasi-web-ui--api)).
 - [x] **2.4** ✅ 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root. Jalur darurat itu wajib bisa mereset TOTP dan recovery code seorang user, karena `rakitrad` tetap start walaupun secret TOTP tidak bisa dibuka (2.1c).
   - [ADR 0009](../adr/0009-api-authentication.md). Socket untuk grup `rakitra` (direktori `2750` dengan setgid, socket `0660`), uid pemanggil sebagai asal request, `rakitrad::access` (pemanggil, operasi, mode sudo, jalur darurat root), serta `create_first_owner` dan `reset_second_factor` di database. Endpoint yang memakainya datang di 2.5.
-- [x] **2.5** ✅ Endpoint API: auth, users (admin pertama), projects, apps, deployments, domains, env, audit. OpenAPI digenerate, error konsisten, batas ukuran body.
+- [ ] **2.5** ⏸️ Endpoint API: auth, users (admin pertama), projects, apps, deployments, domains, env, audit. OpenAPI digenerate, error konsisten, batas ukuran body.
   - **2.5a**: state router (`Database`, `Keyring`, `Throttle`, jam), body JSON paling besar 64 KiB dengan `deny_unknown_fields` ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25a)), kode error baru beserta `Retry-After` dan `WWW-Authenticate`, serta endpoint sesi: login (`POST /v1/session`, transport `bearer` atau `cookie`), baca sesi, logout, dan autentikasi ulang (`POST /v1/session/reauth`). (#49)
   - **2.5b**: akun sendiri: daftar dan cabut sesi sendiri, ganti password, daftarkan TOTP (secret dibuat server dan menunggu di memori sampai dikonfirmasi dengan kode), hapus TOTP, dan recovery code baru. Mengganti kredensial butuh mode sudo dan mencabut sesi lain. Kode error baru `conflict` dan `422` ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25b)). (#50)
   - **2.5c**: user: daftar, buat, hapus (owner terakhir tetap ada), reset password, reset faktor kedua, dan cabut semua sesi seorang user, termasuk jalur darurat root tanpa sesi dan pembuatan owner pertama. Operasi sudo diperiksa lagi saat ditulis lewat sesi pemanggil ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25c)). (#51)
   - **2.5d**: project, environment, app, dan server: daftar, baca, buat, dan hapus (daftar saja untuk server). Menghapus project butuh mode sudo. `rakitrad` mendaftarkan server `main` saat start pertama, dan app berjalan di sana kecuali menyebut server lain ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25d)). (#52)
   - **2.5e**: domain dan env var sebuah app: daftar, tambah, baca, dan hapus domain; daftar nama env var, set, hapus, dan lihat nilainya. Melihat nilai butuh mode sudo dan dicatat di log audit sebagai `env.reveal` dalam transaksi yang membaca nilai itu ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25e)). (#53)
   - **2.5f**: log audit per halaman (`GET /v1/audit`) dan [matriks otorisasi](../api/authorization.md) yang diuji untuk setiap operasi di OpenAPI, sehingga endpoint tanpa baris membuat CI gagal ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25f)). (#54)
-  - Endpoint deployment ikut langkah 3.3, karena tabel `deployments` baru dibuat di sana. Schemathesis belum dipasang dan menunggu keputusan owner (alat baru di toolchain).
+  - Menunggu keputusan owner sebelum 2.5 ditandai selesai: endpoint deployment diusulkan ikut langkah 3.3, karena tabel `deployments` baru dibuat di sana; dan Schemathesis belum dipasang, karena alat baru di toolchain dan gate CI butuh persetujuan owner.
 
 ## M3 · Runtime native systemd (single-server)
 

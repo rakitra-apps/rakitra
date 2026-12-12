@@ -25,6 +25,9 @@ use super::{App, router};
 use crate::access::Peer;
 use crate::login::tests::hash;
 use crate::server::tests::{Answer, Running, exchange, settings, start_with};
+
+/// A minute, in milliseconds.
+const MINUTE_MS: i64 = 60_000;
 use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
 /// The committed table.
@@ -88,27 +91,42 @@ impl Caller {
 /// An operation: its method, in capitals, and its path.
 type Operation = (String, String);
 
-/// The rows of the committed table, by operation.
-fn expected() -> BTreeMap<Operation, Vec<String>> {
-    let mut lines = TABLE
-        .lines()
-        .filter(|line| line.starts_with('|'))
-        .map(|line| {
-            line.trim_matches('|')
-                .split('|')
-                .map(|cell| cell.trim().trim_matches('`').to_owned())
-                .collect::<Vec<_>>()
-        });
-    let heading = lines.next().expect("the table has a heading");
+/// The cells of a table line.
+fn cells(line: &str) -> Vec<String> {
+    line.trim_matches('|')
+        .split('|')
+        .map(|cell| cell.trim().trim_matches('`').to_owned())
+        .collect()
+}
+
+/// The rows of the matrix: the block of table lines that starts at its
+/// heading, whatever else the file holds. Any table before or after it is
+/// not the matrix.
+fn rows() -> Vec<Vec<String>> {
     let mut columns = vec!["Method".to_owned(), "Path".to_owned()];
     columns.extend(CALLERS.iter().map(|caller| caller.heading().to_owned()));
-    assert_eq!(heading, columns, "the table's columns");
+    let mut lines = TABLE
+        .lines()
+        .skip_while(|line| !line.starts_with('|') || cells(line) != columns)
+        .take_while(|line| line.starts_with('|'));
+    assert!(lines.next().is_some(), "the matrix's heading is missing");
     lines
         .skip(1)
-        .map(|mut cells| {
-            assert_eq!(cells.len(), columns.len(), "{cells:?}");
-            let rest = cells.split_off(2);
-            ((cells[0].clone(), cells[1].clone()), rest)
+        .map(|line| {
+            let row = cells(line);
+            assert_eq!(row.len(), columns.len(), "{row:?}");
+            row
+        })
+        .collect()
+}
+
+/// The rows of the matrix, by operation.
+fn expected() -> BTreeMap<Operation, Vec<String>> {
+    rows()
+        .into_iter()
+        .map(|mut row| {
+            let rest = row.split_off(2);
+            ((row[0].clone(), row[1].clone()), rest)
         })
         .collect()
 }
@@ -118,26 +136,42 @@ fn documented() -> BTreeSet<Operation> {
     let document = serde_json::to_value(openapi()).unwrap();
     let mut operations = BTreeSet::new();
     for (path, item) in document["paths"].as_object().unwrap() {
-        for method in item.as_object().unwrap().keys() {
+        // A path item may also hold parameters, a summary and the like.
+        for method in item.as_object().unwrap().keys().filter(|key| {
+            [
+                "get", "put", "post", "delete", "patch", "head", "options", "trace",
+            ]
+            .contains(&key.as_str())
+        }) {
             operations.insert((method.to_uppercase(), path.clone()));
         }
     }
     operations
 }
 
+/// rakitrad serving, and the owner `ops`.
+struct Server {
+    running: Running,
+    user: User,
+}
+
 /// rakitrad serving with the owner `ops`, where a request carrying
-/// [`AS_ROOT`] comes from root.
-async fn serving() -> (Running, User, Arc<Keyring>) {
+/// [`AS_ROOT`] comes from root and any other from uid 1000.
+async fn serving() -> Server {
     let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
     let keyring = Arc::new(Keyring::new([key]).unwrap());
-    let keys = Arc::clone(&keyring);
     let running = start_with(settings(), |database| {
-        let app = App::new(database, keys, Arc::new(|| NOW));
+        let app = App::new(database, keyring, Arc::new(|| NOW));
+        // The peer is set for every request, so the columns hold whoever
+        // runs the tests, root included.
         router(app, Duration::from_secs(30)).layer(axum::middleware::map_request(
             |mut request: Request| async move {
-                if request.headers().contains_key(AS_ROOT) {
-                    request.extensions_mut().insert(Peer::new(0));
-                }
+                let uid = if request.headers().contains_key(AS_ROOT) {
+                    0
+                } else {
+                    1000
+                };
+                request.extensions_mut().insert(Peer::new(uid));
                 request
             },
         ))
@@ -148,17 +182,22 @@ async fn serving() -> (Running, User, Arc<Keyring>) {
         .create_user(&actor, &"ops".parse().unwrap(), Role::Owner, &hash())
         .await
         .unwrap();
-    (running, user, keyring)
+    Server { running, user }
 }
 
-/// A new session of `user` from `at`, in sudo mode or not; its token and
-/// id.
-async fn session(running: &Running, user: &User, at: i64, sudo: bool) -> (SessionToken, SessionId) {
+/// A new session of `ops` from `at` until `until`, in sudo mode or not;
+/// its token and id.
+async fn session(
+    server: &Server,
+    (at, until): (i64, i64),
+    sudo: bool,
+) -> (SessionToken, SessionId) {
+    let (running, user) = (&server.running, &server.user);
     let token = SessionToken::generate().unwrap();
     let new = NewSession {
         token: token.hash(),
         at_unix_ms: at,
-        expires_at_unix_ms: at.saturating_add(ABSOLUTE_TIMEOUT_MS),
+        expires_at_unix_ms: until,
         idle_timeout_ms: IDLE_TIMEOUT_MS,
         sudo_until_unix_ms: sudo.then_some(at.saturating_add(SUDO_WINDOW_MS)),
         user_agent: UserAgent::lossy("matrix"),
@@ -174,7 +213,7 @@ async fn session(running: &Running, user: &User, at: i64, sudo: bool) -> (Sessio
 }
 
 /// The headers `caller` sends.
-async fn headers(running: &Running, user: &User, caller: Caller) -> Vec<(String, String)> {
+async fn headers(server: &Server, caller: Caller) -> Vec<(String, String)> {
     let bearer = |token: &SessionToken| {
         (
             "Authorization".to_owned(),
@@ -185,23 +224,35 @@ async fn headers(running: &Running, user: &User, caller: Caller) -> Vec<(String,
         Caller::Nobody => Vec::new(),
         Caller::Root => vec![(AS_ROOT.to_owned(), "1".to_owned())],
         Caller::Expired => {
-            let (token, _) = session(running, user, NOW - ABSOLUTE_TIMEOUT_MS - 1, false).await;
+            // Two minutes old and last used then, but its absolute timeout
+            // ends now: only that turns it away, not the idle one.
+            let at = NOW - 2 * MINUTE_MS;
+            let (token, _) = session(server, (at, NOW), false).await;
             vec![bearer(&token)]
         }
         Caller::Revoked => {
-            let (token, _) = session(running, user, NOW, true).await;
+            let (token, _) = session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true).await;
             let actor = Actor::new("ops", "socket").unwrap();
-            running
+            server
+                .running
                 .database
-                .revoke_sessions(&actor, user.id, None, NOW)
+                .revoke_sessions(&actor, server.user.id, None, NOW)
                 .await
                 .unwrap();
             vec![bearer(&token)]
         }
-        Caller::Bearer => vec![bearer(&session(running, user, NOW, true).await.0)],
-        Caller::OutsideSudo => vec![bearer(&session(running, user, NOW, false).await.0)],
+        Caller::Bearer => vec![bearer(
+            &session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true)
+                .await
+                .0,
+        )],
+        Caller::OutsideSudo => vec![bearer(
+            &session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), false)
+                .await
+                .0,
+        )],
         Caller::Cookie | Caller::CookieWithoutCsrf => {
-            let (token, _) = session(running, user, NOW, true).await;
+            let (token, _) = session(server, (NOW, NOW + ABSOLUTE_TIMEOUT_MS), true).await;
             let mut sent = vec![(
                 "Cookie".to_owned(),
                 format!("{SESSION_COOKIE}={}", token.to_text().expose_secret()),
@@ -217,27 +268,38 @@ async fn headers(running: &Running, user: &User, caller: Caller) -> Vec<(String,
     }
 }
 
-/// What `caller` gets for `operation`: `ok`, or the code of a 401 or 403.
-async fn outcome(running: &Running, user: &User, operation: &Operation, caller: Caller) -> String {
-    let (method, path) = operation;
-    let target = path
-        .replace("{id}", &SessionId::generate().to_string())
-        .replace("{name}", "TOKEN");
+/// `method` `target` from a caller sending `headers`, with a body of
+/// `{}` when the method takes one.
+async fn send(server: &Server, method: &str, target: &str, headers: &[(String, String)]) -> Answer {
     let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: rakitrad\r\n");
-    for (name, value) in headers(running, user, caller).await {
+    for (name, value) in headers {
         write!(raw, "{name}: {value}\r\n").unwrap();
     }
-    if ["POST", "PUT", "PATCH"].contains(&method.as_str()) {
+    if ["POST", "PUT", "PATCH"].contains(&method) {
         raw.push_str("Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}");
     } else {
         raw.push_str("\r\n");
     }
-    let answer: Answer = exchange(&running.path, raw.as_bytes()).await.unwrap();
-    if [401, 403].contains(&answer.status) {
-        let body: ErrorBody = serde_json::from_str(&answer.body).unwrap();
-        body.error.code.as_str().to_owned()
-    } else {
-        "ok".to_owned()
+    exchange(&server.running.path, raw.as_bytes())
+        .await
+        .unwrap()
+}
+
+/// What `caller` gets for `operation`: `ok`, the code of a 401 or 403, or
+/// the bare status of a 405 or a 5xx, which no cell may hold.
+async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) -> String {
+    let target = path
+        .replace("{id}", &SessionId::generate().to_string())
+        .replace("{name}", "TOKEN");
+    let headers = headers(server, caller).await;
+    let answer = send(server, method, &target, &headers).await;
+    match answer.status {
+        401 | 403 => {
+            let body: ErrorBody = serde_json::from_str(&answer.body).unwrap();
+            body.error.code.as_str().to_owned()
+        }
+        405 | 500.. => answer.status.to_string(),
+        _ => "ok".to_owned(),
     }
 }
 
@@ -252,13 +314,13 @@ async fn every_operation_answers_every_caller_as_the_table_says() {
     let expected = expected();
     let documented = documented();
     let listed: BTreeSet<Operation> = expected.keys().cloned().collect();
-    let (running, user, _keyring) = serving().await;
+    let server = serving().await;
 
     let mut actual = BTreeMap::new();
     for operation in &documented {
         let mut cells = Vec::new();
         for caller in CALLERS {
-            cells.push(outcome(&running, &user, operation, caller).await);
+            cells.push(outcome(&server, operation, caller).await);
         }
         actual.insert(operation.clone(), cells);
     }
@@ -297,12 +359,7 @@ fn the_table_has_one_row_per_operation_and_only_known_cells() {
         "reauth_required",
         "forbidden",
     ];
-    let rows = TABLE
-        .lines()
-        .filter(|line| {
-            line.starts_with("| GET") || line.starts_with("| P") || line.starts_with("| DELETE")
-        })
-        .count();
+    let rows = rows().len();
 
     let expected = expected();
 

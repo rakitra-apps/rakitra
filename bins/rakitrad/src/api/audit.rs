@@ -22,14 +22,14 @@ struct Page {
 
 /// The page `query` asks for, or `None` when it holds anything but
 /// `after` (a whole number, 0 or more) and `limit` (1 to
-/// [`MAX_AUDIT_LIMIT`]), each at most once.
+/// [`MAX_AUDIT_LIMIT`]), each at most once, between single `&`s. An empty
+/// query, a bare `?`, asks for the defaults.
 fn page(query: Option<&str>) -> Option<Page> {
     let (mut after, mut limit) = (None, None);
-    for pair in query
-        .unwrap_or_default()
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-    {
+    let pairs = query
+        .filter(|query| !query.is_empty())
+        .map(|query| query.split('&'));
+    for pair in pairs.into_iter().flatten() {
         let (key, value) = pair.split_once('=')?;
         let slot = match key {
             "after" => &mut after,
@@ -160,6 +160,10 @@ mod tests {
             "after=1 ",
             "since=1",
             "after=1&x=",
+            "&",
+            "after=1&&limit=2",
+            "after=1&",
+            "&after=1",
         ] {
             assert_eq!(page_of(Some(refused)), None, "{refused}");
         }
