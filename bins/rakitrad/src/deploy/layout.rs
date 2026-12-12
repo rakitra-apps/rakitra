@@ -7,7 +7,7 @@
 //! changing them goes through the helper.
 
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
@@ -204,24 +204,25 @@ impl Layout {
 /// Makes `path` a directory with [`APP_DIR_MODE`], whatever the umask, or
 /// leaves the directory there. A link there is refused.
 fn make_app_dir(path: &Path) -> Result<()> {
+    open_app_dir(path).with_context(|| format!("making {} a directory", path.display()))
+}
+
+/// The work of [`make_app_dir`]. The mode is set through the directory
+/// opened, and only when that is the directory seen without following a
+/// link: a directory made before, or under a tighter umask, opens up too.
+fn open_app_dir(path: &Path) -> io::Result<()> {
     if let Err(error) = DirBuilder::new().mode(APP_DIR_MODE).create(path)
         && error.kind() != ErrorKind::AlreadyExists
     {
-        return Err(error).with_context(|| format!("creating {}", path.display()));
+        return Err(error);
     }
-    // The mode is set through the directory opened, and only when that is
-    // the directory seen without following a link: a directory made
-    // before, or under a tighter umask, opens up too.
-    let seen = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
-    let dir = fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let opened = dir
-        .metadata()
-        .with_context(|| format!("reading {}", path.display()))?;
+    let seen = fs::symlink_metadata(path)?;
+    let dir = fs::File::open(path)?;
+    let opened = dir.metadata()?;
     if !seen.file_type().is_dir() || (seen.dev(), seen.ino()) != (opened.dev(), opened.ino()) {
-        anyhow::bail!("{} is not a directory", path.display());
+        return Err(io::Error::from(ErrorKind::NotADirectory));
     }
     dir.set_permissions(fs::Permissions::from_mode(APP_DIR_MODE))
-        .with_context(|| format!("setting the mode of {}", path.display()))
 }
 
 /// The app and port a unit's file name holds, if it is one of Rakitra's.
@@ -471,6 +472,38 @@ mod tests {
                 .copy_build(&web(), ReleaseId::generate(), &LIMITS)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_app_directory_is_only_made_in_a_place_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let error = layout
+            .copy_build(&web(), ReleaseId::generate(), &LIMITS)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("making"), "{error:#}");
+        assert!(!layout.apps.exists());
+
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        let error = make_app_dir(&file).unwrap_err();
+        assert_eq!(
+            error
+                .root_cause()
+                .downcast_ref::<io::Error>()
+                .map(io::Error::kind),
+            Some(ErrorKind::NotADirectory)
+        );
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn sources_and_releases_that_cannot_be_listed_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::write(dir.path().join("apps"), "").unwrap();
+        assert!(layout.sources(&web()).is_err());
+        assert!(layout.releases(&web()).is_err());
     }
 
     #[test]

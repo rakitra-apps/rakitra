@@ -634,6 +634,24 @@ async fn a_source_that_cannot_be_built_fails_before_the_helper() {
 }
 
 #[tokio::test]
+async fn a_source_that_cannot_be_read_fails_the_build() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    let app_dir = f.dir.path().join("apps/web");
+    let _ = fs::remove_dir_all(&app_dir);
+    fs::create_dir_all(app_dir.parent().unwrap()).unwrap();
+    fs::write(&app_dir, "").unwrap();
+    f.installed(node());
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.driver().calls(), Vec::<String>::new());
+    assert!(app_dir.is_file());
+}
+
+#[tokio::test]
 async fn a_toolchain_that_cannot_be_had_fails_the_build() {
     let f = fixture().await;
     let deployment = f.upload().await;
@@ -1398,6 +1416,20 @@ async fn sources_stay_when_the_queue_cannot_be_read() {
     f.deployer.recover_sources(&f.app.name, f.app.id).await;
 
     assert!(f.source_dir(&deployment).exists());
+}
+
+#[tokio::test]
+async fn sources_that_cannot_be_listed_are_left_alone() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    let sources = f.dir.path().join("apps/web/sources");
+    fs::create_dir_all(sources.parent().unwrap()).unwrap();
+    fs::write(&sources, "").unwrap();
+
+    f.deployer.recover_sources(&f.app.name, f.app.id).await;
+
+    assert!(sources.is_file());
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Queued);
 }
 
 #[tokio::test]
