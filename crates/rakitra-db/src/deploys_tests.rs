@@ -725,28 +725,75 @@ async fn deployments_are_paged_newest_first() {
 }
 
 #[tokio::test]
-async fn an_app_with_instances_stays_and_one_without_takes_its_history() {
+async fn a_deleted_app_takes_its_instances_and_history_and_waits_for_cleanup() {
     let f = fixture().await;
-    let (_, deployment, _) = starting(&f.db, f.app.id).await;
-    let result = f.db.delete_app(&owner(), f.app.id).await;
-    assert!(
-        matches!(
-            result,
-            Err(DbError::InUse {
-                by: "instances",
-                ..
-            })
-        ),
-        "{result:?}"
-    );
+    let release = live_release(&f.db, f.app.id).await;
 
-    f.db.fail_deployment(&engine(), deployment.id, DeploymentFailure::StartFailed)
-        .await
-        .unwrap();
     f.db.delete_app(&owner(), f.app.id).await.unwrap();
 
-    assert_eq!(f.db.deployment(deployment.id).await.unwrap(), None);
     assert_eq!(f.db.app(f.app.id).await.unwrap(), None);
+    assert_eq!(f.db.release(release.id).await.unwrap(), None);
+    assert_eq!(f.db.instances().await.unwrap(), []);
+    assert_eq!(
+        f.db.app_cleanups().await.unwrap(),
+        std::slice::from_ref(&f.app.name)
+    );
+    // The name stays taken until the cleanup is done.
+    let new = NewApp {
+        environment_id: f.app.environment_id,
+        server_id: f.app.server_id,
+        name: f.app.name.clone(),
+        memory: None,
+        cpu: None,
+    };
+    let early = f.db.create_app(&owner(), &new).await;
+    assert!(matches!(early, Err(DbError::Duplicate { .. })), "{early:?}");
+
+    f.db.finish_app_cleanup(&engine(), &f.app.name)
+        .await
+        .unwrap();
+
+    assert_eq!(f.db.app_cleanups().await.unwrap(), []);
+    f.db.create_app(&owner(), &new).await.unwrap();
+    assert_eq!(actions(&f.db).await.last().unwrap(), "app.create");
+}
+
+#[tokio::test]
+async fn releases_come_with_the_live_one() {
+    let f = fixture().await;
+    let older = live_release(&f.db, f.app.id).await;
+    let newer = live_release(&f.db, f.app.id).await;
+
+    let (releases, live) = f.db.releases_and_live(f.app.id).await.unwrap();
+
+    let ids: Vec<_> = releases.iter().map(|r| r.id).collect();
+    assert_eq!(ids, [newer.id, older.id]);
+    assert_eq!(live, Some(newer.id));
+    let missing = f.db.releases_and_live(AppId::generate()).await;
+    assert!(
+        matches!(missing, Err(DbError::NotFound { .. })),
+        "{missing:?}"
+    );
+    tamper(&f.db, "UPDATE instances SET release_id = 'x'".to_owned()).await;
+    let corrupt = f.db.releases_and_live(f.app.id).await;
+    assert!(
+        matches!(corrupt, Err(DbError::Corrupt { .. })),
+        "{corrupt:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cleanup_name_changed_outside_rakitra_is_reported() {
+    let f = fixture().await;
+    tamper(
+        &f.db,
+        "INSERT INTO app_cleanups VALUES ('Bad Name', 0)".to_owned(),
+    )
+    .await;
+
+    let result = f.db.app_cleanups().await;
+
+    assert!(matches!(result, Err(DbError::Corrupt { .. })), "{result:?}");
 }
 
 #[tokio::test]
@@ -1033,4 +1080,24 @@ async fn tests_can_force_a_state_only_a_crash_leaves() {
         .unwrap();
     let stored = f.db.deployment(deployment.id).await.unwrap().unwrap();
     assert_eq!(stored.finished_at_unix_ms, None);
+}
+
+#[tokio::test]
+async fn a_deleted_apps_ports_stay_reserved_until_its_cleanup() {
+    let f = fixture().await;
+    live_release(&f.db, f.app.id).await;
+    f.db.delete_app(&owner(), f.app.id).await.unwrap();
+
+    // web ran on 20000, which its unit may still hold.
+    let (_, waiting, next) = starting(&f.db, f.other.id).await;
+    assert_eq!(next.port.get(), 20001);
+    f.db.fail_deployment(&engine(), waiting.id, DeploymentFailure::StartFailed)
+        .await
+        .unwrap();
+    f.db.finish_app_cleanup(&engine(), &f.app.name)
+        .await
+        .unwrap();
+
+    let (_, _, freed) = starting(&f.db, f.other.id).await;
+    assert_eq!(freed.port.get(), 20000);
 }

@@ -179,7 +179,13 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - Port instance baru adalah port terkecil yang bebas, dipilih di transaksi yang sama dengan pembuatan instance.
 - Live adalah satu transaksi bersama entri audit `deployment.live`. Instance `next` (yang harus menjalankan rilis deployment itu) menjadi `live`, instance `live` lama keluar dari tabel, dan `live_at` rilis diisi waktu sekarang, juga untuk rollback. Rilis yang pernah live dihapus beserta argumennya, kecuali 5 yang paling baru live di luar rilis yang sedang dipakai instance. Rilis yang dirujuk deployment yang belum selesai juga tidak dihapus.
 - Gagal dicatat sebagai `deployment.fail`. Instance `next` keluar dari tabel, dan rilis yang dibuat untuk deployment itu dan belum pernah live ikut dihapus. Rilis milik rollback tidak ikut dihapus, karena pernah live.
-- App yang masih punya instance atau deployment yang belum selesai tidak bisa dihapus. Saat app dihapus, deployment, rilis, dan argumennya ikut dihapus di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Log audit tetap menyimpan jejaknya.
+- App yang masih punya deployment yang belum selesai tidak bisa dihapus. Saat app dihapus, instance, deployment, rilis, dan argumennya ikut dihapus di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Log audit tetap menyimpan jejaknya.
+
+### Pembersihan app yang dihapus (migrasi 0008)
+
+- `app_cleanups` (`name`, `deleted_at`) berisi nama app yang sudah dihapus dari database, tetapi unit, data, user, dan direktorinya di server belum dibereskan mesin deploy. Barisnya ditulis di transaksi yang menghapus app, dan dihapus (`app.cleanup`) setelah semuanya hilang.
+- Selama nama itu ada di tabel, `create_app` menolaknya sebagai nama yang sudah dipakai.
+- `cleanup_ports` (`port`, `name`) berisi port instance app itu. Port tersebut tidak diberikan ke instance baru sampai pembersihannya selesai, karena unit lama mungkin masih memakainya.
 
 ## Backup
 

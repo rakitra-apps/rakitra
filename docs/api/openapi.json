@@ -653,6 +653,219 @@
         ]
       }
     },
+    "/v1/apps/{id}/deployments": {
+      "get": {
+        "summary": "An app's deployments, newest first",
+        "operationId": "deployments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The id of the last deployment already read; none for the newest",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "The most deployments to answer",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deployments"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "before or limit is not valid, or the query holds anything else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Asks for a deployment, which waits in the app's queue and runs in the background",
+        "operationId": "create_deployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDeploymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app, or release_not_found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "deploy_queue_full, or conflict for a release that was never live",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/apps/{id}/domains": {
       "get": {
         "summary": "Every domain of an app",
@@ -1209,6 +1422,83 @@
         ]
       }
     },
+    "/v1/apps/{id}/releases": {
+      "get": {
+        "summary": "The releases an app keeps, newest first",
+        "operationId": "releases",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Releases"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/audit": {
       "get": {
         "summary": "Audit events, oldest first, a page at a time",
@@ -1272,6 +1562,83 @@
           },
           "403": {
             "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/deployments/{id}": {
+      "get": {
+        "summary": "A deployment",
+        "operationId": "deployment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The deployment's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeploymentInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such deployment",
             "content": {
               "application/json": {
                 "schema": {
@@ -3342,6 +3709,118 @@
           }
         }
       },
+      "DeploymentFailure": {
+        "type": "string",
+        "description": "Why a deployment failed.",
+        "enum": [
+          "interrupted",
+          "build_failed",
+          "start_failed",
+          "helper_failed"
+        ]
+      },
+      "DeploymentInfo": {
+        "type": "object",
+        "description": "One attempt to make a release live.",
+        "required": [
+          "id",
+          "app_id",
+          "kind",
+          "state",
+          "actor",
+          "created_at_unix_ms"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string",
+            "description": "Who asked for it."
+          },
+          "app_id": {
+            "type": "string",
+            "description": "The app."
+          },
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was asked for, in Unix milliseconds."
+          },
+          "failure": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DeploymentFailure",
+                "description": "Why it failed, when it did."
+              }
+            ]
+          },
+          "finished_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it ended, in Unix milliseconds, if it did."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id; ids grow with time."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/DeploymentKind",
+            "description": "How it gets its release."
+          },
+          "release_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its release, once there is one; none after the release was pruned."
+          },
+          "state": {
+            "$ref": "#/components/schemas/DeploymentState",
+            "description": "Where it is."
+          }
+        }
+      },
+      "DeploymentKind": {
+        "type": "string",
+        "description": "How a deployment gets its release.",
+        "enum": [
+          "rollback",
+          "upload",
+          "git"
+        ]
+      },
+      "DeploymentState": {
+        "type": "string",
+        "description": "Where a deployment is.",
+        "enum": [
+          "queued",
+          "building",
+          "starting",
+          "switching",
+          "live",
+          "failed"
+        ]
+      },
+      "Deployments": {
+        "type": "object",
+        "description": "The answer of `GET /v1/apps/{id}/deployments`.",
+        "required": [
+          "deployments"
+        ],
+        "properties": {
+          "deployments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DeploymentInfo"
+            },
+            "description": "The app's deployments, newest first."
+          }
+        }
+      },
       "DomainInfo": {
         "type": "object",
         "description": "A domain an app answers for.",
@@ -3530,6 +4009,7 @@
           "forbidden",
           "reauth_required",
           "not_found",
+          "release_not_found",
           "method_not_allowed",
           "conflict",
           "username_taken",
@@ -3538,6 +4018,7 @@
           "in_use",
           "domain_taken",
           "too_many_env_vars",
+          "deploy_queue_full",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",
@@ -3629,6 +4110,31 @@
         },
         "additionalProperties": false
       },
+      "NewDeploymentRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Makes a release the app kept, one that was live before, live again.",
+            "required": [
+              "release_id",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "rollback"
+                ]
+              },
+              "release_id": {
+                "type": "string",
+                "description": "The release's id."
+              }
+            }
+          }
+        ],
+        "description": "The body of `POST /v1/apps/{id}/deployments`. Only `rollback` for now;\nuploads and Git come in a later version."
+      },
       "NewDomainRequest": {
         "type": "object",
         "description": "The body of `POST /v1/apps/{id}/domains`.",
@@ -3703,6 +4209,14 @@
           }
         },
         "additionalProperties": false
+      },
+      "ProgramPlace": {
+        "type": "string",
+        "description": "Where the program a release starts lives.",
+        "enum": [
+          "release",
+          "toolchain"
+        ]
       },
       "ProjectInfo": {
         "type": "object",
@@ -3782,6 +4296,77 @@
               "$ref": "#/components/schemas/Secret"
             },
             "description": "The codes, as `XXXX-XXXX-XXXX-XXXX`."
+          }
+        }
+      },
+      "ReleaseInfo": {
+        "type": "object",
+        "description": "One build of an app, kept in its own directory.",
+        "required": [
+          "id",
+          "app_id",
+          "program_place",
+          "program",
+          "args",
+          "live",
+          "created_at_unix_ms"
+        ],
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "description": "The app."
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The program's arguments, passed as they are, without a shell."
+          },
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was added, in Unix milliseconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "live": {
+            "type": "boolean",
+            "description": "Whether it runs the app now."
+          },
+          "live_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it last went live, in Unix milliseconds, if it ever did."
+          },
+          "program": {
+            "type": "string",
+            "description": "Its program, relative to that place, such as `bin/server`."
+          },
+          "program_place": {
+            "$ref": "#/components/schemas/ProgramPlace",
+            "description": "Where its program lives."
+          }
+        }
+      },
+      "Releases": {
+        "type": "object",
+        "description": "The answer of `GET /v1/apps/{id}/releases`.",
+        "required": [
+          "releases"
+        ],
+        "properties": {
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseInfo"
+            },
+            "description": "The releases the app keeps, newest first: the live one and up to 5\nthat went live before it."
           }
         }
       },

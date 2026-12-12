@@ -153,3 +153,14 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - Env file di-stage di `<data-dir>/env-staging/<app>.env`, sesuai default `--env-staging-dir` helper. Di 3.3 file itu kosong; isinya datang di 3.7.
 - Anggaran binary `rakitrad` naik dari 5 MiB ke 6 MiB (keputusan owner, 2026-12-12). Mesin deploy dan crate `rakitra-runtime` membawa build musl x86_64 ke 5422 KiB. `opt-level = "s"` akan memberi 3686 KiB, tetapi di bawah `lto = "fat"` override per paket tidak berlaku, sehingga Argon2id juga ikut melambat. Owner memilih tetap `opt-level = 3`.
 
+## Amandemen 3.3c
+
+- `GET /v1/apps/{id}/deployments` membaca per halaman dengan `before` (id deployment terakhir yang sudah dibaca) dan `limit` (1–100, default 20). Query dengan parameter lain, parameter ganda, nilai kosong, atau `limit` yang bukan angka desimal polos dijawab `400 bad_request`.
+- Rollback ke rilis yang belum pernah live dijawab `409 conflict`, sedangkan rilis yang tidak disimpan app itu (termasuk teks yang bukan id) dijawab `404 release_not_found`.
+- `GET /v1/apps/{id}/releases` menandai rilis yang sedang live dengan `"live": true`.
+- Menghapus app (`DELETE /v1/apps/{id}`) juga menghapus instance-nya dari database, sehingga app yang pernah live bisa dihapus. Hanya deployment yang belum selesai yang menahannya.
+- Nama app yang dihapus dicatat di tabel `app_cleanups` (migrasi `0008`), di transaksi yang sama dengan penghapusannya. Mesin deploy, saat dibangunkan dan saat start, menghapus unit app itu, data, env file, dan user-nya lewat helper, direktorinya, serta env file yang di-stage. Baris itu baru dihapus (dicatat sebagai `app.cleanup`) bila semua langkah berhasil. Langkah yang gagal diulang, juga setelah restart.
+- Selama namanya masih di `app_cleanups`, app baru tidak bisa memakai nama itu (`409 name_taken`), sehingga pembersihan tidak pernah mengenai app baru yang sama namanya. Port instance-nya dicatat di `cleanup_ports` dan tidak diberikan ke instance baru sampai pembersihan selesai, karena unit-nya mungkin masih memakainya.
+- Mesin deploy mengerjakan antrean deploy lebih dulu, lalu pembersihan, sehingga helper yang macet di satu pembersihan tidak menahan deploy. Pembersihan yang gagal dicoba lagi setiap 60 detik, atau lebih cepat bila mesin dibangunkan.
+- Enum `DeploymentKind`, `DeploymentState`, dan `DeploymentFailure` di `rakitra-db` (crate internal) tidak lagi `non_exhaustive`, agar pemetaannya ke API diperiksa compiler: varian baru yang belum dipetakan gagal di-build, bukan menjadi `500` saat runtime.
+

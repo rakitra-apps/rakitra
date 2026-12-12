@@ -91,7 +91,11 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
 }
 
 /// An optional query parameter `name` of `schema`.
-fn query(name: &str, description: &str, schema: ObjectBuilder) -> utoipa::openapi::path::Parameter {
+pub(super) fn query(
+    name: &str,
+    description: &str,
+    schema: ObjectBuilder,
+) -> utoipa::openapi::path::Parameter {
     ParameterBuilder::new()
         .name(name)
         .parameter_in(ParameterIn::Query)

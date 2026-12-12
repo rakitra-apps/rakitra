@@ -316,6 +316,8 @@ pub(super) mod tests {
         pub(crate) app: App,
         pub(crate) keyring: Arc<Keyring>,
         pub(crate) user: User,
+        /// Woken when the API queues a deployment or deletes an app.
+        pub(crate) woken: Arc<tokio::sync::Notify>,
     }
 
     impl Fixture {
@@ -381,9 +383,10 @@ pub(super) mod tests {
         let keyring = Arc::new(Keyring::new([key]).unwrap());
         let (time, keys) = (Arc::clone(&clock), Arc::clone(&keyring));
         let mut kept = None;
+        let (deploys, woken) = crate::deploy::Deploys::for_tests();
         let running = start_with(settings(), |database| {
             let now = move || time.load(Ordering::SeqCst);
-            let app = App::new(database, keys, Arc::new(now));
+            let app = App::new(database, keys, Arc::new(now)).with_deploys(deploys);
             kept = Some(app.clone());
             router(app, Duration::from_secs(30))
         });
@@ -406,6 +409,7 @@ pub(super) mod tests {
             app,
             keyring,
             user,
+            woken,
         }
     }
 

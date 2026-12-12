@@ -69,7 +69,6 @@ pub struct Release {
 
 /// How a deployment gets its release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum DeploymentKind {
     /// An existing release goes live again.
     Rollback,
@@ -81,7 +80,6 @@ pub enum DeploymentKind {
 
 /// Where a deployment is (ADR 0011).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum DeploymentState {
     /// Waiting for the app's other deployments.
     Queued,
@@ -99,7 +97,6 @@ pub enum DeploymentState {
 
 /// Why a deployment failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum DeploymentFailure {
     /// `rakitrad` stopped while it was at work.
     Interrupted,
@@ -476,6 +473,75 @@ impl Database {
             Ok(found) => Ok(Some(found)),
             Err(DbError::NotFound { .. }) => Ok(None),
             Err(error) => Err(error),
+        })
+        .await
+    }
+
+    /// The releases an app keeps, newest first, and the one live now, read
+    /// together.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app, [`DbError::Corrupt`] for a
+    /// row that does not decode, and the errors of reading.
+    pub async fn releases_and_live(
+        &self,
+        app_id: AppId,
+    ) -> Result<(Vec<Release>, Option<ReleaseId>), DbError> {
+        self.read(move |conn| {
+            let snapshot = conn.unchecked_transaction()?;
+            let app = app_id.to_string();
+            find(&snapshot, sql::APP, [&app], workload::app, "app")?;
+            let found = rows(&snapshot, sql::RELEASES, [&app], Ok::<ReleaseRow, DbError>)?;
+            let releases = found
+                .into_iter()
+                .map(|row| release(&snapshot, row))
+                .collect::<Result<Vec<_>, _>>()?;
+            let live = one(
+                &snapshot,
+                sql::LIVE_RELEASE_OF,
+                [&app],
+                |(id,): (String,)| parse(&id, "instance release id"),
+            )?;
+            Ok((releases, live))
+        })
+        .await
+    }
+
+    /// The names of deleted apps whose units, data, user and directories
+    /// are still to be removed, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn app_cleanups(&self) -> Result<Vec<rakitra_core::AppName>, DbError> {
+        self.read(|conn| {
+            rows(conn, sql::APP_CLEANUPS, [], |(name,): (String,)| {
+                parse(&name, "app cleanup name")
+            })
+        })
+        .await
+    }
+
+    /// Records that everything of the deleted app `name` is gone, so the
+    /// name may be taken again.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    pub async fn finish_app_cleanup(
+        &self,
+        actor: &Actor,
+        name: &rakitra_core::AppName,
+    ) -> Result<(), DbError> {
+        let (actor, name, now) = (actor.clone(), name.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "app.cleanup", now, |tx| {
+                tx.execute(sql::DELETE_CLEANUP_PORTS, [name.as_str()])?;
+                tx.execute(sql::DELETE_APP_CLEANUP, [name.as_str()])?;
+                Ok(((), name.to_string()))
+            })
         })
         .await
     }
