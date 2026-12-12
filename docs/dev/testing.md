@@ -28,7 +28,7 @@ Coverage tinggi tanpa assertion yang bermakna tidak dihitung. Test yang hanya me
 | Simulasi jaringan | `turmoil` | `crates/*/tests/` | Setiap PR |
 | Fault injection | `rakitra_core::failpoint` (fitur `failpoints`, hanya di build test; [cara pakai](#fault-injection)) | `tests/failpoints.rs` per crate | Setiap PR |
 | ACME | Pebble + `pebble-challtestsrv` | `tests/e2e/` | Setiap PR yang menyentuh proxy/dns |
-| API | Matriks otorisasi; Schemathesis (property-based dari OpenAPI) belum dipasang, menunggu keputusan owner | `bins/rakitrad/src/api/matrix.rs`, tabel di `docs/api/authorization.md` | Setiap PR |
+| API | Matriks otorisasi; Schemathesis (property-based dari OpenAPI) ditunda oleh owner (2026-12-12) | `bins/rakitrad/src/api/matrix.rs`, tabel di `docs/api/authorization.md` | Setiap PR |
 | Proxy | `h2spec`, Autobahn (WebSocket), test request smuggling, `testssl.sh` | `tests/proxy/` | Setiap PR yang menyentuh proxy |
 | Sistem / end-to-end | VM QEMU per distro dari cloud image resmi, 1 vCPU / 512 MB ([ADR 0006](../adr/0006-system-test-vm.md), [cara pakai](#test-sistem)) | `tools/vm/` (`just system <image>`); bukan di `tests/`, karena coverage harness-nya ikut diukur | PR yang menyentuh `rakitra-helper`, runtime, proxy, installer, atau `rakitra-run`: distro yang terdampak. Sebelum rilis: semua tier 1 (`just system-all`) |
 | Anggaran resource | ukur RSS idle & under load, ukuran binary pada build release musl statis ([cara mengukur](../02-runtime.md#anggaran-resource)) | `tools/budget/` (`just budget`); bukan di `tests/`, karena `cargo llvm-cov` tidak mengukur coverage path di bawah `tests/` | Setiap PR |
