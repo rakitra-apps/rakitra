@@ -1,0 +1,30 @@
+[package]
+name = "rakitra-build"
+description = "Builds Rakitra apps: project detection, pinned toolchains and safe archives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2.workspace = true
+# O_NOFOLLOW for the files a build reads from trees it does not own. Already
+# in the graph through tokio and tar.
+libc.workspace = true
+rakitra-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "time"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

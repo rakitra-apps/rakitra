@@ -71,6 +71,12 @@ uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 # Approved by the owner 2026-12-12 (ADR 0010).
 libc = { version = "0.2", default-features = false }
 
+# Archives (ADR 0012, approved by the owner 2026-12-13): toolchains and, from
+# step 3.5, uploaded artifacts. gzip in pure Rust (miniz_oxide); tar without
+# extended attributes, which Rakitra never restores.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4.46", default-features = false }
+
 # Dev-only
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = { version = "3.27", default-features = false }
