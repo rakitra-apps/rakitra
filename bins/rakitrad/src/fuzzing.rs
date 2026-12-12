@@ -18,10 +18,11 @@ use crate::{CONNECTION_TIMEOUT, HEADER_TIMEOUT, REQUEST_TIMEOUT};
 ///
 /// # Errors
 ///
-/// When the socket pair cannot be created.
+/// When the socket pair or the test key cannot be created.
 pub async fn answer(database: Database, request: &[u8]) -> io::Result<Vec<u8>> {
     let (client, server) = UnixStream::pair()?;
-    let router = crate::api::router(database, REQUEST_TIMEOUT);
+    let app = crate::api::App::with_test_key(database).map_err(io::Error::other)?;
+    let router = crate::api::router(app, REQUEST_TIMEOUT);
     let deadlines = Deadlines {
         header: HEADER_TIMEOUT,
         connection: CONNECTION_TIMEOUT,
@@ -76,7 +77,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_api_limits_apply() {
-        let body = ask(b"POST /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx").await;
+        let body = ask(b"GET /v1/health HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\nx").await;
         assert!(body.starts_with("HTTP/1.1 413 "), "{body}");
 
         // One request per connection: the second is never answered.

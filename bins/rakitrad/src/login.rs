@@ -451,7 +451,7 @@ async fn recovery_proof(
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use std::sync::OnceLock;
 
     use rakitra_auth::{NewPassword, TotpSecret, generate_recovery_codes};
@@ -460,10 +460,10 @@ mod tests {
 
     use super::*;
 
-    const PASSWORD: &str = "correct horse battery";
+    pub(crate) const PASSWORD: &str = "correct horse battery";
 
     /// The password's hash, made once: Argon2id is slow.
-    fn hash() -> PasswordHash {
+    pub(crate) fn hash() -> PasswordHash {
         static HASH: OnceLock<PasswordHash> = OnceLock::new();
         HASH.get_or_init(|| {
             PasswordHash::new(&NewPassword::new(&secret(PASSWORD)).unwrap()).unwrap()
@@ -486,7 +486,7 @@ mod tests {
 
     /// Tests sign in one at a time, so the process-wide limit of
     /// [`MAX_SIGN_INS`] never turns one of them away.
-    static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     struct Fixture {
         _turn: tokio::sync::MutexGuard<'static, ()>,

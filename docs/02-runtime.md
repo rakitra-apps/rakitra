@@ -62,7 +62,7 @@ Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `r
 
 | Komponen | RAM (target) | Ukuran binary |
 |---|---|---|
-| `rakitrad` | ≤ 25 MB | ≤ 4 MB |
+| `rakitrad` | ≤ 25 MB | ≤ 5 MB |
 | `rakitra-proxy` | ≤ 15 MB | belum ditetapkan |
 | `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
 | **Total Rakitra** | **≤ ~45 MB** | |

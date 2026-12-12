@@ -234,6 +234,21 @@ impl Caller {
         Ok(Self { principal, actor })
     }
 
+    /// The caller's own session and the actor to audit under, to read,
+    /// re-authenticate or end it. Any signed-in user may, whatever their
+    /// role: signing out must always work.
+    ///
+    /// # Errors
+    ///
+    /// [`Denied::SignInRequired`] for root without a session, which has
+    /// none.
+    pub fn session(&self) -> Result<(&Authenticated, &Actor), Denied> {
+        match &self.principal {
+            Principal::User(found) => Ok((found, &self.actor)),
+            Principal::Root => Err(Denied::SignInRequired),
+        }
+    }
+
     /// A permit for the operation `O` at `now_unix_ms`, if this caller may
     /// do it.
     ///
@@ -409,6 +424,19 @@ mod tests {
                 .unwrap_err(),
             Denied::Forbidden
         );
+    }
+
+    #[tokio::test]
+    async fn only_a_signed_in_caller_has_a_session_of_its_own() {
+        let f = fixture().await;
+        let root = caller(&f, 0, &HeaderMap::new()).await.unwrap();
+        let user = caller(&f, 1000, &bearer(&f.token)).await.unwrap();
+
+        assert_eq!(root.session().unwrap_err(), Denied::SignInRequired);
+        let (found, actor_of) = user.session().unwrap();
+        assert_eq!(found.session.user.username.as_str(), "ops");
+        assert_eq!(found.token.hash().as_bytes(), f.token.hash().as_bytes());
+        assert_eq!(actor_of, &actor("ops", "socket:uid=1000"));
     }
 
     #[tokio::test]

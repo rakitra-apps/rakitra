@@ -33,8 +33,9 @@ const HELPER_MAX_SIZE_KIB: &str = "2048";
 /// `rakitrad`'s RSS budget in KiB, idle and under load: 25 MiB.
 const RAKITRAD_MAX_RSS_KIB: &str = "25600";
 
-/// `rakitrad`'s binary size budget in KiB: 4 MiB.
-const RAKITRAD_MAX_SIZE_KIB: &str = "4096";
+/// `rakitrad`'s binary size budget in KiB: 5 MiB (raised from 4 MiB in
+/// step 2.5a, when sign-in made the auth stack reachable).
+const RAKITRAD_MAX_SIZE_KIB: &str = "5120";
 
 /// How long the measured process may take to start or to answer.
 const DEFAULT_PATIENCE_MS: &str = "10000";

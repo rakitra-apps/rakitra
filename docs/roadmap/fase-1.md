@@ -82,6 +82,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **2.4** ✅ 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root. Jalur darurat itu wajib bisa mereset TOTP dan recovery code seorang user, karena `rakitrad` tetap start walaupun secret TOTP tidak bisa dibuka (2.1c).
   - [ADR 0009](../adr/0009-api-authentication.md). Socket untuk grup `rakitra` (direktori `2750` dengan setgid, socket `0660`), uid pemanggil sebagai asal request, `rakitrad::access` (pemanggil, operasi, mode sudo, jalur darurat root), serta `create_first_owner` dan `reset_second_factor` di database. Endpoint yang memakainya datang di 2.5.
 - [ ] **2.5** Endpoint API: auth, users (admin pertama), projects, apps, deployments, domains, env, audit. OpenAPI digenerate, error konsisten, batas ukuran body.
+  - **2.5a**: state router (`Database`, `Keyring`, `Throttle`, jam), body JSON paling besar 64 KiB dengan `deny_unknown_fields` ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25a)), kode error baru beserta `Retry-After` dan `WWW-Authenticate`, serta endpoint sesi: login (`POST /v1/session`, transport `bearer` atau `cookie`), baca sesi, logout, dan autentikasi ulang (`POST /v1/session/reauth`).
 
 ## M3 · Runtime native systemd (single-server)
 
