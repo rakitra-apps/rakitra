@@ -1,6 +1,6 @@
 # 02 · Runtime: native, container, atau campuran
 
-Semua runtime diimplementasikan lewat satu trait `RuntimeDriver` (`build`, `start`, `stop`, `health`, `logs`, `stats`), sehingga UI dan API tidak perlu tahu aplikasi jalan di mana.
+Semua runtime diimplementasikan lewat satu trait `RuntimeDriver` di crate `rakitra-runtime`, sehingga UI dan API tidak perlu tahu aplikasi jalan di mana. Sejak langkah 3.2 isinya: menyiapkan app (user), memasang env file, menulis instance, start/stop/restart, menghapus instance dan app, serta membaca status. `build`, `health`, `logs`, dan `stats` masuk di langkah yang membawanya. Implementasi native (`NativeDriver`) meminta operasi root ke `rakitra-helper` dan membaca status lewat `systemctl show`, yang tidak butuh root ([ADR 0010](adr/0010-native-runtime-systemd.md)).
 
 ## Native (systemd atau OpenRC)
 

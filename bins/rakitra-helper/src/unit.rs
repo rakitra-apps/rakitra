@@ -9,12 +9,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use rakitra_core::{AppName, AppPort};
-use rakitra_ipc::helper::{Program, ServiceAction, UnitSpec};
+use rakitra_ipc::helper::{Program, ServiceAction, UnitSpec, unit_name, unit_prefix};
 
 use tracing::info;
 
 use crate::runner::{Runner, SYSTEMCTL, SystemCommand};
-use crate::system::{Failure, System, blocking, unit_name, unit_prefix, user_name, write_atomic};
+use crate::system::{Failure, System, blocking, user_name, write_atomic};
 
 /// Where releases live: `<APPS_DIR>/<app>/releases/<release>`.
 pub(crate) const APPS_DIR: &str = "/srv/rakitra/apps";

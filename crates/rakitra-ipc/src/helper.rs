@@ -64,6 +64,20 @@ pub const MAX_UNIT_ARGS: usize = 64;
 /// lets a process start with in arguments and environment together.
 pub const MAX_ENV_FILE_LEN: u64 = 2 * 1024 * 1024;
 
+/// The name of the systemd unit of one instance of an app, which the helper
+/// writes and `rakitrad` reads the status of. App names never contain `--`,
+/// so the name always splits back into the app and the port.
+#[must_use]
+pub fn unit_name(app: &AppName, port: AppPort) -> String {
+    format!("{}{}.service", unit_prefix(app), port.get())
+}
+
+/// What the names of an app's units start with.
+#[must_use]
+pub fn unit_prefix(app: &AppName) -> String {
+    format!("rakitra-{app}--")
+}
+
 /// What `rakitrad` may ask the helper to do.
 ///
 /// The requests that change the system name an app, and the helper builds
@@ -257,6 +271,12 @@ mod tests {
 
     use super::*;
     use crate::Envelope;
+
+    #[test]
+    fn unit_names_are_built_from_the_app_and_port() {
+        assert_eq!(unit_name(&app(), port()), "rakitra-web--20001.service");
+        assert_eq!(unit_prefix(&app()), "rakitra-web--");
+    }
 
     #[test]
     fn helper_limits_are_64_kib_and_5_seconds() {

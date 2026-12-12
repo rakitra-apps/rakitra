@@ -21,7 +21,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
 | M2 | Autentikasi & API | 5 | ✅ 5/5 |
-| M3 | Runtime native systemd (single-server) | 7 | ⬜ |
+| M3 | Runtime native systemd (single-server) | 7 | 🔄 2/7 |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
@@ -92,8 +92,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M3 · Runtime native systemd (single-server)
 
-- [ ] **3.1** 🔄 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart service, pasang env file `0600`, dan hapus data app. Status service dibaca `rakitrad` sendiri, karena tidak butuh root. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru ([ADR 0010](../adr/0010-native-runtime-systemd.md)).
-- [ ] **3.2** Crate `rakitra-runtime`: trait `RuntimeDriver` dan implementasi native yang memanggil helper untuk operasi root dan `systemctl show` untuk status. Kontrol systemd lewat `systemctl` tanpa shell, dan unit disusun helper dengan semua direktif hardening ([ADR 0010](../adr/0010-native-runtime-systemd.md)).
+- [x] **3.1** ✅ 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart service, pasang env file `0600`, dan hapus data app. Status service dibaca `rakitrad` sendiri, karena tidak butuh root. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru ([ADR 0010](../adr/0010-native-runtime-systemd.md)). (#57)
+- [x] **3.2** ✅ Crate `rakitra-runtime`: trait `RuntimeDriver` dan implementasi native yang memanggil helper untuk operasi root dan `systemctl show` untuk status. Kontrol systemd lewat `systemctl` tanpa shell, dan unit disusun helper dengan semua direktif hardening ([ADR 0010](../adr/0010-native-runtime-systemd.md)). Klien helper membaca jawaban dengan batas waktu 150 detik. (#58)
 - [ ] **3.3** Layout rilis `/srv/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start. Termasuk migrasi tabel `deployments` dan `releases` (state machine deploy dan port per instance), serta endpoint API deployment beserta barisnya di [matriks otorisasi](../api/authorization.md) (dipindah dari 2.5).
 - [ ] **3.4** 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/srv/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build.
 - [ ] **3.5** 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran).
