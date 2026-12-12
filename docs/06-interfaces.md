@@ -69,6 +69,10 @@ Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, 
 - Tanpa karakter kontrol (NUL, newline, tab, dan sejenisnya). Setiap komponen paling panjang 255 byte, dan seluruh path paling panjang 1024 byte.
 - Teksnya dibaca apa adanya: `%2e%2e` adalah nama file, bukan `..`. Symlink di dalam rilis dicek saat file dibuka, bukan dari teks path.
 
+**Argumen perintah start**
+- Setiap argumen 1–4096 byte, tanpa karakter kontrol (NUL, newline, tab, dan sejenisnya). Paling banyak 64 argumen.
+- Ditulis apa adanya, tanpa shell: `$HOME`, `~`, `*`, dan tanda kutip tidak punya arti khusus.
+
 **Nama env var**
 - Huruf ASCII, angka, dan `_`, tidak diawali angka, dan 1–128 karakter. Huruf besar dan kecil dibedakan: `API_KEY` dan `api_key` adalah dua variabel.
 - `PORT` dan semua nama yang diawali `RAKITRA_` diisi oleh Rakitra, jadi tidak bisa diisi pengguna.

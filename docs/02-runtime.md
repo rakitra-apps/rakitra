@@ -22,15 +22,18 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   - **Landlock** untuk membatasi akses file, **seccomp** (profil setara `@system-service`)
   - tujuannya level isolasi yang kurang lebih sama dengan versi systemd, dan diuji dengan test suite yang sama
 - Aplikasi hanya listen di `127.0.0.1:<port>` (port dialokasikan dari range 20000–29999) atau di unix socket. Hanya proxy yang boleh terbuka ke publik.
-- Struktur rilis:
+- Struktur file app ([ADR 0010](adr/0010-native-runtime-systemd.md)). Data dir `rakitrad` (`/var/lib/rakitra`, mode `0700`) tidak dipakai, karena user `rk-<app>` tidak bisa masuk ke sana:
   ```
-  /var/lib/rakitra/apps/<app>/
-    releases/<deploy-id>/   # hasil build immutable
-    current -> releases/…   # symlink
-    data/                   # StateDirectory, persisten
+  /srv/rakitra/apps/<app>/        # milik rakitrad, 0755; root tidak bekerja di sini
+    releases/<release-id>/        # hasil build immutable, juga working directory
+    current -> releases/…         # symlink
+  /srv/rakitra/toolchains/        # toolchain per versi, misalnya node@22
+  /var/lib/rakitra-apps/<app>/    # data persisten: StateDirectory, milik rk-<app>, 0700
+  /etc/rakitra/env/<app>.env      # env file berisi secret: root, 0600, di direktori root 0700
   ```
+- Unit systemd ditulis `rakitra-helper`, bukan `rakitrad`: `/etc/systemd/system/rakitra-<app>--<port>.service`, satu unit per instance. Helper menyusun seluruh isi unit dari spec bertipe (app, port, rilis, program dan argumennya, batas resource), sehingga `User=`, sandbox, dan path tidak bisa diubah dari luar. Argumen ditulis apa adanya tanpa shell: `$VAR`, `~`, dan glob tidak diekspansi.
 - **Builder** mendeteksi tipe proyek (mirip Nixpacks/Railpack tapi native):
-  static site, Node/Bun, Go, Rust, Python, PHP, dan binary jadi. Toolchain diinstall per versi di `/var/lib/rakitra/toolchains/` (misalnya `node@22`), bukan lewat paket global OS.
+  static site, Node/Bun, Go, Rust, Python, PHP, dan binary jadi. Toolchain diinstall per versi di `/srv/rakitra/toolchains/` (misalnya `node@22`), bukan lewat paket global OS.
 - **Static site** tidak butuh proses sama sekali. File langsung dilayani oleh `rakitra-proxy`, jadi biayanya 0 MB RAM.
 
 ## Container (opsional)

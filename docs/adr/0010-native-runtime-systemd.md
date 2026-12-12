@@ -127,3 +127,14 @@ Program harus berupa path absolut yang sudah dinormalisasi, berada di bawah dire
   - Fuzz target baru untuk setiap request helper dan untuk render unit.
   - Test anggaran helper diperluas dengan request baru.
   - Test sistem di VM untuk user, unit, dan service.
+
+## Amandemen 3.1
+
+Perjelasan saat implementasi, tanpa mengubah keputusan:
+
+- `install_env_file` hanya membawa `{ app }`. Direktori staging tidak dikirim `rakitrad`, tetapi diberikan ke helper lewat `--env-staging-dir` oleh unit service yang ditulis installer (default `/var/lib/rakitra/env-staging`). Dengan begitu, sesuai aturan di atas, tidak ada path yang diterima utuh dari `rakitrad`. Pemeriksaan kepemilikan file tetap berlaku.
+- Flag `O_NOFOLLOW` dan `O_NONBLOCK` diambil dari crate `libc`, yang ditambahkan sebagai dependensi langsung helper. Persetujuan owner: 2026-12-12. Crate ini sudah ada di dependency tree lewat `tokio`, dan hanya konstantanya yang dipakai.
+- Start mengaktifkan unit (`systemctl enable --now`) agar app hidup lagi setelah reboot. Stop menonaktifkannya (`disable --now`), sedangkan restart hanya `restart`. Unit memuat `[Install] WantedBy=multi-user.target`, `TasksMax=512`, `TimeoutStopSec=30`, dan `UMask=0077`.
+- `remove_unit` untuk unit yang tidak ada dianggap selesai tanpa memanggil `systemctl`. Unit yang gagal dihentikan tidak dihapus.
+- Program milik helper dijalankan dengan batas waktu 60 detik. `userdel` yang keluar dengan kode 8 (user masih punya proses) dijawab `in_use`.
+
