@@ -18,6 +18,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 
 ### Changed
 - **BREAKING** Protokol IPC naik ke versi 2. `rakitrad` dan `rakitra-helper` harus di-upgrade bersamaan; versi yang berbeda saling menolak dengan pesan yang jelas. (#57)
+- Anggaran ukuran binary `rakitrad` naik ke 6 MB, karena mesin deploy dan crate `rakitra-runtime` ikut masuk ke binary. RAM tetap ≤ 25 MB. ([detail](docs/adr/0011-deployments-and-releases.md#amandemen-33b)) (#61)
 - Anggaran ukuran binary `rakitrad` naik dari 4 MB ke 5 MB, karena login membuat kode Argon2id, TOTP, dan normalisasi Unicode ikut masuk ke binary. RAM tetap ≤ 25 MB. ([detail](docs/adr/0004-local-api.md#amandemen-25a)) (#49)
 - API lokal kini menerima body JSON (paling besar 64 KiB, `Content-Type: application/json`) pada `POST`, `PUT`, dan `PATCH`. Body pada method lain tetap ditolak `413`. Kode error baru: `bad_request`, `unauthorized`, `sign_in_failed`, `second_factor_required`, `csrf_failed`, `forbidden`, `reauth_required`, `unsupported_media_type`, dan `too_many_requests` ([ADR 0004](docs/adr/0004-local-api.md#amandemen-25a)). (#49)
 - Socket API lokal kini boleh dipakai anggota grup sistem `rakitra`, tanpa `sudo`. Direktori `/run/rakitra/rakitrad` harus milik `rakitrad:rakitra` dengan mode `2750` (atau `0700` bila hanya `rakitrad`). `rakitrad` menolak start kalau direktori itu bisa ditulis grupnya, terbuka untuk user lain, atau memberi izin ke grup tanpa setgid atau ke grup selain `rakitra`. Socket kini bermode `0660`. ([ADR 0009](docs/adr/0009-api-authentication.md)) (#48)
