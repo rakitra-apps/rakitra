@@ -767,6 +767,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_until_registers_the_main_server_only_once() {
+        let (_parent, config) = fixture();
+
+        run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap();
+        run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap();
+
+        let database = Database::open(&config.data_dir).unwrap();
+        let servers = database.servers().await.unwrap();
+        database.close().await.unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].role, rakitra_db::ServerRole::Main);
+        assert_eq!(servers[0].name.as_str(), workloads::MAIN_SERVER);
+    }
+
+    #[tokio::test]
+    async fn run_until_refuses_a_worker_named_main_before_the_socket() {
+        let (_parent, config) = fixture();
+        let database = Database::open(&config.data_dir).unwrap();
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        database
+            .add_server(
+                &actor,
+                &"main".parse().unwrap(),
+                rakitra_db::ServerRole::Worker,
+            )
+            .await
+            .unwrap();
+        database.close().await.unwrap();
+
+        let error = run_until(&config, own_uid(), nothing(), now())
+            .await
+            .unwrap_err();
+
+        assert!(
+            format!("{error:#}").starts_with("registering the main server: a worker is named main"),
+            "{error:#}"
+        );
+        assert!(!config.socket_dir.as_path().join("api.sock").exists());
+    }
+
+    #[tokio::test]
     async fn run_until_refuses_root_before_touching_anything() {
         let (_parent, config) = fixture();
 
