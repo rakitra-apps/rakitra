@@ -40,6 +40,7 @@ mod server;
 pub mod session;
 mod socket;
 pub mod throttle;
+pub mod users;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;
 // a release build has them off and stops here.

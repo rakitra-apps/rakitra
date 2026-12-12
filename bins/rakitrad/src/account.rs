@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use rakitra_auth::{
-    AuthError, NewPassword, RECOVERY_CODE_COUNT, RecoveryCode, RecoveryHash, TotpCode, TotpSecret,
-    generate_recovery_codes,
+    AuthError, NewPassword, PasswordHash, RECOVERY_CODE_COUNT, RecoveryCode, RecoveryHash,
+    TotpCode, TotpSecret, generate_recovery_codes,
 };
 use rakitra_core::{SessionId, UserId};
 use rakitra_crypto::Keyring;
@@ -100,7 +100,7 @@ fn internal(error: impl Into<anyhow::Error>) -> AccountError {
 }
 
 /// The error of writing a change kept by a session in sudo mode.
-fn written(error: DbError) -> AccountError {
+pub(crate) fn written(error: DbError) -> AccountError {
     match error {
         DbError::SudoEnded => AccountError::SudoEnded,
         other => internal(other),
@@ -226,20 +226,32 @@ pub async fn set_password(
     own: &Session,
     password: &SecretString,
 ) -> Result<(), AccountError> {
+    let hash = hash_password(password).await?;
+    database
+        .set_password(permit.actor(), own.user.id, &hash, Some(keep(own, clock)))
+        .await
+        .map_err(written)
+}
+
+/// The hash of a new `password`, by the password rules.
+///
+/// # Errors
+///
+/// [`AccountError::PasswordTooShort`], [`AccountError::PasswordTooLong`]
+/// or [`AccountError::PasswordCharacter`] for a password the rules refuse,
+/// [`AccountError::Busy`] when Argon2id is busy, and
+/// [`AccountError::Internal`].
+pub async fn hash_password(password: &SecretString) -> Result<PasswordHash, AccountError> {
     let password = NewPassword::new(password).map_err(|error| match error {
         AuthError::PasswordTooShort { .. } => AccountError::PasswordTooShort,
         AuthError::PasswordTooLong { .. } => AccountError::PasswordTooLong,
         AuthError::PasswordCharacter => AccountError::PasswordCharacter,
         other => internal(other),
     })?;
-    let hash = hash_new(password).await.map_err(|error| match error {
+    hash_new(password).await.map_err(|error| match error {
         SignInError::Busy => AccountError::Busy,
         other => internal(other),
-    })?;
-    database
-        .set_password(permit.actor(), own.user.id, &hash, Some(keep(own, clock)))
-        .await
-        .map_err(written)
+    })
 }
 
 /// Makes a new TOTP secret for `own`'s user, to confirm from `own` before
