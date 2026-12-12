@@ -70,7 +70,7 @@ ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserI
 - `length(x) = length(CAST(x AS BLOB))` di `CHECK` berarti ASCII tanpa NUL: `length()` menghitung karakter sampai NUL pertama, sedangkan panjang blob menghitung setiap byte.
 - Penghapusan selalu `RESTRICT`: project yang masih punya environment, environment yang masih punya app, server yang masih menjalankan app, dan app yang masih punya domain (atau, sejak migrasi `0004`, env var) tidak bisa dihapus. Tidak ada yang terhapus berantai.
 - `rakitrad` mendaftarkan server tempat ia berjalan sebagai server `main` saat start pertama, sebelum socket dibuka, kalau belum ada server `main`. Pendaftaran itu dicatat di log audit sebagai `server.add` oleh `rakitrad` dari `start`. Tanpa baris itu, app tidak punya server untuk dijalankan.
-- Port app belum disimpan. Port milik instance yang sedang berjalan, dan ikut tabel deploy di langkah 3.3.
+- Port app disimpan per instance sejak migrasi `0007`.
 - Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri ([rencana Fase 1](roadmap/fase-1.md#m1--domain-data-dan-crypto)).
 
 ### Repository workload
@@ -161,6 +161,25 @@ Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encrypti
 - Entri audit memakai jam database, seperti entri lain. Waktu dari pemanggil hanya dipakai untuk kolom sesi.
 
 Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
+
+### Deployment, rilis, dan instance (migrasi 0007)
+
+Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
+
+| Tabel | Kolom | Aturan |
+|---|---|---|
+| `releases` | `id`, `app_id`, `program_kind`, `program`, `created_at`, `live_at` | `program_kind` berisi `release` atau `toolchain`. `program` adalah path relatif tanpa komponen kosong, `.`, `..`, atau NUL, paling panjang 1024 byte. `live_at` terisi saat rilis pertama kali live. |
+| `release_args` | `release_id`, `position`, `arg` | Argumen perintah start, berurutan dari posisi 0, paling banyak 64. Setiap argumen 1–4096 byte tanpa NUL. |
+| `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind`: `rollback`, `upload`, `git`. `state`: `queued`, `building`, `starting`, `switching`, `live`, `failed`. Hanya deployment `failed` yang punya `failure`, dan hanya yang selesai yang punya `finished_at`. `release_id` menjadi `NULL` bila retensi menghapus rilisnya. |
+| `instances` | `port`, `app_id`, `release_id`, `role`, `created_at` | `port` (20000–29999) adalah kuncinya, jadi satu port hanya milik satu instance. `role` berisi `live` atau `next`, paling banyak satu dari masing-masing per app. |
+
+- Satu deployment yang sedang dikerjakan (`building`, `starting`, `switching`) per app dijaga unique index parsial. Paling banyak 10 deployment `queued` per app dijaga trigger. Keduanya berlaku juga untuk query di luar Rust.
+- Sisa aturan `ReleasePath` dan `CommandArg` (karakter kontrol Unicode, panjang per komponen) tidak bisa dituliskan sederhana di SQL. Rust memeriksanya saat menulis, dan sekali lagi saat membaca: baris yang tidak lolos dilaporkan sebagai `DbError::Corrupt`.
+- Antrean diambil dari yang tertua. Rollback langsung masuk `starting`, sedangkan yang lain masuk `building`.
+- Port instance baru adalah port terkecil yang bebas, dipilih di transaksi yang sama dengan pembuatan instance.
+- Live adalah satu transaksi bersama entri audit `deployment.live`. Instance `next` menjadi `live`, instance `live` lama keluar dari tabel, `live_at` rilis diisi, dan rilis yang pernah live di luar 5 terbaru dihapus beserta argumennya. Rilis yang sedang dipakai instance tidak dihapus.
+- Gagal dicatat sebagai `deployment.fail`. Instance `next` keluar dari tabel, dan rilis yang dibuat untuk deployment itu dan belum pernah live ikut dihapus. Rilis milik rollback tidak ikut dihapus, karena pernah live.
+- App yang masih punya instance tidak bisa dihapus. Saat app dihapus, deployment, rilis, dan argumennya ikut dihapus di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Log audit tetap menyimpan jejaknya.
 
 ## Backup
 

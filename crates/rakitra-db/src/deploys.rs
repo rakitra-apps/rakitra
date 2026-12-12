@@ -1,0 +1,803 @@
+//! Releases, deployments and instances (migration 0007, ADR 0011).
+//!
+//! A deployment waits in its app's queue (`queued`), is worked on
+//! (`building`, `starting`), and ends `live` or `failed`. Going live is one
+//! transaction: the next instance becomes the live one, the old live
+//! instance leaves the table, and old releases are pruned. What follows on
+//! disk and in systemd (the `current` link, stopping the old instance,
+//! removing pruned directories) is done afterwards and again at start,
+//! from what this records.
+//!
+//! The changes that matter to people (a deployment asked for, gone live or
+//! failed, a release added or pruned) are audited; the steps in between
+//! are not.
+
+use rakitra_core::{AppId, AppPort, CommandArg, DeploymentId, ReleaseId, ReleasePath};
+use rusqlite::{Connection, OptionalExtension as _, params};
+
+use crate::database::now_unix_ms;
+use crate::model::Actor;
+use crate::repository::{change, find, one, rows};
+use crate::workload::{self, parse, target};
+use crate::{Database, DbError, sql};
+
+/// The most deployments that may wait in one app's queue.
+pub const MAX_QUEUED_DEPLOYMENTS: usize = 10;
+
+/// How many releases that went live are kept besides the live one.
+pub const KEPT_RELEASES: usize = 5;
+
+/// The most deployments one page lists.
+pub const MAX_DEPLOYMENT_PAGE: u16 = 100;
+
+/// The most arguments a start command has, as in the helper's unit spec.
+const MAX_ARGS: usize = 64;
+
+/// Where the program an app starts lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartProgram {
+    /// A file inside the release.
+    Release(ReleasePath),
+    /// A file inside the toolchains directory.
+    Toolchain(ReleasePath),
+}
+
+/// What a release runs: a program and its arguments, without a shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartCommand {
+    /// The program.
+    pub program: StartProgram,
+    /// Its arguments, at most 64.
+    pub args: Vec<CommandArg>,
+}
+
+/// One build of an app, kept in its own directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Release {
+    /// Its id, which also names its directory.
+    pub id: ReleaseId,
+    /// The app it belongs to.
+    pub app_id: AppId,
+    /// What it runs.
+    pub start: StartCommand,
+    /// When it was added, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+    /// When it first went live, if it did.
+    pub live_at_unix_ms: Option<i64>,
+}
+
+/// How a deployment gets its release.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeploymentKind {
+    /// An existing release goes live again.
+    Rollback,
+    /// An uploaded artifact is built (step 3.5).
+    Upload,
+    /// A Git checkout is built (step 3.5).
+    Git,
+}
+
+/// Where a deployment is (ADR 0011).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeploymentState {
+    /// Waiting for the app's other deployments.
+    Queued,
+    /// Building its release.
+    Building,
+    /// Starting the next instance.
+    Starting,
+    /// Moving traffic to the next instance (zero-downtime, step 5.6).
+    Switching,
+    /// Done: its release is live.
+    Live,
+    /// Done: it failed.
+    Failed,
+}
+
+/// Why a deployment failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeploymentFailure {
+    /// `rakitrad` stopped while it was at work.
+    Interrupted,
+    /// The build failed.
+    BuildFailed,
+    /// The next instance did not come up.
+    StartFailed,
+    /// `rakitra-helper` refused or could not be reached.
+    HelperFailed,
+}
+
+/// One attempt to make a release live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Deployment {
+    /// Its id; ids grow with time.
+    pub id: DeploymentId,
+    /// The app.
+    pub app_id: AppId,
+    /// Its release, once there is one; none after retention pruned it.
+    pub release_id: Option<ReleaseId>,
+    /// How it gets its release.
+    pub kind: DeploymentKind,
+    /// Where it is.
+    pub state: DeploymentState,
+    /// Why it failed, when it did.
+    pub failure: Option<DeploymentFailure>,
+    /// Who asked for it, as the audit log names them.
+    pub actor: String,
+    /// When it was asked for, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+    /// When it ended, if it did.
+    pub finished_at_unix_ms: Option<i64>,
+}
+
+/// What an instance of an app is to its app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum InstanceRole {
+    /// The one serving the app.
+    Live,
+    /// The one a deployment is starting.
+    Next,
+}
+
+/// One running copy of a release, on its own port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Instance {
+    /// Its port, which also names its unit.
+    pub port: AppPort,
+    /// The app.
+    pub app_id: AppId,
+    /// The release it runs.
+    pub release_id: ReleaseId,
+    /// Live or next.
+    pub role: InstanceRole,
+    /// When it was made, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+}
+
+/// What going live changed, for the work that follows on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WentLive {
+    /// The deployment, now live.
+    pub deployment: Deployment,
+    /// The instance now live.
+    pub live: Instance,
+    /// The instance that was live before, now out of the table: its unit
+    /// is to be removed.
+    pub replaced: Option<Instance>,
+    /// Releases retention removed from the table: their directories are
+    /// to be removed.
+    pub pruned: Vec<ReleaseId>,
+}
+
+/// What failing a deployment left to clean up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Failed {
+    /// The deployment, now failed.
+    pub deployment: Deployment,
+    /// Its next instance, now out of the table: its unit is to be removed.
+    pub next: Option<Instance>,
+    /// Its release, when it never went live and is gone from the table:
+    /// its directory is to be removed.
+    pub pruned: Option<ReleaseId>,
+}
+
+impl DeploymentKind {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rollback => "rollback",
+            Self::Upload => "upload",
+            Self::Git => "git",
+        }
+    }
+}
+
+impl DeploymentState {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Building => "building",
+            Self::Starting => "starting",
+            Self::Switching => "switching",
+            Self::Live => "live",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl DeploymentFailure {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interrupted => "interrupted",
+            Self::BuildFailed => "build_failed",
+            Self::StartFailed => "start_failed",
+            Self::HelperFailed => "helper_failed",
+        }
+    }
+}
+
+impl InstanceRole {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Next => "next",
+        }
+    }
+}
+
+type ReleaseRow = (String, String, String, String, i64, Option<i64>);
+
+type DeploymentRow = (
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    Option<i64>,
+);
+
+type InstanceRow = (i64, String, String, String, i64);
+
+fn corrupt(what: &'static str) -> DbError {
+    DbError::Corrupt { what }
+}
+
+/// Reads a release with its arguments.
+fn release(conn: &Connection, row: ReleaseRow) -> Result<Release, DbError> {
+    let (id, app_id, kind, program, created, live) = row;
+    let path: ReleasePath = parse(&program, "release program")?;
+    let program = match kind.as_str() {
+        "release" => StartProgram::Release(path),
+        "toolchain" => StartProgram::Toolchain(path),
+        _ => return Err(corrupt("release program kind")),
+    };
+    let stored = rows(
+        conn,
+        sql::RELEASE_ARGS,
+        [&id],
+        |(position, arg): (i64, String)| Ok((position, arg)),
+    )?;
+    let mut args = Vec::with_capacity(stored.len());
+    for (expected, (position, arg)) in stored.into_iter().enumerate() {
+        if usize::try_from(position).ok() != Some(expected) {
+            return Err(corrupt("release arguments"));
+        }
+        args.push(parse(&arg, "release argument")?);
+    }
+    Ok(Release {
+        id: parse(&id, "release id")?,
+        app_id: parse(&app_id, "release app id")?,
+        start: StartCommand { program, args },
+        created_at_unix_ms: created,
+        live_at_unix_ms: live,
+    })
+}
+
+fn deployment(row: DeploymentRow) -> Result<Deployment, DbError> {
+    let (id, app_id, release_id, kind, state, failure, actor, created, finished) = row;
+    let kind = match kind.as_str() {
+        "rollback" => DeploymentKind::Rollback,
+        "upload" => DeploymentKind::Upload,
+        "git" => DeploymentKind::Git,
+        _ => return Err(corrupt("deployment kind")),
+    };
+    let state = match state.as_str() {
+        "queued" => DeploymentState::Queued,
+        "building" => DeploymentState::Building,
+        "starting" => DeploymentState::Starting,
+        "switching" => DeploymentState::Switching,
+        "live" => DeploymentState::Live,
+        "failed" => DeploymentState::Failed,
+        _ => return Err(corrupt("deployment state")),
+    };
+    let failure = match failure.as_deref() {
+        None => None,
+        Some("interrupted") => Some(DeploymentFailure::Interrupted),
+        Some("build_failed") => Some(DeploymentFailure::BuildFailed),
+        Some("start_failed") => Some(DeploymentFailure::StartFailed),
+        Some("helper_failed") => Some(DeploymentFailure::HelperFailed),
+        Some(_) => return Err(corrupt("deployment failure")),
+    };
+    Ok(Deployment {
+        id: parse(&id, "deployment id")?,
+        app_id: parse(&app_id, "deployment app id")?,
+        release_id: release_id
+            .map(|id| parse(&id, "deployment release id"))
+            .transpose()?,
+        kind,
+        state,
+        failure,
+        actor,
+        created_at_unix_ms: created,
+        finished_at_unix_ms: finished,
+    })
+}
+
+fn instance((port, app_id, release_id, role, created): InstanceRow) -> Result<Instance, DbError> {
+    let port = u16::try_from(port)
+        .ok()
+        .and_then(|port| AppPort::try_from(port).ok())
+        .ok_or(corrupt("instance port"))?;
+    let role = match role.as_str() {
+        "live" => InstanceRole::Live,
+        "next" => InstanceRole::Next,
+        _ => return Err(corrupt("instance role")),
+    };
+    Ok(Instance {
+        port,
+        app_id: parse(&app_id, "instance app id")?,
+        release_id: parse(&release_id, "instance release id")?,
+        role,
+        created_at_unix_ms: created,
+    })
+}
+
+fn find_release(conn: &Connection, id: ReleaseId) -> Result<Release, DbError> {
+    let row: Option<ReleaseRow> = conn
+        .query_row(sql::RELEASE, [id.to_string()], |row| row.try_into())
+        .optional()?;
+    let row = row.ok_or(DbError::NotFound { what: "release" })?;
+    release(conn, row)
+}
+
+fn find_deployment(conn: &Connection, id: DeploymentId) -> Result<Deployment, DbError> {
+    find(
+        conn,
+        sql::DEPLOYMENT,
+        [id.to_string()],
+        deployment,
+        "deployment",
+    )
+}
+
+fn app_instance(
+    conn: &Connection,
+    app_id: AppId,
+    role: InstanceRole,
+) -> Result<Option<Instance>, DbError> {
+    one(
+        conn,
+        sql::APP_INSTANCE,
+        params![app_id.to_string(), role.as_str()],
+        instance,
+    )
+}
+
+/// Removes a release's rows, arguments first.
+fn delete_release(conn: &Connection, id: &str) -> Result<(), DbError> {
+    conn.execute(sql::DELETE_RELEASE_ARGS, [id])?;
+    conn.execute(sql::DELETE_RELEASE, [id])?;
+    Ok(())
+}
+
+impl Database {
+    /// Adds a release whose directory a build has filled.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app, [`DbError::Invalid`] for
+    /// more than 64 arguments, [`DbError::Duplicate`] for a taken id, and
+    /// the errors of writing.
+    pub async fn add_release(
+        &self,
+        actor: &Actor,
+        id: ReleaseId,
+        app_id: AppId,
+        start: &StartCommand,
+    ) -> Result<Release, DbError> {
+        if start.args.len() > MAX_ARGS {
+            return Err(DbError::Invalid {
+                what: "release arguments",
+                rule: "at most 64",
+            });
+        }
+        let added = Release {
+            id,
+            app_id,
+            start: start.clone(),
+            created_at_unix_ms: now_unix_ms(),
+            live_at_unix_ms: None,
+        };
+        let actor = actor.clone();
+        self.write(move |conn| {
+            let now = added.created_at_unix_ms;
+            change(conn, &actor, "release.add", now, |tx| {
+                let app = app_id.to_string();
+                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                let key = id.to_string();
+                if one(tx, sql::RELEASE, [&key], |row: ReleaseRow| Ok(row.0))?.is_some() {
+                    return Err(DbError::Duplicate { what: "release" });
+                }
+                let (kind, path) = match &added.start.program {
+                    StartProgram::Release(path) => ("release", path),
+                    StartProgram::Toolchain(path) => ("toolchain", path),
+                };
+                tx.execute(
+                    sql::INSERT_RELEASE,
+                    params![key, app, kind, path.as_str(), now],
+                )?;
+                for (position, arg) in added.start.args.iter().enumerate() {
+                    let position = i64::try_from(position).unwrap_or(i64::MAX);
+                    tx.execute(
+                        sql::INSERT_RELEASE_ARG,
+                        params![key, position, arg.as_str()],
+                    )?;
+                }
+                let target = target(owner.name.as_str(), &id);
+                Ok((added, target))
+            })
+        })
+        .await
+    }
+
+    /// The release with `id`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn release(&self, id: ReleaseId) -> Result<Option<Release>, DbError> {
+        self.read(move |conn| match find_release(conn, id) {
+            Ok(found) => Ok(Some(found)),
+            Err(DbError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error),
+        })
+        .await
+    }
+
+    /// The releases an app keeps, newest first.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app, [`DbError::Corrupt`] for a
+    /// row that does not decode, and the errors of reading.
+    pub async fn releases(&self, app_id: AppId) -> Result<Vec<Release>, DbError> {
+        self.read(move |conn| {
+            let snapshot = conn.unchecked_transaction()?;
+            let app = app_id.to_string();
+            find(&snapshot, sql::APP, [&app], workload::app, "app")?;
+            let found = rows(&snapshot, sql::RELEASES, [&app], Ok::<ReleaseRow, DbError>)?;
+            found
+                .into_iter()
+                .map(|row| release(&snapshot, row))
+                .collect()
+        })
+        .await
+    }
+
+    /// Asks for a deployment, which waits in the app's queue.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app or a release that is not
+    /// the app's, [`DbError::Invalid`] for a rollback without a release,
+    /// [`DbError::Full`] when 10 deployments already wait, and the errors
+    /// of writing.
+    pub async fn queue_deployment(
+        &self,
+        actor: &Actor,
+        app_id: AppId,
+        kind: DeploymentKind,
+        release_id: Option<ReleaseId>,
+    ) -> Result<Deployment, DbError> {
+        if kind == DeploymentKind::Rollback && release_id.is_none() {
+            return Err(DbError::Invalid {
+                what: "deployment",
+                rule: "a rollback names its release",
+            });
+        }
+        let queued = Deployment {
+            id: DeploymentId::generate(),
+            app_id,
+            release_id,
+            kind,
+            state: DeploymentState::Queued,
+            failure: None,
+            actor: actor.name.clone(),
+            created_at_unix_ms: now_unix_ms(),
+            finished_at_unix_ms: None,
+        };
+        let actor = actor.clone();
+        self.write(move |conn| {
+            let now = queued.created_at_unix_ms;
+            change(conn, &actor, "deployment.create", now, |tx| {
+                let app = app_id.to_string();
+                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                if let Some(release_id) = release_id {
+                    let named = find_release(tx, release_id)?;
+                    if named.app_id != app_id {
+                        return Err(DbError::NotFound { what: "release" });
+                    }
+                }
+                let waiting: i64 = tx.query_row(sql::QUEUED_COUNT, [&app], |row| row.get(0))?;
+                if usize::try_from(waiting).unwrap_or(usize::MAX) >= MAX_QUEUED_DEPLOYMENTS {
+                    return Err(DbError::Full {
+                        what: "app",
+                        of: "queued deployments",
+                        max: MAX_QUEUED_DEPLOYMENTS,
+                    });
+                }
+                let id = queued.id.to_string();
+                let release = release_id.map(|id| id.to_string());
+                let row = params![id, app, release, kind.as_str(), queued.actor, now];
+                tx.execute(sql::INSERT_DEPLOYMENT, row)?;
+                let target = target(owner.name.as_str(), &queued.id);
+                Ok((queued, target))
+            })
+        })
+        .await
+    }
+
+    /// The deployment with `id`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn deployment(&self, id: DeploymentId) -> Result<Option<Deployment>, DbError> {
+        self.read(move |conn| one(conn, sql::DEPLOYMENT, [id.to_string()], deployment))
+            .await
+    }
+
+    /// An app's deployments, newest first: at most `limit` (1 to
+    /// [`MAX_DEPLOYMENT_PAGE`]) older than `before`, or the newest.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown app, [`DbError::Invalid`] for a
+    /// limit out of range, and the errors of reading.
+    pub async fn deployments(
+        &self,
+        app_id: AppId,
+        before: Option<DeploymentId>,
+        limit: u16,
+    ) -> Result<Vec<Deployment>, DbError> {
+        if limit == 0 || limit > MAX_DEPLOYMENT_PAGE {
+            return Err(DbError::Invalid {
+                what: "limit",
+                rule: "must be 1 to 100",
+            });
+        }
+        self.read(move |conn| {
+            let snapshot = conn.unchecked_transaction()?;
+            let app = app_id.to_string();
+            find(&snapshot, sql::APP, [&app], workload::app, "app")?;
+            // Every id sorts below "g", which no id holds.
+            let before = before.map_or_else(|| "g".to_owned(), |id| id.to_string());
+            let page = params![app, before, i64::from(limit)];
+            rows(&snapshot, sql::DEPLOYMENTS, page, deployment)
+        })
+        .await
+    }
+
+    /// Takes the oldest queued deployment of an app to work on, unless
+    /// another one is at work: a rollback starts, anything else builds.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    pub async fn take_queued_deployment(
+        &self,
+        app_id: AppId,
+    ) -> Result<Option<Deployment>, DbError> {
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            let app = app_id.to_string();
+            let busy = rows(&tx, sql::DEPLOYMENT_AT_WORK, [&app], |(busy,): (bool,)| {
+                Ok(busy)
+            })?;
+            if busy == [true] {
+                return Ok(None);
+            }
+            let Some(mut next) = one(&tx, sql::NEXT_QUEUED, [&app], deployment)? else {
+                return Ok(None);
+            };
+            next.state = match next.kind {
+                DeploymentKind::Rollback => DeploymentState::Starting,
+                DeploymentKind::Upload | DeploymentKind::Git => DeploymentState::Building,
+            };
+            let row = params![next.id.to_string(), next.state.as_str()];
+            tx.execute(sql::SET_DEPLOYMENT_STATE, row)?;
+            tx.commit()?;
+            Ok(Some(next))
+        })
+        .await
+    }
+
+    /// The deployments in `state`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// The errors of reading.
+    pub async fn deployments_in(&self, state: DeploymentState) -> Result<Vec<Deployment>, DbError> {
+        self.read(move |conn| rows(conn, sql::DEPLOYMENTS_IN, [state.as_str()], deployment))
+            .await
+    }
+
+    /// Gives a starting deployment its next instance, on the lowest free
+    /// port.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that is not starting or has no release, [`DbError::Full`]
+    /// when every port is taken, and the errors of writing.
+    pub async fn open_next_instance(&self, id: DeploymentId) -> Result<Instance, DbError> {
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            let found = find_deployment(&tx, id)?;
+            let (DeploymentState::Starting, Some(release_id)) = (found.state, found.release_id)
+            else {
+                return Err(DbError::Invalid {
+                    what: "deployment",
+                    rule: "only a starting deployment with a release gets an instance",
+                });
+            };
+            let port: Option<i64> = tx
+                .query_row(sql::FREE_PORT, [], |row| row.get(0))
+                .optional()?;
+            let port = port.ok_or(DbError::Full {
+                what: "server",
+                of: "app ports",
+                max: 10_000,
+            })?;
+            let created = now_unix_ms();
+            let app = found.app_id.to_string();
+            let role = InstanceRole::Next.as_str();
+            let row = params![port, app, release_id.to_string(), role, created];
+            tx.execute(sql::INSERT_INSTANCE, row)?;
+            let opened = instance((port, app, release_id.to_string(), role.to_owned(), created))?;
+            tx.commit()?;
+            Ok(opened)
+        })
+        .await
+    }
+
+    /// Makes a starting deployment live, in one transaction: its next
+    /// instance becomes the live one, the old live instance leaves the
+    /// table, its release is marked live, and releases beyond the
+    /// [`KEPT_RELEASES`] last to have gone live are pruned.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that is not starting or has no next instance, and the
+    /// errors of writing.
+    pub async fn go_live(&self, actor: &Actor, id: DeploymentId) -> Result<WentLive, DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "deployment.live", now, |tx| {
+                let mut found = find_deployment(tx, id)?;
+                let next = app_instance(tx, found.app_id, InstanceRole::Next)?;
+                let (DeploymentState::Starting, Some(release_id), Some(mut next)) =
+                    (found.state, found.release_id, next)
+                else {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "only a starting deployment with a next instance goes live",
+                    });
+                };
+                let replaced = app_instance(tx, found.app_id, InstanceRole::Live)?;
+                if let Some(old) = &replaced {
+                    tx.execute(sql::DELETE_INSTANCE, [i64::from(old.port.get())])?;
+                }
+                let port = i64::from(next.port.get());
+                tx.execute(
+                    sql::SET_INSTANCE_ROLE,
+                    params![port, InstanceRole::Live.as_str()],
+                )?;
+                next.role = InstanceRole::Live;
+                let key = release_id.to_string();
+                tx.execute(sql::RELEASE_GONE_LIVE, params![key, now])?;
+                let live = DeploymentState::Live.as_str();
+                let row = params![id.to_string(), live, None::<String>, now];
+                tx.execute(sql::FINISH_DEPLOYMENT, row)?;
+                found.state = DeploymentState::Live;
+                found.finished_at_unix_ms = Some(now);
+                let app = found.app_id.to_string();
+                let keep = i64::try_from(KEPT_RELEASES).unwrap_or(i64::MAX);
+                let pruned: Vec<String> = rows(
+                    tx,
+                    sql::RELEASES_TO_PRUNE,
+                    params![app, keep],
+                    |(id,): (String,)| Ok(id),
+                )?;
+                let mut gone = Vec::with_capacity(pruned.len());
+                for release in &pruned {
+                    delete_release(tx, release)?;
+                    gone.push(parse(release, "release id")?);
+                }
+                let target = format!("deployment {id}, release {release_id}");
+                let outcome = WentLive {
+                    deployment: found,
+                    live: next,
+                    replaced,
+                    pruned: gone,
+                };
+                Ok((outcome, target))
+            })
+        })
+        .await
+    }
+
+    /// Fails a deployment that is at work: its next instance leaves the
+    /// table, and its release too when it never went live and was built
+    /// for it.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that already ended or still waits, and the errors of writing.
+    pub async fn fail_deployment(
+        &self,
+        actor: &Actor,
+        id: DeploymentId,
+        failure: DeploymentFailure,
+    ) -> Result<Failed, DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "deployment.fail", now, |tx| {
+                let mut found = find_deployment(tx, id)?;
+                if !matches!(
+                    found.state,
+                    DeploymentState::Building | DeploymentState::Starting
+                ) {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "only a deployment at work can fail",
+                    });
+                }
+                let next = app_instance(tx, found.app_id, InstanceRole::Next)?;
+                if let Some(next) = &next {
+                    tx.execute(sql::DELETE_INSTANCE, [i64::from(next.port.get())])?;
+                }
+                let mut pruned = None;
+                if let Some(release_id) = found.release_id
+                    && found.kind != DeploymentKind::Rollback
+                    && find_release(tx, release_id)?.live_at_unix_ms.is_none()
+                {
+                    tx.execute(sql::FORGET_DEPLOYMENT_RELEASE, [id.to_string()])?;
+                    delete_release(tx, &release_id.to_string())?;
+                    found.release_id = None;
+                    pruned = Some(release_id);
+                }
+                let failed = DeploymentState::Failed.as_str();
+                let row = params![id.to_string(), failed, failure.as_str(), now];
+                tx.execute(sql::FINISH_DEPLOYMENT, row)?;
+                found.state = DeploymentState::Failed;
+                found.failure = Some(failure);
+                found.finished_at_unix_ms = Some(now);
+                let target = format!("deployment {id}: {}", failure.as_str());
+                let outcome = Failed {
+                    deployment: found,
+                    next,
+                    pruned,
+                };
+                Ok((outcome, target))
+            })
+        })
+        .await
+    }
+
+    /// Every instance, by port.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn instances(&self) -> Result<Vec<Instance>, DbError> {
+        self.read(|conn| rows(conn, sql::INSTANCES, [], instance))
+            .await
+    }
+}

@@ -24,8 +24,8 @@ pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{
-    AppId, AuditEventId, DomainId, EnvironmentId, ParseIdError, ProjectId, ReleaseId, RequestId,
-    ServerId, SessionId, UserId,
+    AppId, AuditEventId, DeploymentId, DomainId, EnvironmentId, ParseIdError, ProjectId, ReleaseId,
+    RequestId, ServerId, SessionId, UserId,
 };
 pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};
 pub use path::{ParseReleasePathError, ReleasePath};
