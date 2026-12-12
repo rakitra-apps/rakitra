@@ -42,6 +42,7 @@ rakitra-crypto = { path = "crates/rakitra-crypto" }
 rakitra-db = { path = "crates/rakitra-db" }
 rakitra-helper = { path = "bins/rakitra-helper" }
 rakitra-ipc = { path = "crates/rakitra-ipc" }
+rakitra-runtime = { path = "crates/rakitra-runtime" }
 rakitra-testkit = { path = "crates/rakitra-testkit" }
 rakitrad = { path = "bins/rakitrad" }
 # SQLite with the library bundled, so its version is pinned by Cargo.lock

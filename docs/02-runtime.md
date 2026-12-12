@@ -61,6 +61,14 @@ PostgreSQL, MySQL/MariaDB, Redis/Valkey, MongoDB (container saja). Mode native m
 
 Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `rakitrad` start, deploy yang belum selesai dideteksi dan dibereskan: dilanjutkan atau di-rollback, tidak pernah dibiarkan setengah jadi.
 
+Sejak langkah 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), deploy dikerjakan mesin deploy di `rakitrad`, satu deploy per app, berurutan menurut antrean:
+
+1. Siapkan user `rk-<app>`, pasang env file, dan buka instance `next` di port terkecil yang bebas.
+2. Tulis dan start unit-nya lewat helper. Instance harus `active` menurut `systemctl show` dalam 30 detik; `failed`, unit yang tidak bisa dimuat, atau waktu habis berarti `start_failed`.
+3. Satu transaksi database membuatnya live. Setelah itu, `current` diarahkan ke rilisnya, instance lama dihapus, dan direktori rilis yang dipangkas retensi dihapus.
+
+Gagal sebelum langkah 3 berarti deploy `failed`, dan instance `next` dihapus. Saat start, sebelum socket dibuka, `rakitrad` memulihkan diri: deploy di `building` atau `starting` digagalkan (`interrupted`), unit tanpa baris instance dihapus, `current` diarahkan ke rilis yang live, dan direktori app atau rilis yang tidak tercatat dihapus. Langkah pemulihan yang gagal (misalnya helper tidak menjawab) hanya dicatat di log dan diulang pada start berikutnya.
+
 ## Anggaran resource
 
 | Komponen | RAM (target) | Ukuran binary |
