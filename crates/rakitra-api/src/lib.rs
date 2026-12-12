@@ -756,10 +756,12 @@ fn set_password() -> Operation {
 fn totp_item() -> PathItem {
     let start = signed_in(operation(
         "start_totp",
-        "Makes a new TOTP secret for the caller, to confirm within 10 minutes",
+        "Makes a new TOTP secret for the caller, to confirm from this session \
+         within 10 minutes or before its sudo mode ends, whichever is first",
         ok("The secret", "TotpEnrollment")
             .response("401", error(NO_SESSION))
-            .response("403", error(SUDO)),
+            .response("403", error(SUDO))
+            .response("429", error("Too many enrollments wait; see Retry-After")),
     ));
     let confirm = signed_in(with_body(
         operation(
@@ -800,7 +802,8 @@ fn new_recovery_codes() -> Operation {
         "Replaces the caller's recovery codes; every other session of theirs is revoked",
         ok("The new codes", "RecoveryCodes")
             .response("401", error(NO_SESSION))
-            .response("403", error(SUDO)),
+            .response("403", error(SUDO))
+            .response("409", error("The caller has no TOTP")),
     ))
 }
 
@@ -811,7 +814,8 @@ const NO_SESSION: &str = "No session came with the request";
 const CSRF: &str = "The CSRF token is missing or wrong";
 
 /// Why a sensitive operation answers 403.
-const SUDO: &str = "csrf_failed, or reauth_required outside sudo mode";
+const SUDO: &str = "csrf_failed, forbidden for a role this build does not know, or \
+                    reauth_required outside sudo mode";
 
 /// `POST /v1/session/reauth`.
 fn reauth() -> Operation {

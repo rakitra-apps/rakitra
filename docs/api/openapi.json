@@ -39,7 +39,7 @@
             }
           },
           "403": {
-            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
             "content": {
               "application/json": {
                 "schema": {
@@ -115,7 +115,17 @@
             }
           },
           "403": {
-            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller has no TOTP",
             "content": {
               "application/json": {
                 "schema": {
@@ -297,7 +307,7 @@
             }
           },
           "403": {
-            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
             "content": {
               "application/json": {
                 "schema": {
@@ -347,7 +357,7 @@
         ]
       },
       "post": {
-        "summary": "Makes a new TOTP secret for the caller, to confirm within 10 minutes",
+        "summary": "Makes a new TOTP secret for the caller, to confirm from this session within 10 minutes or before its sudo mode ends, whichever is first",
         "operationId": "start_totp",
         "responses": {
           "200": {
@@ -371,7 +381,17 @@
             }
           },
           "403": {
-            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many enrollments wait; see Retry-After",
             "content": {
               "application/json": {
                 "schema": {
@@ -418,7 +438,7 @@
             }
           },
           "403": {
-            "description": "csrf_failed, or reauth_required outside sudo mode",
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
             "content": {
               "application/json": {
                 "schema": {

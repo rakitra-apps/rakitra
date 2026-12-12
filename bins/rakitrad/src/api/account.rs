@@ -4,9 +4,9 @@
 //! before its body is read.
 
 use axum::Extension;
-use axum::extract::{FromRequest, Path, Request, State};
+use axum::extract::{FromRequest, Request, State};
 use axum::http::header::SET_COOKIE;
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{ErrorCode, NewPasswordRequest, Sessions, TotpConfirmation};
 use rakitra_auth::RecoveryCode;
@@ -67,11 +67,13 @@ pub(super) async fn own_sessions(
 }
 
 /// `DELETE /v1/account/sessions/{id}`. Revoking the request's own session
-/// signs it out, and drops its cookie.
+/// signs it out, and drops its cookie. The id is read from the path only
+/// after the caller is known, and any id that does not parse, percent
+/// escapes included, is not found.
 pub(super) async fn revoke_own_session(
     State(app): State<App>,
     Extension(peer): Extension<Peer>,
-    Path(id): Path<String>,
+    uri: Uri,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
@@ -83,13 +85,14 @@ pub(super) async fn revoke_own_session(
         Ok(own) => own,
         Err(why) => return denied(why),
     };
-    let Ok(id) = id.parse::<SessionId>() else {
+    let segment = uri.path().rsplit('/').next().unwrap_or_default();
+    let Ok(id) = segment.parse::<SessionId>() else {
         return failure(ErrorCode::NotFound);
     };
     let own = &found.session;
     match app
         .database
-        .revoke_session(actor, own.user.id, id, app.now())
+        .revoke_session(actor, own.user.id, id, time(app.now()))
         .await
     {
         Ok(()) => {
@@ -128,7 +131,7 @@ pub(super) async fn set_password(
         Err(refused) => return refused,
     };
     let password = SecretString::from(body.password.expose());
-    match account::set_password(&app.database, permit, own, &password).await {
+    match account::set_password(&app.database, &*app.clock, permit, own, &password).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => refused(error),
     }
@@ -172,8 +175,7 @@ pub(super) async fn confirm_totp(
         Ok(caller) => caller,
         Err(refused) => return refused,
     };
-    let now = app.now();
-    let (permit, own) = match sudo(&caller, now) {
+    let (permit, own) = match sudo(&caller, app.now()) {
         Ok(allowed) => allowed,
         Err(refused) => return refused,
     };
@@ -182,6 +184,7 @@ pub(super) async fn confirm_totp(
         Err(refused) => return refused,
     };
     let code = SecretString::from(body.code.expose());
+    let now = app.now();
     let confirmed = account::confirm_totp(
         &app.database,
         &app.keyring,
@@ -213,7 +216,7 @@ pub(super) async fn remove_totp(
         Ok(allowed) => allowed,
         Err(refused) => return refused,
     };
-    match account::remove_totp(&app.database, permit, own).await {
+    match account::remove_totp(&app.database, permit, own, app.now()).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => refused(error),
     }
@@ -234,7 +237,7 @@ pub(super) async fn new_recovery_codes(
         Ok(allowed) => allowed,
         Err(refused) => return refused,
     };
-    match account::new_recovery_codes(&app.database, permit, own).await {
+    match account::new_recovery_codes(&app.database, permit, own, app.now()).await {
         Ok(codes) => recovery_codes(&codes),
         Err(error) => refused(error),
     }
@@ -281,6 +284,7 @@ fn refused(error: AccountError) -> Response {
         AccountError::Busy => throttled(1),
         AccountError::NothingStarted | AccountError::NoTotp => failure(ErrorCode::Conflict),
         AccountError::CodeRejected => failure(ErrorCode::CodeRejected),
+        AccountError::SudoEnded => failure(ErrorCode::ReauthRequired),
         AccountError::Internal(cause) => {
             error!(error = format!("{cause:#}"), "changing credentials failed");
             failure(ErrorCode::Internal)
@@ -390,12 +394,43 @@ mod tests {
             .send("DELETE", &revoke_path(&session_id(&signed)), &[], None)
             .await;
         let listed = f.send("GET", ACCOUNT_SESSIONS_PATH, &[], None).await;
+        // Escapes, even of a real id, and bytes that are not UTF-8.
+        let id = session_id(&signed);
+        let escaped_id = format!("%{:02X}{}", id.as_bytes()[0], &id[1..]);
+        let escaped = f
+            .send("DELETE", &revoke_path(&escaped_id), &auth, None)
+            .await;
+        let not_utf8 = f.send("DELETE", &revoke_path("%FF"), &auth, None).await;
+        let not_utf8_nobody = f.send("DELETE", &revoke_path("%FF"), &[], None).await;
 
         assert_error(&malformed, ErrorCode::NotFound);
         assert_error(&unknown, ErrorCode::NotFound);
         assert_error(&nobody, ErrorCode::Unauthorized);
         assert_error(&listed, ErrorCode::Unauthorized);
+        assert_error(&escaped, ErrorCode::NotFound);
+        assert_error(&not_utf8, ErrorCode::NotFound);
+        assert_error(&not_utf8_nobody, ErrorCode::Unauthorized);
         assert_eq!(f.current(&auth).await.status, 200);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_idled_out_is_not_found() {
+        let f = fixture().await;
+        let idle = f.signed_in("bearer").await;
+        f.at(NOW + 20 * MINUTE_MS);
+        let active = f.signed_in("bearer").await;
+        f.at(NOW + 31 * MINUTE_MS);
+
+        let revoked = f
+            .send(
+                "DELETE",
+                &revoke_path(&session_id(&idle)),
+                &[bearer(&active)],
+                None,
+            )
+            .await;
+
+        assert_error(&revoked, ErrorCode::NotFound);
     }
 
     #[tokio::test]
@@ -476,11 +511,10 @@ mod tests {
         let started = f.send("POST", TOTP_PATH, &auth, None).await;
         // The test swaps in RFC 6238's secret, whose code it knows.
         let id: SessionId = session_id(&signed).parse().unwrap();
-        f.app.enrollments.hold(
-            id,
-            TotpSecret::from_bytes(b"12345678901234567890").unwrap(),
-            59_000,
-        );
+        let sessions = f.app.database.sessions(f.user.id, time(59_000)).await;
+        let own = sessions.unwrap().into_iter().find(|s| s.id == id).unwrap();
+        let rfc = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
+        f.app.enrollments.hold(&own, rfc, 59_000).unwrap();
         let wrong = f
             .send("PUT", TOTP_PATH, &auth, Some(&confirm("000000")))
             .await;
@@ -526,12 +560,25 @@ mod tests {
     #[tokio::test]
     async fn new_recovery_codes_and_removing_totp_need_sudo_mode() {
         let f = fixture().await;
-        let signed = f.signed_in("bearer").await;
+        let plain = f.signed_in("bearer").await;
+        let without = f
+            .send("POST", RECOVERY_CODES_PATH, &[bearer(&plain)], None)
+            .await;
+        let none = f.send("DELETE", TOTP_PATH, &[bearer(&plain)], None).await;
+        super::super::session::tests::enroll(&f).await;
+        f.at(59_000);
+        let signed = f
+            .sign_in(&json!({
+                "username": "ops",
+                "password": PASSWORD,
+                "second_factor": {"totp": "287082"},
+                "transport": "bearer"
+            }))
+            .await;
         let auth = [bearer(&signed)];
 
         let codes = f.send("POST", RECOVERY_CODES_PATH, &auth, None).await;
-        let none = f.send("DELETE", TOTP_PATH, &auth, None).await;
-        f.at(NOW + 11 * MINUTE_MS);
+        f.at(59_000 + 11 * MINUTE_MS);
         let late_codes = f.send("POST", RECOVERY_CODES_PATH, &auth, None).await;
         let late_start = f.send("POST", TOTP_PATH, &auth, None).await;
         let late_remove = f.send("DELETE", TOTP_PATH, &auth, None).await;
@@ -543,6 +590,7 @@ mod tests {
         let listed = codes.json()["codes"].as_array().unwrap().clone();
         assert_eq!(listed.len(), 10);
         assert!(listed.iter().all(|code| code.as_str().unwrap().len() == 19));
+        assert_error(&without, ErrorCode::Conflict);
         assert_error(&none, ErrorCode::Conflict);
         for late in [late_codes, late_start, late_remove, late_confirm] {
             assert_error(&late, ErrorCode::ReauthRequired);
