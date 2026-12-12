@@ -424,6 +424,8 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_GOOD_SESSION,
     HAS_TOTP,
     IN_SUDO,
+    APP,
+    ENV_VALUE,
 ];
 
 /// The statements the readers run.

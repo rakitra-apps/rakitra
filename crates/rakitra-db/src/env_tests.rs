@@ -503,6 +503,81 @@ async fn a_value_set_opens_again_and_is_never_stored_or_audited_in_the_clear() {
 }
 
 #[tokio::test]
+async fn revealing_a_value_opens_it_and_audits_the_name_never_the_value() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    let value = "correct-horse-battery-staple";
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("TOKEN"), &secret(value))
+        .await
+        .unwrap();
+
+    let shown =
+        f.db.reveal_env_var(&owner(), &ring, f.app.id, &name("TOKEN"))
+            .await
+            .unwrap();
+    let missing =
+        f.db.reveal_env_var(&owner(), &ring, f.app.id, &name("NONE"))
+            .await;
+    let nowhere =
+        f.db.reveal_env_var(&owner(), &ring, AppId::generate(), &name("TOKEN"))
+            .await;
+
+    assert_eq!(shown.expose_secret(), value);
+    assert_eq!(not_found(missing), "env var");
+    assert_eq!(not_found(nowhere), "app");
+    assert_eq!(
+        new_events(&f.db).await,
+        vec![
+            ("env.set".into(), Some("TOKEN (web)".into())),
+            ("env.reveal".into(), Some("TOKEN (web)".into())),
+        ]
+    );
+    let events = audit(&f.db).await;
+    let reveal = events.last().unwrap();
+    assert_eq!(
+        (reveal.actor.as_str(), reveal.source.as_str()),
+        ("owner", "socket")
+    );
+}
+
+#[tokio::test]
+async fn revealing_needs_the_actors_sudo_mode_when_it_is_written() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("TOKEN"), &secret("v"))
+        .await
+        .unwrap();
+    // A session that is not there is not in sudo mode either.
+    let gone = owner().in_sudo(crate::Keep {
+        session: rakitra_core::SessionId::generate(),
+        clock: std::sync::Arc::new(|| 0),
+    });
+
+    let refused =
+        f.db.reveal_env_var(&gone, &ring, f.app.id, &name("TOKEN"))
+            .await;
+
+    assert!(matches!(refused, Err(DbError::SudoEnded)), "{refused:?}");
+    assert_eq!(new_events(&f.db).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_revealed_value_that_was_changed_outside_does_not_open() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("TOKEN"), &secret("v"))
+        .await
+        .unwrap();
+    tamper(&f.db, flip_byte_45("TOKEN")).await;
+
+    let changed =
+        f.db.reveal_env_var(&owner(), &ring, f.app.id, &name("TOKEN"))
+            .await;
+
+    assert!(matches!(changed, Err(DbError::Crypto(_))), "{changed:?}");
+}
+
+#[tokio::test]
 async fn setting_again_replaces_the_value_and_keeps_when_it_was_created() {
     let f = fixture().await;
     let ring = ring(&[1]);
