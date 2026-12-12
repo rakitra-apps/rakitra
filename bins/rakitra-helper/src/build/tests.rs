@@ -1,0 +1,308 @@
+use rakitra_ipc::helper::{HelperRequest, HelperResponse};
+
+use super::*;
+use crate::system::tests::{Fixture, app};
+
+const RELEASE: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
+const OURS: &str = "rk-web:x:998:998:rakitra app web:/nonexistent:/usr/sbin/nologin\n";
+
+fn spec(steps: Vec<BuildStep>) -> BuildSpec {
+    BuildSpec {
+        app: app(),
+        release: RELEASE.parse().unwrap(),
+        toolchain: "node@24.24.0".parse().unwrap(),
+        steps: steps.try_into().unwrap(),
+    }
+}
+
+fn go(package: Option<&str>) -> BuildStep {
+    BuildStep::GoBuild {
+        package: package.map(|package| package.parse().unwrap()),
+    }
+}
+
+/// A fixture with the user, the toolchain and the source in place.
+fn ready() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.passwd(OURS);
+    let paths = &fixture.system.paths;
+    std::fs::create_dir(paths.toolchains.join("node@24.24.0")).unwrap();
+    std::fs::create_dir_all(paths.apps.join("web/sources").join(RELEASE)).unwrap();
+    fixture
+}
+
+async fn build(fixture: &Fixture, steps: Vec<BuildStep>) -> HelperResponse {
+    fixture
+        .ask(HelperRequest::RunBuild { spec: spec(steps) })
+        .await
+}
+
+fn failed(reason: HelperFailure) -> HelperResponse {
+    HelperResponse::Failed { reason }
+}
+
+/// What ran after `--`: the step's own command line.
+fn steps_run(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .ran()
+        .iter()
+        .map(|line| line.split(" -- ").skip(1).collect::<Vec<_>>().join(" -- "))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_build_cleans_copies_and_runs_its_steps_as_the_app_user() {
+    let fixture = ready();
+    let response = build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await;
+    assert_eq!(response, HelperResponse::Done);
+    let paths = &fixture.system.paths;
+    let work = paths.build_cache.join("web/work").display().to_string();
+    let source = paths
+        .apps
+        .join("web/sources")
+        .join(RELEASE)
+        .display()
+        .to_string();
+    let npm = paths
+        .toolchains
+        .join("node@24.24.0/bin/npm")
+        .display()
+        .to_string();
+    assert_eq!(
+        steps_run(&fixture),
+        [
+            format!("/bin/rm -rf -- {work}"),
+            format!("/bin/cp -R -- {source} {work}"),
+            format!("{npm} ci"),
+            format!("{npm} run build"),
+        ]
+    );
+    for line in fixture.ran() {
+        assert!(
+            line.starts_with("/usr/bin/systemd-run --quiet --wait --collect"),
+            "{line}"
+        );
+        for property in [
+            "--unit=rakitra-build-web ",
+            "--property=User=rk-web ",
+            "--property=Group=rk-web ",
+            "--property=CacheDirectory=rakitra-build/web ",
+            "--property=MemoryMax=1G ",
+            "--property=ProtectSystem=strict ",
+            "--property=NoNewPrivileges=yes ",
+            "--property=SystemCallFilter=@system-service ",
+            "--property=Environment=GOTOOLCHAIN=local ",
+        ] {
+            assert!(line.contains(property), "{property} in {line}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn go_builds_its_package_or_the_module_root() {
+    let fixture = ready();
+    let response = build(&fixture, vec![go(None), go(Some("cmd/server"))]).await;
+    assert_eq!(response, HelperResponse::Done);
+    let go = fixture
+        .system
+        .paths
+        .toolchains
+        .join("node@24.24.0/bin/go")
+        .display()
+        .to_string();
+    let ran = steps_run(&fixture);
+    assert_eq!(ran[2], format!("{go} build -trimpath -o .rakitra/app ."));
+    assert_eq!(
+        ran[3],
+        format!("{go} build -trimpath -o .rakitra/app ./cmd/server")
+    );
+}
+
+#[tokio::test]
+async fn nothing_runs_as_a_user_rakitra_did_not_make() {
+    for passwd in ["", "rk-web:x:1001:1001:someone:/home/rk-web:/bin/bash\n"] {
+        let fixture = ready();
+        fixture.passwd(passwd);
+        assert_eq!(
+            build(&fixture, vec![BuildStep::NpmCi]).await,
+            failed(HelperFailure::NotRakitra)
+        );
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+}
+
+#[tokio::test]
+async fn a_missing_toolchain_or_source_runs_nothing() {
+    let fixture = ready();
+    std::fs::remove_dir(fixture.system.paths.toolchains.join("node@24.24.0")).unwrap();
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::Io)
+    );
+
+    let fixture = ready();
+    let source = fixture.system.paths.apps.join("web/sources").join(RELEASE);
+    std::fs::remove_dir(&source).unwrap();
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::Io)
+    );
+    // A symlink to a directory is not the source.
+    std::os::unix::fs::symlink(fixture.dir.path(), &source).unwrap();
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::Io)
+    );
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+
+    let fixture = ready();
+    let blocked = fixture.system.paths.toolchains.join("node@24.24.0");
+    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::write(fixture.system.paths.toolchains.join("file"), "").unwrap();
+    let error = is_dir(&fixture.system.paths.toolchains.join("file/x")).await;
+    assert!(matches!(
+        error,
+        Err(Failure {
+            reason: HelperFailure::Io,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn a_failing_step_is_a_build_failure_and_stops_the_build() {
+    let fixture = ready();
+    fixture.runner().fail_next(" ci", Some(1));
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
+        failed(HelperFailure::BuildFailed)
+    );
+    assert_eq!(fixture.ran().len(), 3);
+
+    let fixture = ready();
+    fixture.runner().fail_next(" run build", None);
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
+        failed(HelperFailure::BuildFailed)
+    );
+}
+
+#[tokio::test]
+async fn failing_to_prepare_the_tree_is_the_helpers_failure() {
+    let fixture = ready();
+    fixture.runner().fail_next("/bin/rm", Some(1));
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::CommandFailed)
+    );
+    assert_eq!(fixture.ran().len(), 1);
+
+    let fixture = ready();
+    fixture.runner().fail_next("/bin/cp", None);
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        failed(HelperFailure::TimedOut)
+    );
+    assert_eq!(fixture.ran().len(), 2);
+}
+
+#[tokio::test]
+async fn a_build_out_of_time_stops_before_its_next_step() {
+    let fixture = ready();
+    let result = run_within(
+        &fixture.system,
+        &spec(vec![BuildStep::NpmCi]),
+        Duration::ZERO,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(Failure {
+            reason: HelperFailure::BuildFailed,
+            ..
+        })
+    ));
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+}
+
+#[test]
+fn each_step_gets_the_time_left_and_the_servers_cpus() {
+    let fixture = Fixture::new();
+    let spec = spec(vec![BuildStep::NpmCi]);
+    let step = &spec.steps.as_slice()[0];
+    let cmd = command(
+        &fixture.system.paths,
+        &spec,
+        Stage::Step(step),
+        Duration::from_secs(90),
+        4,
+    );
+    assert_eq!(cmd.timeout, Some(Duration::from_secs(150)));
+    let args: Vec<String> = cmd
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    assert!(args.contains(&"--property=RuntimeMaxSec=90".to_owned()));
+    assert!(args.contains(&"--property=CPUQuota=400%".to_owned()));
+    let work = fixture.system.paths.build_cache.join("web/work");
+    assert!(args.contains(&format!("--property=WorkingDirectory={}", work.display())));
+
+    let short = command_for(&fixture, &spec, Duration::from_millis(10), 0);
+    assert!(short.contains(&"--property=RuntimeMaxSec=1".to_owned()));
+    assert!(short.contains(&"--property=CPUQuota=100%".to_owned()));
+    let cache = fixture.system.paths.build_cache.join("web");
+    let clean = command(
+        &fixture.system.paths,
+        &spec,
+        Stage::Clean,
+        Duration::from_secs(1),
+        1,
+    );
+    assert!(
+        clean
+            .args
+            .iter()
+            .any(|arg| *arg == *format!("--property=WorkingDirectory={}", cache.display()))
+    );
+}
+
+fn command_for(fixture: &Fixture, spec: &BuildSpec, limit: Duration, cpus: usize) -> Vec<String> {
+    let step = &spec.steps.as_slice()[0];
+    command(&fixture.system.paths, spec, Stage::Step(step), limit, cpus)
+        .args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
+#[test]
+fn every_word_is_plain_text_for_systemd_run() {
+    let fixture = Fixture::new();
+    let spec = spec(vec![go(Some("cmd/a-b.c_d"))]);
+    for stage in [
+        Stage::Clean,
+        Stage::Copy,
+        Stage::Step(&spec.steps.as_slice()[0]),
+    ] {
+        let cmd = command(
+            &fixture.system.paths,
+            &spec,
+            stage,
+            Duration::from_secs(5),
+            2,
+        );
+        for arg in &cmd.args {
+            let arg = arg.to_string_lossy();
+            // A `$` or `%` would be expanded by systemd; only the fixed
+            // CPUQuota percent sign is allowed.
+            assert!(!arg.contains('$'), "{arg}");
+            assert!(
+                !arg.contains('%') || arg == "--property=CPUQuota=200%",
+                "{arg}"
+            );
+            assert!(!arg.chars().any(char::is_control), "{arg}");
+        }
+    }
+    assert_eq!(unit_name(&app()), "rakitra-build-web");
+}

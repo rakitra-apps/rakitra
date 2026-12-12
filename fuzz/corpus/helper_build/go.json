@@ -1,0 +1,1 @@
+{"app":"api","release":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","toolchain":"go@1.27.5","steps":[{"go_build":{"package":"cmd/server"}}]}

@@ -18,6 +18,7 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
+mod build;
 mod env_file;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
