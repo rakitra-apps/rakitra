@@ -30,6 +30,7 @@ use tracing::{error, info, warn};
 pub mod access;
 pub mod account;
 mod api;
+pub mod app_config;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;

@@ -1,0 +1,297 @@
+//! An app's domains and env vars (step 2.5e): what the API reads, adds,
+//! sets and removes of them.
+//!
+//! Every operation takes the permit for itself, so its audit actor comes
+//! from it. Revealing an env var's value needs sudo mode, which the
+//! database checks again when it writes the `env.reveal` audit event in
+//! the same transaction that reads the value. Input arrives as text and
+//! is parsed here, once, into the `rakitra_core` types.
+
+use rakitra_core::{AppId, DomainHost, DomainId, EnvVarName};
+use rakitra_crypto::{Keyring, MAX_ENV_VALUE_LEN};
+use rakitra_db::{Database, DbError, Domain, EnvVar};
+use secrecy::{ExposeSecret, SecretString};
+
+use crate::access::{Authorized, ops};
+
+/// Why an operation on domains or env vars did not go through.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// The domain is neither a hostname nor a wildcard.
+    DomainInvalid,
+    /// The env var name breaks the rules for env var names.
+    EnvNameInvalid,
+    /// The env var value is not one rakitrad can store.
+    EnvValueInvalid,
+    /// What the request names does not exist.
+    NotFound,
+    /// Another app has the domain.
+    DomainTaken,
+    /// The app has as many env vars as it may.
+    TooManyEnvVars,
+    /// Sudo mode ended before the change was written.
+    SudoEnded,
+    /// The database or the keys failed.
+    Internal(anyhow::Error),
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::DomainInvalid => "the domain is neither a hostname nor a wildcard",
+            Self::EnvNameInvalid => "the env var name breaks the rules",
+            Self::EnvValueInvalid => "the env var value cannot be stored",
+            Self::NotFound => "there is no such thing",
+            Self::DomainTaken => "another app has the domain",
+            Self::TooManyEnvVars => "the app has as many env vars as it may",
+            Self::SudoEnded => "sudo mode ended before the change was written",
+            Self::Internal(_) => "the database or the keys failed",
+        })
+    }
+}
+
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Internal(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<DbError> for ConfigError {
+    fn from(error: DbError) -> Self {
+        match error {
+            DbError::NotFound { .. } => Self::NotFound,
+            DbError::Duplicate { .. } => Self::DomainTaken,
+            DbError::Full { .. } => Self::TooManyEnvVars,
+            DbError::SudoEnded => Self::SudoEnded,
+            other => Self::Internal(other.into()),
+        }
+    }
+}
+
+/// `found`, or [`ConfigError::NotFound`] when there is none.
+fn found<T>(found: Option<T>) -> Result<T, ConfigError> {
+    found.ok_or(ConfigError::NotFound)
+}
+
+/// `text` as the name of an env var that may exist: one that breaks the
+/// rules names none.
+fn existing(text: &str) -> Result<EnvVarName, ConfigError> {
+    text.parse().map_err(|_| ConfigError::NotFound)
+}
+
+/// Every domain of the app `app`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app, and
+/// [`ConfigError::Internal`] when the database fails.
+pub async fn domains(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    app: AppId,
+) -> Result<Vec<Domain>, ConfigError> {
+    Ok(database.domains(app).await?)
+}
+
+/// The domain `id`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] when there is none, and
+/// [`ConfigError::Internal`] when the database fails.
+pub async fn domain(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    id: DomainId,
+) -> Result<Domain, ConfigError> {
+    found(database.domain(id).await?)
+}
+
+/// Adds the domain `typed` to the app `app`.
+///
+/// # Errors
+///
+/// [`ConfigError::DomainInvalid`], [`ConfigError::NotFound`] for an
+/// unknown app, [`ConfigError::DomainTaken`], and
+/// [`ConfigError::Internal`] when the database fails.
+pub async fn add_domain(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+    typed: &str,
+) -> Result<Domain, ConfigError> {
+    let host: DomainHost = typed.parse().map_err(|_| ConfigError::DomainInvalid)?;
+    Ok(database.add_domain(permit.actor(), app, &host).await?)
+}
+
+/// Removes the domain `id`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`], and [`ConfigError::Internal`] when the
+/// database fails.
+pub async fn remove_domain(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    id: DomainId,
+) -> Result<(), ConfigError> {
+    Ok(database.remove_domain(permit.actor(), id).await?)
+}
+
+/// Every env var of the app `app`, by name, without values.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app, and
+/// [`ConfigError::Internal`] when the database fails.
+pub async fn env_vars(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    app: AppId,
+) -> Result<Vec<EnvVar>, ConfigError> {
+    Ok(database.env_vars(app).await?)
+}
+
+/// Sets the env var `typed` of the app `app` to `value`, sealed with the
+/// active key of `keyring`.
+///
+/// # Errors
+///
+/// [`ConfigError::EnvNameInvalid`], [`ConfigError::EnvValueInvalid`] for
+/// a value with NUL or over [`MAX_ENV_VALUE_LEN`] bytes,
+/// [`ConfigError::NotFound`] for an unknown app,
+/// [`ConfigError::TooManyEnvVars`], and [`ConfigError::Internal`] when the
+/// database or the keys fail.
+pub async fn set_env_var(
+    database: &Database,
+    keyring: &Keyring,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+    (typed, value): (&str, &SecretString),
+) -> Result<EnvVar, ConfigError> {
+    let name: EnvVarName = typed.parse().map_err(|_| ConfigError::EnvNameInvalid)?;
+    let plain = value.expose_secret();
+    if plain.len() > MAX_ENV_VALUE_LEN || plain.contains('\0') {
+        return Err(ConfigError::EnvValueInvalid);
+    }
+    Ok(database
+        .set_env_var(permit.actor(), keyring, app, &name, value)
+        .await?)
+}
+
+/// The value of the env var `typed` of the app `app`, for a person to
+/// see. The database writes it to the audit log, and checks that the
+/// caller is still in sudo mode, in the same transaction.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app or env var, a name that
+/// breaks the rules included, [`ConfigError::SudoEnded`], and
+/// [`ConfigError::Internal`] when the database or the keys fail.
+pub async fn reveal_env_var(
+    database: &Database,
+    keyring: &Keyring,
+    permit: Authorized<'_, ops::ViewSecret>,
+    app: AppId,
+    typed: &str,
+) -> Result<(EnvVarName, SecretString), ConfigError> {
+    let name = existing(typed)?;
+    let value = database
+        .reveal_env_var(permit.actor(), keyring, app, &name)
+        .await?;
+    Ok((name, value))
+}
+
+/// Deletes the env var `typed` of the app `app`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app or env var, a name that
+/// breaks the rules included, and [`ConfigError::Internal`] when the
+/// database fails.
+pub async fn delete_env_var(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+    typed: &str,
+) -> Result<(), ConfigError> {
+    let name = existing(typed)?;
+    Ok(database.delete_env_var(permit.actor(), app, &name).await?)
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_error_says_what_went_wrong() {
+        let all = [
+            (
+                ConfigError::DomainInvalid,
+                "the domain is neither a hostname nor a wildcard",
+            ),
+            (
+                ConfigError::EnvNameInvalid,
+                "the env var name breaks the rules",
+            ),
+            (
+                ConfigError::EnvValueInvalid,
+                "the env var value cannot be stored",
+            ),
+            (ConfigError::NotFound, "there is no such thing"),
+            (ConfigError::DomainTaken, "another app has the domain"),
+            (
+                ConfigError::TooManyEnvVars,
+                "the app has as many env vars as it may",
+            ),
+            (
+                ConfigError::SudoEnded,
+                "sudo mode ended before the change was written",
+            ),
+            (
+                ConfigError::Internal(anyhow::anyhow!("disk on fire")),
+                "the database or the keys failed",
+            ),
+        ];
+
+        for (error, text) in all {
+            assert_eq!(error.to_string(), text);
+            let has_source = std::error::Error::source(&error).is_some();
+            assert_eq!(has_source, matches!(error, ConfigError::Internal(_)));
+        }
+    }
+
+    #[test]
+    fn database_errors_become_what_the_caller_can_act_on() {
+        let mapped = [
+            DbError::NotFound { what: "app" },
+            DbError::Duplicate { what: "domain" },
+            DbError::Full {
+                what: "app",
+                of: "env vars",
+                max: 256,
+            },
+            DbError::SudoEnded,
+            DbError::Corrupt {
+                what: "env var value",
+            },
+        ]
+        .map(ConfigError::from);
+
+        assert!(matches!(
+            mapped,
+            [
+                ConfigError::NotFound,
+                ConfigError::DomainTaken,
+                ConfigError::TooManyEnvVars,
+                ConfigError::SudoEnded,
+                ConfigError::Internal(_),
+            ]
+        ));
+    }
+}

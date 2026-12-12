@@ -16,50 +16,9 @@ use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::{Deserialize as _, Serialize};
 use tracing::error;
 
-use super::users::body;
-use super::{App, answer, caller_of, denied, failure};
+use super::{App, answer, failure};
 use crate::access::{Peer, ops};
 use crate::workloads::{self, TypedApp, WorkloadError};
-
-/// The caller of a request, or the answer when it has none.
-macro_rules! caller {
-    ($app:expr, $peer:expr, $method:expr, $headers:expr) => {
-        match caller_of(&$app, $peer, $method, $headers).await {
-            Ok(caller) => caller,
-            Err(refused) => return refused,
-        }
-    };
-}
-
-/// The caller's permit for the operation `$op`, or the answer denying it.
-macro_rules! permit {
-    ($caller:expr, $app:expr, $op:ty) => {
-        match $caller.authorize::<$op>($app.now()) {
-            Ok(permit) => permit,
-            Err(why) => return denied(why),
-        }
-    };
-}
-
-/// The id in `$uri`, or `404` when it names nothing.
-macro_rules! id {
-    ($uri:expr) => {
-        match path_id($uri) {
-            Some(id) => id,
-            None => return failure(ErrorCode::NotFound),
-        }
-    };
-}
-
-/// The JSON body of `$request`, or the answer refusing it.
-macro_rules! body {
-    ($request:expr, $type:ty) => {
-        match body::<$type>($request).await {
-            Ok(body) => body,
-            Err(refused) => return refused,
-        }
-    };
-}
 
 /// `GET /v1/projects`.
 pub(super) async fn projects(
@@ -272,15 +231,6 @@ pub(super) async fn servers(
             servers: found.iter().map(server_info).collect(),
         }),
     )
-}
-
-/// The id a `/v1/<things>/{id}…` path names. An id that does not parse,
-/// percent escapes included, names nothing.
-fn path_id<T: std::str::FromStr>(uri: &Uri) -> Option<T> {
-    uri.path()
-        .split('/')
-        .nth(3)
-        .and_then(|segment| segment.parse().ok())
 }
 
 /// `body` with `status`, or the answer to what went wrong.
