@@ -12,8 +12,8 @@ use std::time::Duration;
 
 use rakitra_core::{AppName, AppPort, ReleaseId};
 use rakitra_db::{
-    Actor, App, Database, Deployment, DeploymentFailure, DeploymentState, Failed, InstanceRole,
-    StartProgram, WentLive,
+    Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentState, Failed,
+    InstanceRole, StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{Program, UnitSpec};
 use rakitra_runtime::{InstanceState, RuntimeDriver};
@@ -177,9 +177,18 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
             .open_next_instance(deployment.id)
             .await
             .map_err(|e| start_failed("giving the instance a port", &e))?;
-        self.clear_leftover(&app.name, next.port)
+        // A unit left on the port, of this app or of one since deleted,
+        // may still run there when removing it failed after the database
+        // let the port go: remove it first, or starting would reuse it.
+        let units = on_disk(&self.layout, Layout::units)
             .await
-            .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
+            .map_err(|e| start_failed("listing units", &format!("{e:#}")))?;
+        for (owner, port) in units.into_iter().filter(|(_, port)| *port == next.port) {
+            self.driver
+                .remove_instance(&owner, port)
+                .await
+                .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
+        }
         let spec = unit_spec(&app, next.port, release.id, &release.start);
         self.driver
             .write_instance(&spec)
@@ -196,17 +205,6 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
             .await
             .map_err(|e| start_failed("going live", &e))?;
         Ok((app, went))
-    }
-
-    /// Removes a unit of the app still on `port`: an instance whose removal
-    /// failed earlier may still run there, and starting the unit again
-    /// would leave it running the old release.
-    async fn clear_leftover(&self, app: &AppName, port: AppPort) -> anyhow::Result<()> {
-        let units = on_disk(&self.layout, Layout::units).await?;
-        if units.iter().any(|(a, p)| a == app && *p == port) {
-            self.driver.remove_instance(app, port).await?;
-        }
-        Ok(())
     }
 
     /// Waits until the instance is active and then stays active, without a
@@ -290,6 +288,7 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
     async fn fail(&self, deployment: &Deployment, (failure, detail): Failure) {
         warn!(deployment = %deployment.id, ?failure, %detail, "deployment failed");
         let Some(failed) = self.record_failure(deployment, failure).await else {
+            self.stop_next(deployment).await;
             return;
         };
         if failed.next.is_none() && failed.pruned.is_none() {
@@ -325,23 +324,50 @@ impl<D: RuntimeDriver + 'static> Deployer<D> {
         }
     }
 
+    /// Removes the next instance of a deployment whose failure could not be
+    /// recorded, as far as the database can still be read, so a crashing
+    /// unit does not run until the next start.
+    async fn stop_next(&self, deployment: &Deployment) {
+        let (Ok(instances), Ok(Some(app))) = (
+            self.database.instances().await,
+            self.database.app(deployment.app_id).await,
+        ) else {
+            return;
+        };
+        let next = instances
+            .into_iter()
+            .find(|i| i.app_id == deployment.app_id && i.role == InstanceRole::Next);
+        if let Some(next) = next
+            && let Err(error) = self.driver.remove_instance(&app.name, next.port).await
+        {
+            warn!(%error, port = next.port.get(), "removing the failed instance failed");
+        }
+    }
+
     async fn record_failure(
         &self,
         deployment: &Deployment,
         failure: DeploymentFailure,
     ) -> Option<Failed> {
         let mut pause = self.poll;
-        for _ in 0..RECORD_TRIES {
+        for attempt in 1..=RECORD_TRIES {
             match self
                 .database
                 .fail_deployment(&self.actor, deployment.id, failure)
                 .await
             {
                 Ok(failed) => return Some(failed),
+                // Not at work any more, or gone: trying again changes nothing.
+                Err(error @ (DbError::Invalid { .. } | DbError::NotFound { .. })) => {
+                    warn!(%error, deployment = %deployment.id, "the deployment cannot fail now");
+                    return None;
+                }
                 Err(error) => {
                     warn!(%error, deployment = %deployment.id, "recording the failure failed");
-                    tokio::time::sleep(pause).await;
-                    pause = pause.saturating_mul(2);
+                    if attempt < RECORD_TRIES {
+                        tokio::time::sleep(pause).await;
+                        pause = pause.saturating_mul(2);
+                    }
                 }
             }
         }

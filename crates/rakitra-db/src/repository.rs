@@ -491,8 +491,8 @@ impl Database {
     }
 
     /// Deletes an app that has no domains, env vars, instances or
-    /// deployments under way left, with its deployments and releases. Their
-    /// directories are removed by the deploy engine's recovery.
+    /// deployments under way left, with its deployments and releases. Its
+    /// directory and any unit left of it are the caller's to remove.
     ///
     /// # Errors
     ///

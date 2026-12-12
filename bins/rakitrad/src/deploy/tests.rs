@@ -623,3 +623,89 @@ async fn a_failure_that_cannot_be_recorded_is_left_for_recovery() {
 
     assert_eq!(taken.id, deployment.id);
 }
+
+#[tokio::test]
+async fn a_unit_another_app_left_on_the_port_is_removed_too() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    // An app since deleted left its unit on the port the database gives.
+    fs::write(f.dir.path().join("units/rakitra-gone--20001.service"), "").unwrap();
+    let deployment = f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
+    assert!(f.driver().calls().contains(&"remove gone 20001".to_owned()));
+}
+
+#[tokio::test]
+async fn units_that_cannot_be_listed_fail_the_start() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let units = f.dir.path().join("units");
+    fs::remove_dir(&units).unwrap();
+    fs::write(&units, "").unwrap();
+    let deployment = f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::StartFailed));
+}
+
+#[tokio::test]
+async fn a_deployment_that_cannot_fail_any_more_still_loses_its_instance() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.rollback(release.id).await;
+    let taken = f
+        .db()
+        .take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = f.db().open_next_instance(taken.id).await.unwrap();
+    // Something else ended it meanwhile.
+    f.db()
+        .fail_deployment(&owner(), taken.id, DeploymentFailure::StartFailed)
+        .await
+        .unwrap();
+    let ended = f.stored(&taken).await;
+
+    let started = std::time::Instant::now();
+    f.deployer
+        .fail(&taken, (DeploymentFailure::StartFailed, "again".to_owned()))
+        .await;
+
+    // Not retried: an ended deployment does not fail again.
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(f.stored(&taken).await, ended);
+    let _ = next;
+}
+
+#[tokio::test]
+async fn an_unrecorded_failure_still_removes_the_next_instance() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.rollback(release.id).await;
+    let taken = f
+        .db()
+        .take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let next = f.db().open_next_instance(taken.id).await.unwrap();
+    // The row says live, so failing it is refused, yet its next instance
+    // is there.
+    f.db()
+        .force_deployment_state(taken.id, DeploymentState::Live)
+        .await
+        .unwrap();
+
+    f.deployer
+        .fail(&taken, (DeploymentFailure::StartFailed, "test".to_owned()))
+        .await;
+
+    let removed = format!("remove web {}", next.port.get());
+    assert!(f.driver().calls().contains(&removed));
+}
