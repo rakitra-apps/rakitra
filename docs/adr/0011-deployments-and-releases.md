@@ -139,5 +139,7 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - Menghapus app (yang tidak punya instance dan deployment yang belum selesai lagi) ikut menghapus deployment dan rilisnya di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Direktori rilisnya dihapus oleh pemulihan saat start.
 - Rollback hanya boleh ke rilis yang pernah live. Rilis yang belum pernah live hanya milik deployment build yang membuatnya, dan ikut dihapus bila deployment itu gagal.
 - `live_at` berisi saat terakhir rilis itu live, sehingga rilis hasil rollback dihitung sebagai yang paling baru. Retensi menyimpan 5 rilis di luar rilis yang dipakai instance, dan tidak menghapus rilis yang dirujuk deployment yang belum selesai.
-- Build yang selesai mencatat rilisnya lewat `release_built`, yang membawa deployment dari `building` ke `starting`.
+- Build yang selesai menyimpan rilisnya lewat `release_built`, di transaksi yang sama dengan pencatatan rilis itu di deployment, lalu membawa deployment dari `building` ke `starting`. Hanya rollback yang menyebut rilis saat masuk antrean.
+- Deployment di `switching` tidak digagalkan oleh pemulihan 3.3: state itu baru dipakai di 5.6, yang menentukan pemulihannya karena proxy mungkin sudah pindah ke instance `next`.
+- Entri audit `deployment.live` menyebut rilisnya, dan `deployment.fail` menyebut alasannya, karena baris deployment ikut terhapus bersama app-nya.
 

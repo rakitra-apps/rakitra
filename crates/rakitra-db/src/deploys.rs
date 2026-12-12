@@ -386,6 +386,54 @@ fn deployment_target(conn: &Connection, deployment: &Deployment) -> Result<Strin
     Ok(target(app.name.as_str(), &deployment.id))
 }
 
+/// Refuses a start command with more arguments than a unit takes.
+fn check_args(start: &StartCommand) -> Result<(), DbError> {
+    if start.args.len() > MAX_ARGS {
+        return Err(DbError::Invalid {
+            what: "release arguments",
+            rule: "at most 64",
+        });
+    }
+    Ok(())
+}
+
+/// Stores a release with its arguments.
+fn insert_release(
+    conn: &Connection,
+    id: ReleaseId,
+    app_id: AppId,
+    start: StartCommand,
+    now: i64,
+) -> Result<Release, DbError> {
+    let key = id.to_string();
+    if one(conn, sql::RELEASE, [&key], |row: ReleaseRow| Ok(row.0))?.is_some() {
+        return Err(DbError::Duplicate { what: "release" });
+    }
+    let (kind, path) = match &start.program {
+        StartProgram::Release(path) => ("release", path),
+        StartProgram::Toolchain(path) => ("toolchain", path),
+    };
+    let app = app_id.to_string();
+    conn.execute(
+        sql::INSERT_RELEASE,
+        params![key, app, kind, path.as_str(), now],
+    )?;
+    for (position, arg) in start.args.iter().enumerate() {
+        let position = i64::try_from(position).unwrap_or(i64::MAX);
+        conn.execute(
+            sql::INSERT_RELEASE_ARG,
+            params![key, position, arg.as_str()],
+        )?;
+    }
+    Ok(Release {
+        id,
+        app_id,
+        start,
+        created_at_unix_ms: now,
+        live_at_unix_ms: None,
+    })
+}
+
 /// Removes a release's rows, arguments first.
 fn delete_release(conn: &Connection, id: &str) -> Result<(), DbError> {
     conn.execute(sql::DELETE_RELEASE_ARGS, [id])?;
@@ -394,60 +442,24 @@ fn delete_release(conn: &Connection, id: &str) -> Result<(), DbError> {
 }
 
 impl Database {
-    /// Adds a release whose directory a build has filled.
-    ///
-    /// # Errors
-    ///
-    /// [`DbError::NotFound`] for an unknown app, [`DbError::Invalid`] for
-    /// more than 64 arguments, [`DbError::Duplicate`] for a taken id, and
-    /// the errors of writing.
-    pub async fn add_release(
+    /// Adds a release outside any deployment. Only tests do this: a real
+    /// release comes with the build that made it ([`Self::release_built`]).
+    #[cfg(test)]
+    pub(crate) async fn add_release(
         &self,
         actor: &Actor,
         id: ReleaseId,
         app_id: AppId,
         start: &StartCommand,
     ) -> Result<Release, DbError> {
-        if start.args.len() > MAX_ARGS {
-            return Err(DbError::Invalid {
-                what: "release arguments",
-                rule: "at most 64",
-            });
-        }
-        let added = Release {
-            id,
-            app_id,
-            start: start.clone(),
-            created_at_unix_ms: now_unix_ms(),
-            live_at_unix_ms: None,
-        };
-        let actor = actor.clone();
+        check_args(start)?;
+        let (actor, start, now) = (actor.clone(), start.clone(), now_unix_ms());
         self.write(move |conn| {
-            let now = added.created_at_unix_ms;
             change(conn, &actor, "release.add", now, |tx| {
                 let app = app_id.to_string();
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
-                let key = id.to_string();
-                if one(tx, sql::RELEASE, [&key], |row: ReleaseRow| Ok(row.0))?.is_some() {
-                    return Err(DbError::Duplicate { what: "release" });
-                }
-                let (kind, path) = match &added.start.program {
-                    StartProgram::Release(path) => ("release", path),
-                    StartProgram::Toolchain(path) => ("toolchain", path),
-                };
-                tx.execute(
-                    sql::INSERT_RELEASE,
-                    params![key, app, kind, path.as_str(), now],
-                )?;
-                for (position, arg) in added.start.args.iter().enumerate() {
-                    let position = i64::try_from(position).unwrap_or(i64::MAX);
-                    tx.execute(
-                        sql::INSERT_RELEASE_ARG,
-                        params![key, position, arg.as_str()],
-                    )?;
-                }
-                let target = target(owner.name.as_str(), &id);
-                Ok((added, target))
+                let added = insert_release(tx, id, app_id, start, now)?;
+                Ok((added, target(owner.name.as_str(), &id)))
             })
         })
         .await
@@ -494,7 +506,7 @@ impl Database {
     ///
     /// [`DbError::NotFound`] for an unknown app or a release that is not
     /// the app's, [`DbError::Invalid`] for a rollback without a release or
-    /// to one that was never live,
+    /// to one that was never live, or another kind with a release,
     /// [`DbError::Full`] when 10 deployments already wait, and the errors
     /// of writing.
     pub async fn queue_deployment(
@@ -504,10 +516,10 @@ impl Database {
         kind: DeploymentKind,
         release_id: Option<ReleaseId>,
     ) -> Result<Deployment, DbError> {
-        if kind == DeploymentKind::Rollback && release_id.is_none() {
+        if (kind == DeploymentKind::Rollback) != release_id.is_some() {
             return Err(DbError::Invalid {
                 what: "deployment",
-                rule: "a rollback names its release",
+                rule: "a rollback names its release, and only a rollback does",
             });
         }
         let queued = Deployment {
@@ -532,7 +544,7 @@ impl Database {
                     if named.app_id != app_id {
                         return Err(DbError::NotFound { what: "release" });
                     }
-                    if kind == DeploymentKind::Rollback && named.live_at_unix_ms.is_none() {
+                    if named.live_at_unix_ms.is_none() {
                         return Err(DbError::Invalid {
                             what: "deployment",
                             rule: "a rollback goes back to a release that was live",
@@ -634,39 +646,44 @@ impl Database {
         .await
     }
 
-    /// Records the release a building deployment built, and moves it on to
-    /// starting.
+    /// Stores the release a building deployment built and moves the
+    /// deployment on to starting, in one transaction: a release is never
+    /// stored without the deployment that will run it.
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown deployment, or a release that
-    /// is not the app's, [`DbError::Invalid`] for a deployment that is not
-    /// building, and the errors of writing.
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that is not building or for more than 64 arguments,
+    /// [`DbError::Duplicate`] for a taken release id, and the errors of
+    /// writing.
     pub async fn release_built(
         &self,
+        actor: &Actor,
         id: DeploymentId,
         release_id: ReleaseId,
-    ) -> Result<Deployment, DbError> {
+        start: &StartCommand,
+    ) -> Result<(Deployment, Release), DbError> {
+        check_args(start)?;
+        let (actor, start, now) = (actor.clone(), start.clone(), now_unix_ms());
         self.write(move |conn| {
-            let tx = conn.transaction()?;
-            let mut found = find_deployment(&tx, id)?;
-            if found.state != DeploymentState::Building {
-                return Err(DbError::Invalid {
-                    what: "deployment",
-                    rule: "only a building deployment gets a built release",
-                });
-            }
-            if find_release(&tx, release_id)?.app_id != found.app_id {
-                return Err(DbError::NotFound { what: "release" });
-            }
-            tx.execute(
-                sql::RELEASE_BUILT,
-                params![id.to_string(), release_id.to_string()],
-            )?;
-            tx.commit()?;
-            found.release_id = Some(release_id);
-            found.state = DeploymentState::Starting;
-            Ok(found)
+            change(conn, &actor, "release.add", now, |tx| {
+                let mut found = find_deployment(tx, id)?;
+                if found.state != DeploymentState::Building {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "only a building deployment gets a built release",
+                    });
+                }
+                let added = insert_release(tx, release_id, found.app_id, start, now)?;
+                tx.execute(
+                    sql::RELEASE_BUILT,
+                    params![id.to_string(), release_id.to_string()],
+                )?;
+                found.release_id = Some(release_id);
+                found.state = DeploymentState::Starting;
+                let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
+                Ok(((found, added), target))
+            })
         })
         .await
     }
@@ -787,7 +804,7 @@ impl Database {
                     delete_release(tx, release)?;
                     gone.push(parse(release, "release id")?);
                 }
-                let target = deployment_target(tx, &found)?;
+                let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
                 let outcome = WentLive {
                     deployment: found,
                     live: next,
@@ -818,11 +835,11 @@ impl Database {
         self.write(move |conn| {
             change(conn, &actor, "deployment.fail", now, |tx| {
                 let mut found = find_deployment(tx, id)?;
+                // A switching deployment is step 5.6's to recover: the proxy
+                // may already point at its next instance.
                 if !matches!(
                     found.state,
-                    DeploymentState::Building
-                        | DeploymentState::Starting
-                        | DeploymentState::Switching
+                    DeploymentState::Building | DeploymentState::Starting
                 ) {
                     return Err(DbError::Invalid {
                         what: "deployment",
@@ -849,7 +866,7 @@ impl Database {
                 found.state = DeploymentState::Failed;
                 found.failure = Some(failure);
                 found.finished_at_unix_ms = Some(now);
-                let target = deployment_target(tx, &found)?;
+                let target = format!("{}: {}", deployment_target(tx, &found)?, failure.as_str());
                 let outcome = Failed {
                     deployment: found,
                     next,

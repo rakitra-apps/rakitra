@@ -117,8 +117,15 @@ async fn starting(db: &Database, app: AppId) -> (Release, crate::Deployment, cra
         .unwrap();
     let taken = db.take_queued_deployment(app).await.unwrap().unwrap();
     assert_eq!(taken.id, queued.id);
-    let release = release(db, app).await;
-    let started = db.release_built(queued.id, release.id).await.unwrap();
+    let (started, release) = db
+        .release_built(
+            &engine(),
+            queued.id,
+            ReleaseId::generate(),
+            &start(&["server.js"]),
+        )
+        .await
+        .unwrap();
     let next = db.open_next_instance(queued.id).await.unwrap();
     (release, started, next)
 }
@@ -552,6 +559,17 @@ async fn a_release_rolled_back_to_counts_as_live_just_now() {
     for _ in 0..=KEPT_RELEASES {
         live.push(live_release(&f.db, f.app.id).await.id);
     }
+    // Distinct times, oldest first, so the order does not hang on the clock.
+    for (index, id) in live.iter().enumerate() {
+        tamper(
+            &f.db,
+            format!(
+                "UPDATE releases SET live_at = {} WHERE id = '{id}'",
+                1000 + index
+            ),
+        )
+        .await;
+    }
     let (rollback, _) = rolling_back(&f.db, f.app.id, live[0]).await;
     let back = f.db.go_live(&engine(), rollback.id).await.unwrap();
     assert_eq!(back.pruned, []);
@@ -586,24 +604,19 @@ async fn a_release_a_waiting_rollback_names_is_not_pruned() {
 #[tokio::test]
 async fn failing_removes_the_next_instance_and_a_release_built_for_it() {
     let f = fixture().await;
-    let built = release(&f.db, f.app.id).await;
-    let upload =
-        f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, Some(built.id))
-            .await
-            .unwrap();
-    f.db.take_queued_deployment(f.app.id).await.unwrap();
+    let (built, upload, next) = starting(&f.db, f.app.id).await;
 
     let failed =
-        f.db.fail_deployment(&engine(), upload.id, DeploymentFailure::BuildFailed)
+        f.db.fail_deployment(&engine(), upload.id, DeploymentFailure::StartFailed)
             .await
             .unwrap();
 
-    assert_eq!(failed.next, None);
+    assert_eq!(failed.next.map(|n| n.port), Some(next.port));
     assert_eq!(failed.pruned, Some(built.id));
     assert_eq!(failed.deployment.state, DeploymentState::Failed);
     assert_eq!(
         failed.deployment.failure,
-        Some(DeploymentFailure::BuildFailed)
+        Some(DeploymentFailure::StartFailed)
     );
     assert_eq!(failed.deployment.release_id, None);
     assert_eq!(f.db.release(built.id).await.unwrap(), None);
@@ -888,7 +901,7 @@ async fn going_live_needs_the_next_instance_to_run_its_release() {
 }
 
 #[tokio::test]
-async fn a_switching_deployment_can_fail() {
+async fn a_switching_deployment_is_left_to_step_5_6() {
     let f = fixture().await;
     let (_, deployment, _) = starting(&f.db, f.app.id).await;
     tamper(
@@ -900,43 +913,55 @@ async fn a_switching_deployment_can_fail() {
     )
     .await;
 
-    let failed =
+    let result =
         f.db.fail_deployment(&engine(), deployment.id, DeploymentFailure::Interrupted)
-            .await
-            .unwrap();
+            .await;
 
-    assert_eq!(failed.deployment.state, DeploymentState::Failed);
+    assert!(matches!(result, Err(DbError::Invalid { .. })), "{result:?}");
 }
 
 #[tokio::test]
-async fn a_built_release_moves_its_deployment_on() {
+async fn a_built_release_is_stored_with_its_deployment() {
     let f = fixture().await;
     let queued =
         f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
             .await
             .unwrap();
-    let built = release(&f.db, f.app.id).await;
-    let theirs = release(&f.db, f.other.id).await;
+    let (actor, command) = (engine(), start(&["a"]));
+    let built = |id| {
+        f.db.release_built(&actor, id, ReleaseId::generate(), &command)
+    };
     // Still queued: not building yet.
-    let early = f.db.release_built(queued.id, built.id).await;
+    let early = built(queued.id).await;
     assert!(matches!(early, Err(DbError::Invalid { .. })), "{early:?}");
     f.db.take_queued_deployment(f.app.id).await.unwrap();
-    let wrong = f.db.release_built(queued.id, theirs.id).await;
-    assert!(
-        matches!(wrong, Err(DbError::NotFound { what: "release" })),
-        "{wrong:?}"
-    );
-    let missing = f.db.release_built(DeploymentId::generate(), built.id).await;
+    let missing = built(DeploymentId::generate()).await;
     assert!(
         matches!(missing, Err(DbError::NotFound { .. })),
         "{missing:?}"
     );
+    let taken = release(&f.db, f.app.id).await;
+    let duplicate =
+        f.db.release_built(&engine(), queued.id, taken.id, &start(&[]))
+            .await;
+    assert!(
+        matches!(duplicate, Err(DbError::Duplicate { .. })),
+        "{duplicate:?}"
+    );
+    let over = vec!["a"; 65];
+    let long =
+        f.db.release_built(&engine(), queued.id, ReleaseId::generate(), &start(&over))
+            .await;
+    assert!(matches!(long, Err(DbError::Invalid { .. })), "{long:?}");
 
-    let started = f.db.release_built(queued.id, built.id).await.unwrap();
+    let (started, release) = built(queued.id).await.unwrap();
 
     assert_eq!(started.state, DeploymentState::Starting);
-    assert_eq!(started.release_id, Some(built.id));
+    assert_eq!(started.release_id, Some(release.id));
+    assert_eq!(release.app_id, f.app.id);
     assert_eq!(f.db.deployment(queued.id).await.unwrap(), Some(started));
+    assert_eq!(f.db.release(release.id).await.unwrap(), Some(release));
+    assert_eq!(actions(&f.db).await.last().unwrap(), "release.add");
 }
 
 #[tokio::test]
@@ -951,8 +976,22 @@ async fn deployment_events_name_the_app() {
         .find(|event| event.action == "deployment.live")
         .unwrap();
 
+    let release = deployment.release_id.unwrap();
     assert_eq!(
         live.target.as_deref(),
-        Some(format!("web ({})", deployment.id).as_str())
+        Some(format!("web ({}), release {release}", deployment.id).as_str())
+    );
+    let (_, failing, _) = starting(&f.db, f.app.id).await;
+    f.db.fail_deployment(&engine(), failing.id, DeploymentFailure::StartFailed)
+        .await
+        .unwrap();
+    let events = f.db.audit_events(0, 1000).await.unwrap();
+    let fail = events
+        .iter()
+        .find(|event| event.action == "deployment.fail")
+        .unwrap();
+    assert_eq!(
+        fail.target.as_deref(),
+        Some(format!("web ({}): start_failed", failing.id).as_str())
     );
 }
