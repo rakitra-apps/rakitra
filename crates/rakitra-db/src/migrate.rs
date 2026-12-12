@@ -186,6 +186,7 @@ mod tests {
                 "app_cleanups",
                 "apps",
                 "audit_log",
+                "cleanup_ports",
                 "credentials",
                 "deployments",
                 "domains",

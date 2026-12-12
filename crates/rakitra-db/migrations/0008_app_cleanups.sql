@@ -19,3 +19,11 @@ CREATE TABLE app_cleanups (
     -- Unix time in milliseconds.
     deleted_at INTEGER NOT NULL
 ) STRICT;
+
+-- The ports the deleted app's instances had: its units may still listen
+-- there, so no new instance gets one until the cleanup is done.
+CREATE TABLE cleanup_ports (
+    port INTEGER PRIMARY KEY NOT NULL CHECK (port BETWEEN 20000 AND 29999),
+    name TEXT NOT NULL REFERENCES app_cleanups (name) ON DELETE RESTRICT
+) STRICT;
+

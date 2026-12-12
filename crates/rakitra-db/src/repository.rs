@@ -528,12 +528,15 @@ impl Database {
                 // in a cascade; the audit log keeps the record. What runs
                 // on the server goes after: the deploy engine works through
                 // app_cleanups.
+                // Its cleanup comes first: the ports its units may still
+                // listen on stay reserved until then.
+                tx.execute(sql::INSERT_APP_CLEANUP, params![app.name.as_str(), now])?;
+                tx.execute(sql::INSERT_CLEANUP_PORTS, params![&key, app.name.as_str()])?;
                 tx.execute(sql::DELETE_APP_INSTANCES, [&key])?;
                 tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASE_ARGS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASES, [&key])?;
                 tx.execute(sql::DELETE_APP, [&key])?;
-                tx.execute(sql::INSERT_APP_CLEANUP, params![app.name.as_str(), now])?;
                 Ok(((), target(app.name.as_str(), &app.id)))
             })
         })

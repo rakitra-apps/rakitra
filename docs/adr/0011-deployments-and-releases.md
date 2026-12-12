@@ -160,5 +160,7 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - `GET /v1/apps/{id}/releases` menandai rilis yang sedang live dengan `"live": true`.
 - Menghapus app (`DELETE /v1/apps/{id}`) juga menghapus instance-nya dari database, sehingga app yang pernah live bisa dihapus. Hanya deployment yang belum selesai yang menahannya.
 - Nama app yang dihapus dicatat di tabel `app_cleanups` (migrasi `0008`), di transaksi yang sama dengan penghapusannya. Mesin deploy, saat dibangunkan dan saat start, menghapus unit app itu, data, env file, dan user-nya lewat helper, direktorinya, serta env file yang di-stage. Baris itu baru dihapus (dicatat sebagai `app.cleanup`) bila semua langkah berhasil. Langkah yang gagal diulang, juga setelah restart.
-- Selama namanya masih di `app_cleanups`, app baru tidak bisa memakai nama itu (`409 name_taken`), sehingga pembersihan tidak pernah mengenai app baru yang sama namanya.
+- Selama namanya masih di `app_cleanups`, app baru tidak bisa memakai nama itu (`409 name_taken`), sehingga pembersihan tidak pernah mengenai app baru yang sama namanya. Port instance-nya dicatat di `cleanup_ports` dan tidak diberikan ke instance baru sampai pembersihan selesai, karena unit-nya mungkin masih memakainya.
+- Mesin deploy mengerjakan antrean deploy lebih dulu, lalu pembersihan, sehingga helper yang macet di satu pembersihan tidak menahan deploy. Pembersihan yang gagal dicoba lagi setiap 60 detik, atau lebih cepat bila mesin dibangunkan.
+- Enum `DeploymentKind`, `DeploymentState`, dan `DeploymentFailure` di `rakitra-db` (crate internal) tidak lagi `non_exhaustive`, agar pemetaannya ke API diperiksa compiler: varian baru yang belum dipetakan gagal di-build, bukan menjadi `500` saat runtime.
 

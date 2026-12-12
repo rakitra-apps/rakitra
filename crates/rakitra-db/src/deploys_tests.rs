@@ -1081,3 +1081,23 @@ async fn tests_can_force_a_state_only_a_crash_leaves() {
     let stored = f.db.deployment(deployment.id).await.unwrap().unwrap();
     assert_eq!(stored.finished_at_unix_ms, None);
 }
+
+#[tokio::test]
+async fn a_deleted_apps_ports_stay_reserved_until_its_cleanup() {
+    let f = fixture().await;
+    live_release(&f.db, f.app.id).await;
+    f.db.delete_app(&owner(), f.app.id).await.unwrap();
+
+    // web ran on 20000, which its unit may still hold.
+    let (_, waiting, next) = starting(&f.db, f.other.id).await;
+    assert_eq!(next.port.get(), 20001);
+    f.db.fail_deployment(&engine(), waiting.id, DeploymentFailure::StartFailed)
+        .await
+        .unwrap();
+    f.db.finish_app_cleanup(&engine(), &f.app.name)
+        .await
+        .unwrap();
+
+    let (_, _, freed) = starting(&f.db, f.other.id).await;
+    assert_eq!(freed.port.get(), 20000);
+}

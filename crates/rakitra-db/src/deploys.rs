@@ -538,6 +538,7 @@ impl Database {
         let (actor, name, now) = (actor.clone(), name.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "app.cleanup", now, |tx| {
+                tx.execute(sql::DELETE_CLEANUP_PORTS, [name.as_str()])?;
                 tx.execute(sql::DELETE_APP_CLEANUP, [name.as_str()])?;
                 Ok(((), name.to_string()))
             })

@@ -180,6 +180,8 @@ async fn fixture() -> Fixture {
     deployer.patience = Duration::from_millis(500);
     deployer.settle = Duration::from_millis(5);
     deployer.poll = Duration::from_millis(1);
+    // Only a wake retries a cleanup within a test, unless it says so.
+    deployer.retry = Duration::from_secs(3600);
     Fixture { dir, deployer, app }
 }
 
@@ -835,32 +837,38 @@ async fn recording_a_failure_waits_between_tries_but_not_after_the_last() {
     assert_eq!(started.elapsed(), f.deployer.poll.saturating_mul(15));
 }
 
-#[tokio::test]
-async fn the_worker_cleans_up_after_a_deleted_app_and_frees_its_name() {
-    let f = fixture().await;
-    let release = f.live_release(f.app.id).await;
-    let units = f.dir.path().join("units");
-    fs::write(units.join("rakitra-web--20000.service"), "").unwrap();
-    fs::create_dir_all(f.dir.path().join("staging")).unwrap();
-    fs::write(f.dir.path().join("staging/web.env"), "A=1\n").unwrap();
-    let db = f.db().clone();
-    db.delete_app(&owner(), f.app.id).await.unwrap();
-    assert_eq!(
-        db.app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
-    let deployer = Arc::new(f.deployer);
-    let deploys = deployer.handle();
-    let worker = tokio::spawn(Arc::clone(&deployer).work());
-
-    deploys.wake();
+/// Waits until `done` holds, for at most 10 seconds.
+async fn until(mut done: impl AsyncFnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !db.app_cleanups().await.unwrap().is_empty() {
+        while !done().await {
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn waking_the_worker_cleans_up_after_a_deleted_app() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    fs::create_dir_all(f.dir.path().join("staging")).unwrap();
+    fs::write(f.dir.path().join("staging/web.env"), "A=1\n").unwrap();
+    let db = f.db().clone();
+    let deployment = f.rollback(release.id).await;
+    let deployer = Arc::new(f.deployer);
+    let deploys = deployer.handle();
+    let worker = tokio::spawn(Arc::clone(&deployer).work());
+    // The worker deploys what was queued, then waits.
+    until(async || {
+        db.deployment(deployment.id).await.unwrap().unwrap().state == DeploymentState::Live
+    })
+    .await;
+    fs::write(f.dir.path().join("units/rakitra-web--20000.service"), "").unwrap();
+
+    db.delete_app(&owner(), f.app.id).await.unwrap();
+    deploys.wake();
+    until(async || db.app_cleanups().await.unwrap().is_empty()).await;
 
     let calls = match &deployer.driver {
         Driver::Fake(fake) => fake.calls(),
@@ -870,7 +878,28 @@ async fn the_worker_cleans_up_after_a_deleted_app_and_frees_its_name() {
     assert!(calls.contains(&"remove-app web".to_owned()), "{calls:?}");
     assert!(!f.dir.path().join("apps/web").exists());
     assert!(!f.dir.path().join("staging/web.env").exists());
-    let _ = release;
+    worker.abort();
+}
+
+#[tokio::test]
+async fn a_cleanup_that_failed_is_tried_again_on_its_own() {
+    let mut f = fixture().await;
+    f.deployer.retry = Duration::from_millis(5);
+    f.db().delete_app(&owner(), f.app.id).await.unwrap();
+    f.driver().failing.lock().unwrap().push("remove-app");
+    let db = f.db().clone();
+    let deployer = Arc::new(f.deployer);
+    let worker = tokio::spawn(Arc::clone(&deployer).work());
+
+    // Nobody wakes it: the retry does.
+    until(async || db.app_cleanups().await.unwrap().is_empty()).await;
+
+    let calls = match &deployer.driver {
+        Driver::Fake(fake) => fake.calls(),
+        Driver::Native(_) => unreachable!(),
+    };
+    let tries = calls.iter().filter(|c| *c == "remove-app web").count();
+    assert_eq!(tries, 2, "{calls:?}");
     worker.abort();
 }
 
@@ -881,7 +910,7 @@ async fn a_cleanup_that_fails_keeps_the_name_for_the_next_try() {
     f.db().delete_app(&owner(), f.app.id).await.unwrap();
     f.driver().failing.lock().unwrap().push("remove-app");
 
-    f.deployer.clean_up().await;
+    assert!(!f.deployer.clean_up().await);
 
     assert_eq!(
         f.db().app_cleanups().await.unwrap(),
@@ -900,7 +929,7 @@ async fn a_cleanup_that_fails_keeps_the_name_for_the_next_try() {
     fs::remove_file(&units).unwrap();
     fs::create_dir(&units).unwrap();
 
-    f.deployer.clean_up().await;
+    assert!(f.deployer.clean_up().await);
 
     assert_eq!(f.db().app_cleanups().await.unwrap(), []);
 }

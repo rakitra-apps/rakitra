@@ -36,6 +36,10 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// How often its status is read while it starts.
 const POLL: Duration = Duration::from_millis(500);
 
+/// How long a cleanup that failed waits before it is tried again, unless
+/// the engine is woken sooner.
+const CLEANUP_RETRY: Duration = Duration::from_secs(60);
+
 /// How often recording a failure is tried before the app's queue is left
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
@@ -170,6 +174,7 @@ pub(crate) struct Deployer {
     patience: Duration,
     settle: Duration,
     poll: Duration,
+    retry: Duration,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -194,6 +199,7 @@ impl Deployer {
             patience: PATIENCE,
             settle: SETTLE,
             poll: POLL,
+            retry: CLEANUP_RETRY,
         })
     }
 
@@ -211,31 +217,42 @@ impl Deployer {
     pub(crate) async fn work(self: Arc<Self>) {
         self.recover().await;
         loop {
-            self.clean_up().await;
+            // Deployments first: a cleanup stuck on the helper must not
+            // hold them up.
             self.drain().await;
-            self.wake.notified().await;
+            if self.clean_up().await {
+                self.wake.notified().await;
+            } else {
+                // Some cleanup is left: try again after a while, or sooner
+                // when woken.
+                tokio::select! {
+                    () = self.wake.notified() => {}
+                    () = tokio::time::sleep(self.retry) => {}
+                }
+            }
         }
     }
 
     /// Cleans up after each deleted app still in `app_cleanups`, and frees
-    /// its name once everything of it is gone. One that fails stays for the
-    /// next wake or start.
-    pub(crate) async fn clean_up(&self) {
+    /// its name and ports once everything of it is gone; whether none is
+    /// left. One that fails stays for the next try.
+    pub(crate) async fn clean_up(&self) -> bool {
         let names = match self.database.app_cleanups().await {
             Ok(names) => names,
             Err(error) => {
                 warn!(%error, "reading the apps to clean up after failed");
-                return;
+                return false;
             }
         };
+        let mut all = true;
         for name in names {
-            if self.forget(&name).await {
-                log_failure(
+            all &= self.forget(&name).await
+                && log_failure(
                     &format!("freeing the name {name}"),
                     self.database.finish_app_cleanup(&self.actor, &name).await,
                 );
-            }
         }
+        all
     }
 
     /// Removes what runs on the server of a deleted app: units left of it,

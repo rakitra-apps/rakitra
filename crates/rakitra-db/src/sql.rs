@@ -109,6 +109,10 @@ pub(crate) const APP_CLEANUPS: &str = "SELECT name FROM app_cleanups ORDER BY de
 
 pub(crate) const DELETE_APP_CLEANUP: &str = "DELETE FROM app_cleanups WHERE name = ?1";
 
+pub(crate) const INSERT_CLEANUP_PORTS: &str = "INSERT OR IGNORE INTO cleanup_ports (port, name) SELECT port, ?2 FROM instances WHERE app_id = ?1";
+
+pub(crate) const DELETE_CLEANUP_PORTS: &str = "DELETE FROM cleanup_ports WHERE name = ?1";
+
 pub(crate) const DELETE_APP_INSTANCES: &str = "DELETE FROM instances WHERE app_id = ?1";
 
 pub(crate) const LIVE_RELEASE_OF: &str =
@@ -455,6 +459,7 @@ pub(crate) const INSERT_INSTANCE: &str = "INSERT INTO instances \
 pub(crate) const FREE_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
          SELECT 20000 UNION ALL SELECT port + 1 FROM ports WHERE port < 29999) \
      SELECT port FROM ports WHERE port NOT IN (SELECT port FROM instances) \
+     AND port NOT IN (SELECT port FROM cleanup_ports) \
      ORDER BY port LIMIT 1";
 
 pub(crate) const INSTANCES: &str =
@@ -530,6 +535,8 @@ pub(crate) const WRITES: &[&str] = &[
     APP_NAME_CLEANING,
     INSERT_APP_CLEANUP,
     DELETE_APP_CLEANUP,
+    INSERT_CLEANUP_PORTS,
+    DELETE_CLEANUP_PORTS,
     DELETE_APP_INSTANCES,
     DELETE_APP_DEPLOYMENTS,
     DELETE_APP_RELEASE_ARGS,
