@@ -13,12 +13,14 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use rakitra_build::{Arch, CURL, CopyLimits, Curl, Toolchain, Toolchains};
-use rakitra_core::{AppName, AppPort, DeploymentId, ReleaseId};
+use rakitra_core::{AppId, AppName, AppPort, DeploymentId, ReleaseId};
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentState, Failed,
     InstanceRole, StartCommand, StartProgram, WentLive,
 };
-use rakitra_ipc::helper::{BuildSpec, BuildStep, HelperFailure, Program, UnitSpec};
+use rakitra_ipc::helper::{
+    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, HelperFailure, Program, UnitSpec,
+};
 use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
 use tokio::sync::Notify;
 use tracing::{info, warn};
@@ -48,6 +50,11 @@ const RECORD_TRIES: u32 = 5;
 
 /// How long one toolchain download may take.
 const TOOLCHAIN_DOWNLOAD: Duration = Duration::from_mins(10);
+
+/// How often a build the helper is busy for asks again. The helper is
+/// busy for a build `rakitrad` left when it stopped, or for removing an
+/// app's data, and is free again within [`BUILD_ANSWER_TIMEOUT`].
+const BUILD_SLOT_POLL: Duration = Duration::from_secs(15);
 
 /// How much of a build is copied into a release: `node_modules` included.
 const RELEASE_LIMITS: CopyLimits = CopyLimits {
@@ -445,10 +452,19 @@ impl Deployer {
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         info!(app = %app.name, %deployment, "building");
-        self.driver
-            .build(&spec)
-            .await
-            .map_err(|error| match error {
+        let asked = tokio::time::Instant::now();
+        loop {
+            match self.driver.build(&spec).await {
+                Err(RuntimeError::Refused(HelperFailure::InUse))
+                    if asked.elapsed() < BUILD_ANSWER_TIMEOUT =>
+                {
+                    info!(app = %app.name, %deployment, "the helper is busy with another build; waiting");
+                    tokio::time::sleep(BUILD_SLOT_POLL).await;
+                }
+                built => break built,
+            }
+        }
+        .map_err(|error| match error {
                 RuntimeError::Refused(HelperFailure::BuildFailed) => build_failed(
                     "building",
                     &"a build step failed; its log is in the journal",
@@ -749,7 +765,7 @@ impl Deployer {
     /// queued before its source is written, and nothing is taken from the
     /// queue during recovery, so a source listed here whose deployment is
     /// not queued then is never built.
-    async fn recover_sources(&self, name: &AppName) {
+    async fn recover_sources(&self, name: &AppName, app_id: AppId) {
         let app = name.clone();
         let sources = match on_disk(&self.layout, move |layout| layout.sources(&app)).await {
             Ok(sources) if sources.is_empty() => return,
@@ -761,7 +777,11 @@ impl Deployer {
         };
         let queued: BTreeSet<DeploymentId> =
             match self.database.deployments_in(DeploymentState::Queued).await {
-                Ok(queued) => queued.into_iter().map(|d| d.id).collect(),
+                Ok(queued) => queued
+                    .into_iter()
+                    .filter(|d| d.app_id == app_id)
+                    .map(|d| d.id)
+                    .collect(),
                 Err(error) => {
                     warn!(app = %name, %error, "reading the deployment queue failed; sources stay");
                     return;
@@ -850,7 +870,7 @@ impl Deployer {
             if let Some(live) = known.live {
                 self.point_current(&name, live).await;
             }
-            self.recover_sources(&name).await;
+            self.recover_sources(&name, known.app.id).await;
             match self.stray_releases(&name, known).await {
                 Ok(strays) => self.remove_releases(&name, strays).await,
                 Err(error) => {

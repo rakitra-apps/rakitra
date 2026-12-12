@@ -203,13 +203,15 @@ impl Layout {
 /// leaves the directory there. A link there is refused.
 fn make_app_dir(path: &Path) -> Result<()> {
     match DirBuilder::new().mode(APP_DIR_MODE).create(path) {
-        Ok(()) => fs::set_permissions(path, fs::Permissions::from_mode(APP_DIR_MODE))
-            .with_context(|| format!("setting the mode of {}", path.display())),
+        Ok(()) => {}
         Err(error) => match fs::symlink_metadata(path) {
-            Ok(meta) if meta.file_type().is_dir() => Ok(()),
-            _ => Err(error).with_context(|| format!("creating {}", path.display())),
+            Ok(meta) if meta.file_type().is_dir() => {}
+            _ => return Err(error).with_context(|| format!("creating {}", path.display())),
         },
     }
+    // A directory made before, or under a tighter umask, opens up too.
+    fs::set_permissions(path, fs::Permissions::from_mode(APP_DIR_MODE))
+        .with_context(|| format!("setting the mode of {}", path.display()))
 }
 
 /// The app and port a unit's file name holds, if it is one of Rakitra's.
@@ -386,6 +388,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir(&layout.apps).unwrap();
+        // An app directory made earlier under a tight umask opens up.
+        fs::create_dir(layout.app(&web())).unwrap();
+        fs::set_permissions(layout.app(&web()), fs::Permissions::from_mode(0o700)).unwrap();
         let work = layout.build_cache.join("web/work");
         fs::create_dir_all(work.join("lib")).unwrap();
         fs::write(work.join("lib/app.js"), "ok").unwrap();

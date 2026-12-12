@@ -109,10 +109,15 @@ impl RuntimeDriver for FakeDriver {
     }
 
     fn build(&self, spec: &BuildSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send {
-        let step_fails = {
+        let refused = {
             let mut failing = self.failing.lock().unwrap();
-            let found = failing.iter().position(|name| *name == "build-step");
-            found.map(|index| failing.remove(index)).is_some()
+            let found = failing
+                .iter()
+                .position(|name| matches!(*name, "build-step" | "build-in-use"));
+            found.map(|index| match failing.remove(index) {
+                "build-step" => HelperFailure::BuildFailed,
+                _ => HelperFailure::InUse,
+            })
         };
         let steps: Vec<_> = spec
             .steps
@@ -128,8 +133,8 @@ impl RuntimeDriver for FakeDriver {
             steps.join(",")
         );
         let recorded = self.record("build", &detail);
-        if step_fails {
-            return ready(Err(RuntimeError::Refused(HelperFailure::BuildFailed)));
+        if let Some(reason) = refused {
+            return ready(Err(RuntimeError::Refused(reason)));
         }
         recorded
     }
@@ -1390,7 +1395,84 @@ async fn sources_stay_when_the_queue_cannot_be_read() {
     f.source(&deployment, NODE_APP);
     f.db().clone().close().await.unwrap();
 
-    f.deployer.recover_sources(&f.app.name).await;
+    f.deployer.recover_sources(&f.app.name, f.app.id).await;
 
     assert!(f.source_dir(&deployment).exists());
+}
+
+#[tokio::test]
+async fn a_source_is_kept_only_for_its_own_apps_queue() {
+    let f = fixture().await;
+    let new = NewApp {
+        environment_id: f.app.environment_id,
+        server_id: f.app.server_id,
+        name: "api".parse().unwrap(),
+        memory: None,
+        cpu: None,
+    };
+    let api = f.db().create_app(&owner(), &new).await.unwrap();
+    let theirs = f
+        .db()
+        .queue_deployment(&owner(), api.id, DeploymentKind::Upload, None)
+        .await
+        .unwrap();
+    let misplaced = f.deployer.layout.source(&f.app.name, theirs.id);
+    write_files(&misplaced, NODE_APP);
+    let kept = f.deployer.layout.source(&api.name, theirs.id);
+    write_files(&kept, NODE_APP);
+
+    f.deployer.recover_sources(&f.app.name, f.app.id).await;
+    f.deployer.recover_sources(&api.name, api.id).await;
+
+    assert!(!misplaced.exists());
+    assert!(kept.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_build_waits_while_the_helper_is_busy_with_another() {
+    let f = fixture().await;
+    let deployment = f.node_upload().await;
+    f.driver()
+        .failing
+        .lock()
+        .unwrap()
+        .extend(["build-in-use", "build-in-use"]);
+    let started = tokio::time::Instant::now();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    assert!(started.elapsed() >= BUILD_SLOT_POLL * 2);
+    let builds = f
+        .driver()
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("build "))
+        .count();
+    assert_eq!(builds, 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_helper_busy_for_longer_than_any_build_fails_the_deployment() {
+    let f = fixture().await;
+    let deployment = f.node_upload().await;
+    f.driver()
+        .failing
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n("build-in-use", 500));
+    let started = tokio::time::Instant::now();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::HelperFailed));
+    let waited = started.elapsed();
+    assert!(waited >= BUILD_ANSWER_TIMEOUT, "{waited:?}");
+    assert!(
+        waited < BUILD_ANSWER_TIMEOUT + BUILD_SLOT_POLL * 2,
+        "{waited:?}"
+    );
+    assert_eq!(f.releases(), []);
 }
