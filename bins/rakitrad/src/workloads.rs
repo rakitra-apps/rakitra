@@ -332,6 +332,9 @@ async fn main_server(database: &Database) -> Result<Server, WorkloadError> {
 /// there is none yet: on the first start, so an app always has a server to
 /// run on. Audited as `rakitrad` from `start`. Returns whether it did.
 ///
+/// Only one rakitrad runs on a data directory, so nothing else adds a
+/// main server between the look and the write.
+///
 /// # Errors
 ///
 /// When the database fails, or a worker already has the name.
@@ -339,6 +342,15 @@ pub async fn register_main(database: &Database) -> anyhow::Result<bool> {
     let servers = database.servers().await?;
     if servers.iter().any(|server| server.role == ServerRole::Main) {
         return Ok(false);
+    }
+    if servers
+        .iter()
+        .any(|server| server.name.as_str() == MAIN_SERVER)
+    {
+        anyhow::bail!(
+            "a worker is named {MAIN_SERVER}, the name rakitrad registers this server \
+             under; remove that worker first"
+        );
     }
     let actor = Actor::new("rakitrad", "start")?;
     let name: ServerName = MAIN_SERVER.parse()?;
@@ -350,6 +362,27 @@ pub async fn register_main(database: &Database) -> anyhow::Result<bool> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_worker_named_main_stops_the_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        let actor = Actor::new("owner", "socket").unwrap();
+        database
+            .add_server(&actor, &MAIN_SERVER.parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+
+        let error = register_main(&database).await.unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "a worker is named main, the name rakitrad registers this server under; \
+             remove that worker first"
+        );
+        assert_eq!(database.servers().await.unwrap().len(), 1);
+        database.close().await.unwrap();
+    }
 
     #[test]
     fn every_error_says_what_went_wrong() {

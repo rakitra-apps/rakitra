@@ -137,3 +137,4 @@ Endpoint project, environment, app, dan server (langkah 2.5d) menambah aturan be
 - Kode error baru: `name_taken` dan `in_use` 409, serta `name_invalid`, `memory_invalid`, dan `cpu_invalid` 422.
 - Path koleksi di bawah induknya (`/v1/projects/{id}/environments`, `/v1/environments/{id}/apps`) dijawab `404 not_found` bila induknya tidak ada. Id di body yang tidak ada (`server_id`) juga dijawab `404`.
 - `POST` yang membuat sesuatu menjawab `201` dengan yang dibuat di body. `DELETE` menjawab `204`.
+- Setiap operasi yang menerima body kini mencantumkan `400 bad_request` di dokumen OpenAPI, bukan hanya login dan autentikasi ulang. Perilakunya tidak berubah; jawaban itu sebelumnya hanya tercakup `default`.

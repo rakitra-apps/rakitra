@@ -1181,9 +1181,15 @@ fn operation(id: &str, summary: &str, responses: ResponsesBuilder) -> Operation 
         .build()
 }
 
-/// `operation`, taking a JSON body of the schema `name`. Such an operation
-/// also answers 413 and 415, which are left to `default`.
+/// `operation`, taking a JSON body of the schema `name`. It answers 400
+/// for a body that is not one, unless the operation says more about its
+/// 400 already; 413 and 415 are left to `default`.
 fn with_body(mut operation: Operation, name: &str) -> Operation {
+    operation
+        .responses
+        .responses
+        .entry("400".to_owned())
+        .or_insert_with(|| error("The body is not what this endpoint takes").into());
     operation.request_body = Some(
         RequestBodyBuilder::new()
             .content(

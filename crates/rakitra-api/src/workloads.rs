@@ -222,7 +222,11 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                     "EnvironmentInfo",
                 ),
                 "NewEnvironmentRequest",
-                Some(("The project's id", "No such project")),
+                Some(Parent {
+                    id: "The project's id",
+                    missing: "No such project",
+                    missing_on_create: "No such project",
+                }),
             ),
         )
         .path(
@@ -254,10 +258,11 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                     "AppInfo",
                 ),
                 "NewAppRequest",
-                Some((
-                    "The environment's id",
-                    "No such environment, or no such server",
-                )),
+                Some(Parent {
+                    id: "The environment's id",
+                    missing: "No such environment",
+                    missing_on_create: "No such environment, or no such server",
+                }),
             ),
         )
         .path(
@@ -295,24 +300,33 @@ fn read(description: &str, name: &str) -> ResponsesBuilder {
         .response("403", error(READ_FORBIDDEN))
 }
 
+/// The thing a collection lives under: the description of its id, and of
+/// the 404 of listing and of creating.
+#[derive(Clone, Copy)]
+struct Parent<'a> {
+    id: &'a str,
+    missing: &'a str,
+    missing_on_create: &'a str,
+}
+
 /// A path that lists things and creates one: `list` and `create` are each
 /// an operation id, its summary and the schema it answers; `body` is the
-/// schema `create` takes. `parent`, for a path under another thing, is
-/// the description of its id and of the 404 when it does not exist.
+/// schema `create` takes. `parent` is the thing a path under another
+/// thing lives under.
 fn collection(
     list: (&str, &str, &str),
     create: (&str, &str, &str),
     body: &str,
-    parent: Option<(&str, &str)>,
+    parent: Option<Parent<'_>>,
 ) -> PathItem {
     let mut listed = read("Found", list.2);
     let mut made = Responses::builder()
         .response("201", json_response("Created", create.2))
         .response("401", error(NO_SESSION))
         .response("403", error(CHANGE_FORBIDDEN));
-    if let Some((_, missing)) = parent {
-        listed = listed.response("404", error(missing));
-        made = made.response("404", error(missing));
+    if let Some(parent) = parent {
+        listed = listed.response("404", error(parent.missing));
+        made = made.response("404", error(parent.missing_on_create));
     }
     let invalid = if body == "NewAppRequest" {
         "name_invalid, memory_invalid or cpu_invalid"
@@ -324,9 +338,9 @@ fn collection(
         .response("422", error(invalid));
     let mut list = signed_in(operation(list.0, list.1, listed));
     let mut create = signed_in(with_body(operation(create.0, create.1, made), body));
-    if let Some((id, _)) = parent {
-        list = with_id(list, id);
-        create = with_id(create, id);
+    if let Some(parent) = parent {
+        list = with_id(list, parent.id);
+        create = with_id(create, parent.id);
     }
     PathItemBuilder::new()
         .operation(HttpMethod::Get, list)
@@ -558,11 +572,11 @@ mod tests {
         );
         assert_eq!(
             responses(PROJECTS_PATH, "post"),
-            ["201", "401", "403", "409", "422", "default"]
+            ["201", "400", "401", "403", "409", "422", "default"]
         );
         assert_eq!(
             responses(PROJECT_ENVIRONMENTS_PATH, "post"),
-            ["201", "401", "403", "404", "409", "422", "default"]
+            ["201", "400", "401", "403", "404", "409", "422", "default"]
         );
         assert_eq!(
             responses(PROJECT_ENVIRONMENTS_PATH, "get"),
@@ -591,6 +605,26 @@ mod tests {
         assert_eq!(
             description(ENVIRONMENT_APPS_PATH, "post", "404"),
             "No such environment, or no such server"
+        );
+        assert_eq!(
+            description(ENVIRONMENT_APPS_PATH, "get", "404"),
+            "No such environment"
+        );
+        for (path, method) in [
+            (PROJECTS_PATH, "post"),
+            (PROJECT_ENVIRONMENTS_PATH, "post"),
+            (ENVIRONMENT_APPS_PATH, "post"),
+        ] {
+            assert_eq!(
+                description(path, method, "400"),
+                "The body is not what this endpoint takes",
+                "{method} {path}"
+            );
+        }
+        // An operation that says more about its 400 keeps it.
+        assert_eq!(
+            description(super::super::SESSION_PATH, "post", "400"),
+            "The body is not a sign-in"
         );
         assert_eq!(description(PROJECTS_PATH, "post", "422"), "name_invalid");
         assert_eq!(description(SERVERS_PATH, "get", "403"), READ_FORBIDDEN);

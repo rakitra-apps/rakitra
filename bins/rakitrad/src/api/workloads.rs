@@ -11,7 +11,9 @@ use rakitra_api::{
     NewProjectRequest, ProjectInfo, Projects, ServerInfo, ServerRole, Servers,
 };
 use rakitra_db::{App as AppRow, Environment, Project, Server};
-use serde::Serialize;
+use serde::de::IntoDeserializer as _;
+use serde::de::value::{Error as ValueError, StrDeserializer};
+use serde::{Deserialize as _, Serialize};
 use tracing::error;
 
 use super::users::body;
@@ -349,17 +351,20 @@ fn app_info(app: &AppRow) -> AppInfo {
     }
 }
 
+/// A server's role, as the API names it. A role the API does not know
+/// becomes [`ServerRole::Unknown`], which never serializes: the answer
+/// fails rather than call it something else.
+fn role(role: rakitra_db::ServerRole) -> ServerRole {
+    let name: StrDeserializer<'_, ValueError> = role.as_str().into_deserializer();
+    ServerRole::deserialize(name).unwrap_or(ServerRole::Unknown)
+}
+
 /// A server, as the API shows it.
 fn server_info(server: &Server) -> ServerInfo {
     ServerInfo {
         id: server.id.to_string(),
         name: server.name.to_string(),
-        // The database knows no role but these two.
-        role: if server.role == rakitra_db::ServerRole::Main {
-            ServerRole::Main
-        } else {
-            ServerRole::Worker
-        },
+        role: role(server.role),
         created_at_unix_ms: server.created_at_unix_ms,
     }
 }
@@ -717,6 +722,35 @@ mod tests {
         assert_error(&late, ErrorCode::ReauthRequired);
         assert_eq!(changed.status, 201, "{changed:?}");
         assert_eq!(read.status, 200, "{read:?}");
+    }
+
+    #[tokio::test]
+    async fn sudo_mode_that_ends_before_the_delete_is_written_keeps_the_project() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let made = f
+            .send("POST", PROJECTS_PATH, &auth, Some(&json!({"name": "shop"})))
+            .await;
+        let id: ProjectId = id_of(&made).parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(auth[0].0, auth[0].1.parse().unwrap());
+        let caller = crate::access::Caller::of(
+            &f.app.database,
+            Peer::new(1000),
+            &Method::DELETE,
+            &headers,
+            &f.app.clock,
+        )
+        .await
+        .unwrap();
+        let permit = caller.authorize::<ops::DeleteProject>(NOW).unwrap();
+        f.at(NOW + 11 * MINUTE_MS);
+
+        let late = workloads::delete_project(&f.app.database, permit, id).await;
+
+        assert!(matches!(late, Err(WorkloadError::SudoEnded)), "{late:?}");
+        assert!(f.app.database.project(id).await.unwrap().is_some());
     }
 
     #[tokio::test]
