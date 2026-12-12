@@ -244,7 +244,7 @@ fn go(source: &Path, go_mod: &[u8]) -> Result<Plan, DetectError> {
         toolchain: Some(toolchain),
         steps: vec![Step::GoBuild { package }],
         start: Some(Start {
-            program: Program::Release(fixed_path(GO_OUTPUT)),
+            program: Program::Release(crate::fixed(GO_OUTPUT)),
             args: Vec::new(),
         }),
     })
@@ -292,7 +292,7 @@ fn go_directive(go_mod: &[u8]) -> Result<Option<Version>, DetectError> {
 /// The main package: the module's root when a top-level `.go` file says
 /// `package main`, otherwise the only directory under `cmd/`.
 fn main_package(source: &Path) -> Result<Option<ReleasePath>, DetectError> {
-    for name in entries(source, ".")? {
+    for (name, _) in entries(source, ".")? {
         let Some(name) = name.strip_suffix(".go").filter(|n| !n.ends_with("_test")) else {
             continue;
         };
@@ -314,17 +314,14 @@ fn main_package(source: &Path) -> Result<Option<ReleasePath>, DetectError> {
             });
         }
     }
-    let mut dirs = Vec::new();
-    for name in entries(&cmd, "cmd")? {
-        let meta = fs::symlink_metadata(cmd.join(&name)).map_err(|source| DetectError::Read {
-            file: "cmd",
-            source,
-        })?;
-        if meta.file_type().is_dir() {
-            dirs.push(name);
-        }
-    }
+    let dirs: Vec<String> = entries(&cmd, "cmd")?
+        .into_iter()
+        .filter_map(|(name, kind)| kind.is_dir().then_some(name))
+        .collect();
     match dirs.as_slice() {
+        // The name goes into a command line: plain names only, so that no
+        // `$` or `%` is ever read as a variable or a specifier there.
+        [only] if !plain_name(only) => Err(DetectError::NoMainPackage),
         [only] => format!("cmd/{only}")
             .parse()
             .map(Some)
@@ -333,17 +330,27 @@ fn main_package(source: &Path) -> Result<Option<ReleasePath>, DetectError> {
     }
 }
 
-/// The names in `dir` that are valid UTF-8, at most [`MAX_DIR_ENTRIES`].
-fn entries(dir: &Path, what: &'static str) -> Result<Vec<String>, DetectError> {
+/// The entries in `dir` whose names are valid UTF-8, with their types
+/// (a symlink is a symlink, not what it points at), at most
+/// [`MAX_DIR_ENTRIES`].
+fn entries(dir: &Path, what: &'static str) -> Result<Vec<(String, fs::FileType)>, DetectError> {
     let read = |source| DetectError::Read { file: what, source };
-    let mut names = Vec::new();
+    let mut found = Vec::new();
     for entry in fs::read_dir(dir).map_err(read)?.take(MAX_DIR_ENTRIES) {
-        if let Ok(name) = entry.map_err(read)?.file_name().into_string() {
-            names.push(name);
+        let entry = entry.map_err(read)?;
+        let kind = entry.file_type().map_err(read)?;
+        if let Ok(name) = entry.file_name().into_string() {
+            found.push((name, kind));
         }
     }
-    names.sort_unstable();
-    Ok(names)
+    found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(found)
+}
+
+/// Whether `name` has only letters, digits and `._-`.
+fn plain_name(name: &str) -> bool {
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
 /// Whether the top-level Go file `name` is in package `main`. A file that
@@ -415,7 +422,7 @@ fn node(source: &Path, package: &[u8]) -> Result<Plan, DetectError> {
             },
             None => Start {
                 program: Program::Toolchain(toolchain.file("bin/npm")),
-                args: vec![fixed_arg("start")],
+                args: vec![crate::fixed("start")],
             },
         }
     } else {
@@ -455,17 +462,6 @@ fn plain_node_args(script: &str) -> Option<Vec<CommandArg>> {
     (!args.is_empty()).then_some(args)
 }
 
-/// A path written in this file.
-fn fixed_path(path: &str) -> ReleasePath {
-    path.parse()
-        .unwrap_or_else(|_| unreachable!("fixed paths are valid"))
-}
-
-/// An argument written in this file.
-fn fixed_arg(arg: &str) -> CommandArg {
-    arg.parse()
-        .unwrap_or_else(|_| unreachable!("fixed arguments are valid"))
-}
-
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;

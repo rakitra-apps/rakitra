@@ -78,7 +78,7 @@ fn go_main_under_cmd_is_found_when_the_root_is_a_library() {
     assert_eq!(
         plan.steps,
         vec![Step::GoBuild {
-            package: Some(fixed_path("cmd/server"))
+            package: Some(crate::fixed::<ReleasePath>("cmd/server"))
         }]
     );
 }
@@ -324,7 +324,7 @@ fn symlinked_go_files_and_cmd_are_not_followed() {
     assert_eq!(
         plan.steps,
         vec![Step::GoBuild {
-            package: Some(fixed_path("cmd/real"))
+            package: Some(crate::fixed::<ReleasePath>("cmd/real"))
         }]
     );
 }
@@ -378,4 +378,33 @@ fn every_error_message_is_lowercase_and_names_no_content() {
         assert!(message.chars().next().is_some_and(|c| !c.is_uppercase()));
         assert!(!message.ends_with('.'));
     }
+}
+
+#[test]
+fn a_main_package_whose_name_a_command_line_would_read_is_refused() {
+    for name in ["$HOME", "a%b", "with space", "ünï"] {
+        let main = format!("cmd/{name}/main.go");
+        let result = plan(&[("go.mod", "module m\n"), (main.as_str(), "package main\n")]);
+        assert!(matches!(result, Err(DetectError::NoMainPackage)), "{name}");
+    }
+    let ok = plan(&[
+        ("go.mod", "module m\n"),
+        ("cmd/web-1.v2_x/main.go", "package main\n"),
+    ]);
+    assert!(ok.is_ok());
+}
+
+#[test]
+fn a_go_file_that_cannot_be_read_is_a_read_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = source(&[("go.mod", "module m\n"), ("a.go", "package main\n")]);
+    fs::set_permissions(dir.path().join("a.go"), fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it anyway; the tests never run as root.
+    assert!(matches!(
+        detect(dir.path()),
+        Err(DetectError::Read {
+            file: "a .go file",
+            ..
+        })
+    ));
 }

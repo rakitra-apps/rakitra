@@ -70,6 +70,7 @@ pub(crate) fn symlink_stays_inside(depth: usize, target: &str) -> bool {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::os::unix::fs::{MetadataExt, symlink};
 

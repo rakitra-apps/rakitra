@@ -136,6 +136,9 @@ pub fn extract_tar_gz<R: Read>(
             .saturating_add(1)
             .saturating_mul(STREAM_OVERHEAD_PER_ENTRY),
     );
+    // One instance of the code below, whatever the reader.
+    let mut reader = reader;
+    let reader: &mut dyn Read = &mut reader;
     let exceeded = Rc::new(Cell::new(false));
     let stream = Bounded {
         inner: GzDecoder::new(reader),
@@ -389,4 +392,5 @@ fn trim_nul(mut name: Vec<u8>) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;

@@ -28,6 +28,15 @@ mod store;
 mod toolchain;
 mod tree;
 
+/// A value written in this crate, such as `.rakitra/app`, parsed into its
+/// type: it is valid, so failing is a bug here.
+fn fixed<T: std::str::FromStr>(text: &str) -> T {
+    match text.parse() {
+        Ok(value) => value,
+        Err(_) => unreachable!("values written in rakitra-build are valid"),
+    }
+}
+
 pub use archive::{ArchiveError, Extract, Extracted, Symlinks, extract_tar_gz};
 pub use copy::{Copied, CopyError, CopyLimits, copy_release};
 pub use detect::{DetectError, GO_OUTPUT, Plan, Program, ProjectKind, Start, Step, detect};

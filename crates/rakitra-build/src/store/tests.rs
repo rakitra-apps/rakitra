@@ -230,3 +230,15 @@ fn removing_what_is_not_there_is_fine_and_other_failures_are_not() {
         Err(ToolchainError::Io { .. })
     ));
 }
+
+#[tokio::test]
+async fn file_work_that_panics_is_an_io_error() {
+    let result: Result<(), _> = blocking(|| panic!("boom")).await;
+    assert!(matches!(
+        result,
+        Err(ToolchainError::Io {
+            what: "file work",
+            ..
+        })
+    ));
+}

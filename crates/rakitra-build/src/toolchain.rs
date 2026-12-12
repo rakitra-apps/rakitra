@@ -89,52 +89,40 @@ impl Arch {
 
 /// One pinned toolchain version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Toolchain {
-    kind: ToolchainKind,
-    version: Version,
-}
+pub struct Toolchain(&'static Pin);
 
 impl Toolchain {
     /// Which toolchain it is.
     #[must_use]
     pub const fn kind(self) -> ToolchainKind {
-        self.kind
+        self.0.kind
     }
 
     /// Its version.
     #[must_use]
     pub const fn version(self) -> Version {
-        self.version
+        self.0.version
     }
 
     /// The name of its directory under the toolchains directory, such as
     /// `node@24.24.0`.
     #[must_use]
     pub fn dir_name(self) -> String {
-        format!("{}@{}", self.kind.name(), self.version)
+        format!("{}@{}", self.kind().name(), self.version())
     }
 
     /// A file inside it, as a path under the toolchains directory, such as
     /// `node@24.24.0/bin/node`.
     pub(crate) fn file(self, inside: &str) -> ReleasePath {
-        match format!("{}/{inside}", self.dir_name()).parse() {
-            Ok(path) => path,
-            Err(_) => unreachable!("toolchain paths are fixed and valid"),
-        }
+        crate::fixed(&format!("{}/{inside}", self.dir_name()))
     }
 
     /// Where to download it for `arch`, and the archive's SHA-256.
     #[must_use]
-    pub fn artifact(self, arch: Arch) -> Artifact {
-        match PINNED
-            .iter()
-            .find(|pin| pin.kind == self.kind && pin.version == self.version)
-        {
-            Some(pin) => match arch {
-                Arch::X86_64 => pin.x86_64,
-                Arch::Aarch64 => pin.aarch64,
-            },
-            None => unreachable!("a Toolchain is only made from the pinned list"),
+    pub const fn artifact(self, arch: Arch) -> Artifact {
+        match arch {
+            Arch::X86_64 => self.0.x86_64,
+            Arch::Aarch64 => self.0.aarch64,
         }
     }
 
@@ -144,24 +132,19 @@ impl Toolchain {
     #[must_use]
     pub fn node(range: Option<&str>) -> Self {
         let range = range.and_then(NodeRange::parse);
-        let newest = |only: &dyn Fn(Version) -> bool| {
-            pinned(ToolchainKind::Node)
-                .filter(|toolchain| only(toolchain.version))
-                .max_by_key(|toolchain| toolchain.version)
-        };
-        range
-            .and_then(|range| newest(&|version| range.matches(version)))
-            .or_else(|| newest(&|_| true))
-            .unwrap_or_else(|| unreachable!("Node is pinned"))
+        // NODE is sorted oldest first (a test checks it).
+        let picked =
+            range.and_then(|range| NODE.iter().rev().find(|pin| range.matches(pin.version)));
+        let [.., newest] = &NODE;
+        Self(picked.unwrap_or(newest))
     }
 
     /// The newest pinned Go release. Go keeps its compatibility promise, so
     /// the newest builds any module that asks for an older one.
     #[must_use]
-    pub fn go() -> Self {
-        pinned(ToolchainKind::Go)
-            .max_by_key(|toolchain| toolchain.version)
-            .unwrap_or_else(|| unreachable!("Go is pinned"))
+    pub const fn go() -> Self {
+        let [.., newest] = &GO;
+        Self(newest)
     }
 }
 
@@ -178,6 +161,7 @@ pub struct Artifact {
 }
 
 /// One pinned version and its archives.
+#[derive(Debug, PartialEq, Eq, Hash)]
 struct Pin {
     kind: ToolchainKind,
     version: Version,
@@ -185,20 +169,9 @@ struct Pin {
     aarch64: Artifact,
 }
 
-/// Every pinned toolchain of one kind.
-fn pinned(kind: ToolchainKind) -> impl Iterator<Item = Toolchain> {
-    PINNED
-        .iter()
-        .filter(move |pin| pin.kind == kind)
-        .map(|pin| Toolchain {
-            kind: pin.kind,
-            version: pin.version,
-        })
-}
-
-/// The pinned toolchains: the Node LTS lines and the two supported Go
-/// releases, pinned 2026-12-13.
-const PINNED: &[Pin] = &[
+/// The pinned Node LTS lines, oldest first, pinned 2026-12-13 like Go
+/// below.
+const NODE: [Pin; 3] = [
     Pin {
         kind: ToolchainKind::Node,
         version: Version::new(22, 24, 0),
@@ -241,6 +214,10 @@ const PINNED: &[Pin] = &[
             strip: 1,
         },
     },
+];
+
+/// The pinned Go releases, oldest first.
+const GO: [Pin; 2] = [
     Pin {
         kind: ToolchainKind::Go,
         version: Version::new(1, 26, 12),
@@ -272,12 +249,13 @@ const PINNED: &[Pin] = &[
 ];
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 
     #[test]
     fn every_pin_names_its_own_version_over_https_with_a_sha256() {
-        for pin in PINNED {
+        for pin in NODE.iter().chain(&GO) {
             let version = pin.version.to_string();
             let short = version.trim_end_matches(".0");
             for (artifact, arch) in [(pin.x86_64, "x64"), (pin.aarch64, "arm64")] {
@@ -345,6 +323,20 @@ mod tests {
         assert_eq!(Arch::from_target("aarch64"), Some(Arch::Aarch64));
         assert_eq!(Arch::from_target("riscv64"), None);
         assert_eq!(Arch::current(), Arch::from_target(std::env::consts::ARCH));
+    }
+
+    #[test]
+    fn each_list_is_of_its_kind_and_sorted_oldest_first() {
+        for (list, kind) in [
+            (&NODE[..], ToolchainKind::Node),
+            (&GO[..], ToolchainKind::Go),
+        ] {
+            assert!(list.iter().all(|pin| pin.kind == kind));
+            assert!(
+                list.windows(2)
+                    .all(|pair| pair[0].version < pair[1].version)
+            );
+        }
     }
 
     #[test]
