@@ -1,0 +1,216 @@
+//! The native runtime: apps as systemd services under their own user.
+
+use rakitra_core::{AppName, AppPort};
+use rakitra_ipc::helper::{HelperRequest, ServiceAction, UnitSpec, unit_name};
+
+use crate::{HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
+
+/// Runs apps as systemd services through `rakitra-helper` (ADR 0010).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NativeDriver {
+    helper: HelperClient,
+    systemctl: Systemctl,
+}
+
+impl NativeDriver {
+    /// A driver that asks `helper` for changes and `systemctl` for status.
+    #[must_use]
+    pub const fn new(helper: HelperClient, systemctl: Systemctl) -> Self {
+        Self { helper, systemctl }
+    }
+
+    async fn service(
+        &self,
+        app: &AppName,
+        port: AppPort,
+        action: ServiceAction,
+    ) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::Service {
+                app: app.clone(),
+                port,
+                action,
+            })
+            .await
+    }
+}
+
+impl RuntimeDriver for NativeDriver {
+    async fn prepare_app(&self, app: &AppName) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::CreateAppUser { app: app.clone() })
+            .await
+    }
+
+    async fn install_env(&self, app: &AppName) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::InstallEnvFile { app: app.clone() })
+            .await
+    }
+
+    async fn write_instance(&self, spec: &UnitSpec) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::WriteUnit { spec: spec.clone() })
+            .await
+    }
+
+    async fn start(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        self.service(app, port, ServiceAction::Start).await
+    }
+
+    async fn stop(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        self.service(app, port, ServiceAction::Stop).await
+    }
+
+    async fn restart(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        self.service(app, port, ServiceAction::Restart).await
+    }
+
+    async fn remove_instance(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::RemoveUnit {
+                app: app.clone(),
+                port,
+            })
+            .await
+    }
+
+    async fn remove_app(&self, app: &AppName) -> Result<(), RuntimeError> {
+        // Data first: the helper refuses while a unit is left, and the user
+        // must outlive the files it owns until they are gone.
+        self.helper
+            .carry_out(HelperRequest::RemoveAppData { app: app.clone() })
+            .await?;
+        self.helper
+            .carry_out(HelperRequest::DeleteAppUser { app: app.clone() })
+            .await
+    }
+
+    async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
+        self.systemctl
+            .show(&unit_name(app, port))
+            .await
+            .map_err(RuntimeError::Status)
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::path::PathBuf;
+
+    use rakitra_ipc::helper::{HelperFailure, HelperResponse, Program};
+
+    use super::*;
+    use crate::StatusError;
+    use crate::client::tests::FakeHelper;
+
+    fn app() -> AppName {
+        "web".parse().unwrap()
+    }
+
+    fn port() -> AppPort {
+        "20001".parse().unwrap()
+    }
+
+    fn spec() -> UnitSpec {
+        UnitSpec {
+            app: app(),
+            port: port(),
+            release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
+            program: Program::Release("bin/server".parse().unwrap()),
+            args: Vec::new().try_into().unwrap(),
+            memory: None,
+            cpu: None,
+        }
+    }
+
+    fn driver(helper: &FakeHelper) -> NativeDriver {
+        NativeDriver::new(helper.client(), Systemctl::default())
+    }
+
+    #[tokio::test]
+    async fn each_change_is_one_helper_request() {
+        let helper = FakeHelper::start(vec![HelperResponse::Done; 7]);
+        let driver = driver(&helper);
+
+        driver.prepare_app(&app()).await.unwrap();
+        driver.install_env(&app()).await.unwrap();
+        driver.write_instance(&spec()).await.unwrap();
+        driver.start(&app(), port()).await.unwrap();
+        driver.stop(&app(), port()).await.unwrap();
+        driver.restart(&app(), port()).await.unwrap();
+        driver.remove_instance(&app(), port()).await.unwrap();
+
+        let service = |action| HelperRequest::Service {
+            app: app(),
+            port: port(),
+            action,
+        };
+        assert_eq!(
+            helper.asked(),
+            [
+                HelperRequest::CreateAppUser { app: app() },
+                HelperRequest::InstallEnvFile { app: app() },
+                HelperRequest::WriteUnit { spec: spec() },
+                service(ServiceAction::Start),
+                service(ServiceAction::Stop),
+                service(ServiceAction::Restart),
+                HelperRequest::RemoveUnit {
+                    app: app(),
+                    port: port()
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn removing_an_app_removes_its_data_then_its_user() {
+        let helper = FakeHelper::start(vec![HelperResponse::Done, HelperResponse::Done]);
+
+        driver(&helper).remove_app(&app()).await.unwrap();
+
+        assert_eq!(
+            helper.asked(),
+            [
+                HelperRequest::RemoveAppData { app: app() },
+                HelperRequest::DeleteAppUser { app: app() },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_user_stays_when_the_data_cannot_go() {
+        let helper = FakeHelper::start(vec![HelperResponse::Failed {
+            reason: HelperFailure::InUse,
+        }]);
+
+        let error = driver(&helper).remove_app(&app()).await.unwrap_err();
+
+        assert!(
+            matches!(error, RuntimeError::Refused(HelperFailure::InUse)),
+            "{error:?}"
+        );
+        assert_eq!(
+            helper.asked(),
+            [HelperRequest::RemoveAppData { app: app() }]
+        );
+    }
+
+    #[tokio::test]
+    async fn status_reads_the_instances_unit() {
+        let helper = FakeHelper::start(Vec::new());
+        // echo answers with the arguments, which are not a status.
+        let driver = NativeDriver::new(
+            helper.client(),
+            Systemctl::at(PathBuf::from("/usr/bin/echo")),
+        );
+
+        let error = driver.status(&app(), port()).await.unwrap_err();
+
+        assert!(
+            matches!(error, RuntimeError::Status(StatusError::Malformed(_))),
+            "{error:?}"
+        );
+    }
+}
