@@ -13,6 +13,7 @@ use rakitra_api::{ErrorCode, NewPasswordRequest, NewUserRequest, Users};
 use rakitra_core::UserId;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
+use tracing::error;
 
 use super::account::refused as not_written;
 use super::session::user_info;
@@ -107,7 +108,7 @@ pub(super) async fn delete(
         return failure(ErrorCode::NotFound);
     };
     match users::delete(&app.database, permit, id).await {
-        Ok(()) => done(&caller, id),
+        Ok(()) => done(&app, &caller, id),
         Err(error) => refused(error),
     }
 }
@@ -135,7 +136,7 @@ pub(super) async fn reset_password(
     };
     let password = SecretString::from(new.password.expose());
     match users::reset_password(&app.database, permit, id, &password).await {
-        Ok(()) => done(&caller, id),
+        Ok(()) => done(&app, &caller, id),
         Err(error) => refused(error),
     }
 }
@@ -160,7 +161,7 @@ pub(super) async fn reset_second_factor(
         return failure(ErrorCode::NotFound);
     };
     match users::reset_second_factor(&app.database, permit, id).await {
-        Ok(()) => done(&caller, id),
+        Ok(()) => done(&app, &caller, id),
         Err(error) => refused(error),
     }
 }
@@ -186,7 +187,7 @@ pub(super) async fn revoke_sessions(
         return failure(ErrorCode::NotFound);
     };
     match users::revoke_sessions(&app.database, permit, id, now).await {
-        Ok(_) => done(&caller, id),
+        Ok(_) => done(&app, &caller, id),
         Err(error) => refused(error),
     }
 }
@@ -207,9 +208,11 @@ async fn body<T: DeserializeOwned>(request: Request) -> Result<T, Response> {
         .map(|Json(body)| body)
 }
 
-/// `204` for a change to user `id`, which ends every session of theirs:
-/// when the caller is one of them, by cookie, the cookie goes too.
-fn done(caller: &Caller, id: UserId) -> Response {
+/// `204` for a change to user `id`, which ends every session of theirs,
+/// and with them any TOTP enrollment they had waiting: when the caller is
+/// one of them, by cookie, the cookie goes too.
+fn done(app: &App, caller: &Caller, id: UserId) -> Response {
+    app.enrollments.forget(id);
     let mut response = StatusCode::NO_CONTENT.into_response();
     let own_cookie = matches!(
         &caller.principal,
@@ -232,6 +235,10 @@ fn refused(error: UserError) -> Response {
         UserError::LastOwner => failure(ErrorCode::LastOwner),
         UserError::NotFirst => failure(ErrorCode::Conflict),
         UserError::Credentials(error) => not_written(error),
+        UserError::Internal(cause) => {
+            error!(error = format!("{cause:#}"), "a user operation failed");
+            failure(ErrorCode::Internal)
+        }
     }
 }
 
@@ -253,6 +260,13 @@ mod tests {
     use super::super::tests::assert_error;
     use super::*;
     use crate::account::AccountError;
+    use crate::account::tests::session_of;
+    use rakitra_auth::{TotpCode, TotpSecret};
+    use rakitra_db::Session;
+
+    fn secret() -> TotpSecret {
+        TotpSecret::from_bytes(b"12345678901234567890").unwrap()
+    }
     use crate::login::tests::PASSWORD;
     use crate::server::tests::Answer;
 
@@ -283,6 +297,16 @@ mod tests {
     async fn create_dev(f: &Fixture, auth: &[(&str, String)]) -> Answer {
         let new = json!({"username": "dev", "password": PASSWORD});
         f.send("POST", USERS_PATH, auth, Some(&new)).await
+    }
+
+    /// Whether a TOTP secret still waits for `session`: a wrong code is
+    /// rejected only while one does.
+    fn waits(f: &Fixture, session: &Session) -> bool {
+        let wrong = TotpCode::new(&SecretString::from("000000".to_owned())).unwrap();
+        matches!(
+            f.app.enrollments.confirm(session.id, &wrong, NOW),
+            Err(AccountError::CodeRejected)
+        )
     }
 
     async fn sign_in_as(f: &Fixture, username: &str, password: &str) -> Answer {
@@ -431,6 +455,48 @@ mod tests {
         assert_error(&again, ErrorCode::NotFound);
         assert_error(&malformed, ErrorCode::NotFound);
         assert_error(&last, ErrorCode::LastOwner);
+    }
+
+    #[tokio::test]
+    async fn changing_a_user_drops_the_totp_secret_they_have_waiting() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let made = create_dev(&f, &auth).await;
+        let dev: UserId = made.json()["id"].as_str().unwrap().parse().unwrap();
+        let id = dev.to_string();
+        let password = json!({"password": NEW_PASSWORD});
+        let requests = [
+            ("PUT", at(USER_PASSWORD_PATH, &id), Some(&password)),
+            ("DELETE", at(USER_SECOND_FACTOR_PATH, &id), None),
+            ("DELETE", at(USER_SESSIONS_PATH, &id), None),
+            ("DELETE", at(USER_PATH, &id), None),
+        ];
+
+        for (method, path, body) in requests {
+            let theirs = session_of(dev, Some(i64::MAX));
+            let bystander = session_of(UserId::generate(), Some(i64::MAX));
+            for session in [&theirs, &bystander] {
+                f.app.enrollments.hold(session, secret(), NOW).unwrap();
+            }
+
+            let changed = f.send(method, &path, &auth, body).await;
+
+            assert_eq!(changed.status, 204, "{path}: {changed:?}");
+            assert!(!waits(&f, &theirs), "{path}");
+            assert!(waits(&f, &bystander), "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_database_answers_internal() {
+        let (status, _, body) = parts(refused(UserError::Internal(anyhow::anyhow!(
+            "disk on fire"
+        ))))
+        .await;
+
+        assert_eq!(status, 500);
+        assert_eq!(body, error_json(ErrorCode::Internal));
     }
 
     #[tokio::test]

@@ -12,7 +12,7 @@ use rakitra_db::{Database, DbError, Role, User};
 use secrecy::SecretString;
 
 use crate::access::{Authorized, ops};
-use crate::account::{AccountError, hash_password, written};
+use crate::account::{AccountError, hash_password};
 
 /// Why an operation on users did not go through.
 #[derive(Debug)]
@@ -28,8 +28,11 @@ pub enum UserError {
     LastOwner,
     /// A first owner was asked for, but a user exists.
     NotFirst,
-    /// The password or the writing of the change did not go through.
+    /// The password did not go through, or sudo mode ended before the
+    /// change was written.
     Credentials(AccountError),
+    /// The database failed.
+    Internal(anyhow::Error),
 }
 
 impl std::fmt::Display for UserError {
@@ -41,6 +44,7 @@ impl std::fmt::Display for UserError {
             Self::LastOwner => f.write_str("the last owner stays"),
             Self::NotFirst => f.write_str("a user exists already"),
             Self::Credentials(error) => error.fmt(f),
+            Self::Internal(_) => f.write_str("the database failed"),
         }
     }
 }
@@ -49,6 +53,7 @@ impl std::error::Error for UserError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Credentials(error) => Some(error),
+            Self::Internal(error) => Some(error.as_ref()),
             _ => None,
         }
     }
@@ -69,7 +74,8 @@ fn refused(error: DbError) -> UserError {
             by: "the last owner",
             ..
         } => UserError::LastOwner,
-        other => UserError::Credentials(written(other)),
+        DbError::SudoEnded => UserError::Credentials(AccountError::SudoEnded),
+        other => UserError::Internal(other.into()),
     }
 }
 
@@ -77,8 +83,7 @@ fn refused(error: DbError) -> UserError {
 ///
 /// # Errors
 ///
-/// [`UserError::Credentials`] holding [`AccountError::Internal`] when the
-/// database fails.
+/// [`UserError::Internal`] when the database fails.
 pub async fn list(
     database: &Database,
     _permit: Authorized<'_, ops::ListUsers>,
@@ -105,12 +110,19 @@ pub async fn create_first_owner(
     password: &SecretString,
 ) -> Result<User, UserError> {
     let name = username(typed)?;
+    // Cheaply first, before Argon2id; the transaction checks again.
+    if !database.users().await.map_err(refused)?.is_empty() {
+        return Err(UserError::NotFirst);
+    }
     let hash = hash_password(password).await?;
     match database
         .create_first_owner(permit.actor(), &name, &hash)
         .await
     {
-        Err(DbError::Invalid { .. }) => Err(UserError::NotFirst),
+        Err(DbError::Invalid {
+            what: "first owner",
+            ..
+        }) => Err(UserError::NotFirst),
         other => other.map_err(refused),
     }
 }
@@ -128,6 +140,15 @@ pub async fn create(
     password: &SecretString,
 ) -> Result<User, UserError> {
     let name = username(typed)?;
+    // Cheaply first, before Argon2id; the insert checks again.
+    if database
+        .user_by_name(&name)
+        .await
+        .map_err(refused)?
+        .is_some()
+    {
+        return Err(UserError::UsernameTaken);
+    }
     let hash = hash_password(password).await?;
     database
         .create_user(permit.actor(), &name, Role::Owner, &hash)
@@ -240,6 +261,9 @@ mod tests {
         );
         let wrapped = UserError::from(AccountError::Busy);
         assert!(std::error::Error::source(&wrapped).is_some());
+        let broken = UserError::Internal(anyhow::anyhow!("disk on fire"));
+        assert_eq!(broken.to_string(), "the database failed");
+        assert!(std::error::Error::source(&broken).is_some());
         assert!(std::error::Error::source(&UserError::NotFound).is_none());
     }
 
@@ -262,10 +286,7 @@ mod tests {
                 DbError::SudoEnded,
                 "sudo mode ended before the change was written",
             ),
-            (
-                DbError::NotFound { what: "session" },
-                "changing the credentials failed",
-            ),
+            (DbError::NotFound { what: "session" }, "the database failed"),
         ];
 
         for (error, said) in cases {

@@ -168,11 +168,20 @@ impl Enrollments {
         Ok(expires_at_unix_ms)
     }
 
+    /// Forgets any secret `user` has waiting: their sessions are gone, so
+    /// nobody could confirm it.
+    pub(crate) fn forget(&self, user: UserId) {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, waiting| waiting.user != user);
+    }
+
     /// The secret waiting for `session` and the step `code` shows for it,
     /// taken out of waiting, if `code` matches at `now_unix_ms`. A wrong
     /// code leaves the secret waiting, for a mistyped code to be tried
     /// again.
-    fn confirm(
+    pub(crate) fn confirm(
         &self,
         session: SessionId,
         code: &TotpCode,
@@ -444,6 +453,20 @@ pub(crate) mod tests {
         assert_eq!(secret.expose_secret(), rfc_secret().expose_secret());
         assert_eq!(step, 1);
         assert!(matches!(again, Err(AccountError::NothingStarted)));
+    }
+
+    #[test]
+    fn forgetting_a_user_drops_only_their_waiting_secrets() {
+        let held = Enrollments::default();
+        let (theirs, other) = (session(), session());
+        held.hold(&theirs, rfc_secret(), NOW).unwrap();
+        held.hold(&other, rfc_secret(), NOW).unwrap();
+
+        held.forget(theirs.user.id);
+
+        let gone = held.confirm(theirs.id, &code("287082"), NOW);
+        assert!(matches!(gone, Err(AccountError::NothingStarted)));
+        assert!(held.confirm(other.id, &code("287082"), NOW).is_ok());
     }
 
     #[test]
