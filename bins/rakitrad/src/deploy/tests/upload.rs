@@ -269,6 +269,10 @@ async fn hostile_archives_fail_the_deployment_and_leave_nothing() {
             gzip(&[tar(&[("a", Entry::File(b"x", 0o644))]), b"hidden".to_vec()].concat()),
         ),
         ("empty", Vec::new()),
+        ("no end marker", {
+            let whole = tar(&[("a", Entry::File(b"x", 0o644))]);
+            gzip(&whole[..whole.len() - 1024])
+        }),
     ];
     for (case, archive) in cases {
         let f = fixture().await;
@@ -424,7 +428,7 @@ async fn recording_a_failed_upload_is_tried_again_then_left_to_the_next_start() 
     );
     let text = log.text();
     assert_eq!(
-        text.matches("recording a failed upload failed").count(),
+        text.matches("recording the failure failed").count(),
         5,
         "{text}"
     );
@@ -703,6 +707,7 @@ fn limits_found_while_extracting_are_too_large_and_the_rest_invalid() {
         ArchiveError::SymlinkOutside,
         ArchiveError::Unsupported("hard link"),
         ArchiveError::TrailingData,
+        ArchiveError::Truncated,
         ArchiveError::Read(io::Error::other("x")),
         ArchiveError::Write(io::Error::other("x")),
     ] {

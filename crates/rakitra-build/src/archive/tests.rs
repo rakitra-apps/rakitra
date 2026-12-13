@@ -419,8 +419,45 @@ fn what_is_not_a_tar_gz_is_a_read_error() {
         let (_dest, result) = extract(bytes, &OPTIONS);
         assert!(matches!(result, Err(ArchiveError::Read(_))), "{result:?}");
     }
-    // An empty gzip stream is an empty archive.
-    assert!(extract(&compress(b""), &OPTIONS).1.is_ok());
+    // An empty tar is still its end-of-archive blocks.
+    assert!(extract(&compress(&[0; 1024]), &OPTIONS).1.is_ok());
+}
+
+#[test]
+fn an_archive_without_its_end_marker_is_cut_short() {
+    let tar = tar_of("a", b"one");
+    let header = tar.get(..512).unwrap();
+    let entry = tar.get(..1024).unwrap();
+    let mut one_zero_block = entry.to_vec();
+    one_zero_block.extend([0; 512]);
+    for (what, bytes, whole) in [
+        ("nothing at all", &b""[..], false),
+        ("an entry and no end", entry, false),
+        ("only the first end block", &one_zero_block[..], true),
+        ("both end blocks", &tar[..], true),
+    ] {
+        let (_dest, result) = extract(&compress(bytes), &OPTIONS);
+        match result {
+            Ok(_) => assert!(whole, "{what}"),
+            Err(ArchiveError::Truncated) => assert!(!whole, "{what}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    // Cut inside an entry, the tar itself reports it.
+    let (_dest, result) = extract(&compress(header), &OPTIONS);
+    assert!(matches!(result, Err(ArchiveError::Read(_))), "{result:?}");
+    // Members split at an entry, with the last ones lost.
+    let mut builder = Builder::new(Vec::new());
+    for name in ["a", "b"] {
+        let mut header = Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, &b"one"[..]).unwrap();
+    }
+    let both = builder.into_inner().unwrap();
+    let (_dest, result) = extract(&compress(both.get(..1024).unwrap()), &OPTIONS);
+    assert!(matches!(result, Err(ArchiveError::Truncated)), "{result:?}");
 }
 
 #[test]
@@ -635,7 +672,8 @@ fn anything_after_the_end_is_refused() {
 #[test]
 fn zeros_after_the_end_count_toward_the_stream_limit() {
     let mut tar = tar_of("a", b"one");
-    tar.resize(64 * 1024 * 1024, 0);
+    // Past the stream limit: 1 KiB plus the overhead of 2 entries.
+    tar.resize(16 * 1024, 0);
     let small = Extract {
         max_bytes: 1024,
         max_entries: 1,
