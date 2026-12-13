@@ -31,7 +31,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - Domain proyek pindah ke `rakitra.app`. Kerentanan kini dilaporkan ke `security@rakitra.app` atau lewat GitHub Security Advisories. (#23)
 
 ### Security
-- File sebuah app kini tertutup dari app lain. `/srv/rakitra/apps/<app>` (sumber dan rilis) menjadi milik `rakitrad` dengan grup `rk-<app>`, dan direktori build `/var/cache/rakitra-build/<app>` menjadi milik `rk-<app>` dengan grup `rakitrad`. Keduanya bermode `0750` dan dibuat `rakitra-helper` saat user app dibuat. Sebelumnya keduanya `0755`, sehingga app lain bisa membaca kode dan hasil build app tersebut. Direktori app yang sudah ada ditutup pada deploy atau start berikutnya. ([detail](docs/adr/0010-native-runtime-systemd.md#amandemen-isolasi-direktori-app))
+- File sebuah app kini tertutup dari app lain. `/srv/rakitra/apps/<app>` (sumber dan rilis) menjadi milik `rakitrad` dengan grup `rk-<app>`, dan direktori build `/var/cache/rakitra-build/<app>` menjadi milik `rk-<app>` dengan grup `rakitrad`. Keduanya bermode `0750` dan dibuat `rakitra-helper` saat user app dibuat. Sebelumnya keduanya `0755`, sehingga app lain bisa membaca kode dan hasil build app tersebut. Direktori app yang sudah ada ditutup pada deploy atau start berikutnya. Rinciannya di [ADR 0010](docs/adr/0010-native-runtime-systemd.md#amandemen-isolasi-direktori-app). (#69)
 
 ## [0.1.0] - 2026-12-10
 
