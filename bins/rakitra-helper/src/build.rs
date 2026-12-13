@@ -12,8 +12,8 @@
 //! The steps, in order:
 //!
 //! 0. with the build slot held, so that removing an app's data never races
-//!    it, the helper makes or fixes the app's directories, as it does when
-//!    it makes the user;
+//!    the build, the helper makes or fixes the app's directories, as it does
+//!    when it makes the user;
 //! 1. the helper stops every build unit still running: with the build slot
 //!    held, any such unit was left behind, by a helper that stopped during
 //!    a build or by a step that outlived its limit;

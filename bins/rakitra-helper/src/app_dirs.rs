@@ -29,8 +29,12 @@ use crate::system::{Failure, System, blocking};
 /// may read and enter them, nobody else may do anything.
 const SHARED_MODE: u32 = 0o750;
 
-/// The mode the build cache's top directory is made with.
+/// The mode the build cache's top directory is made with. The umask may
+/// take bits off it; only the one `rakitrad` needs is put back.
 const CACHE_ROOT_MODE: u32 = 0o755;
+
+/// The bit that lets others, `rakitrad` among them, enter a directory.
+const OTHERS_ENTER: u32 = 0o001;
 
 /// The write bits for group and others.
 const SHARED_WRITE: u32 = 0o022;
@@ -109,12 +113,15 @@ fn carry_out(plan: &Plan) -> Result<(), Failure> {
 
     let cache_root = make_dir(&plan.cache_root, CACHE_ROOT_MODE)?;
     check_cache_root(&plan.cache_root, &cache_root.metadata, plan.helper_uid)?;
-    // The mode it was made with went through the umask: rakitrad must be
-    // able to enter it to copy builds out.
-    cache_root
-        .file
-        .set_permissions(Permissions::from_mode(CACHE_ROOT_MODE))
-        .map_err(Failure::io_with("setting the mode of", &plan.cache_root))?;
+    // rakitrad must be able to enter it to copy builds out, whatever umask
+    // it was made with; a mode root chose is otherwise left alone.
+    let mode = cache_root.metadata.mode() & 0o7777;
+    if mode & OTHERS_ENTER == 0 {
+        cache_root
+            .file
+            .set_permissions(Permissions::from_mode(mode | OTHERS_ENTER))
+            .map_err(Failure::io_with("setting the mode of", &plan.cache_root))?;
+    }
     // Only root can make entries in the cache's top directory.
     let cache_dir = make_dir(&plan.cache_dir, SHARED_MODE)?;
     check_owner(
@@ -175,7 +182,8 @@ fn check_owner(path: &Path, opened: &Opened, owners: Owners) -> Result<(), Failu
 }
 
 /// Whether the opened directory holds nothing. It is listed through the
-/// handle, so a directory swapped in at `path` is never the one looked at.
+/// handle, by its `/proc/self/fd` entry, so a directory swapped in at `path`
+/// is never the one looked at; the helper always has its own `/proc`.
 fn is_empty(path: &Path, dir: &File) -> Result<bool, Failure> {
     let through_handle = format!("/proc/self/fd/{}", dir.as_raw_fd());
     let mut entries =
@@ -354,15 +362,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_cache_root_is_opened_for_rakitrad() {
-        let fixture = Fixture::new();
-        fixture.passwd(&user_line("rakitra app web"));
-        let root = &fixture.system.paths.build_cache;
-        std::fs::create_dir(root).unwrap();
-        std::fs::set_permissions(root, Permissions::from_mode(0o700)).unwrap();
+    async fn a_cache_root_is_opened_for_rakitrad_only_as_far_as_needed() {
+        for (before, after) in [(0o700, 0o701), (0o711, 0o711), (0o750, 0o751)] {
+            let fixture = Fixture::new();
+            fixture.passwd(&user_line("rakitra app web"));
+            let root = &fixture.system.paths.build_cache;
+            std::fs::create_dir(root).unwrap();
+            std::fs::set_permissions(root, Permissions::from_mode(before)).unwrap();
 
-        assert_eq!(create(&fixture).await, HelperResponse::Done);
-        assert_eq!(mode_and_owner(root).0, 0o755);
+            assert_eq!(create(&fixture).await, HelperResponse::Done, "{before:o}");
+            assert_eq!(mode_and_owner(root).0, after, "{before:o}");
+        }
     }
 
     #[test]
@@ -387,6 +397,28 @@ mod tests {
         assert!(check(own, other));
         assert!(check(other, own));
         assert!(!check(other, other));
+    }
+
+    #[test]
+    fn an_app_directory_of_the_helper_is_taken_only_while_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = make_dir(dir.path(), 0o700).unwrap();
+        let own = opened.metadata.uid();
+        let check = || {
+            check_owner(
+                dir.path(),
+                &opened,
+                Owners {
+                    expected: own.wrapping_add(1),
+                    helper: own,
+                    helper_always: false,
+                },
+            )
+        };
+
+        assert!(check().is_ok());
+        std::fs::write(dir.path().join("kept"), "").unwrap();
+        assert_eq!(check().unwrap_err().reason, HelperFailure::NotRakitra);
     }
 
     #[tokio::test]
