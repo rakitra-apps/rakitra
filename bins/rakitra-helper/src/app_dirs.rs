@@ -14,6 +14,7 @@
 
 use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::ErrorKind;
+use std::os::fd::AsRawFd as _;
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _, fchown,
 };
@@ -46,11 +47,13 @@ pub(crate) struct Ids {
 struct Owners {
     /// An owner that is always accepted.
     expected: u32,
-    /// The helper itself: accepted only when this call just made the
-    /// directory, unless `helper_always` says otherwise.
+    /// The helper itself: accepted only when the directory is empty, unless
+    /// `helper_always` says otherwise. An empty one is what a helper call
+    /// running at the same time, or one stopped before handing it over,
+    /// leaves behind.
     helper: u32,
-    /// Whether a directory the helper owns is accepted even when it was
-    /// there before: true where nobody but root can put one.
+    /// Whether a directory the helper owns is accepted whatever it holds:
+    /// true where nobody but root can put one.
     helper_always: bool,
 }
 
@@ -86,7 +89,7 @@ pub(crate) async fn prepare<R>(
 /// The work of [`prepare`].
 fn carry_out(plan: &Plan) -> Result<(), Failure> {
     // rakitrad owns the apps directory, so it may have made the app's
-    // directory itself; a root-owned one is only taken when made right now.
+    // directory itself; a root-owned one is only taken while empty.
     let app_dir = make_dir(&plan.app_dir, SHARED_MODE)?;
     check_owner(
         &plan.app_dir,
@@ -106,6 +109,12 @@ fn carry_out(plan: &Plan) -> Result<(), Failure> {
 
     let cache_root = make_dir(&plan.cache_root, CACHE_ROOT_MODE)?;
     check_cache_root(&plan.cache_root, &cache_root.metadata, plan.helper_uid)?;
+    // The mode it was made with went through the umask: rakitrad must be
+    // able to enter it to copy builds out.
+    cache_root
+        .file
+        .set_permissions(Permissions::from_mode(CACHE_ROOT_MODE))
+        .map_err(Failure::io_with("setting the mode of", &plan.cache_root))?;
     // Only root can make entries in the cache's top directory.
     let cache_dir = make_dir(&plan.cache_dir, SHARED_MODE)?;
     check_owner(
@@ -129,18 +138,16 @@ fn carry_out(plan: &Plan) -> Result<(), Failure> {
 struct Opened {
     file: File,
     metadata: Metadata,
-    /// Whether this call made it.
-    made: bool,
 }
 
 /// Makes `path` a directory with `mode` unless something is there, then
 /// opens what is there as a directory, never through a link.
 fn make_dir(path: &Path, mode: u32) -> Result<Opened, Failure> {
-    let fresh = match DirBuilder::new().mode(mode).create(path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+    match DirBuilder::new().mode(mode).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(error) => return Err(Failure::io("creating", path, &error)),
-    };
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -149,25 +156,31 @@ fn make_dir(path: &Path, mode: u32) -> Result<Opened, Failure> {
     let metadata = file
         .metadata()
         .map_err(Failure::io_with("looking at", path))?;
-    Ok(Opened {
-        file,
-        metadata,
-        made: fresh,
-    })
+    Ok(Opened { file, metadata })
 }
 
 /// Refuses a directory that belongs to someone the helper must not hand it
 /// over from.
 fn check_owner(path: &Path, opened: &Opened, owners: Owners) -> Result<(), Failure> {
     let owner = opened.metadata.uid();
-    let helpers = owner == owners.helper && (opened.made || owners.helper_always);
-    if owner == owners.expected || helpers {
+    if owner == owners.expected
+        || (owner == owners.helper && (owners.helper_always || is_empty(path, &opened.file)?))
+    {
         return Ok(());
     }
     Err(Failure::new(
         HelperFailure::NotRakitra,
         format!("{} belongs to uid {owner}", path.display()),
     ))
+}
+
+/// Whether the opened directory holds nothing. It is listed through the
+/// handle, so a directory swapped in at `path` is never the one looked at.
+fn is_empty(path: &Path, dir: &File) -> Result<bool, Failure> {
+    let through_handle = format!("/proc/self/fd/{}", dir.as_raw_fd());
+    let mut entries =
+        std::fs::read_dir(through_handle).map_err(Failure::io_with("listing", path))?;
+    Ok(entries.next().is_none())
 }
 
 /// The build cache's top directory must be root's alone: anyone else who
@@ -310,8 +323,9 @@ mod tests {
         fixture.passwd(&user_line("rakitra app web"));
         let app_dir = fixture.system.paths.apps.join("web");
         std::fs::create_dir(&app_dir).unwrap();
+        std::fs::write(app_dir.join("kept"), "").unwrap();
         std::fs::set_permissions(&app_dir, Permissions::from_mode(0o700)).unwrap();
-        // The directory is the test's own: neither rakitrad's nor made now.
+        // The directory is the helper's, not rakitrad's, and holds something.
         fixture.system.rakitrad.uid = own().uid.wrapping_add(1);
 
         assert_eq!(create(&fixture).await, failed(HelperFailure::NotRakitra));
@@ -319,14 +333,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_app_directory_made_now_is_handed_to_rakitrad() {
-        let mut fixture = Fixture::new();
-        fixture.passwd(&user_line("rakitra app web"));
-        // Made by the helper right now, then given to another uid, which an
-        // unprivileged test is not allowed to do.
-        fixture.system.rakitrad.uid = own().uid.wrapping_add(1);
+    async fn an_empty_app_directory_of_the_helper_is_handed_to_rakitrad() {
+        for made_before in [false, true] {
+            let mut fixture = Fixture::new();
+            fixture.passwd(&user_line("rakitra app web"));
+            if made_before {
+                // Left by a helper stopped before it handed the directory over.
+                std::fs::create_dir(fixture.system.paths.apps.join("web")).unwrap();
+            }
+            // Given to another uid, which an unprivileged test is not allowed
+            // to do: the owner check passed.
+            fixture.system.rakitrad.uid = own().uid.wrapping_add(1);
 
-        assert_eq!(create(&fixture).await, failed(HelperFailure::Io));
+            assert_eq!(
+                create(&fixture).await,
+                failed(HelperFailure::Io),
+                "{made_before}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cache_root_is_opened_for_rakitrad() {
+        let fixture = Fixture::new();
+        fixture.passwd(&user_line("rakitra app web"));
+        let root = &fixture.system.paths.build_cache;
+        std::fs::create_dir(root).unwrap();
+        std::fs::set_permissions(root, Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(create(&fixture).await, HelperResponse::Done);
+        assert_eq!(mode_and_owner(root).0, 0o755);
     }
 
     #[test]
@@ -348,7 +384,6 @@ mod tests {
             .is_ok()
         };
 
-        assert!(!opened.made);
         assert!(check(own, other));
         assert!(check(other, own));
         assert!(!check(other, other));

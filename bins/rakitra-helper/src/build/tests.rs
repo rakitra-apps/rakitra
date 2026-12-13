@@ -337,6 +337,8 @@ async fn one_build_runs_at_a_time() {
         failed(HelperFailure::InUse)
     );
     assert_eq!(fixture.ran(), Vec::<String>::new());
+    // The slot also guards an app's data being removed: nothing is made.
+    assert!(!fixture.system.paths.build_cache.join("web").exists());
 
     fixture
         .system

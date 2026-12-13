@@ -158,7 +158,7 @@ Disetujui owner (2026-12-13). Ini mengubah D2: direktori app tidak lagi terbuka 
 - **Helper yang membuat direktori itu**, saat `create_app_user`, setelah user ada. `rakitrad` tidak bisa memberi direktori ke grup `rk-<app>` karena ia bukan anggota grup itu. `rakitrad` tidak lagi membuat direktori app. Ia hanya membuat `releases/` di dalamnya, dan salinan build ditolak bila direktori app belum ada. Request IPC tidak berubah.
 - **Pemeriksaan helper**:
   - direktori dibuka dengan `O_DIRECTORY | O_NOFOLLOW`, lalu pemilik dan mode diubah lewat handle itu (`fchown`, `fchmod`), sehingga symlink atau direktori yang ditukar setelah diperiksa tidak pernah ikut diubah;
-  - direktori app hanya diambil bila milik `rakitrad`, atau milik root dan baru saja dibuat oleh panggilan itu. Direktori milik user lain ditolak `not_rakitra`.
+  - direktori app hanya diambil bila milik `rakitrad`, atau milik root dan masih kosong (sisa panggilan lain yang berjalan bersamaan, atau helper yang berhenti sebelum menyerahkannya). Direktori milik user lain ditolak `not_rakitra`.
 - **Tanpa setgid**: kernel menghapus bit `S_ISGID` saat `chmod` dilakukan oleh bukan anggota grup, dan `rakitrad` mengubah mode direktori di bawahnya. Isolasi cukup dari direktori teratas.
 - **User app** dengan uid atau gid 0 di `/etc/passwd` tidak dianggap buatan Rakitra, walaupun komentarnya cocok. `useradd` yang berhasil tetapi tidak meninggalkan user di `/etc/passwd` dianggap gagal (`command_failed`).
 - Untuk app yang sudah ada, direktorinya ditutup pada `create_app_user` berikutnya, yaitu deploy atau start berikutnya.

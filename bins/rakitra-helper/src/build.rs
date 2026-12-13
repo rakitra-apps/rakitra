@@ -11,8 +11,9 @@
 //!
 //! The steps, in order:
 //!
-//! 0. the helper checks the user and makes or fixes the app's directories,
-//!    as it does when it makes the user;
+//! 0. with the build slot held, so that removing an app's data never races
+//!    it, the helper makes or fixes the app's directories, as it does when
+//!    it makes the user;
 //! 1. the helper stops every build unit still running: with the build slot
 //!    held, any such unit was left behind, by a helper that stopped during
 //!    a build or by a step that outlived its limit;
@@ -243,7 +244,6 @@ async fn is_dir(path: &Path) -> Result<bool, Failure> {
 /// Runs the build `spec` to the end, or to its first failing step.
 pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &BuildSpec) -> Result<(), Failure> {
     let user = users::require_ours(system, &spec.app).await?;
-    app_dirs::prepare(system, &spec.app, user).await?;
     let paths = &system.paths;
     let toolchain = paths.toolchains.join(spec.toolchain.as_str());
     if !is_dir(&toolchain).await? {
@@ -264,6 +264,8 @@ pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &BuildSpec) -> Resu
         ));
     }
     let slot = Slot::take(&system.building, &format!("the build of {}", spec.app))?;
+    // With the slot held, so an app's data being removed is never made again.
+    app_dirs::prepare(system, &spec.app, user).await?;
     run_within(system, spec, &slot, BUILD_TIME_LIMIT).await
 }
 
