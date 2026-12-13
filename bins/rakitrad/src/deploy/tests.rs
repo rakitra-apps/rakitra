@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::future::{Future, Ready, ready};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -729,6 +730,88 @@ async fn a_failed_step_is_the_builds_fault_and_a_failed_request_the_helpers() {
         assert!(!f.source_dir(&deployment).exists(), "{call}");
         assert_eq!(f.releases(), [], "{call}");
     }
+}
+
+const BINARY_TOML: &str = "[app]\nbuild = \"binary\"\nstart = \"bin/app --port-env PORT\"\n";
+
+impl Fixture {
+    /// An upload of a finished program, `bin/app`.
+    async fn binary_upload(&self) -> Deployment {
+        let deployment = self.upload().await;
+        self.source(&deployment, &[("rakitra.toml", BINARY_TOML)]);
+        let program = self.source_dir(&deployment).join("bin/app");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "\x7fELF").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        deployment
+    }
+}
+
+#[tokio::test]
+async fn a_binary_upload_is_copied_without_a_build_and_goes_live() {
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(f.releases(), [release]);
+    let program = f.release_dir(release).join("bin/app");
+    assert_eq!(fs::read_to_string(&program).unwrap(), "\x7fELF");
+    assert_eq!(
+        fs::metadata(&program).unwrap().permissions().mode() & 0o111,
+        0o111
+    );
+    let recorded = f.db().release(release).await.unwrap().unwrap();
+    assert_eq!(
+        recorded.start,
+        StartCommand {
+            program: StartProgram::Release("bin/app".parse().unwrap()),
+            args: vec!["--port-env".parse().unwrap(), "PORT".parse().unwrap()],
+        }
+    );
+    // No toolchain and no build: the helper only prepares the app.
+    assert_eq!(
+        f.driver().calls(),
+        [
+            "prepare web".to_owned(),
+            "prepare web".to_owned(),
+            "env web".to_owned(),
+            format!("write web 20000 {release} Release(ReleasePath(\"bin/app\")) --port-env,PORT"),
+            "start web 20000".to_owned(),
+        ]
+    );
+    assert!(!f.source_dir(&deployment).exists());
+    assert!(!f.dir.path().join("toolchains").exists());
+}
+
+#[tokio::test]
+async fn a_binary_that_cannot_be_copied_or_prepared_fails_with_no_release() {
+    // A link out of the source is not copied.
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+    std::os::unix::fs::symlink("/etc/passwd", f.source_dir(&deployment).join("passwd")).unwrap();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.releases(), []);
+    assert_eq!(f.driver().calls(), ["prepare web"]);
+    assert!(!f.source_dir(&deployment).exists());
+
+    // The helper cannot prepare the app.
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+    f.driver().failing.lock().unwrap().push("prepare");
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::HelperFailed));
+    assert_eq!(f.releases(), []);
 }
 
 #[tokio::test]
