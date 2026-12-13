@@ -62,6 +62,10 @@ mod sessions;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod sessions_tests;
 mod sql;
+mod uploads;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod uploads_tests;
 mod workload;
 
 pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
