@@ -880,6 +880,7 @@ dependencies = [
  "hyper-util",
  "rakitra-api",
  "rakitra-auth",
+ "rakitra-build",
  "rakitra-core",
  "rakitra-crypto",
  "rakitra-db",
