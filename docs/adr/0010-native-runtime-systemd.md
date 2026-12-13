@@ -149,3 +149,17 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 ## Amandemen 3.4b
 
 Allowlist helper bertambah satu request, `run_build`, yang menjalankan langkah build sebagai `rk-<app>` lewat `systemd-run` ([ADR 0012](0012-builds-and-toolchains.md#amandemen-34b)). Programnya `/usr/bin/systemd-run`, dengan batas waktu sisa build ditambah 60 detik, bukan 60 detik seperti program helper lain. Unit instance yang programnya dari toolchain mendapat `Environment=PATH=` dengan `bin` toolchain itu di depan.
+
+## Amandemen isolasi direktori app
+
+Disetujui owner (2026-12-13). Ini mengubah D2: direktori app tidak lagi terbuka untuk user app lain.
+
+- **`/srv/rakitra/apps/<app>`** kini milik `rakitrad` dengan grup `rk-<app>` dan mode `0750`, bukan `0755`. `rakitrad` tetap pemiliknya dan menulis sumber serta rilis di sana. `rk-<app>` membaca lewat grupnya, sedangkan user app lain tidak bisa masuk. Isi di bawahnya (`releases/`, `sources/`) tetap `0755`/`0644`, karena penutupnya cukup di direktori teratas.
+- **Helper yang membuat direktori itu**, saat `create_app_user`, setelah user ada. `rakitrad` tidak bisa memberi direktori ke grup `rk-<app>` karena ia bukan anggota grup itu. `rakitrad` tidak lagi membuat direktori app. Ia hanya membuat `releases/` di dalamnya, dan salinan build ditolak bila direktori app belum ada. Request IPC tidak berubah.
+- **Pemeriksaan helper**:
+  - direktori dibuka dengan `O_DIRECTORY | O_NOFOLLOW`, lalu pemilik dan mode diubah lewat handle itu (`fchown`, `fchmod`), sehingga symlink atau direktori yang ditukar setelah diperiksa tidak pernah ikut diubah;
+  - direktori app hanya diambil bila milik `rakitrad`, atau milik root dan baru saja dibuat oleh panggilan itu. Direktori milik user lain ditolak `not_rakitra`.
+- **Tanpa setgid**: kernel menghapus bit `S_ISGID` saat `chmod` dilakukan oleh bukan anggota grup, dan `rakitrad` mengubah mode direktori di bawahnya. Isolasi cukup dari direktori teratas.
+- **User app** dengan uid atau gid 0 di `/etc/passwd` tidak dianggap buatan Rakitra, walaupun komentarnya cocok. `useradd` yang berhasil tetapi tidak meninggalkan user di `/etc/passwd` dianggap gagal (`command_failed`).
+- Untuk app yang sudah ada, direktorinya ditutup pada `create_app_user` berikutnya, yaitu deploy atau start berikutnya.
+

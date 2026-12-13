@@ -24,12 +24,12 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
 - Aplikasi hanya listen di `127.0.0.1:<port>` (port dialokasikan dari range 20000–29999) atau di unix socket. Hanya proxy yang boleh terbuka ke publik.
 - Struktur file app ([ADR 0010](adr/0010-native-runtime-systemd.md)). Data dir `rakitrad` (`/var/lib/rakitra`, mode `0700`) tidak dipakai, karena user `rk-<app>` tidak bisa masuk ke sana:
   ```
-  /srv/rakitra/apps/<app>/        # milik rakitrad, 0755; root tidak bekerja di sini
+  /srv/rakitra/apps/<app>/        # rakitrad:rk-<app>, 0750, dibuat helper; root tidak bekerja di dalamnya
     releases/<release-id>/        # hasil build immutable, juga working directory
     current -> releases/…         # symlink
     sources/<deployment-id>/      # sumber yang di-build (sejak 3.4)
   /srv/rakitra/toolchains/        # toolchain per versi, misalnya node@24.24.0
-  /var/cache/rakitra-build/<app>/ # direktori build: CacheDirectory, milik rk-<app>, 0755
+  /var/cache/rakitra-build/<app>/ # direktori build: rk-<app>:rakitrad, 0750, dibuat helper
   /var/lib/rakitra-apps/<app>/    # data persisten: StateDirectory, milik rk-<app>, 0700
   /etc/rakitra/env/<app>.env      # env file berisi secret: root, 0600, di direktori root 0700
   ```
