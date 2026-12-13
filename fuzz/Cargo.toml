@@ -131,3 +131,10 @@ path = "fuzz_targets/build_archive.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "build_config"
+path = "fuzz_targets/build_config.rs"
+test = false
+doc = false
+bench = false

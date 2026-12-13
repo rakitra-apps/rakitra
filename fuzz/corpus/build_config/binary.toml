@@ -1,0 +1,3 @@
+[app]
+build = "binary"
+start = "bin/app --x"
