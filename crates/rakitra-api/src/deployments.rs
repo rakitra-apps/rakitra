@@ -5,12 +5,18 @@
 //! answers `202` at once: the deployment waits in the app's queue and
 //! `rakitrad` works on it in the background. Its state is read back with
 //! `GET /v1/deployments/{id}`.
+//!
+//! The same `POST` takes an artifact too (step 3.5): a `.tar.gz` sent as
+//! the body with `Content-Type: application/gzip`, at most
+//! [`MAX_UPLOAD_BYTES`]. The answer comes once the whole archive is
+//! received and extracted: `202` when it is queued for building, or why
+//! it was not.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa::openapi::path::{HttpMethod, PathItemBuilder};
-use utoipa::openapi::schema::{ObjectBuilder, Type};
-use utoipa::openapi::{PathsBuilder, Responses};
+use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
+use utoipa::openapi::{ContentBuilder, PathsBuilder, Responses};
 
 use super::audit::query;
 use super::workloads::{CHANGE_FORBIDDEN, read};
@@ -25,6 +31,12 @@ pub const DEPLOYMENT_PATH: &str = "/v1/deployments/{id}";
 
 /// `GET`: the releases an app keeps ([`Releases`]).
 pub const APP_RELEASES_PATH: &str = "/v1/apps/{id}/releases";
+
+/// The media type of an uploaded artifact, a `.tar.gz`.
+pub const GZIP: &str = "application/gzip";
+
+/// The most bytes an uploaded artifact may have, compressed: 512 MiB.
+pub const MAX_UPLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 /// The most deployments one page lists.
 pub const MAX_DEPLOYMENT_LIMIT: u16 = 100;
@@ -165,8 +177,8 @@ pub struct Releases {
     pub releases: Vec<ReleaseInfo>,
 }
 
-/// The body of `POST /v1/apps/{id}/deployments`. Only `rollback` for now;
-/// uploads and Git come in a later version.
+/// The JSON body of `POST /v1/apps/{id}/deployments`. An upload is no JSON
+/// body: it is the archive itself, sent as [`GZIP`].
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NewDeploymentRequest {
@@ -211,7 +223,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 .default(Some(DEFAULT_DEPLOYMENT_LIMIT.into())),
         ),
     ]);
-    let create = with_id(
+    let mut create = with_id(
         with_body(
             signed_in(operation(
                 "create_deployment",
@@ -219,18 +231,52 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                  in the background",
                 Responses::builder()
                     .response("202", json_response("Queued", "DeploymentInfo"))
+                    .response(
+                        "400",
+                        error(
+                            "The JSON body is not what this endpoint takes, or \
+                             archive_invalid for an upload",
+                        ),
+                    )
                     .response("401", error(NO_SESSION))
                     .response("403", error(CHANGE_FORBIDDEN))
                     .response("404", error("No such app, or release_not_found"))
                     .response(
                         "409",
                         error("deploy_queue_full, or conflict for a release that was never live"),
+                    )
+                    .response(
+                        "413",
+                        error("The upload holds more than rakitrad takes, packed or unpacked"),
+                    )
+                    .response(
+                        "415",
+                        error("The body is neither application/json nor application/gzip"),
+                    )
+                    .response(
+                        "503",
+                        error(
+                            "Too many uploads at once, the upload stalled or took too long, \
+                             or the app could not be prepared",
+                        ),
                     ),
             )),
             "NewDeploymentRequest",
         ),
         APP_ID,
     );
+    if let Some(body) = create.request_body.as_mut() {
+        body.content.insert(
+            GZIP.to_owned(),
+            ContentBuilder::new()
+                .schema(Some(
+                    ObjectBuilder::new()
+                        .schema_type(Type::String)
+                        .format(Some(SchemaFormat::KnownFormat(KnownFormat::Binary))),
+                ))
+                .build(),
+        );
+    }
     let one = with_id(
         signed_in(operation(
             "deployment",
