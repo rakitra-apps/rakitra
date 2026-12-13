@@ -25,12 +25,12 @@ use hyper::body::Body as _;
 use rakitra_api::MAX_UPLOAD_BYTES;
 use rakitra_build::{ArchiveError, Extract, Symlinks, extract_tar_gz};
 use rakitra_core::{AppName, DeploymentId};
-use rakitra_db::{Deployment, DeploymentFailure};
+use rakitra_db::{DbError, Deployment, DeploymentFailure};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::{Deployer, Deploys, on_disk};
+use super::{Deployer, Deploys, RECORD_TRIES, on_disk};
 use crate::server::deadline_in;
 
 /// How many uploads may be received at once; more are refused.
@@ -214,32 +214,48 @@ impl Deployer {
             }
             Err(error) => {
                 warn!(deployment = %id, error = chain(error), "an upload failed");
-                // Only an upload still being received is this one's to
-                // undo: a source made whole stays when it is not.
-                let failed = self
-                    .database
-                    .fail_upload(&self.actor, id, error.failure())
-                    .await;
-                if let Err(error) = &failed {
-                    warn!(deployment = %id, %error, "recording a failed upload failed");
-                }
+                // What was extracted goes first: it may be what filled the
+                // disk that recording the failure needs. A source in place
+                // is never this failure's to remove: `take_in` removes its
+                // own, and any other is not this upload's.
                 if let Some(name) = name {
                     let app = name.clone();
-                    let discarded = on_disk(&self.layout, move |layout| {
-                        if failed.is_ok() {
-                            layout.discard_upload(&app, id)
-                        } else {
-                            layout.remove_partial(&app, id)
-                        }
-                    })
-                    .await;
-                    if let Err(error) = discarded {
+                    let removed =
+                        on_disk(&self.layout, move |layout| layout.remove_partial(&app, id)).await;
+                    if let Err(error) = removed {
                         warn!(app = %name, deployment = %id, error = format!("{error:#}"), "removing what an upload left failed");
+                    }
+                }
+                self.record_upload_failure(id, error.failure()).await;
+            }
+        }
+        received
+    }
+
+    /// Fails the upload `id` with `failure`, trying again a few times as a
+    /// failed deployment is: until it is, it holds a place in its app's
+    /// queue, up to the next start.
+    async fn record_upload_failure(&self, id: DeploymentId, failure: DeploymentFailure) {
+        let mut pause = self.poll;
+        for attempt in 1..=RECORD_TRIES {
+            match self.database.fail_upload(&self.actor, id, failure).await {
+                Ok(_) => return,
+                // Not being received any more, or gone: trying again
+                // changes nothing.
+                Err(error @ (DbError::Invalid { .. } | DbError::NotFound { .. })) => {
+                    warn!(%error, deployment = %id, "the upload cannot fail now");
+                    return;
+                }
+                Err(error) => {
+                    warn!(%error, deployment = %id, "recording a failed upload failed");
+                    if attempt < RECORD_TRIES {
+                        tokio::time::sleep(pause).await;
+                        pause = pause.saturating_mul(2);
                     }
                 }
             }
         }
-        received
+        warn!(deployment = %id, "the upload stays queued until the next start fails it");
     }
 
     /// Prepares the app, extracts `body` beside its sources, and makes it

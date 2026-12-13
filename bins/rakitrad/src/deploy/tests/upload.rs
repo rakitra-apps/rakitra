@@ -260,6 +260,14 @@ async fn hostile_archives_fail_the_deployment_and_leave_nothing() {
         ),
         ("not gzip", b"PK\x03\x04 a zip is no tar.gz".to_vec()),
         ("truncated", app_go()[..40].to_vec()),
+        (
+            "a second archive after the first",
+            [app_go(), targz(&[("evil", Entry::File(b"x", 0o644))])].concat(),
+        ),
+        (
+            "data after the end",
+            gzip(&[tar(&[("a", Entry::File(b"x", 0o644))]), b"hidden".to_vec()].concat()),
+        ),
         ("empty", Vec::new()),
     ];
     for (case, archive) in cases {
@@ -370,6 +378,59 @@ async fn an_upload_no_longer_being_received_is_not_made_a_source() {
     assert!(
         matches!(refused, Err(UploadError::Internal(_))),
         "{refused:?}"
+    );
+    assert_eq!(f.sources(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_source_already_in_place_is_never_removed_by_a_failed_upload() {
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    let source = f
+        .dir
+        .path()
+        .join("apps/web/sources")
+        .join(deployment.id.to_string());
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("kept"), "x").unwrap();
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Internal(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        f.stored(&deployment).await.failure,
+        Some(DeploymentFailure::Interrupted)
+    );
+    assert_eq!(f.sources(), [deployment.id.to_string()]);
+    assert!(source.join("kept").is_file());
+    assert!(!source.join("app").exists());
+}
+
+#[tokio::test]
+async fn recording_a_failed_upload_is_tried_again_then_left_to_the_next_start() {
+    let log = rakitra_testkit::log::capture();
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    f.db().clone().close().await.unwrap();
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Internal(_))),
+        "{refused:?}"
+    );
+    let text = log.text();
+    assert_eq!(
+        text.matches("recording a failed upload failed").count(),
+        5,
+        "{text}"
+    );
+    assert!(
+        text.contains("the upload stays queued until the next start fails it"),
+        "{text}"
     );
     assert_eq!(f.sources(), Vec::<String>::new());
 }
@@ -641,6 +702,7 @@ fn limits_found_while_extracting_are_too_large_and_the_rest_invalid() {
         ArchiveError::SymlinkRefused,
         ArchiveError::SymlinkOutside,
         ArchiveError::Unsupported("hard link"),
+        ArchiveError::TrailingData,
         ArchiveError::Read(io::Error::other("x")),
         ArchiveError::Write(io::Error::other("x")),
     ] {
