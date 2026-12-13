@@ -447,6 +447,16 @@ mod tests {
     }
 
     #[test]
+    fn the_open_flags_are_o_directory_and_o_nofollow() {
+        #[cfg(target_arch = "x86_64")]
+        const FLAGS: [i32; 2] = [0o200_000, 0o400_000];
+        #[cfg(target_arch = "aarch64")]
+        const FLAGS: [i32; 2] = [0o40_000, 0o100_000];
+
+        assert_eq!(OPEN_FLAGS, FLAGS[0] | FLAGS[1]);
+    }
+
+    #[test]
     fn only_a_directory_already_there_is_opened_after_making_fails() {
         let dir = tempfile::tempdir().unwrap();
         let Err(failure) = make_dir(&dir.path().join("missing/web"), 0o750) else {
