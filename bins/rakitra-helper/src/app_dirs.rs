@@ -36,8 +36,16 @@ const CACHE_ROOT_MODE: u32 = 0o755;
 /// The bit that lets others, `rakitrad` among them, enter a directory.
 const OTHERS_ENTER: u32 = 0o001;
 
-/// How a directory is opened: as a directory only, never through a link.
-const OPEN_FLAGS: i32 = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+/// How a directory is opened: `O_DIRECTORY | O_NOFOLLOW`, as a directory
+/// only and never through a link. The values are Linux's on `x86_64` and
+/// `aarch64`, the targets Rakitra builds for (docs/09-platform-support.md);
+/// a test checks them against libc's.
+#[cfg(target_arch = "x86_64")]
+const OPEN_FLAGS: i32 = 0o600_000;
+
+/// See the `x86_64` value.
+#[cfg(target_arch = "aarch64")]
+const OPEN_FLAGS: i32 = 0o140_000;
 
 /// The write bits for group and others.
 const SHARED_WRITE: u32 = 0o022;
@@ -448,12 +456,7 @@ mod tests {
 
     #[test]
     fn the_open_flags_are_o_directory_and_o_nofollow() {
-        #[cfg(target_arch = "x86_64")]
-        const FLAGS: [i32; 2] = [0o200_000, 0o400_000];
-        #[cfg(target_arch = "aarch64")]
-        const FLAGS: [i32; 2] = [0o40_000, 0o100_000];
-
-        assert_eq!(OPEN_FLAGS, FLAGS[0] | FLAGS[1]);
+        assert_eq!(OPEN_FLAGS, libc::O_DIRECTORY | libc::O_NOFOLLOW);
     }
 
     #[test]
