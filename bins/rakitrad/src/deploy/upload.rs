@@ -30,7 +30,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::{Deployer, Deploys, Tried, on_disk};
+use super::{Deployer, Deploys, Tried, log_failure, on_disk};
 use crate::server::deadline_in;
 
 /// How many uploads may be received at once; more are refused.
@@ -246,12 +246,9 @@ impl Deployer {
                 // is never this failure's to remove: `take_in` removes its
                 // own, and any other is not this upload's.
                 if let Some(name) = name {
-                    let app = name.clone();
                     let removed =
-                        on_disk(&self.layout, move |layout| layout.remove_partial(&app, id)).await;
-                    if let Err(error) = removed {
-                        warn!(app = %name, deployment = %id, error = format!("{error:#}"), "removing what an upload left failed");
-                    }
+                        on_disk(&self.layout, move |layout| layout.remove_partial(&name, id)).await;
+                    log_failure("removing what an upload left", removed);
                 }
             }
         }
@@ -311,9 +308,7 @@ impl Deployer {
             // The source is this upload's own: it was just renamed there.
             let app = name.clone();
             let removed = on_disk(&self.layout, move |layout| layout.remove_source(&app, id)).await;
-            if let Err(error) = removed {
-                warn!(app = %name, deployment = %id, error = format!("{error:#}"), "removing an upload not recorded failed");
-            }
+            log_failure("removing an upload not recorded", removed);
             return Err(UploadError::Internal(error.into()));
         }
         Ok(())
@@ -385,9 +380,9 @@ impl Read for Chunks {
         }
         let read = buf.len().min(self.current.len());
         let chunk = self.current.split_to(read);
-        if let Some(into) = buf.get_mut(..read) {
-            into.copy_from_slice(&chunk);
-        }
+        // `read` is at most `buf.len()`.
+        let (into, _) = buf.split_at_mut(read);
+        into.copy_from_slice(&chunk);
         Ok(read)
     }
 }

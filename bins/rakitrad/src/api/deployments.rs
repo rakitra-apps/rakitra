@@ -125,9 +125,12 @@ async fn upload(
         Ok(slot) => slot,
         Err(refused) => return failure(upload_code(&refused)),
     };
-    if let Some(leases) = request.extensions().get::<Leases>() {
-        leases.extend(UPLOAD_LEASE);
-    }
+    // The request guard always gives one.
+    request
+        .extensions()
+        .get::<Leases>()
+        .iter()
+        .for_each(|leases| leases.extend(UPLOAD_LEASE));
     let queued = match deployments::queue_upload(&app.database, permit, id).await {
         Ok(queued) => queued,
         Err(error) => return respond::<DeploymentInfo>(StatusCode::ACCEPTED, Err(error)),

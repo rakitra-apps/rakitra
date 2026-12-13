@@ -238,7 +238,10 @@ fn create_operation() -> Operation {
         ),
         APP_ID,
     );
-    if let Some(body) = create.request_body.as_mut() {
+    // Always set by `operation`; a default keeps this free of a branch
+    // that never runs.
+    {
+        let body = create.request_body.get_or_insert_default();
         body.content.insert(
             GZIP.to_owned(),
             ContentBuilder::new()
