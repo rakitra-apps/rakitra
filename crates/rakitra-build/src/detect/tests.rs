@@ -404,7 +404,17 @@ fn every_error_message_is_lowercase_and_names_no_content() {
 
 #[test]
 fn a_main_package_whose_name_a_command_line_would_read_is_refused() {
-    for name in ["$HOME", "a%b", "with space", "ünï"] {
+    for name in [
+        "$HOME",
+        "a%b",
+        "with space",
+        "ünï",
+        "_server",
+        ".tool",
+        "-x",
+        "...",
+        "a..b",
+    ] {
         let main = format!("cmd/{name}/main.go");
         let result = plan(&[("go.mod", "module m\n"), (main.as_str(), "package main\n")]);
         assert!(matches!(result, Err(DetectError::NoMainPackage)), "{name}");

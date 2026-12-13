@@ -859,7 +859,39 @@ async fn a_release_the_database_refuses_is_removed() {
     assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
     assert_eq!(stored.release_id, None);
     assert_eq!(f.releases(), []);
-    assert!(f.driver().calls().iter().any(|c| c.starts_with("build ")));
+    // Built once: the requeued deployment is not taken again.
+    let builds = f
+        .driver()
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("build "))
+        .count();
+    assert_eq!(builds, 1);
+}
+
+#[tokio::test]
+async fn the_longest_start_rakitra_toml_allows_is_one_a_release_keeps() {
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+    // The program and 64 arguments, the most rakitra.toml takes.
+    let args: Vec<String> = (0..64).map(|n| format!("\"a{n}\"")).collect();
+    let toml = format!(
+        "[app]\nbuild = \"binary\"\nstart = [\"bin/app\", {}]\n",
+        args.join(", ")
+    );
+    f.source(&deployment, &[("rakitra.toml", &toml)]);
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = f
+        .db()
+        .release(stored.release_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release.start.args.len(), 64);
 }
 
 #[tokio::test]

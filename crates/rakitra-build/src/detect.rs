@@ -439,12 +439,7 @@ fn go_package(package: &str) -> Result<Option<ReleasePath>, DetectError> {
         return Ok(None);
     }
     // The helper takes at most 128 bytes.
-    let plain = package.len() <= 128
-        && package.split('/').all(|part| {
-            part.starts_with(|c: char| c.is_ascii_alphanumeric())
-                && !part.contains("..")
-                && plain_name(part)
-        });
+    let plain = package.len() <= 128 && package.split('/').all(go_name);
     if !plain {
         return Err(DetectError::Config(
             "[go] package must be names of letters, digits and ._- separated by /, each starting with a letter or digit and without ..",
@@ -516,9 +511,10 @@ fn main_package(source: &Path) -> Result<Option<ReleasePath>, DetectError> {
         .filter_map(|(name, kind)| kind.is_dir().then_some(name))
         .collect();
     match dirs.as_slice() {
-        // The name goes into a command line: plain names only, so that no
-        // `$` or `%` is ever read as a variable or a specifier there.
-        [only] if plain_name(only) => Ok(Some(crate::fixed(&format!("cmd/{only}")))),
+        // The name goes into a command line: the helper's rule, so that no
+        // `$` or `%` is ever read as a variable or a specifier there and no
+        // `...` as a pattern.
+        [only] if go_name(only) => Ok(Some(crate::fixed(&format!("cmd/{only}")))),
         _ => Err(DetectError::NoMainPackage),
     }
 }
@@ -538,6 +534,14 @@ fn entries(dir: &Path, what: &'static str) -> Result<Vec<(String, fs::FileType)>
     }
     found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
+}
+
+/// Whether `name` is a name the helper takes in a Go package: plain,
+/// starting with a letter or digit, and without `..`, so never a pattern.
+fn go_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !name.contains("..")
+        && plain_name(name)
 }
 
 /// Whether `name` has only letters, digits and `._-`.

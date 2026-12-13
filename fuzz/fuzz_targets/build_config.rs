@@ -53,9 +53,10 @@ fuzz_target!(|data: &[u8]| {
     if let Some(start) = &plan.start {
         assert!(start.args.len() <= 64, "a start with more than 64 arguments");
         // The program is a path in the release, or a toolchain's node or
-        // npm (4 bytes as written); with the arguments it is at most 8 KiB.
+        // npm as written; with the arguments it is at most 8 KiB.
         let program = match &start.program {
             Program::Release(path) => path.as_str().len(),
+            Program::Toolchain(path) if path.as_str().ends_with("/bin/npm") => "npm".len(),
             _ => "node".len(),
         };
         let bytes = program + start.args.iter().map(|arg| arg.as_str().len()).sum::<usize>();
