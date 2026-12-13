@@ -19,15 +19,22 @@ use crate::{
     Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState, sql,
 };
 
-/// Whether `id` is an upload still being received.
-fn is_receiving(conn: &rusqlite::Connection, id: DeploymentId) -> Result<bool, DbError> {
-    let found = rows(
+/// The deployment `id`, an upload still being received.
+fn find_receiving(conn: &rusqlite::Connection, id: DeploymentId) -> Result<Deployment, DbError> {
+    let found = find_deployment(conn, id)?;
+    rows(
         conn,
         sql::IS_RECEIVING_UPLOAD,
         [id.to_string()],
-        |(found,): (bool,)| Ok(found),
-    )?;
-    Ok(found == [true])
+        |(receiving,): (bool,)| Ok(receiving),
+    )
+    .and_then(|receiving| {
+        if receiving == [true] {
+            Ok(found)
+        } else {
+            Err(not_receiving())
+        }
+    })
 }
 
 /// The error for a deployment that is not an upload being received.
@@ -62,10 +69,7 @@ impl Database {
     pub async fn upload_received(&self, id: DeploymentId) -> Result<(), DbError> {
         self.write(move |conn| {
             let tx = conn.transaction()?;
-            find_deployment(&tx, id)?;
-            if !is_receiving(&tx, id)? {
-                return Err(not_receiving());
-            }
+            find_receiving(&tx, id)?;
             tx.execute(sql::DELETE_RECEIVING_UPLOAD, [id.to_string()])?;
             tx.commit()?;
             Ok(())
@@ -89,10 +93,7 @@ impl Database {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "deployment.fail", now, |tx| {
-                let found = find_deployment(tx, id)?;
-                if !is_receiving(tx, id)? {
-                    return Err(not_receiving());
-                }
+                let found = find_receiving(tx, id)?;
                 fail_receiving(tx, found, failure, now)
             })
         })

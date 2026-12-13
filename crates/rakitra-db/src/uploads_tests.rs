@@ -305,3 +305,44 @@ async fn the_schema_keeps_a_received_upload_queued_and_an_upload() {
     .await;
     assert!(git.is_err(), "{git:?}");
 }
+
+#[tokio::test]
+async fn an_upload_failure_the_database_refuses_changes_nothing() {
+    let f = fixture().await;
+    let upload = f.db.queue_upload(&owner(), f.app.id).await.unwrap();
+    raw(
+        &f.db,
+        "CREATE TEMP TRIGGER refuse_finish BEFORE UPDATE OF state ON deployments \
+         BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+            .to_owned(),
+    )
+    .await
+    .unwrap();
+
+    let at_start = f.db.fail_unreceived_uploads(&engine()).await;
+    let failed =
+        f.db.fail_upload(&engine(), upload.id, DeploymentFailure::Interrupted)
+            .await;
+
+    assert!(at_start.is_err(), "{at_start:?}");
+    assert!(failed.is_err(), "{failed:?}");
+    let stored = f.db.deployment(upload.id).await.unwrap().unwrap();
+    assert_eq!(stored.state, DeploymentState::Queued);
+    // Still being received: the deploy engine does not take it.
+    assert!(
+        f.db.take_queued_deployment(f.app.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_closed_database_neither_lists_nor_fails_uploads() {
+    let f = fixture().await;
+    let upload = f.db.queue_upload(&owner(), f.app.id).await.unwrap();
+    f.db.clone().close().await.unwrap();
+
+    assert!(f.db.fail_unreceived_uploads(&engine()).await.is_err());
+    assert!(f.db.upload_received(upload.id).await.is_err());
+}
