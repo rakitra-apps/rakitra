@@ -28,6 +28,7 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
     releases/<release-id>/        # hasil build immutable, juga working directory
     current -> releases/…         # symlink
     sources/<deployment-id>/      # sumber yang di-build (sejak 3.4)
+    sources/.<deployment-id>.part/ # upload yang sedang diekstrak (sejak 3.5)
   /srv/rakitra/toolchains/        # toolchain per versi, misalnya node@24.24.0
   /var/cache/rakitra-build/<app>/ # direktori build: rk-<app>:rakitrad, 0750, dibuat helper
   /var/lib/rakitra-apps/<app>/    # data persisten: StateDirectory, milik rk-<app>, 0700
@@ -88,7 +89,9 @@ Saat start, sebelum antrean dikerjakan, `rakitrad` memulihkan diri:
 - unit app yang tidak punya baris instance dihapus;
 - `current` diarahkan ke rilis yang live;
 - direktori rilis yang tidak tercatat dihapus;
-- sumber milik deploy yang tidak lagi `queued` (termasuk id yang tidak dikenal) dihapus.
+- sumber dan upload setengah jadi (`.part`) milik deploy yang tidak lagi `queued` (termasuk id yang tidak dikenal) dihapus.
+
+Upload yang masih diterima saat `rakitrad` berhenti digagalkan (`interrupted`) sebelum socket API dibuka ([amandemen 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)).
 
 Pemulihan berjalan setelah API siap, karena bisa menunggu helper, tetapi tidak ada deploy yang dikerjakan sebelum pemulihan selesai. Setiap langkah yang gagal (misalnya helper tidak menjawab) dicatat di log, langkah lain tetap berjalan, dan semuanya diulang pada start berikutnya.
 

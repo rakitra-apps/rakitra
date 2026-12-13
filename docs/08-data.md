@@ -187,6 +187,11 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - Selama nama itu ada di tabel, `create_app` menolaknya sebagai nama yang sudah dipakai.
 - `cleanup_ports` (`port`, `name`) berisi port instance app itu. Port tersebut tidak diberikan ke instance baru sampai pembersihannya selesai, karena unit lama mungkin masih memakainya.
 
+### Upload yang sedang diterima (migrasi 0009)
+
+- `receiving_uploads` (`deployment_id`) berisi upload yang sudah diantrekan tetapi arsipnya belum selesai diterima ([amandemen 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)). Mesin deploy tidak mengambil deployment itu dari antrean.
+- Trigger hanya menerima deployment `upload` yang `queued`, dan menolak perubahan state deployment yang masih tercatat di sini. Barisnya dihapus saat sumbernya lengkap, di transaksi yang menggagalkan upload itu, atau saat `rakitrad` start (semua yang tersisa digagalkan sebagai `interrupted`).
+
 ## Backup
 
 - Backup internal: `VACUUM INTO` terjadwal + opsi upload terenkripsi ke S3-compatible. `Database::backup` hanya menerima path absolut UTF-8, membuat file tujuan baru dengan mode `0600` (file yang sudah ada tidak pernah ditimpa), dan menghapusnya lagi kalau penyalinan gagal. Selama penyalinan, penulisan lain menunggu.
