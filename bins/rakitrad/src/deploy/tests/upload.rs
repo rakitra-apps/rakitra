@@ -9,7 +9,7 @@ use std::task::{Context, Poll};
 use axum::body::{Body, Bytes};
 use hyper::body::Frame;
 use rakitra_db::DeploymentFailure;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::time::Instant;
 
 use super::super::upload::{
@@ -419,13 +419,24 @@ async fn recording_a_failed_upload_is_tried_again_then_left_to_the_next_start() 
     let f = fixture().await;
     let deployment = f.queued_upload().await;
     f.db().clone().close().await.unwrap();
+    let slots = Arc::new(Semaphore::new(1));
+    let slot = Arc::clone(&slots).try_acquire_owned().unwrap();
 
-    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+    // Another upload may take the slot while the failure is recorded.
+    let (refused, tries_when_freed) = tokio::join!(
+        f.deployer
+            .receive_in(&deployment, Body::from(app_go()), slot),
+        async {
+            let _slot = slots.acquire().await.unwrap();
+            log.text().matches("recording the failure failed").count()
+        },
+    );
 
     assert!(
         matches!(refused, Err(UploadError::Internal(_))),
         "{refused:?}"
     );
+    assert!(tries_when_freed < 5, "{tries_when_freed}");
     let text = log.text();
     assert_eq!(
         text.matches("recording the failure failed").count(),
@@ -511,6 +522,7 @@ async fn at_most_two_uploads_at_once_and_none_without_an_engine() {
 
 #[tokio::test]
 async fn a_slot_receives_in_a_task_of_its_own_and_frees_itself() {
+    let log = rakitra_testkit::log::capture();
     let f = fixture().await;
     let deployment = f.queued_upload().await;
     let database = f.db().clone();
@@ -535,6 +547,8 @@ async fn a_slot_receives_in_a_task_of_its_own_and_frees_itself() {
         matches!(refused, Err(UploadError::Internal(_))),
         "{refused:?}"
     );
+    let text = log.text();
+    assert!(text.contains("the upload cannot fail now"), "{text}");
     let stored = database.deployment(deployment.id).await.unwrap().unwrap();
     assert_eq!(stored.state, DeploymentState::Queued);
     let sources = dir.path().join("apps/web/sources");

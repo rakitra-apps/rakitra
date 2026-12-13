@@ -55,7 +55,7 @@ enum Tried<T> {
     /// Recorded, with what the database gave back.
     Done(T),
     /// The database says the deployment cannot fail now.
-    Refused,
+    Refused(DbError),
     /// Every try failed.
     GaveUp,
 }
@@ -759,7 +759,10 @@ impl Deployer {
             .await;
         match tried {
             Tried::Done(failed) => Some(failed),
-            Tried::Refused => None,
+            Tried::Refused(error) => {
+                warn!(%error, deployment = %id, "the deployment cannot fail now");
+                None
+            }
             Tried::GaveUp => {
                 warn!(
                     deployment = %id,
@@ -784,8 +787,7 @@ impl Deployer {
                 Ok(done) => return Tried::Done(done),
                 // Not at work any more, or gone: trying again changes nothing.
                 Err(error @ (DbError::Invalid { .. } | DbError::NotFound { .. })) => {
-                    warn!(%error, deployment = %id, "the deployment cannot fail now");
-                    return Tried::Refused;
+                    return Tried::Refused(error);
                 }
                 Err(error) => {
                     warn!(%error, deployment = %id, "recording the failure failed");

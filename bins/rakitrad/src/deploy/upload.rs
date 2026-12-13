@@ -167,16 +167,7 @@ impl UploadSlot {
     ) -> Result<(), UploadError> {
         let task = tokio::spawn(async move {
             let Self { engine, permit } = self;
-            let received = engine.take_and_clean(&deployment, body).await;
-            // Recording a failure may take a while if the database is in
-            // trouble: other uploads need not wait for it.
-            drop(permit);
-            if let Err(error) = &received {
-                engine
-                    .record_upload_failure(deployment.id, error.failure())
-                    .await;
-            }
-            received
+            engine.receive_in(&deployment, body, permit).await
         });
         task.await
             .map_err(|error| UploadError::Internal(error.into()))?
@@ -193,14 +184,31 @@ impl Deployer {
         Ok(())
     }
 
-    /// [`UploadSlot::receive`] without a slot, for tests.
+    /// [`UploadSlot::receive`] in a slot of its own, for tests.
     #[cfg(test)]
     pub(super) async fn receive(
         &self,
         deployment: &Deployment,
         body: Body,
     ) -> Result<(), UploadError> {
+        let slot = upload_slots()
+            .try_acquire_owned()
+            .map_err(|error| UploadError::Internal(error.into()))?;
+        self.receive_in(deployment, body, slot).await
+    }
+
+    /// See [`UploadSlot::receive`]; `slot` is freed once the upload is
+    /// received or cleaned away.
+    pub(super) async fn receive_in(
+        &self,
+        deployment: &Deployment,
+        body: Body,
+        slot: OwnedSemaphorePermit,
+    ) -> Result<(), UploadError> {
         let received = self.take_and_clean(deployment, body).await;
+        // Recording a failure may take a while if the database is in
+        // trouble: other uploads need not wait for it.
+        drop(slot);
         if let Err(error) = &received {
             self.record_upload_failure(deployment.id, error.failure())
                 .await;
@@ -254,11 +262,15 @@ impl Deployer {
     /// failed deployment is: until it is, it holds a place in its app's
     /// queue, up to the next start.
     async fn record_upload_failure(&self, id: DeploymentId, failure: DeploymentFailure) {
-        let tried = self
+        match self
             .with_tries(id, || self.database.fail_upload(&self.actor, id, failure))
-            .await;
-        if matches!(tried, Tried::GaveUp) {
-            warn!(deployment = %id, "the upload stays queued until the next start fails it");
+            .await
+        {
+            Tried::Done(_) => {}
+            Tried::Refused(error) => warn!(%error, deployment = %id, "the upload cannot fail now"),
+            Tried::GaveUp => {
+                warn!(deployment = %id, "the upload stays queued until the next start fails it");
+            }
         }
     }
 
