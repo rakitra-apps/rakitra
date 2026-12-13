@@ -123,8 +123,16 @@ impl Layout {
         release: ReleaseId,
         limits: &CopyLimits,
     ) -> Result<()> {
-        let releases = self.app(app).join("releases");
-        make_app_dir(&self.app(app))?;
+        let app_dir = self.app(app);
+        // The helper makes the app's directory with the app's user, closed
+        // to other apps; making it here would leave it open to them.
+        if !fs::symlink_metadata(&app_dir).is_ok_and(|seen| seen.file_type().is_dir()) {
+            anyhow::bail!(
+                "{} is not a directory the helper made for the app",
+                app_dir.display()
+            );
+        }
+        let releases = app_dir.join("releases");
         make_app_dir(&releases)?;
         let to = releases.join(release.to_string());
         // Only a directory this copy makes may be removed when it fails.
@@ -399,9 +407,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir(&layout.apps).unwrap();
-        // An app directory made earlier under a tight umask opens up.
+        // The helper made the app's directory closed to other apps; it
+        // stays that way.
         fs::create_dir(layout.app(&web())).unwrap();
-        fs::set_permissions(layout.app(&web()), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(layout.app(&web()), fs::Permissions::from_mode(0o750)).unwrap();
         let work = layout.build_cache.join("web/work");
         fs::create_dir_all(work.join("lib")).unwrap();
         fs::write(work.join("lib/app.js"), "ok").unwrap();
@@ -414,7 +423,7 @@ mod tests {
             .join("releases")
             .join(release.to_string());
         assert_eq!(fs::read_to_string(copied.join("lib/app.js")).unwrap(), "ok");
-        assert_eq!(mode(&layout.app(&web())), 0o755);
+        assert_eq!(mode(&layout.app(&web())), 0o750);
         assert_eq!(mode(&layout.app(&web()).join("releases")), 0o755);
         // The same release twice is refused, and the first copy stays.
         assert!(layout.copy_build(&web(), release, &LIMITS).is_err());
@@ -425,7 +434,7 @@ mod tests {
     fn a_build_that_cannot_be_copied_leaves_no_release() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
-        fs::create_dir(&layout.apps).unwrap();
+        fs::create_dir_all(layout.app(&web())).unwrap();
         let release = ReleaseId::generate();
         // No build at all.
         assert!(layout.copy_build(&web(), release, &LIMITS).is_err());
@@ -475,14 +484,36 @@ mod tests {
     }
 
     #[test]
-    fn an_app_directory_is_only_made_in_a_place_that_is_there() {
+    fn the_app_directory_is_left_to_the_helper() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
+        fs::create_dir_all(layout.build_cache.join("web/work")).unwrap();
         let error = layout
             .copy_build(&web(), ReleaseId::generate(), &LIMITS)
             .unwrap_err();
-        assert!(format!("{error:#}").contains("making"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains("the helper made"),
+            "{error:#}"
+        );
         assert!(!layout.apps.exists());
+        fs::create_dir(&layout.apps).unwrap();
+        fs::write(layout.app(&web()), "").unwrap();
+        assert!(
+            layout
+                .copy_build(&web(), ReleaseId::generate(), &LIMITS)
+                .is_err()
+        );
+        assert!(layout.app(&web()).is_file());
+    }
+
+    #[test]
+    fn a_directory_is_never_made_over_a_file_or_where_it_cannot_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let closed = dir.path().join("closed");
+        fs::create_dir(&closed).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o500)).unwrap();
+        let error = make_app_dir(&closed.join("releases")).unwrap_err();
+        assert!(format!("{error:#}").contains("making"), "{error:#}");
 
         let file = dir.path().join("file");
         fs::write(&file, "").unwrap();

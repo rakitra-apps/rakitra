@@ -71,7 +71,7 @@ pub(crate) async fn install<R: Runner>(system: &System<R>, app: &AppName) -> Res
     let name = file_name(app);
     let staged = system.paths.env_staging.join(&name);
     let dir = system.paths.env.clone();
-    let owner = system.rakitrad_uid;
+    let owner = system.rakitrad.uid;
     blocking(move || {
         let source = open_staged(&staged, owner)?;
         DirBuilder::new()
@@ -271,7 +271,7 @@ mod tests {
         let mut fixture = Fixture::new();
         std::fs::write(staged(&fixture), "A=1\n").unwrap();
         // The file is the test's own; pretend rakitrad is someone else.
-        fixture.system.rakitrad_uid = fixture.system.rakitrad_uid.wrapping_add(1);
+        fixture.system.rakitrad.uid = fixture.system.rakitrad.uid.wrapping_add(1);
 
         assert_eq!(
             fixture.ask(install()).await,
