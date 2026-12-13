@@ -10,6 +10,7 @@ use std::path::Path;
 use rakitra_core::AppName;
 use rakitra_ipc::helper::HelperFailure;
 
+use crate::app_dirs::Ids;
 use crate::runner::{RunError, Runner, SystemCommand, USERADD, USERDEL};
 use crate::system::{Failure, System, blocking, user_name};
 
@@ -31,8 +32,16 @@ pub(crate) fn comment(app: &AppName) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Account {
     Missing,
-    Ours,
+    /// Made by the helper, with its uid and primary gid.
+    Ours(Ids),
     Theirs,
+}
+
+/// A uid or gid field of a passwd line. Root's id is refused: a user that
+/// claims it is never one the helper made.
+fn id(field: Option<&[u8]>) -> Option<u32> {
+    let id: u32 = std::str::from_utf8(field?).ok()?.parse().ok()?;
+    (id != 0).then_some(id)
 }
 
 /// Looks `rk-<app>` up in the user database. The file is read as bytes:
@@ -56,8 +65,13 @@ async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
             let mut fields = line.split(|&byte| byte == b':');
             if fields.next() == Some(user.as_bytes()) {
                 // name:password:uid:gid:comment:home:shell
-                let ours = fields.nth(3) == Some(mark.as_bytes());
-                return Ok(if ours { Account::Ours } else { Account::Theirs });
+                let _password = fields.next();
+                let uid = id(fields.next());
+                let gid = id(fields.next());
+                return Ok(match (uid, gid, fields.next() == Some(mark.as_bytes())) {
+                    (Some(uid), Some(gid), true) => Account::Ours(Ids { uid, gid }),
+                    _ => Account::Theirs,
+                });
             }
         }
         Ok(Account::Missing)
@@ -65,11 +79,11 @@ async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
     .await
 }
 
-/// Makes the system user `rk-<app>`, without a home or a login shell.
-/// A user the helper made before counts as done.
-pub(crate) async fn create<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
+/// Makes the system user `rk-<app>`, without a home or a login shell, and
+/// returns its ids. A user the helper made before counts as done.
+pub(crate) async fn create<R: Runner>(system: &System<R>, app: &AppName) -> Result<Ids, Failure> {
     match account(&system.paths.passwd, app).await? {
-        Account::Ours => return Ok(()),
+        Account::Ours(ids) => return Ok(ids),
         Account::Theirs => return Err(not_ours(app)),
         Account::Missing => {}
     }
@@ -88,30 +102,35 @@ pub(crate) async fn create<R: Runner>(system: &System<R>, app: &AppName) -> Resu
             user_name(app),
         ],
     );
-    match system.runner.run(&command).await {
-        Ok(()) => Ok(()),
-        // "The user exists": another request for the same app may have made
-        // it meanwhile. Any other failure, such as a useradd killed half-way,
-        // stays a failure even if the passwd line is there.
-        Err(error @ RunError::Exit(Some(USERADD_EXISTS))) => {
-            match account(&system.paths.passwd, app).await {
-                Ok(Account::Ours) => Ok(()),
-                Ok(Account::Theirs) => Err(not_ours(app)),
-                Ok(Account::Missing) | Err(_) => Err(Failure::run("useradd", &error)),
-            }
-        }
-        Err(error) => Err(Failure::run("useradd", &error)),
+    let ran = system.runner.run(&command).await;
+    // "The user exists": another request for the same app may have made it
+    // meanwhile. Any other failure, such as a useradd killed half-way, stays
+    // a failure even if the passwd line is there.
+    if let Err(error) = &ran
+        && !matches!(error, RunError::Exit(Some(USERADD_EXISTS)))
+    {
+        return Err(Failure::run("useradd", error));
+    }
+    match (account(&system.paths.passwd, app).await, ran) {
+        (Ok(Account::Ours(ids)), _) => Ok(ids),
+        (Ok(Account::Theirs), _) => Err(not_ours(app)),
+        (Ok(Account::Missing) | Err(_), Err(error)) => Err(Failure::run("useradd", &error)),
+        (Ok(Account::Missing), Ok(())) => Err(Failure::new(
+            HelperFailure::CommandFailed,
+            format!("useradd left no user {}", user_name(app)),
+        )),
+        (Err(failure), Ok(())) => Err(failure),
     }
 }
 
 /// Checks that `rk-<app>` exists and is the helper's own, before anything
-/// runs as it.
+/// runs as it, and returns its ids.
 pub(crate) async fn require_ours<R: Runner>(
     system: &System<R>,
     app: &AppName,
-) -> Result<(), Failure> {
+) -> Result<Ids, Failure> {
     match account(&system.paths.passwd, app).await? {
-        Account::Ours => Ok(()),
+        Account::Ours(ids) => Ok(ids),
         Account::Theirs => Err(not_ours(app)),
         Account::Missing => Err(Failure::new(
             HelperFailure::NotRakitra,
@@ -134,7 +153,7 @@ pub(crate) async fn delete<R: Runner>(system: &System<R>, app: &AppName) -> Resu
     match account(&system.paths.passwd, app).await? {
         Account::Missing => return Ok(()),
         Account::Theirs => return Err(not_ours(app)),
-        Account::Ours => {}
+        Account::Ours(_) => {}
     }
     let command = SystemCommand::new(USERDEL, [user_name(app)]);
     match system.runner.run(&command).await {
@@ -153,7 +172,7 @@ mod tests {
     use rakitra_ipc::helper::{HelperRequest, HelperResponse};
 
     use super::*;
-    use crate::system::tests::{Fixture, app};
+    use crate::system::tests::{Fixture, app, user_line};
 
     const USERADD_WEB: &str = "/usr/sbin/useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group --comment rakitra app web rk-web";
 
@@ -161,10 +180,22 @@ mod tests {
         HelperResponse::Failed { reason }
     }
 
+    /// Makes the next `useradd` add `line` to the passwd file, as the real
+    /// one does.
+    fn useradd_adds(fixture: &Fixture, line: String) {
+        let passwd = fixture.system.paths.passwd.clone();
+        fixture.runner().during_next(USERADD, move || {
+            let mut text = std::fs::read_to_string(&passwd).unwrap();
+            text.push_str(&line);
+            std::fs::write(passwd, text).unwrap();
+        });
+    }
+
     #[tokio::test]
     async fn create_runs_useradd_for_a_new_user() {
         let fixture = Fixture::new();
         fixture.passwd("root:x:0:0:root:/root:/bin/bash\n");
+        useradd_adds(&fixture, user_line("rakitra app web"));
 
         let response = fixture
             .ask(HelperRequest::CreateAppUser { app: app() })
@@ -177,7 +208,7 @@ mod tests {
     #[tokio::test]
     async fn create_is_done_when_the_helper_made_the_user_before() {
         let fixture = Fixture::new();
-        fixture.passwd("rk-web:x:998:998:rakitra app web:/nonexistent:/usr/sbin/nologin\n");
+        fixture.passwd(&user_line("rakitra app web"));
 
         let response = fixture
             .ask(HelperRequest::CreateAppUser { app: app() })
@@ -215,6 +246,7 @@ mod tests {
             "rk-we:x:1:1:rakitra app web:/:/x\n",
             "other:x:1:1:rk-web:/:/x\n",
         ));
+        useradd_adds(&fixture, user_line("rakitra app web"));
 
         let response = fixture
             .ask(HelperRequest::CreateAppUser { app: app() })
@@ -222,6 +254,58 @@ mod tests {
 
         assert_eq!(response, HelperResponse::Done);
         assert_eq!(fixture.ran(), [USERADD_WEB]);
+    }
+
+    #[tokio::test]
+    async fn a_user_whose_ids_are_not_plain_numbers_or_root_is_not_ours() {
+        for (uid, gid) in [
+            ("0", "998"),
+            ("998", "0"),
+            ("x", "998"),
+            ("998", ""),
+            ("-1", "998"),
+        ] {
+            let fixture = Fixture::new();
+            fixture.passwd(&format!(
+                "rk-web:x:{uid}:{gid}:rakitra app web:/nonexistent:/usr/sbin/nologin\n"
+            ));
+
+            let response = fixture
+                .ask(HelperRequest::CreateAppUser { app: app() })
+                .await;
+
+            assert_eq!(response, failed(HelperFailure::NotRakitra), "{uid}:{gid}");
+            assert_eq!(fixture.ran(), Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn useradd_that_leaves_no_user_has_failed() {
+        let fixture = Fixture::new();
+        fixture.passwd("");
+
+        let response = fixture
+            .ask(HelperRequest::CreateAppUser { app: app() })
+            .await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        assert_eq!(fixture.ran(), [USERADD_WEB]);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_passwd_after_a_useradd_that_worked_is_an_io_failure() {
+        let fixture = Fixture::new();
+        fixture.passwd("");
+        let passwd = fixture.system.paths.passwd.clone();
+        fixture
+            .runner()
+            .during_next(USERADD, move || std::fs::remove_file(passwd).unwrap());
+
+        let response = fixture
+            .ask(HelperRequest::CreateAppUser { app: app() })
+            .await;
+
+        assert_eq!(response, failed(HelperFailure::Io));
     }
 
     #[tokio::test]
@@ -265,11 +349,7 @@ mod tests {
             fixture.passwd("");
             fixture.runner().fail_next(USERADD, Some(9));
             // Another request, or someone else, made the user meanwhile.
-            let passwd = fixture.system.paths.passwd.clone();
-            let line = format!("rk-web:x:998:998:{comment}:/nonexistent:/usr/sbin/nologin\n");
-            fixture
-                .runner()
-                .during_next(USERADD, move || std::fs::write(passwd, line).unwrap());
+            useradd_adds(&fixture, user_line(comment));
 
             let response = fixture
                 .ask(HelperRequest::CreateAppUser { app: app() })
@@ -409,7 +489,7 @@ mod tests {
     #[tokio::test]
     async fn passwd_of_exactly_the_limit_is_read() {
         let fixture = Fixture::new();
-        let line = "rk-web:x:998:998:rakitra app web:/nonexistent:/usr/sbin/nologin\n";
+        let line = user_line("rakitra app web");
         let filler = "#".repeat(usize::try_from(MAX_PASSWD_LEN).unwrap() - line.len() - 1);
         fixture.passwd(&format!("{filler}\n{line}"));
 
