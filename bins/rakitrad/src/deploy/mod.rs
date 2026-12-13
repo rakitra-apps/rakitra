@@ -762,9 +762,10 @@ impl Deployer {
             matches!(built, Err(RuntimeError::Refused(HelperFailure::InUse)))
         };
         let mut built = self.driver.build(spec).await;
-        if busy(&built) {
-            info!(app = %spec.app, "the helper is busy with another build; waiting");
+        if !busy(&built) {
+            return built;
         }
+        info!(app = %spec.app, "the helper is busy with another build; waiting");
         while busy(&built) && asked.elapsed() < BUILD_ANSWER_TIMEOUT {
             tokio::time::sleep(BUILD_SLOT_POLL).await;
             built = self.driver.build(spec).await;
@@ -781,7 +782,6 @@ impl Deployer {
     async fn recover_sources(&self, name: &AppName, app_id: AppId) {
         let app = name.clone();
         let sources = match on_disk(&self.layout, move |layout| layout.sources(&app)).await {
-            Ok(sources) if sources.is_empty() => return,
             Ok(sources) => sources,
             Err(error) => {
                 log_failure("listing sources", Err::<(), _>(error));

@@ -1402,6 +1402,17 @@ fn a_build_plan_becomes_the_helpers_request() {
         odd.unwrap_err(),
         "the Go package: a Go package is a relative path of letters, digits and ._-"
     );
+    let npm = build_spec(
+        &"web".parse().unwrap(),
+        deployment,
+        node(),
+        &[rakitra_build::Step::NpmCi, rakitra_build::Step::NpmRunBuild],
+    )
+    .unwrap();
+    assert_eq!(
+        format!("{:?}", npm.steps.as_slice()),
+        "[NpmCi, NpmRunBuild]"
+    );
     let none = build_spec(&"web".parse().unwrap(), deployment, node(), &[]);
     assert_eq!(none.unwrap_err(), "the steps: a build has 1 to 8 steps");
 }
