@@ -25,12 +25,12 @@ use hyper::body::Body as _;
 use rakitra_api::MAX_UPLOAD_BYTES;
 use rakitra_build::{ArchiveError, Extract, Symlinks, extract_tar_gz};
 use rakitra_core::{AppName, DeploymentId};
-use rakitra_db::{DbError, Deployment, DeploymentFailure};
+use rakitra_db::{Deployment, DeploymentFailure};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::{Deployer, Deploys, RECORD_TRIES, on_disk};
+use super::{Deployer, Deploys, Tried, on_disk};
 use crate::server::deadline_in;
 
 /// How many uploads may be received at once; more are refused.
@@ -167,8 +167,15 @@ impl UploadSlot {
     ) -> Result<(), UploadError> {
         let task = tokio::spawn(async move {
             let Self { engine, permit } = self;
-            let received = engine.receive(&deployment, body).await;
+            let received = engine.take_and_clean(&deployment, body).await;
+            // Recording a failure may take a while if the database is in
+            // trouble: other uploads need not wait for it.
             drop(permit);
+            if let Err(error) = &received {
+                engine
+                    .record_upload_failure(deployment.id, error.failure())
+                    .await;
+            }
             received
         });
         task.await
@@ -186,12 +193,24 @@ impl Deployer {
         Ok(())
     }
 
-    /// See [`UploadSlot::receive`].
+    /// [`UploadSlot::receive`] without a slot, for tests.
+    #[cfg(test)]
     pub(super) async fn receive(
         &self,
         deployment: &Deployment,
         body: Body,
     ) -> Result<(), UploadError> {
+        let received = self.take_and_clean(deployment, body).await;
+        if let Err(error) = &received {
+            self.record_upload_failure(deployment.id, error.failure())
+                .await;
+        }
+        received
+    }
+
+    /// Receives `body` as the source of `deployment`, and on failure
+    /// removes what was written of it: the failure is not recorded yet.
+    async fn take_and_clean(&self, deployment: &Deployment, body: Body) -> Result<(), UploadError> {
         let id = deployment.id;
         let name = match self.database.app(deployment.app_id).await {
             Ok(Some(app)) => Some(app.name),
@@ -226,7 +245,6 @@ impl Deployer {
                         warn!(app = %name, deployment = %id, error = format!("{error:#}"), "removing what an upload left failed");
                     }
                 }
-                self.record_upload_failure(id, error.failure()).await;
             }
         }
         received
@@ -236,26 +254,12 @@ impl Deployer {
     /// failed deployment is: until it is, it holds a place in its app's
     /// queue, up to the next start.
     async fn record_upload_failure(&self, id: DeploymentId, failure: DeploymentFailure) {
-        let mut pause = self.poll;
-        for attempt in 1..=RECORD_TRIES {
-            match self.database.fail_upload(&self.actor, id, failure).await {
-                Ok(_) => return,
-                // Not being received any more, or gone: trying again
-                // changes nothing.
-                Err(error @ (DbError::Invalid { .. } | DbError::NotFound { .. })) => {
-                    warn!(%error, deployment = %id, "the upload cannot fail now");
-                    return;
-                }
-                Err(error) => {
-                    warn!(%error, deployment = %id, "recording a failed upload failed");
-                    if attempt < RECORD_TRIES {
-                        tokio::time::sleep(pause).await;
-                        pause = pause.saturating_mul(2);
-                    }
-                }
-            }
+        let tried = self
+            .with_tries(id, || self.database.fail_upload(&self.actor, id, failure))
+            .await;
+        if matches!(tried, Tried::GaveUp) {
+            warn!(deployment = %id, "the upload stays queued until the next start fails it");
         }
-        warn!(deployment = %id, "the upload stays queued until the next start fails it");
     }
 
     /// Prepares the app, extracts `body` beside its sources, and makes it

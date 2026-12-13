@@ -49,6 +49,17 @@ const CLEANUP_RETRY: Duration = Duration::from_secs(60);
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
 
+/// What came of [`Deployer::with_tries`].
+#[derive(Debug)]
+enum Tried<T> {
+    /// Recorded, with what the database gave back.
+    Done(T),
+    /// The database says the deployment cannot fail now.
+    Refused,
+    /// Every try failed.
+    GaveUp,
+}
+
 /// How long one toolchain download may take.
 const TOOLCHAIN_DOWNLOAD: Duration = Duration::from_mins(10);
 
@@ -740,21 +751,44 @@ impl Deployer {
         deployment: &Deployment,
         failure: DeploymentFailure,
     ) -> Option<Failed> {
+        let id = deployment.id;
+        let tried = self
+            .with_tries(id, || {
+                self.database.fail_deployment(&self.actor, id, failure)
+            })
+            .await;
+        match tried {
+            Tried::Done(failed) => Some(failed),
+            Tried::Refused => None,
+            Tried::GaveUp => {
+                warn!(
+                    deployment = %id,
+                    "the app's queue waits until the next start recovers this deployment"
+                );
+                None
+            }
+        }
+    }
+
+    /// Records a failure of the deployment `id` with `record`, trying
+    /// again with a doubling pause, `RECORD_TRIES` times in all, unless
+    /// the database says it cannot fail now.
+    async fn with_tries<T, F, Fut>(&self, id: DeploymentId, mut record: F) -> Tried<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, DbError>>,
+    {
         let mut pause = self.poll;
         for attempt in 1..=RECORD_TRIES {
-            match self
-                .database
-                .fail_deployment(&self.actor, deployment.id, failure)
-                .await
-            {
-                Ok(failed) => return Some(failed),
+            match record().await {
+                Ok(done) => return Tried::Done(done),
                 // Not at work any more, or gone: trying again changes nothing.
                 Err(error @ (DbError::Invalid { .. } | DbError::NotFound { .. })) => {
-                    warn!(%error, deployment = %deployment.id, "the deployment cannot fail now");
-                    return None;
+                    warn!(%error, deployment = %id, "the deployment cannot fail now");
+                    return Tried::Refused;
                 }
                 Err(error) => {
-                    warn!(%error, deployment = %deployment.id, "recording the failure failed");
+                    warn!(%error, deployment = %id, "recording the failure failed");
                     if attempt < RECORD_TRIES {
                         tokio::time::sleep(pause).await;
                         pause = pause.saturating_mul(2);
@@ -762,11 +796,7 @@ impl Deployer {
                 }
             }
         }
-        warn!(
-            deployment = %deployment.id,
-            "the app's queue waits until the next start recovers this deployment"
-        );
-        None
+        Tried::GaveUp
     }
 
     /// Makes disk and systemd match the database after a stop (ADR 0011):
