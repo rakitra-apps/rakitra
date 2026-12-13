@@ -1,0 +1,660 @@
+//! Receiving uploads: what is whole becomes the source and waits for the
+//! engine; anything else fails the deployment and leaves nothing behind.
+
+use std::collections::VecDeque;
+use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use axum::body::{Body, Bytes};
+use hyper::body::Frame;
+use rakitra_db::DeploymentFailure;
+use tokio::sync::mpsc;
+use tokio::time::Instant;
+
+use super::super::upload::{
+    Chunks, MAX_UPLOADS, SOURCE_LIMITS, UPLOAD_IDLE, UPLOAD_LEASE, UPLOAD_TIMEOUT, UploadError,
+    pump,
+};
+use super::*;
+
+/// What a tar entry is.
+enum Entry<'a> {
+    File(&'a [u8], u32),
+    Dir,
+    Symlink(&'a str),
+    HardLink(&'a str),
+}
+
+/// A `.tar` holding `entries`, written by hand: the tests need no archive
+/// crate.
+fn tar(entries: &[(&str, Entry<'_>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (path, entry) in entries {
+        let mut header = [0_u8; 512];
+        header[..path.len()].copy_from_slice(path.as_bytes());
+        let (mode, size, kind, link) = match entry {
+            Entry::File(bytes, mode) => (*mode, bytes.len(), b'0', ""),
+            Entry::Dir => (0o755, 0, b'5', ""),
+            Entry::Symlink(target) => (0o777, 0, b'2', *target),
+            Entry::HardLink(target) => (0o644, 0, b'1', *target),
+        };
+        header[100..108].copy_from_slice(format!("{mode:07o}\0").as_bytes());
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = kind;
+        header[157..]
+            .iter_mut()
+            .zip(link.bytes())
+            .for_each(|(at, byte)| *at = byte);
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        out.extend_from_slice(&header);
+        if let Entry::File(bytes, _) = entry {
+            out.extend_from_slice(bytes);
+            out.resize(out.len().next_multiple_of(512), 0);
+        }
+    }
+    out.extend_from_slice(&[0; 1024]);
+    out
+}
+
+/// `data` gzipped with stored (uncompressed) deflate blocks.
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let mut blocks = data.chunks(65_535).peekable();
+    if blocks.peek().is_none() {
+        out.extend_from_slice(&[1, 0, 0, 0xff, 0xff]);
+    }
+    while let Some(block) = blocks.next() {
+        out.push(u8::from(blocks.peek().is_none()));
+        let len = u16::try_from(block.len()).unwrap();
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    out.extend_from_slice(&crc32(data).to_le_bytes());
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    out
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 == 1 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn targz(entries: &[(&str, Entry<'_>)]) -> Vec<u8> {
+    gzip(&tar(entries))
+}
+
+/// A body of scripted frames; once they run out it ends, or, when
+/// `hang`, never sends another.
+struct Frames {
+    frames: VecDeque<Result<Frame<Bytes>, io::Error>>,
+    hang: bool,
+}
+
+impl hyper::body::Body for Frames {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        match self.frames.pop_front() {
+            Some(frame) => Poll::Ready(Some(frame)),
+            None if self.hang => Poll::Pending,
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+fn body(frames: Vec<Result<Frame<Bytes>, io::Error>>, hang: bool) -> Body {
+    Body::new(Frames {
+        frames: frames.into(),
+        hang,
+    })
+}
+
+/// `bytes` in chunks of `size`, then a trailer.
+fn chunked(bytes: &[u8], size: usize) -> Body {
+    let mut frames: Vec<_> = bytes
+        .chunks(size)
+        .map(|chunk| Ok(Frame::data(Bytes::copy_from_slice(chunk))))
+        .collect();
+    frames.push(Ok(Frame::trailers(axum::http::HeaderMap::new())));
+    body(frames, false)
+}
+
+/// A small Go app as an upload would carry it.
+pub(crate) fn app_go() -> Vec<u8> {
+    targz(&[
+        ("app", Entry::Dir),
+        ("app/go.mod", Entry::File(b"module web\n", 0o644)),
+        ("app/run", Entry::File(b"#!/bin/sh\n", 0o755)),
+        ("app/link", Entry::Symlink("go.mod")),
+    ])
+}
+
+impl Fixture {
+    async fn queued_upload(&self) -> Deployment {
+        self.db().queue_upload(&owner(), self.app.id).await.unwrap()
+    }
+
+    fn sources(&self) -> Vec<String> {
+        let dir = self.dir.path().join("apps/web/sources");
+        let mut names: Vec<_> = fs::read_dir(dir).map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            },
+        );
+        names.sort();
+        names
+    }
+}
+
+#[tokio::test]
+async fn a_whole_upload_becomes_the_source_and_waits_for_the_engine() {
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    // Still being received: the engine does not take it.
+    assert_eq!(f.db().take_queued_deployment(f.app.id).await.unwrap(), None);
+
+    f.deployer
+        .receive(&deployment, chunked(&app_go(), 7))
+        .await
+        .unwrap();
+
+    let source = f
+        .dir
+        .path()
+        .join("apps/web/sources")
+        .join(deployment.id.to_string());
+    assert_eq!(
+        fs::read(source.join("app/go.mod")).unwrap(),
+        b"module web\n"
+    );
+    let mode = fs::metadata(source.join("app/run"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o111, 0o111);
+    assert_eq!(
+        fs::read_link(source.join("app/link")).unwrap(),
+        Path::new("go.mod")
+    );
+    assert_eq!(f.sources(), [deployment.id.to_string()]);
+    assert_eq!(f.driver().calls(), ["prepare web"]);
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Queued);
+    let taken = f.db().take_queued_deployment(f.app.id).await.unwrap();
+    assert_eq!(taken.map(|taken| taken.id), Some(deployment.id));
+    // The engine was woken for it.
+    tokio::time::timeout(Duration::from_secs(5), f.deployer.wake.notified())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_body_that_is_one_chunk_or_empty_of_trailers_is_received_too() {
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    f.deployer
+        .receive(&deployment, Body::from(app_go()))
+        .await
+        .unwrap();
+    assert_eq!(f.sources(), [deployment.id.to_string()]);
+}
+
+/// Uploads that break a rule for archives, each with what it must leave
+/// out of everything outside its directory.
+#[tokio::test]
+async fn hostile_archives_fail_the_deployment_and_leave_nothing() {
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("traversal", targz(&[("../evil", Entry::File(b"x", 0o644))])),
+        (
+            "absolute",
+            targz(&[("/tmp/evil", Entry::File(b"x", 0o644))]),
+        ),
+        (
+            "deep traversal",
+            targz(&[("a/../../evil", Entry::File(b"x", 0o644))]),
+        ),
+        ("symlink out", targz(&[("out", Entry::Symlink("../../.."))])),
+        (
+            "absolute symlink",
+            targz(&[("etc", Entry::Symlink("/etc"))]),
+        ),
+        (
+            "through a symlink",
+            targz(&[
+                ("dir", Entry::Symlink(".")),
+                ("dir/x", Entry::File(b"x", 0o644)),
+            ]),
+        ),
+        (
+            "hard link",
+            targz(&[("passwd", Entry::HardLink("/etc/passwd"))]),
+        ),
+        (
+            "duplicate",
+            targz(&[("a", Entry::File(b"x", 0o644)), ("a", Entry::Dir)]),
+        ),
+        ("not gzip", b"PK\x03\x04 a zip is no tar.gz".to_vec()),
+        ("truncated", app_go()[..40].to_vec()),
+        ("empty", Vec::new()),
+    ];
+    for (case, archive) in cases {
+        let f = fixture().await;
+        let deployment = f.queued_upload().await;
+
+        let refused = f.deployer.receive(&deployment, Body::from(archive)).await;
+
+        assert!(
+            matches!(refused, Err(UploadError::Invalid(_))),
+            "{case}: {refused:?}"
+        );
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Failed, "{case}");
+        assert_eq!(
+            stored.failure,
+            Some(DeploymentFailure::BuildFailed),
+            "{case}"
+        );
+        assert_eq!(f.sources(), Vec::<String>::new(), "{case}");
+        assert!(!f.dir.path().join("apps/evil").exists(), "{case}");
+        assert!(!f.dir.path().join("evil").exists(), "{case}");
+        // The app can be deleted again.
+        assert_eq!(f.db().take_queued_deployment(f.app.id).await.unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn an_empty_archive_is_an_empty_source() {
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    f.deployer
+        .receive(&deployment, Body::from(targz(&[])))
+        .await
+        .unwrap();
+    assert_eq!(f.sources(), [deployment.id.to_string()]);
+}
+
+#[tokio::test]
+async fn a_client_that_goes_away_interrupts_the_deployment() {
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    let archive = app_go();
+    let cut = body(
+        vec![
+            Ok(Frame::data(Bytes::copy_from_slice(&archive[..100]))),
+            Err(io::Error::from(io::ErrorKind::ConnectionReset)),
+        ],
+        false,
+    );
+
+    let refused = f.deployer.receive(&deployment, cut).await;
+
+    assert!(matches!(refused, Err(UploadError::Gone)), "{refused:?}");
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::Interrupted));
+    assert_eq!(f.sources(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn an_app_the_helper_cannot_prepare_fails_before_reading() {
+    let f = fixture().await;
+    f.driver().failing.lock().unwrap().push("prepare");
+    let deployment = f.queued_upload().await;
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Unprepared(_))),
+        "{refused:?}"
+    );
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::HelperFailed));
+    assert!(!f.dir.path().join("apps/web/sources").exists());
+}
+
+#[tokio::test]
+async fn an_app_directory_the_helper_did_not_make_is_an_internal_failure() {
+    let f = fixture().await;
+    fs::remove_dir_all(f.dir.path().join("apps/web")).unwrap();
+    let deployment = f.queued_upload().await;
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Internal(_))),
+        "{refused:?}"
+    );
+    assert_eq!(
+        f.stored(&deployment).await.failure,
+        Some(DeploymentFailure::Interrupted)
+    );
+}
+
+#[tokio::test]
+async fn an_upload_no_longer_being_received_is_not_made_a_source() {
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    // Failed behind the receiver's back: recording it fails, and what was
+    // written goes.
+    f.db()
+        .fail_upload(&owner(), deployment.id, DeploymentFailure::Interrupted)
+        .await
+        .unwrap();
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Internal(_))),
+        "{refused:?}"
+    );
+    assert_eq!(f.sources(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_deployment_of_an_app_that_is_gone_is_an_internal_failure() {
+    let f = fixture().await;
+    let mut deployment = f.queued_upload().await;
+    deployment.app_id = AppId::generate();
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Internal(_))),
+        "{refused:?}"
+    );
+    assert_eq!(f.driver().calls(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn uploads_left_from_a_stop_are_failed_and_their_files_removed() {
+    let f = fixture().await;
+    let left = f.queued_upload().await;
+    let ready = f.queued_upload().await;
+    f.db().upload_received(ready.id).await.unwrap();
+    let web: AppName = "web".parse().unwrap();
+    f.deployer.layout.begin_source(&web, left.id).unwrap();
+    f.deployer.layout.begin_source(&web, ready.id).unwrap();
+    f.deployer.layout.finish_source(&web, ready.id).unwrap();
+    let stray = DeploymentId::generate();
+    f.deployer.layout.begin_source(&web, stray).unwrap();
+
+    f.deployer.fail_unreceived().await.unwrap();
+    assert_eq!(
+        f.stored(&left).await.failure,
+        Some(DeploymentFailure::Interrupted)
+    );
+    assert_eq!(f.stored(&ready).await.state, DeploymentState::Queued);
+    f.deployer.recover_sources(&web, f.app.id).await;
+
+    assert_eq!(f.sources(), [ready.id.to_string()]);
+}
+
+#[tokio::test]
+async fn an_upload_under_way_keeps_its_files_through_recovery() {
+    let f = fixture().await;
+    let under_way = f.queued_upload().await;
+    let web: AppName = "web".parse().unwrap();
+    f.deployer.layout.begin_source(&web, under_way.id).unwrap();
+
+    f.deployer.recover_sources(&web, f.app.id).await;
+
+    assert_eq!(f.sources(), [format!(".{}.part", under_way.id)]);
+}
+
+#[tokio::test]
+async fn at_most_two_uploads_at_once_and_none_without_an_engine() {
+    let f = fixture().await;
+    let deploys = Arc::new(f.deployer).handle();
+    let first = deploys.upload_slot().unwrap();
+    let _second = deploys.upload_slot().unwrap();
+    assert!(matches!(deploys.upload_slot(), Err(UploadError::Busy)));
+    // Another handle shares nothing with this one: each engine has one.
+    drop(first);
+    let _third = deploys.upload_slot().unwrap();
+    assert!(matches!(deploys.upload_slot(), Err(UploadError::Busy)));
+    assert_eq!(MAX_UPLOADS, 2);
+
+    assert!(matches!(
+        Deploys::detached().upload_slot(),
+        Err(UploadError::Busy)
+    ));
+}
+
+#[tokio::test]
+async fn a_slot_receives_in_a_task_of_its_own_and_frees_itself() {
+    let f = fixture().await;
+    let deployment = f.queued_upload().await;
+    let database = f.db().clone();
+    let dir = f.dir;
+    let deploys = Arc::new(f.deployer).handle();
+
+    deploys
+        .upload_slot()
+        .unwrap()
+        .receive(deployment.clone(), Body::from(app_go()))
+        .await
+        .unwrap();
+    let refused = deploys
+        .upload_slot()
+        .unwrap()
+        .receive(deployment.clone(), Body::from(app_go()))
+        .await;
+
+    // Received once; the second try finds the source there, and leaves
+    // it, and nothing else.
+    assert!(
+        matches!(refused, Err(UploadError::Internal(_))),
+        "{refused:?}"
+    );
+    let stored = database.deployment(deployment.id).await.unwrap().unwrap();
+    assert_eq!(stored.state, DeploymentState::Queued);
+    let sources = dir.path().join("apps/web/sources");
+    assert!(
+        sources
+            .join(deployment.id.to_string())
+            .join("app/go.mod")
+            .is_file()
+    );
+    assert_eq!(fs::read_dir(&sources).unwrap().count(), 1);
+    let _ = deploys.upload_slot().unwrap();
+    let _ = deploys.upload_slot().unwrap();
+    drop(dir);
+}
+
+#[tokio::test]
+async fn pumping_stops_at_the_byte_limit() {
+    let (sender, mut receiver) = mpsc::channel(16);
+    let until = Instant::now() + UPLOAD_TIMEOUT;
+
+    let at = pump(chunked(&[7; 10], 5), sender, until, 10).await;
+    assert!(at.is_ok(), "{at:?}");
+    let (sender, _receiver2) = mpsc::channel(16);
+    let over = pump(chunked(&[7; 11], 5), sender, until, 10).await;
+    assert!(matches!(over, Err(UploadError::TooLarge)), "{over:?}");
+
+    let mut got = Vec::new();
+    while let Some(chunk) = receiver.recv().await {
+        got.extend_from_slice(&chunk);
+    }
+    assert_eq!(got, [7; 10]);
+}
+
+#[tokio::test]
+async fn pumping_ends_quietly_once_the_extraction_stops_taking() {
+    let (sender, receiver) = mpsc::channel(1);
+    drop(receiver);
+    let until = Instant::now() + UPLOAD_TIMEOUT;
+    let stopped = pump(chunked(&[1; 64], 8), sender, until, 1024).await;
+    assert!(stopped.is_ok(), "{stopped:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_that_sends_nothing_for_a_minute_stalls() {
+    let (sender, _receiver) = mpsc::channel(16);
+    let start = Instant::now();
+    let silent = body(vec![Ok(Frame::data(Bytes::from_static(b"x")))], true);
+
+    let stalled = pump(silent, sender, start + UPLOAD_TIMEOUT, 1024).await;
+
+    assert!(matches!(stalled, Err(UploadError::Stalled)), "{stalled:?}");
+    assert_eq!(start.elapsed(), UPLOAD_IDLE);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_body_slower_than_the_whole_deadline_stalls_at_it() {
+    let (sender, _receiver) = mpsc::channel(16);
+    let start = Instant::now();
+    let until = start + Duration::from_secs(10);
+
+    let stalled = pump(body(Vec::new(), true), sender, until, 1024).await;
+
+    assert!(matches!(stalled, Err(UploadError::Stalled)), "{stalled:?}");
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_extraction_that_takes_nothing_until_the_deadline_stalls() {
+    // A full channel nobody reads.
+    let (sender, _receiver) = mpsc::channel(1);
+    let start = Instant::now();
+    let until = start + Duration::from_secs(10);
+
+    let stalled = pump(chunked(&[1; 4], 1), sender, until, 1024).await;
+
+    assert!(matches!(stalled, Err(UploadError::Stalled)), "{stalled:?}");
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+#[test]
+fn chunks_read_across_their_edges_and_end_with_the_sender() {
+    let (sender, receiver) = mpsc::channel(4);
+    sender.try_send(Bytes::from_static(b"abc")).unwrap();
+    sender.try_send(Bytes::new()).unwrap();
+    sender.try_send(Bytes::from_static(b"de")).unwrap();
+    drop(sender);
+    let mut chunks = Chunks::new(receiver);
+    let mut buf = [0; 2];
+    let mut read = Vec::new();
+    loop {
+        let n = io::Read::read(&mut chunks, &mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        read.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(read, b"abcde");
+}
+
+#[test]
+fn errors_say_what_went_wrong_and_how_the_deployment_fails() {
+    use std::error::Error as _;
+
+    let cases = [
+        (
+            UploadError::Busy,
+            "no upload can be received now",
+            DeploymentFailure::Interrupted,
+            false,
+        ),
+        (
+            UploadError::TooLarge,
+            "the upload is too large",
+            DeploymentFailure::BuildFailed,
+            false,
+        ),
+        (
+            UploadError::Invalid(rakitra_build::ArchiveError::BadPath),
+            "the archive is not valid",
+            DeploymentFailure::BuildFailed,
+            true,
+        ),
+        (
+            UploadError::Stalled,
+            "the upload stalled or took too long",
+            DeploymentFailure::Interrupted,
+            false,
+        ),
+        (
+            UploadError::Gone,
+            "the client went away",
+            DeploymentFailure::Interrupted,
+            false,
+        ),
+        (
+            UploadError::Unprepared(anyhow::anyhow!("x")),
+            "the app could not be prepared",
+            DeploymentFailure::HelperFailed,
+            true,
+        ),
+        (
+            UploadError::Internal(anyhow::anyhow!("x")),
+            "receiving the upload failed",
+            DeploymentFailure::Interrupted,
+            true,
+        ),
+    ];
+    for (error, text, failure, has_source) in cases {
+        assert_eq!(error.to_string(), text);
+        assert_eq!(error.failure(), failure, "{text}");
+        assert_eq!(error.source().is_some(), has_source, "{text}");
+    }
+}
+
+#[test]
+fn limits_found_while_extracting_are_too_large_and_the_rest_invalid() {
+    use rakitra_build::ArchiveError;
+
+    for error in [
+        ArchiveError::TooLarge { limit: 1 },
+        ArchiveError::TooManyEntries { limit: 1 },
+        ArchiveError::MetaTooLarge,
+    ] {
+        assert!(matches!(UploadError::from(error), UploadError::TooLarge));
+    }
+    for error in [
+        ArchiveError::BadPath,
+        ArchiveError::ThroughSymlink,
+        ArchiveError::SymlinkRefused,
+        ArchiveError::SymlinkOutside,
+        ArchiveError::Unsupported("hard link"),
+        ArchiveError::Read(io::Error::other("x")),
+        ArchiveError::Write(io::Error::other("x")),
+    ] {
+        assert!(matches!(UploadError::from(error), UploadError::Invalid(_)));
+    }
+}
+
+#[test]
+fn the_limits_are_fixed() {
+    assert_eq!(UPLOAD_TIMEOUT, Duration::from_mins(15));
+    assert_eq!(UPLOAD_IDLE, Duration::from_secs(60));
+    assert_eq!(UPLOAD_LEASE, Duration::from_secs(15 * 60 + 30));
+    assert_eq!(SOURCE_LIMITS.max_bytes, 2 << 30);
+    assert_eq!(SOURCE_LIMITS.max_entries, 200_000);
+    assert_eq!(SOURCE_LIMITS.strip, 0);
+    assert_eq!(SOURCE_LIMITS.symlinks, rakitra_build::Symlinks::Inside);
+}
