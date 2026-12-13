@@ -16,6 +16,7 @@ hyper.workspace = true
 hyper-util.workspace = true
 rakitra-api.workspace = true
 rakitra-auth.workspace = true
+rakitra-build.workspace = true
 rakitra-core.workspace = true
 rakitra-crypto.workspace = true
 rakitra-db.workspace = true

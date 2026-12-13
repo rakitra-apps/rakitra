@@ -1,5 +1,6 @@
 //! The deploy engine (ADR 0011): works through each app's queue, one
-//! deployment at a time, and recovers from a deployment cut short.
+//! deployment at a time, builds what it is given (ADR 0012), and recovers
+//! from a deployment cut short.
 //!
 //! The database decides; disk and systemd follow it. Everything before the
 //! switch to live fails cleanly when it goes wrong, and everything after it
@@ -11,12 +12,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use rakitra_core::{AppName, AppPort, ReleaseId};
+use rakitra_build::{Arch, CURL, CopyLimits, Curl, Toolchain, Toolchains};
+use rakitra_core::{AppId, AppName, AppPort, DeploymentId, ReleaseId};
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentState, Failed,
-    InstanceRole, StartProgram, WentLive,
+    InstanceRole, StartCommand, StartProgram, WentLive,
 };
-use rakitra_ipc::helper::{Program, UnitSpec};
+use rakitra_ipc::helper::{
+    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, HelperFailure, Program, UnitSpec,
+};
 use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
 use tokio::sync::Notify;
 use tracing::{info, warn};
@@ -43,6 +47,21 @@ const CLEANUP_RETRY: Duration = Duration::from_secs(60);
 /// How often recording a failure is tried before the app's queue is left
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
+
+/// How long one toolchain download may take.
+const TOOLCHAIN_DOWNLOAD: Duration = Duration::from_mins(10);
+
+/// How often a build the helper is busy for asks again. The helper is
+/// busy for a build `rakitrad` left when it stopped, or for removing an
+/// app's data, and is free again within [`BUILD_ANSWER_TIMEOUT`].
+const BUILD_SLOT_POLL: Duration = Duration::from_secs(15);
+
+/// How much of a build is copied into a release: `node_modules` included.
+const RELEASE_LIMITS: CopyLimits = CopyLimits {
+    // 2 GiB.
+    max_bytes: 2_147_483_648,
+    max_entries: 200_000,
+};
 
 /// A step that failed, with what the log says about it.
 type Failure = (DeploymentFailure, String);
@@ -104,6 +123,14 @@ impl Driver {
             Self::Native(driver) => driver.remove_app(app).await,
             #[cfg(test)]
             Self::Fake(driver) => driver.remove_app(app).await,
+        }
+    }
+
+    async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.build(spec).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.build(spec).await,
         }
     }
 
@@ -169,6 +196,9 @@ pub(crate) struct Deployer {
     database: Database,
     driver: Driver,
     layout: Layout,
+    /// The pinned toolchains, or `None` on an architecture none is pinned
+    /// for.
+    toolchains: Option<Toolchains>,
     actor: Actor,
     wake: Arc<Notify>,
     patience: Duration,
@@ -190,10 +220,14 @@ where
 impl Deployer {
     /// An engine that records its changes as `rakitrad` from `deploy`.
     pub(crate) fn new(database: Database, driver: Driver, layout: Layout) -> anyhow::Result<Self> {
+        let curl = Curl::new(CURL, TOOLCHAIN_DOWNLOAD);
+        let toolchains =
+            Arch::current().map(|arch| Toolchains::new(layout.toolchains.clone(), arch, curl));
         Ok(Self {
             database,
             driver,
             layout,
+            toolchains,
             actor: Actor::new("rakitrad", "deploy")?,
             wake: Arc::new(Notify::new()),
             patience: PATIENCE,
@@ -318,11 +352,15 @@ impl Deployer {
     async fn run(&self, deployment: &Deployment) {
         info!(deployment = %deployment.id, "deploying");
         let outcome = match deployment.state {
+            DeploymentState::Building => match self.build(deployment).await {
+                Ok(built) => self.start(&built).await,
+                Err(failure) => Err(failure),
+            },
             DeploymentState::Starting => self.start(deployment).await,
-            // Building joins in step 3.4.
-            _ => Err((
-                DeploymentFailure::BuildFailed,
-                "nothing builds releases yet".to_owned(),
+            // Taking a queued deployment gives one of the two above.
+            state => Err((
+                DeploymentFailure::StartFailed,
+                format!("a deployment that is {state:?} is not at work"),
             )),
         };
         match outcome {
@@ -332,6 +370,120 @@ impl Deployer {
             }
             Err(failure) => self.fail(deployment, failure).await,
         }
+    }
+
+    /// Builds a deployment's source into a new release and records it; the
+    /// deployment, now starting. The source goes whatever happens.
+    async fn build(&self, deployment: &Deployment) -> Result<Deployment, Failure> {
+        let app = match self.database.app(deployment.app_id).await {
+            Ok(Some(app)) => app,
+            Ok(None) => return Err(build_failed("reading the app", &"it is gone")),
+            Err(error) => return Err(build_failed("reading the app", &error)),
+        };
+        let built = self.build_source(&app, deployment.id).await;
+        self.remove_source(&app.name, deployment.id).await;
+        let release = built?;
+        let start = release.1;
+        match self
+            .database
+            .release_built(&self.actor, deployment.id, release.0, &start)
+            .await
+        {
+            Ok((starting, _)) => Ok(starting),
+            Err(error) => {
+                self.remove_releases(&app.name, vec![release.0]).await;
+                Err(build_failed("recording the release", &error))
+            }
+        }
+    }
+
+    /// Detects the project in the source, installs its toolchain, has the
+    /// helper build it, and copies the build into a new release: its id
+    /// and how to start it.
+    async fn build_source(
+        &self,
+        app: &App,
+        deployment: DeploymentId,
+    ) -> Result<(ReleaseId, StartCommand), Failure> {
+        let name = app.name.clone();
+        let plan = on_disk(&self.layout, move |layout| {
+            if !layout.has_source(&name, deployment)? {
+                anyhow::bail!("the deployment has no source directory");
+            }
+            Ok(rakitra_build::detect(&layout.source(&name, deployment)))
+        })
+        .await
+        .map_err(|e| build_failed("reading the source", &format!("{e:#}")))?
+        .map_err(|e| {
+            build_failed(
+                "detecting the project",
+                &format!("{:#}", anyhow::Error::new(e)),
+            )
+        })?;
+        let Some(start) = plan.start else {
+            return Err(build_failed(
+                "detecting the project",
+                &"static sites are served by rakitra-proxy, which comes in M5",
+            ));
+        };
+        let start = start_command(start).map_err(|e| build_failed("planning the start", &e))?;
+        let Some(toolchain) = plan.toolchain else {
+            return Err(build_failed(
+                "detecting the project",
+                &"it needs no toolchain",
+            ));
+        };
+        let toolchains = self.toolchains.as_ref().ok_or_else(|| {
+            build_failed(
+                "installing the toolchain",
+                &"none is pinned for this server's architecture",
+            )
+        })?;
+        info!(
+            app = %app.name,
+            toolchain = %toolchain.dir_name(),
+            "making sure the toolchain is installed"
+        );
+        toolchains.ensure(toolchain).await.map_err(|e| {
+            build_failed(
+                "installing the toolchain",
+                &format!("{:#}", anyhow::Error::new(e)),
+            )
+        })?;
+        let spec = build_spec(&app.name, deployment, toolchain, &plan.steps)
+            .map_err(|e| build_failed("planning the build", &e))?;
+        self.driver
+            .prepare_app(&app.name)
+            .await
+            .map_err(|e| helper_failed("preparing the app's user", &e))?;
+        info!(app = %app.name, %deployment, "building");
+        self.build_when_free(&spec)
+            .await
+            .map_err(|error| match error {
+                RuntimeError::Refused(HelperFailure::BuildFailed) => build_failed(
+                    "building",
+                    &"a build step failed; its log is in the journal",
+                ),
+                error => helper_failed("building", &error),
+            })?;
+        let release = ReleaseId::generate();
+        let name = app.name.clone();
+        on_disk(&self.layout, move |layout| {
+            layout.copy_build(&name, release, &RELEASE_LIMITS)
+        })
+        .await
+        .map_err(|e| build_failed("copying the build", &format!("{e:#}")))?;
+        Ok((release, start))
+    }
+
+    /// Removes a deployment's source, logging a failure; recovery removes
+    /// it otherwise.
+    async fn remove_source(&self, app: &AppName, deployment: DeploymentId) {
+        let name = app.clone();
+        log_failure(
+            &format!("removing the source of {deployment}"),
+            on_disk(&self.layout, move |l| l.remove_source(&name, deployment)).await,
+        );
     }
 
     /// Starts the next instance and switches to it.
@@ -602,6 +754,58 @@ impl Deployer {
         self.recover_directories(&apps).await;
     }
 
+    /// Has the helper build `spec`, asking again while it is busy with
+    /// another build, for as long as a build may take.
+    async fn build_when_free(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
+        let asked = tokio::time::Instant::now();
+        let busy = |built: &Result<(), RuntimeError>| {
+            matches!(built, Err(RuntimeError::Refused(HelperFailure::InUse)))
+        };
+        let mut built = self.driver.build(spec).await;
+        if !busy(&built) {
+            return built;
+        }
+        info!(app = %spec.app, "the helper is busy with another build; waiting");
+        while busy(&built) && asked.elapsed() < BUILD_ANSWER_TIMEOUT {
+            tokio::time::sleep(BUILD_SLOT_POLL).await;
+            built = self.driver.build(spec).await;
+        }
+        built
+    }
+
+    /// Removes the sources of an app that no queued deployment builds.
+    ///
+    /// The queue is read after the sources are listed: a deployment is
+    /// queued before its source is written, and nothing is taken from the
+    /// queue during recovery, so a source listed here whose deployment is
+    /// not queued then is never built.
+    async fn recover_sources(&self, name: &AppName, app_id: AppId) {
+        let app = name.clone();
+        let sources = match on_disk(&self.layout, move |layout| layout.sources(&app)).await {
+            Ok(sources) => sources,
+            Err(error) => {
+                log_failure("listing sources", Err::<(), _>(error));
+                return;
+            }
+        };
+        let queued: BTreeSet<DeploymentId> =
+            match self.database.deployments_in(DeploymentState::Queued).await {
+                Ok(queued) => queued
+                    .into_iter()
+                    .filter(|d| d.app_id == app_id)
+                    .map(|d| d.id)
+                    .collect(),
+                Err(error) => {
+                    warn!(app = %name, %error, "reading the deployment queue failed; sources stay");
+                    return;
+                }
+            };
+        for deployment in sources.into_iter().filter(|id| !queued.contains(id)) {
+            info!(app = %name, %deployment, "removing a source no queued deployment builds");
+            self.remove_source(name, deployment).await;
+        }
+    }
+
     /// Each app the database knows, by name, with its instances' ports and
     /// its live release.
     async fn known_apps(&self) -> anyhow::Result<BTreeMap<AppName, Known>> {
@@ -679,6 +883,7 @@ impl Deployer {
             if let Some(live) = known.live {
                 self.point_current(&name, live).await;
             }
+            self.recover_sources(&name, known.app.id).await;
             match self.stray_releases(&name, known).await {
                 Ok(strays) => self.remove_releases(&name, strays).await,
                 Err(error) => {
@@ -726,6 +931,62 @@ impl Known {
             live: None,
         }
     }
+}
+
+/// A failed build step, with what failed and why.
+fn build_failed(what: &str, error: &dyn std::fmt::Display) -> Failure {
+    (DeploymentFailure::BuildFailed, format!("{what}: {error}"))
+}
+
+/// A helper request that failed, with what failed and why.
+fn helper_failed(what: &str, error: &dyn std::fmt::Display) -> Failure {
+    (DeploymentFailure::HelperFailed, format!("{what}: {error}"))
+}
+
+/// How the database keeps a detected start.
+fn start_command(start: rakitra_build::Start) -> Result<StartCommand, &'static str> {
+    let program = match start.program {
+        rakitra_build::Program::Release(path) => StartProgram::Release(path),
+        rakitra_build::Program::Toolchain(path) => StartProgram::Toolchain(path),
+        _ => return Err("this version cannot start such a program"),
+    };
+    Ok(StartCommand {
+        program,
+        args: start.args,
+    })
+}
+
+/// The helper's build request for a detected plan.
+fn build_spec(
+    app: &AppName,
+    deployment: DeploymentId,
+    toolchain: Toolchain,
+    steps: &[rakitra_build::Step],
+) -> Result<BuildSpec, String> {
+    let steps = steps
+        .iter()
+        .map(|step| match step {
+            rakitra_build::Step::NpmCi => Ok(BuildStep::NpmCi),
+            rakitra_build::Step::NpmRunBuild => Ok(BuildStep::NpmRunBuild),
+            rakitra_build::Step::GoBuild { package } => Ok(BuildStep::GoBuild {
+                package: package
+                    .as_ref()
+                    .map(|package| package.as_str().parse())
+                    .transpose()
+                    .map_err(|e| format!("the Go package: {e}"))?,
+            }),
+            _ => Err("this version cannot run such a step".to_owned()),
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok(BuildSpec {
+        app: app.clone(),
+        deployment,
+        toolchain: toolchain
+            .dir_name()
+            .parse()
+            .map_err(|e| format!("the toolchain: {e}"))?,
+        steps: steps.try_into().map_err(|e| format!("the steps: {e}"))?,
+    })
 }
 
 /// The unit spec of an instance of `app` on `port` running `release`.

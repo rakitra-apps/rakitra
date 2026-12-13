@@ -1,18 +1,22 @@
 //! Where releases, `current` links, units and staged env files are
 //! (ADR 0010, ADR 0011).
 //!
-//! `rakitrad` owns the apps directory: it removes release directories and
-//! swaps `current` itself. Units belong to root, so it only reads their
-//! names; changing them goes through the helper.
+//! `rakitrad` owns the apps directory: it copies builds into releases,
+//! removes release and source directories, and swaps `current` itself.
+//! Units and build directories belong to others, so it only reads them;
+//! changing them goes through the helper.
 
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::ErrorKind;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::io::{self, ErrorKind};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result};
-use rakitra_core::{AppName, AppPort, ReleaseId};
+use rakitra_build::{CopyLimits, TOOLCHAINS_DIR, copy_release};
+use rakitra_core::{AppName, AppPort, DeploymentId, ReleaseId};
 use rakitra_ipc::helper::unit_prefix;
 
 /// Where apps live unless a test says otherwise.
@@ -20,6 +24,13 @@ pub(crate) const APPS_DIR: &str = "/srv/rakitra/apps";
 
 /// Where the helper writes units.
 pub(crate) const UNITS_DIR: &str = "/etc/systemd/system";
+
+/// Where systemd keeps each app's build directory (ADR 0012).
+pub(crate) const BUILD_CACHE_DIR: &str = "/var/cache/rakitra-build";
+
+/// The mode of the directories `rakitrad` makes for an app: its user reads
+/// and runs what is inside.
+const APP_DIR_MODE: u32 = 0o755;
 
 /// The places the deploy engine works with.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +41,10 @@ pub(crate) struct Layout {
     pub(crate) units: PathBuf,
     /// Where env files are staged for the helper to install.
     pub(crate) env_staging: PathBuf,
+    /// Installed toolchains, `<name>@<x.y.z>`.
+    pub(crate) toolchains: PathBuf,
+    /// `<cache>/<app>/work`: the build the helper ran last.
+    pub(crate) build_cache: PathBuf,
 }
 
 /// Numbers the temporary links of [`Layout::point_current`].
@@ -42,6 +57,8 @@ impl Layout {
             apps: PathBuf::from(APPS_DIR),
             units: PathBuf::from(UNITS_DIR),
             env_staging: data_dir.join("env-staging"),
+            toolchains: PathBuf::from(TOOLCHAINS_DIR),
+            build_cache: PathBuf::from(BUILD_CACHE_DIR),
         }
     }
 
@@ -68,6 +85,59 @@ impl Layout {
     pub(crate) fn remove_release(&self, app: &AppName, release: ReleaseId) -> Result<()> {
         let path = self.app(app).join("releases").join(release.to_string());
         remove_tree(&path)
+    }
+
+    /// The source a deployment builds: `<app>/sources/<deployment>`.
+    pub(crate) fn source(&self, app: &AppName, deployment: DeploymentId) -> PathBuf {
+        self.app(app).join("sources").join(deployment.to_string())
+    }
+
+    /// Whether a deployment's source is a directory, not a link to one.
+    pub(crate) fn has_source(&self, app: &AppName, deployment: DeploymentId) -> Result<bool> {
+        let path = self.source(app, deployment);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) => Ok(meta.file_type().is_dir()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Removes a deployment's source, if it is there.
+    pub(crate) fn remove_source(&self, app: &AppName, deployment: DeploymentId) -> Result<()> {
+        remove_tree(&self.source(app, deployment))
+    }
+
+    /// The deployments an app has a source for; other entries are skipped.
+    pub(crate) fn sources(&self, app: &AppName) -> Result<Vec<DeploymentId>> {
+        Ok(names(&self.app(app).join("sources"))?
+            .into_iter()
+            .filter_map(|name| name.parse().ok())
+            .collect())
+    }
+
+    /// Copies the app's last build into the new release directory. A copy
+    /// that fails leaves no release directory behind.
+    pub(crate) fn copy_build(
+        &self,
+        app: &AppName,
+        release: ReleaseId,
+        limits: &CopyLimits,
+    ) -> Result<()> {
+        let releases = self.app(app).join("releases");
+        make_app_dir(&self.app(app))?;
+        make_app_dir(&releases)?;
+        let to = releases.join(release.to_string());
+        // Only a directory this copy makes may be removed when it fails.
+        if !matches!(fs::symlink_metadata(&to), Err(error) if error.kind() == ErrorKind::NotFound) {
+            anyhow::bail!("release {release} is already there");
+        }
+        let from = self.build_cache.join(app.as_str()).join("work");
+        copy_release(&from, &to, limits).map(drop).map_err(|error| {
+            // Whatever made it across goes; it is removed again by
+            // recovery as a stray release when this fails too.
+            let _ = remove_tree(&to);
+            anyhow::Error::new(error).context("copying the build into the release")
+        })
     }
 
     /// Removes an app's whole directory, if it is there.
@@ -131,6 +201,30 @@ impl Layout {
     }
 }
 
+/// Makes `path` a directory with [`APP_DIR_MODE`], whatever the umask, or
+/// leaves the directory there. A link there is refused.
+fn make_app_dir(path: &Path) -> Result<()> {
+    open_app_dir(path).with_context(|| format!("making {} a directory", path.display()))
+}
+
+/// The work of [`make_app_dir`]. The mode is set through the directory
+/// opened, and only when that is the directory seen without following a
+/// link: a directory made before, or under a tighter umask, opens up too.
+fn open_app_dir(path: &Path) -> io::Result<()> {
+    if let Err(error) = DirBuilder::new().mode(APP_DIR_MODE).create(path)
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        return Err(error);
+    }
+    let seen = fs::symlink_metadata(path)?;
+    let dir = fs::File::open(path)?;
+    let opened = dir.metadata()?;
+    if !seen.file_type().is_dir() || (seen.dev(), seen.ino()) != (opened.dev(), opened.ino()) {
+        return Err(io::Error::from(ErrorKind::NotADirectory));
+    }
+    dir.set_permissions(fs::Permissions::from_mode(APP_DIR_MODE))
+}
+
 /// The app and port a unit's file name holds, if it is one of Rakitra's.
 fn unit(name: &str) -> Option<(AppName, AppPort)> {
     let rest = name.strip_prefix("rakitra-")?.strip_suffix(".service")?;
@@ -171,8 +265,6 @@ fn remove_tree(path: &Path) -> Result<()> {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use super::*;
 
     fn layout(root: &Path) -> Layout {
@@ -180,6 +272,8 @@ mod tests {
             apps: root.join("apps"),
             units: root.join("units"),
             env_staging: root.join("staging"),
+            toolchains: root.join("toolchains"),
+            build_cache: root.join("cache"),
         }
     }
 
@@ -196,6 +290,8 @@ mod tests {
             layout.env_staging,
             Path::new("/var/lib/rakitra/env-staging")
         );
+        assert_eq!(layout.toolchains, Path::new("/srv/rakitra/toolchains"));
+        assert_eq!(layout.build_cache, Path::new("/var/cache/rakitra-build"));
     }
 
     #[test]
@@ -248,6 +344,166 @@ mod tests {
         remove_tree(&layout.app(&web())).unwrap();
         assert_eq!(layout.apps().unwrap(), []);
         assert_eq!(layout.releases(&web()).unwrap(), []);
+    }
+
+    const LIMITS: CopyLimits = CopyLimits {
+        max_bytes: 1024,
+        max_entries: 16,
+    };
+
+    fn mode(path: &Path) -> u32 {
+        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn a_source_is_a_directory_named_by_its_deployment() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let (kept, other) = (DeploymentId::generate(), DeploymentId::generate());
+        assert!(!layout.has_source(&web(), kept).unwrap());
+        assert_eq!(layout.sources(&web()).unwrap(), []);
+        let source = layout.source(&web(), kept);
+        assert_eq!(
+            source,
+            dir.path().join("apps/web/sources").join(kept.to_string())
+        );
+        fs::create_dir_all(source.join("src")).unwrap();
+        fs::create_dir_all(layout.app(&web()).join("sources/not-an-id")).unwrap();
+        // A link to a directory is not a source.
+        std::os::unix::fs::symlink(&source, layout.source(&web(), other)).unwrap();
+
+        assert!(layout.has_source(&web(), kept).unwrap());
+        assert!(!layout.has_source(&web(), other).unwrap());
+        let mut both = vec![kept, other];
+        both.sort();
+        let mut listed = layout.sources(&web()).unwrap();
+        listed.sort();
+        assert_eq!(listed, both);
+        layout.remove_source(&web(), other).unwrap();
+        layout.remove_source(&web(), kept).unwrap();
+        layout.remove_source(&web(), kept).unwrap();
+        assert_eq!(layout.sources(&web()).unwrap(), []);
+        assert!(source.parent().unwrap().join("not-an-id").is_dir());
+    }
+
+    #[test]
+    fn a_source_that_cannot_be_read_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::write(dir.path().join("apps"), "").unwrap();
+        assert!(layout.has_source(&web(), DeploymentId::generate()).is_err());
+    }
+
+    #[test]
+    fn a_build_is_copied_into_a_new_release_others_can_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::create_dir(&layout.apps).unwrap();
+        // An app directory made earlier under a tight umask opens up.
+        fs::create_dir(layout.app(&web())).unwrap();
+        fs::set_permissions(layout.app(&web()), fs::Permissions::from_mode(0o700)).unwrap();
+        let work = layout.build_cache.join("web/work");
+        fs::create_dir_all(work.join("lib")).unwrap();
+        fs::write(work.join("lib/app.js"), "ok").unwrap();
+        let release = ReleaseId::generate();
+
+        layout.copy_build(&web(), release, &LIMITS).unwrap();
+
+        let copied = layout
+            .app(&web())
+            .join("releases")
+            .join(release.to_string());
+        assert_eq!(fs::read_to_string(copied.join("lib/app.js")).unwrap(), "ok");
+        assert_eq!(mode(&layout.app(&web())), 0o755);
+        assert_eq!(mode(&layout.app(&web()).join("releases")), 0o755);
+        // The same release twice is refused, and the first copy stays.
+        assert!(layout.copy_build(&web(), release, &LIMITS).is_err());
+        assert_eq!(layout.releases(&web()).unwrap(), [release]);
+    }
+
+    #[test]
+    fn a_build_that_cannot_be_copied_leaves_no_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::create_dir(&layout.apps).unwrap();
+        let release = ReleaseId::generate();
+        // No build at all.
+        assert!(layout.copy_build(&web(), release, &LIMITS).is_err());
+        // A build over the limits, cut short after some was copied.
+        let work = layout.build_cache.join("web/work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("big"), vec![0_u8; 2048]).unwrap();
+        let error = layout.copy_build(&web(), release, &LIMITS).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("more than 1024 bytes"),
+            "{error:#}"
+        );
+        assert_eq!(layout.releases(&web()).unwrap(), []);
+        assert!(
+            !layout
+                .app(&web())
+                .join("releases")
+                .join(release.to_string())
+                .exists()
+        );
+    }
+
+    #[test]
+    fn app_directories_are_never_made_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::create_dir_all(layout.build_cache.join("web/work")).unwrap();
+        fs::create_dir_all(&layout.apps).unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, layout.app(&web())).unwrap();
+
+        assert!(
+            layout
+                .copy_build(&web(), ReleaseId::generate(), &LIMITS)
+                .is_err()
+        );
+        assert_eq!(names(&elsewhere).unwrap(), Vec::<String>::new());
+        fs::remove_file(layout.app(&web())).unwrap();
+        fs::create_dir(layout.app(&web())).unwrap();
+        fs::write(layout.app(&web()).join("releases"), "").unwrap();
+        assert!(
+            layout
+                .copy_build(&web(), ReleaseId::generate(), &LIMITS)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_app_directory_is_only_made_in_a_place_that_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let error = layout
+            .copy_build(&web(), ReleaseId::generate(), &LIMITS)
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("making"), "{error:#}");
+        assert!(!layout.apps.exists());
+
+        let file = dir.path().join("file");
+        fs::write(&file, "").unwrap();
+        let error = make_app_dir(&file).unwrap_err();
+        assert_eq!(
+            error
+                .root_cause()
+                .downcast_ref::<io::Error>()
+                .map(io::Error::kind),
+            Some(ErrorKind::NotADirectory)
+        );
+        assert!(file.is_file());
+    }
+
+    #[test]
+    fn sources_and_releases_that_cannot_be_listed_are_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::write(dir.path().join("apps"), "").unwrap();
+        assert!(layout.sources(&web()).is_err());
+        assert!(layout.releases(&web()).is_err());
     }
 
     #[test]

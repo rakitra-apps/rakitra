@@ -3,14 +3,14 @@ use rakitra_ipc::helper::{HelperRequest, HelperResponse};
 use super::*;
 use crate::system::tests::{Fixture, app};
 
-const RELEASE: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
+const DEPLOYMENT: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
 const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service";
 const OURS: &str = "rk-web:x:998:998:rakitra app web:/nonexistent:/usr/sbin/nologin\n";
 
 fn spec(steps: Vec<BuildStep>) -> BuildSpec {
     BuildSpec {
         app: app(),
-        release: RELEASE.parse().unwrap(),
+        deployment: DEPLOYMENT.parse().unwrap(),
         toolchain: "node@24.24.0".parse().unwrap(),
         steps: steps.try_into().unwrap(),
     }
@@ -28,7 +28,7 @@ fn ready() -> Fixture {
     fixture.passwd(OURS);
     let paths = &fixture.system.paths;
     std::fs::create_dir(paths.toolchains.join("node@24.24.0")).unwrap();
-    std::fs::create_dir_all(paths.apps.join("web/sources").join(RELEASE)).unwrap();
+    std::fs::create_dir_all(paths.apps.join("web/sources").join(DEPLOYMENT)).unwrap();
     fixture
 }
 
@@ -69,7 +69,7 @@ async fn a_build_cleans_copies_and_runs_its_steps_as_the_app_user() {
     let source = paths
         .apps
         .join("web/sources")
-        .join(RELEASE)
+        .join(DEPLOYMENT)
         .display()
         .to_string();
     let npm = paths
@@ -152,7 +152,12 @@ async fn a_missing_toolchain_or_source_runs_nothing() {
     );
 
     let fixture = ready();
-    let source = fixture.system.paths.apps.join("web/sources").join(RELEASE);
+    let source = fixture
+        .system
+        .paths
+        .apps
+        .join("web/sources")
+        .join(DEPLOYMENT);
     std::fs::remove_dir(&source).unwrap();
     assert_eq!(
         build(&fixture, vec![BuildStep::NpmCi]).await,

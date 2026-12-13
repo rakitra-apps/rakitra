@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(limits.timeout(), Duration::from_secs(1950));
         let build = HelperRequest::RunBuild {
             spec: serde_json::from_str(&format!(
-                r#"{{"app":"web","release":"{RELEASE}","toolchain":"go@1.27.5","steps":["npm_ci"]}}"#
+                r#"{{"app":"web","deployment":"{RELEASE}","toolchain":"go@1.27.5","steps":["npm_ci"]}}"#
             ))
             .unwrap(),
         };

@@ -1,7 +1,7 @@
 //! The typed build request on `helper.sock` (ADR 0012).
 //!
 //! A build runs the app's own code, as the app's user, in a transient
-//! systemd unit the helper starts. `rakitrad` names the app, the release,
+//! systemd unit the helper starts. `rakitrad` names the app, the deployment,
 //! the toolchain and the steps; the helper turns each step into a fixed
 //! command line. Every value that reaches a command line is plain: no
 //! character a shell, systemd's `$VAR` expansion or its `%` specifiers
@@ -11,7 +11,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use rakitra_core::{AppName, ReleaseId};
+use rakitra_core::{AppName, DeploymentId};
 use serde::{Deserialize, Serialize};
 
 /// How long a whole build may run: every step together (ADR 0012).
@@ -29,8 +29,8 @@ const MAX_NAME_LEN: usize = 128;
 pub struct BuildSpec {
     /// The app, whose user runs the build.
     pub app: AppName,
-    /// The release being built, which names its source directory.
-    pub release: ReleaseId,
+    /// The deployment being built, which names its source directory.
+    pub deployment: DeploymentId,
     /// The toolchain the steps use.
     pub toolchain: ToolchainDir,
     /// The steps, in order: at least one, at most [`MAX_BUILD_STEPS`].
@@ -207,11 +207,11 @@ text_serde!(GoPackage, "a Go package such as cmd/server");
 mod tests {
     use super::*;
 
-    const RELEASE: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
+    const DEPLOYMENT: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
 
     fn json(steps: &str) -> String {
         format!(
-            r#"{{"app":"web","release":"{RELEASE}","toolchain":"node@24.24.0","steps":{steps}}}"#
+            r#"{{"app":"web","deployment":"{DEPLOYMENT}","toolchain":"node@24.24.0","steps":{steps}}}"#
         )
     }
 
@@ -219,7 +219,7 @@ mod tests {
     fn a_build_spec_has_the_documented_json_form() {
         let spec = BuildSpec {
             app: "web".parse().unwrap(),
-            release: RELEASE.parse().unwrap(),
+            deployment: DEPLOYMENT.parse().unwrap(),
             toolchain: "node@24.24.0".parse().unwrap(),
             steps: vec![
                 BuildStep::NpmCi,
@@ -278,7 +278,7 @@ mod tests {
             good.replace("node@24.24.0", "../node@1.2.3"),
             good.replace("node@24.24.0", "node@1234567890.1.1"),
             good.replace(r#""app":"web""#, r#""app":"Web""#),
-            good.replace(RELEASE, "latest"),
+            good.replace(DEPLOYMENT, "latest"),
             good.replace(r#""steps""#, r#""user":"root","steps""#),
             good.replace(r#"[{"go_build"#, r#"[{"shell":"x"},{"go_build"#),
         ] {
