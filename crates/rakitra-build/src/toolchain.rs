@@ -142,9 +142,14 @@ impl Toolchain {
     /// The newest pinned Node release in `range`, written for Rakitra in
     /// `rakitra.toml`: `None` when it cannot be read or matches none, so
     /// that a mistake there shows instead of picking another version
-    /// (ADR 0013).
+    /// (ADR 0013). npm reads an empty range, or an empty alternative
+    /// between `||`, as "any version"; here that is refused, since it is
+    /// more likely a slip than a wish for the newest.
     #[must_use]
     pub fn node_in(range: &str) -> Option<Self> {
+        if range.split("||").any(|part| part.trim().is_empty()) {
+            return None;
+        }
         let range = NodeRange::parse(range)?;
         NODE.iter()
             .rev()

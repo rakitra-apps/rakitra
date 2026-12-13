@@ -504,7 +504,7 @@ fn a_binary_needs_start_and_an_executable_regular_file() {
     // node and npm belong to Node projects.
     assert_eq!(
         config_rule(plan(&[("rakitra.toml", &toml("start = \"node app.js\""))])),
-        "node and npm in start are only for a Node project"
+        "node and npm in start name the Node toolchain, only for a Node project; a program of that name goes in a directory, such as bin/node"
     );
 }
 
@@ -557,6 +557,12 @@ fn start_programs_outside_the_release_and_bad_arguments_are_refused() {
         "a start line may not have quotes or a backslash; write start as an array"
     );
     assert_eq!(rule("[]"), "start has a program and at most 64 arguments");
+    let long = format!(
+        "[\"app\", \"{}\", \"{}\"]",
+        "a".repeat(4096),
+        "a".repeat(4096)
+    );
+    assert_eq!(rule(&long), "start may be at most 8 KiB");
 }
 
 #[test]
@@ -569,6 +575,9 @@ fn rakitra_toml_sets_the_node_version_build_and_start() {
             ("package-lock.json", "{}"),
         ])
     };
+    // Alternatives with something on each side are read as npm reads them.
+    let plan = node("[node]\nversion = \"22 || 24\"\n").unwrap();
+    assert_eq!(plan.toolchain.unwrap().version().to_string(), "24.24.0");
     let plan = node("[node]\nversion = \"^22\"\nrun_build = false\n").unwrap();
     assert_eq!(plan.kind, ProjectKind::Node);
     assert_eq!(plan.toolchain.unwrap().version().to_string(), "22.24.0");
@@ -618,7 +627,16 @@ fn a_start_in_rakitra_toml_is_enough_for_node() {
 
 #[test]
 fn a_node_version_that_is_not_pinned_is_refused_naming_the_pinned() {
-    for version in ["^18", "latest", ">=27"] {
+    for version in [
+        "^18",
+        "latest",
+        ">=27",
+        "",
+        " ",
+        "22 ||",
+        "|| 22",
+        "22 || || 24",
+    ] {
         let toml = format!("[node]\nversion = \"{version}\"\n");
         let result = plan(&[
             ("rakitra.toml", &toml),
@@ -663,7 +681,7 @@ fn rakitra_toml_sets_the_go_package_and_start() {
 
     assert_eq!(
         config_rule(go("app.start = \"node x.js\"\n[go]\npackage = \"cmd/a\"")),
-        "node and npm in start are only for a Node project"
+        "node and npm in start name the Node toolchain, only for a Node project; a program of that name goes in a directory, such as bin/node"
     );
 }
 
@@ -679,6 +697,12 @@ fn a_go_package_a_command_line_would_read_is_refused() {
         ("[go]\npackage = \"cmd/\"", false),
         ("[go]\npackage = \"\"", false),
         ("[go]\npackage = \"with space\"", false),
+        ("[go]\npackage = \"...\"", false),
+        ("[go]\npackage = \"./...\"", false),
+        ("[go]\npackage = \"cmd/...\"", false),
+        ("[go]\npackage = \"cmd/.hidden\"", false),
+        ("[go]\npackage = \"cmd/-flag\"", false),
+        ("[go]\npackage = \"cmd/_x\"", false),
         (long.as_str(), false),
         (exact.as_str(), true),
         ("[go]\npackage = \"cmd/web-1.v2_x\"", true),
@@ -689,7 +713,8 @@ fn a_go_package_a_command_line_would_read_is_refused() {
         } else {
             assert_eq!(
                 config_rule(result),
-                "[go] package must be names of letters, digits and ._- separated by /",
+                "[go] package must be names of letters, digits and ._- separated by /, \
+                 each starting with a letter or digit",
                 "{toml}"
             );
         }

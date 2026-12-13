@@ -107,15 +107,15 @@ build = "auto"                        # auto (default) | node | go | binary | st
 start = "node dist/server.js"         # atau array: ["bin/server", "--mode", "prod"]
 
 [node]                                # hanya untuk tipe node
-version = "22"                        # rentang seperti engines.node; harus cocok dengan versi yang di-pin
+version = "22"                        # rentang seperti engines.node; harus cocok dengan versi yang di-pin, tidak boleh kosong
 run_build = true                      # npm run build; default: bila ada script build
 
 [go]                                  # hanya untuk tipe go
-package = "cmd/api"                   # package main
+package = "cmd/api"                   # package main; setiap nama diawali huruf atau angka
 ```
 
 - Semua tabel dan key opsional; file kosong sama dengan tanpa file.
-- `start` tanpa shell: string dipecah di spasi (kutip dan backslash ditolak; pakai array untuk argumen berspasi), program `node`/`npm` adalah milik toolchain Node, program lain adalah path di dalam rilis. Paling banyak 64 argumen.
+- `start` tanpa shell: string dipecah di spasi (kutip dan backslash ditolak; pakai array untuk argumen berspasi), program `node`/`npm` adalah milik toolchain Node, program lain adalah path di dalam rilis (program rilis bernama `node` ditaruh di direktori, mis. `bin/node`). Paling banyak 64 argumen dan 8 KiB.
 - Tipe `binary` hanya lewat file ini: sumber berisi program jadi yang disalin ke rilis tanpa build, dan `start` wajib menunjuk file eksekusi biasa di sumber.
 
 File ini di-parse dengan `deny_unknown_fields`: key yang salah ketik menghasilkan error yang menunjuk baris dan kolomnya, bukan diabaikan diam-diam. Key lain dari rancangan awal (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) ditambahkan lewat amandemen ADR 0013 di milestone fiturnya; sampai saat itu key tersebut ditolak.

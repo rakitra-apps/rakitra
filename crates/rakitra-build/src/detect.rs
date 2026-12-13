@@ -261,6 +261,7 @@ fn config_error(error: ConfigError) -> DetectError {
         ConfigError::StartLength => {
             DetectError::Config("start has a program and at most 64 arguments")
         }
+        ConfigError::StartTooLong => DetectError::Config("start may be at most 8 KiB"),
     }
 }
 
@@ -277,7 +278,7 @@ fn start_from(words: &[&str], node: Option<Toolchain>) -> Result<Start, DetectEr
         ("npm", Some(node)) => Program::Toolchain(node.file("bin/npm")),
         ("node" | "npm", None) => {
             return Err(DetectError::Config(
-                "node and npm in start are only for a Node project",
+                "node and npm in start name the Node toolchain, only for a Node project; a program of that name goes in a directory, such as bin/node",
             ));
         }
         (path, _) => Program::Release(path.parse().map_err(|_| {
@@ -441,10 +442,10 @@ fn go_package(package: &str) -> Result<Option<ReleasePath>, DetectError> {
     let plain = package.len() <= 128
         && package
             .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != ".." && plain_name(part));
+            .all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()) && plain_name(part));
     if !plain {
         return Err(DetectError::Config(
-            "[go] package must be names of letters, digits and ._- separated by /",
+            "[go] package must be names of letters, digits and ._- separated by /, each starting with a letter or digit",
         ));
     }
     Ok(Some(crate::fixed(package)))

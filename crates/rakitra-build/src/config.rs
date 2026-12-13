@@ -17,6 +17,10 @@ pub(crate) const MAX_CONFIG: u64 = 64 * 1024;
 /// most the `releases` table keeps.
 const MAX_START_WORDS: usize = 65;
 
+/// The most bytes in all the words of a start command. Escaped as JSON it
+/// stays well inside one 64 KiB helper frame.
+pub(crate) const MAX_START_BYTES: usize = 8 * 1024;
+
 /// The whole file. Every table is optional: an empty file is the same as
 /// none.
 #[derive(Debug, Default, Deserialize)]
@@ -104,6 +108,8 @@ pub(crate) enum ConfigError {
     StartQuoted,
     /// A start command with no word, or more than [`MAX_START_WORDS`].
     StartLength,
+    /// A start command of more than [`MAX_START_BYTES`].
+    StartTooLong,
 }
 
 /// Parses `rakitra.toml`.
@@ -151,6 +157,9 @@ impl StartValue {
         };
         if words.is_empty() || words.len() > MAX_START_WORDS {
             return Err(ConfigError::StartLength);
+        }
+        if words.iter().map(|word| word.len()).sum::<usize>() > MAX_START_BYTES {
+            return Err(ConfigError::StartTooLong);
         }
         Ok(words)
     }
@@ -344,5 +353,22 @@ package = "cmd/api"
             StartValue::Words(vec!["w".into(); 66]).words(),
             Err(ConfigError::StartLength)
         );
+    }
+
+    #[test]
+    fn a_start_command_has_at_most_8_kib() {
+        let words = |sizes: &[usize]| {
+            StartValue::Words(sizes.iter().map(|&size| "w".repeat(size)).collect())
+        };
+        assert!(words(&[MAX_START_BYTES]).words().is_ok());
+        assert!(words(&[4096, 4096]).words().is_ok());
+        assert_eq!(words(&[4096, 4097]).words(), Err(ConfigError::StartTooLong));
+        assert_eq!(
+            StartValue::Line("w".repeat(MAX_START_BYTES + 1)).words(),
+            Err(ConfigError::StartTooLong)
+        );
+        // Whitespace between the words of a line does not count.
+        let spaced = format!("{} {}", "w".repeat(4096), "w".repeat(4096));
+        assert!(StartValue::Line(spaced).words().is_ok());
     }
 }

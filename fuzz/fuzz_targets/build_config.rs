@@ -3,7 +3,7 @@
 //! Whatever the input, detection never panics, and a plan it makes keeps
 //! the schema's rules: a static site runs nothing, a binary needs no build
 //! and starts an executable regular file of the source, and no start has
-//! more than 64 arguments.
+//! more than 64 arguments or 8 KiB.
 
 #![no_main]
 
@@ -15,7 +15,10 @@ use std::sync::OnceLock;
 use libfuzzer_sys::fuzz_target;
 use rakitra_build::{Program, ProjectKind, detect};
 
-/// The source, made once; only `rakitra.toml` changes between runs.
+/// The source, made once; only `rakitra.toml` changes between runs. It is
+/// named for the process, so parallel jobs do not share one, and a stale
+/// one from an earlier run of the same id is removed first; libFuzzer exits
+/// without dropping statics, so a `TempDir` here would not clean up either.
 fn source() -> &'static Path {
     static SOURCE: OnceLock<std::path::PathBuf> = OnceLock::new();
     SOURCE.get_or_init(|| {
@@ -49,6 +52,8 @@ fuzz_target!(|data: &[u8]| {
     };
     if let Some(start) = &plan.start {
         assert!(start.args.len() <= 64, "a start with more than 64 arguments");
+        let bytes: usize = start.args.iter().map(|arg| arg.as_str().len()).sum();
+        assert!(bytes <= 8 * 1024, "a start of more than 8 KiB");
     }
     match plan.kind {
         ProjectKind::Static => assert!(plan.start.is_none(), "a static site starts a process"),
