@@ -15,6 +15,7 @@ use std::path::Path;
 use rakitra_core::{CommandArg, ReleasePath};
 use serde::Deserialize;
 
+use crate::config::{self, BuildKind, CONFIG_FILE, Config, ConfigError, MAX_CONFIG};
 use crate::toolchain::{Toolchain, Version};
 
 /// The largest `package.json` read.
@@ -42,6 +43,9 @@ pub enum ProjectKind {
     Node,
     /// A Go module.
     Go,
+    /// A finished program, copied into the release as it is, with no
+    /// build and no toolchain (ADR 0013).
+    Binary,
 }
 
 /// One step of a build, which `rakitra-helper` runs as a fixed command.
@@ -88,7 +92,8 @@ pub struct Plan {
     pub toolchain: Option<Toolchain>,
     /// The build steps, in order.
     pub steps: Vec<Step>,
-    /// How to start it, or `None` for a static site.
+    /// How to start it, or `None` for a static site. The program of a
+    /// binary is a file of the source, not of a build.
     pub start: Option<Start>,
 }
 
@@ -98,7 +103,7 @@ pub struct Plan {
 #[non_exhaustive]
 pub enum DetectError {
     /// None of the files that mark a project is at the top of the source.
-    #[error("no go.mod, package.json or index.html at the top of the source")]
+    #[error("no rakitra.toml, go.mod, package.json or index.html at the top of the source")]
     Unrecognized,
     /// Reading the source failed.
     #[error("reading {file} failed")]
@@ -148,6 +153,16 @@ pub enum DetectError {
     /// `cmd/`.
     #[error("no main package: none at the top of the module, and not exactly one under cmd/")]
     NoMainPackage,
+    /// `rakitra.toml` breaks a rule of its schema (ADR 0013); the rule says
+    /// which.
+    #[error("rakitra.toml: {0}")]
+    Config(&'static str),
+    /// `rakitra.toml` asks for a Node version none of the pinned ones is.
+    #[error("rakitra.toml asks for a Node version Rakitra does not have; it has {pinned}")]
+    NodeVersion {
+        /// The pinned versions, such as `22.24.0, 24.24.0, 26.15.0`.
+        pinned: String,
+    },
     /// `go.mod` asks for a newer Go than any pinned one.
     #[error("go.mod asks for Go {wanted}, and the newest Rakitra has is {newest}")]
     GoTooNew {
@@ -165,21 +180,174 @@ pub enum DetectError {
 /// [`DetectError`]: an unknown kind of project, a file that cannot be read
 /// or is not valid, or a project that cannot be built or started.
 pub fn detect(source: &Path) -> Result<Plan, DetectError> {
-    if let Some(go_mod) = read_marker(source, "go.mod", MAX_GO_MOD)? {
-        return go(source, &go_mod);
+    let config = match read_marker(source, CONFIG_FILE, MAX_CONFIG)? {
+        Some(bytes) => config::parse(&bytes).map_err(config_error)?,
+        None => Config::default(),
+    };
+    let kind = match config.app.build {
+        BuildKind::Auto => detect_kind(source)?,
+        BuildKind::Node => Marker::Node(
+            read_marker(source, "package.json", MAX_PACKAGE_JSON)?.ok_or(DetectError::Config(
+                "build = \"node\" needs package.json at the top of the source",
+            ))?,
+        ),
+        BuildKind::Go => Marker::Go(read_marker(source, "go.mod", MAX_GO_MOD)?.ok_or(
+            DetectError::Config("build = \"go\" needs go.mod at the top of the source"),
+        )?),
+        BuildKind::Binary => Marker::Binary,
+        BuildKind::Static => Marker::Static,
+    };
+    if config.node.is_some() && !matches!(kind, Marker::Node(_)) {
+        return Err(DetectError::Config("[node] is only for a Node project"));
     }
-    if let Some(package) = read_marker(source, "package.json", MAX_PACKAGE_JSON)? {
-        return node(source, &package);
+    if config.go.is_some() && !matches!(kind, Marker::Go(_)) {
+        return Err(DetectError::Config("[go] is only for a Go project"));
     }
-    if is_regular(source, "index.html")? {
-        return Ok(Plan {
+    let start = config
+        .app
+        .start
+        .as_ref()
+        .map(|start| start.words().map_err(config_error))
+        .transpose()?;
+    match kind {
+        Marker::Go(go_mod) => go(source, &go_mod, config.go.unwrap_or_default(), start),
+        Marker::Node(package) => node(source, &package, config.node.unwrap_or_default(), start),
+        Marker::Binary => binary(source, start),
+        Marker::Static if start.is_some() => Err(DetectError::Config(
+            "start is not allowed for a static site, which runs no process",
+        )),
+        Marker::Static => Ok(Plan {
             kind: ProjectKind::Static,
             toolchain: None,
             steps: Vec::new(),
             start: None,
-        });
+        }),
+    }
+}
+
+/// What the source is, with the file that says so.
+enum Marker {
+    Go(Vec<u8>),
+    Node(Vec<u8>),
+    Binary,
+    Static,
+}
+
+/// The kind of project from the files that mark one (ADR 0012).
+fn detect_kind(source: &Path) -> Result<Marker, DetectError> {
+    if let Some(go_mod) = read_marker(source, "go.mod", MAX_GO_MOD)? {
+        return Ok(Marker::Go(go_mod));
+    }
+    if let Some(package) = read_marker(source, "package.json", MAX_PACKAGE_JSON)? {
+        return Ok(Marker::Node(package));
+    }
+    if is_regular(source, "index.html")? {
+        return Ok(Marker::Static);
     }
     Err(DetectError::Unrecognized)
+}
+
+/// The error for a refused `rakitra.toml`.
+fn config_error(error: ConfigError) -> DetectError {
+    match error {
+        ConfigError::Invalid { line, column } => DetectError::Invalid {
+            file: CONFIG_FILE,
+            line,
+            column,
+        },
+        ConfigError::StartQuoted => DetectError::Config(
+            "a start line may not have quotes or a backslash; write start as an array",
+        ),
+        ConfigError::StartLength => {
+            DetectError::Config("start has a program and at most 64 arguments")
+        }
+        ConfigError::StartTooLong => DetectError::Config("start may be at most 8 KiB in all"),
+    }
+}
+
+/// The start command from `rakitra.toml`'s words. `node` and `npm` are the
+/// Node toolchain's, when there is one; any other program is a file in the
+/// release.
+fn start_from(words: &[&str], node: Option<Toolchain>) -> Result<Start, DetectError> {
+    let (program, args) = match words {
+        [program, args @ ..] => (*program, args),
+        [] => return Err(config_error(ConfigError::StartLength)),
+    };
+    let program = match (program, node) {
+        ("node", Some(node)) => Program::Toolchain(node.file("bin/node")),
+        ("npm", Some(node)) => Program::Toolchain(node.file("bin/npm")),
+        ("node" | "npm", None) => {
+            return Err(DetectError::Config(
+                "node and npm in start name the Node toolchain, only for a Node project; a program of that name goes in a directory, such as bin/node",
+            ));
+        }
+        (path, _) => Program::Release(path.parse().map_err(|_| {
+            DetectError::Config(
+                "the start program must be a path inside the release, without a leading /, . or ..",
+            )
+        })?),
+    };
+    let args = args
+        .iter()
+        .map(|arg| arg.parse())
+        .collect::<Result<_, _>>()
+        .map_err(|_| {
+            DetectError::Config(
+                "an argument of start is empty, too long or has a control character",
+            )
+        })?;
+    Ok(Start { program, args })
+}
+
+/// The plan for a finished program: no build, no toolchain, and the
+/// program must be an executable regular file of the source, reached
+/// through real directories only.
+fn binary(source: &Path, start: Option<Vec<&str>>) -> Result<Plan, DetectError> {
+    let words = start.ok_or(DetectError::Config("build = \"binary\" needs start"))?;
+    let start = start_from(&words, None)?;
+    // Without a toolchain, start_from gives a program in the release.
+    if let Program::Release(program) = &start.program
+        && !is_executable(source, program).map_err(|source| DetectError::Read {
+            file: "the start program",
+            source,
+        })?
+    {
+        return Err(DetectError::Config(
+            "the start program is not an executable regular file in the source",
+        ));
+    }
+    Ok(Plan {
+        kind: ProjectKind::Binary,
+        toolchain: None,
+        steps: Vec::new(),
+        start: Some(start),
+    })
+}
+
+/// Whether `path` in `source` is a regular file with an execute bit, with
+/// every directory on the way a real one, not a symlink.
+fn is_executable(source: &Path, path: &ReleasePath) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut at = source.to_path_buf();
+    let mut parts = path.as_str().split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        let meta = match fs::symlink_metadata(&at) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let wanted = if parts.peek().is_some() {
+            meta.file_type().is_dir()
+        } else {
+            meta.file_type().is_file() && meta.permissions().mode() & 0o111 != 0
+        };
+        if !wanted {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether `name` in `dir` is a regular file; `false` when it is missing.
@@ -230,7 +398,12 @@ fn read_marker(dir: &Path, name: &'static str, limit: u64) -> Result<Option<Vec<
 }
 
 /// The Go plan.
-fn go(source: &Path, go_mod: &[u8]) -> Result<Plan, DetectError> {
+fn go(
+    source: &Path,
+    go_mod: &[u8],
+    config: config::GoTable,
+    start: Option<Vec<&str>>,
+) -> Result<Plan, DetectError> {
     let toolchain = Toolchain::go();
     if let Some(wanted) = go_directive(go_mod)?
         && wanted > toolchain.version()
@@ -240,16 +413,39 @@ fn go(source: &Path, go_mod: &[u8]) -> Result<Plan, DetectError> {
             newest: toolchain.version(),
         });
     }
-    let package = main_package(source)?;
+    let package = match config.package {
+        Some(package) => go_package(&package)?,
+        None => main_package(source)?,
+    };
+    let start = match start {
+        Some(words) => start_from(&words, None)?,
+        None => Start {
+            program: Program::Release(crate::fixed(GO_OUTPUT)),
+            args: Vec::new(),
+        },
+    };
     Ok(Plan {
         kind: ProjectKind::Go,
         toolchain: Some(toolchain),
         steps: vec![Step::GoBuild { package }],
-        start: Some(Start {
-            program: Program::Release(crate::fixed(GO_OUTPUT)),
-            args: Vec::new(),
-        }),
+        start: Some(start),
     })
+}
+
+/// `[go] package` from `rakitra.toml`: plain names separated by `/`, the
+/// same rule as the helper's (ADR 0013). `.` is the module's root.
+fn go_package(package: &str) -> Result<Option<ReleasePath>, DetectError> {
+    if package == "." {
+        return Ok(None);
+    }
+    // The helper takes at most 128 bytes.
+    let plain = package.len() <= 128 && package.split('/').all(go_name);
+    if !plain {
+        return Err(DetectError::Config(
+            "[go] package must be names of letters, digits and ._- separated by /, each starting with a letter or digit and without ..",
+        ));
+    }
+    Ok(Some(crate::fixed(package)))
 }
 
 /// The version in `go.mod`'s `go` line, if it has one: `go 1.22`,
@@ -315,9 +511,10 @@ fn main_package(source: &Path) -> Result<Option<ReleasePath>, DetectError> {
         .filter_map(|(name, kind)| kind.is_dir().then_some(name))
         .collect();
     match dirs.as_slice() {
-        // The name goes into a command line: plain names only, so that no
-        // `$` or `%` is ever read as a variable or a specifier there.
-        [only] if plain_name(only) => Ok(Some(crate::fixed(&format!("cmd/{only}")))),
+        // The name goes into a command line: the helper's rule, so that no
+        // `$` or `%` is ever read as a variable or a specifier there and no
+        // `...` as a pattern.
+        [only] if go_name(only) => Ok(Some(crate::fixed(&format!("cmd/{only}")))),
         _ => Err(DetectError::NoMainPackage),
     }
 }
@@ -337,6 +534,14 @@ fn entries(dir: &Path, what: &'static str) -> Result<Vec<(String, fs::FileType)>
     }
     found.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     Ok(found)
+}
+
+/// Whether `name` is a name the helper takes in a Go package: plain,
+/// starting with a letter or digit, and without `..`, so never a pattern.
+fn go_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && !name.contains("..")
+        && plain_name(name)
 }
 
 /// Whether `name` has only letters, digits and `._-`.
@@ -380,7 +585,12 @@ struct Engines {
 }
 
 /// The Node plan.
-fn node(source: &Path, package: &[u8]) -> Result<Plan, DetectError> {
+fn node(
+    source: &Path,
+    package: &[u8],
+    config: config::NodeTable,
+    start: Option<Vec<&str>>,
+) -> Result<Plan, DetectError> {
     let package: PackageJson =
         serde_json::from_slice(package).map_err(|error| DetectError::Invalid {
             file: "package.json",
@@ -390,14 +600,26 @@ fn node(source: &Path, package: &[u8]) -> Result<Plan, DetectError> {
     if !is_regular(source, "package-lock.json")? {
         return Err(DetectError::NoLockfile);
     }
-    let range = package.engines.and_then(|engines| engines.node);
-    let toolchain = Toolchain::node(range.as_deref());
+    let toolchain = match config.version {
+        Some(range) => Toolchain::node_in(&range).ok_or_else(|| DetectError::NodeVersion {
+            pinned: Toolchain::node_versions()
+                .map(|version| version.to_string())
+                .collect::<Vec<_>>()
+                .join(", "),
+        })?,
+        None => Toolchain::node(package.engines.and_then(|engines| engines.node).as_deref()),
+    };
     let mut steps = vec![Step::NpmCi];
-    if package.scripts.contains_key("build") {
+    if config
+        .run_build
+        .unwrap_or_else(|| package.scripts.contains_key("build"))
+    {
         steps.push(Step::NpmRunBuild);
     }
     let node = toolchain.file("bin/node");
-    let start = if let Some(script) = package.scripts.get("start") {
+    let start = if let Some(words) = start {
+        start_from(&words, Some(toolchain))?
+    } else if let Some(script) = package.scripts.get("start") {
         // A plain `node <args>` runs node itself: no npm process stays
         // around, which matters at 512 MB. Anything else goes to npm.
         match plain_node_args(script) {
@@ -431,7 +653,8 @@ fn node(source: &Path, package: &[u8]) -> Result<Plan, DetectError> {
 
 /// The arguments of a start script that is only `node` and plain words:
 /// letters, digits and `._/@=:,+-`. A script with anything a shell would
-/// read differently, or `node` with no arguments, gives `None`.
+/// read differently, `node` with no arguments, or one over the limits of a
+/// start, gives `None`.
 fn plain_node_args(script: &str) -> Option<Vec<CommandArg>> {
     let mut words = script.split(' ').filter(|word| !word.is_empty());
     if words.next() != Some("node") {
@@ -444,7 +667,11 @@ fn plain_node_args(script: &str) -> Option<Vec<CommandArg>> {
     let args: Vec<CommandArg> = words
         .map(|word| plain(word).then(|| word.parse().ok()).flatten())
         .collect::<Option<_>>()?;
-    (!args.is_empty()).then_some(args)
+    // The same limits as a start in rakitra.toml; a longer script goes to
+    // npm, which reads it itself.
+    let bytes: usize = args.iter().map(|arg| arg.as_str().len()).sum();
+    let room = config::MAX_START_BYTES.saturating_sub("node".len());
+    (!args.is_empty() && args.len() < config::MAX_START_WORDS && bytes <= room).then_some(args)
 }
 
 #[cfg(test)]

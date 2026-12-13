@@ -36,3 +36,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0010](0010-native-runtime-systemd.md) | Runtime native di systemd: operasi helper, unit, dan tata letak file | Diterima |
 | [0011](0011-deployments-and-releases.md) | Deployment, rilis, dan instance: data, state machine, dan pemulihan | Diterima |
 | [0012](0012-builds-and-toolchains.md) | Build dan toolchain: di mana build berjalan, dari mana toolchain datang | Diterima |
+| [0013](0013-rakitra-toml.md) | Skema `rakitra.toml` dan tipe binary | Diterima |

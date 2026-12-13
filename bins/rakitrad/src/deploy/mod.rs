@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use rakitra_build::{Arch, CURL, CopyLimits, Curl, Toolchain, Toolchains};
+use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
 use rakitra_core::{AppId, AppName, AppPort, DeploymentId, ReleaseId};
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentState, Failed,
@@ -427,6 +427,9 @@ impl Deployer {
             ));
         };
         let start = start_command(start).map_err(|e| build_failed("planning the start", &e))?;
+        if plan.kind == ProjectKind::Binary {
+            return self.copy_binary(&app.name, deployment, start).await;
+        }
         let Some(toolchain) = plan.toolchain else {
             return Err(build_failed(
                 "detecting the project",
@@ -473,6 +476,28 @@ impl Deployer {
         })
         .await
         .map_err(|e| build_failed("copying the build", &format!("{e:#}")))?;
+        Ok((release, start))
+    }
+
+    /// Copies a finished program's source into a new release, with no build
+    /// and no toolchain (ADR 0013): its id and how to start it.
+    async fn copy_binary(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        start: StartCommand,
+    ) -> Result<(ReleaseId, StartCommand), Failure> {
+        self.driver
+            .prepare_app(app)
+            .await
+            .map_err(|e| helper_failed("preparing the app's user", &e))?;
+        let release = ReleaseId::generate();
+        let name = app.clone();
+        on_disk(&self.layout, move |layout| {
+            layout.copy_source(&name, deployment, release, &RELEASE_LIMITS)
+        })
+        .await
+        .map_err(|e| build_failed("copying the program", &format!("{e:#}")))?;
         Ok((release, start))
     }
 

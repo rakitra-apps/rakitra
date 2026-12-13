@@ -123,6 +123,35 @@ impl Layout {
         release: ReleaseId,
         limits: &CopyLimits,
     ) -> Result<()> {
+        let from = self.build_cache.join(app.as_str()).join("work");
+        self.copy_into_release(app, release, &from, limits)
+            .context("copying the build into the release")
+    }
+
+    /// Copies a deployment's source, a finished program that needs no
+    /// build (ADR 0013), into the new release directory, with the same
+    /// rules as a build. A copy that fails leaves no release directory
+    /// behind.
+    pub(crate) fn copy_source(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        release: ReleaseId,
+        limits: &CopyLimits,
+    ) -> Result<()> {
+        let from = self.source(app, deployment);
+        self.copy_into_release(app, release, &from, limits)
+            .context("copying the source into the release")
+    }
+
+    /// Copies `from` into the new release directory `release`.
+    fn copy_into_release(
+        &self,
+        app: &AppName,
+        release: ReleaseId,
+        from: &Path,
+        limits: &CopyLimits,
+    ) -> Result<()> {
         let app_dir = self.app(app);
         // The helper makes the app's directory with the app's user, closed
         // to other apps; making it here would leave it open to them.
@@ -139,12 +168,11 @@ impl Layout {
         if !matches!(fs::symlink_metadata(&to), Err(error) if error.kind() == ErrorKind::NotFound) {
             anyhow::bail!("release {release} is already there");
         }
-        let from = self.build_cache.join(app.as_str()).join("work");
-        copy_release(&from, &to, limits).map(drop).map_err(|error| {
+        copy_release(from, &to, limits).map(drop).map_err(|error| {
             // Whatever made it across goes; it is removed again by
             // recovery as a stray release when this fails too.
             let _ = remove_tree(&to);
-            anyhow::Error::new(error).context("copying the build into the release")
+            anyhow::Error::new(error)
         })
     }
 

@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::fs;
 use std::future::{Future, Ready, ready};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -24,6 +25,9 @@ pub(crate) struct FakeDriver {
     /// What status says, in turn, with the restart count; `None` is an
     /// error. Active without restarts once empty.
     statuses: Mutex<VecDeque<Option<(InstanceState, u32)>>>,
+    /// A deployment the next build puts back in the queue behind the
+    /// deployer's back, as another process could.
+    requeue_during_build: Mutex<Option<(Database, DeploymentId)>>,
 }
 
 impl FakeDriver {
@@ -133,10 +137,19 @@ impl RuntimeDriver for FakeDriver {
             steps.join(",")
         );
         let recorded = self.record("build", &detail);
-        if let Some(reason) = refused {
-            return ready(Err(RuntimeError::Refused(reason)));
+        let during = self.requeue_during_build.lock().unwrap().take();
+        async move {
+            if let Some((database, id)) = during {
+                database
+                    .force_deployment_state(id, DeploymentState::Queued)
+                    .await
+                    .unwrap();
+            }
+            if let Some(reason) = refused {
+                return Err(RuntimeError::Refused(reason));
+            }
+            recorded.await
         }
-        recorded
     }
 
     fn status(
@@ -731,6 +744,88 @@ async fn a_failed_step_is_the_builds_fault_and_a_failed_request_the_helpers() {
     }
 }
 
+const BINARY_TOML: &str = "[app]\nbuild = \"binary\"\nstart = \"bin/app --port-env PORT\"\n";
+
+impl Fixture {
+    /// An upload of a finished program, `bin/app`.
+    async fn binary_upload(&self) -> Deployment {
+        let deployment = self.upload().await;
+        self.source(&deployment, &[("rakitra.toml", BINARY_TOML)]);
+        let program = self.source_dir(&deployment).join("bin/app");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "\x7fELF").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        deployment
+    }
+}
+
+#[tokio::test]
+async fn a_binary_upload_is_copied_without_a_build_and_goes_live() {
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(f.releases(), [release]);
+    let program = f.release_dir(release).join("bin/app");
+    assert_eq!(fs::read_to_string(&program).unwrap(), "\x7fELF");
+    assert_eq!(
+        fs::metadata(&program).unwrap().permissions().mode() & 0o111,
+        0o111
+    );
+    let recorded = f.db().release(release).await.unwrap().unwrap();
+    assert_eq!(
+        recorded.start,
+        StartCommand {
+            program: StartProgram::Release("bin/app".parse().unwrap()),
+            args: vec!["--port-env".parse().unwrap(), "PORT".parse().unwrap()],
+        }
+    );
+    // No toolchain and no build: the helper only prepares the app.
+    assert_eq!(
+        f.driver().calls(),
+        [
+            "prepare web".to_owned(),
+            "prepare web".to_owned(),
+            "env web".to_owned(),
+            format!("write web 20000 {release} Release(ReleasePath(\"bin/app\")) --port-env,PORT"),
+            "start web 20000".to_owned(),
+        ]
+    );
+    assert!(!f.source_dir(&deployment).exists());
+    assert!(!f.dir.path().join("toolchains").exists());
+}
+
+#[tokio::test]
+async fn a_binary_that_cannot_be_copied_or_prepared_fails_with_no_release() {
+    // A link out of the source is not copied.
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+    std::os::unix::fs::symlink("/etc/passwd", f.source_dir(&deployment).join("passwd")).unwrap();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.releases(), []);
+    assert_eq!(f.driver().calls(), ["prepare web"]);
+    assert!(!f.source_dir(&deployment).exists());
+
+    // The helper cannot prepare the app.
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+    f.driver().failing.lock().unwrap().push("prepare");
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::HelperFailed));
+    assert_eq!(f.releases(), []);
+}
+
 #[tokio::test]
 async fn a_build_that_cannot_be_copied_leaves_no_release() {
     let f = fixture().await;
@@ -751,15 +846,12 @@ async fn a_build_that_cannot_be_copied_leaves_no_release() {
 async fn a_release_the_database_refuses_is_removed() {
     let f = fixture().await;
     let deployment = f.upload().await;
-    // 65 arguments: one more than a release keeps.
-    let args: Vec<String> = (0..65).map(|n| format!("a{n}")).collect();
-    let package = format!(r#"{{"scripts":{{"start":"node {}"}}}}"#, args.join(" "));
-    f.source(
-        &deployment,
-        &[("package.json", &package), ("package-lock.json", "{}")],
-    );
+    f.source(&deployment, NODE_APP);
     f.installed(node());
     f.built(NODE_APP);
+    // The deployment leaves building while the helper builds, so the
+    // database refuses its release.
+    *f.driver().requeue_during_build.lock().unwrap() = Some((f.db().clone(), deployment.id));
 
     f.deployer.drain().await;
 
@@ -767,7 +859,39 @@ async fn a_release_the_database_refuses_is_removed() {
     assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
     assert_eq!(stored.release_id, None);
     assert_eq!(f.releases(), []);
-    assert!(f.driver().calls().iter().any(|c| c.starts_with("build ")));
+    // Built once: the requeued deployment is not taken again.
+    let builds = f
+        .driver()
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("build "))
+        .count();
+    assert_eq!(builds, 1);
+}
+
+#[tokio::test]
+async fn the_longest_start_rakitra_toml_allows_is_one_a_release_keeps() {
+    let f = fixture().await;
+    let deployment = f.binary_upload().await;
+    // The program and 64 arguments, the most rakitra.toml takes.
+    let args: Vec<String> = (0..64).map(|n| format!("\"a{n}\"")).collect();
+    let toml = format!(
+        "[app]\nbuild = \"binary\"\nstart = [\"bin/app\", {}]\n",
+        args.join(", ")
+    );
+    f.source(&deployment, &[("rakitra.toml", &toml)]);
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = f
+        .db()
+        .release(stored.release_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(release.start.args.len(), 64);
 }
 
 #[tokio::test]

@@ -21,7 +21,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
 | M2 | Autentikasi & API | 5 | ✅ 5/5 |
-| M3 | Runtime native systemd (single-server) | 7 | 🔄 3/7 |
+| M3 | Runtime native systemd (single-server) | 7 | 🔄 4/7 |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
@@ -95,10 +95,12 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **3.1** ✅ 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart service, pasang env file `0600`, dan hapus data app. Status service dibaca `rakitrad` sendiri, karena tidak butuh root. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru ([ADR 0010](../adr/0010-native-runtime-systemd.md)). (#57)
 - [x] **3.2** ✅ Crate `rakitra-runtime`: trait `RuntimeDriver` dan implementasi native yang memanggil helper untuk operasi root dan `systemctl show` untuk status. Kontrol systemd lewat `systemctl` tanpa shell, dan unit disusun helper dengan semua direktif hardening ([ADR 0010](../adr/0010-native-runtime-systemd.md)). Klien helper membaca jawaban dengan batas waktu 150 detik. (#58)
 - [x] **3.3** ✅ Layout rilis `/srv/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start. Termasuk migrasi tabel `deployments` dan `releases` (state machine deploy dan port per instance), serta endpoint API deployment beserta barisnya di [matriks otorisasi](../api/authorization.md) (dipindah dari 2.5). ([ADR 0011](../adr/0011-deployments-and-releases.md)) (#60, #61, #62)
-- [ ] **3.4** 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/srv/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build. ([ADR 0012](../adr/0012-builds-and-toolchains.md))
+- [x] **3.4** ✅ 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/srv/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build. ([ADR 0012](../adr/0012-builds-and-toolchains.md)) (#65, #67, #68, #69, #70)
   - **3.4a**: crate `rakitra-build`: deteksi Go, Node, dan static; daftar toolchain yang di-pin dengan SHA-256; unduhan lewat `curl` sistem; ekstraksi `.tar.gz` yang aman (dependensi `tar` dan `flate2`); penyalinan hasil build ke direktori rilis; fuzz target `build_archive` ([amandemen 3.4a](../adr/0012-builds-and-toolchains.md#amandemen-34a)). (#65)
   - **3.4b**: request helper `run_build`: setiap langkah build berjalan sebagai `rk-<app>` di unit `systemd-run` dengan sandbox app, batas memori 1 GB, dan batas waktu 30 menit; protokol IPC versi 3; `PATH` toolchain untuk instance; fuzz target `helper_build` ([amandemen 3.4b](../adr/0012-builds-and-toolchains.md#amandemen-34b)). (#67)
-  - **3.4c**: tahap build di mesin deploy: sumber di `sources/<deployment-id>`, deteksi, unduhan toolchain, `run_build`, salinan hasil build ke rilis baru, dan pembersihan sumber saat pemulihan ([amandemen 3.4c](../adr/0012-builds-and-toolchains.md#amandemen-34c)).
+  - **3.4c**: tahap build di mesin deploy: sumber di `sources/<deployment-id>`, deteksi, unduhan toolchain, `run_build`, salinan hasil build ke rilis baru, dan pembersihan sumber saat pemulihan ([amandemen 3.4c](../adr/0012-builds-and-toolchains.md#amandemen-34c)). (#68)
+  - **Isolasi direktori app**: `/srv/rakitra/apps/<app>` milik `rakitrad:rk-<app>` dan direktori build milik `rk-<app>:rakitrad`, keduanya `0750` dan dibuat helper ([amandemen isolasi](../adr/0012-builds-and-toolchains.md#amandemen-isolasi-direktori-build)). (#69)
+  - **3.4d**: `rakitra.toml` (dependensi `toml`, hanya parser) dan tipe binary: sumber disalin ke rilis tanpa build; fuzz target `build_config` ([ADR 0013](../adr/0013-rakitra-toml.md)). (#70)
 - [ ] **3.5** 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran).
 - [ ] **3.6** 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang.
 - [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `0600` milik user app; log app dari journald, bisa di-stream (SSE).
