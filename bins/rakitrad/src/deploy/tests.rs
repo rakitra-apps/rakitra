@@ -25,6 +25,9 @@ pub(crate) struct FakeDriver {
     /// What status says, in turn, with the restart count; `None` is an
     /// error. Active without restarts once empty.
     statuses: Mutex<VecDeque<Option<(InstanceState, u32)>>>,
+    /// A deployment the next build puts back in the queue behind the
+    /// deployer's back, as another process could.
+    requeue_during_build: Mutex<Option<(Database, DeploymentId)>>,
 }
 
 impl FakeDriver {
@@ -134,10 +137,19 @@ impl RuntimeDriver for FakeDriver {
             steps.join(",")
         );
         let recorded = self.record("build", &detail);
-        if let Some(reason) = refused {
-            return ready(Err(RuntimeError::Refused(reason)));
+        let during = self.requeue_during_build.lock().unwrap().take();
+        async move {
+            if let Some((database, id)) = during {
+                database
+                    .force_deployment_state(id, DeploymentState::Queued)
+                    .await
+                    .unwrap();
+            }
+            if let Some(reason) = refused {
+                return Err(RuntimeError::Refused(reason));
+            }
+            recorded.await
         }
-        recorded
     }
 
     fn status(
@@ -834,15 +846,12 @@ async fn a_build_that_cannot_be_copied_leaves_no_release() {
 async fn a_release_the_database_refuses_is_removed() {
     let f = fixture().await;
     let deployment = f.upload().await;
-    // 65 arguments: one more than a release keeps.
-    let args: Vec<String> = (0..65).map(|n| format!("a{n}")).collect();
-    let package = format!(r#"{{"scripts":{{"start":"node {}"}}}}"#, args.join(" "));
-    f.source(
-        &deployment,
-        &[("package.json", &package), ("package-lock.json", "{}")],
-    );
+    f.source(&deployment, NODE_APP);
     f.installed(node());
     f.built(NODE_APP);
+    // The deployment leaves building while the helper builds, so the
+    // database refuses its release.
+    *f.driver().requeue_during_build.lock().unwrap() = Some((f.db().clone(), deployment.id));
 
     f.deployer.drain().await;
 

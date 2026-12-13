@@ -111,7 +111,7 @@ version = "22"                        # rentang seperti engines.node; harus coco
 run_build = true                      # npm run build; default: bila ada script build
 
 [go]                                  # hanya untuk tipe go
-package = "cmd/api"                   # package main; setiap nama diawali huruf atau angka
+package = "cmd/api"                   # package main; setiap nama diawali huruf/angka, tanpa ..
 ```
 
 - Semua tabel dan key opsional; file kosong sama dengan tanpa file.

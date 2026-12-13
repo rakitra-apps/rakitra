@@ -15,7 +15,7 @@ pub(crate) const MAX_CONFIG: u64 = 64 * 1024;
 
 /// The most words a start command has: the program and 64 arguments, the
 /// most the `releases` table keeps.
-const MAX_START_WORDS: usize = 65;
+pub(crate) const MAX_START_WORDS: usize = 65;
 
 /// The most bytes in all the words of a start command. Escaped as JSON it
 /// stays well inside one 64 KiB helper frame.

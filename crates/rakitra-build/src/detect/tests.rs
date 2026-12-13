@@ -217,6 +217,28 @@ fn start_scripts_a_shell_would_read_go_to_npm() {
 }
 
 #[test]
+fn a_start_script_over_the_start_limits_goes_to_npm() {
+    let node_start = |script: &str| {
+        let package = format!(r#"{{"scripts":{{"start":"{script}"}}}}"#);
+        let plan = plan(&[("package.json", &package), ("package-lock.json", "")]).unwrap();
+        plan.start.expect("starts")
+    };
+    // 64 arguments, and 8 KiB with "node", are still run by node itself.
+    let words = |n: usize| format!("node {}", vec!["a"; n].join(" "));
+    assert_eq!(node_start(&words(64)).args.len(), 64);
+    let filled = format!("node {} {}", "a".repeat(4096), "a".repeat(4092));
+    assert_eq!(node_start(&filled).args.len(), 2);
+    for script in [
+        words(65),
+        format!("node {} {}", "a".repeat(4096), "a".repeat(4093)),
+    ] {
+        let start = node_start(&script);
+        assert!(program(&start).ends_with("/bin/npm"));
+        assert_eq!(args(&start), ["start"]);
+    }
+}
+
+#[test]
 fn without_a_start_script_node_runs_main_or_server_js() {
     let with_main = plan(&[
         (
@@ -562,7 +584,7 @@ fn start_programs_outside_the_release_and_bad_arguments_are_refused() {
         "a".repeat(4096),
         "a".repeat(4096)
     );
-    assert_eq!(rule(&long), "start may be at most 8 KiB");
+    assert_eq!(rule(&long), "start may be at most 8 KiB in all");
 }
 
 #[test]
@@ -703,6 +725,9 @@ fn a_go_package_a_command_line_would_read_is_refused() {
         ("[go]\npackage = \"cmd/.hidden\"", false),
         ("[go]\npackage = \"cmd/-flag\"", false),
         ("[go]\npackage = \"cmd/_x\"", false),
+        ("[go]\npackage = \"cmd/api...\"", false),
+        ("[go]\npackage = \"a...\"", false),
+        ("[go]\npackage = \"a..b\"", false),
         (long.as_str(), false),
         (exact.as_str(), true),
         ("[go]\npackage = \"cmd/web-1.v2_x\"", true),
@@ -714,7 +739,7 @@ fn a_go_package_a_command_line_would_read_is_refused() {
             assert_eq!(
                 config_rule(result),
                 "[go] package must be names of letters, digits and ._- separated by /, \
-                 each starting with a letter or digit",
+                 each starting with a letter or digit and without ..",
                 "{toml}"
             );
         }

@@ -59,12 +59,12 @@ package = "cmd/api"                   # package main; default: deteksi seperti A
 
 - **Semua tabel dan key opsional**, dan semua tabel memakai `deny_unknown_fields`. File kosong sama dengan tanpa file. Key yang tidak dikenal, termasuk key dari sketsa yang fiturnya belum ada, ditolak dengan nomor baris dan kolomnya.
 - **`build`** memilih tipe. `auto` menjalankan deteksi ADR 0012 (`go.mod`, `package.json`, `index.html`). Tipe `node` dan `go` tetap membutuhkan file penandanya (`package.json` + `package-lock.json`, atau `go.mod`), karena build-nya memakainya. Tabel `[node]` atau `[go]` untuk tipe lain ditolak.
-- **`start`** menggantikan perintah start yang dideteksi. Bentuk string dipecah di spasi, dan karakter kutip atau backslash ditolak dengan saran memakai array. Bentuk array dipakai apa adanya. Total 1–65 kata: program ditambah paling banyak 64 argumen, batas tabel `releases`, dan paling banyak 8 KiB untuk semua kata, agar perintah tetap muat dalam satu frame helper 64 KiB setelah di-escape sebagai JSON. Tanpa shell: `$VAR`, `~`, dan glob tidak diekspansi.
+- **`start`** menggantikan perintah start yang dideteksi. Bentuk string dipecah di spasi, dan karakter kutip atau backslash ditolak dengan saran memakai array. Bentuk array dipakai apa adanya. Total 1–65 kata: program ditambah paling banyak 64 argumen, batas tabel `releases`, dan paling banyak 8 KiB untuk semua kata, agar perintah tetap muat dalam satu frame helper 64 KiB setelah di-escape sebagai JSON. Script `start` di `package.json` yang melewati batas yang sama dijalankan lewat `npm start`. Tanpa shell: `$VAR`, `~`, dan glob tidak diekspansi.
   - Program `node` atau `npm` berarti program dari toolchain Node, dan hanya boleh untuk tipe `node`. Program rilis dengan nama itu ditaruh di direktori, mis. `bin/node`.
   - Program lain adalah path relatif di dalam rilis (`ReleasePath`: tanpa `/` di depan, tanpa `.` dan `..`), misalnya `.rakitra/app` atau `bin/server`.
   - Tipe `static` tidak punya proses, jadi `start` ditolak.
 - **`[node] version`** yang tidak cocok dengan versi yang di-pin ditolak dengan pesan yang menyebut versi yang tersedia, berbeda dengan `engines.node` yang jatuh ke versi terbaru. Nilai di `rakitra.toml` ditulis khusus untuk Rakitra, jadi salahnya harus terlihat. Karena itu nilai kosong atau alternatif kosong di antara `||` (yang bagi npm berarti "versi apa saja") juga ditolak.
-- **`[go] package`** memakai aturan nama package yang sama dengan request helper (nama polos: huruf, angka, `._-`, dipisah `/`), dan setiap nama diawali huruf atau angka, sehingga pola seperti `./...` tidak lolos.
+- **`[go] package`** memakai aturan nama package yang sama dengan request helper (nama polos: huruf, angka, `._-`, dipisah `/`). Setiap nama diawali huruf atau angka dan tidak memuat `..`, sehingga pola seperti `./...` atau `cmd/api...` tidak lolos. Helper menegakkan aturan yang sama pada request build.
 
 ### Tipe binary
 

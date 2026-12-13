@@ -261,7 +261,7 @@ fn config_error(error: ConfigError) -> DetectError {
         ConfigError::StartLength => {
             DetectError::Config("start has a program and at most 64 arguments")
         }
-        ConfigError::StartTooLong => DetectError::Config("start may be at most 8 KiB"),
+        ConfigError::StartTooLong => DetectError::Config("start may be at most 8 KiB in all"),
     }
 }
 
@@ -440,12 +440,14 @@ fn go_package(package: &str) -> Result<Option<ReleasePath>, DetectError> {
     }
     // The helper takes at most 128 bytes.
     let plain = package.len() <= 128
-        && package
-            .split('/')
-            .all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()) && plain_name(part));
+        && package.split('/').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && !part.contains("..")
+                && plain_name(part)
+        });
     if !plain {
         return Err(DetectError::Config(
-            "[go] package must be names of letters, digits and ._- separated by /, each starting with a letter or digit",
+            "[go] package must be names of letters, digits and ._- separated by /, each starting with a letter or digit and without ..",
         ));
     }
     Ok(Some(crate::fixed(package)))
@@ -647,7 +649,8 @@ fn node(
 
 /// The arguments of a start script that is only `node` and plain words:
 /// letters, digits and `._/@=:,+-`. A script with anything a shell would
-/// read differently, or `node` with no arguments, gives `None`.
+/// read differently, `node` with no arguments, or one over the limits of a
+/// start, gives `None`.
 fn plain_node_args(script: &str) -> Option<Vec<CommandArg>> {
     let mut words = script.split(' ').filter(|word| !word.is_empty());
     if words.next() != Some("node") {
@@ -660,7 +663,11 @@ fn plain_node_args(script: &str) -> Option<Vec<CommandArg>> {
     let args: Vec<CommandArg> = words
         .map(|word| plain(word).then(|| word.parse().ok()).flatten())
         .collect::<Option<_>>()?;
-    (!args.is_empty()).then_some(args)
+    // The same limits as a start in rakitra.toml; a longer script goes to
+    // npm, which reads it itself.
+    let bytes: usize = args.iter().map(|arg| arg.as_str().len()).sum();
+    let room = config::MAX_START_BYTES.saturating_sub("node".len());
+    (!args.is_empty() && args.len() < config::MAX_START_WORDS && bytes <= room).then_some(args)
 }
 
 #[cfg(test)]
