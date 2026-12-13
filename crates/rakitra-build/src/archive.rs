@@ -25,7 +25,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::rc::Rc;
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use rakitra_core::ReleasePath;
 use tar::{EntryType, PaxExtensions};
 
@@ -116,6 +116,28 @@ pub enum ArchiveError {
     /// A long name, long link or pax header larger than 64 KiB.
     #[error("the archive has a metadata entry larger than 64 KiB")]
     MetaTooLarge,
+    /// Data other than zeros follows the end of the tar archive, such as
+    /// a second archive: none of it would be extracted.
+    #[error("data follows the end of the archive")]
+    TrailingData,
+}
+
+/// Reads `rest`, what follows the end of a tar archive, to its end: tar
+/// pads with zeros, and anything else would be left unextracted. Every
+/// gzip member and its checksum are read on the way.
+fn only_zeros<R: Read>(mut rest: R) -> Result<(), ArchiveError> {
+    let mut buf = [0_u8; 8192];
+    loop {
+        let read = match rest.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(ArchiveError::Read(error)),
+        };
+        if buf.iter().take(read).any(|&byte| byte != 0) {
+            return Err(ArchiveError::TrailingData);
+        }
+    }
 }
 
 /// Extracts the `.tar.gz` read from `reader` into the existing, empty
@@ -141,7 +163,7 @@ pub fn extract_tar_gz<R: Read>(
     let reader: &mut dyn Read = &mut reader;
     let exceeded = Rc::new(Cell::new(false));
     let stream = Bounded {
-        inner: GzDecoder::new(reader),
+        inner: MultiGzDecoder::new(reader),
         left: stream_limit,
         exceeded: Rc::clone(&exceeded),
     };
@@ -210,7 +232,7 @@ impl Extraction<'_> {
             }
             self.entry(&mut entry)?;
         }
-        Ok(())
+        only_zeros(archive.into_inner())
     }
 
     fn entry<R: Read>(&mut self, entry: &mut tar::Entry<'_, R>) -> Result<(), ArchiveError> {

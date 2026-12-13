@@ -545,3 +545,107 @@ fn a_metadata_entry_of_exactly_64_kib_is_read() {
     }]);
     assert!(extract(&archive, &OPTIONS).1.is_ok());
 }
+
+/// A tar of one file `name` holding `data`, with its end-of-archive blocks.
+fn tar_of(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut builder = Builder::new(Vec::new());
+    let mut header = Header::new_gnu();
+    header.set_size(u64::try_from(data.len()).unwrap_or(0));
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder.append_data(&mut header, name, data).unwrap();
+    builder.into_inner().unwrap()
+}
+
+#[test]
+fn zero_padding_after_the_end_is_read_and_allowed() {
+    let mut tar = tar_of("a", b"one");
+    // GNU tar pads to a 10 KiB record.
+    tar.resize(20 * 512, 0);
+
+    let (dest, result) = extract(&compress(&tar), &OPTIONS);
+
+    assert_eq!(result.unwrap().entries, 1);
+    assert_eq!(fs::read(dest.path().join("a")).unwrap(), b"one");
+}
+
+#[test]
+fn a_tar_split_across_gzip_members_is_extracted_whole() {
+    let mut builder = Builder::new(Vec::new());
+    for (name, data) in [("a", b"one"), ("b", b"two")] {
+        let mut header = Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, &data[..]).unwrap();
+    }
+    let tar = builder.into_inner().unwrap();
+    // A member ends after the first entry, as bgzip may end one anywhere;
+    // an empty member sits between.
+    let archive = [
+        compress(tar.get(..1024).unwrap()),
+        compress(b""),
+        compress(tar.get(1024..).unwrap()),
+    ]
+    .concat();
+
+    let (dest, result) = extract(&archive, &OPTIONS);
+
+    assert_eq!(
+        result.unwrap().entries,
+        2,
+        "{:?}",
+        fs::read_dir(dest.path())
+    );
+    assert_eq!(fs::read(dest.path().join("b")).unwrap(), b"two");
+}
+
+#[test]
+fn anything_after_the_end_is_refused() {
+    let one = tar_of("a", b"one");
+    let mut garbage = one.clone();
+    garbage.extend_from_slice(b"x");
+    let mut late_zero = one.clone();
+    late_zero.extend_from_slice(&[0, 0, 1]);
+    let two_members = [compress(&one), compress(&tar_of("b", b"two"))].concat();
+    let mut not_gzip = compress(&one);
+    not_gzip.extend_from_slice(b"not a gzip member");
+    let mut bad_crc = compress(&one);
+    let at = bad_crc.len().saturating_sub(8);
+    if let Some(byte) = bad_crc.get_mut(at) {
+        *byte ^= 1;
+    }
+
+    for (what, archive, trailing) in [
+        ("garbage", compress(&garbage), true),
+        ("late byte", compress(&late_zero), true),
+        ("two archives", two_members, true),
+        ("not gzip", not_gzip, false),
+        ("bad checksum", bad_crc, false),
+    ] {
+        let (_dest, result) = extract(&archive, &OPTIONS);
+        match result {
+            Err(ArchiveError::TrailingData) => assert!(trailing, "{what}"),
+            Err(ArchiveError::Read(_)) => assert!(!trailing, "{what}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn zeros_after_the_end_count_toward_the_stream_limit() {
+    let mut tar = tar_of("a", b"one");
+    tar.resize(64 * 1024 * 1024, 0);
+    let small = Extract {
+        max_bytes: 1024,
+        max_entries: 1,
+        ..OPTIONS
+    };
+
+    let (_dest, result) = extract(&compress(&tar), &small);
+
+    assert!(
+        matches!(result, Err(ArchiveError::TooLarge { limit: 1024 })),
+        "{result:?}"
+    );
+}
