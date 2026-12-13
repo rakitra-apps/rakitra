@@ -36,7 +36,7 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
 - Unit systemd ditulis `rakitra-helper`, bukan `rakitrad`: `/etc/systemd/system/rakitra-<app>--<port>.service`, satu unit per instance. Helper menyusun seluruh isi unit dari spec bertipe (app, port, rilis, program dan argumennya, batas resource), sehingga `User=`, sandbox, dan path tidak bisa diubah dari luar. Argumen ditulis apa adanya tanpa shell: `$VAR`, `~`, dan glob tidak diekspansi.
 - **Builder** mendeteksi tipe proyek (mirip Nixpacks/Railpack tapi native):
   static site, Node/Bun, Go, Rust, Python, PHP, dan binary jadi. Toolchain diinstall per versi di `/srv/rakitra/toolchains/` (misalnya `node@24.24.0`), bukan lewat paket global OS.
-  Sejak langkah 3.4 ([ADR 0012](adr/0012-builds-and-toolchains.md)), crate `rakitra-build` mengenali tiga tipe dari file di akar sumber, sesuai urutan ini:
+  Sejak langkah 3.4 ([ADR 0012](adr/0012-builds-and-toolchains.md)), crate `rakitra-build` membaca `rakitra.toml` di akar sumber bila ada ([ADR 0013](adr/0013-rakitra-toml.md)): file itu bisa menetapkan tipe, versi Node, `npm run build`, package Go, dan perintah start, serta satu-satunya cara memilih tipe **binary** (program jadi yang disalin ke rilis tanpa build dan tanpa toolchain). Tanpa file itu, atau dengan `build = "auto"`, tiga tipe dikenali dari file di akar sumber, sesuai urutan ini:
   | File | Tipe | Build | Start |
   |---|---|---|---|
   | `go.mod` | Go | `go build -o .rakitra/app` untuk package `main` di akar, atau satu-satunya direktori di `cmd/` (nama polos: huruf, angka, `._-`) | `.rakitra/app` |
