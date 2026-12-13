@@ -1,6 +1,7 @@
 //! Builds Rakitra apps (ADR 0012).
 //!
-//! - [`detect`] reads a source and makes a [`Plan`]: what kind of project it
+//! - [`detect`] reads a source, and its `rakitra.toml` when it has one
+//!   (ADR 0013), and makes a [`Plan`]: what kind of project it
 //!   is, which pinned [`Toolchain`] it needs, the typed build [`Step`]s and
 //!   how to start what they build.
 //! - [`Toolchains`] installs a pinned toolchain under
@@ -20,6 +21,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod archive;
+mod config;
 mod copy;
 mod detect;
 mod fetch;

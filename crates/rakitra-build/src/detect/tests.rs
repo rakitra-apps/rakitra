@@ -427,3 +427,397 @@ fn package_main_is_looked_for_in_the_first_8_kib_only() {
     let early = format!("{short}\npackage main");
     assert!(plan(&[("go.mod", "module m\n"), ("a.go", &early)]).is_ok());
 }
+
+fn executable(dir: &TempDir, path: &str, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.path().join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "\x7fELF").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn config_rule(result: Result<Plan, DetectError>) -> &'static str {
+    match result {
+        Err(DetectError::Config(rule)) => rule,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_binary_is_copied_and_started_as_it_is() {
+    let dir = source(&[
+        (
+            "rakitra.toml",
+            "[app]\nbuild = \"binary\"\nstart = \"bin/server --mode prod\"\n",
+        ),
+        // A marker of another kind does not matter once the kind is set.
+        ("go.mod", "module m\n"),
+    ]);
+    executable(&dir, "bin/server", 0o750);
+    let plan = detect(dir.path()).unwrap();
+    assert_eq!(plan.kind, ProjectKind::Binary);
+    assert_eq!(plan.toolchain, None);
+    assert_eq!(plan.steps, []);
+    let start = plan.start.unwrap();
+    assert_eq!(program(&start), "release:bin/server");
+    assert_eq!(args(&start), ["--mode", "prod"]);
+    // Any execute bit will do.
+    executable(&dir, "bin/server", 0o001);
+    assert!(detect(dir.path()).is_ok());
+}
+
+#[test]
+fn a_binary_needs_start_and_an_executable_regular_file() {
+    let toml = |start: &str| format!("[app]\nbuild = \"binary\"\n{start}");
+    assert_eq!(
+        config_rule(plan(&[("rakitra.toml", &toml(""))])),
+        "build = \"binary\" needs start"
+    );
+    let not_there = "the start program is not an executable regular file in the source";
+    assert_eq!(
+        config_rule(plan(&[("rakitra.toml", &toml("start = \"app\""))])),
+        not_there
+    );
+    // Not executable.
+    let dir = source(&[("rakitra.toml", &toml("start = \"app\""))]);
+    executable(&dir, "app", 0o644);
+    assert_eq!(config_rule(detect(dir.path())), not_there);
+    // A directory.
+    let dir = source(&[("rakitra.toml", &toml("start = \"app\"")), ("app/x", "")]);
+    assert_eq!(config_rule(detect(dir.path())), not_there);
+    // A symlink to an executable, and an executable behind a symlinked
+    // directory, are not followed.
+    let dir = source(&[("rakitra.toml", &toml("start = [\"link\"]"))]);
+    executable(&dir, "real/app", 0o755);
+    symlink("real/app", dir.path().join("link")).unwrap();
+    assert_eq!(config_rule(detect(dir.path())), not_there);
+    let dir = source(&[("rakitra.toml", &toml("start = [\"bin/app\"]"))]);
+    executable(&dir, "real/app", 0o755);
+    symlink("real", dir.path().join("bin")).unwrap();
+    assert_eq!(config_rule(detect(dir.path())), not_there);
+    // A path through a file.
+    let dir = source(&[
+        ("rakitra.toml", &toml("start = \"file/app\"")),
+        ("file", ""),
+    ]);
+    assert_eq!(config_rule(detect(dir.path())), not_there);
+    // node and npm belong to Node projects.
+    assert_eq!(
+        config_rule(plan(&[("rakitra.toml", &toml("start = \"node app.js\""))])),
+        "node and npm in start are only for a Node project"
+    );
+}
+
+#[test]
+fn a_binary_behind_an_unreadable_directory_is_a_read_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = source(&[(
+        "rakitra.toml",
+        "[app]\nbuild = \"binary\"\nstart = \"bin/app\"\n",
+    )]);
+    executable(&dir, "bin/app", 0o755);
+    let bin = dir.path().join("bin");
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it anyway; the tests never run as root.
+    let result = detect(dir.path());
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(
+        result,
+        Err(DetectError::Read {
+            file: "the start program",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn start_programs_outside_the_release_and_bad_arguments_are_refused() {
+    let rule = |start: &str| {
+        let toml = format!("[app]\nbuild = \"binary\"\nstart = {start}\n");
+        config_rule(plan(&[("rakitra.toml", &toml)]))
+    };
+    let outside =
+        "the start program must be a path inside the release, without a leading /, . or ..";
+    for start in [
+        "\"/bin/sh -c x\"",
+        "\"../app\"",
+        "\"./app\"",
+        "\"a//b\"",
+        "[\"\"]",
+    ] {
+        assert_eq!(rule(start), outside, "{start}");
+    }
+    assert_eq!(
+        rule("[\"app\", \"a\\nb\"]"),
+        "an argument of start is empty, too long or has a control character"
+    );
+    assert_eq!(rule("[\"app\", \"\"]"), rule("[\"app\", \"a\\u0000\"]"));
+    assert_eq!(
+        rule("\"app 'x'\""),
+        "a start line may not have quotes or a backslash; write start as an array"
+    );
+    assert_eq!(rule("[]"), "start has a program and at most 64 arguments");
+}
+
+#[test]
+fn rakitra_toml_sets_the_node_version_build_and_start() {
+    let package = r#"{"scripts":{"build":"vite build","start":"node server.js"}}"#;
+    let node = |toml: &str| {
+        plan(&[
+            ("rakitra.toml", toml),
+            ("package.json", package),
+            ("package-lock.json", "{}"),
+        ])
+    };
+    let plan = node("[node]\nversion = \"^22\"\nrun_build = false\n").unwrap();
+    assert_eq!(plan.kind, ProjectKind::Node);
+    assert_eq!(plan.toolchain.unwrap().version().to_string(), "22.24.0");
+    assert_eq!(plan.steps, [Step::NpmCi]);
+    assert_eq!(args(plan.start.as_ref().unwrap()), ["server.js"]);
+
+    let plan = node("[app]\nbuild = \"node\"\nstart = \"node dist/main.js --x\"\n").unwrap();
+    assert_eq!(plan.steps, [Step::NpmCi, Step::NpmRunBuild]);
+    let start = plan.start.unwrap();
+    assert_eq!(program(&start), "toolchain:node@26.15.0/bin/node");
+    assert_eq!(args(&start), ["dist/main.js", "--x"]);
+
+    let start = node("app.start = \"npm run serve\"")
+        .unwrap()
+        .start
+        .unwrap();
+    assert_eq!(program(&start), "toolchain:node@26.15.0/bin/npm");
+    assert_eq!(args(&start), ["run", "serve"]);
+
+    let start = node("app.start = [\"bin/app\"]").unwrap().start.unwrap();
+    assert_eq!(program(&start), "release:bin/app");
+    assert_eq!(start.args, []);
+}
+
+#[test]
+fn run_build_true_runs_npm_run_build_without_a_build_script() {
+    let plan = plan(&[
+        ("rakitra.toml", "[node]\nrun_build = true\n"),
+        ("package.json", r#"{"main":"index.js"}"#),
+        ("package-lock.json", "{}"),
+    ])
+    .unwrap();
+    assert_eq!(plan.steps, [Step::NpmCi, Step::NpmRunBuild]);
+}
+
+#[test]
+fn a_start_in_rakitra_toml_is_enough_for_node() {
+    // No start script, no main and no server.js.
+    let plan = plan(&[
+        ("rakitra.toml", "app.start = \"node app.mjs\""),
+        ("package.json", "{}"),
+        ("package-lock.json", "{}"),
+    ])
+    .unwrap();
+    assert_eq!(args(plan.start.as_ref().unwrap()), ["app.mjs"]);
+}
+
+#[test]
+fn a_node_version_that_is_not_pinned_is_refused_naming_the_pinned() {
+    for version in ["^18", "latest", ">=27"] {
+        let toml = format!("[node]\nversion = \"{version}\"\n");
+        let result = plan(&[
+            ("rakitra.toml", &toml),
+            ("package.json", "{}"),
+            ("package-lock.json", "{}"),
+            ("server.js", ""),
+        ]);
+        match result {
+            Err(error @ DetectError::NodeVersion { .. }) => assert_eq!(
+                error.to_string(),
+                "rakitra.toml asks for a Node version Rakitra does not have; \
+                 it has 22.24.0, 24.24.0, 26.15.0"
+            ),
+            other => panic!("{version}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rakitra_toml_sets_the_go_package_and_start() {
+    let go = |toml: &str| {
+        plan(&[
+            ("rakitra.toml", toml),
+            ("go.mod", "module m\n"),
+            ("cmd/a/main.go", "package main\n"),
+            ("cmd/b/main.go", "package main\n"),
+        ])
+    };
+    let plan = go("[go]\npackage = \"cmd/b\"\n").unwrap();
+    assert_eq!(plan.kind, ProjectKind::Go);
+    let package = Some(crate::fixed::<ReleasePath>("cmd/b"));
+    assert_eq!(plan.steps, [Step::GoBuild { package }]);
+    assert_eq!(
+        program(plan.start.as_ref().unwrap()),
+        "release:.rakitra/app"
+    );
+
+    let plan = go("[app]\nbuild = \"go\"\nstart = \".rakitra/app serve\"\n[go]\npackage = \".\"\n")
+        .unwrap();
+    assert_eq!(plan.steps, [Step::GoBuild { package: None }]);
+    assert_eq!(args(plan.start.as_ref().unwrap()), ["serve"]);
+
+    assert_eq!(
+        config_rule(go("app.start = \"node x.js\"\n[go]\npackage = \"cmd/a\"")),
+        "node and npm in start are only for a Node project"
+    );
+}
+
+#[test]
+fn a_go_package_a_command_line_would_read_is_refused() {
+    let long = format!("[go]\npackage = \"{}\"\n", "a".repeat(129));
+    let exact = format!("[go]\npackage = \"{}\"\n", "a".repeat(128));
+    for (toml, ok) in [
+        ("[go]\npackage = \"cmd/$HOME\"", false),
+        ("[go]\npackage = \"cmd/../x\"", false),
+        ("[go]\npackage = \"./cmd\"", false),
+        ("[go]\npackage = \"/cmd\"", false),
+        ("[go]\npackage = \"cmd/\"", false),
+        ("[go]\npackage = \"\"", false),
+        ("[go]\npackage = \"with space\"", false),
+        (long.as_str(), false),
+        (exact.as_str(), true),
+        ("[go]\npackage = \"cmd/web-1.v2_x\"", true),
+    ] {
+        let result = plan(&[("rakitra.toml", toml), ("go.mod", "module m\n")]);
+        if ok {
+            assert!(result.is_ok(), "{toml}");
+        } else {
+            assert_eq!(
+                config_rule(result),
+                "[go] package must be names of letters, digits and ._- separated by /",
+                "{toml}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kind_set_in_rakitra_toml_needs_its_marker_file() {
+    assert_eq!(
+        config_rule(plan(&[
+            ("rakitra.toml", "app.build = \"node\""),
+            ("go.mod", "")
+        ])),
+        "build = \"node\" needs package.json at the top of the source"
+    );
+    assert_eq!(
+        config_rule(plan(&[
+            ("rakitra.toml", "app.build = \"go\""),
+            ("package.json", "{}")
+        ])),
+        "build = \"go\" needs go.mod at the top of the source"
+    );
+    // A Node project still needs its lockfile.
+    assert!(matches!(
+        plan(&[
+            ("rakitra.toml", "app.build = \"node\""),
+            ("package.json", "{}")
+        ]),
+        Err(DetectError::NoLockfile)
+    ));
+}
+
+#[test]
+fn tables_for_another_kind_are_refused() {
+    let go = [("go.mod", "module m\n"), ("main.go", "package main\n")];
+    let with = |toml: &'static str, files: &[(&'static str, &'static str)]| {
+        let mut all = vec![("rakitra.toml", toml)];
+        all.extend_from_slice(files);
+        plan(&all)
+    };
+    assert_eq!(
+        config_rule(with("[node]\nversion = \"22\"", &go)),
+        "[node] is only for a Node project"
+    );
+    assert_eq!(
+        config_rule(with(
+            "[go]\npackage = \"x\"",
+            &[("package.json", "{}"), ("package-lock.json", "{}")]
+        )),
+        "[go] is only for a Go project"
+    );
+    assert_eq!(
+        config_rule(with("[app]\nbuild = \"static\"\n[go]\n", &go)),
+        "[go] is only for a Go project"
+    );
+}
+
+#[test]
+fn a_static_site_from_rakitra_toml_runs_no_process() {
+    let plan = plan(&[("rakitra.toml", "app.build = \"static\"")]).unwrap();
+    assert_eq!(plan.kind, ProjectKind::Static);
+    assert_eq!(plan.start, None);
+    let rule = "start is not allowed for a static site, which runs no process";
+    assert_eq!(
+        config_rule(plan_static("[app]\nbuild = \"static\"\nstart = \"app\"\n")),
+        rule
+    );
+    // Detected as static, with a start.
+    assert_eq!(config_rule(plan_static("app.start = \"app\"")), rule);
+}
+
+fn plan_static(toml: &str) -> Result<Plan, DetectError> {
+    plan(&[("rakitra.toml", toml), ("index.html", "")])
+}
+
+#[test]
+fn an_empty_rakitra_toml_detects_as_before() {
+    let plan = plan(&[("rakitra.toml", ""), ("index.html", "")]).unwrap();
+    assert_eq!(plan.kind, ProjectKind::Static);
+    assert!(matches!(
+        detect(source(&[("rakitra.toml", "")]).path()),
+        Err(DetectError::Unrecognized)
+    ));
+}
+
+#[test]
+fn a_broken_rakitra_toml_names_its_place_not_its_content() {
+    match plan(&[("rakitra.toml", "[app]\nbuild = \"go\"\nport = 3000\n")]) {
+        Err(error @ DetectError::Invalid { .. }) => {
+            assert_eq!(
+                error.to_string(),
+                "rakitra.toml is not valid (line 3, column 1)"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn rakitra_toml_is_read_as_a_regular_file_with_a_limit() {
+    let dir = source(&[("real.toml", "app.build = \"static\"")]);
+    symlink("real.toml", dir.path().join("rakitra.toml")).unwrap();
+    assert!(matches!(
+        detect(dir.path()),
+        Err(DetectError::NotRegular {
+            file: "rakitra.toml"
+        })
+    ));
+    let limit = usize::try_from(MAX_CONFIG).unwrap_or(0);
+    let exact = format!("{}app.build = \"static\"", " ".repeat(limit - 20));
+    assert_eq!(exact.len(), limit);
+    assert!(plan(&[("rakitra.toml", &exact)]).is_ok());
+    assert!(matches!(
+        plan(&[("rakitra.toml", &format!(" {exact}"))]),
+        Err(DetectError::TooLarge {
+            file: "rakitra.toml",
+            limit: 65_536
+        })
+    ));
+}
+
+#[test]
+fn the_new_error_messages_are_lowercase_and_name_no_content() {
+    let message = DetectError::Config("[go] is only for a Go project").to_string();
+    assert_eq!(message, "rakitra.toml: [go] is only for a Go project");
+    assert!(
+        DetectError::Unrecognized
+            .to_string()
+            .contains("rakitra.toml")
+    );
+}

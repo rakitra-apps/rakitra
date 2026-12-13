@@ -139,6 +139,24 @@ impl Toolchain {
         Self(picked.unwrap_or(newest))
     }
 
+    /// The newest pinned Node release in `range`, written for Rakitra in
+    /// `rakitra.toml`: `None` when it cannot be read or matches none, so
+    /// that a mistake there shows instead of picking another version
+    /// (ADR 0013).
+    #[must_use]
+    pub fn node_in(range: &str) -> Option<Self> {
+        let range = NodeRange::parse(range)?;
+        NODE.iter()
+            .rev()
+            .find(|pin| range.matches(pin.version))
+            .map(Self)
+    }
+
+    /// The pinned Node versions, oldest first.
+    pub fn node_versions() -> impl Iterator<Item = Version> {
+        NODE.iter().map(|pin| pin.version)
+    }
+
     /// The newest pinned Go release. Go keeps its compatibility promise, so
     /// the newest builds any module that asks for an older one.
     #[must_use]
