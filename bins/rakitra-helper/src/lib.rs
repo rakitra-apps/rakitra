@@ -18,6 +18,7 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{error, info, warn};
 
+mod app_dirs;
 mod build;
 mod env_file;
 #[cfg(feature = "fuzzing")]
@@ -182,7 +183,11 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     };
     let system = Arc::new(System {
         paths: Paths::system(config.env_staging_dir.clone()),
-        rakitrad_uid: config.allowed_uid,
+        rakitrad: app_dirs::Ids {
+            uid: config.allowed_uid,
+            gid: config.allowed_gid,
+        },
+        helper_uid: socket::own_uid()?,
         runner: ProcessRunner::default(),
         building: std::sync::atomic::AtomicBool::new(false),
     });

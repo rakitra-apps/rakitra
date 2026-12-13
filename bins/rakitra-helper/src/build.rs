@@ -5,11 +5,14 @@
 //! with `systemd-run --wait`, under the same sandbox as the app's own
 //! units, with a memory limit, all the server's CPUs and no more, and the
 //! time left of the build's 30 minutes. The only places it can write are
-//! its cache directory, `/var/cache/rakitra-build/<app>`, which systemd
-//! makes and gives to the user, and its private `/tmp`.
+//! its cache directory, `/var/cache/rakitra-build/<app>`, which the helper
+//! makes for the user and closes to other apps (see `app_dirs`), and its
+//! private `/tmp`.
 //!
 //! The steps, in order:
 //!
+//! 0. the helper checks the user and makes or fixes the app's directories,
+//!    as it does when it makes the user;
 //! 1. the helper stops every build unit still running: with the build slot
 //!    held, any such unit was left behind, by a helper that stopped during
 //!    a build or by a step that outlived its limit;
@@ -40,6 +43,7 @@ use rakitra_core::AppName;
 use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, BuildStep, HelperFailure};
 use tokio::time::Instant;
 
+use crate::app_dirs;
 use crate::runner::{CP, RunError, Runner, SYSTEMCTL, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
 use crate::unit::{SANDBOX, SYSTEM_PATH};
@@ -161,9 +165,10 @@ pub(crate) fn command(
         format!("User={user}"),
         format!("Group={user}"),
         format!("WorkingDirectory={working_dir}"),
-        format!("CacheDirectory={CACHE_DIR}/{app}"),
-        "CacheDirectoryMode=0755".to_owned(),
-        // rakitrad reads the result to copy it into the release.
+        // The helper made it for the app's user, closed to other apps.
+        format!("ReadWritePaths={cache}"),
+        // rakitrad reads the result, through the directory's group, to copy
+        // it into the release.
         "UMask=0022".to_owned(),
         format!("MemoryMax={MEMORY_MAX}"),
         format!("CPUQuota={cpu_percent}%"),
@@ -237,7 +242,8 @@ async fn is_dir(path: &Path) -> Result<bool, Failure> {
 
 /// Runs the build `spec` to the end, or to its first failing step.
 pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &BuildSpec) -> Result<(), Failure> {
-    users::require_ours(system, &spec.app).await?;
+    let user = users::require_ours(system, &spec.app).await?;
+    app_dirs::prepare(system, &spec.app, user).await?;
     let paths = &system.paths;
     let toolchain = paths.toolchains.join(spec.toolchain.as_str());
     if !is_dir(&toolchain).await? {

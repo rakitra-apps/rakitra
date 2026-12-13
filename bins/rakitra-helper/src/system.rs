@@ -15,6 +15,7 @@ use rakitra_ipc::PROTOCOL_VERSION;
 use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
 
+use crate::app_dirs::{self, Ids};
 use crate::runner::{RunError, Runner};
 use crate::{build, env_file, unit, users};
 
@@ -33,12 +34,13 @@ pub(crate) struct Paths {
     /// each app's directory from the unit's `StateDirectory=`.
     pub(crate) app_data: PathBuf,
     /// `rakitrad`'s app directories, `/srv/rakitra/apps`, where it puts the
-    /// source of each build.
+    /// source of each build. The helper makes each app's directory when it
+    /// makes the app's user, closed to every other app.
     pub(crate) apps: PathBuf,
     /// The toolchains, `/srv/rakitra/toolchains`.
     pub(crate) toolchains: PathBuf,
-    /// The build directories, `/var/cache/rakitra-build`. systemd creates
-    /// each app's from the build unit's `CacheDirectory=`.
+    /// The build directories, `/var/cache/rakitra-build`. The helper makes
+    /// each app's when it makes the app's user.
     pub(crate) build_cache: PathBuf,
 }
 
@@ -63,8 +65,11 @@ impl Paths {
 pub(crate) struct System<R> {
     /// Where it reads and writes.
     pub(crate) paths: Paths,
-    /// The uid of `rakitrad`, which must own staged env files.
-    pub(crate) rakitrad_uid: u32,
+    /// The uid and gid of `rakitrad`. It must own staged env files and the
+    /// apps' directories, and reads builds through its group.
+    pub(crate) rakitrad: Ids,
+    /// The helper's own uid: root, except in tests.
+    pub(crate) helper_uid: u32,
     /// Runs `useradd`, `userdel` and `systemctl`.
     pub(crate) runner: R,
     /// Whether a build is running: one at a time on the whole server
@@ -133,7 +138,10 @@ impl<R: Runner> System<R> {
                     protocol: PROTOCOL_VERSION,
                 };
             }
-            HelperRequest::CreateAppUser { app } => users::create(self, app).await,
+            HelperRequest::CreateAppUser { app } => match users::create(self, app).await {
+                Ok(user) => app_dirs::prepare(self, app, user).await,
+                Err(failure) => Err(failure),
+            },
             HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
             HelperRequest::WriteUnit { spec } => unit::write(self, spec).await,
             HelperRequest::RemoveUnit { app, port } => unit::remove(self, app, *port).await,
@@ -304,6 +312,22 @@ pub(crate) mod tests {
         "20001".parse().unwrap()
     }
 
+    /// A passwd line for `rk-web` with the test's own ids and `comment`.
+    pub(crate) fn user_line(comment: &str) -> String {
+        let Ids { uid, gid } = own();
+        format!("rk-web:x:{uid}:{gid}:{comment}:/nonexistent:/usr/sbin/nologin\n")
+    }
+
+    /// The test process's uid and gid: the only ones an unprivileged test
+    /// may give a file to.
+    pub(crate) fn own() -> Ids {
+        let metadata = std::fs::metadata("/proc/self").unwrap();
+        Ids {
+            uid: std::os::unix::fs::MetadataExt::uid(&metadata),
+            gid: std::os::unix::fs::MetadataExt::gid(&metadata),
+        }
+    }
+
     /// A helper whose places are in a temporary directory and whose system
     /// programs are faked.
     pub(crate) struct Fixture {
@@ -336,7 +360,8 @@ pub(crate) mod tests {
             }
             let system = System {
                 paths,
-                rakitrad_uid: rakitra_testkit::own_uid().unwrap(),
+                rakitrad: own(),
+                helper_uid: own().uid,
                 runner: FakeRunner::default(),
                 building: AtomicBool::new(false),
             };

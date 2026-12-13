@@ -1,11 +1,10 @@
 use rakitra_ipc::helper::{HelperRequest, HelperResponse};
 
 use super::*;
-use crate::system::tests::{Fixture, app};
+use crate::system::tests::{Fixture, app, user_line};
 
 const DEPLOYMENT: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
 const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service";
-const OURS: &str = "rk-web:x:998:998:rakitra app web:/nonexistent:/usr/sbin/nologin\n";
 
 fn spec(steps: Vec<BuildStep>) -> BuildSpec {
     BuildSpec {
@@ -22,12 +21,49 @@ fn go(package: Option<&str>) -> BuildStep {
     }
 }
 
+#[tokio::test]
+async fn a_build_makes_the_app_directories_it_needs() {
+    let fixture = ready();
+    let cache = fixture.system.paths.build_cache.join("web");
+
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        HelperResponse::Done
+    );
+
+    let mode = std::os::unix::fs::PermissionsExt::mode(
+        &std::fs::symlink_metadata(&cache).unwrap().permissions(),
+    );
+    assert_eq!(mode & 0o7777, 0o750);
+}
+
+#[tokio::test]
+async fn a_build_whose_directories_cannot_be_prepared_is_refused() {
+    let fixture = ready();
+    std::fs::write(fixture.system.paths.build_cache.join("web"), "").unwrap();
+
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        HelperResponse::Failed {
+            reason: HelperFailure::Io
+        }
+    );
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+}
+
 /// A fixture with the user, the toolchain and the source in place.
 fn ready() -> Fixture {
     let fixture = Fixture::new();
-    fixture.passwd(OURS);
+    fixture.passwd(&user_line("rakitra app web"));
     let paths = &fixture.system.paths;
     std::fs::create_dir(paths.toolchains.join("node@24.24.0")).unwrap();
+    // As root would make it, whatever the test's umask.
+    std::fs::create_dir(&paths.build_cache).unwrap();
+    std::fs::set_permissions(
+        &paths.build_cache,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
     std::fs::create_dir_all(paths.apps.join("web/sources").join(DEPLOYMENT)).unwrap();
     fixture
 }
@@ -88,7 +124,11 @@ async fn a_build_cleans_copies_and_runs_its_steps_as_the_app_user() {
     let ran = fixture.ran();
     assert_eq!(ran[0], STOP);
     assert_eq!(ran.len(), 4);
+    let cache = fixture.system.paths.build_cache.join("web");
+    let writable = format!("--property=ReadWritePaths={} ", cache.display());
     for line in &ran[1..] {
+        assert!(line.contains(&writable), "{line}");
+        assert!(!line.contains("CacheDirectory"), "{line}");
         assert!(
             line.starts_with("/usr/bin/systemd-run --quiet --wait --collect"),
             "{line}"
@@ -97,7 +137,6 @@ async fn a_build_cleans_copies_and_runs_its_steps_as_the_app_user() {
             "--unit=rakitra-build-web ",
             "--property=User=rk-web ",
             "--property=Group=rk-web ",
-            "--property=CacheDirectory=rakitra-build/web ",
             "--property=MemoryMax=1G ",
             "--property=ProtectSystem=strict ",
             "--property=NoNewPrivileges=yes ",
@@ -254,7 +293,11 @@ async fn the_previous_tree_is_removed_by_the_helper_without_following_links() {
 #[tokio::test]
 async fn a_previous_tree_that_cannot_be_removed_runs_nothing() {
     let fixture = ready();
-    std::fs::write(&fixture.system.paths.build_cache, "").unwrap();
+    // A file where the tree should be: removing a directory fails.
+    let work = fixture.system.paths.build_cache.join("web/work");
+    fixture
+        .runner()
+        .during_next(" stop ", move || std::fs::write(work, "").unwrap());
     assert_eq!(
         build(&fixture, vec![BuildStep::NpmCi]).await,
         failed(HelperFailure::Io)
