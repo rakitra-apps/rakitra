@@ -18,7 +18,7 @@
 //!    not remove a directory it had made read-only, and nothing of the app
 //!    runs any more;
 //! 3. `cp -R <source> <cache>/work`, a copy of the source `rakitrad` put in
-//!    `/srv/rakitra/apps/<app>/sources/<release>`, made by the app's user so
+//!    `/srv/rakitra/apps/<app>/sources/<deployment>`, made by the app's user so
 //!    that nothing the source holds is ever copied as root;
 //! 4. the build's own steps, in `<cache>/work`, with the toolchain's `bin`
 //!    first in `PATH`.
@@ -137,7 +137,7 @@ pub(crate) fn command(
         .apps
         .join(app.as_str())
         .join("sources")
-        .join(spec.release.to_string());
+        .join(spec.deployment.to_string());
     let cache = cache.display().to_string();
     let work = work.display().to_string();
     let toolchain = toolchain.display().to_string();
@@ -250,7 +250,7 @@ pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &BuildSpec) -> Resu
         .apps
         .join(spec.app.as_str())
         .join("sources")
-        .join(spec.release.to_string());
+        .join(spec.deployment.to_string());
     if !is_dir(&source).await? {
         return Err(Failure::new(
             HelperFailure::Io,

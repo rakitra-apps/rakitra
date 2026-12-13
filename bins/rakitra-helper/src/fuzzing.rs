@@ -63,7 +63,7 @@ mod tests {
         assert_eq!(render_unit(&spec), crate::unit::render(&spec));
         let build = BuildSpec {
             app: "web".parse().unwrap(),
-            release: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
+            deployment: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
             toolchain: "go@1.27.5".parse().unwrap(),
             steps: vec![rakitra_ipc::helper::BuildStep::NpmCi]
                 .try_into()

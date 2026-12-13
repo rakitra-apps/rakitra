@@ -27,7 +27,7 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   /srv/rakitra/apps/<app>/        # milik rakitrad, 0755; root tidak bekerja di sini
     releases/<release-id>/        # hasil build immutable, juga working directory
     current -> releases/…         # symlink
-    sources/<release-id>/         # sumber yang di-build (sejak 3.4)
+    sources/<deployment-id>/      # sumber yang di-build (sejak 3.4)
   /srv/rakitra/toolchains/        # toolchain per versi, misalnya node@24.24.0
   /var/cache/rakitra-build/<app>/ # direktori build: CacheDirectory, milik rk-<app>, 0755
   /var/lib/rakitra-apps/<app>/    # data persisten: StateDirectory, milik rk-<app>, 0700
@@ -73,8 +73,9 @@ PostgreSQL, MySQL/MariaDB, Redis/Valkey, MongoDB (container saja). Mode native m
 
 Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `rakitrad` start, deploy yang belum selesai dideteksi dan dibereskan: dilanjutkan atau di-rollback, tidak pernah dibiarkan setengah jadi.
 
-Sejak langkah 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), deploy dikerjakan mesin deploy di `rakitrad`, satu deploy per app, berurutan menurut antrean:
+Sejak langkah 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), deploy dikerjakan mesin deploy di `rakitrad`, satu deploy per app, berurutan menurut antrean. Deploy dari sumber (upload atau Git) dimulai dengan tahap build ([amandemen 3.4c](adr/0012-builds-and-toolchains.md#amandemen-34c)):
 
+0. Deteksi tipe proyek di `sources/<deployment-id>`, pastikan toolchain-nya terpasang (diunduh bila belum), lalu minta helper menjalankan build. Hasilnya, `/var/cache/rakitra-build/<app>/work`, disalin ke `releases/<id>` baru (paling besar 2 GiB dan 200 000 entri), dan rilis beserta perintah start-nya dicatat di database. Sumber dihapus setelah tahap ini, berhasil atau tidak. Langkah yang gagal di sini berarti `build_failed`, kecuali helper yang tidak bisa menjalankan request (`helper_failed`); log langkah build ada di journal unit `rakitra-build-<app>`.
 1. Siapkan user `rk-<app>`, pasang env file, dan buka instance `next` di port terkecil yang bebas.
 2. Tulis dan start unit-nya lewat helper. Unit app yang sama yang tertinggal di port itu dihapus dulu. Instance harus `active` menurut `systemctl show`, lalu tetap `active` tanpa restart selama 3 detik, semuanya dalam 30 detik. Service `Type=simple` sudah `active` begitu prosesnya dibuat, walaupun langsung crash saat boot. `failed`, `inactive`, unit yang tidak bisa dimuat, restart berulang, atau waktu habis berarti `start_failed`.
 3. Satu transaksi database membuatnya live. Setelah itu, `current` diarahkan ke rilisnya, instance lama dihapus, dan direktori rilis yang dipangkas retensi dihapus.
@@ -86,7 +87,8 @@ Saat start, sebelum antrean dikerjakan, `rakitrad` memulihkan diri:
 - deploy di `building` atau `starting` digagalkan (`interrupted`);
 - unit app yang tidak punya baris instance dihapus;
 - `current` diarahkan ke rilis yang live;
-- direktori rilis yang tidak tercatat dihapus.
+- direktori rilis yang tidak tercatat dihapus;
+- sumber milik deploy yang tidak lagi `queued` (termasuk id yang tidak dikenal) dihapus.
 
 Pemulihan berjalan setelah API siap, karena bisa menunggu helper, tetapi tidak ada deploy yang dikerjakan sebelum pemulihan selesai. Setiap langkah yang gagal (misalnya helper tidak menjawab) dicatat di log, langkah lain tetap berjalan, dan semuanya diulang pada start berikutnya.
 
