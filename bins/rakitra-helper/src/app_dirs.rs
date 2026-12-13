@@ -36,6 +36,9 @@ const CACHE_ROOT_MODE: u32 = 0o755;
 /// The bit that lets others, `rakitrad` among them, enter a directory.
 const OTHERS_ENTER: u32 = 0o001;
 
+/// How a directory is opened: as a directory only, never through a link.
+const OPEN_FLAGS: i32 = libc::O_DIRECTORY | libc::O_NOFOLLOW;
+
 /// The write bits for group and others.
 const SHARED_WRITE: u32 = 0o022;
 
@@ -116,10 +119,11 @@ fn carry_out(plan: &Plan) -> Result<(), Failure> {
     // rakitrad must be able to enter it to copy builds out, whatever umask
     // it was made with; a mode root chose is otherwise left alone.
     let mode = cache_root.metadata.mode() & 0o7777;
-    if mode & OTHERS_ENTER == 0 {
+    let wanted = mode | OTHERS_ENTER;
+    if wanted != mode {
         cache_root
             .file
-            .set_permissions(Permissions::from_mode(mode | OTHERS_ENTER))
+            .set_permissions(Permissions::from_mode(wanted))
             .map_err(Failure::io_with("setting the mode of", &plan.cache_root))?;
     }
     // Only root can make entries in the cache's top directory.
@@ -157,7 +161,7 @@ fn make_dir(path: &Path, mode: u32) -> Result<Opened, Failure> {
     }
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .custom_flags(OPEN_FLAGS)
         .open(path)
         .map_err(Failure::io_with("opening", path))?;
     let metadata = file
@@ -440,6 +444,22 @@ mod tests {
             );
             assert!(!root.join("web").exists(), "{mode:o}");
         }
+    }
+
+    #[test]
+    fn only_a_directory_already_there_is_opened_after_making_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let Err(failure) = make_dir(&dir.path().join("missing/web"), 0o750) else {
+            panic!("a directory was made without its parent");
+        };
+
+        assert_eq!(failure.reason, HelperFailure::Io);
+        assert!(
+            failure.detail.starts_with("creating "),
+            "{}",
+            failure.detail
+        );
+        assert!(make_dir(dir.path(), 0o750).is_ok());
     }
 
     #[tokio::test]
