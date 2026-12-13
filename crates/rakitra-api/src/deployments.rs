@@ -14,6 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
+use utoipa::openapi::path::Operation;
 use utoipa::openapi::path::{HttpMethod, PathItemBuilder};
 use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, SchemaFormat, Type};
 use utoipa::openapi::{ContentBuilder, PathsBuilder, Responses};
@@ -192,37 +193,9 @@ pub enum NewDeploymentRequest {
 /// The description of an app's id in a path.
 const APP_ID: &str = "The app's id";
 
-/// `paths`, with the paths of this module.
-pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
-    let mut list = with_id(
-        signed_in(operation(
-            "deployments",
-            "An app's deployments, newest first",
-            read("Found", "Deployments")
-                .response(
-                    "400",
-                    error("before or limit is not valid, or the query holds anything else"),
-                )
-                .response("404", error("No such app")),
-        )),
-        APP_ID,
-    );
-    list.parameters.get_or_insert_with(Vec::new).extend([
-        query(
-            "before",
-            "The id of the last deployment already read; none for the newest",
-            ObjectBuilder::new().schema_type(Type::String),
-        ),
-        query(
-            "limit",
-            "The most deployments to answer",
-            ObjectBuilder::new()
-                .schema_type(Type::Integer)
-                .minimum(Some(1))
-                .maximum(Some(MAX_DEPLOYMENT_LIMIT))
-                .default(Some(DEFAULT_DEPLOYMENT_LIMIT.into())),
-        ),
-    ]);
+/// `POST` on an app's deployments: a JSON body asks for a rollback, a
+/// gzip body is an upload.
+fn create_operation() -> Operation {
     let mut create = with_id(
         with_body(
             signed_in(operation(
@@ -277,6 +250,41 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 .build(),
         );
     }
+    create
+}
+
+/// `paths`, with the paths of this module.
+pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
+    let mut list = with_id(
+        signed_in(operation(
+            "deployments",
+            "An app's deployments, newest first",
+            read("Found", "Deployments")
+                .response(
+                    "400",
+                    error("before or limit is not valid, or the query holds anything else"),
+                )
+                .response("404", error("No such app")),
+        )),
+        APP_ID,
+    );
+    list.parameters.get_or_insert_with(Vec::new).extend([
+        query(
+            "before",
+            "The id of the last deployment already read; none for the newest",
+            ObjectBuilder::new().schema_type(Type::String),
+        ),
+        query(
+            "limit",
+            "The most deployments to answer",
+            ObjectBuilder::new()
+                .schema_type(Type::Integer)
+                .minimum(Some(1))
+                .maximum(Some(MAX_DEPLOYMENT_LIMIT))
+                .default(Some(DEFAULT_DEPLOYMENT_LIMIT.into())),
+        ),
+    ]);
+    let create = create_operation();
     let one = with_id(
         signed_in(operation(
             "deployment",
