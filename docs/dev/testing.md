@@ -83,6 +83,7 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 | `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |
 | `auth_input` | byte apa pun sebagai hash password dan secret TOTP yang tersimpan, kode TOTP dan recovery code yang diketik, dan password baru: diterima tepat bila bentuknya sesuai, tanpa panic |
 | `build_archive` | byte apa pun sebagai arsip `.tar.gz` (atau tar yang di-gzip dulu): tidak ada entri yang tertulis di luar tujuan, setiap symlink yang dibuat menunjuk ke dalam, dan tidak ada file yang membawa bit setuid, setgid, atau sticky ([ADR 0012](../adr/0012-builds-and-toolchains.md)) |
+| `build_config` | byte apa pun sebagai `rakitra.toml` di sumber yang berisi file penanda semua tipe: deteksi tidak pernah panic, static site tidak menjalankan proses, binary tidak di-build dan start-nya file eksekusi biasa di sumber, dan start tidak pernah punya lebih dari 64 argumen ([ADR 0013](../adr/0013-rakitra-toml.md)) |
 | `crypto_env` | byte apa pun sebagai nilai env var tersegel dan sebagai secret TOTP tersegel: tidak pernah terbuka tanpa key dan AAD yang benar, dan teks valid atau secret 20 byte tersegel lalu terbuka kembali utuh ([ADR 0008](../adr/0008-secret-encryption.md)) |
 
 Butuh `cargo-fuzz` dan nightly di atas. Debug assertions wajib menyala (`--debug-assertions`), karena feature `fuzzing` milik `rakitrad` menolak build tanpanya. Resepnya:

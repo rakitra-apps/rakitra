@@ -77,6 +77,8 @@ libc = { version = "0.2", default-features = false }
 # extended attributes, which Rakitra never restores.
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4.46", default-features = false }
+# rakitra.toml (ADR 0013): parsing only, no writer, no order-keeping map.
+toml = { version = "1.2.1", default-features = false, features = ["std", "serde", "parse"] }
 
 # Dev-only
 proptest = { version = "1.12", default-features = false, features = ["std"] }

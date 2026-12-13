@@ -143,7 +143,8 @@ impl FromStr for ToolchainDir {
 }
 
 /// A Go package inside the source, such as `cmd/server`: names of letters,
-/// digits and `._-`, never `.` or `..`.
+/// digits and `._-` that start with a letter or digit and have no `..`, so
+/// never a pattern such as `./...`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GoPackage(Box<str>);
 
@@ -159,10 +160,11 @@ impl FromStr for GoPackage {
     type Err = ParseBuildNameError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        // A name starts with a letter or digit and has no `..`, so no
+        // `./...` or `cmd/x...` pattern reaches `go build`.
         let plain = |part: &str| {
-            !part.is_empty()
-                && part != "."
-                && part != ".."
+            part.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && !part.contains("..")
                 && part
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
@@ -302,6 +304,26 @@ mod tests {
             "x".parse::<ToolchainDir>().unwrap_err().to_string(),
             "a toolchain is named like node@24.24.0"
         );
+        for pattern in [
+            "",
+            ".",
+            "..",
+            "...",
+            "./...",
+            "cmd/...",
+            "cmd/api...",
+            "a..b",
+            "cmd/.x",
+            "cmd/-x",
+            "cmd/_x",
+            "/cmd",
+            "cmd/",
+            "cmd//x",
+            "a b",
+        ] {
+            assert!(pattern.parse::<GoPackage>().is_err(), "{pattern}");
+        }
+        assert!("v1.2/x_y".parse::<GoPackage>().is_ok());
         let package: GoPackage = "cmd/web-1.v2_x".parse().unwrap();
         assert_eq!(
             (package.as_str(), package.to_string()),

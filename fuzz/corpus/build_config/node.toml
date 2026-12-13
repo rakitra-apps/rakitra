@@ -1,0 +1,7 @@
+[app]
+build = "node"
+start = ["node", "dist/x.js"]
+
+[node]
+version = "^22"
+run_build = false

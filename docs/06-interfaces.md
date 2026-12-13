@@ -99,25 +99,23 @@ Halaman: Overview server, Projects → Apps/Databases, Deployments (log build li
 
 ## Config as code (opsional)
 
-`rakitra.toml` di repo aplikasi:
+`rakitra.toml` di akar sumber aplikasi. Skema yang berlaku sejak langkah 3.4d ([ADR 0013](adr/0013-rakitra-toml.md)):
 
 ```toml
 [app]
-name    = "web"
-runtime = "native"          # native | podman | docker
-build   = "auto"            # auto | node | go | rust | python | php | static | dockerfile
-start   = "node build/index.js"
-port    = 3000
+build = "auto"                        # auto (default) | node | go | binary | static
+start = "node dist/server.js"         # atau array: ["bin/server", "--mode", "prod"]
 
-[resources]
-memory = "256M"
-cpu    = "50%"
+[node]                                # hanya untuk tipe node
+version = "22"                        # rentang seperti engines.node; harus cocok dengan versi yang di-pin, tidak boleh kosong
+run_build = true                      # npm run build; default: bila ada script build
 
-[healthcheck]
-path = "/health"
-
-[[domains]]
-host = "app.example.com"
+[go]                                  # hanya untuk tipe go
+package = "cmd/api"                   # package main; setiap nama diawali huruf/angka, tanpa ..
 ```
 
-File ini di-parse dengan `deny_unknown_fields`: key yang salah ketik menghasilkan error yang menunjuk baris dan kolomnya, bukan diabaikan diam-diam.
+- Semua tabel dan key opsional; file kosong sama dengan tanpa file.
+- `start` tanpa shell: string dipecah di spasi (kutip dan backslash ditolak; pakai array untuk argumen berspasi), program `node`/`npm` adalah milik toolchain Node, program lain adalah path di dalam rilis (program rilis bernama `node` ditaruh di direktori, mis. `bin/node`). Paling banyak 64 argumen dan 8 KiB.
+- Tipe `binary` hanya lewat file ini: sumber berisi program jadi yang disalin ke rilis tanpa build, dan `start` wajib menunjuk file eksekusi biasa di sumber.
+
+File ini di-parse dengan `deny_unknown_fields`: key yang salah ketik menghasilkan error yang menunjuk baris dan kolomnya, bukan diabaikan diam-diam. Key lain dari rancangan awal (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) ditambahkan lewat amandemen ADR 0013 di milestone fiturnya; sampai saat itu key tersebut ditolak.
