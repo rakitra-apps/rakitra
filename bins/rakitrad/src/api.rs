@@ -266,6 +266,7 @@ async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next
     let mut response = if refuses_body(request.method(), request.headers()) {
         failure(ErrorCode::PayloadTooLarge)
     } else {
+        let started = tokio::time::Instant::now();
         let lease = Lease::new(timeout);
         let connection = request.extensions().get::<Lease>().cloned();
         request.extensions_mut().insert(Leases {
@@ -275,7 +276,8 @@ async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next
         tokio::select! {
             response = next.run(request) => response,
             () = lease.expired() => {
-                warn!(timeout_ms = timeout.as_millis(), "a request took too long");
+                // The handler may have moved the deadline: say how long it was.
+                warn!(lasted_ms = started.elapsed().as_millis(), "a request took too long");
                 failure(ErrorCode::Unavailable)
             }
         }
@@ -877,7 +879,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_request_may_take_longer_once_it_extends_its_lease() {
         let running = start_with(settings(), |_| {
             Router::new()
@@ -887,7 +889,7 @@ mod tests {
                         |axum::Extension(leases): axum::Extension<Leases>| async move {
                             assert!(leases.connection.is_some());
                             leases.extend(Duration::from_secs(5));
-                            tokio::time::sleep(Duration::from_millis(200)).await;
+                            tokio::time::sleep(Duration::from_secs(1)).await;
                             "done"
                         },
                     ),
@@ -895,7 +897,7 @@ mod tests {
                 .route(
                     "/short",
                     axum::routing::get(|| async {
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                         "done"
                     }),
                 )

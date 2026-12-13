@@ -265,6 +265,7 @@ pub(crate) async fn connection(
     deadlines: Deadlines,
     mut stopping: watch::Receiver<bool>,
 ) {
+    let opened = Instant::now();
     let lease = Lease::new(deadlines.connection);
     let served = http1::Builder::new()
         .timer(TokioTimer::new())
@@ -288,7 +289,8 @@ pub(crate) async fn connection(
                 return;
             }
             () = &mut deadline => {
-                warn!(timeout_ms = deadlines.connection.as_millis(), "a connection stayed open too long; closing it");
+                // A request may have moved the deadline: say how long it was.
+                warn!(lasted_ms = opened.elapsed().as_millis(), "a connection stayed open too long; closing it");
                 return;
             }
             // Fires once: after that `draining` keeps it out.
@@ -686,7 +688,7 @@ pub(crate) mod tests {
         assert_eq!(bytes, b"");
         let text = log.text();
         assert!(
-            text.contains("a connection stayed open too long; closing it timeout_ms=50"),
+            text.contains("a connection stayed open too long; closing it lasted_ms="),
             "{text}"
         );
         running.stop().await;
@@ -735,7 +737,7 @@ pub(crate) mod tests {
         assert_eq!(start.elapsed(), Duration::from_secs(65));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_request_may_keep_its_connection_open_longer() {
         let mut short = settings();
         short.connection_timeout = Duration::from_millis(50);
@@ -745,7 +747,8 @@ pub(crate) mod tests {
                 axum::routing::get(
                     |axum::Extension(lease): axum::Extension<Lease>| async move {
                         lease.extend(Duration::from_secs(5));
-                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        // Paused time: this outlasts the first deadline at once.
+                        tokio::time::sleep(Duration::from_secs(1)).await;
                         "done"
                     },
                 ),
