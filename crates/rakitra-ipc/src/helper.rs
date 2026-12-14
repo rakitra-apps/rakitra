@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::Limits;
 
 pub use crate::build::{
-    BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, GoPackage, MAX_BUILD_STEPS,
-    ParseBuildNameError, ToolchainDir,
+    BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, FETCH_TIME_LIMIT, FetchSpec,
+    GoPackage, MAX_BUILD_STEPS, ParseBuildNameError, ToolchainDir,
 };
 
 /// The largest frame on the helper link: 64 KiB keeps a connection well
@@ -37,6 +37,11 @@ pub const HELPER_ANSWER_TIMEOUT: Duration = Duration::from_secs(150);
 /// helper's work around it.
 pub const BUILD_ANSWER_TIMEOUT: Duration =
     Duration::from_secs(BUILD_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
+
+/// How long `rakitrad` waits for the answer to [`HelperRequest::FetchGit`]:
+/// the fetch's own limit, plus the time of an ordinary request.
+pub const FETCH_ANSWER_TIMEOUT: Duration =
+    Duration::from_secs(FETCH_TIME_LIMIT.as_secs() + HELPER_ANSWER_TIMEOUT.as_secs());
 
 /// The limits of the helper link.
 ///
@@ -77,6 +82,20 @@ pub fn helper_answer_limits() -> Limits {
 #[must_use]
 pub fn build_answer_limits() -> Limits {
     match Limits::new(HELPER_MAX_FRAME_LEN, BUILD_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// The limits for reading the answer to a Git fetch: as
+/// [`helper_answer_limits`], with [`FETCH_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn fetch_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, FETCH_ANSWER_TIMEOUT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
     }
@@ -164,6 +183,13 @@ pub enum HelperRequest {
         /// What to build.
         spec: BuildSpec,
     },
+    /// Fetches a branch of a Git repository into the app's build cache, as
+    /// the app's user (ADR 0011, amendment 3.5b). The answer comes when the
+    /// fetch is over: read it with [`fetch_answer_limits`].
+    FetchGit {
+        /// What to fetch.
+        spec: FetchSpec,
+    },
 }
 
 impl HelperRequest {
@@ -172,6 +198,7 @@ impl HelperRequest {
     pub fn answer_limits(&self) -> Limits {
         match self {
             Self::RunBuild { .. } => build_answer_limits(),
+            Self::FetchGit { .. } => fetch_answer_limits(),
             Self::Ping
             | Self::Version
             | Self::CreateAppUser { .. }
@@ -350,6 +377,9 @@ pub enum HelperFailure {
     /// A build step failed: the app's code, its dependencies, or the
     /// build's limits on time and memory.
     BuildFailed,
+    /// Fetching a Git repository failed: the repository, the branch, the
+    /// network, or the fetch's limits on time, memory and size.
+    FetchFailed,
 }
 
 #[cfg(test)]
@@ -391,6 +421,49 @@ mod tests {
             HelperRequest::RemoveAppData { app: app() },
         ] {
             assert_eq!(other.answer_limits().timeout(), Duration::from_secs(150));
+        }
+    }
+
+    #[test]
+    fn fetches_are_awaited_for_their_limit_and_150_seconds() {
+        assert_eq!(FETCH_TIME_LIMIT, Duration::from_mins(10));
+        let limits = fetch_answer_limits();
+        assert_eq!(limits.max_len(), 65_536);
+        assert_eq!(limits.timeout(), Duration::from_secs(750));
+        let fetch = HelperRequest::FetchGit { spec: fetch_spec() };
+        assert_eq!(fetch.answer_limits().timeout(), Duration::from_secs(750));
+    }
+
+    fn fetch_spec() -> FetchSpec {
+        FetchSpec {
+            app: app(),
+            deployment: RELEASE.parse().unwrap(),
+            url: "https://example.com/team/web.git".parse().unwrap(),
+            branch: "main".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_fetch_spec_refuses_what_its_types_refuse() {
+        let json = |url: &str, branch: &str| {
+            format!(
+                r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"{url}","branch":"{branch}"}}}}}}"#
+            )
+        };
+        let good = json("https://example.com/team/web.git", "main");
+        assert!(serde_json::from_str::<HelperRequest>(&good).is_ok());
+        for bad in [
+            json("http://example.com/team/web.git", "main"),
+            json("https://user:pw@example.com/web", "main"),
+            json("https://example.com/%2e%2e/web", "main"),
+            json("https://example.com/team/web.git", "--upload-pack=x"),
+            json("https://example.com/team/web.git", "HEAD"),
+            good.replace(r#""branch""#, r#""extra":1,"branch""#),
+        ] {
+            assert!(
+                serde_json::from_str::<HelperRequest>(&bad).is_err(),
+                "{bad}"
+            );
         }
     }
 
@@ -469,6 +542,12 @@ mod tests {
             (
                 HelperRequest::RemoveAppData { app: app() },
                 r#"{"remove_app_data":{"app":"web"}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::FetchGit { spec: fetch_spec() },
+                format!(
+                    r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"https://example.com/team/web.git","branch":"main"}}}}}}"#
+                ),
             ),
         ];
         for (request, json) in cases {
@@ -605,6 +684,8 @@ b""#,
             (HelperFailure::CommandFailed, "command_failed"),
             (HelperFailure::TimedOut, "timed_out"),
             (HelperFailure::Io, "io"),
+            (HelperFailure::BuildFailed, "build_failed"),
+            (HelperFailure::FetchFailed, "fetch_failed"),
         ] {
             let response = HelperResponse::Failed { reason };
             let json = format!(r#"{{"failed":{{"reason":"{name}"}}}}"#);

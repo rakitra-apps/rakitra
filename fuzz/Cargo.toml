@@ -63,6 +63,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "helper_fetch"
+path = "fuzz_targets/helper_fetch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "helper_unit"
 path = "fuzz_targets/helper_unit.rs"
 test = false

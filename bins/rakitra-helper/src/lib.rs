@@ -21,6 +21,7 @@ use tracing::{error, info, warn};
 mod app_dirs;
 mod build;
 mod env_file;
+mod fetch;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;

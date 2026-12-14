@@ -27,7 +27,8 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::Service { .. }
         | HelperRequest::InstallEnvFile { .. }
         | HelperRequest::RemoveAppData { .. }
-        | HelperRequest::RunBuild { .. } => {}
+        | HelperRequest::RunBuild { .. }
+        | HelperRequest::FetchGit { .. } => {}
     }
     let payload = request
         .to_payload(helper_limits())
