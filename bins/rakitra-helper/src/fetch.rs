@@ -29,6 +29,8 @@
 use std::fs::ReadDir;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rakitra_ipc::helper::{FETCH_TIME_LIMIT, FetchSpec, HelperFailure};
@@ -79,9 +81,11 @@ pub(crate) const TREE_LIMITS: TreeLimits = TreeLimits {
 
 /// The configuration git gets, and no other: through `GIT_CONFIG_*`, which
 /// it reads as if from the command line.
-const GIT_CONFIG: [(&str, &str); 4] = [
+const GIT_CONFIG: [(&str, &str); 5] = [
     ("protocol.allow", "never"),
     ("protocol.https.allow", "always"),
+    // A redirect could lead to a host the URL itself may not name.
+    ("http.followRedirects", "false"),
     ("core.hooksPath", "/dev/null"),
     ("transfer.fsckObjects", "true"),
 ];
@@ -171,7 +175,15 @@ pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &FetchSpec) -> Resu
         limits: TREE_LIMITS,
         every: WATCH_EVERY,
     };
-    fetch.run(system, spec, &slot).await
+    fetch.run(system, spec, &slot).await.map_err(|failure| {
+        Failure::new(
+            failure.reason,
+            format!(
+                "the fetch for the deployment {}: {}",
+                spec.deployment, failure.detail
+            ),
+        )
+    })
 }
 
 /// How one fetch is bounded: tests shrink it.
@@ -201,7 +213,7 @@ impl Fetch {
             .join(spec.app.as_str())
             .join("fetch");
         let previous = fetch.clone();
-        self.bounded(start, "removing the previous fetch", move || {
+        self.bounded(start, "removing the previous fetch", move |_| {
             remove_tree(&previous, "removing the previous fetch")
         })
         .await?;
@@ -210,27 +222,54 @@ impl Fetch {
             outcome = system.runner.run(&command) => outcome.map_err(|error| clone_failed(spec, &error))?,
             failure = watch(fetch.clone(), self.limits, self.every) => {
                 // Dropping the run stops `systemd-run`, not the unit.
-                stop_builds(system, slot).await?;
-                return Err(failure);
+                return match stop_builds(system, slot).await {
+                    Ok(()) => Err(failure),
+                    Err(stop) => Err(Failure::new(
+                        failure.reason,
+                        format!("{}; stopping the clone failed too: {}", failure.detail, stop.detail),
+                    )),
+                };
             }
         }
         let limits = self.limits;
-        self.bounded(start, "checking the fetch", move || {
+        self.bounded(start, "checking the fetch", move |stop| {
             remove_git_dir(&fetch)?;
-            check_tree(&fetch, limits, true)
+            walk(&fetch, limits, true, stop)
         })
         .await
     }
 
     /// Runs the file work `work` off the async threads, within the time
-    /// left.
-    async fn bounded<F>(self, start: Instant, what: &str, work: F) -> Result<(), Failure>
+    /// left. File work cannot be cut short: once the time is up, `work` is
+    /// told to stop and waited for, so it never outlives the build slot.
+    pub(crate) async fn bounded<F>(self, start: Instant, what: &str, work: F) -> Result<(), Failure>
     where
-        F: FnOnce() -> Result<(), Failure> + Send + 'static,
+        F: FnOnce(&AtomicBool) -> Result<(), Failure> + Send + 'static,
     {
-        tokio::time::timeout(time_left(self.total, start)?, blocking(work))
-            .await
-            .map_err(|_| Failure::run(what, &RunError::TimedOut))?
+        let left = time_left(self.total, start)?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let told = Arc::clone(&stop);
+        let mut work = std::pin::pin!(blocking(move || work(&told)));
+        if let Ok(outcome) = tokio::time::timeout(left, &mut work).await {
+            return outcome;
+        }
+        stop.store(true, Ordering::Relaxed);
+        // Whatever it did, the fetch is over.
+        let _finished = work.await;
+        Err(Failure::new(
+            HelperFailure::FetchFailed,
+            format!("{what} ran out of time"),
+        ))
+    }
+}
+
+/// Tells file work to stop once dropped: the watch is dropped when the clone
+/// ends, and the check it may have running then stops at its next entry.
+pub(crate) struct StopOnDrop(pub(crate) Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }
 
@@ -266,10 +305,13 @@ fn clone_failed(spec: &FetchSpec, error: &RunError) -> Failure {
 
 /// Checks the tree every `every` until it breaks `limits`, then says why.
 async fn watch(fetch: PathBuf, limits: TreeLimits, every: Duration) -> Failure {
+    let stop = Arc::new(AtomicBool::new(false));
+    let _stop = StopOnDrop(Arc::clone(&stop));
     loop {
         tokio::time::sleep(every).await;
         let tree = fetch.clone();
-        if let Err(failure) = blocking(move || check_tree(&tree, limits, false)).await {
+        let told = Arc::clone(&stop);
+        if let Err(failure) = blocking(move || walk(&tree, limits, false, &told)).await {
             return failure;
         }
     }
@@ -315,28 +357,38 @@ fn require_dir(path: &Path, what: &str) -> Result<(), Failure> {
 }
 
 /// Checks the tree at `fetch` against `limits`, stopping at the first one
-/// it breaks. While the clone runs (`done` false) the tree may not be there
-/// yet, and entries may go away under the check.
-pub(crate) fn check_tree(fetch: &Path, limits: TreeLimits, done: bool) -> Result<(), Failure> {
+/// it breaks, or passing once `stop` is set. While the clone runs (`done`
+/// false) the tree may not be there yet, entries may go away under the
+/// check, and an entry the check cannot read is passed over: the last
+/// check, once the clone is over, judges it.
+pub(crate) fn walk(
+    fetch: &Path,
+    limits: TreeLimits,
+    done: bool,
+    stop: &AtomicBool,
+) -> Result<(), Failure> {
     match std::fs::symlink_metadata(fetch) {
         Err(error) if error.kind() == ErrorKind::NotFound && !done => return Ok(()),
         _ => require_dir(fetch, "the fetch")?,
     }
     let mut tree = Tree {
         limits,
+        done,
         bytes: 0,
         entries: 0,
         open: Vec::new(),
     };
     tree.enter(fetch)?;
     while let Some(entries) = tree.open.last_mut() {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         match entries.next() {
             None => {
                 tree.open.pop();
             }
             Some(Ok(entry)) => tree.entry(&entry.path())?,
-            Some(Err(error)) if error.kind() == ErrorKind::NotFound => {}
-            Some(Err(error)) => return Err(Failure::io("listing in", fetch, &error)),
+            Some(Err(error)) => tree.unreadable("listing in", fetch, &error)?,
         }
     }
     Ok(())
@@ -345,6 +397,8 @@ pub(crate) fn check_tree(fetch: &Path, limits: TreeLimits, done: bool) -> Result
 /// A check of a tree under way.
 struct Tree {
     limits: TreeLimits,
+    /// Whether the clone is over.
+    done: bool,
     bytes: u64,
     entries: u64,
     /// The directories being listed, the top one first.
@@ -363,8 +417,7 @@ impl Tree {
         }
         let meta = match std::fs::symlink_metadata(path) {
             Ok(meta) => meta,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(Failure::io("looking at", path, &error)),
+            Err(error) => return self.unreadable("looking at", path, &error),
         };
         let kind = meta.file_type();
         if kind.is_file() {
@@ -387,11 +440,38 @@ impl Tree {
     /// Starts listing the directory at `path`.
     fn enter(&mut self, path: &Path) -> Result<(), Failure> {
         match std::fs::read_dir(path) {
-            Ok(entries) => self.open.push(entries),
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(Failure::io("listing", path, &error)),
+            Ok(entries) => {
+                self.open.push(entries);
+                Ok(())
+            }
+            Err(error) => self.unreadable("listing", path, &error),
         }
-        Ok(())
+    }
+
+    /// What `error`, met `what` the entry at `path`, means: nothing while
+    /// the clone runs or once the entry is gone, a fetch failure if the
+    /// tree's own paths are to blame, the helper's failure otherwise.
+    fn unreadable(&self, what: &str, path: &Path, error: &std::io::Error) -> Result<(), Failure> {
+        unreadable(self.done, what, path, error)
+    }
+}
+
+/// [`Tree::unreadable`], on its own for tests.
+pub(crate) fn unreadable(
+    done: bool,
+    what: &str,
+    path: &Path,
+    error: &std::io::Error,
+) -> Result<(), Failure> {
+    match error.kind() {
+        ErrorKind::NotFound => Ok(()),
+        _ if !done => Ok(()),
+        // A path too long for the kernel, or one whose directory was
+        // swapped for a file: what git checked out, not the host.
+        ErrorKind::InvalidFilename | ErrorKind::NotADirectory => Err(too_big(&format!(
+            "an entry the helper cannot read: {error}"
+        ))),
+        _ => Err(Failure::io(what, path, error)),
     }
 }
 

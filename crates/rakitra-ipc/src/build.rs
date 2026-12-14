@@ -50,7 +50,8 @@ pub struct BuildSpec {
 pub struct FetchSpec {
     /// The app, whose user runs the clone.
     pub app: AppName,
-    /// The deployment the source is fetched for, which names it in the log.
+    /// The deployment the source is fetched for, named in the helper's log
+    /// when the fetch fails.
     pub deployment: DeploymentId,
     /// The repository: `https` only, without credentials.
     pub url: GitUrl,

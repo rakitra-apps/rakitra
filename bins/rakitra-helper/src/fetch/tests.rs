@@ -9,6 +9,11 @@ const DEPLOYMENT: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
 const STOP: &str = "/usr/bin/systemctl stop --no-ask-password -- rakitra-build-*.service";
 const URL: &str = "https://git.example.com/team/web.git";
 
+/// A check of the tree that is never told to stop.
+fn check_tree(fetch: &Path, limits: TreeLimits, done: bool) -> Result<(), Failure> {
+    walk(fetch, limits, done, &AtomicBool::new(false))
+}
+
 fn spec() -> FetchSpec {
     FetchSpec {
         app: app(),
@@ -117,15 +122,17 @@ async fn a_fetch_clones_the_branch_as_the_app_user_and_drops_git() {
         "Environment=GIT_CONFIG_NOSYSTEM=1".to_owned(),
         "Environment=GIT_CONFIG_GLOBAL=/dev/null".to_owned(),
         "Environment=GIT_TERMINAL_PROMPT=0".to_owned(),
-        "Environment=GIT_CONFIG_COUNT=4".to_owned(),
+        "Environment=GIT_CONFIG_COUNT=5".to_owned(),
         "Environment=GIT_CONFIG_KEY_0=protocol.allow".to_owned(),
         "Environment=GIT_CONFIG_VALUE_0=never".to_owned(),
         "Environment=GIT_CONFIG_KEY_1=protocol.https.allow".to_owned(),
         "Environment=GIT_CONFIG_VALUE_1=always".to_owned(),
-        "Environment=GIT_CONFIG_KEY_2=core.hooksPath".to_owned(),
-        "Environment=GIT_CONFIG_VALUE_2=/dev/null".to_owned(),
-        "Environment=GIT_CONFIG_KEY_3=transfer.fsckObjects".to_owned(),
-        "Environment=GIT_CONFIG_VALUE_3=true".to_owned(),
+        "Environment=GIT_CONFIG_KEY_2=http.followRedirects".to_owned(),
+        "Environment=GIT_CONFIG_VALUE_2=false".to_owned(),
+        "Environment=GIT_CONFIG_KEY_3=core.hooksPath".to_owned(),
+        "Environment=GIT_CONFIG_VALUE_3=/dev/null".to_owned(),
+        "Environment=GIT_CONFIG_KEY_4=transfer.fsckObjects".to_owned(),
+        "Environment=GIT_CONFIG_VALUE_4=true".to_owned(),
     ] {
         assert!(
             ran[1].contains(&format!(" --property={property} ")),
@@ -267,6 +274,21 @@ async fn a_previous_fetch_that_cannot_be_removed_runs_nothing() {
 }
 
 #[tokio::test]
+async fn a_failed_fetch_names_its_deployment_in_the_log() {
+    let fixture = ready();
+    fixture.runner().fail_next(" clone ", Some(128));
+    let error = run(&fixture.system, &spec()).await.unwrap_err();
+    assert_eq!(error.reason, HelperFailure::FetchFailed);
+    assert_eq!(
+        error.detail,
+        format!(
+            "the fetch for the deployment {DEPLOYMENT}: cloning the branch release/1.2 of {URL} failed: {}",
+            RunError::Exit(Some(128))
+        )
+    );
+}
+
+#[tokio::test]
 async fn a_clone_that_fails_is_a_fetch_failure() {
     for code in [Some(128), Some(1)] {
         let fixture = ready();
@@ -391,16 +413,49 @@ async fn a_tree_that_grows_over_its_limits_stops_the_clone() {
 }
 
 #[tokio::test]
-async fn a_tree_that_cannot_be_checked_stops_the_clone() {
+async fn a_tree_over_its_limits_whose_stop_fails_still_says_why() {
     let fixture = ready();
     let fetch = fetch_dir(&fixture);
     fixture.runner().hold_next(" clone ");
-    // A test does not run as root: a directory it cannot read stops the
-    // check.
+    fixture.runner().during_next(" clone ", move || {
+        std::fs::create_dir_all(&fetch).unwrap();
+        std::fs::write(fetch.join("big"), "more than ten bytes").unwrap();
+    });
+    let slot = Slot::take(&fixture.system.building, "a test").unwrap();
+    let spec = spec();
+    let mut run = std::pin::pin!(small(100).run(&fixture.system, &spec, &slot));
+    // Until the clone runs: the stop before it passes, the one after fails.
+    while units_run(&fixture).is_empty() {
+        tokio::select! {
+            biased;
+            _ = &mut run => panic!("the fetch ended before its clone"),
+            () = tokio::task::yield_now() => {}
+        }
+    }
+    fixture.runner().fail_next(" stop ", None);
+    let error = run.await.unwrap_err();
+    assert_eq!(error.reason, HelperFailure::FetchFailed);
+    assert_eq!(
+        error.detail,
+        format!(
+            "the fetched tree has more than 10 bytes; stopping the clone failed too: {}",
+            Failure::run("stopping the builds left behind", &RunError::TimedOut).detail
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_entry_the_watch_cannot_read_is_passed_over() {
+    let fixture = ready();
+    let fetch = fetch_dir(&fixture);
+    fixture.runner().hold_next(" clone ");
+    // A test does not run as root: it cannot read a 000 directory. The
+    // watch passes it over and goes on to find the big file.
     let locked = fetch.join("locked");
     fixture.runner().during_next(" clone ", move || {
         std::fs::create_dir_all(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::write(locked.with_file_name("big"), "more than ten bytes").unwrap();
     });
     let slot = Slot::take(&fixture.system.building, "a test").unwrap();
     let error = small(100)
@@ -408,8 +463,105 @@ async fn a_tree_that_cannot_be_checked_stops_the_clone() {
         .await
         .unwrap_err();
     std::fs::set_permissions(fetch.join("locked"), std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(error.reason, HelperFailure::Io);
+    assert_eq!(error.detail, "the fetched tree has more than 10 bytes");
     assert_eq!(fixture.ran().last().unwrap(), STOP);
+}
+
+#[tokio::test]
+async fn file_work_out_of_time_is_told_to_stop_and_waited_for() {
+    let fetch = Fetch {
+        total: Duration::from_millis(20),
+        ..small(100)
+    };
+    let stopped = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&stopped);
+    let error = fetch
+        .bounded(Instant::now(), "checking the fetch", move |stop| {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            seen.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    assert!(stopped.load(Ordering::Relaxed));
+    assert_eq!(error.reason, HelperFailure::FetchFailed);
+    assert_eq!(error.detail, "checking the fetch ran out of time");
+}
+
+#[tokio::test]
+async fn file_work_in_time_gives_its_own_outcome() {
+    let fetch = small(100);
+    let outcome = fetch
+        .bounded(Instant::now(), "x", |_| {
+            Err(Failure::new(HelperFailure::Io, "its own"))
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(outcome.detail, "its own");
+}
+
+#[test]
+fn a_dropped_watch_tells_its_check_to_stop() {
+    let stop = Arc::new(AtomicBool::new(false));
+    drop(StopOnDrop(Arc::clone(&stop)));
+    assert!(stop.load(Ordering::Relaxed));
+}
+
+#[test]
+fn a_stopped_check_ends_and_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("big"), "more than nothing").unwrap();
+    assert!(walk(dir.path(), limits(0, 0, 0), true, &AtomicBool::new(true)).is_ok());
+    assert!(walk(dir.path(), limits(0, 0, 0), true, &AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn an_unreadable_entry_counts_only_once_the_clone_is_over() {
+    let path = Path::new("/fetch/x");
+    let error = |kind| std::io::Error::from(kind);
+    for kind in [
+        ErrorKind::NotFound,
+        ErrorKind::PermissionDenied,
+        ErrorKind::InvalidFilename,
+    ] {
+        assert!(unreadable(false, "looking at", path, &error(kind)).is_ok());
+    }
+    assert!(unreadable(true, "looking at", path, &error(ErrorKind::NotFound)).is_ok());
+    for kind in [ErrorKind::InvalidFilename, ErrorKind::NotADirectory] {
+        let failure = unreadable(true, "looking at", path, &error(kind)).unwrap_err();
+        assert_eq!(failure.reason, HelperFailure::FetchFailed);
+        assert_eq!(
+            failure.detail,
+            format!(
+                "the fetched tree has an entry the helper cannot read: {}",
+                error(kind)
+            )
+        );
+    }
+    let failure = unreadable(
+        true,
+        "looking at",
+        path,
+        &error(ErrorKind::PermissionDenied),
+    )
+    .unwrap_err();
+    assert_eq!(failure.reason, HelperFailure::Io);
+    assert!(failure.detail.starts_with("looking at /fetch/x: "));
+}
+
+#[test]
+fn an_unreadable_directory_fails_only_the_last_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let during = check_tree(dir.path(), TREE_LIMITS, false);
+    let after = check_tree(dir.path(), TREE_LIMITS, true);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(during.is_ok());
+    assert_eq!(after.unwrap_err().reason, HelperFailure::Io);
 }
 
 #[tokio::test]

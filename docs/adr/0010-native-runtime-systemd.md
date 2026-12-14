@@ -148,7 +148,7 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 
 ## Amandemen 3.4b
 
-Allowlist helper bertambah satu request, `run_build`, yang menjalankan langkah build sebagai `rk-<app>` lewat `systemd-run` ([ADR 0012](0012-builds-and-toolchains.md#amandemen-34b)). Programnya `/usr/bin/systemd-run`, dengan batas waktu sisa build ditambah 60 detik, bukan 60 detik seperti program helper lain. Unit instance yang programnya dari toolchain mendapat `Environment=PATH=` dengan `bin` toolchain itu di depan.
+Allowlist helper bertambah satu request, `run_build`, yang menjalankan langkah build sebagai `rk-<app>` lewat `systemd-run` ([ADR 0012](0012-builds-and-toolchains.md#amandemen-34b)). Programnya `/usr/bin/systemd-run`, dengan batas waktu sisa build ditambah 60 detik, bukan 60 detik seperti program helper lain. Unit instance yang programnya dari toolchain mendapat `Environment=PATH=` dengan `bin` toolchain itu di depan. Langkah 3.5b menambah `fetch_git`, yang meng-clone repo Git sebagai `rk-<app>` dengan unit yang sama dan batas 10 menit ditambah 60 detik ([ADR 0011](0011-deployments-and-releases.md#amandemen-35b)).
 
 ## Amandemen isolasi direktori app
 
