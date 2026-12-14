@@ -11,6 +11,7 @@ mod command;
 mod domain;
 mod env;
 pub mod failpoint;
+mod git;
 mod host;
 mod id;
 mod name;
@@ -22,6 +23,9 @@ mod text;
 pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
 pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
+pub use git::{
+    GitBranch, GitUrl, MAX_GIT_BRANCH_LEN, MAX_GIT_URL_LEN, ParseGitBranchError, ParseGitUrlError,
+};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{
     AppId, AuditEventId, DeploymentId, DomainId, EnvironmentId, ParseIdError, ProjectId, ReleaseId,
