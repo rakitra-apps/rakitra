@@ -236,7 +236,7 @@ async fn a_token_no_key_here_opens_fails_the_build_before_the_helper() {
     assert_eq!(failure, DeploymentFailure::BuildFailed);
     assert_eq!(
         detail,
-        "opening the repository's token: no key here opens it; set the token again"
+        "opening the repository's token: no loaded key opens the stored token; set the token again"
     );
     f.deployer.drain().await;
 

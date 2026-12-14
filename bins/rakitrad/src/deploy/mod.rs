@@ -478,7 +478,7 @@ impl Deployer {
             Err(DbError::Crypto(_)) => {
                 return Err(build_failed(
                     "opening the repository's token",
-                    &"no key here opens it; set the token again",
+                    &"no loaded key opens the stored token; set the token again",
                 ));
             }
             Err(error) => return Err(build_failed(what, &error)),

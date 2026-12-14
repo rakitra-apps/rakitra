@@ -314,7 +314,7 @@ struct Keys {
 /// Registers this server as the main server on the first start, sets up
 /// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
-/// re-seals env vars and TOTP secrets still on an older key
+/// re-seals env vars, TOTP secrets and Git tokens still on an older key
 /// (only when `keys` says there are some), recovers deployments cut short
 /// by the last stop and then works through deployment queues (ADR 0011),
 /// and serves the API on it until
