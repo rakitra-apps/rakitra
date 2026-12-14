@@ -14,12 +14,14 @@ use std::time::Duration;
 use anyhow::Context as _;
 use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
 use rakitra_core::{AppId, AppName, AppPort, DeploymentId, ReleaseId};
+use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState,
     Failed, InstanceRole, StartCommand, StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
-    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, HelperFailure, Program, UnitSpec,
+    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
+    UnitSpec,
 };
 use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
 use tokio::sync::{Notify, Semaphore};
@@ -243,6 +245,8 @@ impl Deploys {
 #[derive(Debug)]
 pub(crate) struct Deployer {
     database: Database,
+    /// Opens a private repository's token for its fetch.
+    keyring: Arc<Keyring>,
     driver: Driver,
     layout: Layout,
     /// The pinned toolchains, or `None` on an architecture none is pinned
@@ -270,12 +274,18 @@ where
 
 impl Deployer {
     /// An engine that records its changes as `rakitrad` from `deploy`.
-    pub(crate) fn new(database: Database, driver: Driver, layout: Layout) -> anyhow::Result<Self> {
+    pub(crate) fn new(
+        database: Database,
+        keyring: Arc<Keyring>,
+        driver: Driver,
+        layout: Layout,
+    ) -> anyhow::Result<Self> {
         let curl = Curl::new(CURL, TOOLCHAIN_DOWNLOAD);
         let toolchains =
             Arch::current().map(|arch| Toolchains::new(layout.toolchains.clone(), arch, curl));
         Ok(Self {
             database,
+            keyring,
             driver,
             layout,
             toolchains,
@@ -461,9 +471,16 @@ impl Deployer {
     /// the fetch into the deployment's source (ADR 0011, amendment 3.5c).
     async fn fetch_source(&self, app: &App, deployment: DeploymentId) -> Result<(), Failure> {
         let what = "reading the Git source";
-        let source = match self.database.git_source(app.id).await {
-            Ok(Some(source)) => source,
+        let (source, auth) = match self.database.git_fetch(&self.keyring, app.id).await {
+            Ok(Some(found)) => found,
             Ok(None) => return Err(build_failed(what, &"the app has none")),
+            // Never the token itself: only that it cannot be opened.
+            Err(DbError::Crypto(_)) => {
+                return Err(build_failed(
+                    "opening the repository's token",
+                    &"no loaded key opens the stored token; set the token again",
+                ));
+            }
             Err(error) => return Err(build_failed(what, &error)),
         };
         let spec = FetchSpec {
@@ -471,7 +488,10 @@ impl Deployer {
             deployment,
             url: source.url,
             branch: source.branch,
-            auth: None,
+            auth: auth.map(|auth| GitAuth {
+                username: auth.username,
+                token: auth.token,
+            }),
         };
         self.driver
             .prepare_app(&app.name)

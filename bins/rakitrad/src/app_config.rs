@@ -1,5 +1,6 @@
 //! An app's domains and env vars (step 2.5e), and its Git source (step
-//! 3.5c): what the API reads, adds, sets and removes of them.
+//! 3.5c) with a private repository's token (step 3.5d): what the API
+//! reads, adds, sets and removes of them.
 //!
 //! Every operation takes the permit for itself, so its audit actor comes
 //! from it. Revealing an env var's value needs sudo mode, which the
@@ -9,7 +10,9 @@
 
 use std::sync::Arc;
 
-use rakitra_core::{AppId, DomainHost, DomainId, EnvVarName, GitBranch, GitUrl};
+use rakitra_core::{
+    AppId, DomainHost, DomainId, EnvVarName, GitBranch, GitToken, GitUrl, GitUsername,
+};
 use rakitra_crypto::{Keyring, MAX_ENV_VALUE_LEN};
 use rakitra_db::{Database, DbError, Domain, EnvVar, GitSource};
 use secrecy::{ExposeSecret, SecretString};
@@ -28,8 +31,14 @@ pub enum ConfigError {
     EnvValueInvalid,
     /// The Git source's URL or branch breaks the rules for them.
     GitSourceInvalid,
+    /// The Git token or its username breaks the rules for them.
+    GitTokenInvalid,
     /// What the request names does not exist.
     NotFound,
+    /// A token for an app with no Git source.
+    NoGitSource,
+    /// A token given for a Git source that now points to another server.
+    GitSourceChanged,
     /// Another app has the domain.
     DomainTaken,
     /// The app has as many env vars as it may.
@@ -47,7 +56,10 @@ impl std::fmt::Display for ConfigError {
             Self::EnvNameInvalid => "the env var name breaks the rules",
             Self::EnvValueInvalid => "the env var value cannot be stored",
             Self::GitSourceInvalid => "the Git source's URL or branch breaks the rules",
+            Self::GitTokenInvalid => "the Git token or its username breaks the rules",
             Self::NotFound => "there is no such thing",
+            Self::NoGitSource => "the app has no Git source",
+            Self::GitSourceChanged => "the Git source now points to another server",
             Self::DomainTaken => "another app has the domain",
             Self::TooManyEnvVars => "the app has as many env vars as it may",
             Self::SudoEnded => "sudo mode ended before the change was written",
@@ -72,6 +84,7 @@ impl From<DbError> for ConfigError {
             DbError::Duplicate { .. } => Self::DomainTaken,
             DbError::Full { .. } => Self::TooManyEnvVars,
             DbError::SudoEnded => Self::SudoEnded,
+            DbError::GitOriginChanged => Self::GitSourceChanged,
             other => Self::Internal(other.into()),
         }
     }
@@ -276,6 +289,58 @@ pub async fn delete_git_source(
     Ok(database.delete_git_source(permit.actor(), app).await?)
 }
 
+/// Sets the token the app `app`'s private repository takes, sealed with
+/// the active key of `keyring`. `url` is the Git source as the token was
+/// given for it: the token is stored only while the source still points
+/// to the same server. `username` defaults to
+/// [`rakitra_core::DEFAULT_GIT_USERNAME`].
+///
+/// # Errors
+///
+/// [`ConfigError::GitSourceInvalid`] for a `url` that is not a Git
+/// source, [`ConfigError::GitTokenInvalid`], [`ConfigError::NotFound`] for
+/// an unknown app, [`ConfigError::NoGitSource`],
+/// [`ConfigError::GitSourceChanged`], and [`ConfigError::Internal`] when
+/// the database or the keys fail. None of them repeats the token.
+pub async fn set_git_token(
+    database: &Database,
+    keyring: &Keyring,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+    (url, token, username): (&str, &SecretString, Option<&str>),
+) -> Result<(), ConfigError> {
+    let url: GitUrl = url.parse().map_err(|_| ConfigError::GitSourceInvalid)?;
+    let token: GitToken = token
+        .expose_secret()
+        .parse()
+        .map_err(|_| ConfigError::GitTokenInvalid)?;
+    let username: GitUsername = match username {
+        Some(typed) => typed.parse().map_err(|_| ConfigError::GitTokenInvalid)?,
+        None => GitUsername::default(),
+    };
+    database
+        .set_git_token(permit.actor(), keyring, app, &url, &username, &token)
+        .await
+        .map_err(|error| match error {
+            DbError::NotFound { what: "git source" } => ConfigError::NoGitSource,
+            other => other.into(),
+        })
+}
+
+/// Deletes the token of the app `app`'s private repository.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app or one with no token, and
+/// [`ConfigError::Internal`] when the database fails.
+pub async fn delete_git_token(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+) -> Result<(), ConfigError> {
+    Ok(database.delete_git_token(permit.actor(), app).await?)
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -300,7 +365,16 @@ mod tests {
                 ConfigError::GitSourceInvalid,
                 "the Git source's URL or branch breaks the rules",
             ),
+            (
+                ConfigError::GitTokenInvalid,
+                "the Git token or its username breaks the rules",
+            ),
             (ConfigError::NotFound, "there is no such thing"),
+            (ConfigError::NoGitSource, "the app has no Git source"),
+            (
+                ConfigError::GitSourceChanged,
+                "the Git source now points to another server",
+            ),
             (ConfigError::DomainTaken, "another app has the domain"),
             (
                 ConfigError::TooManyEnvVars,
@@ -334,6 +408,7 @@ mod tests {
                 max: 256,
             },
             DbError::SudoEnded,
+            DbError::GitOriginChanged,
             DbError::Corrupt {
                 what: "env var value",
             },
@@ -347,6 +422,7 @@ mod tests {
                 ConfigError::DomainTaken,
                 ConfigError::TooManyEnvVars,
                 ConfigError::SudoEnded,
+                ConfigError::GitSourceChanged,
                 ConfigError::Internal(_),
             ]
         ));
