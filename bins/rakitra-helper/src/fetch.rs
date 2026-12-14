@@ -41,7 +41,7 @@ use crate::build::{Slot, stop_builds, unit_name};
 use crate::runner::{GIT, RunError, Runner, SYSTEMD_RUN, SystemCommand};
 use crate::system::{Failure, System, blocking, user_name};
 use crate::unit::{SANDBOX, SYSTEM_PATH};
-use crate::users;
+use crate::{git_auth, users};
 
 /// The most memory a clone may use.
 const MEMORY_MAX: &str = "512M";
@@ -85,7 +85,7 @@ pub(crate) const TREE_LIMITS: TreeLimits = TreeLimits {
 
 /// The configuration git gets, and no other: through `GIT_CONFIG_*`, which
 /// it reads as if from the command line.
-const GIT_CONFIG: [(&str, &str); 5] = [
+pub(crate) const GIT_CONFIG: [(&str, &str); 5] = [
     ("protocol.allow", "never"),
     ("protocol.https.allow", "always"),
     // A redirect could lead to a host the URL itself may not name.
@@ -94,7 +94,11 @@ const GIT_CONFIG: [(&str, &str); 5] = [
     ("transfer.fsckObjects", "true"),
 ];
 
-/// The `systemd-run` command that clones `spec` for at most `limit`.
+/// The `systemd-run` command that clones `spec` for at most `limit`. With
+/// credentials, systemd reads one more `GIT_CONFIG_*` pair from the file
+/// [`git_auth::write`] wrote: a unit missing that file does not start, and
+/// git refuses to run when `GIT_CONFIG_COUNT` names a pair that is not set,
+/// so a clone never runs with half its configuration.
 pub(crate) fn command(
     system_paths: &crate::system::Paths,
     spec: &FetchSpec,
@@ -131,13 +135,19 @@ pub(crate) fn command(
         format!("TimeoutStopSec={STOP_TIMEOUT_SEC}"),
     ];
     properties.extend(SANDBOX.iter().map(|line| (*line).to_owned()));
+    let mut count = GIT_CONFIG.len();
+    if spec.auth.is_some() {
+        let file = git_auth::file_path(&system_paths.git_auth, app);
+        properties.push(format!("EnvironmentFile={}", file.display()));
+        count = count.saturating_add(1);
+    }
     let mut environment = vec![
         ("HOME".to_owned(), "/tmp".to_owned()),
         ("PATH".to_owned(), SYSTEM_PATH.to_owned()),
         ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
         ("GIT_CONFIG_GLOBAL".to_owned(), "/dev/null".to_owned()),
         ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
-        ("GIT_CONFIG_COUNT".to_owned(), GIT_CONFIG.len().to_string()),
+        ("GIT_CONFIG_COUNT".to_owned(), count.to_string()),
     ];
     for (index, (key, value)) in GIT_CONFIG.iter().enumerate() {
         environment.push((format!("GIT_CONFIG_KEY_{index}"), (*key).to_owned()));
@@ -224,6 +234,10 @@ impl Fetch {
             remove_tree(&previous, "removing the previous fetch")
         })
         .await?;
+        let credentials = match &spec.auth {
+            Some(auth) => Some(git_auth::write(system, &spec.app, auth).await?),
+            None => None,
+        };
         let command = command(&system.paths, spec, time_left(self.total, start)?);
         tokio::select! {
             outcome = system.runner.run(&command) => outcome.map_err(|error| clone_failed(spec, &error))?,
@@ -238,6 +252,8 @@ impl Fetch {
                 };
             }
         }
+        // The unit is over: git has read what it needed.
+        drop(credentials);
         let limits = self.limits;
         self.bounded(start, "checking the fetch", move |stop| {
             remove_git_dir(&fetch)?;

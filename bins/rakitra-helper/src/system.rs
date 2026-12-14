@@ -17,7 +17,7 @@ use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
 use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, unit, users};
+use crate::{build, env_file, fetch, git_auth, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +42,9 @@ pub(crate) struct Paths {
     /// The build directories, `/var/cache/rakitra-build`. The helper makes
     /// each app's when it makes the app's user.
     pub(crate) build_cache: PathBuf,
+    /// Where the credentials of a clone are written for systemd to read,
+    /// `/run/rakitra-helper/git`: root's, as is its parent.
+    pub(crate) git_auth: PathBuf,
 }
 
 impl Paths {
@@ -56,6 +59,7 @@ impl Paths {
             apps: PathBuf::from(unit::APPS_DIR),
             toolchains: PathBuf::from(unit::TOOLCHAINS_DIR),
             build_cache: Path::new("/var/cache").join(build::CACHE_DIR),
+            git_auth: PathBuf::from(git_auth::DIR),
         }
     }
 }
@@ -278,9 +282,14 @@ impl<R> System<R> {
     pub(crate) async fn tidy(&self) -> Result<(), Failure> {
         let units = self.paths.units.clone();
         let env = self.paths.env.clone();
+        let git_auth = self.paths.git_auth.clone();
+        let uid = self.helper_uid;
         blocking(move || {
+            // The credentials go whatever fails below.
+            let credentials = git_auth::remove_left(&git_auth, uid);
             remove_temporaries(&units, "rakitra-")?;
-            remove_temporaries(&env, "")
+            remove_temporaries(&env, "")?;
+            credentials
         })
         .await
     }
@@ -349,6 +358,7 @@ pub(crate) mod tests {
                 apps: root.join("apps"),
                 toolchains: root.join("toolchains"),
                 build_cache: root.join("build-cache"),
+                git_auth: root.join("run-helper/git"),
             };
             for made in [
                 &paths.units,
@@ -423,6 +433,7 @@ pub(crate) mod tests {
                 apps: PathBuf::from("/srv/rakitra/apps"),
                 toolchains: PathBuf::from("/srv/rakitra/toolchains"),
                 build_cache: PathBuf::from("/var/cache/rakitra-build"),
+                git_auth: PathBuf::from("/run/rakitra-helper/git"),
             }
         );
     }

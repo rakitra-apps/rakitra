@@ -750,3 +750,179 @@ fn an_empty_tree_passes() {
     let dir = tempfile::tempdir().unwrap();
     assert!(check_tree(dir.path(), limits(0, 0, 0), true).is_ok());
 }
+
+fn private() -> FetchSpec {
+    FetchSpec {
+        auth: Some(rakitra_ipc::helper::GitAuth {
+            username: "x-access-token".parse().unwrap(),
+            token: "ghp_abc".parse().unwrap(),
+        }),
+        ..spec()
+    }
+}
+
+fn credentials_file(fixture: &Fixture) -> PathBuf {
+    fixture.system.paths.git_auth.join("web.env")
+}
+
+/// What the clone found in the credentials file, and the file's mode,
+/// while it ran.
+type Seen = std::sync::Arc<std::sync::Mutex<Option<(String, u32)>>>;
+
+/// Makes the next clone note the credentials file and leave a tree.
+fn clone_reads_credentials(fixture: &Fixture) -> Seen {
+    let seen = Seen::default();
+    let noted = seen.clone();
+    let path = credentials_file(fixture);
+    let fetch = fetch_dir(fixture);
+    fixture.runner().during_next(" clone ", move || {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+            *noted.lock().unwrap() = Some((text, mode));
+        }
+        std::fs::create_dir_all(fetch.join(".git")).unwrap();
+        std::fs::write(fetch.join("big"), "more than ten bytes").unwrap();
+    });
+    seen
+}
+
+#[tokio::test]
+async fn a_private_clone_reads_its_credentials_from_a_root_file() {
+    let fixture = ready();
+    let seen = clone_reads_credentials(&fixture);
+
+    assert_eq!(
+        fixture
+            .ask(HelperRequest::FetchGit { spec: private() })
+            .await,
+        HelperResponse::Done
+    );
+
+    let (text, mode) = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(
+        text,
+        "GIT_CONFIG_KEY_5=http.extraHeader\n\
+         GIT_CONFIG_VALUE_5=\"Authorization: Basic eC1hY2Nlc3MtdG9rZW46Z2hwX2FiYw==\"\n"
+    );
+    assert_eq!(mode, 0o600);
+    assert!(!credentials_file(&fixture).exists());
+    let clone = units_run(&fixture).pop().unwrap();
+    let file = credentials_file(&fixture);
+    for property in [
+        format!("EnvironmentFile={}", file.display()),
+        "Environment=GIT_CONFIG_COUNT=6".to_owned(),
+    ] {
+        assert!(
+            clone.contains(&format!(" --property={property} ")),
+            "{property}: {clone}"
+        );
+    }
+    assert!(!clone.contains("GIT_CONFIG_COUNT=5"), "{clone}");
+    assert!(!clone.contains("ghp_abc"), "{clone}");
+    assert!(!clone.contains("eC1hY2Nlc3MtdG9rZW46Z2hwX2FiYw"), "{clone}");
+}
+
+#[tokio::test]
+async fn a_public_clone_has_no_credentials_file() {
+    let fixture = ready();
+    let seen = clone_reads_credentials(&fixture);
+
+    assert_eq!(ask(&fixture).await, HelperResponse::Done);
+
+    assert_eq!(*seen.lock().unwrap(), None);
+    assert!(!fixture.system.paths.git_auth.exists());
+    let clone = units_run(&fixture).pop().unwrap();
+    assert!(!clone.contains("EnvironmentFile="), "{clone}");
+}
+
+#[test]
+fn a_private_clone_is_still_plain_text_for_systemd_run() {
+    let fixture = Fixture::new();
+    let command = command(&fixture.system.paths, &private(), FETCH_TIME_LIMIT);
+    for arg in &command.args {
+        let arg = arg.to_str().unwrap();
+        assert!(
+            !arg.contains(['%', '$', '\\', '"', '\'', ' ', '\n']),
+            "{arg}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_credentials_are_removed_whatever_the_clone_did() {
+    for code in [Some(128), Some(-1), None] {
+        let fixture = ready();
+        let seen = clone_reads_credentials(&fixture);
+        fixture.runner().fail_next(" clone ", code);
+
+        let response = fixture
+            .ask(HelperRequest::FetchGit { spec: private() })
+            .await;
+
+        assert!(
+            matches!(response, HelperResponse::Failed { .. }),
+            "{code:?}"
+        );
+        assert!(seen.lock().unwrap().is_some(), "{code:?}");
+        assert!(!credentials_file(&fixture).exists(), "{code:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_credentials_are_removed_when_the_watch_stops_the_clone() {
+    let fixture = ready();
+    fixture.runner().hold_next(" clone ");
+    let seen = clone_reads_credentials(&fixture);
+    let slot = Slot::take(&fixture.system.building, "a test").unwrap();
+
+    let error = within(small(100).run(&fixture.system, &private(), &slot))
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.reason, HelperFailure::FetchFailed);
+    assert!(seen.lock().unwrap().is_some());
+    assert!(!credentials_file(&fixture).exists());
+}
+
+#[tokio::test]
+async fn the_credentials_are_removed_when_the_fetch_is_dropped() {
+    let fixture = ready();
+    fixture.runner().hold_next(" clone ");
+    let seen = clone_reads_credentials(&fixture);
+    let slot = Slot::take(&fixture.system.building, "a test").unwrap();
+    // A watch that never finds the tree too big, so only the drop ends it.
+    let fetch = Fetch {
+        limits: limits(u64::MAX, u64::MAX, 32),
+        ..small(0)
+    };
+    let spec = private();
+    let mut run = Box::pin(fetch.run(&fixture.system, &spec, &slot));
+
+    while seen.lock().unwrap().is_none() {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), run.as_mut())
+                .await
+                .is_err()
+        );
+    }
+    assert!(credentials_file(&fixture).exists());
+    drop(run);
+
+    assert!(!credentials_file(&fixture).exists());
+}
+
+#[tokio::test]
+async fn credentials_that_cannot_be_written_clone_nothing() {
+    let fixture = ready();
+    let parent = fixture.system.paths.git_auth.parent().unwrap().to_owned();
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(
+        fixture
+            .ask(HelperRequest::FetchGit { spec: private() })
+            .await,
+        failed(HelperFailure::Io)
+    );
+    assert_eq!(units_run(&fixture), Vec::<String>::new());
+}

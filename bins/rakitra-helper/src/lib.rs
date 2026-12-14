@@ -25,6 +25,7 @@ mod fetch;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
+mod git_auth;
 mod runner;
 mod server;
 mod socket;
