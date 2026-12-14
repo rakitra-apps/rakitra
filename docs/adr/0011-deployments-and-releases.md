@@ -227,3 +227,36 @@ Sumber Git per app dan deploy `git` (langkah 3.5, keputusan owner 2026-12-13). T
   `fetch/` tidak dihapus setelah disalin. Isinya tetap di cache build app itu (paling besar 1 GiB) sampai fetch berikutnya menggantinya, atau sampai app dihapus. Biaya disk ini diterima, sama seperti direktori build yang juga tetap di cache.
 
   Setelah itu deploy berjalan sama seperti upload: deteksi, build, rilis, dan sumber dihapus apa pun hasilnya. `.part` yang tertinggal karena proses berhenti dihapus pemulihan sumber, karena deployment-nya tidak lagi `queued`.
+
+## Amandemen 3.5d
+
+Token HTTPS untuk repo Git privat (langkah 3.5, keputusan owner 2026-12-13, rinciannya 2026-12-14). Penyegelan token ada di [ADR 0008, amandemen 3.5d](0008-secret-encryption.md#amandemen-35d).
+
+- **Cara token sampai ke git berbeda dari keputusan 2026-12-13.** Keputusan itu menyebut `GIT_CONFIG_*` env. Env yang sekarang dipasang helper lewat `--property=Environment=` adalah property unit, dan property unit bisa dibaca setiap user lokal lewat `systemctl show`. Karena itu token tidak pernah menjadi property unit. Helper menulis file env tersendiri yang dibaca systemd sebagai root lewat `EnvironmentFile=`. Isi file itu masuk ke environment proses git, sedangkan `systemctl show` hanya menampilkan path-nya.
+- **Data (migrasi `0011`)**: tabel `git_tokens` dengan kolom `app_id` (primary key, `RESTRICT` ke `git_sources`), `username`, `sealed`, `key_id`, `created_at`, dan `updated_at`. Satu sumber Git punya paling banyak satu token. Token ikut dihapus di transaksi yang menghapus sumber Git atau app-nya.
+- **Tipe** di `rakitra-core`:
+  - `GitToken`: 1–1024 karakter ASCII yang terlihat (`0x21`–`0x7E`), disimpan sebagai `SecretString`, dengan `Debug` yang tidak menampilkan isinya.
+  - `GitUsername`: 1–64 karakter huruf, angka, dan `._@+-`, jadi tanpa `:`. Username tidak rahasia dan disimpan apa adanya. Bila tidak diisi, dipakai `x-access-token`. GitHub dan GitLab menerima username apa pun bersama token; Bitbucket (`x-token-auth`) dan sebagian Gitea butuh username tertentu.
+- **API**:
+
+  | Endpoint | Isi | Otorisasi |
+  |---|---|---|
+  | `PUT /v1/apps/{id}/git/token` | body `{"token": …, "username": …}` (`username` opsional), membuat atau mengganti token; `204` | ubah |
+  | `DELETE /v1/apps/{id}/git/token` | menghapus token; `204`, atau `404 not_found` bila tidak ada | ubah |
+  | `GET /v1/apps/{id}/git` | sumber Git ditambah `has_token` dan `username` (`null` tanpa token); nilai token tidak pernah dijawab | baca |
+
+  - Token untuk app tanpa sumber Git dijawab `409 no_git_source`. Token atau username yang melanggar aturan dijawab `422 git_token_invalid`, tanpa menyebut nilainya.
+  - Perubahan dicatat di audit sebagai `git_source.token_set` dan `git_source.token_delete`, dengan target nama app. Detail audit tidak pernah memuat token.
+- **Token dihapus bila tujuannya berubah.** `PUT /v1/apps/{id}/git` yang mengganti *origin* URL (hostname atau port; port 443 sama dengan tanpa port) menghapus token di transaksi yang sama dan mencatat `git_source.token_delete`. Tanpa aturan ini, token yang diberikan untuk satu server akan terkirim ke server lain yang ditulis di URL baru. Mengganti path atau branch di host yang sama tidak menghapus token.
+- **Request helper.** `FetchSpec` mendapat field `auth` (opsional) berisi username dan token. Protokol IPC versi 3 belum dirilis, jadi versinya tidak naik. Token di request dan di memori helper selalu `SecretString`, dan `Debug` request tidak menampilkannya.
+- **Di helper**, untuk fetch dengan `auth`:
+  1. Helper memastikan direktori `/run/rakitra-helper/git` (tmpfs) ada, milik root, bermode `0700`, dan bukan symlink, sampai ke `/run/rakitra-helper`. Direktori yang tidak memenuhi syarat itu membuat fetch gagal dengan `io`.
+  2. File `<app>.env` lama dihapus, lalu file baru dibuat dengan `O_CREAT | O_EXCL | O_NOFOLLOW` dan mode `0600`. Isinya dua baris: `GIT_CONFIG_KEY_5=http.extraHeader` dan `GIT_CONFIG_VALUE_5="Authorization: Basic <base64(username:token)>"`. Karakter base64 tidak pernah perlu di-escape oleh parser file env systemd.
+  3. Unit clone mendapat `EnvironmentFile=<path>` dan `GIT_CONFIG_COUNT=6`. Bila file itu hilang, systemd menolak start unit, dan bila key ke-5 tidak ada, git menolak berjalan. Jadi clone tidak pernah berjalan dengan setengah konfigurasi.
+  4. File dihapus setelah unit selesai, apa pun hasilnya, termasuk saat waktu habis. Saat start, helper menghapus semua file di direktori itu yang mungkin tertinggal karena proses berhenti.
+
+  `http.extraHeader` berlaku untuk semua URL, tetapi redirect sudah dimatikan ([amandemen 3.5b](#amandemen-35b)), jadi header hanya terkirim ke host di URL. Encoder base64 ditulis di helper (sekitar 30 baris), tanpa dependensi baru.
+- **Batas yang diterima.** Selama clone, token ada di environment proses git dan proses anaknya. Proses lain dengan uid `rk-<app>`, termasuk instance app yang sedang berjalan, bisa membacanya lewat `/proc`. Hanya root dan uid itu yang bisa membacanya. Token itu milik app itu sendiri, jadi user lain dan app lain tetap tertutup. Build app tidak pernah melihatnya, karena build berjalan di unit lain setelah file env dihapus.
+- **Di `rakitrad`.** Saat fetch, sumber Git dan token dibaca bersama. Token yang tidak bisa dibuka (key hilang atau data diubah) membuat deploy gagal dengan `build_failed`. Log deployment memintanya di-set ulang, tanpa menyebut isi token.
+- **Langkah 3.5d dipecah tiga PR**: (1) tipe, penyegelan, migrasi, dan rotasi di `rakitra-core`, `rakitra-crypto`, dan `rakitra-db`; (2) `auth` di request `fetch_git` dan file env di helper; (3) API, deploy, dan pemeriksaan serta rotasi saat start di `rakitrad`.
+

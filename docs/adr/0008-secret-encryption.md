@@ -7,6 +7,7 @@
 - **Amandemen**: disetujui owner, 2026-12-11, setelah langkah 1.4a dibangun (PR #34). Lihat [Amandemen 2026-12-11](#amandemen-2026-12-11).
 - **Amandemen kedua**: disetujui owner, 2026-12-11, setelah langkah 1.4c dibangun (PR #37). Lihat [Amandemen 1.4c](#amandemen-14c).
 - **Amandemen ketiga**: disetujui owner, 2026-12-11, dalam rencana langkah 2.1 (secret TOTP disegel `rakitra-crypto`). Lihat [Amandemen 2.1b](#amandemen-21b).
+- **Amandemen keempat**: disetujui owner, 2026-12-14, dalam rencana langkah 3.5d (token HTTPS repo Git privat). Lihat [Amandemen 3.5d](#amandemen-35d).
 
 ## Konteks
 
@@ -172,4 +173,14 @@ Secret TOTP (langkah 2.1) harus bisa dibaca lagi untuk memverifikasi kode, jadi 
 2. **Format yang sama, ukuran tetap.** Format versi 1 dipakai apa adanya: `0x01 ‖ key id ‖ nonce 24 byte ‖ ciphertext ‖ tag 16 byte`. Secret TOTP selalu 20 byte, jadi nilai tersegelnya tepat 65 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
 3. **Terikat ke user.** Associated data-nya `header ‖ "rakitra totp v1" ‖ 0x00 ‖ user id`. Secret yang dipindah ke user lain, atau dibaca sebagai env var, tidak terbuka (`Tampered`).
 4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel, seperti `env_vars`. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup secret TOTP juga (diterapkan di 2.1c, bersama tabel `credentials`).
+
+## Amandemen 3.5d
+
+Repo Git privat butuh token HTTPS yang harus bisa dibaca lagi setiap kali repo diambil, jadi token itu disimpan tersegel seperti secret TOTP. Owner memilih cara ini pada 2026-12-13 dan menyetujui rinciannya pada 2026-12-14. Bagian ini menambah tujuan ketiga untuk master key, tanpa mengubah format atau aturan env var dan TOTP. Cara token dipakai ada di [ADR 0011, amandemen 3.5d](0011-deployments-and-releases.md#amandemen-35d).
+
+1. **Key tersendiri.** Key untuk token repo diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra git-token v1`. Key env var dan key TOTP tidak pernah dipakai untuk token repo, dan sebaliknya.
+2. **Format yang sama.** Format versi 1 dipakai apa adanya. Plaintext berupa 1–1024 karakter ASCII yang terlihat (`0x21`–`0x7E`), jadi nilai tersegelnya 46–1069 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
+3. **Terikat ke app.** Associated data-nya `header ‖ "rakitra git-token v1" ‖ 0x00 ‖ app id`. Token yang dipindah ke app lain, atau dibaca sebagai env var atau secret TOTP, tidak terbuka (`Tampered`).
+4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start (sampai 3 nilai per key, [amandemen 1.4c](#amandemen-14c)) dan rotasi saat start mencakup token repo juga, dengan batch dan cursor seperti env var. Entri audit rotasinya `git_source.token.rekey`.
+5. **Tidak pernah ditampilkan lagi.** API hanya menjawab apakah token ada. Plaintext hanya dibuka di `rakitrad` saat fetch, dikirim ke helper sebagai `SecretString`, dan tidak pernah masuk log, audit, atau pesan error.
 
