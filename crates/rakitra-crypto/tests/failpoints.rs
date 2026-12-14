@@ -8,11 +8,11 @@
 use rakitra_core::failpoint;
 use rakitra_crypto::{CryptoError, KeyId, Keyring, MasterKey};
 use secrecy::SecretString;
-use support::{app, key, name, totp_secret, user};
+use support::{app, git_token, key, name, totp_secret, user};
 
 #[cfg(test)]
 mod support {
-    use rakitra_core::{AppId, EnvVarName, UserId};
+    use rakitra_core::{AppId, EnvVarName, GitToken, UserId};
     use rakitra_crypto::{KeyId, MasterKey};
 
     pub(crate) fn key() -> MasterKey {
@@ -34,6 +34,10 @@ mod support {
     pub(crate) fn totp_secret() -> [u8; 20] {
         [7; 20]
     }
+
+    pub(crate) fn git_token() -> GitToken {
+        "ghp_token".parse().unwrap()
+    }
 }
 
 #[test]
@@ -47,8 +51,9 @@ fn a_failing_random_source_makes_no_key_and_seals_nothing() {
         .seal_env(app(), &name(), &SecretString::from("v".to_owned()))
         .unwrap_err();
     let totp = ring.seal_totp(user(), &totp_secret()).unwrap_err();
+    let git = ring.seal_git_token(app(), &git_token()).unwrap_err();
 
-    for error in [generated, sealed, totp] {
+    for error in [generated, sealed, totp, git] {
         assert!(matches!(error, CryptoError::Random(_)), "{error:?}");
     }
 }
@@ -73,8 +78,9 @@ fn a_failing_encryption_returns_no_bytes() {
         .seal_env(app(), &name(), &SecretString::from("v".to_owned()))
         .unwrap_err();
     let totp = ring.seal_totp(user(), &totp_secret()).unwrap_err();
+    let git = ring.seal_git_token(app(), &git_token()).unwrap_err();
 
-    for error in [env, totp] {
+    for error in [env, totp, git] {
         assert!(matches!(error, CryptoError::Encrypt), "{error:?}");
     }
 }

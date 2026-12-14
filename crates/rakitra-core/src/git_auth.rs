@@ -284,7 +284,10 @@ mod tests {
         let error = serde_json::from_str::<GitUsername>(r#""a:b""#).unwrap_err();
         assert!(error.to_string().contains("letters, digits"), "{error}");
         let error = serde_json::from_str::<GitUsername>("7").unwrap_err();
-        assert!(error.to_string().contains("a repository user name"), "{error}");
+        assert!(
+            error.to_string().contains("a repository user name"),
+            "{error}"
+        );
     }
 
     proptest! {

@@ -25,6 +25,10 @@ pub(crate) const ENV_CONTEXT: &[u8] = b"rakitra env-var v1";
 /// data (ADR 0008, amendment 2.1b).
 pub(crate) const TOTP_CONTEXT: &[u8] = b"rakitra totp v1";
 
+/// The HKDF `info` for Git repository token keys, also the start of their
+/// associated data (ADR 0008, amendment 3.5d).
+pub(crate) const GIT_TOKEN_CONTEXT: &[u8] = b"rakitra git-token v1";
+
 /// What a derived key seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -32,6 +36,8 @@ pub(crate) enum Purpose {
     Env,
     /// TOTP secrets.
     Totp,
+    /// Git repository tokens.
+    GitToken,
 }
 
 impl Purpose {
@@ -40,6 +46,7 @@ impl Purpose {
         match self {
             Self::Env => ENV_CONTEXT,
             Self::Totp => TOTP_CONTEXT,
+            Self::GitToken => GIT_TOKEN_CONTEXT,
         }
     }
 }
@@ -49,6 +56,7 @@ impl Purpose {
 struct Ciphers {
     env: Box<XChaCha20Poly1305>,
     totp: Box<XChaCha20Poly1305>,
+    git_token: Box<XChaCha20Poly1305>,
 }
 
 impl Ciphers {
@@ -57,6 +65,7 @@ impl Ciphers {
         Ok(Self {
             env: key.cipher(Purpose::Env)?,
             totp: key.cipher(Purpose::Totp)?,
+            git_token: key.cipher(Purpose::GitToken)?,
         })
     }
 
@@ -65,6 +74,7 @@ impl Ciphers {
         match purpose {
             Purpose::Env => &self.env,
             Purpose::Totp => &self.totp,
+            Purpose::GitToken => &self.git_token,
         }
     }
 }

@@ -92,7 +92,9 @@ impl GitUrl {
     /// The host and port, from the canonical form `parse` wrote.
     fn origin(&self) -> (&str, u16) {
         let rest = self.0.get(SCHEME.len()..).unwrap_or_default();
-        let authority = rest.split_once('/').map_or(rest, |(authority, _)| authority);
+        let authority = rest
+            .split_once('/')
+            .map_or(rest, |(authority, _)| authority);
         match authority.split_once(':') {
             Some((host, port)) => (host, port.parse().unwrap_or(DEFAULT_PORT)),
             None => (authority, DEFAULT_PORT),
