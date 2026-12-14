@@ -8,19 +8,21 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::Response;
 use rakitra_api::{
     DEFAULT_DEPLOYMENT_LIMIT, DeploymentFailure as ApiFailure, DeploymentInfo,
-    DeploymentKind as ApiKind, DeploymentState as ApiState, Deployments, ErrorCode,
+    DeploymentKind as ApiKind, DeploymentState as ApiState, Deployments, ErrorCode, GZIP,
     MAX_DEPLOYMENT_LIMIT, NewDeploymentRequest, ProgramPlace, ReleaseInfo, Releases,
 };
-use rakitra_core::DeploymentId;
+use rakitra_core::{AppId, DeploymentId};
 use rakitra_db::{
     Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Release, StartProgram,
 };
 use serde::Serialize;
 use tracing::error;
 
-use super::{App, answer, failure};
-use crate::access::{Peer, ops};
+use super::{App, answer, failure, has_type};
+use crate::access::{Authorized, Peer, ops};
+use crate::deploy::upload::{UPLOAD_LEASE, UploadError};
 use crate::deployments::{self, DeployError};
+use crate::server::Leases;
 
 /// A page of deployments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +97,9 @@ pub(super) async fn create(
     let caller = caller!(app, peer, request.method(), request.headers());
     let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
+    if has_type(request.headers(), GZIP) {
+        return upload(&app, permit, id, request).await;
+    }
     let new = body!(request, NewDeploymentRequest);
     let NewDeploymentRequest::Rollback { release_id } = new;
     let queued = deployments::rollback(&app.database, permit, id, &release_id).await;
@@ -105,6 +110,49 @@ pub(super) async fn create(
         StatusCode::ACCEPTED,
         queued.map(|found| deployment_info(&found)),
     )
+}
+
+/// The upload half of `POST /v1/apps/{id}/deployments`: the body is the
+/// archive. It is read only once the caller may deploy and an upload slot
+/// is free; the request may then take as long as an upload does.
+async fn upload(
+    app: &App,
+    permit: Authorized<'_, ops::Change>,
+    id: AppId,
+    request: Request,
+) -> Response {
+    let slot = match app.deploys.upload_slot() {
+        Ok(slot) => slot,
+        Err(refused) => return failure(upload_code(&refused)),
+    };
+    // The request guard always gives one.
+    request
+        .extensions()
+        .get::<Leases>()
+        .iter()
+        .for_each(|leases| leases.extend(UPLOAD_LEASE));
+    let queued = match deployments::queue_upload(&app.database, permit, id).await {
+        Ok(queued) => queued,
+        Err(error) => return respond::<DeploymentInfo>(StatusCode::ACCEPTED, Err(error)),
+    };
+    match slot.receive(queued.clone(), request.into_body()).await {
+        Ok(()) => answer(StatusCode::ACCEPTED, &deployment_info(&queued)),
+        Err(refused) => failure(upload_code(&refused)),
+    }
+}
+
+/// The answer to an upload that did not go through. The deploy engine has
+/// logged why.
+fn upload_code(refused: &UploadError) -> ErrorCode {
+    match refused {
+        UploadError::TooLarge => ErrorCode::PayloadTooLarge,
+        UploadError::Invalid(_) => ErrorCode::ArchiveInvalid,
+        UploadError::Internal(_) => ErrorCode::Internal,
+        UploadError::Busy
+        | UploadError::Stalled
+        | UploadError::Gone
+        | UploadError::Unprepared(_) => ErrorCode::Unavailable,
+    }
 }
 
 /// `GET /v1/deployments/{id}`.
@@ -217,6 +265,7 @@ fn release_info(release: &Release, live: bool) -> ReleaseInfo {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::fmt::Write as _;
     use std::time::Duration;
 
     use rakitra_api::{APP_DEPLOYMENTS_PATH, APP_PATH, APP_RELEASES_PATH, DEPLOYMENT_PATH};
@@ -224,7 +273,7 @@ mod tests {
     use rakitra_db::{Actor, Database, DeploymentKind, NewApp, StartCommand, StartProgram};
     use serde_json::json;
 
-    use super::super::session::tests::{Fixture, bearer, fixture};
+    use super::super::session::tests::{Fixture, bearer, fixture, fixture_with};
     use super::super::tests::assert_error;
     use super::*;
 
@@ -290,6 +339,141 @@ mod tests {
         let body = json!({"kind": "rollback", "release_id": release});
         f.send("POST", &at(APP_DEPLOYMENTS_PATH, app), auth, Some(&body))
             .await
+    }
+
+    /// `archive` sent as an upload to the app `app`.
+    async fn upload(
+        f: &Fixture,
+        auth: &[(&str, String)],
+        app: &str,
+        archive: &[u8],
+    ) -> crate::server::tests::Answer {
+        let mut raw = format!(
+            "POST {} HTTP/1.1\r\nHost: rakitrad\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\n",
+            at(APP_DEPLOYMENTS_PATH, app),
+            archive.len()
+        );
+        for (name, value) in auth {
+            write!(raw, "{name}: {value}\r\n").unwrap();
+        }
+        raw.push_str("\r\n");
+        let mut raw = raw.into_bytes();
+        raw.extend_from_slice(archive);
+        f.raw(&raw).await
+    }
+
+    #[tokio::test]
+    async fn an_owner_uploads_an_archive_that_becomes_the_source() {
+        let f = fixture_with(true).await;
+        let app = web(&f.app.database).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+
+        let queued = upload(&f, &auth, &app.to_string(), &crate::deploy::test_upload()).await;
+        tokio::time::timeout(Duration::from_secs(5), f.woken.notified())
+            .await
+            .unwrap();
+
+        assert_eq!(queued.status, 202, "{queued:?}");
+        let body = queued.json();
+        assert_eq!(body["kind"], "upload");
+        assert_eq!(body["state"], "queued");
+        assert_eq!(body["actor"], "ops");
+        let id = body["id"].as_str().unwrap();
+        let source = f
+            .root
+            .as_ref()
+            .unwrap()
+            .path()
+            .join("apps/web/sources")
+            .join(id);
+        assert_eq!(
+            std::fs::read(source.join("app/go.mod")).unwrap(),
+            b"module web\n"
+        );
+        let one = f.send("GET", &at(DEPLOYMENT_PATH, id), &auth, None).await;
+        assert_eq!(one.json()["state"], "queued");
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_is_no_archive_fails_its_deployment() {
+        let f = fixture_with(true).await;
+        let app = web(&f.app.database).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let app = app.to_string();
+
+        let refused = upload(&f, &auth, &app, b"not a gzip stream").await;
+        let listed = f
+            .send("GET", &at(APP_DEPLOYMENTS_PATH, &app), &auth, None)
+            .await;
+
+        assert_error(&refused, ErrorCode::ArchiveInvalid);
+        let listed = listed.json();
+        let deployments = listed["deployments"].as_array().unwrap();
+        assert_eq!(deployments.len(), 1);
+        assert_eq!(deployments[0]["kind"], "upload");
+        assert_eq!(deployments[0]["state"], "failed");
+        assert_eq!(deployments[0]["failure"], "build_failed");
+        let sources = f.root.as_ref().unwrap().path().join("apps/web/sources");
+        assert_eq!(std::fs::read_dir(sources).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_upload_needs_a_session_an_app_and_an_engine() {
+        let f = fixture_with(true).await;
+        let app = web(&f.app.database).await.to_string();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let archive = crate::deploy::test_upload();
+
+        let anonymous = upload(&f, &[], &app, &archive).await;
+        let nowhere = upload(&f, &auth, &AppId::generate().to_string(), &archive).await;
+        let garbage = upload(&f, &auth, "web", &archive).await;
+        drop(f);
+        let detached = fixture().await;
+        let app = web(&detached.app.database).await.to_string();
+        let signed = detached.signed_in("bearer").await;
+        let unready = upload(&detached, &[bearer(&signed)], &app, &archive).await;
+        let listed = detached
+            .send(
+                "GET",
+                &at(APP_DEPLOYMENTS_PATH, &app),
+                &[bearer(&signed)],
+                None,
+            )
+            .await;
+
+        assert_error(&anonymous, ErrorCode::Unauthorized);
+        assert_error(&nowhere, ErrorCode::NotFound);
+        assert_error(&garbage, ErrorCode::NotFound);
+        assert_error(&unready, ErrorCode::Unavailable);
+        assert_eq!(listed.json()["deployments"], json!([]));
+    }
+
+    #[test]
+    fn each_upload_refusal_has_its_answer() {
+        let cases = [
+            (UploadError::Busy, ErrorCode::Unavailable),
+            (UploadError::TooLarge, ErrorCode::PayloadTooLarge),
+            (
+                UploadError::Invalid(rakitra_build::ArchiveError::TooManyEntries { limit: 1 }),
+                ErrorCode::ArchiveInvalid,
+            ),
+            (UploadError::Stalled, ErrorCode::Unavailable),
+            (UploadError::Gone, ErrorCode::Unavailable),
+            (
+                UploadError::Unprepared(anyhow::anyhow!("helper")),
+                ErrorCode::Unavailable,
+            ),
+            (
+                UploadError::Internal(anyhow::anyhow!("disk")),
+                ErrorCode::Internal,
+            ),
+        ];
+        for (refused, code) in cases {
+            assert_eq!(upload_code(&refused), code, "{refused}");
+        }
     }
 
     #[tokio::test]

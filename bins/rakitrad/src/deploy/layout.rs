@@ -115,6 +115,55 @@ impl Layout {
             .collect())
     }
 
+    /// Where an upload is extracted until it is whole:
+    /// `<app>/sources/.<deployment>.part`, which [`Self::sources`] skips.
+    fn partial(&self, app: &AppName, deployment: DeploymentId) -> PathBuf {
+        self.app(app)
+            .join("sources")
+            .join(format!(".{deployment}.part"))
+    }
+
+    /// Makes an empty directory to extract an upload into, in place of
+    /// what an earlier try left there, and answers its path. The app's
+    /// directory must be there already: the helper makes it.
+    pub(crate) fn begin_source(&self, app: &AppName, deployment: DeploymentId) -> Result<PathBuf> {
+        make_app_dir(&self.app(app).join("sources"))?;
+        let partial = self.partial(app, deployment);
+        remove_tree(&partial)?;
+        make_app_dir(&partial)?;
+        Ok(partial)
+    }
+
+    /// Makes a whole upload the deployment's source, at once. A source
+    /// already there stays: it is not this upload's.
+    pub(crate) fn finish_source(&self, app: &AppName, deployment: DeploymentId) -> Result<()> {
+        let partial = self.partial(app, deployment);
+        let source = self.source(app, deployment);
+        if fs::symlink_metadata(&source).is_ok() {
+            anyhow::bail!("{} is there already", source.display());
+        }
+        fs::rename(&partial, &source).with_context(|| format!("renaming {}", partial.display()))
+    }
+
+    /// Removes what an upload left, whole or not, if anything.
+    pub(crate) fn discard_upload(&self, app: &AppName, deployment: DeploymentId) -> Result<()> {
+        self.remove_partial(app, deployment)?;
+        self.remove_source(app, deployment)
+    }
+
+    /// Removes an upload not yet whole, if it is there.
+    pub(crate) fn remove_partial(&self, app: &AppName, deployment: DeploymentId) -> Result<()> {
+        remove_tree(&self.partial(app, deployment))
+    }
+
+    /// The deployments an app has an upload under way, or cut short, for.
+    pub(crate) fn partial_sources(&self, app: &AppName) -> Result<Vec<DeploymentId>> {
+        Ok(names(&self.app(app).join("sources"))?
+            .into_iter()
+            .filter_map(|name| name.strip_prefix('.')?.strip_suffix(".part")?.parse().ok())
+            .collect())
+    }
+
     /// Copies the app's last build into the new release directory. A copy
     /// that fails leaves no release directory behind.
     pub(crate) fn copy_build(
@@ -420,6 +469,81 @@ mod tests {
         layout.remove_source(&web(), kept).unwrap();
         assert_eq!(layout.sources(&web()).unwrap(), []);
         assert!(source.parent().unwrap().join("not-an-id").is_dir());
+    }
+
+    #[test]
+    fn an_upload_is_extracted_aside_and_becomes_the_source_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let (upload, other) = (DeploymentId::generate(), DeploymentId::generate());
+        // No app directory: the helper has not made it.
+        assert!(layout.begin_source(&web(), upload).is_err());
+        assert!(!dir.path().join("apps/web").exists());
+        fs::create_dir_all(layout.app(&web())).unwrap();
+
+        let partial = layout.begin_source(&web(), upload).unwrap();
+        assert_eq!(
+            partial,
+            dir.path()
+                .join("apps/web/sources")
+                .join(format!(".{upload}.part"))
+        );
+        assert_eq!(mode(&partial), 0o755);
+        assert_eq!(mode(partial.parent().unwrap()), 0o755);
+        fs::write(partial.join("left"), "x").unwrap();
+        // A second try starts empty.
+        let partial = layout.begin_source(&web(), upload).unwrap();
+        assert_eq!(names(&partial).unwrap(), Vec::<String>::new());
+        fs::write(partial.join("main.go"), "package main").unwrap();
+        fs::create_dir_all(layout.app(&web()).join("sources/.not-an-id.part")).unwrap();
+        fs::create_dir_all(layout.app(&web()).join("sources/.x.y")).unwrap();
+        assert_eq!(layout.partial_sources(&web()).unwrap(), [upload]);
+        assert_eq!(layout.sources(&web()).unwrap(), []);
+
+        layout.finish_source(&web(), upload).unwrap();
+        assert!(layout.has_source(&web(), upload).unwrap());
+        assert!(layout.source(&web(), upload).join("main.go").is_file());
+        assert_eq!(layout.partial_sources(&web()).unwrap(), []);
+        // Nothing to finish twice.
+        assert!(layout.finish_source(&web(), upload).is_err());
+        // A second upload of the same deployment never replaces its source.
+        let again = layout.begin_source(&web(), upload).unwrap();
+        fs::write(again.join("evil.go"), "package evil").unwrap();
+        assert!(layout.finish_source(&web(), upload).is_err());
+        assert!(layout.source(&web(), upload).join("main.go").is_file());
+        assert!(!layout.source(&web(), upload).join("evil.go").exists());
+        layout.remove_partial(&web(), upload).unwrap();
+
+        layout.begin_source(&web(), other).unwrap();
+        layout.discard_upload(&web(), other).unwrap();
+        layout.discard_upload(&web(), upload).unwrap();
+        layout.discard_upload(&web(), upload).unwrap();
+        assert_eq!(layout.sources(&web()).unwrap(), []);
+        assert_eq!(layout.partial_sources(&web()).unwrap(), []);
+        assert_eq!(
+            names(&layout.app(&web()).join("sources")).unwrap(),
+            [".not-an-id.part", ".x.y"]
+        );
+    }
+
+    #[test]
+    fn an_upload_is_never_extracted_through_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        let upload = DeploymentId::generate();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(layout.app(&web())).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, layout.app(&web()).join("sources")).unwrap();
+        assert!(layout.begin_source(&web(), upload).is_err());
+
+        fs::remove_file(layout.app(&web()).join("sources")).unwrap();
+        fs::create_dir_all(layout.app(&web()).join("sources")).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, layout.partial(&web(), upload)).unwrap();
+        // The link is removed, not followed, and a directory made instead.
+        let partial = layout.begin_source(&web(), upload).unwrap();
+        assert!(fs::symlink_metadata(&partial).unwrap().is_dir());
+        assert!(elsewhere.is_dir());
     }
 
     #[test]

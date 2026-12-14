@@ -109,7 +109,7 @@ queued → building → starting → switching → live
 | `POST /v1/apps/{id}/deployments` | body `{"kind": "rollback", "release_id": …}`. Jawabannya `202` dengan deployment `queued`, dan deploy berjalan di latar belakang, setelah deploy lain untuk app itu selesai (B2). | sesi; `409 deploy_queue_full` bila sudah ada 10 yang menunggu |
 
 - Kode error baru: `deploy_queue_full` (409) dan `release_not_found` (404, untuk rilis milik app lain atau yang sudah dihapus).
-- `kind` lain (`upload`, `git`) ditambahkan di 3.5 pada endpoint yang sama.
+- `kind` lain (`upload`, `git`) ditambahkan di 3.5 pada endpoint yang sama ([amandemen 3.5a](#amandemen-35a)).
 - Setiap perubahan dicatat di log audit: `deployment.create`, `deployment.live`, `deployment.fail`, `release.prune`.
 
 ## Konsekuensi
@@ -164,3 +164,24 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 - Mesin deploy mengerjakan antrean deploy lebih dulu, lalu pembersihan, sehingga helper yang macet di satu pembersihan tidak menahan deploy. Pembersihan yang gagal dicoba lagi setiap 60 detik, atau lebih cepat bila mesin dibangunkan.
 - Enum `DeploymentKind`, `DeploymentState`, dan `DeploymentFailure` di `rakitra-db` (crate internal) tidak lagi `non_exhaustive`, agar pemetaannya ke API diperiksa compiler: varian baru yang belum dipetakan gagal di-build, bukan menjadi `500` saat runtime.
 
+## Amandemen 3.5a
+
+Upload artefak sebagai sumber deploy (langkah 3.5, keputusan owner 2026-12-13):
+
+- `POST /v1/apps/{id}/deployments` dengan `Content-Type: application/gzip` membawa arsip `.tar.gz` sebagai body. Body JSON tetap untuk rollback. Otorisasinya sama (`Change`, token CSRF untuk cookie, tanpa mode sudo), dan body baru dibaca setelah pemanggil boleh deploy.
+- Batas: body paling besar 512 MiB (`Content-Length` yang lebih besar dijawab `413` tanpa dibaca, body chunked dipotong di batas itu). Isi arsip paling besar 2 GiB dan 200 000 entri, sama dengan batas salinan rilis. Paling banyak 2 upload diterima bersamaan di seluruh `rakitrad`. Upload ketiga dijawab `503 unavailable` tanpa dibaca. Body yang diam 60 detik, atau upload yang belum selesai dalam 15 menit, dihentikan.
+- Batas waktu request (30 detik) dan koneksi diperpanjang menjadi 15 menit 30 detik hanya setelah otorisasi dan slot upload didapat. Perpanjangan tidak pernah memperpendek batas waktu.
+- Upload diantrekan **sebelum** body dibaca, dengan baris di tabel `receiving_uploads` (migrasi `0009`). Selama baris itu ada, mesin deploy tidak mengambil deployment tersebut, dan trigger menolak keluarnya dari `queued`. Batas antrean 10 per app berlaku juga untuk upload. Deploy lain yang masuk antrean sesudahnya boleh berjalan lebih dulu selama upload masih diterima.
+- Arsip diekstrak dengan `rakitra-build` (path absolut, `..`, hard link, entri ganda, dan symlink yang keluar dari sumber atau dilewati ditolak). Gzip boleh terdiri dari beberapa anggota dan dibaca semuanya. Arsip wajib diakhiri blok akhir tar, sehingga arsip yang terpotong di batas entri atau anggota gzip ditolak, begitu pula gzip yang kosong sama sekali (tar kosong yang sah tetap berisi blok akhir). Setelah akhir arsip hanya boleh ada byte nol di dalam aliran gzip; data lain, termasuk arsip kedua atau padding di luar gzip, ditolak agar isi tidak terpotong diam-diam. Hasilnya ditulis ke `sources/.<deployment-id>.part`, lalu dipindah ke `sources/<deployment-id>` dengan satu `rename`. Sumber yang sudah ada tidak pernah diganti. Setelah itu baris `receiving_uploads` dihapus dan mesin deploy dibangunkan.
+- Penerimaan berjalan di task sendiri, sehingga klien yang memutus koneksi tidak meninggalkan upload setengah jadi. Upload yang gagal menghapus direktori `.part` miliknya lebih dulu (agar disk yang penuh lega), baru digagalkan di database. Slot upload dilepas lebih dulu, lalu pencatatan itu dicoba ulang 5 kali; kalau tetap gagal, upload dibiarkan di antrean dan digagalkan saat start berikutnya. Sumber yang sudah ada tidak pernah dihapus oleh upload yang gagal:
+
+  | Sebab | Jawaban | `failure` |
+  |---|---|---|
+  | lebih dari 512 MiB, atau isi melewati 2 GiB / 200 000 entri | `413 payload_too_large` | `build_failed` |
+  | bukan `.tar.gz` yang aman (kode baru) | `400 archive_invalid` | `build_failed` |
+  | terlalu banyak upload, body diam, waktu habis, klien pergi | `503 unavailable` | `interrupted` |
+  | helper gagal menyiapkan direktori app | `503 unavailable` | `helper_failed` |
+  | galat lain | `500 internal` | `interrupted` |
+
+- Saat start, sebelum socket API dibuka, setiap upload yang masih di `receiving_uploads` digagalkan (`interrupted`, dicatat `deployment.fail`). Pemulihan sumber juga menghapus direktori `.part` yang deployment-nya tidak lagi `queued`.
+- Anggaran binary `rakitrad` naik dari 6 MiB ke 7 MiB (keputusan owner, 2026-12-14). Penerima upload membuat gzip dan tar ikut masuk ke binary: build musl x86_64 naik dari 6014 KiB ke 6222 KiB. RAM tidak berubah (idle 5720 KiB, puncak 6944 KiB dari 25 MiB).

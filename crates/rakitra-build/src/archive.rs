@@ -20,12 +20,12 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{File, Permissions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::rc::Rc;
 
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use rakitra_core::ReleasePath;
 use tar::{EntryType, PaxExtensions};
 
@@ -37,6 +37,9 @@ const MAX_META: u64 = 64 * 1024;
 /// What the decompressed stream may hold beyond the files' own bytes, per
 /// entry: a header, its padding, and room for a pax header now and then.
 const STREAM_OVERHEAD_PER_ENTRY: u64 = 2 * 1024;
+
+/// The size of a tar block: headers and padded data.
+const BLOCK: u64 = 512;
 
 /// What to do with the symlinks in an archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,6 +119,46 @@ pub enum ArchiveError {
     /// A long name, long link or pax header larger than 64 KiB.
     #[error("the archive has a metadata entry larger than 64 KiB")]
     MetaTooLarge,
+    /// Data other than zeros follows the end of the tar archive, such as
+    /// a second archive: none of it would be extracted.
+    #[error("data follows the end of the archive")]
+    TrailingData,
+    /// The archive ends without its end-of-archive block, so entries
+    /// may be missing: a cut between gzip members is otherwise valid.
+    #[error("the archive ends without its end marker")]
+    Truncated,
+}
+
+/// Reads `rest`, what follows the end of a tar archive, to its end: tar
+/// pads with zeros, and anything else would be left unextracted. Every
+/// gzip member and its checksum are read on the way.
+fn only_zeros<R: Read>(mut rest: R) -> Result<(), ArchiveError> {
+    let mut sink = Zeros { other: false };
+    match io::copy(&mut rest, &mut sink) {
+        Ok(_) => Ok(()),
+        Err(_) if sink.other => Err(ArchiveError::TrailingData),
+        Err(error) => Err(ArchiveError::Read(error)),
+    }
+}
+
+/// A sink that takes only zero bytes, and says so in `other` when it
+/// refuses any other.
+struct Zeros {
+    other: bool,
+}
+
+impl Write for Zeros {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.iter().any(|&byte| byte != 0) {
+            self.other = true;
+            return Err(io::Error::other("data follows the end of the archive"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Extracts the `.tar.gz` read from `reader` into the existing, empty
@@ -140,10 +183,12 @@ pub fn extract_tar_gz<R: Read>(
     let mut reader = reader;
     let reader: &mut dyn Read = &mut reader;
     let exceeded = Rc::new(Cell::new(false));
+    let consumed = Rc::new(Cell::new(0));
     let stream = Bounded {
-        inner: GzDecoder::new(reader),
+        inner: MultiGzDecoder::new(reader),
         left: stream_limit,
         exceeded: Rc::clone(&exceeded),
+        consumed: Rc::clone(&consumed),
     };
     let mut extraction = Extraction {
         dest,
@@ -153,7 +198,7 @@ pub fn extract_tar_gz<R: Read>(
         long_path: None,
         long_link: None,
     };
-    let outcome = extraction.run(stream);
+    let outcome = extraction.run(stream, &consumed);
     if exceeded.get() {
         return Err(ArchiveError::TooLarge {
             limit: options.max_bytes,
@@ -163,11 +208,12 @@ pub fn extract_tar_gz<R: Read>(
 }
 
 /// A reader that fails once more than `left` bytes went through it, and
-/// says so in `exceeded`.
+/// says so in `exceeded`. `consumed` counts the bytes that went through.
 struct Bounded<R> {
     inner: R,
     left: u64,
     exceeded: Rc<Cell<bool>>,
+    consumed: Rc<Cell<u64>>,
 }
 
 impl<R: Read> Read for Bounded<R> {
@@ -179,6 +225,8 @@ impl<R: Read> Read for Bounded<R> {
             return Err(io::Error::other("the decompressed archive is too large"));
         };
         self.left = left;
+        self.consumed
+            .set(self.consumed.get().saturating_add(read_u64));
         Ok(read)
     }
 }
@@ -197,11 +245,21 @@ struct Extraction<'a> {
 }
 
 impl Extraction<'_> {
-    fn run<R: Read>(&mut self, stream: R) -> Result<(), ArchiveError> {
+    /// Extracts every entry of `stream`, which counts what it read in
+    /// `consumed`.
+    fn run<R: Read>(&mut self, stream: R, consumed: &Cell<u64>) -> Result<(), ArchiveError> {
         let mut archive = tar::Archive::new(stream);
         let entries = archive.entries().map_err(ArchiveError::Read)?.raw(true);
+        // Where the last entry's data ends: the tar iterator also stops,
+        // with no error, when the stream ends right there.
+        let mut data_end: u64 = 0;
         for entry in entries {
             let mut entry = entry.map_err(ArchiveError::Read)?;
+            let size = entry.header().entry_size().map_err(ArchiveError::Read)?;
+            data_end = entry
+                .raw_header_position()
+                .saturating_add(BLOCK)
+                .saturating_add(size.checked_next_multiple_of(BLOCK).unwrap_or(u64::MAX));
             self.done.entries = self.done.entries.saturating_add(1);
             if self.done.entries > self.options.max_entries {
                 return Err(ArchiveError::TooManyEntries {
@@ -210,7 +268,11 @@ impl Extraction<'_> {
             }
             self.entry(&mut entry)?;
         }
-        Ok(())
+        // The iterator stopped on a zero block only if it read one.
+        if consumed.get() < data_end.saturating_add(BLOCK) {
+            return Err(ArchiveError::Truncated);
+        }
+        only_zeros(archive.into_inner())
     }
 
     fn entry<R: Read>(&mut self, entry: &mut tar::Entry<'_, R>) -> Result<(), ArchiveError> {

@@ -336,6 +336,11 @@ async fn serve(
         deploy::Driver::Native(NativeDriver::default()),
         config.layout.clone(),
     )?);
+    // Before the API opens: no upload of this run is under way yet.
+    deployer
+        .fail_unreceived()
+        .await
+        .context("failing the uploads a stop cut short")?;
     let deploys = deployer.handle();
     socket::prepare_dir(&config.socket_dir, uid, || {
         socket::group_id(socket::SOCKET_GROUP, Path::new(GROUP_FILE))

@@ -776,6 +776,12 @@
         ],
         "requestBody": {
           "content": {
+            "application/gzip": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            },
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NewDeploymentRequest"
@@ -796,7 +802,7 @@
             }
           },
           "400": {
-            "description": "The body is not what this endpoint takes",
+            "description": "The JSON body is not what this endpoint takes, or archive_invalid for an upload",
             "content": {
               "application/json": {
                 "schema": {
@@ -837,6 +843,36 @@
           },
           "409": {
             "description": "deploy_queue_full, or conflict for a release that was never live",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The upload holds more than rakitrad takes, packed or unpacked",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is neither application/json nor application/gzip",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many uploads at once, the upload stalled or took too long, or the app could not be prepared",
             "content": {
               "application/json": {
                 "schema": {
@@ -4002,6 +4038,7 @@
         "description": "Why a request failed. Each code has one HTTP status.",
         "enum": [
           "bad_request",
+          "archive_invalid",
           "unauthorized",
           "sign_in_failed",
           "second_factor_required",
@@ -4133,7 +4170,7 @@
             }
           }
         ],
-        "description": "The body of `POST /v1/apps/{id}/deployments`. Only `rollback` for now;\nuploads and Git come in a later version."
+        "description": "The JSON body of `POST /v1/apps/{id}/deployments`. An upload is no JSON\nbody: it is the archive itself, sent as [`GZIP`]."
       },
       "NewDomainRequest": {
         "type": "object",

@@ -318,6 +318,8 @@ pub(super) mod tests {
         pub(crate) user: User,
         /// Woken when the API queues a deployment or deletes an app.
         pub(crate) woken: Arc<tokio::sync::Notify>,
+        /// Where a deploy engine keeps its apps, when there is one.
+        pub(crate) root: Option<tempfile::TempDir>,
     }
 
     impl Fixture {
@@ -377,20 +379,35 @@ pub(super) mod tests {
     }
 
     pub(crate) async fn fixture() -> Fixture {
+        fixture_with(false).await
+    }
+
+    /// A fixture whose API hands uploads to a deploy engine over a fake
+    /// runtime, when `engine` is true.
+    pub(crate) async fn fixture_with(engine: bool) -> Fixture {
         let turn = TURN.lock().await;
         let clock = Arc::new(AtomicI64::new(NOW));
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
         let keyring = Arc::new(Keyring::new([key]).unwrap());
         let (time, keys) = (Arc::clone(&clock), Arc::clone(&keyring));
         let mut kept = None;
-        let (deploys, woken) = crate::deploy::Deploys::for_tests();
+        let root = engine.then(|| tempfile::tempdir().unwrap());
+        let mut woken = None;
         let running = start_with(settings(), |database| {
+            let (deploys, wake) = match &root {
+                Some(root) => {
+                    crate::deploy::Deploys::with_fake_engine(database.clone(), root.path())
+                }
+                None => crate::deploy::Deploys::for_tests(),
+            };
+            woken = Some(wake);
             let now = move || time.load(Ordering::SeqCst);
             let app = App::new(database, keys, Arc::new(now)).with_deploys(deploys);
             kept = Some(app.clone());
             router(app, Duration::from_secs(30))
         });
         let app = kept.unwrap();
+        let woken = woken.unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
         let user = running
             .database
@@ -410,6 +427,7 @@ pub(super) mod tests {
             keyring,
             user,
             woken,
+            root,
         }
     }
 
