@@ -555,7 +555,7 @@ mod tests {
             let payload = Envelope::new(RequestId::generate(), request.clone())
                 .to_payload(helper_limits())
                 .unwrap();
-            let text = String::from_utf8(payload).unwrap();
+            let text = String::from_utf8(payload.to_vec()).unwrap();
             assert!(text.ends_with(&format!(r#""body":{json}}}"#)), "{text}");
             assert_eq!(
                 serde_json::from_str::<HelperRequest>(&json).unwrap(),
