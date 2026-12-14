@@ -1708,6 +1708,184 @@
         ]
       }
     },
+    "/v1/apps/{id}/git/token": {
+      "put": {
+        "summary": "Sets the token a private repository takes, creating it or replacing it. It is never shown again; it is deleted when the Git source moves to another server",
+        "operationId": "set_git_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Set"
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "no_git_source or git_source_changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "git_source_invalid or git_token_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Deletes a private repository's token",
+        "operationId": "delete_git_token",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app, or it has no token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/apps/{id}/releases": {
       "get": {
         "summary": "The releases an app keeps, newest first",
@@ -4307,6 +4485,7 @@
           "too_many_env_vars",
           "deploy_queue_full",
           "no_git_source",
+          "git_source_changed",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",
@@ -4321,6 +4500,7 @@
           "env_name_invalid",
           "env_value_invalid",
           "git_source_invalid",
+          "git_token_invalid",
           "too_many_requests",
           "internal",
           "unavailable"
@@ -4350,6 +4530,8 @@
         "required": [
           "url",
           "branch",
+          "has_token",
+          "username",
           "created_at_unix_ms",
           "updated_at_unix_ms"
         ],
@@ -4363,6 +4545,10 @@
             "format": "int64",
             "description": "When it was first set, in Unix milliseconds."
           },
+          "has_token": {
+            "type": "boolean",
+            "description": "Whether a token for a private repository is set. Its value is\nnever shown."
+          },
           "updated_at_unix_ms": {
             "type": "integer",
             "format": "int64",
@@ -4371,6 +4557,13 @@
           "url": {
             "type": "string",
             "description": "The repository, such as `https://github.com/shop/web.git`."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The username sent with the token; `null` without a token."
           }
         }
       },
@@ -4389,6 +4582,32 @@
           "url": {
             "type": "string",
             "description": "The repository: `https://`, without a user, a password, a query or\na fragment, at most 512 characters. A private repository's token\nis not part of it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "GitTokenRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/apps/{id}/git/token`.",
+        "required": [
+          "url",
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "The token: 1 to 1024 visible ASCII characters."
+          },
+          "url": {
+            "type": "string",
+            "description": "The Git source's URL as the token was given for it. The token is\nkept only while the stored source points to the same server;\notherwise the answer is 409 `git_source_changed`."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The username sent with it: 1 to 64 letters, digits and `._@+-`;\n`x-access-token` when left out."
           }
         },
         "additionalProperties": false

@@ -1,5 +1,6 @@
 //! An app's domains and env vars (step 2.5e), and its Git source (step
-//! 3.5c). Each handler knows its
+//! 3.5c) with a private repository's token (step 3.5d). Each handler
+//! knows its
 //! caller and checks its permit before it reads a path segment or a body,
 //! so a caller who may not ask learns nothing from the answer.
 
@@ -10,7 +11,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
     DomainInfo, Domains, EnvValueRequest, EnvVarInfo, EnvVars, ErrorCode, GitSourceInfo,
-    GitSourceRequest, NewDomainRequest,
+    GitSourceRequest, GitTokenRequest, NewDomainRequest,
 };
 use rakitra_db::{Domain, EnvVar, GitSource};
 use secrecy::SecretString;
@@ -216,6 +217,46 @@ pub(super) async fn delete_git_source(
     gone(app_config::delete_git_source(&app.database, permit, id).await)
 }
 
+/// `PUT /v1/apps/{id}/git/token`. The answer never holds the token.
+pub(super) async fn set_git_token(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(request.uri());
+    let GitTokenRequest {
+        url,
+        token,
+        username,
+    } = body!(request, GitTokenRequest);
+    let token = SecretString::from(token.expose());
+    let set = app_config::set_git_token(
+        &app.database,
+        &app.keyring,
+        permit,
+        id,
+        (&url, &token, username.as_deref()),
+    )
+    .await;
+    gone(set)
+}
+
+/// `DELETE /v1/apps/{id}/git/token`.
+pub(super) async fn delete_git_token(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    gone(app_config::delete_git_token(&app.database, permit, id).await)
+}
+
 /// [`rakitra_api::EnvValue`], serialized from where the value is kept,
 /// without another `String` of it.
 #[derive(Serialize)]
@@ -232,7 +273,8 @@ fn respond<T: Serialize>(status: StatusCode, body: Result<T, ConfigError>) -> Re
     }
 }
 
-/// `204` for something removed, or the answer to what went wrong.
+/// `204` for something set or removed with nothing to show, or the
+/// answer to what went wrong.
 fn gone(result: Result<(), ConfigError>) -> Response {
     match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -247,7 +289,10 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::EnvNameInvalid => ErrorCode::EnvNameInvalid,
         ConfigError::EnvValueInvalid => ErrorCode::EnvValueInvalid,
         ConfigError::GitSourceInvalid => ErrorCode::GitSourceInvalid,
+        ConfigError::GitTokenInvalid => ErrorCode::GitTokenInvalid,
         ConfigError::NotFound => ErrorCode::NotFound,
+        ConfigError::NoGitSource => ErrorCode::NoGitSource,
+        ConfigError::GitSourceChanged => ErrorCode::GitSourceChanged,
         ConfigError::DomainTaken => ErrorCode::DomainTaken,
         ConfigError::TooManyEnvVars => ErrorCode::TooManyEnvVars,
         ConfigError::SudoEnded => ErrorCode::ReauthRequired,
@@ -285,6 +330,11 @@ fn git_source_info(source: &GitSource) -> GitSourceInfo {
     GitSourceInfo {
         url: source.url.to_string(),
         branch: source.branch.to_string(),
+        has_token: source.token_username.is_some(),
+        username: source
+            .token_username
+            .as_ref()
+            .map(|username| username.as_str().to_owned()),
         created_at_unix_ms: source.created_at_unix_ms,
         updated_at_unix_ms: source.updated_at_unix_ms,
     }
@@ -294,7 +344,8 @@ fn git_source_info(source: &GitSource) -> GitSourceInfo {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_api::{
-        APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, DOMAIN_PATH,
+        APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
+        DOMAIN_PATH,
     };
     use rakitra_core::{AppId, DomainId};
     use rakitra_db::{Actor, MAX_ENV_VARS_PER_APP, NewApp};
@@ -505,6 +556,197 @@ mod tests {
         assert_eq!(edges.status, 200, "{edges:?}");
         let shortest = put(json!({"url": "https://a.b/c", "branch": "x"})).await;
         assert_eq!(shortest.status, 200, "{shortest:?}");
+    }
+
+    /// The app `web` with a Git source, the bearer auth of a signed-in
+    /// owner, and the path of the app's token.
+    async fn private_source(f: &Fixture) -> (String, [(&'static str, String); 1], String) {
+        let (web, _) = apps(f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let body = json!({"url": "https://github.com/shop/web.git", "branch": "main"});
+        let set = f
+            .send("PUT", &at(APP_GIT_PATH, &web), &auth, Some(&body))
+            .await;
+        assert_eq!(set.status, 200, "{set:?}");
+        let path = at(APP_GIT_TOKEN_PATH, &web);
+        (web, auth, path)
+    }
+
+    #[tokio::test]
+    async fn an_owner_sets_and_deletes_a_git_token_that_is_never_shown() {
+        let f = fixture().await;
+        let (web, auth, path) = private_source(&f).await;
+        let source = at(APP_GIT_PATH, &web);
+        let token = |token: &str, username: Option<&str>| {
+            let mut body = json!({"url": "https://github.com/shop/web.git", "token": token});
+            if let Some(username) = username {
+                body["username"] = json!(username);
+            }
+            let (path, auth) = (path.clone(), auth.clone());
+            let f = &f;
+            async move { f.send("PUT", &path, &auth, Some(&body)).await }
+        };
+
+        let without = f.send("GET", &source, &auth, None).await;
+        let first = token("ghp_first", None).await;
+        let with = f.send("GET", &source, &auth, None).await;
+        let second = token("ghp_s3cret", Some("bot")).await;
+        let renamed = f.send("GET", &source, &auth, None).await;
+        let fetched = f
+            .app
+            .database
+            .git_fetch(&f.app.keyring, web.parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let deleted = f.send("DELETE", &path, &auth, None).await;
+        let again = f.send("DELETE", &path, &auth, None).await;
+        let after = f.send("GET", &source, &auth, None).await;
+
+        assert_eq!(
+            (&without.json()["has_token"], &without.json()["username"]),
+            (&json!(false), &json!(null))
+        );
+        assert_eq!((first.status, first.body.as_str()), (204, ""), "{first:?}");
+        assert_eq!(
+            (&with.json()["has_token"], &with.json()["username"]),
+            (&json!(true), &json!("x-access-token"))
+        );
+        assert_eq!(second.status, 204, "{second:?}");
+        assert_eq!(renamed.json()["username"], "bot");
+        assert_eq!(renamed.json()["url"], "https://github.com/shop/web.git");
+        let auth_sent = fetched.1.unwrap();
+        assert_eq!(
+            (auth_sent.username.as_str(), auth_sent.token.expose_secret()),
+            ("bot", "ghp_s3cret")
+        );
+        for answer in [&without, &first, &with, &second, &renamed, &after] {
+            assert!(!answer.body.contains("ghp_"), "{answer:?}");
+        }
+        assert_eq!(deleted.status, 204, "{deleted:?}");
+        assert_error(&again, ErrorCode::NotFound);
+        assert_eq!(
+            (&after.json()["has_token"], &after.json()["username"]),
+            (&json!(false), &json!(null))
+        );
+        let events = f.app.database.audit_events(0, 100).await.unwrap();
+        assert!(!format!("{events:?}").contains("ghp_"));
+        let changes: Vec<_> = events
+            .iter()
+            .filter(|event| event.action.starts_with("git_source.token"))
+            .map(|event| (event.action.as_str(), event.target.as_deref()))
+            .collect();
+        let target = format!("web ({web})");
+        let target = Some(target.as_str());
+        assert_eq!(
+            changes,
+            [
+                ("git_source.token_set", target),
+                ("git_source.token_set", target),
+                ("git_source.token_delete", target),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_git_token_follows_the_rules_and_is_never_repeated() {
+        let f = fixture().await;
+        let (web, auth, path) = private_source(&f).await;
+        let put = |body: serde_json::Value| {
+            let (path, auth) = (path.clone(), auth.clone());
+            let f = &f;
+            async move { f.send("PUT", &path, &auth, Some(&body)).await }
+        };
+        let url = "https://github.com/shop/web.git";
+        let longest = "t".repeat(1024);
+
+        for (token, username) in [
+            ("", None),
+            ("ghp s3cret", None),
+            ("ghp_s3cret\n", Some("a\nb")),
+            ("ghp_s3crét", None),
+            (&format!("{longest}t"), None),
+            ("ghp_s3cret", Some("")),
+            ("ghp_s3cret", Some("bot:ghp_s3cret")),
+            ("ghp_s3cret", Some(&"u".repeat(65))),
+        ] {
+            let mut body = json!({"url": url, "token": token});
+            if let Some(username) = username {
+                body["username"] = json!(username);
+            }
+            let answer = put(body).await;
+            assert_error(&answer, ErrorCode::GitTokenInvalid);
+            assert!(!answer.body.contains("s3cr"), "{answer:?}");
+        }
+        for refused in [
+            "http://github.com/shop/web.git",
+            "https://user:ghp_s3cret@a.b/c",
+            "",
+        ] {
+            let answer = put(json!({"url": refused, "token": "ghp_s3cret"})).await;
+            assert_error(&answer, ErrorCode::GitSourceInvalid);
+            assert!(!answer.body.contains("s3cr"), "{answer:?}");
+        }
+        for refused in [
+            json!({"url": url}),
+            json!({"token": "t"}),
+            json!({"url": url, "token": "t", "branch": "main"}),
+        ] {
+            assert_error(&put(refused).await, ErrorCode::BadRequest);
+        }
+        let moved = put(json!({"url": "https://gitlab.com/shop/web.git", "token": "t"})).await;
+        let other_port =
+            put(json!({"url": "https://github.com:8443/shop/web.git", "token": "t"})).await;
+        let same_origin =
+            put(json!({"url": "https://github.com:443/shop/api", "token": "t"})).await;
+        let edges = put(json!({"url": url, "token": longest, "username": "u".repeat(64)})).await;
+        let shortest = put(json!({"url": url, "token": "!", "username": "a"})).await;
+        let nowhere = at(APP_GIT_TOKEN_PATH, &AppId::generate().to_string());
+        let unknown = f
+            .send(
+                "PUT",
+                &nowhere,
+                &auth,
+                Some(&json!({"url": url, "token": "t"})),
+            )
+            .await;
+        let unknown_delete = f.send("DELETE", &nowhere, &auth, None).await;
+        f.send("DELETE", &at(APP_GIT_PATH, &web), &auth, None).await;
+        let sourceless = put(json!({"url": url, "token": "t"})).await;
+
+        assert_error(&moved, ErrorCode::GitSourceChanged);
+        assert_error(&other_port, ErrorCode::GitSourceChanged);
+        assert_eq!(same_origin.status, 204, "{same_origin:?}");
+        assert_eq!(edges.status, 204, "{edges:?}");
+        assert_eq!(shortest.status, 204, "{shortest:?}");
+        assert_error(&unknown, ErrorCode::NotFound);
+        assert_error(&unknown_delete, ErrorCode::NotFound);
+        assert_error(&sourceless, ErrorCode::NoGitSource);
+    }
+
+    #[tokio::test]
+    async fn moving_the_git_source_to_another_server_drops_its_token() {
+        let f = fixture().await;
+        let (web, auth, path) = private_source(&f).await;
+        let source = at(APP_GIT_PATH, &web);
+        let token = json!({"url": "https://github.com/shop/web.git", "token": "t"});
+        let move_to = |url: &'static str| {
+            let (source, auth) = (source.clone(), auth.clone());
+            let f = &f;
+            async move {
+                let body = json!({"url": url, "branch": "main"});
+                f.send("PUT", &source, &auth, Some(&body)).await.json()
+            }
+        };
+
+        f.send("PUT", &path, &auth, Some(&token)).await;
+        let same_host = move_to("https://github.com/shop/other.git").await;
+        let other_host = move_to("https://gitlab.com/shop/web.git").await;
+
+        assert_eq!(same_host["has_token"], true);
+        assert_eq!(other_host["has_token"], false);
+        assert_eq!(other_host["username"], json!(null));
     }
 
     #[tokio::test]
@@ -804,6 +1046,14 @@ mod tests {
                 root(),
                 at(APP_DOMAINS_PATH, &web).parse().unwrap(),
                 Method::GET,
+                HeaderMap::new(),
+            )
+            .await,
+            delete_git_token(
+                state(),
+                root(),
+                at(APP_GIT_TOKEN_PATH, &web).parse().unwrap(),
+                Method::DELETE,
                 HeaderMap::new(),
             )
             .await,
