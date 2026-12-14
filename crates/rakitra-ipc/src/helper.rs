@@ -16,7 +16,7 @@ use crate::Limits;
 
 pub use crate::build::{
     BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, FETCH_TIME_LIMIT, FetchSpec,
-    GoPackage, MAX_BUILD_STEPS, ParseBuildNameError, ToolchainDir,
+    GitAuth, GoPackage, MAX_BUILD_STEPS, ParseBuildNameError, ToolchainDir,
 };
 
 /// The largest frame on the helper link: 64 KiB keeps a connection well
