@@ -626,6 +626,7 @@ pub(crate) const WRITES: &[&str] = &[
     SET_GIT_SOURCE,
     DELETE_GIT_SOURCE,
     GIT_SOURCE_URL,
+    GIT_TOKEN,
     SET_GIT_TOKEN,
     DELETE_GIT_TOKEN,
     REKEY_GIT_TOKEN,

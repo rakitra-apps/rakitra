@@ -210,28 +210,45 @@ impl Database {
     /// Sets the HTTPS token of an app's Git source, in place of the one it
     /// had, sealed with the keyring's active key.
     ///
+    /// `for_url` is the source URL the token was given for, as the caller
+    /// saw it. The token is stored only while the source still points to
+    /// that origin: a source moved to another server in the meantime never
+    /// gets a token meant for the first one.
+    ///
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown app or one without a Git
-    /// source, [`DbError::Crypto`] when the token cannot be sealed, and the
-    /// errors of writing.
+    /// source, [`DbError::GitOriginChanged`] when the source points to
+    /// another origin than `for_url`, [`DbError::Crypto`] when the token
+    /// cannot be sealed, and the errors of writing.
     pub async fn set_git_token(
         &self,
         actor: &Actor,
         keyring: &Keyring,
         app_id: AppId,
+        for_url: &GitUrl,
         username: &GitUsername,
         token: &GitToken,
     ) -> Result<(), DbError> {
         let sealed = keyring.seal_git_token(app_id, token)?;
         let key_id = i64::from(keyring.active().get());
         let (actor, now, username) = (actor.clone(), now_unix_ms(), username.clone());
+        let for_url = for_url.clone();
         self.write(move |conn| {
             change(conn, &actor, "git_source.token_set", now, |tx| {
                 let key = app_id.to_string();
                 let app = find(tx, sql::APP, [&key], workload::app, "app")?;
-                if one(tx, sql::GIT_SOURCE_URL, [&key], |(url,): (String,)| Ok(url))?.is_none() {
+                let Some(stored) =
+                    one(tx, sql::GIT_SOURCE_URL, [&key], |(url,): (String,)| Ok(url))?
+                else {
                     return Err(DbError::NotFound { what: "git source" });
+                };
+                // A stored URL that no longer reads is never a match.
+                if !stored
+                    .parse::<GitUrl>()
+                    .is_ok_and(|stored| stored.same_origin(&for_url))
+                {
+                    return Err(DbError::GitOriginChanged);
                 }
                 let row = params![key, username.as_str(), sealed, key_id, now];
                 tx.execute(sql::SET_GIT_TOKEN, row)?;

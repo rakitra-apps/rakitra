@@ -20,6 +20,9 @@ fn owner() -> Actor {
     Actor::new("owner", "socket").unwrap()
 }
 
+/// The fixture's source URL.
+const SOURCE: &str = "https://git.example.com/shop/web.git";
+
 fn url(text: &str) -> GitUrl {
     text.parse().unwrap()
 }
@@ -77,14 +80,9 @@ async fn fixture() -> Fixture {
         .await
         .unwrap();
     let app = app(&db, environment.id, "web").await;
-    db.set_git_source(
-        &actor,
-        app.id,
-        &url("https://git.example.com/shop/web.git"),
-        &branch("main"),
-    )
-    .await
-    .unwrap();
+    db.set_git_source(&actor, app.id, &url(SOURCE), &branch("main"))
+        .await
+        .unwrap();
     Fixture {
         _parent: parent,
         db,
@@ -133,8 +131,15 @@ async fn stored(db: &Database) -> (String, i64, Vec<u8>) {
 }
 
 async fn set(f: &Fixture, keyring: &Keyring, name: &str, secret: &str) -> Result<(), DbError> {
-    f.db.set_git_token(&owner(), keyring, f.app.id, &user(name), &token(secret))
-        .await
+    f.db.set_git_token(
+        &owner(),
+        keyring,
+        f.app.id,
+        &url(SOURCE),
+        &user(name),
+        &token(secret),
+    )
+    .await
 }
 
 // --- Set, read, delete ------------------------------------------------------
@@ -240,10 +245,10 @@ async fn a_token_needs_a_known_app_with_a_git_source() {
     let (name, secret) = (user("x-access-token"), token("ghp_secret"));
 
     let no_source =
-        f.db.set_git_token(&owner(), &keyring, f.app.id, &name, &secret)
+        f.db.set_git_token(&owner(), &keyring, f.app.id, &url(SOURCE), &name, &secret)
             .await;
     let no_app =
-        f.db.set_git_token(&owner(), &keyring, unknown, &name, &secret)
+        f.db.set_git_token(&owner(), &keyring, unknown, &url(SOURCE), &name, &secret)
             .await;
     let deleted = f.db.delete_git_token(&owner(), unknown).await;
     let fetched = f.db.git_fetch(&keyring, unknown).await;
@@ -394,6 +399,78 @@ async fn the_same_origin_keeps_the_token() {
             .collect();
         assert_eq!(added, ["git_source.set"], "{new}");
     }
+}
+
+#[tokio::test]
+async fn a_token_is_refused_once_its_source_points_to_another_server() {
+    let f = fixture().await;
+    let keyring = ring(&[1]);
+    // The token was entered for SOURCE; the source moved before it landed.
+    let cases = [
+        "https://evil.example.com/shop/web.git",
+        "https://git.example.com:8443/shop/web.git",
+    ];
+    for moved in cases {
+        f.db.set_git_source(&owner(), f.app.id, &url(moved), &branch("main"))
+            .await
+            .unwrap();
+        let before = actions(&f.db).await;
+
+        let refused =
+            f.db.set_git_token(
+                &owner(),
+                &keyring,
+                f.app.id,
+                &url(SOURCE),
+                &user("x-access-token"),
+                &token("ghp_secret"),
+            )
+            .await;
+
+        assert!(matches!(refused, Err(DbError::GitOriginChanged)), "{moved}");
+        assert_eq!(count(&f.db, "SELECT count(*) FROM git_tokens").await, 0);
+        assert_eq!(actions(&f.db).await, before, "{moved}");
+    }
+}
+
+#[tokio::test]
+async fn a_token_for_another_path_on_the_same_server_is_taken() {
+    let f = fixture().await;
+    let keyring = ring(&[1]);
+
+    for given in [
+        "https://git.example.com/shop/other.git",
+        "https://git.example.com:443/shop/web.git",
+    ] {
+        f.db.set_git_token(
+            &owner(),
+            &keyring,
+            f.app.id,
+            &url(given),
+            &user("x-access-token"),
+            &token("ghp_secret"),
+        )
+        .await
+        .unwrap();
+    }
+
+    assert_eq!(count(&f.db, "SELECT count(*) FROM git_tokens").await, 1);
+}
+
+#[tokio::test]
+async fn a_token_is_refused_while_the_stored_url_does_not_read() {
+    let f = fixture().await;
+    raw(
+        &f.db,
+        "UPDATE git_sources SET url = 'https://localhost/x'".to_owned(),
+    )
+    .await
+    .unwrap();
+
+    let refused = set(&f, &ring(&[1]), "x-access-token", "ghp_secret").await;
+
+    assert!(matches!(refused, Err(DbError::GitOriginChanged)));
+    assert_eq!(count(&f.db, "SELECT count(*) FROM git_tokens").await, 0);
 }
 
 #[tokio::test]
@@ -622,6 +699,7 @@ async fn five_tokens(f: &Fixture) -> Vec<AppId> {
             &owner(),
             &ring(&[1]),
             *app,
+            &url(SOURCE),
             &user("x-access-token"),
             &token(&format!("t-{app}")),
         )
@@ -688,6 +766,7 @@ async fn rotation_passes_a_token_it_cannot_open_and_the_wrong_key_is_found() {
         &owner(),
         &ring(&[3]),
         other.id,
+        &url(SOURCE),
         &user("x-access-token"),
         &token("two"),
     )
