@@ -6,4 +6,7 @@ exclude_re = [
     # O_NOFOLLOW and O_NONBLOCK share no bit, so `|` and `^` give the same
     # flags. (`&` gives 0 and is caught by the symlink test.)
     'bins/rakitra-helper/src/env_file\.rs:.*replace \| with \^ in open_staged',
+    # Each `|` in base64 joins bits shifted apart, so `^` gives the same
+    # sextet; the RFC 4648 vectors catch every other change.
+    'bins/rakitra-helper/src/git_auth\.rs:.*replace \| with \^ in encode_base64',
 ]
