@@ -458,7 +458,7 @@ async fn a_token_for_another_path_on_the_same_server_is_taken() {
 }
 
 #[tokio::test]
-async fn a_token_is_refused_while_the_stored_url_does_not_read() {
+async fn a_token_is_refused_as_corrupt_while_the_stored_url_does_not_read() {
     let f = fixture().await;
     raw(
         &f.db,
@@ -469,7 +469,15 @@ async fn a_token_is_refused_while_the_stored_url_does_not_read() {
 
     let refused = set(&f, &ring(&[1]), "x-access-token", "ghp_secret").await;
 
-    assert!(matches!(refused, Err(DbError::GitOriginChanged)));
+    assert!(
+        matches!(
+            refused,
+            Err(DbError::Corrupt {
+                what: "git source url"
+            })
+        ),
+        "{refused:?}"
+    );
     assert_eq!(count(&f.db, "SELECT count(*) FROM git_tokens").await, 0);
 }
 

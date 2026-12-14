@@ -219,8 +219,9 @@ impl Database {
     ///
     /// [`DbError::NotFound`] for an unknown app or one without a Git
     /// source, [`DbError::GitOriginChanged`] when the source points to
-    /// another origin than `for_url`, [`DbError::Crypto`] when the token
-    /// cannot be sealed, and the errors of writing.
+    /// another origin than `for_url`, [`DbError::Corrupt`] when the stored
+    /// URL does not decode, [`DbError::Crypto`] when the token cannot be
+    /// sealed, and the errors of writing.
     pub async fn set_git_token(
         &self,
         actor: &Actor,
@@ -243,11 +244,8 @@ impl Database {
                 else {
                     return Err(DbError::NotFound { what: "git source" });
                 };
-                // A stored URL that no longer reads is never a match.
-                if !stored
-                    .parse::<GitUrl>()
-                    .is_ok_and(|stored| stored.same_origin(&for_url))
-                {
+                let stored: GitUrl = parse(&stored, "git source url")?;
+                if !stored.same_origin(&for_url) {
                     return Err(DbError::GitOriginChanged);
                 }
                 let row = params![key, username.as_str(), sealed, key_id, now];
