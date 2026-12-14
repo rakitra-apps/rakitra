@@ -805,6 +805,52 @@ async fn rotation_passes_a_token_it_cannot_open_and_the_wrong_key_is_found() {
 }
 
 #[tokio::test]
+async fn a_batch_where_nothing_opens_is_passed_and_the_rotation_goes_on() {
+    let f = fixture().await;
+    let other = app(&f.db, f.app.environment_id, "api").await;
+    f.db.set_git_source(
+        &owner(),
+        other.id,
+        &url("https://git.example.com/o"),
+        &branch("main"),
+    )
+    .await
+    .unwrap();
+    // The fixture's app comes first by id: its batch opens, the next does not.
+    let (first, second) = (f.app.id.to_string(), other.id.to_string());
+    assert!(first < second);
+    set(&f, &ring(&[1]), "x-access-token", "one").await.unwrap();
+    f.db.set_git_token(
+        &owner(),
+        &ring(&[3]),
+        other.id,
+        &url(SOURCE),
+        &user("x-access-token"),
+        &token("two"),
+    )
+    .await
+    .unwrap();
+    let before = events(&f.db).await.len();
+
+    let rekeyed =
+        f.db.rekey_git_tokens_in(&ring(&[1, 4]), 1, 10)
+            .await
+            .unwrap();
+
+    assert_eq!(
+        (rekeyed.resealed, rekeyed.unopened, rekeyed.complete),
+        (1, 1, true)
+    );
+    let added: Vec<_> = events(&f.db)
+        .await
+        .split_off(before)
+        .into_iter()
+        .map(|event| event.target)
+        .collect();
+    assert_eq!(added, [Some("1 Git tokens to key 4".to_owned())]);
+}
+
+#[tokio::test]
 async fn one_token_that_opens_clears_its_key() {
     let f = fixture().await;
     let apps = five_tokens(&f).await;
