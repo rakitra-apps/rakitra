@@ -386,6 +386,7 @@ fn small(entries: u64) -> Fetch {
             depth: 2,
         },
         every: Duration::from_millis(1),
+        settle: Duration::from_secs(60),
     }
 }
 
@@ -491,6 +492,45 @@ async fn file_work_out_of_time_is_told_to_stop_and_waited_for() {
 }
 
 #[tokio::test]
+async fn file_work_that_will_not_stop_is_waited_for_only_a_while() {
+    let fetch = Fetch {
+        total: Duration::from_millis(10),
+        settle: Duration::from_millis(10),
+        ..small(100)
+    };
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let error = fetch
+        .bounded(Instant::now(), "removing the previous fetch", move |_| {
+            released.recv().unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    release.send(()).unwrap();
+    assert_eq!(error.reason, HelperFailure::FetchFailed);
+    assert_eq!(error.detail, "removing the previous fetch ran out of time");
+}
+
+#[tokio::test]
+async fn file_work_out_of_time_keeps_the_failure_it_found() {
+    let fetch = Fetch {
+        total: Duration::from_millis(10),
+        ..small(100)
+    };
+    let error = fetch
+        .bounded(Instant::now(), "checking the fetch", |stop| {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            Err(Failure::new(HelperFailure::Io, "found first"))
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(error.reason, HelperFailure::Io);
+    assert_eq!(error.detail, "found first");
+}
+
+#[tokio::test]
 async fn file_work_in_time_gives_its_own_outcome() {
     let fetch = small(100);
     let outcome = fetch
@@ -521,25 +561,30 @@ fn a_stopped_check_ends_and_passes() {
 fn an_unreadable_entry_counts_only_once_the_clone_is_over() {
     let path = Path::new("/fetch/x");
     let error = |kind| std::io::Error::from(kind);
-    for kind in [
-        ErrorKind::NotFound,
-        ErrorKind::PermissionDenied,
-        ErrorKind::InvalidFilename,
-    ] {
-        assert!(unreadable(false, "looking at", path, &error(kind)).is_ok());
+    for done in [false, true] {
+        assert!(unreadable(done, "looking at", path, &error(ErrorKind::NotFound)).is_ok());
+        // What git checked out is to blame, even while the clone runs.
+        for kind in [ErrorKind::InvalidFilename, ErrorKind::NotADirectory] {
+            let failure = unreadable(done, "looking at", path, &error(kind)).unwrap_err();
+            assert_eq!(failure.reason, HelperFailure::FetchFailed);
+            assert_eq!(
+                failure.detail,
+                format!(
+                    "the fetched tree has an entry the helper cannot read: {}",
+                    error(kind)
+                )
+            );
+        }
     }
-    assert!(unreadable(true, "looking at", path, &error(ErrorKind::NotFound)).is_ok());
-    for kind in [ErrorKind::InvalidFilename, ErrorKind::NotADirectory] {
-        let failure = unreadable(true, "looking at", path, &error(kind)).unwrap_err();
-        assert_eq!(failure.reason, HelperFailure::FetchFailed);
-        assert_eq!(
-            failure.detail,
-            format!(
-                "the fetched tree has an entry the helper cannot read: {}",
-                error(kind)
-            )
-        );
-    }
+    assert!(
+        unreadable(
+            false,
+            "looking at",
+            path,
+            &error(ErrorKind::PermissionDenied)
+        )
+        .is_ok()
+    );
     let failure = unreadable(
         true,
         "looking at",
@@ -561,7 +606,10 @@ fn an_unreadable_directory_fails_only_the_last_check() {
     let after = check_tree(dir.path(), TREE_LIMITS, true);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(during.is_ok());
-    assert_eq!(after.unwrap_err().reason, HelperFailure::Io);
+    let after = after.unwrap_err();
+    assert_eq!(after.reason, HelperFailure::Io);
+    // The directory that could not be listed, not the top one.
+    assert!(after.detail.contains("/locked"), "{}", after.detail);
 }
 
 #[tokio::test]
@@ -599,6 +647,7 @@ fn the_limits_are_a_gib_200_000_entries_and_32_levels() {
         }
     );
     assert_eq!(WATCH_EVERY, Duration::from_secs(2));
+    assert_eq!(SETTLE, Duration::from_secs(60));
 }
 
 fn limits(bytes: u64, entries: u64, depth: usize) -> TreeLimits {

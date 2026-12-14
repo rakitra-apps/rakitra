@@ -60,6 +60,10 @@ const STOP_TIMEOUT_SEC: u32 = 15;
 /// How often the tree is checked while the clone runs.
 const WATCH_EVERY: Duration = Duration::from_secs(2);
 
+/// How long file work that ran out of time is waited for once told to
+/// stop: the answer still comes within `rakitrad`'s wait.
+const SETTLE: Duration = Duration::from_secs(60);
+
 /// What a fetched tree may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TreeLimits {
@@ -174,6 +178,7 @@ pub(crate) async fn run<R: Runner>(system: &System<R>, spec: &FetchSpec) -> Resu
         total: FETCH_TIME_LIMIT,
         limits: TREE_LIMITS,
         every: WATCH_EVERY,
+        settle: SETTLE,
     };
     fetch.run(system, spec, &slot).await.map_err(|failure| {
         Failure::new(
@@ -195,6 +200,8 @@ pub(crate) struct Fetch {
     pub(crate) limits: TreeLimits,
     /// How often the tree is checked while the clone runs.
     pub(crate) every: Duration,
+    /// How long file work out of time is waited for once told to stop.
+    pub(crate) settle: Duration,
 }
 
 impl Fetch {
@@ -241,7 +248,9 @@ impl Fetch {
 
     /// Runs the file work `work` off the async threads, within the time
     /// left. File work cannot be cut short: once the time is up, `work` is
-    /// told to stop and waited for, so it never outlives the build slot.
+    /// told to stop and waited for, at most [`Fetch::settle`]. A check stops
+    /// at its next entry; a removal goes on, past that, only on a tree it
+    /// holds open, which no later fetch uses.
     pub(crate) async fn bounded<F>(self, start: Instant, what: &str, work: F) -> Result<(), Failure>
     where
         F: FnOnce(&AtomicBool) -> Result<(), Failure> + Send + 'static,
@@ -254,8 +263,10 @@ impl Fetch {
             return outcome;
         }
         stop.store(true, Ordering::Relaxed);
-        // Whatever it did, the fetch is over.
-        let _finished = work.await;
+        // A failure the work found is the better reason.
+        if let Ok(Err(failure)) = tokio::time::timeout(self.settle, work).await {
+            return Err(failure);
+        }
         Err(Failure::new(
             HelperFailure::FetchFailed,
             format!("{what} ran out of time"),
@@ -383,12 +394,16 @@ pub(crate) fn walk(
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
+        let (dir, entries) = entries;
         match entries.next() {
             None => {
                 tree.open.pop();
             }
             Some(Ok(entry)) => tree.entry(&entry.path())?,
-            Some(Err(error)) => tree.unreadable("listing in", fetch, &error)?,
+            Some(Err(error)) => {
+                let dir = dir.clone();
+                tree.unreadable("listing in", &dir, &error)?;
+            }
         }
     }
     Ok(())
@@ -402,7 +417,7 @@ struct Tree {
     bytes: u64,
     entries: u64,
     /// The directories being listed, the top one first.
-    open: Vec<ReadDir>,
+    open: Vec<(PathBuf, ReadDir)>,
 }
 
 impl Tree {
@@ -441,16 +456,16 @@ impl Tree {
     fn enter(&mut self, path: &Path) -> Result<(), Failure> {
         match std::fs::read_dir(path) {
             Ok(entries) => {
-                self.open.push(entries);
+                self.open.push((path.to_owned(), entries));
                 Ok(())
             }
             Err(error) => self.unreadable("listing", path, &error),
         }
     }
 
-    /// What `error`, met `what` the entry at `path`, means: nothing while
-    /// the clone runs or once the entry is gone, a fetch failure if the
-    /// tree's own paths are to blame, the helper's failure otherwise.
+    /// What `error`, met `what` the entry at `path`, means: nothing once
+    /// the entry is gone, a fetch failure if the tree's own paths are to
+    /// blame, nothing else while the clone runs, the helper's failure after.
     fn unreadable(&self, what: &str, path: &Path, error: &std::io::Error) -> Result<(), Failure> {
         unreadable(self.done, what, path, error)
     }
@@ -465,12 +480,13 @@ pub(crate) fn unreadable(
 ) -> Result<(), Failure> {
     match error.kind() {
         ErrorKind::NotFound => Ok(()),
-        _ if !done => Ok(()),
         // A path too long for the kernel, or one whose directory was
-        // swapped for a file: what git checked out, not the host.
+        // swapped for a file: what git checked out, not the host. Even
+        // while the clone runs, or what is under it would go uncounted.
         ErrorKind::InvalidFilename | ErrorKind::NotADirectory => Err(too_big(&format!(
             "an entry the helper cannot read: {error}"
         ))),
+        _ if !done => Ok(()),
         _ => Err(Failure::io(what, path, error)),
     }
 }
