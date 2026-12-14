@@ -695,6 +695,20 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_a_later_deadline_wakes_those_waiting_on_a_lease() {
+        let lease = Lease::new(Duration::from_secs(10));
+        let mut deadline = lease.0.subscribe();
+        deadline.mark_unchanged();
+
+        lease.extend(Duration::from_secs(10));
+        lease.extend(Duration::from_secs(1));
+        assert!(!deadline.has_changed().unwrap());
+
+        lease.extend(Duration::from_secs(11));
+        assert!(deadline.has_changed().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_lease_only_ever_moves_later() {
         let start = Instant::now();
         let lease = Lease::new(Duration::from_secs(10));

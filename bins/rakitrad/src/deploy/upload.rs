@@ -388,7 +388,7 @@ impl Read for Chunks {
 }
 
 /// `error` and its causes, one after the other.
-fn chain(error: &dyn std::error::Error) -> String {
+pub(super) fn chain(error: &dyn std::error::Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(next) = cause {

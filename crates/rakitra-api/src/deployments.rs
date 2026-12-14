@@ -334,6 +334,11 @@ mod tests {
     use super::super::tests::{document, properties, set};
     use super::*;
 
+    #[test]
+    fn an_upload_is_at_most_512_mib() {
+        assert_eq!(MAX_UPLOAD_BYTES, 536_870_912);
+    }
+
     fn deployment() -> DeploymentInfo {
         DeploymentInfo {
             id: "d".to_owned(),

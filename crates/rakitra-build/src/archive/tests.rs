@@ -1,5 +1,6 @@
+use std::collections::VecDeque;
 use std::fs;
-use std::io::Write as _;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 
 use flate2::Compression;
@@ -686,4 +687,39 @@ fn zeros_after_the_end_count_toward_the_stream_limit() {
         matches!(result, Err(ArchiveError::TooLarge { limit: 1024 })),
         "{result:?}"
     );
+}
+
+/// Reads `steps` in turn, then ends.
+struct Steps(VecDeque<io::Result<Vec<u8>>>);
+
+impl io::Read for Steps {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.pop_front() {
+            None => Ok(0),
+            Some(Err(error)) => Err(error),
+            Some(Ok(bytes)) => {
+                let (into, _) = buf.split_at_mut(bytes.len());
+                into.copy_from_slice(&bytes);
+                Ok(bytes.len())
+            }
+        }
+    }
+}
+
+#[test]
+fn after_the_end_an_interrupted_read_is_tried_again_and_others_fail() {
+    let interrupted = Steps(VecDeque::from([
+        Err(io::Error::from(io::ErrorKind::Interrupted)),
+        Ok(vec![0; 3]),
+    ]));
+    assert!(only_zeros(interrupted).is_ok());
+
+    let broken = Steps(VecDeque::from([Err(io::Error::other("disk"))]));
+    assert!(matches!(only_zeros(broken), Err(ArchiveError::Read(_))));
+
+    let late = Steps(VecDeque::from([
+        Err(io::Error::from(io::ErrorKind::Interrupted)),
+        Ok(vec![0, 1]),
+    ]));
+    assert!(matches!(only_zeros(late), Err(ArchiveError::TrailingData)));
 }

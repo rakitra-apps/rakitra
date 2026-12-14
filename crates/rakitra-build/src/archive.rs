@@ -20,7 +20,7 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs::{File, Permissions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::Path;
 use std::rc::Rc;
@@ -133,17 +133,31 @@ pub enum ArchiveError {
 /// pads with zeros, and anything else would be left unextracted. Every
 /// gzip member and its checksum are read on the way.
 fn only_zeros<R: Read>(mut rest: R) -> Result<(), ArchiveError> {
-    let mut buf = [0_u8; 8192];
-    loop {
-        let read = match rest.read(&mut buf) {
-            Ok(0) => return Ok(()),
-            Ok(read) => read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(ArchiveError::Read(error)),
-        };
-        if buf.iter().take(read).any(|&byte| byte != 0) {
-            return Err(ArchiveError::TrailingData);
+    let mut sink = Zeros { other: false };
+    match io::copy(&mut rest, &mut sink) {
+        Ok(_) => Ok(()),
+        Err(_) if sink.other => Err(ArchiveError::TrailingData),
+        Err(error) => Err(ArchiveError::Read(error)),
+    }
+}
+
+/// A sink that takes only zero bytes, and says so in `other` when it
+/// refuses any other.
+struct Zeros {
+    other: bool,
+}
+
+impl Write for Zeros {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.iter().any(|&byte| byte != 0) {
+            self.other = true;
+            return Err(io::Error::other("data follows the end of the archive"));
         }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

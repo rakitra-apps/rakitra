@@ -14,7 +14,7 @@ use tokio::time::Instant;
 
 use super::super::upload::{
     Chunks, MAX_UPLOADS, SOURCE_LIMITS, UPLOAD_IDLE, UPLOAD_LEASE, UPLOAD_TIMEOUT, UploadError,
-    pump,
+    chain, pump,
 };
 use super::*;
 
@@ -638,14 +638,31 @@ fn chunks_read_across_their_edges_and_end_with_the_sender() {
     let mut chunks = Chunks::new(receiver);
     let mut buf = [0; 2];
     let mut read = Vec::new();
-    loop {
+    let mut sizes = Vec::new();
+    // Bounded, so that a reader that never ends fails instead of hanging.
+    for _ in 0..8 {
         let n = io::Read::read(&mut chunks, &mut buf).unwrap();
+        sizes.push(n);
+        read.extend_from_slice(&buf[..n]);
         if n == 0 {
             break;
         }
-        read.extend_from_slice(&buf[..n]);
     }
     assert_eq!(read, b"abcde");
+    assert_eq!(sizes, [2, 1, 2, 0]);
+}
+
+#[test]
+fn an_error_is_logged_with_its_causes() {
+    let error = UploadError::Invalid(rakitra_build::ArchiveError::Read(io::Error::other(
+        "bad header",
+    )));
+
+    assert_eq!(
+        chain(&error),
+        "the archive is not valid: reading the archive failed: bad header"
+    );
+    assert_eq!(chain(&UploadError::Gone), "the client went away");
 }
 
 #[test]
