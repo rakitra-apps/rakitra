@@ -241,10 +241,11 @@ Token HTTPS untuk repo Git privat (langkah 3.5, keputusan owner 2026-12-13, rinc
 
   | Endpoint | Isi | Otorisasi |
   |---|---|---|
-  | `PUT /v1/apps/{id}/git/token` | body `{"token": …, "username": …}` (`username` opsional), membuat atau mengganti token; `204` | ubah |
+  | `PUT /v1/apps/{id}/git/token` | body `{"url": …, "token": …, "username": …}` (`username` opsional), membuat atau mengganti token; `204` | ubah |
   | `DELETE /v1/apps/{id}/git/token` | menghapus token; `204`, atau `404 not_found` bila tidak ada | ubah |
   | `GET /v1/apps/{id}/git` | sumber Git ditambah `has_token` dan `username` (`null` tanpa token); nilai token tidak pernah dijawab | baca |
 
+  - `url` adalah URL sumber Git yang dilihat pengguna saat mengisi token. Token hanya disimpan bila sumber yang tersimpan masih menunjuk ke *origin* yang sama; bila tidak, dijawab `409 git_source_changed`. Tanpa syarat ini, sumber yang diarahkan ke server lain tepat sebelum token disimpan akan menerima token yang diberikan untuk server pertama, karena aturan hapus-saat-origin-berubah di bawah hanya melindungi token yang sudah tersimpan.
   - Token untuk app tanpa sumber Git dijawab `409 no_git_source`. Token atau username yang melanggar aturan dijawab `422 git_token_invalid`, tanpa menyebut nilainya.
   - Perubahan dicatat di audit sebagai `git_source.token_set` dan `git_source.token_delete`, dengan target nama app. Detail audit tidak pernah memuat token.
 - **Token dihapus bila tujuannya berubah.** `PUT /v1/apps/{id}/git` yang mengganti *origin* URL (hostname atau port; port 443 sama dengan tanpa port) menghapus token di transaksi yang sama dan mencatat `git_source.token_delete`. Tanpa aturan ini, token yang diberikan untuk satu server akan terkirim ke server lain yang ditulis di URL baru. Mengganti path atau branch di host yang sama tidak menghapus token.
