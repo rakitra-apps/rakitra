@@ -34,6 +34,10 @@ pub const APP_ENV_VAR_PATH: &str = "/v1/apps/{id}/env/{name}";
 /// ([`GitSourceRequest`]); `DELETE`: delete it.
 pub const APP_GIT_PATH: &str = "/v1/apps/{id}/git";
 
+/// `PUT`: set the token a private repository takes
+/// ([`GitTokenRequest`]); `DELETE`: delete it.
+pub const APP_GIT_TOKEN_PATH: &str = "/v1/apps/{id}/git/token";
+
 /// A domain an app answers for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DomainInfo {
@@ -109,6 +113,12 @@ pub struct GitSourceInfo {
     pub url: String,
     /// The branch whose last commit each deployment builds.
     pub branch: String,
+    /// Whether a token for a private repository is set. Its value is
+    /// never shown.
+    pub has_token: bool,
+    /// The username sent with the token; `null` without a token.
+    #[schema(required = true)]
+    pub username: Option<String>,
     /// When it was first set, in Unix milliseconds.
     pub created_at_unix_ms: i64,
     /// When it last changed, in Unix milliseconds.
@@ -125,6 +135,22 @@ pub struct GitSourceRequest {
     pub url: String,
     /// The branch, as git names it: 1 to 255 characters.
     pub branch: String,
+}
+
+/// The body of `PUT /v1/apps/{id}/git/token`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitTokenRequest {
+    /// The Git source's URL as the token was given for it. The token is
+    /// kept only while the stored source points to the same server;
+    /// otherwise the answer is 409 `git_source_changed`.
+    pub url: String,
+    /// The token: 1 to 1024 visible ASCII characters.
+    pub token: Secret,
+    /// The username sent with it: 1 to 64 letters, digits and `._@+-`;
+    /// `x-access-token` when left out.
+    #[serde(default)]
+    pub username: Option<String>,
 }
 
 /// The description of an app's id in a path.
@@ -154,6 +180,42 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         .path(APP_ENV_PATH, env_item())
         .path(APP_ENV_VAR_PATH, env_var_item())
         .path(APP_GIT_PATH, git_item())
+        .path(APP_GIT_TOKEN_PATH, git_token_item())
+}
+
+/// `/v1/apps/{id}/git/token`: set and delete a private repository's
+/// token.
+fn git_token_item() -> PathItem {
+    let set = with_body(
+        operation(
+            "set_git_token",
+            "Sets the token a private repository takes, creating it or \
+             replacing it. It is never shown again; it is deleted when the \
+             Git source moves to another server",
+            Responses::builder()
+                .response("204", ResponseBuilder::new().description("Set").build())
+                .response("401", error(NO_SESSION))
+                .response("403", error(CHANGE_FORBIDDEN))
+                .response("404", error("No such app"))
+                .response("409", error("no_git_source or git_source_changed"))
+                .response("422", error("git_source_invalid or git_token_invalid")),
+        ),
+        "GitTokenRequest",
+    );
+    let remove = operation(
+        "delete_git_token",
+        "Deletes a private repository's token",
+        Responses::builder()
+            .response("204", ResponseBuilder::new().description("Deleted").build())
+            .response("401", error(NO_SESSION))
+            .response("403", error(CHANGE_FORBIDDEN))
+            .response("404", error("No such app, or it has no token")),
+    );
+    let app = |operation: Operation| with_id(signed_in(operation), APP_ID);
+    PathItemBuilder::new()
+        .operation(HttpMethod::Put, app(set))
+        .operation(HttpMethod::Delete, app(remove))
+        .build()
 }
 
 /// `/v1/apps/{id}/git`: read, set and delete an app's Git source.
@@ -372,12 +434,26 @@ mod tests {
         let info = GitSourceInfo {
             url: "https://github.com/shop/web.git".to_owned(),
             branch: "main".to_owned(),
+            has_token: false,
+            username: None,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 2,
+        };
+        let private = GitSourceInfo {
+            has_token: true,
+            username: Some("x-access-token".to_owned()),
+            ..info.clone()
         };
         assert_eq!(
             serde_json::to_value(&info).unwrap(),
             json!({"url": "https://github.com/shop/web.git", "branch": "main",
+                   "has_token": false, "username": null,
+                   "created_at_unix_ms": 1, "updated_at_unix_ms": 2})
+        );
+        assert_eq!(
+            serde_json::to_value(&private).unwrap(),
+            json!({"url": "https://github.com/shop/web.git", "branch": "main",
+                   "has_token": true, "username": "x-access-token",
                    "created_at_unix_ms": 1, "updated_at_unix_ms": 2})
         );
         let asked: GitSourceRequest =
@@ -393,10 +469,54 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<GitSourceRequest>(refused).is_err());
         }
-        let all = set(&["url", "branch", "created_at_unix_ms", "updated_at_unix_ms"]);
+        let all = set(&[
+            "url",
+            "branch",
+            "has_token",
+            "username",
+            "created_at_unix_ms",
+            "updated_at_unix_ms",
+        ]);
         assert_eq!(properties("GitSourceInfo"), (all.clone(), all));
         let asked = set(&["url", "branch"]);
         assert_eq!(properties("GitSourceRequest"), (asked.clone(), asked));
+    }
+
+    #[test]
+    fn a_git_token_is_asked_for_with_its_url_and_kept_out_of_debug() {
+        let full: GitTokenRequest = serde_json::from_value(
+            json!({"url": "https://a.b/c", "token": "ghp_s3cret", "username": "bot"}),
+        )
+        .unwrap();
+        let bare: GitTokenRequest =
+            serde_json::from_value(json!({"url": "https://a.b/c", "token": "t"})).unwrap();
+        let null: GitTokenRequest =
+            serde_json::from_value(json!({"url": "https://a.b/c", "token": "t", "username": null}))
+                .unwrap();
+
+        assert!(!format!("{full:?}").contains("ghp_s3cret"));
+        assert_eq!(
+            (
+                full.url.as_str(),
+                full.token.expose().as_str(),
+                full.username.as_deref()
+            ),
+            ("https://a.b/c", "ghp_s3cret", Some("bot"))
+        );
+        assert_eq!((bare.token.expose().as_str(), bare.username), ("t", None));
+        assert_eq!(null.username, None);
+        for refused in [
+            json!({"token": "t"}),
+            json!({"url": "https://a.b/c"}),
+            json!({"url": "https://a.b/c", "token": "t", "branch": "main"}),
+            json!({"url": "https://a.b/c", "token": 1}),
+        ] {
+            assert!(serde_json::from_value::<GitTokenRequest>(refused).is_err());
+        }
+        assert_eq!(
+            properties("GitTokenRequest"),
+            (set(&["url", "token", "username"]), set(&["url", "token"]))
+        );
     }
 
     #[test]
@@ -481,6 +601,26 @@ mod tests {
         assert_eq!(
             responses(APP_GIT_PATH, "delete"),
             ["204", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            responses(APP_GIT_TOKEN_PATH, "put"),
+            ["204", "400", "401", "403", "404", "409", "422", "default"]
+        );
+        assert_eq!(
+            description(APP_GIT_TOKEN_PATH, "put", "409"),
+            "no_git_source or git_source_changed"
+        );
+        assert_eq!(
+            description(APP_GIT_TOKEN_PATH, "put", "422"),
+            "git_source_invalid or git_token_invalid"
+        );
+        assert_eq!(
+            responses(APP_GIT_TOKEN_PATH, "delete"),
+            ["204", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            description(APP_GIT_TOKEN_PATH, "delete", "404"),
+            "No such app, or it has no token"
         );
         assert_eq!(
             document["paths"][APP_ENV_VAR_PATH]["get"]["responses"]["200"]["content"]["application/json"]

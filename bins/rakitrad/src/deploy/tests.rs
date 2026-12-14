@@ -3,6 +3,7 @@
 //! match the database.
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::fs;
 use std::future::{Future, Ready, ready};
 use std::os::unix::fs::PermissionsExt as _;
@@ -163,10 +164,19 @@ impl RuntimeDriver for FakeDriver {
                 _ => HelperFailure::InUse,
             })
         };
-        let detail = format!(
+        let mut detail = format!(
             "{} {} {} {}",
             spec.app, spec.deployment, spec.url, spec.branch
         );
+        if let Some(auth) = &spec.auth {
+            write!(
+                detail,
+                " as {}:{}",
+                auth.username.as_str(),
+                auth.token.expose_secret()
+            )
+            .unwrap();
+        }
         let recorded = self.record("fetch", &detail);
         async move {
             if let Some(reason) = refused {
@@ -212,6 +222,12 @@ fn owner() -> Actor {
     Actor::new("owner", "socket").unwrap()
 }
 
+/// A keyring of one key, `id`, whose bytes are all `id`.
+fn test_keyring(id: u8) -> Keyring {
+    let key_id = rakitra_crypto::KeyId::new(u32::from(id)).unwrap();
+    Keyring::new([rakitra_crypto::MasterKey::from_bytes(key_id, &[id; 32]).unwrap()]).unwrap()
+}
+
 /// An engine over `database` that drives a fake runtime, with its
 /// layout under `root` and the app `web`'s directories made.
 pub(crate) fn fake_engine(database: Database, root: &Path) -> Deployer {
@@ -225,7 +241,7 @@ pub(crate) fn fake_engine(database: Database, root: &Path) -> Deployer {
     fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
     fs::create_dir_all(&layout.units).unwrap();
     let fake = Driver::Fake(FakeDriver::default());
-    let mut deployer = Deployer::new(database, fake, layout).unwrap();
+    let mut deployer = Deployer::new(database, Arc::new(test_keyring(1)), fake, layout).unwrap();
     deployer.patience = Duration::from_millis(500);
     deployer.settle = Duration::from_millis(5);
     deployer.poll = Duration::from_millis(1);

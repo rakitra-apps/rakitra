@@ -16,7 +16,7 @@
 //! the start: a key that might be wrong is worse than no start.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -286,23 +286,25 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
 /// is newer than the active key (a rolled-back key directory), or when the
 /// active key, held under its id, opens none of up to three env vars sealed
 /// with it, or (with no env var on it to prove it right) none of up to
-/// three TOTP secrets (a wrong key file restored, say): such values could
-/// never be opened, and new ones would be sealed with that key. Better
-/// found at start than at deploy time. The rest only warns, counting the
-/// users left without a recovery code: a missing older key that seals only
-/// TOTP secrets, an older key that opens none of its samples, and TOTP
-/// secrets that do not open on an active key env vars prove right. After a
-/// rotation a key may seal only values changed outside Rakitra, those can
-/// be set again only while rakitrad runs, and a user whose TOTP secret does
-/// not open signs in with a recovery code, or has root reset it (step 2.4).
+/// three TOTP secrets or Git tokens (a wrong key file restored, say): such
+/// values could never be opened, and new ones would be sealed with that
+/// key. Better found at start than at deploy time. The rest only warns,
+/// counting the users left without a recovery code: a missing older key
+/// that seals only TOTP secrets or Git tokens, an older key that opens none
+/// of its samples, and TOTP secrets or Git tokens that do not open on an
+/// active key env vars prove right. After a rotation a key may seal only
+/// values changed outside Rakitra, those can be set again only while
+/// rakitrad runs, a user whose TOTP secret does not open signs in with a
+/// recovery code, or has root reset it (step 2.4), and an app whose token
+/// does not open deploys from Git again once it is set again.
 ///
-/// Returns whether any env var or TOTP secret is sealed with a key other
-/// than the active one, so rotation has work to do.
+/// Returns whether any env var, TOTP secret or Git token is sealed with a
+/// key other than the active one, so rotation has work to do.
 ///
 /// # Errors
 ///
 /// When a key is missing or the active key is wrong, naming them, or when
-/// the env vars or TOTP secrets cannot be read.
+/// the env vars, TOTP secrets or Git tokens cannot be read.
 pub(crate) async fn check_in_use(
     database: &Database,
     keyring: &Keyring,
@@ -316,45 +318,14 @@ pub(crate) async fn check_in_use(
         .totp_key_counts()
         .await
         .context("counting TOTP secrets per key")?;
+    let git = database
+        .git_token_key_counts()
+        .await
+        .context("counting Git tokens per key")?;
     let active = keyring.active();
     let env_on_active = env.iter().any(|(id, _)| *id == active);
-    let kinds = [(ENV_VARS, env), (TOTP_SECRETS, totp)];
-    // Each missing key once, with what it seals of each kind. One that
-    // seals an env var stops the start: that value is gone for good. So
-    // does one newer than the active key: the key directory was rolled
-    // back, and an older, perhaps leaked, key would seal anew. One that
-    // seals only older TOTP secrets warns: a refused start would lock
-    // everyone out, while their users sign in with a recovery code, or
-    // root resets their TOTP through the emergency path (step 2.4).
-    let mut missing: BTreeMap<KeyId, (bool, Vec<String>)> = BTreeMap::new();
-    for (what, counts) in &kinds {
-        for (id, count) in counts {
-            if keyring.ids().all(|held| held != *id) {
-                let (fatal, sealed) = missing.entry(*id).or_default();
-                *fatal |= *what == ENV_VARS || id.cmp(&active) == Ordering::Greater;
-                sealed.push(format!("{count} {what}"));
-            }
-        }
-    }
-    let fatal: Vec<String> = missing
-        .iter()
-        .filter(|(_, (fatal, _))| *fatal)
-        .map(|(id, (_, sealed))| format!("key {id} ({})", sealed.join(", ")))
-        .collect();
-    ensure!(
-        fatal.is_empty(),
-        "secrets are sealed with {}, not in {}; restore the missing master-<id>.key",
-        fatal.join(", "),
-        dir.display()
-    );
-    for (id, _) in missing.iter().filter(|(_, (fatal, _))| !*fatal) {
-        let stranded = stranded(database, *id).await?;
-        warn!(
-            key = %id,
-            stranded,
-            "TOTP secrets are sealed with a key that is not loaded; their users sign in with a recovery code and set TOTP again, and root resets TOTP for those with none left (stranded)"
-        );
-    }
+    let kinds = [(ENV_VARS, env), (TOTP_SECRETS, totp), (GIT_TOKENS, git)];
+    let missing = check_missing(database, keyring, dir, &kinds).await?;
     let env_wrong = database
         .env_keys_that_fail(keyring)
         .await
@@ -363,18 +334,23 @@ pub(crate) async fn check_in_use(
         .totp_keys_that_fail(keyring)
         .await
         .context("opening up to three TOTP secrets per key")?;
+    let git_wrong = database
+        .git_token_keys_that_fail(keyring)
+        .await
+        .context("opening up to three Git tokens per key")?;
     // Missing keys were reported above; these are keys held but wrong.
     let wrong = env_wrong
         .into_iter()
         .map(|id| (ENV_VARS, id))
         .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)))
-        .filter(|(_, id)| !missing.contains_key(id));
+        .chain(git_wrong.into_iter().map(|id| (GIT_TOKENS, id)))
+        .filter(|(_, id)| !missing.contains(id));
     for (what, id) in wrong {
         // A wrong active key would seal new values no one could open
         // again: refuse. Env vars that open on it prove it right, so TOTP
-        // secrets that do not only warn; without that proof, TOTP secrets
-        // are all there is.
-        let proven = what == TOTP_SECRETS && env_on_active;
+        // secrets and Git tokens that do not only warn; without that
+        // proof, they are all there is.
+        let proven = what != ENV_VARS && env_on_active;
         ensure!(
             id != active || proven,
             "master-{id}.key in {} opens none of the {what} sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
@@ -403,6 +379,76 @@ pub(crate) async fn check_in_use(
         .any(|(_, counts)| counts.iter().any(|(id, _)| *id != active)))
 }
 
+/// What a missing key seals: how many of each kind.
+type Sealed = Vec<(&'static str, u64)>;
+
+/// Refuses to go on when a key `keyring` does not hold seals an env var or
+/// is newer than the active key, and warns about the rest; returns the
+/// missing keys, which are not also checked for being wrong.
+async fn check_missing(
+    database: &Database,
+    keyring: &Keyring,
+    dir: &Path,
+    kinds: &[(&'static str, Vec<(KeyId, u64)>)],
+) -> anyhow::Result<BTreeSet<KeyId>> {
+    // Each missing key once, with what it seals of each kind. One that
+    // seals an env var stops the start: that value is gone for good. So
+    // does one newer than the active key: the key directory was rolled
+    // back, and an older, perhaps leaked, key would seal anew. One that
+    // seals only older TOTP secrets warns: a refused start would lock
+    // everyone out, while their users sign in with a recovery code, or
+    // root resets their TOTP through the emergency path (step 2.4). Git
+    // tokens are like TOTP secrets: their apps deploy again once the
+    // token is set again.
+    let active = keyring.active();
+    let mut missing: BTreeMap<KeyId, (bool, Sealed)> = BTreeMap::new();
+    for (what, counts) in kinds {
+        for (id, count) in counts {
+            if keyring.ids().all(|held| held != *id) {
+                let (fatal, sealed) = missing.entry(*id).or_default();
+                *fatal |= *what == ENV_VARS || id.cmp(&active) == Ordering::Greater;
+                sealed.push((*what, *count));
+            }
+        }
+    }
+    let fatal: Vec<String> = missing
+        .iter()
+        .filter(|(_, (fatal, _))| *fatal)
+        .map(|(id, (_, sealed))| {
+            let sealed: Vec<String> = sealed
+                .iter()
+                .map(|(what, count)| format!("{count} {what}"))
+                .collect();
+            format!("key {id} ({})", sealed.join(", "))
+        })
+        .collect();
+    ensure!(
+        fatal.is_empty(),
+        "secrets are sealed with {}, not in {}; restore the missing master-<id>.key",
+        fatal.join(", "),
+        dir.display()
+    );
+    for (id, (_, sealed)) in missing.iter().filter(|(_, (fatal, _))| !*fatal) {
+        for (what, count) in sealed {
+            if *what == TOTP_SECRETS {
+                let stranded = stranded(database, *id).await?;
+                warn!(
+                    key = %id,
+                    stranded,
+                    "TOTP secrets are sealed with a key that is not loaded; their users sign in with a recovery code and set TOTP again, and root resets TOTP for those with none left (stranded)"
+                );
+            } else {
+                warn!(
+                    key = %id,
+                    count,
+                    "Git tokens are sealed with a key that is not loaded; their apps cannot deploy from Git until their tokens are set again"
+                );
+            }
+        }
+    }
+    Ok(missing.into_keys().collect())
+}
+
 /// Whether every rotation in `outcomes` went through: no error, nothing
 /// left for a later start, and no row passed.
 pub(crate) fn rotated_fully(outcomes: &[&Result<Rekeyed, DbError>]) -> bool {
@@ -427,6 +473,9 @@ pub(crate) const ENV_VARS: &str = "env vars";
 
 /// The TOTP secrets of users, in messages.
 pub(crate) const TOTP_SECRETS: &str = "TOTP secrets";
+
+/// The tokens of private Git repositories, in messages.
+pub(crate) const GIT_TOKENS: &str = "Git tokens";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.
@@ -906,6 +955,24 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn database_with_env_var(parent: &Path, key: u8) -> Database {
+        let (database, app) = database_with_app(parent).await;
+        add_env_var(&database, &keyring(&[key]), app).await;
+        database
+    }
+
+    /// Gives app `app` an env var sealed with `ring`'s active key.
+    async fn add_env_var(database: &Database, ring: &Keyring, app: rakitra_core::AppId) {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let name: EnvVarName = "TOKEN".parse().unwrap();
+        let value = SecretString::from("v".to_owned());
+        database
+            .set_env_var(&actor, ring, app, &name, &value)
+            .await
+            .unwrap();
+    }
+
+    /// A database under `parent` with the app `web`, and its id.
+    async fn database_with_app(parent: &Path) -> (Database, rakitra_core::AppId) {
         let database = Database::open(&parent.join("data")).unwrap();
         let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
         let server = database
@@ -932,13 +999,129 @@ pub(crate) mod tests {
             cpu: None,
         };
         let app = database.create_app(&actor, &new).await.unwrap();
-        let name: EnvVarName = "TOKEN".parse().unwrap();
-        let value = SecretString::from("v".to_owned());
+        (database, app.id)
+    }
+
+    /// Gives app `app` a private Git source whose token is sealed with
+    /// `ring`'s active key.
+    async fn add_git_token(database: &Database, ring: &Keyring, app: rakitra_core::AppId) {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let url = "https://git.example.com/shop/web.git".parse().unwrap();
         database
-            .set_env_var(&actor, &keyring(&[key]), app.id, &name, &value)
+            .set_git_source(&actor, app, &url, &"main".parse().unwrap())
             .await
             .unwrap();
         database
+            .set_git_token(
+                &actor,
+                ring,
+                app,
+                &url,
+                &rakitra_core::GitUsername::default(),
+                &"ghp_token".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn git_tokens_are_checked_as_totp_secrets_are() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, app) = database_with_app(parent.path()).await;
+        add_git_token(&database, &keyring(&[2]), app).await;
+        let log = rakitra_testkit::log::capture();
+
+        // An older key 2 that is gone only warns, and rotation has the
+        // token to pass; a key 2 newer than the active one stops the start.
+        let missing = check_in_use(&database, &keyring(&[3]), &dir).await;
+        let older = check_in_use(&database, &keyring(&[2, 3]), &dir).await;
+        let current = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        let newer = check_in_use(&database, &keyring(&[1]), &dir)
+            .await
+            .unwrap_err();
+        // A wrong active key 2, with no env var to prove it right, stops
+        // the start; a wrong older key 2 only warns.
+        let wrong_active = check_in_use(&database, &Keyring::new([wrong_two()]).unwrap(), &dir)
+            .await
+            .unwrap_err();
+        let wrong_older = check_in_use(
+            &database,
+            &Keyring::new([
+                wrong_two(),
+                MasterKey::from_bytes(id(3), &key_bytes(3)).unwrap(),
+            ])
+            .unwrap(),
+            &dir,
+        )
+        .await;
+        database.close().await.unwrap();
+
+        assert!(missing.unwrap());
+        assert!(older.unwrap());
+        assert!(!current.unwrap());
+        assert!(
+            newer
+                .to_string()
+                .starts_with("secrets are sealed with key 2 (1 Git tokens), not in "),
+            "{newer}"
+        );
+        assert!(
+            wrong_active.to_string().starts_with("master-2.key in ")
+                && wrong_active
+                    .to_string()
+                    .contains("opens none of the Git tokens"),
+            "{wrong_active}"
+        );
+        assert!(wrong_older.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("Git tokens are sealed with a key that is not loaded; their apps cannot deploy from Git until their tokens are set again key=2 count=1"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("TOTP secrets are sealed with a key that is not loaded"),
+            "{text}"
+        );
+        assert!(
+            text.contains("set those secrets again key=2 what=\"Git tokens\" stranded=0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("secrets sealed with this key key=2 what=\"Git tokens\" count=1"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn env_vars_on_the_active_key_prove_it_right_for_git_tokens() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, app) = database_with_app(parent.path()).await;
+        add_env_var(&database, &keyring(&[2]), app).await;
+        add_git_token(&database, &Keyring::new([wrong_two()]).unwrap(), app).await;
+        add_totp(&database, &keyring(&[1])).await;
+        let log = rakitra_testkit::log::capture();
+
+        // Missing key 1 seals a TOTP secret only: its warning, not a Git
+        // token one.
+        let warned = check_in_use(&database, &keyring(&[2]), &dir).await;
+        database.close().await.unwrap();
+
+        assert!(warned.unwrap(), "the TOTP secret on key 1 is rotated");
+        let text = log.text();
+        assert!(
+            text.contains("set those secrets again key=2 what=\"Git tokens\""),
+            "{text}"
+        );
+        assert!(
+            text.contains("TOTP secrets are sealed with a key that is not loaded"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Git tokens are sealed with a key that is not loaded"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

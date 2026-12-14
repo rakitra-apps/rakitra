@@ -314,7 +314,7 @@ struct Keys {
 /// Registers this server as the main server on the first start, sets up
 /// the socket and, once it is bound, purges what is past its
 /// retention before saying it is ready, keeps purging every period,
-/// re-seals env vars and TOTP secrets still on an older key
+/// re-seals env vars, TOTP secrets and Git tokens still on an older key
 /// (only when `keys` says there are some), recovers deployments cut short
 /// by the last stop and then works through deployment queues (ADR 0011),
 /// and serves the API on it until
@@ -333,6 +333,7 @@ async fn serve(
         .context("registering the main server")?;
     let deployer = Arc::new(deploy::Deployer::new(
         database.clone(),
+        Arc::clone(&keys.keyring),
         deploy::Driver::Native(NativeDriver::default()),
         config.layout.clone(),
     )?);
@@ -363,8 +364,10 @@ async fn serve(
             keys::report_rekey(&env, keyring.active(), keys::ENV_VARS);
             let totp = database.rekey_totp(&keyring).await;
             keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
-            // Only when both went through; otherwise their warnings stand.
-            if keys::rotated_fully(&[&env, &totp]) {
+            let git = database.rekey_git_tokens(&keyring).await;
+            keys::report_rekey(&git, keyring.active(), keys::GIT_TOKENS);
+            // Only when all went through; otherwise their warnings stand.
+            if keys::rotated_fully(&[&env, &totp, &git]) {
                 info!(key = %keyring.active(), "rotation at start is done");
             }
         })
