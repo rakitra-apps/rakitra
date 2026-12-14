@@ -49,8 +49,9 @@ pub use app_config::{
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
 pub use deployments::{
     APP_DEPLOYMENTS_PATH, APP_RELEASES_PATH, DEFAULT_DEPLOYMENT_LIMIT, DEPLOYMENT_PATH,
-    DeploymentFailure, DeploymentInfo, DeploymentKind, DeploymentState, Deployments,
-    MAX_DEPLOYMENT_LIMIT, NewDeploymentRequest, ProgramPlace, ReleaseInfo, Releases,
+    DeploymentFailure, DeploymentInfo, DeploymentKind, DeploymentState, Deployments, GZIP,
+    MAX_DEPLOYMENT_LIMIT, MAX_UPLOAD_BYTES, NewDeploymentRequest, ProgramPlace, ReleaseInfo,
+    Releases,
 };
 pub use workloads::{
     APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
@@ -451,6 +452,10 @@ pub enum ErrorCode {
     /// The body is not what the endpoint takes, or the session is sent in
     /// more than one way (400).
     BadRequest,
+    /// The uploaded archive is not a `.tar.gz` Rakitra extracts: it does
+    /// not unpack, or an entry breaks the rules for archives, such as a
+    /// path with `..` or a symlink that points outside it (400).
+    ArchiveInvalid,
     /// No session that is still good came with the request (401).
     Unauthorized,
     /// The username, the password or the code is wrong (401).
@@ -534,8 +539,9 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::BadRequest,
+        Self::ArchiveInvalid,
         Self::Unauthorized,
         Self::SignInFailed,
         Self::SecondFactorRequired,
@@ -575,7 +581,7 @@ impl ErrorCode {
     #[must_use]
     pub const fn status(self) -> u16 {
         match self {
-            Self::BadRequest => 400,
+            Self::BadRequest | Self::ArchiveInvalid => 400,
             Self::Unauthorized | Self::SignInFailed | Self::SecondFactorRequired => 401,
             Self::CsrfFailed | Self::Forbidden | Self::ReauthRequired => 403,
             Self::NotFound | Self::ReleaseNotFound => 404,
@@ -612,6 +618,7 @@ impl ErrorCode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::BadRequest => "bad_request",
+            Self::ArchiveInvalid => "archive_invalid",
             Self::Unauthorized => "unauthorized",
             Self::SignInFailed => "sign_in_failed",
             Self::SecondFactorRequired => "second_factor_required",
@@ -654,6 +661,7 @@ impl ErrorCode {
     pub const fn message(self) -> &'static str {
         match self {
             Self::BadRequest => "the request is not what this endpoint takes",
+            Self::ArchiveInvalid => "the archive is not a .tar.gz that can be deployed",
             Self::Unauthorized => "sign in first",
             Self::SignInFailed => "the username, password or code is wrong",
             Self::SecondFactorRequired => "a TOTP code or a recovery code is needed",
@@ -1453,12 +1461,17 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..18],
+            error_table()[..19],
             [
                 (
                     400,
                     "bad_request",
                     "the request is not what this endpoint takes"
+                ),
+                (
+                    400,
+                    "archive_invalid",
+                    "the archive is not a .tar.gz that can be deployed"
                 ),
                 (401, "unauthorized", "sign in first"),
                 (
@@ -1524,7 +1537,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[18..],
+            error_table()[19..],
             [
                 (
                     413,

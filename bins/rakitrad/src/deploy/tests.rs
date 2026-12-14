@@ -188,6 +188,28 @@ fn owner() -> Actor {
     Actor::new("owner", "socket").unwrap()
 }
 
+/// An engine over `database` that drives a fake runtime, with its
+/// layout under `root` and the app `web`'s directories made.
+pub(crate) fn fake_engine(database: Database, root: &Path) -> Deployer {
+    let layout = Layout {
+        apps: root.join("apps"),
+        units: root.join("units"),
+        env_staging: root.join("staging"),
+        toolchains: root.join("toolchains"),
+        build_cache: root.join("cache"),
+    };
+    fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
+    fs::create_dir_all(&layout.units).unwrap();
+    let fake = Driver::Fake(FakeDriver::default());
+    let mut deployer = Deployer::new(database, fake, layout).unwrap();
+    deployer.patience = Duration::from_millis(500);
+    deployer.settle = Duration::from_millis(5);
+    deployer.poll = Duration::from_millis(1);
+    // Only a wake retries a cleanup within a test, unless it says so.
+    deployer.retry = Duration::from_secs(3600);
+    deployer
+}
+
 async fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let database = Database::open(&dir.path().join("data")).unwrap();
@@ -212,22 +234,7 @@ async fn fixture() -> Fixture {
         cpu: None,
     };
     let app = database.create_app(&actor, &new).await.unwrap();
-    let layout = Layout {
-        apps: dir.path().join("apps"),
-        units: dir.path().join("units"),
-        env_staging: dir.path().join("staging"),
-        toolchains: dir.path().join("toolchains"),
-        build_cache: dir.path().join("cache"),
-    };
-    fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
-    fs::create_dir_all(&layout.units).unwrap();
-    let fake = Driver::Fake(FakeDriver::default());
-    let mut deployer = Deployer::new(database, fake, layout).unwrap();
-    deployer.patience = Duration::from_millis(500);
-    deployer.settle = Duration::from_millis(5);
-    deployer.poll = Duration::from_millis(1);
-    // Only a wake retries a cleanup within a test, unless it says so.
-    deployer.retry = Duration::from_secs(3600);
+    let deployer = fake_engine(database, dir.path());
     Fixture { dir, deployer, app }
 }
 
@@ -1647,3 +1654,7 @@ async fn a_helper_busy_for_longer_than_any_build_fails_the_deployment() {
     );
     assert_eq!(f.releases(), []);
 }
+
+mod upload;
+
+pub(crate) use upload::app_go;

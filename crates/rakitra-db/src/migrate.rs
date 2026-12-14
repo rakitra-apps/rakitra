@@ -21,7 +21,7 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -56,6 +56,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 8,
         sql: include_str!("../migrations/0008_app_cleanups.sql"),
+    },
+    Migration {
+        version: 9,
+        sql: include_str!("../migrations/0009_uploads.sql"),
     },
 ];
 
@@ -194,6 +198,7 @@ mod tests {
                 "environments",
                 "instances",
                 "projects",
+                "receiving_uploads",
                 "release_args",
                 "releases",
                 "servers",

@@ -77,10 +77,10 @@ use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_PATH, APP_RELEASES_PATH, AUDIT_PATH,
     DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode,
-    HEALTH_PATH, Health, JSON, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
-    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
-    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
-    VERSION_PATH, VersionInfo,
+    GZIP, HEALTH_PATH, Health, JSON, MAX_UPLOAD_BYTES, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH,
+    TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH,
+    USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -92,6 +92,7 @@ use tracing::{error, warn};
 
 use crate::access::{Caller, Denied, Peer};
 use crate::account::Enrollments;
+use crate::server::{Lease, Leases};
 use crate::session::AuthError;
 use crate::throttle::Throttle;
 
@@ -261,14 +262,25 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
 
 /// Refuses bodies a request may not carry, limits the time a request may
 /// take, and adds the headers every answer carries.
-async fn guard(State(timeout): State<Duration>, request: Request, next: Next) -> Response {
+async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next) -> Response {
     let mut response = if refuses_body(request.method(), request.headers()) {
         failure(ErrorCode::PayloadTooLarge)
-    } else if let Ok(response) = tokio::time::timeout(timeout, next.run(request)).await {
-        response
     } else {
-        warn!(timeout_ms = timeout.as_millis(), "a request took too long");
-        failure(ErrorCode::Unavailable)
+        let started = tokio::time::Instant::now();
+        let lease = Lease::new(timeout);
+        let connection = request.extensions().get::<Lease>().cloned();
+        request.extensions_mut().insert(Leases {
+            connection,
+            request: lease.clone(),
+        });
+        tokio::select! {
+            response = next.run(request) => response,
+            () = lease.expired() => {
+                // The handler may have moved the deadline: say how long it was.
+                warn!(lasted_ms = started.elapsed().as_millis(), "a request took too long");
+                failure(ErrorCode::Unavailable)
+            }
+        }
     };
     let headers = response.headers_mut();
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -281,18 +293,25 @@ async fn guard(State(timeout): State<Duration>, request: Request, next: Next) ->
 
 /// Whether a `method` request with `headers` is refused before it is read:
 /// a body on a method that takes none, or a declared length over
-/// [`MAX_BODY_BYTES`]. A body sent in chunks is cut off at the limit while
-/// it is read ([`Json`]).
+/// [`MAX_BODY_BYTES`], or over [`MAX_UPLOAD_BYTES`] for a `POST` of
+/// [`GZIP`] (only the deployments of an app take one, and only from a
+/// caller who may deploy). A body sent in chunks is cut off at the limit
+/// while it is read ([`Json`], the upload).
 fn refuses_body(method: &Method, headers: &HeaderMap) -> bool {
     if ![Method::POST, Method::PUT, Method::PATCH].contains(method) {
         return declares_body(headers);
     }
+    let max = if *method == Method::POST && has_type(headers, GZIP) {
+        MAX_UPLOAD_BYTES
+    } else {
+        u64::try_from(MAX_BODY_BYTES).unwrap_or(u64::MAX)
+    };
     headers.get_all(CONTENT_LENGTH).iter().any(|length| {
         length
             .to_str()
             .ok()
-            .and_then(|text| text.parse::<usize>().ok())
-            .is_none_or(|length| length > MAX_BODY_BYTES)
+            .and_then(|text| text.parse::<u64>().ok())
+            .is_none_or(|length| length > max)
     })
 }
 
@@ -332,6 +351,12 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for Json<T> {
 /// Whether `headers` hold exactly one `Content-Type`, and it is
 /// `application/json`, with or without parameters.
 fn is_json(headers: &HeaderMap) -> bool {
+    has_type(headers, JSON)
+}
+
+/// Whether `headers` hold exactly one `Content-Type`, and it is `media`,
+/// with or without parameters.
+pub(crate) fn has_type(headers: &HeaderMap, media: &str) -> bool {
     let mut types = headers.get_all(CONTENT_TYPE).iter();
     let (Some(found), None) = (types.next(), types.next()) else {
         return false;
@@ -341,7 +366,7 @@ fn is_json(headers: &HeaderMap) -> bool {
         .split(|&byte| byte == b';')
         .next()
         .unwrap_or_default();
-    essence.trim_ascii().eq_ignore_ascii_case(JSON.as_bytes())
+    essence.trim_ascii().eq_ignore_ascii_case(media.as_bytes())
 }
 
 async fn health(State(app): State<App>) -> Response {
@@ -550,7 +575,7 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
                 "ipc": 3,
-                "schema": 8,
+                "schema": 9,
             })
         );
         assert_hardened(&answer);
@@ -797,6 +822,98 @@ mod tests {
             assert!(refuses_body(&method, &chunked), "{method}");
         }
         assert_eq!(MAX_BODY_BYTES, 65_536);
+    }
+
+    #[test]
+    fn only_a_post_of_gzip_may_declare_an_upload_up_to_its_limit() {
+        let at = headers(&[
+            ("content-type", "application/gzip"),
+            ("content-length", "536870912"),
+        ]);
+        let over = headers(&[
+            ("content-type", "application/gzip"),
+            ("content-length", "536870913"),
+        ]);
+        let json = headers(&[
+            ("content-type", "application/json"),
+            ("content-length", "536870912"),
+        ]);
+        let twice = headers(&[
+            ("content-type", "application/gzip"),
+            ("content-type", "application/gzip"),
+            ("content-length", "536870912"),
+        ]);
+        let huge = headers(&[
+            ("content-type", "application/gzip"),
+            ("content-length", "99999999999999999999999"),
+        ]);
+
+        assert!(!refuses_body(&Method::POST, &at));
+        assert!(refuses_body(&Method::POST, &over));
+        assert!(refuses_body(&Method::POST, &json));
+        assert!(refuses_body(&Method::POST, &twice));
+        assert!(refuses_body(&Method::POST, &huge));
+        for method in [Method::PUT, Method::PATCH, Method::GET, Method::DELETE] {
+            assert!(refuses_body(&method, &at), "{method}");
+        }
+        assert_eq!(MAX_UPLOAD_BYTES, 512 * 1024 * 1024);
+    }
+
+    #[test]
+    fn a_content_type_is_one_media_type_whatever_its_case_and_parameters() {
+        assert!(has_type(
+            &headers(&[("content-type", "Application/GZIP")]),
+            GZIP
+        ));
+        assert!(has_type(
+            &headers(&[("content-type", "application/gzip; x=y")]),
+            GZIP
+        ));
+        assert!(!has_type(
+            &headers(&[("content-type", "application/x-gzip")]),
+            GZIP
+        ));
+        assert!(!has_type(
+            &headers(&[("content-type", "application/json")]),
+            GZIP
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_may_take_longer_once_it_extends_its_lease() {
+        let running = start_with(settings(), |_| {
+            Router::new()
+                .route(
+                    "/long",
+                    axum::routing::get(
+                        |axum::Extension(leases): axum::Extension<Leases>| async move {
+                            assert!(leases.connection.is_some());
+                            leases.extend(Duration::from_secs(5));
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            "done"
+                        },
+                    ),
+                )
+                .route(
+                    "/short",
+                    axum::routing::get(|| async {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        "done"
+                    }),
+                )
+                .layer(middleware::from_fn_with_state(
+                    Duration::from_millis(50),
+                    guard,
+                ))
+        });
+
+        let long = get(&running.path, "/long").await;
+        let short = get(&running.path, "/short").await;
+
+        assert_eq!(long.status, 200);
+        assert_eq!(long.body, "done");
+        assert_error(&short, ErrorCode::Unavailable);
+        running.stop().await;
     }
 
     #[test]

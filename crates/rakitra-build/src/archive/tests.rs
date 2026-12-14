@@ -1,5 +1,6 @@
+use std::collections::VecDeque;
 use std::fs;
-use std::io::Write as _;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 
 use flate2::Compression;
@@ -419,8 +420,45 @@ fn what_is_not_a_tar_gz_is_a_read_error() {
         let (_dest, result) = extract(bytes, &OPTIONS);
         assert!(matches!(result, Err(ArchiveError::Read(_))), "{result:?}");
     }
-    // An empty gzip stream is an empty archive.
-    assert!(extract(&compress(b""), &OPTIONS).1.is_ok());
+    // An empty tar is still its end-of-archive blocks.
+    assert!(extract(&compress(&[0; 1024]), &OPTIONS).1.is_ok());
+}
+
+#[test]
+fn an_archive_without_its_end_marker_is_cut_short() {
+    let tar = tar_of("a", b"one");
+    let header = tar.get(..512).unwrap();
+    let entry = tar.get(..1024).unwrap();
+    let mut one_zero_block = entry.to_vec();
+    one_zero_block.extend([0; 512]);
+    for (what, bytes, whole) in [
+        ("nothing at all", &b""[..], false),
+        ("an entry and no end", entry, false),
+        ("only the first end block", &one_zero_block[..], true),
+        ("both end blocks", &tar[..], true),
+    ] {
+        let (_dest, result) = extract(&compress(bytes), &OPTIONS);
+        match result {
+            Ok(_) => assert!(whole, "{what}"),
+            Err(ArchiveError::Truncated) => assert!(!whole, "{what}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    // Cut inside an entry, the tar itself reports it.
+    let (_dest, result) = extract(&compress(header), &OPTIONS);
+    assert!(matches!(result, Err(ArchiveError::Read(_))), "{result:?}");
+    // Members split at an entry, with the last ones lost.
+    let mut builder = Builder::new(Vec::new());
+    for name in ["a", "b"] {
+        let mut header = Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, &b"one"[..]).unwrap();
+    }
+    let both = builder.into_inner().unwrap();
+    let (_dest, result) = extract(&compress(both.get(..1024).unwrap()), &OPTIONS);
+    assert!(matches!(result, Err(ArchiveError::Truncated)), "{result:?}");
 }
 
 #[test]
@@ -544,4 +582,144 @@ fn a_metadata_entry_of_exactly_64_kib_is_read() {
         ..raw(b"global", EntryType::XGlobalHeader)
     }]);
     assert!(extract(&archive, &OPTIONS).1.is_ok());
+}
+
+/// A tar of one file `name` holding `data`, with its end-of-archive blocks.
+fn tar_of(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut builder = Builder::new(Vec::new());
+    let mut header = Header::new_gnu();
+    header.set_size(u64::try_from(data.len()).unwrap_or(0));
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder.append_data(&mut header, name, data).unwrap();
+    builder.into_inner().unwrap()
+}
+
+#[test]
+fn zero_padding_after_the_end_is_read_and_allowed() {
+    let mut tar = tar_of("a", b"one");
+    // GNU tar pads to a 10 KiB record.
+    tar.resize(20 * 512, 0);
+
+    let (dest, result) = extract(&compress(&tar), &OPTIONS);
+
+    assert_eq!(result.unwrap().entries, 1);
+    assert_eq!(fs::read(dest.path().join("a")).unwrap(), b"one");
+}
+
+#[test]
+fn a_tar_split_across_gzip_members_is_extracted_whole() {
+    let mut builder = Builder::new(Vec::new());
+    for (name, data) in [("a", b"one"), ("b", b"two")] {
+        let mut header = Header::new_gnu();
+        header.set_size(3);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, &data[..]).unwrap();
+    }
+    let tar = builder.into_inner().unwrap();
+    // A member ends after the first entry, as bgzip may end one anywhere;
+    // an empty member sits between.
+    let archive = [
+        compress(tar.get(..1024).unwrap()),
+        compress(b""),
+        compress(tar.get(1024..).unwrap()),
+    ]
+    .concat();
+
+    let (dest, result) = extract(&archive, &OPTIONS);
+
+    assert_eq!(
+        result.unwrap().entries,
+        2,
+        "{:?}",
+        fs::read_dir(dest.path())
+    );
+    assert_eq!(fs::read(dest.path().join("b")).unwrap(), b"two");
+}
+
+#[test]
+fn anything_after_the_end_is_refused() {
+    let one = tar_of("a", b"one");
+    let mut garbage = one.clone();
+    garbage.extend_from_slice(b"x");
+    let mut late_zero = one.clone();
+    late_zero.extend_from_slice(&[0, 0, 1]);
+    let two_members = [compress(&one), compress(&tar_of("b", b"two"))].concat();
+    let mut not_gzip = compress(&one);
+    not_gzip.extend_from_slice(b"not a gzip member");
+    let mut bad_crc = compress(&one);
+    let at = bad_crc.len().saturating_sub(8);
+    if let Some(byte) = bad_crc.get_mut(at) {
+        *byte ^= 1;
+    }
+
+    for (what, archive, trailing) in [
+        ("garbage", compress(&garbage), true),
+        ("late byte", compress(&late_zero), true),
+        ("two archives", two_members, true),
+        ("not gzip", not_gzip, false),
+        ("bad checksum", bad_crc, false),
+    ] {
+        let (_dest, result) = extract(&archive, &OPTIONS);
+        match result {
+            Err(ArchiveError::TrailingData) => assert!(trailing, "{what}"),
+            Err(ArchiveError::Read(_)) => assert!(!trailing, "{what}"),
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn zeros_after_the_end_count_toward_the_stream_limit() {
+    let mut tar = tar_of("a", b"one");
+    // Past the stream limit: 1 KiB plus the overhead of 2 entries.
+    tar.resize(16 * 1024, 0);
+    let small = Extract {
+        max_bytes: 1024,
+        max_entries: 1,
+        ..OPTIONS
+    };
+
+    let (_dest, result) = extract(&compress(&tar), &small);
+
+    assert!(
+        matches!(result, Err(ArchiveError::TooLarge { limit: 1024 })),
+        "{result:?}"
+    );
+}
+
+/// Reads `steps` in turn, then ends.
+struct Steps(VecDeque<io::Result<Vec<u8>>>);
+
+impl io::Read for Steps {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self.0.pop_front() {
+            None => Ok(0),
+            Some(Err(error)) => Err(error),
+            Some(Ok(bytes)) => {
+                let (into, _) = buf.split_at_mut(bytes.len());
+                into.copy_from_slice(&bytes);
+                Ok(bytes.len())
+            }
+        }
+    }
+}
+
+#[test]
+fn after_the_end_an_interrupted_read_is_tried_again_and_others_fail() {
+    let interrupted = Steps(VecDeque::from([
+        Err(io::Error::from(io::ErrorKind::Interrupted)),
+        Ok(vec![0; 3]),
+    ]));
+    assert!(only_zeros(interrupted).is_ok());
+
+    let broken = Steps(VecDeque::from([Err(io::Error::other("disk"))]));
+    assert!(matches!(only_zeros(broken), Err(ArchiveError::Read(_))));
+
+    let late = Steps(VecDeque::from([
+        Err(io::Error::from(io::ErrorKind::Interrupted)),
+        Ok(vec![0, 1]),
+    ]));
+    assert!(matches!(only_zeros(late), Err(ArchiveError::TrailingData)));
 }

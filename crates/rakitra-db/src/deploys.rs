@@ -188,7 +188,7 @@ pub struct Failed {
 }
 
 impl DeploymentKind {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Rollback => "rollback",
             Self::Upload => "upload",
@@ -198,7 +198,7 @@ impl DeploymentKind {
 }
 
 impl DeploymentState {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Building => "building",
@@ -211,7 +211,7 @@ impl DeploymentState {
 }
 
 impl DeploymentFailure {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Interrupted => "interrupted",
             Self::BuildFailed => "build_failed",
@@ -222,7 +222,7 @@ impl DeploymentFailure {
 }
 
 impl InstanceRole {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Live => "live",
             Self::Next => "next",
@@ -281,7 +281,7 @@ fn release(conn: &Connection, row: ReleaseRow) -> Result<Release, DbError> {
     })
 }
 
-fn deployment(row: DeploymentRow) -> Result<Deployment, DbError> {
+pub(crate) fn deployment(row: DeploymentRow) -> Result<Deployment, DbError> {
     let (id, app_id, release_id, kind, state, failure, actor, created, finished) = row;
     let kind = match kind.as_str() {
         "rollback" => DeploymentKind::Rollback,
@@ -348,7 +348,7 @@ fn find_release(conn: &Connection, id: ReleaseId) -> Result<Release, DbError> {
     release(conn, row)
 }
 
-fn find_deployment(conn: &Connection, id: DeploymentId) -> Result<Deployment, DbError> {
+pub(crate) fn find_deployment(conn: &Connection, id: DeploymentId) -> Result<Deployment, DbError> {
     find(
         conn,
         sql::DEPLOYMENT,
@@ -372,7 +372,10 @@ fn app_instance(
 }
 
 /// The audit target of a deployment: its app's name and its id.
-fn deployment_target(conn: &Connection, deployment: &Deployment) -> Result<String, DbError> {
+pub(crate) fn deployment_target(
+    conn: &Connection,
+    deployment: &Deployment,
+) -> Result<String, DbError> {
     let app = find(
         conn,
         sql::APP,
@@ -582,6 +585,20 @@ impl Database {
         kind: DeploymentKind,
         release_id: Option<ReleaseId>,
     ) -> Result<Deployment, DbError> {
+        self.queue(actor, app_id, kind, release_id, false).await
+    }
+
+    /// [`Database::queue_deployment`], and, when `receiving`, the
+    /// deployment's upload marked as still being received, in the same
+    /// transaction.
+    pub(crate) async fn queue(
+        &self,
+        actor: &Actor,
+        app_id: AppId,
+        kind: DeploymentKind,
+        release_id: Option<ReleaseId>,
+        receiving: bool,
+    ) -> Result<Deployment, DbError> {
         if (kind == DeploymentKind::Rollback) != release_id.is_some() {
             return Err(DbError::Invalid {
                 what: "deployment",
@@ -629,6 +646,9 @@ impl Database {
                 let release = release_id.map(|id| id.to_string());
                 let row = params![id, app, release, kind.as_str(), queued.actor, now];
                 tx.execute(sql::INSERT_DEPLOYMENT, row)?;
+                if receiving {
+                    tx.execute(sql::INSERT_RECEIVING_UPLOAD, [&id])?;
+                }
                 let target = target(owner.name.as_str(), &queued.id);
                 Ok((queued, target))
             })

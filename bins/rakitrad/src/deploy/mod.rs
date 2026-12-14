@@ -22,10 +22,11 @@ use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, HelperFailure, Program, UnitSpec,
 };
 use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
 mod layout;
+pub(crate) mod upload;
 
 pub(crate) use layout::Layout;
 
@@ -47,6 +48,17 @@ const CLEANUP_RETRY: Duration = Duration::from_secs(60);
 /// How often recording a failure is tried before the app's queue is left
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
+
+/// What came of [`Deployer::with_tries`].
+#[derive(Debug)]
+enum Tried<T> {
+    /// Recorded, with what the database gave back.
+    Done(T),
+    /// The database says the deployment cannot fail now.
+    Refused(DbError),
+    /// Every try failed.
+    GaveUp,
+}
 
 /// How long one toolchain download may take.
 const TOOLCHAIN_DOWNLOAD: Duration = Duration::from_mins(10);
@@ -157,18 +169,25 @@ fn log_failure<E: std::fmt::Display>(what: &str, outcome: Result<(), E>) -> bool
 }
 
 /// What the API holds of the deploy engine: a way to wake it, for a queued
-/// deployment or a deleted app to clean up after.
+/// deployment or a deleted app to clean up after, and the engine itself,
+/// which receives uploads.
 #[derive(Debug, Clone)]
 pub(crate) struct Deploys {
     wake: Arc<Notify>,
+    /// `None` when there is no engine: uploads are refused then.
+    engine: Option<Arc<Deployer>>,
+    /// Bounds the uploads under way ([`upload::MAX_UPLOADS`]).
+    uploads: Arc<Semaphore>,
 }
 
 impl Deploys {
-    /// A handle on no engine: waking does nothing. For tests that do not
-    /// deploy.
+    /// A handle on no engine: waking does nothing and uploads are refused.
+    /// For tests that do not deploy.
     pub(crate) fn detached() -> Self {
         Self {
             wake: Arc::new(Notify::new()),
+            engine: None,
+            uploads: upload::upload_slots(),
         }
     }
 
@@ -179,9 +198,22 @@ impl Deploys {
         (
             Self {
                 wake: Arc::clone(&wake),
+                engine: None,
+                uploads: upload::upload_slots(),
             },
             wake,
         )
+    }
+
+    /// A handle on an engine that drives a fake runtime, with its apps
+    /// under `root`, and the signal its waking sends.
+    #[cfg(test)]
+    pub(crate) fn with_fake_engine(
+        database: rakitra_db::Database,
+        root: &std::path::Path,
+    ) -> (Self, Arc<Notify>) {
+        let engine = Arc::new(tests::fake_engine(database, root));
+        (engine.handle(), Arc::clone(&engine.wake))
     }
 
     /// Wakes the engine: a deployment was queued or an app deleted.
@@ -205,6 +237,8 @@ pub(crate) struct Deployer {
     settle: Duration,
     poll: Duration,
     retry: Duration,
+    /// The upload slots every handle shares.
+    uploads: Arc<Semaphore>,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -234,13 +268,16 @@ impl Deployer {
             settle: SETTLE,
             poll: POLL,
             retry: CLEANUP_RETRY,
+            uploads: upload::upload_slots(),
         })
     }
 
     /// The handle the API holds.
-    pub(crate) fn handle(&self) -> Deploys {
+    pub(crate) fn handle(self: &Arc<Self>) -> Deploys {
         Deploys {
             wake: Arc::clone(&self.wake),
+            engine: Some(Arc::clone(self)),
+            uploads: Arc::clone(&self.uploads),
         }
     }
 
@@ -714,21 +751,46 @@ impl Deployer {
         deployment: &Deployment,
         failure: DeploymentFailure,
     ) -> Option<Failed> {
+        let id = deployment.id;
+        let tried = self
+            .with_tries(id, || {
+                self.database.fail_deployment(&self.actor, id, failure)
+            })
+            .await;
+        match tried {
+            Tried::Done(failed) => Some(failed),
+            Tried::Refused(error) => {
+                warn!(%error, deployment = %id, "the deployment cannot fail now");
+                None
+            }
+            Tried::GaveUp => {
+                warn!(
+                    deployment = %id,
+                    "the app's queue waits until the next start recovers this deployment"
+                );
+                None
+            }
+        }
+    }
+
+    /// Records a failure of the deployment `id` with `record`, trying
+    /// again with a doubling pause, `RECORD_TRIES` times in all, unless
+    /// the database says it cannot fail now.
+    async fn with_tries<T, F, Fut>(&self, id: DeploymentId, mut record: F) -> Tried<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, DbError>>,
+    {
         let mut pause = self.poll;
         for attempt in 1..=RECORD_TRIES {
-            match self
-                .database
-                .fail_deployment(&self.actor, deployment.id, failure)
-                .await
-            {
-                Ok(failed) => return Some(failed),
+            match record().await {
+                Ok(done) => return Tried::Done(done),
                 // Not at work any more, or gone: trying again changes nothing.
                 Err(error @ (DbError::Invalid { .. } | DbError::NotFound { .. })) => {
-                    warn!(%error, deployment = %deployment.id, "the deployment cannot fail now");
-                    return None;
+                    return Tried::Refused(error);
                 }
                 Err(error) => {
-                    warn!(%error, deployment = %deployment.id, "recording the failure failed");
+                    warn!(%error, deployment = %id, "recording the failure failed");
                     if attempt < RECORD_TRIES {
                         tokio::time::sleep(pause).await;
                         pause = pause.saturating_mul(2);
@@ -736,11 +798,7 @@ impl Deployer {
                 }
             }
         }
-        warn!(
-            deployment = %deployment.id,
-            "the app's queue waits until the next start recovers this deployment"
-        );
-        None
+        Tried::GaveUp
     }
 
     /// Makes disk and systemd match the database after a stop (ADR 0011):
@@ -798,16 +856,23 @@ impl Deployer {
         built
     }
 
-    /// Removes the sources of an app that no queued deployment builds.
+    /// Removes the sources of an app that no queued deployment builds, and
+    /// what uploads cut short left.
     ///
     /// The queue is read after the sources are listed: a deployment is
     /// queued before its source is written, and nothing is taken from the
     /// queue during recovery, so a source listed here whose deployment is
-    /// not queued then is never built.
+    /// not queued then is never built. An upload under way is queued, so
+    /// what it writes stays; one a stop cut short was failed before the
+    /// API opened.
     async fn recover_sources(&self, name: &AppName, app_id: AppId) {
         let app = name.clone();
-        let sources = match on_disk(&self.layout, move |layout| layout.sources(&app)).await {
-            Ok(sources) => sources,
+        let listed = on_disk(&self.layout, move |layout| {
+            Ok((layout.sources(&app)?, layout.partial_sources(&app)?))
+        })
+        .await;
+        let (sources, partial) = match listed {
+            Ok(listed) => listed,
             Err(error) => {
                 log_failure("listing sources", Err::<(), _>(error));
                 return;
@@ -828,6 +893,17 @@ impl Deployer {
         for deployment in sources.into_iter().filter(|id| !queued.contains(id)) {
             info!(app = %name, %deployment, "removing a source no queued deployment builds");
             self.remove_source(name, deployment).await;
+        }
+        for deployment in partial.into_iter().filter(|id| !queued.contains(id)) {
+            info!(app = %name, %deployment, "removing what an upload cut short left");
+            let app = name.clone();
+            log_failure(
+                "removing an upload cut short",
+                on_disk(&self.layout, move |layout| {
+                    layout.discard_upload(&app, deployment)
+                })
+                .await,
+            );
         }
     }
 
@@ -1040,3 +1116,6 @@ fn unit_spec(
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::app_go as test_upload;

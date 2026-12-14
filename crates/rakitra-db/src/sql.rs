@@ -436,7 +436,20 @@ pub(crate) const DEPLOYMENT_AT_WORK: &str = "SELECT EXISTS (SELECT 1 FROM deploy
 
 pub(crate) const NEXT_QUEUED: &str = "SELECT id, app_id, release_id, kind, state, failure, actor, \
      created_at, finished_at FROM deployments WHERE app_id = ?1 AND state = 'queued' \
-     ORDER BY id LIMIT 1";
+     AND id NOT IN (SELECT deployment_id FROM receiving_uploads) ORDER BY id LIMIT 1";
+
+pub(crate) const INSERT_RECEIVING_UPLOAD: &str =
+    "INSERT INTO receiving_uploads (deployment_id) VALUES (?1)";
+
+pub(crate) const IS_RECEIVING_UPLOAD: &str =
+    "SELECT EXISTS (SELECT 1 FROM receiving_uploads WHERE deployment_id = ?1)";
+
+pub(crate) const DELETE_RECEIVING_UPLOAD: &str =
+    "DELETE FROM receiving_uploads WHERE deployment_id = ?1";
+
+pub(crate) const RECEIVING_UPLOADS: &str = "SELECT id, app_id, release_id, kind, state, failure, \
+     actor, created_at, finished_at FROM deployments \
+     WHERE id IN (SELECT deployment_id FROM receiving_uploads) ORDER BY id";
 
 pub(crate) const DEPLOYMENTS_IN: &str = "SELECT id, app_id, release_id, kind, state, failure, \
      actor, created_at, finished_at FROM deployments WHERE state = ?1 ORDER BY id";
@@ -522,6 +535,10 @@ pub(crate) const WRITES: &[&str] = &[
     QUEUED_COUNT,
     DEPLOYMENT_AT_WORK,
     NEXT_QUEUED,
+    INSERT_RECEIVING_UPLOAD,
+    IS_RECEIVING_UPLOAD,
+    DELETE_RECEIVING_UPLOAD,
+    RECEIVING_UPLOADS,
     DEPLOYMENTS_IN,
     SET_DEPLOYMENT_STATE,
     FINISH_DEPLOYMENT,

@@ -7,11 +7,16 @@
 //! then carries
 //! one request (no keep-alive), must send its headers within a deadline,
 //! and is closed when it stays open too long. Header size is bounded.
+//!
+//! A connection's deadline is a [`Lease`] its request may push back, once
+//! it knows its caller may: an upload takes longer than any other request.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+use tokio::time::Instant;
 
 use axum::Router;
 use hyper::server::conn::http1;
@@ -156,11 +161,78 @@ impl Peer {
     }
 }
 
-/// `router`, handing each request `peer` as an extension, without building
-/// a new router for every connection.
+/// A deadline that only ever moves later. A connection has one, and so
+/// does each request ([`Leases`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Lease(Arc<watch::Sender<Instant>>);
+
+/// The moment `lasting` from now; now itself should that overflow the
+/// clock, so a deadline is never lost by being too far off.
+pub(crate) fn deadline_in(lasting: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(lasting).unwrap_or(now)
+}
+
+impl Lease {
+    /// A deadline `lasting` from now.
+    pub(crate) fn new(lasting: Duration) -> Self {
+        Self(Arc::new(watch::Sender::new(deadline_in(lasting))))
+    }
+
+    /// Moves the deadline to `lasting` from now, unless it is later
+    /// already.
+    pub(crate) fn extend(&self, lasting: Duration) {
+        let until = deadline_in(lasting);
+        self.0.send_if_modified(|current| {
+            let later = until > *current;
+            if later {
+                *current = until;
+            }
+            later
+        });
+    }
+
+    /// Completes once the deadline, as it stands then, has passed.
+    pub(crate) async fn expired(&self) {
+        let mut seen = self.0.subscribe();
+        loop {
+            let until = *seen.borrow_and_update();
+            tokio::select! {
+                () = tokio::time::sleep_until(until) => return,
+                // Never fails: `self` holds the sender.
+                _ = seen.changed() => {}
+            }
+        }
+    }
+}
+
+/// The deadlines a request may push back: its own and, when it came over
+/// a connection [`connection`] serves, its connection's.
+#[derive(Debug, Clone)]
+pub(crate) struct Leases {
+    /// The connection's.
+    pub(crate) connection: Option<Lease>,
+    /// The request's own.
+    pub(crate) request: Lease,
+}
+
+impl Leases {
+    /// Moves both deadlines to `lasting` from now, unless they are later
+    /// already.
+    pub(crate) fn extend(&self, lasting: Duration) {
+        self.request.extend(lasting);
+        if let Some(connection) = &self.connection {
+            connection.extend(lasting);
+        }
+    }
+}
+
+/// `router`, handing each request `peer` and the connection's `lease` as
+/// extensions, without building a new router for every connection.
 fn with_peer(
     router: Router,
     peer: Peer,
+    lease: Lease,
 ) -> impl hyper::service::Service<
     hyper::Request<hyper::body::Incoming>,
     Response = axum::response::Response,
@@ -170,6 +242,7 @@ fn with_peer(
     let router = TowerToHyperService::new(router);
     hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
         request.extensions_mut().insert(peer);
+        request.extensions_mut().insert(lease.clone());
         router.call(request)
     })
 }
@@ -192,6 +265,8 @@ pub(crate) async fn connection(
     deadlines: Deadlines,
     mut stopping: watch::Receiver<bool>,
 ) {
+    let opened = Instant::now();
+    let lease = Lease::new(deadlines.connection);
     let served = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(deadlines.header)
@@ -200,9 +275,9 @@ pub(crate) async fn connection(
         // gets the answer. The deadlines bound the wait either way.
         .half_close(true)
         .max_buf_size(MAX_HEAD)
-        .serve_connection(TokioIo::new(stream), with_peer(router, peer));
+        .serve_connection(TokioIo::new(stream), with_peer(router, peer, lease.clone()));
     tokio::pin!(served);
-    let deadline = tokio::time::sleep(deadlines.connection);
+    let deadline = lease.expired();
     tokio::pin!(deadline);
     let mut draining = false;
     loop {
@@ -214,7 +289,8 @@ pub(crate) async fn connection(
                 return;
             }
             () = &mut deadline => {
-                warn!(timeout_ms = deadlines.connection.as_millis(), "a connection stayed open too long; closing it");
+                // A request may have moved the deadline: say how long it was.
+                warn!(lasted_ms = opened.elapsed().as_millis(), "a connection stayed open too long; closing it");
                 return;
             }
             // Fires once: after that `draining` keeps it out.
@@ -612,9 +688,91 @@ pub(crate) mod tests {
         assert_eq!(bytes, b"");
         let text = log.text();
         assert!(
-            text.contains("a connection stayed open too long; closing it timeout_ms=50"),
+            text.contains("a connection stayed open too long; closing it lasted_ms="),
             "{text}"
         );
+        running.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_later_deadline_wakes_those_waiting_on_a_lease() {
+        let lease = Lease::new(Duration::from_secs(10));
+        let mut deadline = lease.0.subscribe();
+        deadline.mark_unchanged();
+
+        lease.extend(Duration::from_secs(10));
+        lease.extend(Duration::from_secs(1));
+        assert!(!deadline.has_changed().unwrap());
+
+        lease.extend(Duration::from_secs(11));
+        assert!(deadline.has_changed().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_only_ever_moves_later() {
+        let start = Instant::now();
+        let lease = Lease::new(Duration::from_secs(10));
+        lease.extend(Duration::from_secs(5));
+        lease.expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+
+        let lease = Lease::new(Duration::from_secs(10));
+        let waiting = tokio::spawn({
+            let lease = lease.clone();
+            async move { lease.expired().await }
+        });
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        // Moved while someone waits on it: they wait for the new deadline.
+        lease.extend(Duration::from_secs(20));
+        lease.extend(Duration::from_secs(1));
+        waiting.await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(34));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leases_move_the_request_and_its_connection_together() {
+        let start = Instant::now();
+        let leases = Leases {
+            connection: Some(Lease::new(Duration::from_secs(1))),
+            request: Lease::new(Duration::from_secs(2)),
+        };
+        leases.extend(Duration::from_secs(60));
+        leases.request.expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(60));
+        leases.connection.as_ref().unwrap().expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(60));
+
+        let alone = Leases {
+            connection: None,
+            request: Lease::new(Duration::from_secs(1)),
+        };
+        alone.extend(Duration::from_secs(5));
+        alone.request.expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(65));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_may_keep_its_connection_open_longer() {
+        let mut short = settings();
+        short.connection_timeout = Duration::from_millis(50);
+        let running = start_with(short, |_| {
+            Router::new().route(
+                "/long",
+                axum::routing::get(
+                    |axum::Extension(lease): axum::Extension<Lease>| async move {
+                        lease.extend(Duration::from_secs(5));
+                        // Paused time: this outlasts the first deadline at once.
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        "done"
+                    },
+                ),
+            )
+        });
+
+        let answer = get(&running.path, "/long").await;
+
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, "done");
         running.stop().await;
     }
 

@@ -1,5 +1,6 @@
 //! Deployments and releases (step 3.3, ADR 0011): what the API reads of
-//! them, and asking for a rollback. The deploy engine does the rest.
+//! them, and asking for a rollback or an upload. The deploy engine does
+//! the rest.
 //!
 //! Input arrives as text and is parsed here, once, into the `rakitra_core`
 //! types.
@@ -123,6 +124,22 @@ pub async fn rollback(
     Ok(database
         .queue_deployment(permit.actor(), app, DeploymentKind::Rollback, Some(release))
         .await?)
+}
+
+/// Queues an upload to `app`, marked as still being received: the engine
+/// builds it only once its source is whole.
+///
+/// # Errors
+///
+/// [`DeployError::NotFound`] for an unknown app,
+/// [`DeployError::QueueFull`] when 10 deployments already wait, and
+/// [`DeployError::Internal`] when the database fails.
+pub async fn queue_upload(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+) -> Result<Deployment, DeployError> {
+    Ok(database.queue_upload(permit.actor(), app).await?)
 }
 
 #[cfg(test)]
