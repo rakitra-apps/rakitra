@@ -184,4 +184,4 @@ Upload artefak sebagai sumber deploy (langkah 3.5, keputusan owner 2026-12-13):
   | galat lain | `500 internal` | `interrupted` |
 
 - Saat start, sebelum socket API dibuka, setiap upload yang masih di `receiving_uploads` digagalkan (`interrupted`, dicatat `deployment.fail`). Pemulihan sumber juga menghapus direktori `.part` yang deployment-nya tidak lagi `queued`.
-
+- Anggaran binary `rakitrad` naik dari 6 MiB ke 7 MiB (keputusan owner, 2026-12-14). Penerima upload membuat gzip dan tar ikut masuk ke binary: build musl x86_64 naik dari 6014 KiB ke 6222 KiB. RAM tidak berubah (idle 5720 KiB, puncak 6944 KiB dari 25 MiB).
