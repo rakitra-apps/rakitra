@@ -347,6 +347,38 @@ fn leftovers_behind_a_link_or_an_open_directory_are_left_alone() {
 }
 
 #[test]
+fn leftovers_that_cannot_go_keep_none_of_the_others() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = root.path().join("run");
+    let git = parent.join("git");
+    for made in [&parent, &git] {
+        std::fs::create_dir(made).unwrap();
+        std::fs::set_permissions(made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    // A directory is no file to remove.
+    for name in ["a.env", "m.env", "z.env"] {
+        std::fs::write(git.join(name), "").unwrap();
+    }
+    std::fs::create_dir(git.join("b.env")).unwrap();
+    std::fs::create_dir(git.join("y.env")).unwrap();
+
+    let failure = remove_left(&git, own().uid).unwrap_err();
+
+    assert_eq!(failure.reason, HelperFailure::Io);
+    assert!(
+        failure.detail.starts_with("removing "),
+        "{}",
+        failure.detail
+    );
+    let mut left: Vec<_> = std::fs::read_dir(&git)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["b.env", "y.env"]);
+}
+
+#[test]
 fn the_real_directory_is_on_run() {
     assert_eq!(DIR, "/run/rakitra-helper/git");
     assert_eq!(

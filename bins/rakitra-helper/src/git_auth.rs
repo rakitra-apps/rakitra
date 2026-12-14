@@ -211,11 +211,17 @@ pub(crate) fn remove_left(dir: &Path, uid: u32) -> Result<(), Failure> {
         return Ok(());
     }
     let entries = std::fs::read_dir(dir).map_err(Failure::io_with("listing", dir))?;
+    // One entry that cannot go keeps none of the others.
+    let mut first = Ok(());
     for entry in entries {
-        let entry = entry.map_err(Failure::io_with("listing", dir))?;
-        remove_if_present(&entry.path())?;
+        let removed = entry
+            .map_err(Failure::io_with("listing", dir))
+            .and_then(|entry| remove_if_present(&entry.path()));
+        if first.is_ok() {
+            first = removed;
+        }
     }
-    Ok(())
+    first
 }
 
 #[cfg(test)]

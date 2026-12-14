@@ -194,7 +194,8 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         building: std::sync::atomic::AtomicBool::new(false),
     });
     if let Err(failure) = system.tidy().await {
-        // Leftovers are hidden files; serving matters more than them.
+        // Leftovers are hidden files and credentials only root reads;
+        // serving matters more than them.
         warn!(detail = %failure.detail, "removing leftover temporary files failed");
     }
     server::serve(bound.listener(), settings, system, shutdown).await;
