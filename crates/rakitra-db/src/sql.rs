@@ -165,8 +165,13 @@ pub(crate) const UPDATE_ENV_VAR: &str = "UPDATE env_vars \
 pub(crate) const DELETE_ENV_VAR: &str = "DELETE FROM env_vars WHERE app_id = ?1 AND name = ?2";
 
 // Git sources (migration 0010).
-pub(crate) const GIT_SOURCE: &str = "SELECT app_id, url, branch, created_at, updated_at \
-     FROM git_sources WHERE app_id = ?1";
+// An app's Git source and the username of its token, NULL without one.
+pub(crate) const GIT_SOURCE: &str = "SELECT s.app_id, s.url, s.branch, s.created_at, \
+     s.updated_at, t.username \
+     FROM git_sources AS s LEFT JOIN git_tokens AS t ON t.app_id = s.app_id \
+     WHERE s.app_id = ?1";
+
+pub(crate) const GIT_SOURCE_URL: &str = "SELECT url FROM git_sources WHERE app_id = ?1";
 
 // Creates or replaces an app's Git source; answers when it was first set.
 pub(crate) const SET_GIT_SOURCE: &str = "INSERT INTO git_sources \
@@ -175,6 +180,43 @@ pub(crate) const SET_GIT_SOURCE: &str = "INSERT INTO git_sources \
      updated_at = excluded.updated_at RETURNING created_at";
 
 pub(crate) const DELETE_GIT_SOURCE: &str = "DELETE FROM git_sources WHERE app_id = ?1";
+
+// --- Git tokens (migration 0011) -------------------------------------------
+
+pub(crate) const GIT_TOKEN: &str =
+    "SELECT username, key_id, sealed FROM git_tokens WHERE app_id = ?1";
+
+// Creates or replaces the token of an app's Git source.
+pub(crate) const SET_GIT_TOKEN: &str = "INSERT INTO git_tokens \
+     (app_id, username, sealed, key_id, created_at, updated_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?5) \
+     ON CONFLICT (app_id) DO UPDATE SET username = excluded.username, \
+     sealed = excluded.sealed, key_id = excluded.key_id, updated_at = excluded.updated_at";
+
+pub(crate) const DELETE_GIT_TOKEN: &str = "DELETE FROM git_tokens WHERE app_id = ?1";
+
+pub(crate) const GIT_TOKEN_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM git_tokens GROUP BY key_id ORDER BY key_id";
+
+// Up to three tokens per key that seals any, the lowest rowids.
+pub(crate) const GIT_TOKEN_KEY_SAMPLES: &str = "SELECT app_id, key_id, sealed FROM git_tokens \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM git_tokens) \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
+
+// Rotation: tokens sealed with a key other than ?1, after the app ?2, at
+// most ?3 of them. A token is at most 1069 bytes, so a batch stays small.
+pub(crate) const GIT_TOKEN_STALE: &str = "SELECT app_id, sealed FROM git_tokens \
+     WHERE key_id <> ?1 AND app_id > ?2 ORDER BY app_id LIMIT ?3";
+
+// Re-seals a token only if it still holds the bytes that were opened:
+// every seal draws a fresh nonce, so a token set in between is never
+// overwritten with the older one.
+pub(crate) const REKEY_GIT_TOKEN: &str = "UPDATE git_tokens SET key_id = ?3, sealed = ?4 \
+     WHERE app_id = ?1 AND sealed = ?2";
 
 pub(crate) const ENV_KEY_COUNTS: &str =
     "SELECT key_id, count(*) FROM env_vars GROUP BY key_id ORDER BY key_id";
@@ -583,6 +625,10 @@ pub(crate) const WRITES: &[&str] = &[
     GIT_SOURCE,
     SET_GIT_SOURCE,
     DELETE_GIT_SOURCE,
+    GIT_SOURCE_URL,
+    SET_GIT_TOKEN,
+    DELETE_GIT_TOKEN,
+    REKEY_GIT_TOKEN,
     REKEY_ENV_VAR,
     INSERT_USER,
     USERNAME_TAKEN,
@@ -634,6 +680,10 @@ pub(crate) const READS: &[&str] = &[
     ENV_VARS,
     ENV_VALUE,
     GIT_SOURCE,
+    GIT_TOKEN,
+    GIT_TOKEN_KEY_COUNTS,
+    GIT_TOKEN_KEY_SAMPLES,
+    GIT_TOKEN_STALE,
     ENV_KEY_COUNTS,
     ENV_STALE,
     ENV_KEY_SAMPLES,

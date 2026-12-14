@@ -52,6 +52,9 @@ mod git;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod git_tests;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod git_token_tests;
 mod migrate;
 mod model;
 mod repository;
@@ -81,7 +84,7 @@ pub use deploys::{
 };
 pub use env::{EnvVar, MAX_ENV_VARS_PER_APP, Rekeyed};
 pub use error::DbError;
-pub use git::GitSource;
+pub use git::{GitAuth, GitSource};
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
     Actor, AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN,
