@@ -16,7 +16,7 @@
 //! the start: a key that might be wrong is worse than no start.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -325,6 +325,72 @@ pub(crate) async fn check_in_use(
     let active = keyring.active();
     let env_on_active = env.iter().any(|(id, _)| *id == active);
     let kinds = [(ENV_VARS, env), (TOTP_SECRETS, totp), (GIT_TOKENS, git)];
+    let missing = check_missing(database, keyring, dir, &kinds).await?;
+    let env_wrong = database
+        .env_keys_that_fail(keyring)
+        .await
+        .context("opening up to three env vars per key")?;
+    let totp_wrong = database
+        .totp_keys_that_fail(keyring)
+        .await
+        .context("opening up to three TOTP secrets per key")?;
+    let git_wrong = database
+        .git_token_keys_that_fail(keyring)
+        .await
+        .context("opening up to three Git tokens per key")?;
+    // Missing keys were reported above; these are keys held but wrong.
+    let wrong = env_wrong
+        .into_iter()
+        .map(|id| (ENV_VARS, id))
+        .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)))
+        .chain(git_wrong.into_iter().map(|id| (GIT_TOKENS, id)))
+        .filter(|(_, id)| !missing.contains(id));
+    for (what, id) in wrong {
+        // A wrong active key would seal new values no one could open
+        // again: refuse. Env vars that open on it prove it right, so TOTP
+        // secrets and Git tokens that do not only warn; without that
+        // proof, they are all there is.
+        let proven = what != ENV_VARS && env_on_active;
+        ensure!(
+            id != active || proven,
+            "master-{id}.key in {} opens none of the {what} sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
+            dir.display()
+        );
+        // How many users of it could not sign in now, for TOTP secrets.
+        let stranded = if what == TOTP_SECRETS {
+            stranded(database, id).await?
+        } else {
+            0
+        };
+        warn!(
+            key = %id,
+            what,
+            stranded,
+            "this key opens none of the secrets sampled for it: its key file may be wrong, or those values were changed outside Rakitra; keep the key, and set those secrets again"
+        );
+    }
+    for (what, counts) in &kinds {
+        for (id, count) in counts {
+            info!(key = %id, what, count, "secrets sealed with this key");
+        }
+    }
+    Ok(kinds
+        .iter()
+        .any(|(_, counts)| counts.iter().any(|(id, _)| *id != active)))
+}
+
+/// What a missing key seals: how many of each kind.
+type Sealed = Vec<(&'static str, u64)>;
+
+/// Refuses to go on when a key `keyring` does not hold seals an env var or
+/// is newer than the active key, and warns about the rest; returns the
+/// missing keys, which are not also checked for being wrong.
+async fn check_missing(
+    database: &Database,
+    keyring: &Keyring,
+    dir: &Path,
+    kinds: &[(&'static str, Vec<(KeyId, u64)>)],
+) -> anyhow::Result<BTreeSet<KeyId>> {
     // Each missing key once, with what it seals of each kind. One that
     // seals an env var stops the start: that value is gone for good. So
     // does one newer than the active key: the key directory was rolled
@@ -334,13 +400,14 @@ pub(crate) async fn check_in_use(
     // root resets their TOTP through the emergency path (step 2.4). Git
     // tokens are like TOTP secrets: their apps deploy again once the
     // token is set again.
-    let mut missing: BTreeMap<KeyId, (bool, Vec<(&str, u64)>)> = BTreeMap::new();
-    for (what, counts) in &kinds {
+    let active = keyring.active();
+    let mut missing: BTreeMap<KeyId, (bool, Sealed)> = BTreeMap::new();
+    for (what, counts) in kinds {
         for (id, count) in counts {
             if keyring.ids().all(|held| held != *id) {
                 let (fatal, sealed) = missing.entry(*id).or_default();
                 *fatal |= *what == ENV_VARS || id.cmp(&active) == Ordering::Greater;
-                sealed.push((what, *count));
+                sealed.push((*what, *count));
             }
         }
     }
@@ -379,57 +446,7 @@ pub(crate) async fn check_in_use(
             }
         }
     }
-    let env_wrong = database
-        .env_keys_that_fail(keyring)
-        .await
-        .context("opening up to three env vars per key")?;
-    let totp_wrong = database
-        .totp_keys_that_fail(keyring)
-        .await
-        .context("opening up to three TOTP secrets per key")?;
-    let git_wrong = database
-        .git_token_keys_that_fail(keyring)
-        .await
-        .context("opening up to three Git tokens per key")?;
-    // Missing keys were reported above; these are keys held but wrong.
-    let wrong = env_wrong
-        .into_iter()
-        .map(|id| (ENV_VARS, id))
-        .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)))
-        .chain(git_wrong.into_iter().map(|id| (GIT_TOKENS, id)))
-        .filter(|(_, id)| !missing.contains_key(id));
-    for (what, id) in wrong {
-        // A wrong active key would seal new values no one could open
-        // again: refuse. Env vars that open on it prove it right, so TOTP
-        // secrets and Git tokens that do not only warn; without that
-        // proof, they are all there is.
-        let proven = what != ENV_VARS && env_on_active;
-        ensure!(
-            id != active || proven,
-            "master-{id}.key in {} opens none of the {what} sealed with that key id (up to three tried); restore the key file that sealed them, or, if it is right, those values were changed outside Rakitra: add a newer key so this one is no longer active (docs/04-security.md#memuat-master-key)",
-            dir.display()
-        );
-        // How many users of it could not sign in now, for TOTP secrets.
-        let stranded = if what == TOTP_SECRETS {
-            stranded(database, id).await?
-        } else {
-            0
-        };
-        warn!(
-            key = %id,
-            what,
-            stranded,
-            "this key opens none of the secrets sampled for it: its key file may be wrong, or those values were changed outside Rakitra; keep the key, and set those secrets again"
-        );
-    }
-    for (what, counts) in &kinds {
-        for (id, count) in counts {
-            info!(key = %id, what, count, "secrets sealed with this key");
-        }
-    }
-    Ok(kinds
-        .iter()
-        .any(|(_, counts)| counts.iter().any(|(id, _)| *id != active)))
+    Ok(missing.into_keys().collect())
 }
 
 /// Whether every rotation in `outcomes` went through: no error, nothing

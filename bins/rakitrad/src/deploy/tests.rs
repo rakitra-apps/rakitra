@@ -3,6 +3,7 @@
 //! match the database.
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 use std::fs;
 use std::future::{Future, Ready, ready};
 use std::os::unix::fs::PermissionsExt as _;
@@ -168,11 +169,13 @@ impl RuntimeDriver for FakeDriver {
             spec.app, spec.deployment, spec.url, spec.branch
         );
         if let Some(auth) = &spec.auth {
-            detail.push_str(&format!(
+            write!(
+                detail,
                 " as {}:{}",
                 auth.username.as_str(),
                 auth.token.expose_secret()
-            ));
+            )
+            .unwrap();
         }
         let recorded = self.record("fetch", &detail);
         async move {
