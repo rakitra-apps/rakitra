@@ -379,6 +379,54 @@ fn leftovers_that_cannot_go_keep_none_of_the_others() {
 }
 
 #[test]
+fn leftovers_under_a_path_that_cannot_be_looked_at_are_a_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    std::fs::write(&file, "").unwrap();
+
+    // The parent's own parent is a file: not "missing", but unreadable.
+    let failure = remove_left(&file.join("run/git"), own().uid).unwrap_err();
+
+    assert_eq!(failure.reason, HelperFailure::Io);
+    assert!(
+        failure.detail.starts_with("looking at "),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn dropping_credentials_warns_only_when_the_file_stays() {
+    let root = tempfile::tempdir().unwrap();
+    let log = rakitra_testkit::log::capture();
+
+    let written = root.path().join("web.env");
+    std::fs::write(&written, "secret").unwrap();
+    drop(Credentials {
+        path: written.clone(),
+    });
+    assert!(!written.exists());
+    drop(Credentials {
+        path: root.path().join("gone.env"),
+    });
+    assert_eq!(log.text(), "");
+
+    // A directory is no file to remove.
+    let stuck = root.path().join("stuck.env");
+    std::fs::create_dir(&stuck).unwrap();
+    drop(Credentials {
+        path: stuck.clone(),
+    });
+    let text = log.text();
+    assert!(text.contains("WARN"), "{text}");
+    assert!(
+        text.contains("removing a repository's credentials failed"),
+        "{text}"
+    );
+    assert!(text.contains(&stuck.display().to_string()), "{text}");
+}
+
+#[test]
 fn the_real_directory_is_on_run() {
     assert_eq!(DIR, "/run/rakitra-helper/git");
     assert_eq!(
