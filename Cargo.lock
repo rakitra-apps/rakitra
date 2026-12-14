@@ -812,12 +812,14 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
 name = "rakitra-ipc"
 version = "0.1.0"
 dependencies = [
+ "ctutils",
  "proptest",
  "rakitra-core",
  "rakitra-testkit",
@@ -825,6 +827,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

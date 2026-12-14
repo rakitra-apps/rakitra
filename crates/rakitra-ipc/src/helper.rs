@@ -16,7 +16,7 @@ use crate::Limits;
 
 pub use crate::build::{
     BUILD_TIME_LIMIT, BadStepCount, BuildSpec, BuildStep, BuildSteps, FETCH_TIME_LIMIT, FetchSpec,
-    GoPackage, MAX_BUILD_STEPS, ParseBuildNameError, ToolchainDir,
+    GitAuth, GoPackage, MAX_BUILD_STEPS, ParseBuildNameError, ToolchainDir,
 };
 
 /// The largest frame on the helper link: 64 KiB keeps a connection well
@@ -440,6 +440,7 @@ mod tests {
             deployment: RELEASE.parse().unwrap(),
             url: "https://example.com/team/web.git".parse().unwrap(),
             branch: "main".parse().unwrap(),
+            auth: None,
         }
     }
 
@@ -447,7 +448,7 @@ mod tests {
     fn a_fetch_spec_refuses_what_its_types_refuse() {
         let json = |url: &str, branch: &str| {
             format!(
-                r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"{url}","branch":"{branch}"}}}}}}"#
+                r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"{url}","branch":"{branch}","auth":null}}}}}}"#
             )
         };
         let good = json("https://example.com/team/web.git", "main");
@@ -546,7 +547,7 @@ mod tests {
             (
                 HelperRequest::FetchGit { spec: fetch_spec() },
                 format!(
-                    r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"https://example.com/team/web.git","branch":"main"}}}}}}"#
+                    r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"https://example.com/team/web.git","branch":"main","auth":null}}}}}}"#
                 ),
             ),
         ];
@@ -554,7 +555,7 @@ mod tests {
             let payload = Envelope::new(RequestId::generate(), request.clone())
                 .to_payload(helper_limits())
                 .unwrap();
-            let text = String::from_utf8(payload).unwrap();
+            let text = String::from_utf8(payload.to_vec()).unwrap();
             assert!(text.ends_with(&format!(r#""body":{json}}}"#)), "{text}");
             assert_eq!(
                 serde_json::from_str::<HelperRequest>(&json).unwrap(),

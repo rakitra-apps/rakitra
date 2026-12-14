@@ -13,6 +13,7 @@ use rakitra_core::RequestId;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
+use zeroize::Zeroizing;
 
 use crate::IpcError;
 use crate::frame::{Limits, read_frame, write_frame};
@@ -112,13 +113,15 @@ impl<T: Serialize> Envelope<T> {
     /// Encodes the envelope as a frame payload for the current version.
     ///
     /// Encoding stops as soon as the payload passes the link's limit, so an
-    /// oversized message never fills memory.
+    /// oversized message never fills memory. The payload, and every smaller
+    /// buffer it outgrew, is wiped when dropped: a message may carry a
+    /// secret.
     ///
     /// # Errors
     ///
     /// [`IpcError::FrameTooLarge`] when the payload passes the limit and
     /// [`IpcError::Serialize`] when the message has no JSON form.
-    pub fn to_payload(&self, limits: Limits) -> Result<Vec<u8>, IpcError> {
+    pub fn to_payload(&self, limits: Limits) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         encode(
             &MessageOut {
                 v: PROTOCOL_VERSION,
@@ -220,9 +223,10 @@ fn invalid(error: &serde_json::Error) -> IpcError {
     }
 }
 
-/// A buffer that refuses to grow past the frame limit.
+/// A buffer that refuses to grow past the frame limit, and that wipes
+/// what it held before every move to a larger allocation.
 struct Bounded {
-    buf: Vec<u8>,
+    buf: Zeroizing<Vec<u8>>,
     max: usize,
     reached: Option<usize>,
 }
@@ -234,6 +238,13 @@ impl io::Write for Bounded {
             self.reached = Some(len);
             return Err(io::Error::other("ipc frame limit reached"));
         }
+        if len > self.buf.capacity() {
+            // Growing in place would leave the old allocation unwiped.
+            let capacity = len.max(self.buf.capacity().saturating_mul(2)).min(self.max);
+            let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
+            grown.extend_from_slice(&self.buf);
+            self.buf = grown;
+        }
         self.buf.extend_from_slice(data);
         Ok(data.len())
     }
@@ -243,9 +254,9 @@ impl io::Write for Bounded {
     }
 }
 
-fn encode<S: Serialize>(value: &S, limits: Limits) -> Result<Vec<u8>, IpcError> {
+fn encode<S: Serialize>(value: &S, limits: Limits) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     let mut out = Bounded {
-        buf: Vec::new(),
+        buf: Zeroizing::new(Vec::new()),
         max: limits.max_len(),
         reached: None,
     };
@@ -338,7 +349,7 @@ mod tests {
     fn the_bounded_buffer_has_nothing_to_flush() {
         use std::io::Write as _;
         let mut bounded = Bounded {
-            buf: Vec::new(),
+            buf: Zeroizing::new(Vec::new()),
             max: 4,
             reached: None,
         };
@@ -346,9 +357,30 @@ mod tests {
         bounded.write_all(b"abcd").unwrap();
         bounded.flush().unwrap();
 
-        assert_eq!(bounded.buf, b"abcd");
+        assert_eq!(bounded.buf.as_slice(), b"abcd");
         assert!(bounded.write_all(b"e").is_err());
         assert_eq!(bounded.reached, Some(5));
+    }
+
+    #[test]
+    fn the_bounded_buffer_grows_only_by_moving_to_a_new_allocation() {
+        use std::io::Write as _;
+        let mut bounded = Bounded {
+            buf: Zeroizing::new(Vec::new()),
+            max: 10,
+            reached: None,
+        };
+        let mut seen = Vec::new();
+
+        // Exactly what is needed, then double, then capped at the limit; a
+        // write that still fits keeps the allocation.
+        for data in [&b"abc"[..], b"d", b"ef", b"g", b"hij"] {
+            bounded.write_all(data).unwrap();
+            seen.push(bounded.buf.capacity());
+        }
+
+        assert_eq!(seen, [3, 6, 6, 10, 10]);
+        assert_eq!(bounded.buf.as_slice(), b"abcdefghij");
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,7 +419,7 @@ mod tests {
         .unwrap();
 
         let expected = format!(r#"{{"v":3,"id":"{ID}","body":{{"echo":{{"text":"hi"}}}}}}"#);
-        assert_eq!(String::from_utf8(payload).unwrap(), expected);
+        assert_eq!(String::from_utf8(payload.to_vec()).unwrap(), expected);
     }
 
     #[test]

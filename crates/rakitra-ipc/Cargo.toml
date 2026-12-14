@@ -9,11 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ctutils.workspace = true
 rakitra-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
