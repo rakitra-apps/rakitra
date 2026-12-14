@@ -770,6 +770,7 @@ dependencies = [
 name = "rakitra-core"
 version = "0.1.0"
 dependencies = [
+ "secrecy",
  "serde",
  "thiserror",
  "uuid",

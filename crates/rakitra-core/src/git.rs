@@ -80,7 +80,30 @@ impl GitUrl {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether `other` leads to the same server: the same host and port,
+    /// with no port the same as 443. A token given for one server is never
+    /// sent to another (ADR 0011, amendment 3.5d).
+    #[must_use]
+    pub fn same_origin(&self, other: &Self) -> bool {
+        self.origin() == other.origin()
+    }
+
+    /// The host and port, from the canonical form `parse` wrote.
+    fn origin(&self) -> (&str, u16) {
+        let rest = self.0.get(SCHEME.len()..).unwrap_or_default();
+        let authority = rest
+            .split_once('/')
+            .map_or(rest, |(authority, _)| authority);
+        match authority.split_once(':') {
+            Some((host, port)) => (host, port.parse().unwrap_or(DEFAULT_PORT)),
+            None => (authority, DEFAULT_PORT),
+        }
+    }
 }
+
+/// The port of an `https` URL that names none.
+const DEFAULT_PORT: u16 = 443;
 
 impl AsRef<str> for GitUrl {
     fn as_ref(&self) -> &str {

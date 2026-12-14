@@ -7,7 +7,10 @@
 
 use rakitra_core::failpoint;
 use rakitra_db::{Database, DbError};
-use support::{assert_io, assert_random, assert_sqlite, block_on, keyring, open_failing, with_app};
+use support::{
+    assert_io, assert_random, assert_sqlite, block_on, keyring, open_failing, set_git_token,
+    with_app, with_git_source,
+};
 
 #[cfg(test)]
 mod support {
@@ -107,6 +110,39 @@ mod support {
             ),
             "{error:?}"
         );
+    }
+
+    /// Gives `app` a Git source at git.example.com.
+    pub(crate) async fn with_git_source(database: &rakitra_db::Database, app: rakitra_core::AppId) {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        database
+            .set_git_source(
+                &actor,
+                app,
+                &"https://git.example.com/shop/web.git".parse().unwrap(),
+                &"main".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Sets the token of `app`'s Git source, as `with_git_source` made it.
+    pub(crate) async fn set_git_token(
+        database: &rakitra_db::Database,
+        ring: &rakitra_crypto::Keyring,
+        app: rakitra_core::AppId,
+    ) -> Result<(), rakitra_db::DbError> {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        database
+            .set_git_token(
+                &actor,
+                ring,
+                app,
+                &"https://git.example.com/shop/web.git".parse().unwrap(),
+                &"x-access-token".parse().unwrap(),
+                &"ghp_secret".parse().unwrap(),
+            )
+            .await
     }
 }
 
@@ -285,5 +321,46 @@ fn a_rotation_that_cannot_reseal_changes_nothing() {
         assert_random(&error);
         let one = rakitra_crypto::KeyId::new(1).unwrap();
         assert_eq!(database.env_key_counts().await.unwrap(), [(one, 1)]);
+    });
+}
+
+#[test]
+fn a_git_token_that_cannot_be_sealed_is_not_stored() {
+    let _serial = failpoint::serial();
+    block_on(async {
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let (database, app, ring) = with_app(&parent).await;
+        with_git_source(&database, app).await;
+        let events = database.audit_events(0, 100).await.unwrap().len();
+
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            set_git_token(&database, &ring, app).await.unwrap_err()
+        };
+
+        assert_random(&error);
+        assert_eq!(database.git_token_key_counts().await.unwrap(), []);
+        assert_eq!(database.audit_events(0, 100).await.unwrap().len(), events);
+    });
+}
+
+#[test]
+fn a_git_token_rotation_that_cannot_reseal_changes_nothing() {
+    let _serial = failpoint::serial();
+    block_on(async {
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let (database, app, ring) = with_app(&parent).await;
+        with_git_source(&database, app).await;
+        set_git_token(&database, &ring, app).await.unwrap();
+        let rotated = keyring(&[1, 2]);
+
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            database.rekey_git_tokens(&rotated).await.unwrap_err()
+        };
+
+        assert_random(&error);
+        let one = rakitra_crypto::KeyId::new(1).unwrap();
+        assert_eq!(database.git_token_key_counts().await.unwrap(), [(one, 1)]);
     });
 }

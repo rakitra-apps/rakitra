@@ -103,6 +103,10 @@ pub enum DbError {
         /// The most allowed.
         max: usize,
     },
+    /// A Git token was given for a source URL whose origin is no longer
+    /// the one stored: the source was pointed at another server meanwhile.
+    #[error("the Git source now points to another server")]
+    GitOriginChanged,
     /// A change to a user's own credentials came from a session that, by
     /// the time it was written, was gone or no longer in sudo mode.
     #[error("the session making the change is no longer in sudo mode")]
