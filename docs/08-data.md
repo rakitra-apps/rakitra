@@ -192,6 +192,12 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - `receiving_uploads` (`deployment_id`) berisi upload yang sudah diantrekan tetapi arsipnya belum selesai diterima ([amandemen 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)). Mesin deploy tidak mengambil deployment itu dari antrean.
 - Trigger hanya menerima deployment `upload` yang `queued`, dan menolak perubahan state deployment yang masih tercatat di sini. Barisnya dihapus saat sumbernya lengkap, di transaksi yang menggagalkan upload itu, atau saat `rakitrad` start (semua yang tersisa digagalkan sebagai `interrupted`).
 
+### Sumber Git (migrasi 0010)
+
+- `git_sources` (`app_id`, `url`, `branch`, `created_at`, `updated_at`) menyimpan repo yang di-fetch deploy `git` untuk sebuah app ([amandemen 3.5c](adr/0011-deployments-and-releases.md#amandemen-35c)). Satu app punya paling banyak satu sumber.
+- URL selalu `https://` tanpa user, password, query, atau fragment, jadi tidak pernah membawa token. Token repo privat disimpan terpisah dan tersegel (3.5d).
+- Barisnya dihapus bersama app-nya. Deploy `git` hanya bisa diantrekan selama barisnya ada.
+
 ## Backup
 
 - Backup internal: `VACUUM INTO` terjadwal + opsi upload terenkripsi ke S3-compatible. `Database::backup` hanya menerima path absolut UTF-8, membuat file tujuan baru dengan mode `0600` (file yang sudah ada tidak pernah ditimpa), dan menghapusnya lagi kalau penyalinan gagal. Selama penyalinan, penulisan lain menunggu.

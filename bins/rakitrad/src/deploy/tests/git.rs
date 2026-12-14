@@ -1,0 +1,181 @@
+//! Deploying from Git (ADR 0011, amendment 3.5c): the helper fetches the
+//! app's source as it is now, the fetch becomes the deployment's source,
+//! and the deployment goes on as an upload does.
+
+use super::*;
+
+const URL: &str = "https://git.example.com/shop/web.git";
+
+impl Fixture {
+    /// Gives the app its Git source.
+    async fn git_source(&self, branch: &str) {
+        self.db()
+            .set_git_source(
+                &owner(),
+                self.app.id,
+                &URL.parse().unwrap(),
+                &branch.parse().unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// What the helper's fetch leaves for rakitrad to copy.
+    fn fetched(&self, files: &[(&str, &str)]) {
+        write_files(&self.dir.path().join("cache/web/fetch"), files);
+    }
+
+    /// A Git deployment of a Node app whose fetch and build will succeed.
+    async fn node_git(&self) -> Deployment {
+        self.git_source("main").await;
+        let deployment = self
+            .db()
+            .queue_deployment(&owner(), self.app.id, DeploymentKind::Git, None)
+            .await
+            .unwrap();
+        self.fetched(NODE_APP);
+        self.installed(node());
+        self.built(NODE_APP);
+        deployment
+    }
+
+    fn fetches(&self) -> Vec<String> {
+        self.driver()
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("fetch "))
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_git_deployment_is_fetched_built_and_goes_live() {
+    let f = fixture().await;
+    let deployment = f.node_git().await;
+    // The source is read when it is fetched, not when it was queued.
+    f.git_source("release/2").await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(f.releases(), [release]);
+    assert_eq!(
+        fs::read_to_string(f.release_dir(release).join("package.json")).unwrap(),
+        NODE_APP[0].1
+    );
+    let calls = f.driver().calls();
+    assert_eq!(calls[0], "prepare web");
+    assert_eq!(
+        calls[1],
+        format!("fetch web {} {URL} release/2", deployment.id)
+    );
+    assert!(calls[2..].iter().any(|c| c.starts_with("build ")));
+    // The fetch was copied into the source, which went with the build;
+    // nothing is left aside.
+    assert!(!f.source_dir(&deployment).exists());
+    assert_eq!(f.deployer.layout.partial_sources(&f.app.name).unwrap(), []);
+}
+
+#[tokio::test]
+async fn a_failed_fetch_is_the_builds_fault_and_a_failed_request_the_helpers() {
+    for (call, failure, fetches) in [
+        ("fetch-failed", DeploymentFailure::BuildFailed, 1),
+        ("fetch", DeploymentFailure::HelperFailed, 1),
+        ("prepare", DeploymentFailure::HelperFailed, 0),
+    ] {
+        let f = fixture().await;
+        let deployment = f.node_git().await;
+        f.driver().failing.lock().unwrap().push(call);
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.failure, Some(failure), "{call}");
+        assert_eq!(f.fetches().len(), fetches, "{call}");
+        let calls = f.driver().calls();
+        assert!(!calls.iter().any(|c| c.starts_with("build ")), "{call}");
+        assert!(!f.source_dir(&deployment).exists(), "{call}");
+        assert_eq!(f.releases(), [], "{call}");
+    }
+}
+
+#[tokio::test]
+async fn a_git_deployment_whose_source_went_fails_before_the_helper() {
+    let f = fixture().await;
+    let deployment = f.node_git().await;
+    f.db().delete_git_source(&owner(), f.app.id).await.unwrap();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.driver().calls(), Vec::<String>::new());
+    assert_eq!(f.releases(), []);
+}
+
+#[tokio::test]
+async fn a_fetch_that_cannot_be_copied_leaves_no_source() {
+    // A link out of the repository is not copied.
+    let f = fixture().await;
+    let deployment = f.node_git().await;
+    std::os::unix::fs::symlink("/etc/passwd", f.dir.path().join("cache/web/fetch/passwd")).unwrap();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.fetches().len(), 1);
+    assert!(!f.driver().calls().iter().any(|c| c.starts_with("build ")));
+    assert!(!f.source_dir(&deployment).exists());
+    assert_eq!(f.deployer.layout.partial_sources(&f.app.name).unwrap(), []);
+    assert_eq!(f.releases(), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fetch_waits_while_the_helper_is_busy() {
+    let f = fixture().await;
+    let deployment = f.node_git().await;
+    f.driver()
+        .failing
+        .lock()
+        .unwrap()
+        .extend(["fetch-in-use", "fetch-in-use"]);
+    let started = tokio::time::Instant::now();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let waited = started.elapsed();
+    assert!(
+        waited >= BUILD_SLOT_POLL * 2 && waited < BUILD_SLOT_POLL * 3,
+        "{waited:?}"
+    );
+    assert_eq!(f.fetches().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_helper_busy_for_longer_than_any_build_fails_the_fetch() {
+    let f = fixture().await;
+    let deployment = f.node_git().await;
+    f.driver()
+        .failing
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n("fetch-in-use", 500));
+    let started = tokio::time::Instant::now();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::HelperFailed));
+    let waited = started.elapsed();
+    assert!(waited >= BUILD_ANSWER_TIMEOUT, "{waited:?}");
+    assert!(
+        waited < BUILD_ANSWER_TIMEOUT + BUILD_SLOT_POLL,
+        "{waited:?}"
+    );
+    assert_eq!(f.releases(), []);
+}

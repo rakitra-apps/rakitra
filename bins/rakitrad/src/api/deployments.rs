@@ -101,8 +101,12 @@ pub(super) async fn create(
         return upload(&app, permit, id, request).await;
     }
     let new = body!(request, NewDeploymentRequest);
-    let NewDeploymentRequest::Rollback { release_id } = new;
-    let queued = deployments::rollback(&app.database, permit, id, &release_id).await;
+    let queued = match new {
+        NewDeploymentRequest::Rollback { release_id } => {
+            deployments::rollback(&app.database, permit, id, &release_id).await
+        }
+        NewDeploymentRequest::Git {} => deployments::queue_git(&app.database, permit, id).await,
+    };
     if queued.is_ok() {
         app.deploys.wake();
     }
@@ -202,6 +206,7 @@ fn respond<T: Serialize>(status: StatusCode, body: Result<T, DeployError>) -> Re
             DeployError::ReleaseNotFound => ErrorCode::ReleaseNotFound,
             DeployError::NeverLive => ErrorCode::Conflict,
             DeployError::QueueFull => ErrorCode::DeployQueueFull,
+            DeployError::NoGitSource => ErrorCode::NoGitSource,
             DeployError::Internal(cause) => {
                 error!(
                     error = format!("{cause:#}"),
@@ -337,6 +342,25 @@ mod tests {
         release: &str,
     ) -> crate::server::tests::Answer {
         let body = json!({"kind": "rollback", "release_id": release});
+        f.send("POST", &at(APP_DEPLOYMENTS_PATH, app), auth, Some(&body))
+            .await
+    }
+
+    /// A Git source for `app`, straight in the database.
+    async fn set_git_source(db: &Database, app: AppId) {
+        db.set_git_source(
+            &owner(),
+            app,
+            &"https://example.com/shop/web.git".parse().unwrap(),
+            &"main".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+
+    /// A Git deployment asked of the app `app`.
+    async fn git(f: &Fixture, auth: &[(&str, String)], app: &str) -> crate::server::tests::Answer {
+        let body = json!({"kind": "git"});
         f.send("POST", &at(APP_DEPLOYMENTS_PATH, app), auth, Some(&body))
             .await
     }
@@ -569,6 +593,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_git_deployment_is_queued_for_an_app_with_a_git_source() {
+        let f = fixture().await;
+        let db = &f.app.database;
+        let app = web(db).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let id = app.to_string();
+
+        let without = git(&f, &auth, &id).await;
+        let nowhere = git(&f, &auth, &AppId::generate().to_string()).await;
+        set_git_source(db, app).await;
+        let queued = git(&f, &auth, &id).await;
+        tokio::time::timeout(Duration::from_secs(5), f.woken.notified())
+            .await
+            .unwrap();
+        let extra = f
+            .send(
+                "POST",
+                &at(APP_DEPLOYMENTS_PATH, &id),
+                &auth,
+                Some(&json!({"kind": "git", "branch": "dev"})),
+            )
+            .await;
+
+        assert_error(&without, ErrorCode::NoGitSource);
+        assert_error(&nowhere, ErrorCode::NotFound);
+        assert_error(&extra, ErrorCode::BadRequest);
+        assert_eq!(queued.status, 202, "{}", queued.body);
+        let body = queued.json();
+        assert_eq!(body["kind"], "git");
+        assert_eq!(body["state"], "queued");
+        assert_eq!(body["actor"], "ops");
+        assert_eq!(body["app_id"], id);
+        assert!(body["release_id"].is_null(), "{body}");
+        let waiting = db.deployments(app, None, 10).await.unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].kind, DeploymentKind::Git);
+    }
+
+    #[tokio::test]
     async fn at_most_10_deployments_wait() {
         let f = fixture().await;
         let db = &f.app.database;
@@ -681,6 +745,7 @@ mod tests {
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
         let engine = owner();
+        set_git_source(db, app).await;
         // A git deployment failed while building, an upload while starting,
         // and one more of each kind of failure through the database.
         for (kind, failure) in [

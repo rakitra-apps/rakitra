@@ -1,6 +1,8 @@
-//! Copying a finished build into its release directory (ADR 0012).
+//! Copying a tree the app's user wrote into a directory `rakitrad` owns:
+//! a finished build into its release (ADR 0012), or a fetched repository
+//! into a deployment's source (ADR 0011, amendment 3.5c).
 //!
-//! The build ran as the app's user, so the tree it leaves is the app's to
+//! The build or fetch ran as the app's user, so the tree it leaves is the app's to
 //! shape: it could hold a symlink to `rakitrad`'s database, or a hard link
 //! to a file the app does not own. `rakitrad` copies it into a release it
 //! owns, so that the app cannot change its own release later, and copies
@@ -14,7 +16,7 @@
 //!   release (the rule in the archive module); anything else is refused;
 //! - bytes and entries are bounded.
 //!
-//! Nothing writes the build directory while it is copied: the build unit
+//! Nothing writes the tree while it is copied: the build or fetch unit
 //! has stopped, and the app's own units cannot write there.
 
 use std::fs::{self, File, Permissions};
@@ -42,44 +44,44 @@ pub struct Copied {
     pub bytes: u64,
 }
 
-/// Why a build was not copied. The messages never name a path from the
-/// build.
+/// Why a tree (a build, or a fetched repository) was not copied. The
+/// messages never name a path from the tree; the caller says which it was.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CopyError {
-    /// Reading the build failed.
-    #[error("reading the build failed")]
+    /// Reading the tree failed.
+    #[error("reading the tree failed")]
     Read(#[source] io::Error),
-    /// Writing the release failed, for instance because it already exists.
-    #[error("writing the release failed")]
+    /// Writing the copy failed, for instance because it already exists.
+    #[error("writing the copy failed")]
     Write(#[source] io::Error),
-    /// An entry does not belong to the build's user.
-    #[error("the build has an entry that its user does not own")]
+    /// An entry does not belong to the tree's user.
+    #[error("the tree has an entry that its user does not own")]
     NotOwned,
-    /// A symlink whose target could point outside the release.
-    #[error("a symlink in the build points outside it")]
+    /// A symlink whose target could point outside the copy.
+    #[error("a symlink in the tree points outside it")]
     SymlinkOutside,
     /// An entry of a kind that is never copied.
-    #[error("the build has a {0}, which is never copied")]
+    #[error("the tree has a {0}, which is never copied")]
     Unsupported(&'static str),
     /// A file changed between being looked at and being opened.
-    #[error("the build changed while it was copied")]
+    #[error("the tree changed while it was copied")]
     Changed,
-    /// The build holds more bytes than allowed.
-    #[error("the build holds more than {limit} bytes")]
+    /// The tree holds more bytes than allowed.
+    #[error("the tree holds more than {limit} bytes")]
     TooLarge {
         /// The limit.
         limit: u64,
     },
-    /// The build has more entries than allowed.
-    #[error("the build has more than {limit} entries")]
+    /// The tree has more entries than allowed.
+    #[error("the tree has more than {limit} entries")]
     TooManyEntries {
         /// The limit.
         limit: u64,
     },
 }
 
-/// Copies the build in `from` into the new directory `to`.
+/// Copies the tree in `from` into the new directory `to`.
 ///
 /// # Errors
 ///
@@ -89,7 +91,7 @@ pub enum CopyError {
 pub fn copy_release(from: &Path, to: &Path, limits: &CopyLimits) -> Result<Copied, CopyError> {
     let root = fs::symlink_metadata(from).map_err(CopyError::Read)?;
     if !root.file_type().is_dir() {
-        return Err(CopyError::Unsupported("build that is not a directory"));
+        return Err(CopyError::Unsupported("root that is not a directory"));
     }
     let owner = root.uid();
     new_dir(to).map_err(CopyError::Write)?;

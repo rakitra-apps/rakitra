@@ -1047,6 +1047,13 @@ async fn deployment_events_name_the_app() {
 async fn every_kind_reads_back() {
     let f = fixture().await;
     let release = live_release(&f.db, f.app.id).await;
+    let (url, branch) = (
+        "https://git.example.com/shop/web".parse().unwrap(),
+        "main".parse().unwrap(),
+    );
+    f.db.set_git_source(&owner(), f.app.id, &url, &branch)
+        .await
+        .unwrap();
     let cases = [
         (DeploymentKind::Rollback, Some(release.id)),
         (DeploymentKind::Upload, None),
