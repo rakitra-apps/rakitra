@@ -11,11 +11,15 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use rakitra_core::{AppName, DeploymentId};
+use rakitra_core::{AppName, DeploymentId, GitBranch, GitUrl};
 use serde::{Deserialize, Serialize};
 
 /// How long a whole build may run: every step together (ADR 0012).
 pub const BUILD_TIME_LIMIT: Duration = Duration::from_mins(30);
+
+/// How long fetching a Git repository may run, the clone and the helper's
+/// checks of its size together (ADR 0011, amendment 3.5b).
+pub const FETCH_TIME_LIMIT: Duration = Duration::from_mins(10);
 
 /// The most steps one build has.
 pub const MAX_BUILD_STEPS: usize = 8;
@@ -35,6 +39,23 @@ pub struct BuildSpec {
     pub toolchain: ToolchainDir,
     /// The steps, in order: at least one, at most [`MAX_BUILD_STEPS`].
     pub steps: BuildSteps,
+}
+
+/// Which repository to fetch, and for whom (ADR 0011, amendment 3.5b).
+///
+/// The helper clones the branch's last commit into the app's build cache, as
+/// the app's user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FetchSpec {
+    /// The app, whose user runs the clone.
+    pub app: AppName,
+    /// The deployment the source is fetched for, which names it in the log.
+    pub deployment: DeploymentId,
+    /// The repository: `https` only, without credentials.
+    pub url: GitUrl,
+    /// The branch whose last commit is fetched.
+    pub branch: GitBranch,
 }
 
 /// One step of a build. The helper fixes its command line.
