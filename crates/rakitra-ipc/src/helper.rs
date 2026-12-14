@@ -440,6 +440,7 @@ mod tests {
             deployment: RELEASE.parse().unwrap(),
             url: "https://example.com/team/web.git".parse().unwrap(),
             branch: "main".parse().unwrap(),
+            auth: None,
         }
     }
 
@@ -447,7 +448,7 @@ mod tests {
     fn a_fetch_spec_refuses_what_its_types_refuse() {
         let json = |url: &str, branch: &str| {
             format!(
-                r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"{url}","branch":"{branch}"}}}}}}"#
+                r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"{url}","branch":"{branch}","auth":null}}}}}}"#
             )
         };
         let good = json("https://example.com/team/web.git", "main");
@@ -546,7 +547,7 @@ mod tests {
             (
                 HelperRequest::FetchGit { spec: fetch_spec() },
                 format!(
-                    r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"https://example.com/team/web.git","branch":"main"}}}}}}"#
+                    r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"https://example.com/team/web.git","branch":"main","auth":null}}}}}}"#
                 ),
             ),
         ];

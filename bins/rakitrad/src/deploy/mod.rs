@@ -471,6 +471,7 @@ impl Deployer {
             deployment,
             url: source.url,
             branch: source.branch,
+            auth: None,
         };
         self.driver
             .prepare_app(&app.name)

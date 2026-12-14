@@ -28,6 +28,7 @@ fn spec() -> FetchSpec {
         deployment: DEPLOYMENT.parse().unwrap(),
         url: URL.parse().unwrap(),
         branch: "release/1.2".parse().unwrap(),
+        auth: None,
     }
 }
 

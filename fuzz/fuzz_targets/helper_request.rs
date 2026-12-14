@@ -27,8 +27,13 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::Service { .. }
         | HelperRequest::InstallEnvFile { .. }
         | HelperRequest::RemoveAppData { .. }
-        | HelperRequest::RunBuild { .. }
-        | HelperRequest::FetchGit { .. } => {}
+        | HelperRequest::RunBuild { .. } => {}
+        HelperRequest::FetchGit { spec } => {
+            if spec.auth.is_some() {
+                // The token is in the JSON, never in what may be logged.
+                assert!(format!("{request:?}").contains("GitToken(..)"));
+            }
+        }
     }
     let payload = request
         .to_payload(helper_limits())
