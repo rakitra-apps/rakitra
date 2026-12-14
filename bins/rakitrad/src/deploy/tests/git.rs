@@ -157,7 +157,7 @@ async fn a_fetch_waits_while_the_helper_is_busy() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_helper_busy_for_longer_than_any_fetch_fails_the_deployment() {
+async fn a_helper_busy_for_longer_than_any_build_fails_the_fetch() {
     let f = fixture().await;
     let deployment = f.node_git().await;
     f.driver()
@@ -172,9 +172,9 @@ async fn a_helper_busy_for_longer_than_any_fetch_fails_the_deployment() {
     let stored = f.stored(&deployment).await;
     assert_eq!(stored.failure, Some(DeploymentFailure::HelperFailed));
     let waited = started.elapsed();
-    assert!(waited >= FETCH_ANSWER_TIMEOUT, "{waited:?}");
+    assert!(waited >= BUILD_ANSWER_TIMEOUT, "{waited:?}");
     assert!(
-        waited < FETCH_ANSWER_TIMEOUT + BUILD_SLOT_POLL,
+        waited < BUILD_ANSWER_TIMEOUT + BUILD_SLOT_POLL,
         "{waited:?}"
     );
     assert_eq!(f.releases(), []);

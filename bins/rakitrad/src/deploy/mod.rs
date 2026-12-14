@@ -19,8 +19,7 @@ use rakitra_db::{
     Failed, InstanceRole, StartCommand, StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
-    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FETCH_ANSWER_TIMEOUT, FetchSpec, HelperFailure,
-    Program, UnitSpec,
+    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, HelperFailure, Program, UnitSpec,
 };
 use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
 use tokio::sync::{Notify, Semaphore};
@@ -478,7 +477,9 @@ impl Deployer {
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         info!(app = %app.name, %deployment, "fetching the repository");
-        self.when_free(&app.name, FETCH_ANSWER_TIMEOUT, || {
+        // The helper's one slot may be held by a build of any app, the
+        // longest work it does: a fetch waits as long as a build would.
+        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || {
             self.driver.fetch_git(&spec)
         })
         .await

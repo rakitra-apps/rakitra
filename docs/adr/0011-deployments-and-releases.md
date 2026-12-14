@@ -220,8 +220,10 @@ Sumber Git per app dan deploy `git` (langkah 3.5, keputusan owner 2026-12-13). T
 - **Sumber dibaca saat fetch, bukan saat antre.** Deploy `git` membangun sumber yang terpasang ketika gilirannya tiba. Sumber yang diganti selama deploy menunggu dipakai versi barunya. Sumber yang dihapus membuat deploy gagal dengan `build_failed`.
 - **Tahap fetch** di mesin deploy, untuk deployment `git` yang mulai `building`:
   1. `prepare_app`.
-  2. `fetch_git` ke helper. Seperti build, jawaban `in_use` dicoba lagi setiap 15 detik, sampai batas jawaban fetch (10 menit + 150 detik). `fetch_failed` menjadi `build_failed`, karena isi repo, branch, atau jaringanlah yang gagal. Kegagalan helper lain menjadi `helper_failed`.
+  2. `fetch_git` ke helper. Seperti build, jawaban `in_use` dicoba lagi setiap 15 detik, sampai batas jawaban build (30 menit + 150 detik), karena slot helper yang satu itu bisa sedang dipegang build app lain. `fetch_failed` menjadi `build_failed`, karena isi repo, branch, atau jaringanlah yang gagal. Kegagalan helper lain menjadi `helper_failed`.
   3. `rakitrad` menyalin `/var/cache/rakitra-build/<app>/fetch` ke `sources/.<deployment-id>.part` dengan aturan salinan hasil build: semua entri milik pemilik `fetch/` (`rk-<app>`), symlink hanya bila tetap di dalam, paling banyak 1 GiB dan 200 000 entri.
   4. Salinan dipindah ke `sources/<deployment-id>` dengan satu `rename`. Salinan yang gagal dihapus dan deploy gagal dengan `build_failed`.
+
+  `fetch/` tidak dihapus setelah disalin. Isinya tetap di cache build app itu (paling besar 1 GiB) sampai fetch berikutnya menggantinya, atau sampai app dihapus. Biaya disk ini diterima, sama seperti direktori build yang juga tetap di cache.
 
   Setelah itu deploy berjalan sama seperti upload: deteksi, build, rilis, dan sumber dihapus apa pun hasilnya. `.part` yang tertinggal karena proses berhenti dihapus pemulihan sumber, karena deployment-nya tidak lagi `queued`.

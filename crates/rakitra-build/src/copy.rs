@@ -42,37 +42,37 @@ pub struct Copied {
     pub bytes: u64,
 }
 
-/// Why a build was not copied. The messages never name a path from the
-/// build.
+/// Why a tree (a build, or a fetched repository) was not copied. The
+/// messages never name a path from the tree; the caller says which it was.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CopyError {
     /// Reading the build failed.
-    #[error("reading the build failed")]
+    #[error("reading the tree failed")]
     Read(#[source] io::Error),
     /// Writing the release failed, for instance because it already exists.
-    #[error("writing the release failed")]
+    #[error("writing the copy failed")]
     Write(#[source] io::Error),
     /// An entry does not belong to the build's user.
-    #[error("the build has an entry that its user does not own")]
+    #[error("the tree has an entry that its user does not own")]
     NotOwned,
     /// A symlink whose target could point outside the release.
-    #[error("a symlink in the build points outside it")]
+    #[error("a symlink in the tree points outside it")]
     SymlinkOutside,
     /// An entry of a kind that is never copied.
-    #[error("the build has a {0}, which is never copied")]
+    #[error("the tree has a {0}, which is never copied")]
     Unsupported(&'static str),
     /// A file changed between being looked at and being opened.
-    #[error("the build changed while it was copied")]
+    #[error("the tree changed while it was copied")]
     Changed,
     /// The build holds more bytes than allowed.
-    #[error("the build holds more than {limit} bytes")]
+    #[error("the tree holds more than {limit} bytes")]
     TooLarge {
         /// The limit.
         limit: u64,
     },
     /// The build has more entries than allowed.
-    #[error("the build has more than {limit} entries")]
+    #[error("the tree has more than {limit} entries")]
     TooManyEntries {
         /// The limit.
         limit: u64,
