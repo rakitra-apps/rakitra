@@ -314,3 +314,28 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn urls_have_the_same_origin_when_host_and_port_match() {
+    let same = [
+        ("https://example.com/a", "https://example.com/b/c.git"),
+        ("https://Example.COM/a", "https://example.com/a"),
+        ("https://example.com/a", "https://example.com:443/a"),
+        ("https://example.com:8443/a", "https://example.com:8443/b"),
+    ];
+    for (one, two) in same {
+        assert!(url(one).unwrap().same_origin(&url(two).unwrap()), "{one} {two}");
+        assert!(url(two).unwrap().same_origin(&url(one).unwrap()), "{two} {one}");
+    }
+    let other = [
+        ("https://example.com/a", "https://example.org/a"),
+        ("https://example.com/a", "https://git.example.com/a"),
+        ("https://example.com/a", "https://example.com:8443/a"),
+        ("https://example.com:8443/a", "https://example.com:8444/a"),
+        ("https://example.com:443/a", "https://example.com:4430/a"),
+    ];
+    for (one, two) in other {
+        assert!(!url(one).unwrap().same_origin(&url(two).unwrap()), "{one} {two}");
+        assert!(!url(two).unwrap().same_origin(&url(one).unwrap()), "{two} {one}");
+    }
+}
