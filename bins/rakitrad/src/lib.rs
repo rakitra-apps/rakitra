@@ -333,6 +333,7 @@ async fn serve(
         .context("registering the main server")?;
     let deployer = Arc::new(deploy::Deployer::new(
         database.clone(),
+        Arc::clone(&keys.keyring),
         deploy::Driver::Native(NativeDriver::default()),
         config.layout.clone(),
     )?);

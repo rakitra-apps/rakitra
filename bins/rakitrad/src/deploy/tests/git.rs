@@ -2,6 +2,8 @@
 //! app's source as it is now, the fetch becomes the deployment's source,
 //! and the deployment goes on as an upload does.
 
+use rakitra_core::GitUsername;
+
 use super::*;
 
 const URL: &str = "https://git.example.com/shop/web.git";
@@ -15,6 +17,22 @@ impl Fixture {
                 self.app.id,
                 &URL.parse().unwrap(),
                 &branch.parse().unwrap(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Gives the app's source a token, sealed with `keyring`.
+    async fn git_token(&self, keyring: &Keyring, username: Option<&str>, token: &str) {
+        let username = username.map_or_else(GitUsername::default, |u| u.parse().unwrap());
+        self.db()
+            .set_git_token(
+                &owner(),
+                keyring,
+                self.app.id,
+                &URL.parse().unwrap(),
+                &username,
+                &token.parse().unwrap(),
             )
             .await
             .unwrap();
@@ -177,5 +195,53 @@ async fn a_helper_busy_for_longer_than_any_build_fails_the_fetch() {
         waited < BUILD_ANSWER_TIMEOUT + BUILD_SLOT_POLL,
         "{waited:?}"
     );
+    assert_eq!(f.releases(), []);
+}
+
+#[tokio::test]
+async fn a_private_repository_is_fetched_with_its_token() {
+    for (username, shown) in [(None, "x-access-token"), (Some("deploy-bot"), "deploy-bot")] {
+        let f = fixture().await;
+        let deployment = f.node_git().await;
+        f.git_token(&f.deployer.keyring, username, "ghp_s3cret")
+            .await;
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+        assert_eq!(
+            f.fetches(),
+            [format!(
+                "fetch web {} {URL} main as {shown}:ghp_s3cret",
+                deployment.id
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_no_key_here_opens_fails_the_build_before_the_helper() {
+    let f = fixture().await;
+    let deployment = f.node_git().await;
+    // Sealed under a key this server does not hold.
+    f.git_token(&test_keyring(2), None, "ghp_s3cret").await;
+
+    // What the log says: how to mend it, never the token.
+    let (failure, detail) = f
+        .deployer
+        .fetch_source(&f.app, deployment.id)
+        .await
+        .unwrap_err();
+    assert_eq!(failure, DeploymentFailure::BuildFailed);
+    assert_eq!(
+        detail,
+        "opening the repository's token: no key here opens it; set the token again"
+    );
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.driver().calls(), Vec::<String>::new());
     assert_eq!(f.releases(), []);
 }
