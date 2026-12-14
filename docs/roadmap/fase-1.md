@@ -105,7 +105,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **3.5a**: upload `.tar.gz` lewat `POST /v1/apps/{id}/deployments` (`application/gzip`, paling besar 512 MiB, isi 2 GiB / 200 000 entri, 2 upload bersamaan, 15 menit); diantrekan sebelum dibaca (tabel `receiving_uploads`, migrasi `0009`); kode error `archive_invalid` ([amandemen 3.5a](../adr/0011-deployments-and-releases.md#amandemen-35a)).
   - **3.5b**: request helper `fetch_git`: `git clone --depth=1` sebagai `rk-<app>` lewat `systemd-run` (https saja, tanpa hook, submodule, atau LFS; 512 MB, 10 menit, 1 GiB / 200 000 entri); tipe `GitUrl` dan `GitBranch` ([amandemen 3.5b](../adr/0011-deployments-and-releases.md#amandemen-35b)).
   - **3.5c**: sumber Git per app di database dan API, deploy `git` yang mengambil repo lalu membangunnya.
-  - **3.5d**: token HTTPS repo privat, tersegel dengan key HKDF sendiri (amandemen ADR 0008).
+  - **3.5d**: token HTTPS repo privat, tersegel dengan key HKDF sendiri ([amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-35d)), sampai ke git lewat `EnvironmentFile=` root `0600` di tmpfs, bukan property unit; `PUT`/`DELETE /v1/apps/{id}/git/token`, token dihapus bila host URL berubah ([amandemen 3.5d](../adr/0011-deployments-and-releases.md#amandemen-35d)).
 - [ ] **3.6** 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang.
 - [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `0600` milik user app; log app dari journald, bisa di-stream (SSE).
 

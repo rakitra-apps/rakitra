@@ -12,6 +12,7 @@ mod domain;
 mod env;
 pub mod failpoint;
 mod git;
+mod git_auth;
 mod host;
 mod id;
 mod name;
@@ -25,6 +26,10 @@ pub use domain::{DomainHost, ParseDomainHostError};
 pub use env::{EnvVarName, ParseEnvVarNameError};
 pub use git::{
     GitBranch, GitUrl, MAX_GIT_BRANCH_LEN, MAX_GIT_URL_LEN, ParseGitBranchError, ParseGitUrlError,
+};
+pub use git_auth::{
+    DEFAULT_GIT_USERNAME, GitToken, GitUsername, MAX_GIT_TOKEN_LEN, MAX_GIT_USERNAME_LEN,
+    ParseGitTokenError, ParseGitUsernameError,
 };
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{

@@ -36,7 +36,7 @@ Akses SQLite lewat crate `rakitra-db` yang memakai `rusqlite` dengan SQLite di-b
 | Identitas | `users`, `credentials` (password/passkey/totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
 | Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
 | Jaringan | `domains`, `certificates`, `dns_providers` |
-| Konfigurasi | `env_vars` (terenkripsi), `settings` (bukan untuk secret: disimpan sebagai teks biasa) |
+| Konfigurasi | `env_vars` (terenkripsi), `git_sources`, `git_tokens` (terenkripsi), `settings` (bukan untuk secret: disimpan sebagai teks biasa) |
 | Infrastruktur | `servers`, `backups` |
 | Jejak | `audit_log` (append-only) |
 
@@ -195,8 +195,21 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 ### Sumber Git (migrasi 0010)
 
 - `git_sources` (`app_id`, `url`, `branch`, `created_at`, `updated_at`) menyimpan repo yang di-fetch deploy `git` untuk sebuah app ([amandemen 3.5c](adr/0011-deployments-and-releases.md#amandemen-35c)). Satu app punya paling banyak satu sumber.
-- URL selalu `https://` tanpa user, password, query, atau fragment, jadi tidak pernah membawa token. Token repo privat disimpan terpisah dan tersegel (3.5d).
+- URL selalu `https://` tanpa user, password, query, atau fragment, jadi tidak pernah membawa token. Token repo privat disimpan terpisah dan tersegel (migrasi 0011, di bawah).
 - Barisnya dihapus bersama app-nya. Deploy `git` hanya bisa diantrekan selama barisnya ada.
+
+### Token Git (migrasi 0011)
+
+- `git_tokens` (`app_id`, `username`, `sealed`, `key_id`, `created_at`, `updated_at`) menyimpan token HTTPS untuk repo privat ([amandemen 3.5d](adr/0011-deployments-and-releases.md#amandemen-35d)). Satu sumber Git punya paling banyak satu token. `app_id` merujuk ke `git_sources` dengan `RESTRICT`.
+- Token hanya disimpan tersegel dengan key `rakitra git-token v1`, dengan id app di AAD ([ADR 0008, amandemen 3.5d](adr/0008-secret-encryption.md#amandemen-35d)). Token yang dipindah ke baris app lain tidak bisa dibuka. CHECK menahan bentuknya: 46–1069 byte, diawali `0x01`, dan `key_id` sama dengan key id di header. `username` tidak rahasia dan disimpan apa adanya, dengan aturan `GitUsername`.
+- Operasi:
+  - `set_git_token` membuat atau mengganti token. Untuk app tanpa sumber Git, hasilnya `NotFound` (`git source`). Pemanggil menyebut URL yang token-nya diberikan untuknya. Bila sumber yang tersimpan sudah menunjuk ke origin lain, hasilnya `GitOriginChanged`, dan bila URL tersimpan tidak lagi bisa dibaca, hasilnya `Corrupt`. Dalam kedua kasus tidak ada yang ditulis.
+  - `delete_git_token` menghapus token, atau `NotFound` (`git token`) bila tidak ada.
+  - `git_source` menyebut `token_username` (`None` tanpa token), tanpa pernah membaca isi token.
+  - `git_fetch` membaca sumber dan token dalam satu snapshot, lalu membuka token untuk fetch. Token yang tidak bisa dibuka menghasilkan `Crypto`.
+- Audit mencatat `git_source.token_set` dan `git_source.token_delete` dengan target `app (id)`, tanpa token.
+- `set_git_source` yang mengganti origin URL (hostname atau port, dengan port 443 sama dengan tanpa port) menghapus token di transaksi yang sama dan mencatat `git_source.token_delete` sebelum `git_source.set`. URL tersimpan yang tidak lagi bisa dibaca dianggap origin lain. Menghapus sumber Git atau app-nya ikut menghapus token, tanpa entri audit terpisah.
+- Rotasi key mencakup token Git. `git_token_key_counts`, `git_token_keys_that_fail`, dan `rekey_git_tokens` bekerja seperti versi TOTP-nya: batch berisi 100 baris dengan cursor, entri audit `git_source.token.rekey` (misalnya `2 Git tokens to key 2`), dan baris yang tidak bisa dibuka dilewati. `updated_at` tidak berubah oleh rotasi.
 
 ## Backup
 

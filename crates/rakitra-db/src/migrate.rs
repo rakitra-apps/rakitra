@@ -21,7 +21,7 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -64,6 +64,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 10,
         sql: include_str!("../migrations/0010_git_sources.sql"),
+    },
+    Migration {
+        version: 11,
+        sql: include_str!("../migrations/0011_git_tokens.sql"),
     },
 ];
 
@@ -201,6 +205,7 @@ mod tests {
                 "env_vars",
                 "environments",
                 "git_sources",
+                "git_tokens",
                 "instances",
                 "projects",
                 "receiving_uploads",
