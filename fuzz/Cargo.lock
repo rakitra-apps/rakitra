@@ -845,6 +845,7 @@ dependencies = [
 name = "rakitra-ipc"
 version = "0.1.0"
 dependencies = [
+ "ctutils",
  "rakitra-core",
  "serde",
  "serde_json",

@@ -11,6 +11,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
+use ctutils::CtEq as _;
 use rakitra_core::{AppName, DeploymentId, GitBranch, GitToken, GitUrl, GitUsername};
 use serde::{Deserialize, Serialize};
 
@@ -80,10 +81,14 @@ pub struct GitAuth {
 }
 
 impl PartialEq for GitAuth {
-    /// Compares the tokens too, in time that depends on them: no request is
-    /// ever compared with one an attacker chose.
+    /// Compares the tokens too, in time that depends only on their lengths.
     fn eq(&self, other: &Self) -> bool {
-        self.username == other.username && self.token.expose_secret() == other.token.expose_secret()
+        let tokens = self
+            .token
+            .expose_secret()
+            .as_bytes()
+            .ct_eq(other.token.expose_secret().as_bytes());
+        self.username == other.username && tokens.to_bool()
     }
 }
 
