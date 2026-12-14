@@ -908,3 +908,100 @@ async fn rotation_never_overwrites_a_token_set_in_between() {
             .unwrap();
     assert_eq!(auth.unwrap().token.expose_secret(), "new");
 }
+
+// --- Refused writes ----------------------------------------------------------
+
+/// What a refused change must leave as it was: the sources, the tokens and
+/// the audit log.
+async fn state(db: &Database) -> (Vec<(String, String)>, Vec<(String, i64, Vec<u8>)>, i64) {
+    let sources = db
+        .read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT url, branch FROM git_sources ORDER BY app_id")?;
+            let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    let tokens = db
+        .read(|conn| {
+            let mut statement =
+                conn.prepare("SELECT username, key_id, sealed FROM git_tokens ORDER BY app_id")?;
+            let rows =
+                statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    (
+        sources,
+        tokens,
+        count(db, "SELECT count(*) FROM audit_log").await,
+    )
+}
+
+/// Runs change number `change` on the fixture.
+async fn change(f: &Fixture, change: usize) -> Result<(), DbError> {
+    let actor = owner();
+    match change {
+        // A new origin, which drops the token.
+        0 => {
+            f.db.set_git_source(
+                &actor,
+                f.app.id,
+                &url("https://other.example.com/x.git"),
+                &branch("main"),
+            )
+            .await
+            .map(drop)
+        }
+        1 => set(f, &ring(&[1]), "x-token-auth", "replaced").await,
+        2 => f.db.delete_git_token(&actor, f.app.id).await,
+        3 => f.db.delete_git_source(&actor, f.app.id).await,
+        _ => f.db.rekey_git_tokens(&ring(&[1, 2])).await.map(drop),
+    }
+}
+
+#[tokio::test]
+async fn a_change_the_database_refuses_leaves_the_source_the_token_and_the_log() {
+    // Stands in for any failure of a write: a full disk, an I/O error, a
+    // constraint added later.
+    let mut refusals = vec![("audit_log", "INSERT")];
+    for table in ["git_sources", "git_tokens"] {
+        for event in ["INSERT", "UPDATE", "DELETE"] {
+            refusals.push((table, event));
+        }
+    }
+    let mut refused = [false; 5];
+    for (table, event) in refusals {
+        for (index, was_refused) in refused.iter_mut().enumerate() {
+            let f = fixture().await;
+            set(&f, &ring(&[1]), "x-access-token", "ghp_secret")
+                .await
+                .unwrap();
+            raw(
+                &f.db,
+                format!(
+                    "CREATE TEMP TRIGGER refuse BEFORE {event} ON main.{table} \
+                     BEGIN SELECT RAISE(ABORT, 'refused'); END"
+                ),
+            )
+            .await
+            .unwrap();
+            let before = state(&f.db).await;
+
+            let result = change(&f, index).await;
+
+            if let Err(error) = result {
+                assert!(
+                    matches!(error, DbError::Sqlite(_)),
+                    "{table} {event} {index}: {error:?}"
+                );
+                assert_eq!(state(&f.db).await, before, "{table} {event} {index}");
+                *was_refused = true;
+            }
+        }
+    }
+    // Every change writes, so every one was refused by some trigger.
+    assert_eq!(refused, [true; 5]);
+}
