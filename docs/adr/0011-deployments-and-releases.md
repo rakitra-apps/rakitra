@@ -109,7 +109,7 @@ queued → building → starting → switching → live
 | `POST /v1/apps/{id}/deployments` | body `{"kind": "rollback", "release_id": …}`. Jawabannya `202` dengan deployment `queued`, dan deploy berjalan di latar belakang, setelah deploy lain untuk app itu selesai (B2). | sesi; `409 deploy_queue_full` bila sudah ada 10 yang menunggu |
 
 - Kode error baru: `deploy_queue_full` (409) dan `release_not_found` (404, untuk rilis milik app lain atau yang sudah dihapus).
-- `kind` lain (`upload`, `git`) ditambahkan di 3.5 pada endpoint yang sama ([amandemen 3.5a](#amandemen-35a)).
+- `kind` lain (`upload`, `git`) ditambahkan di 3.5 pada endpoint yang sama ([amandemen 3.5a](#amandemen-35a), [amandemen 3.5c](#amandemen-35c)).
 - Setiap perubahan dicatat di log audit: `deployment.create`, `deployment.live`, `deployment.fail`, `release.prune`.
 
 ## Konsekuensi
@@ -188,7 +188,7 @@ Upload artefak sebagai sumber deploy (langkah 3.5, keputusan owner 2026-12-13):
 
 ## Amandemen 3.5b
 
-Mengambil repo Git lewat helper (langkah 3.5, keputusan owner 2026-12-13). Bagian ini mencakup tipe dan request helper. Database, API, dan mesin deploy menyusul di 3.5c, dan token repo privat di 3.5d.
+Mengambil repo Git lewat helper (langkah 3.5, keputusan owner 2026-12-13). Bagian ini mencakup tipe dan request helper. Database, API, dan mesin deploy menyusul di [3.5c](#amandemen-35c), dan token repo privat di 3.5d.
 
 - **URL repo** (`GitUrl` di `rakitra-core`) hanya `https://<hostname>[:<port>]/<path>`. Hostname mengikuti aturan domain app: minimal dua label dan bukan alamat IP, jadi `localhost` dan `127.0.0.1` ditolak. Path terdiri dari 1–32 segmen berisi huruf, angka, dan `._~+@-`, tanpa segmen kosong, `.`, atau `..`. Panjang seluruh URL paling banyak 512 karakter. Userinfo, query, fragment, dan percent-encoding ditolak, sehingga token tidak pernah tersimpan di URL dan `%` atau `$` tidak pernah sampai ke `systemd-run`. Hostname disimpan dalam huruf kecil. Server Git di jaringan lokal dengan nama DNS tetap boleh dipakai: pemilihan URL adalah hak pemanggil yang boleh deploy.
 - **Branch** (`GitBranch`) berisi 1–255 karakter huruf, angka, dan `._/+-`, mengikuti `git check-ref-format`: tidak diawali `-`, `.`, atau `/`, tanpa `..` atau `//`, tanpa segmen yang diawali `.` atau diakhiri `.lock`, tidak diakhiri `/` atau `.`, dan bukan `HEAD`.
@@ -199,3 +199,29 @@ Mengambil repo Git lewat helper (langkah 3.5, keputusan owner 2026-12-13). Bagia
 - **Slot build** yang sama dipegang selama fetch, sehingga fetch tidak pernah berbarengan dengan build atau penghapusan data app. Seperti build, helper memastikan direktori app, menghentikan unit build yang tertinggal, lalu menghapus `fetch/` lama sebelum clone: direktori dengan `remove_dir_all`, entri lain (file atau symlink yang mungkin ditinggalkan build app) dihapus entrinya saja, tanpa mengikuti symlink. Setelah clone berhasil, `fetch/.git` dihapus dengan `remove_dir_all`. `fetch/` atau `fetch/.git` yang tidak ada atau bukan direktori (termasuk symlink) dijawab `fetch_failed`. Setelah unit selesai tidak ada proses user app yang bisa menulis ke cache, jadi pemeriksaan ini tidak berlomba dengan clone.
 - **Batas 10 menit** mencakup penghentian unit yang tertinggal, penghapusan `fetch/` lama, clone, dan penghapusan `.git`. Clone yang dihentikan systemd karena `RuntimeMaxSec`, atau waktu yang habis saat menghapus atau memeriksa file, dijawab `fetch_failed`. `systemd-run` atau `systemctl stop` yang tidak selesai dalam batasnya sendiri adalah masalah host dan dijawab `timed_out`. Pekerjaan file tidak bisa dipotong di tengah, jadi saat waktu habis helper menyuruhnya berhenti dan menunggunya paling lama 60 detik lagi, sehingga jawaban tetap datang sebelum `rakitrad` berhenti menunggu. Penghitungan berhenti di entri berikutnya. Penghapusan yang melewati 60 detik itu berjalan terus lewat direktori yang sudah dibukanya, jadi isi `fetch/` milik fetch berikutnya tidak tersentuh. Langkah terakhirnya menghapus `fetch` lewat path; paling buruk `fetch/` baru yang masih kosong ikut terhapus, dan clone itu gagal dengan `fetch_failed`. Penghitungan yang masih berjalan saat clone selesai juga disuruh berhenti di entri berikutnya. Bila pekerjaan yang terlambat itu sempat menemukan kegagalan, kegagalan itulah yang dijawab.
 - **Log**: detail kegagalan di log helper menyebut id deployment, URL, dan branch. URL tidak pernah berisi kredensial. Bila menghentikan unit gagal setelah batas ukuran terlewati, alasan ukuran tetap dijawab dan kegagalan penghentian ditambahkan ke detail.
+
+## Amandemen 3.5c
+
+Sumber Git per app dan deploy `git` (langkah 3.5, keputusan owner 2026-12-13). Token repo privat menyusul di 3.5d.
+
+- **Data (migrasi `0010`)**: tabel `git_sources` dengan kolom `app_id` (primary key, `RESTRICT` ke `apps`), `url`, `branch`, `created_at`, dan `updated_at`. Satu app punya paling banyak satu sumber Git. URL dan branch divalidasi di Rust sebagai `GitUrl` dan `GitBranch` ([amandemen 3.5b](#amandemen-35b)). Skema menjaga panjang dan awalan `https://`. Baris yang tidak lolos parse saat dibaca dilaporkan `Corrupt`. Sumber Git ikut dihapus bersama app-nya di transaksi `app.delete`, karena tidak ada yang berjalan di server untuknya.
+- **API**:
+
+  | Endpoint | Isi | Otorisasi |
+  |---|---|---|
+  | `GET /v1/apps/{id}/git` | sumber Git app; `404 not_found` bila belum ada | baca |
+  | `PUT /v1/apps/{id}/git` | body `{"url": …, "branch": …}`, membuat atau mengganti sumber; jawaban `200` | ubah |
+  | `DELETE /v1/apps/{id}/git` | menghapus sumber; `204` | ubah |
+  | `POST /v1/apps/{id}/deployments` | body `{"kind": "git"}`; jawaban `202` dengan deployment `queued` | ubah |
+
+  - URL atau branch yang melanggar aturan dijawab `422 git_source_invalid`.
+  - Deploy `git` untuk app tanpa sumber Git dijawab `409 no_git_source`. Pemeriksaan ini satu transaksi dengan antrean.
+  - Perubahan dicatat di audit sebagai `git_source.set` dan `git_source.delete`, dengan target nama app.
+- **Sumber dibaca saat fetch, bukan saat antre.** Deploy `git` membangun sumber yang terpasang ketika gilirannya tiba. Sumber yang diganti selama deploy menunggu dipakai versi barunya. Sumber yang dihapus membuat deploy gagal dengan `build_failed`.
+- **Tahap fetch** di mesin deploy, untuk deployment `git` yang mulai `building`:
+  1. `prepare_app`.
+  2. `fetch_git` ke helper. Seperti build, jawaban `in_use` dicoba lagi setiap 15 detik, sampai batas jawaban fetch (10 menit + 150 detik). `fetch_failed` menjadi `build_failed`, karena isi repo, branch, atau jaringanlah yang gagal. Kegagalan helper lain menjadi `helper_failed`.
+  3. `rakitrad` menyalin `/var/cache/rakitra-build/<app>/fetch` ke `sources/.<deployment-id>.part` dengan aturan salinan hasil build: semua entri milik pemilik `fetch/` (`rk-<app>`), symlink hanya bila tetap di dalam, paling banyak 1 GiB dan 200 000 entri.
+  4. Salinan dipindah ke `sources/<deployment-id>` dengan satu `rename`. Salinan yang gagal dihapus dan deploy gagal dengan `build_failed`.
+
+  Setelah itu deploy berjalan sama seperti upload: deteksi, build, rilis, dan sumber dihapus apa pun hasilnya. `.part` yang tertinggal karena proses berhenti dihapus pemulihan sumber, karena deployment-nya tidak lagi `queued`.

@@ -16,6 +16,7 @@ use rakitra_core::{AppId, AppPort, CommandArg, DeploymentId, ReleaseId, ReleaseP
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::database::now_unix_ms;
+use crate::git::find_git_source;
 use crate::model::Actor;
 use crate::repository::{change, find, one, rows};
 use crate::workload::{self, parse, target};
@@ -573,11 +574,12 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown app or a release that is not
-    /// the app's, [`DbError::Invalid`] for a rollback without a release or
-    /// to one that was never live, or another kind with a release,
-    /// [`DbError::Full`] when 10 deployments already wait, and the errors
-    /// of writing.
+    /// [`DbError::NotFound`] for an unknown app, a release that is not the
+    /// app's, or a `git` deployment of an app without a Git source
+    /// (`what` is `"git source"`), [`DbError::Invalid`] for a rollback
+    /// without a release or to one that was never live, or another kind
+    /// with a release, [`DbError::Full`] when 10 deployments already wait,
+    /// and the errors of writing.
     pub async fn queue_deployment(
         &self,
         actor: &Actor,
@@ -622,6 +624,9 @@ impl Database {
             change(conn, &actor, "deployment.create", now, |tx| {
                 let app = app_id.to_string();
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                if kind == DeploymentKind::Git && find_git_source(tx, &app)?.is_none() {
+                    return Err(DbError::NotFound { what: "git source" });
+                }
                 if let Some(release_id) = release_id {
                     let named = find_release(tx, release_id)?;
                     if named.app_id != app_id {

@@ -164,6 +164,18 @@ pub(crate) const UPDATE_ENV_VAR: &str = "UPDATE env_vars \
 
 pub(crate) const DELETE_ENV_VAR: &str = "DELETE FROM env_vars WHERE app_id = ?1 AND name = ?2";
 
+// Git sources (migration 0010).
+pub(crate) const GIT_SOURCE: &str = "SELECT app_id, url, branch, created_at, updated_at \
+     FROM git_sources WHERE app_id = ?1";
+
+// Creates or replaces an app's Git source; answers when it was first set.
+pub(crate) const SET_GIT_SOURCE: &str = "INSERT INTO git_sources \
+     (app_id, url, branch, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4) \
+     ON CONFLICT (app_id) DO UPDATE SET url = excluded.url, branch = excluded.branch, \
+     updated_at = excluded.updated_at RETURNING created_at";
+
+pub(crate) const DELETE_GIT_SOURCE: &str = "DELETE FROM git_sources WHERE app_id = ?1";
+
 pub(crate) const ENV_KEY_COUNTS: &str =
     "SELECT key_id, count(*) FROM env_vars GROUP BY key_id ORDER BY key_id";
 
@@ -568,6 +580,9 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_ENV_VAR,
     UPDATE_ENV_VAR,
     DELETE_ENV_VAR,
+    GIT_SOURCE,
+    SET_GIT_SOURCE,
+    DELETE_GIT_SOURCE,
     REKEY_ENV_VAR,
     INSERT_USER,
     USERNAME_TAKEN,
@@ -618,6 +633,7 @@ pub(crate) const READS: &[&str] = &[
     DOMAINS,
     ENV_VARS,
     ENV_VALUE,
+    GIT_SOURCE,
     ENV_KEY_COUNTS,
     ENV_STALE,
     ENV_KEY_SAMPLES,
