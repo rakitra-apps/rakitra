@@ -140,6 +140,12 @@ mod support {
     /// Makes the database in `data` with one app holding env var `TOKEN`,
     /// value `v`, sealed with key `key`; closes it and returns the app.
     pub(crate) async fn seal_an_env_var(data: &Path, key: u8) -> AppId {
+        seal_secrets(data, key, false).await
+    }
+
+    /// Gives a new app `web` an env var sealed with key `key`, and, with
+    /// `git_token`, a private Git source whose token is sealed with it too.
+    pub(crate) async fn seal_secrets(data: &Path, key: u8, git_token: bool) -> AppId {
         let database = Database::open(data).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
         let server = database
@@ -167,8 +173,33 @@ mod support {
             .set_env_var(&actor, &keyring(&[key]), app.id, &token(), &value)
             .await
             .unwrap();
+        if git_token {
+            seal_a_git_token(&database, app.id, key).await;
+        }
         database.close().await.unwrap();
         app.id
+    }
+
+    /// Gives app `app` a private Git source whose token is sealed with key
+    /// `key`.
+    async fn seal_a_git_token(database: &Database, app: AppId, key: u8) {
+        let actor = Actor::new("owner", "socket").unwrap();
+        let url = "https://git.example.com/shop/web.git".parse().unwrap();
+        database
+            .set_git_source(&actor, app, &url, &"main".parse().unwrap())
+            .await
+            .unwrap();
+        database
+            .set_git_token(
+                &actor,
+                &keyring(&[key]),
+                app,
+                &url,
+                &rakitra_core::GitUsername::default(),
+                &"ghp_token".parse().unwrap(),
+            )
+            .await
+            .unwrap();
     }
 
     pub(crate) fn token() -> EnvVarName {
@@ -194,7 +225,8 @@ use rakitra_db::Database;
 use rakitra_testkit::{PATIENCE, private_dir};
 use secrecy::ExposeSecret;
 use support::{
-    command, dirs, get, key_dir, keyring, seal_an_env_var, start, start_in, token, write_key,
+    command, dirs, get, key_dir, keyring, seal_an_env_var, seal_secrets, start, start_in, token,
+    write_key,
 };
 
 #[test]
@@ -377,10 +409,10 @@ async fn rakitrad_refuses_env_vars_sealed_with_a_key_it_lacks() {
 }
 
 #[tokio::test]
-async fn a_start_reseals_env_vars_with_the_newest_key() {
+async fn a_start_reseals_env_vars_and_git_tokens_with_the_newest_key() {
     let parent = private_dir().unwrap();
     let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
-    let app = seal_an_env_var(&data, 1).await;
+    let app = seal_secrets(&data, 1, true).await;
     write_key(&key_dir(&data), 2);
 
     let mut rakitrad = start_in(&data, &socket, None);
@@ -397,6 +429,11 @@ async fn a_start_reseals_env_vars_with_the_newest_key() {
             .contains("re-sealed secrets with the active key what=\"env vars\" resealed=1 key=2"),
         "{resealed}"
     );
+    assert!(
+        resealed
+            .contains("re-sealed secrets with the active key what=\"Git tokens\" resealed=1 key=2"),
+        "{resealed}"
+    );
     let database = Database::open(&data).unwrap();
     assert_eq!(
         database.env_key_counts().await.unwrap(),
@@ -408,5 +445,15 @@ async fn a_start_reseals_env_vars_with_the_newest_key() {
         .await
         .unwrap();
     assert_eq!(value.expose_secret(), "v");
+    assert_eq!(
+        database.git_token_key_counts().await.unwrap(),
+        [(KeyId::new(2).unwrap(), 1)]
+    );
+    let (_, auth) = database
+        .git_fetch(&keyring(&[2]), app)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(auth.unwrap().token.expose_secret(), "ghp_token");
     database.close().await.unwrap();
 }

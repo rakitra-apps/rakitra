@@ -364,8 +364,10 @@ async fn serve(
             keys::report_rekey(&env, keyring.active(), keys::ENV_VARS);
             let totp = database.rekey_totp(&keyring).await;
             keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
-            // Only when both went through; otherwise their warnings stand.
-            if keys::rotated_fully(&[&env, &totp]) {
+            let git = database.rekey_git_tokens(&keyring).await;
+            keys::report_rekey(&git, keyring.active(), keys::GIT_TOKENS);
+            // Only when all went through; otherwise their warnings stand.
+            if keys::rotated_fully(&[&env, &totp, &git]) {
                 info!(key = %keyring.active(), "rotation at start is done");
             }
         })
