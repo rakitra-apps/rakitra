@@ -16,6 +16,7 @@ use std::io::ErrorKind;
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroizing;
 
 use crate::IpcError;
 
@@ -122,7 +123,7 @@ pub fn prefix_for(len: usize, limits: Limits) -> Result<[u8; PREFIX_LEN], IpcErr
 /// - [`IpcError::EmptyFrame`] or [`IpcError::FrameTooLarge`] for a bad length
 /// - [`IpcError::TimedOut`] when the frame did not arrive in time
 /// - [`IpcError::Io`] when the socket fails
-pub async fn read_frame<R>(reader: &mut R, limits: Limits) -> Result<Vec<u8>, IpcError>
+pub async fn read_frame<R>(reader: &mut R, limits: Limits) -> Result<Zeroizing<Vec<u8>>, IpcError>
 where
     R: AsyncRead + Unpin + ?Sized,
 {
@@ -133,7 +134,10 @@ where
         })?
 }
 
-async fn read_frame_unbounded<R>(reader: &mut R, limits: Limits) -> Result<Vec<u8>, IpcError>
+async fn read_frame_unbounded<R>(
+    reader: &mut R,
+    limits: Limits,
+) -> Result<Zeroizing<Vec<u8>>, IpcError>
 where
     R: AsyncRead + Unpin + ?Sized,
 {
@@ -146,7 +150,7 @@ where
     // range; an empty rest reads nothing.
     let rest = prefix.get_mut(first..).unwrap_or_default();
     reader.read_exact(rest).await.map_err(eof_is_truncation)?;
-    let mut payload = vec![0_u8; payload_len(prefix, limits)?];
+    let mut payload = Zeroizing::new(vec![0_u8; payload_len(prefix, limits)?]);
     reader
         .read_exact(&mut payload)
         .await
@@ -328,7 +332,7 @@ mod tests {
         write_frame(&mut client, payload, largest()).await.unwrap();
         let read = read_frame(&mut server, largest()).await.unwrap();
 
-        assert_eq!(read, payload);
+        assert_eq!(read.as_slice(), payload);
     }
 
     #[tokio::test]
@@ -341,7 +345,7 @@ mod tests {
         drop(client);
 
         assert_eq!(
-            read_frame(&mut server, largest()).await.unwrap(),
+            read_frame(&mut server, largest()).await.unwrap().as_slice(),
             b"over the socket"
         );
         assert!(matches!(
@@ -356,8 +360,14 @@ mod tests {
         bytes.extend(framed(b"second"));
         let mut reader = BufReader::with_capacity(1, bytes.as_slice());
 
-        assert_eq!(read_frame(&mut reader, largest()).await.unwrap(), b"first");
-        assert_eq!(read_frame(&mut reader, largest()).await.unwrap(), b"second");
+        assert_eq!(
+            read_frame(&mut reader, largest()).await.unwrap().as_slice(),
+            b"first"
+        );
+        assert_eq!(
+            read_frame(&mut reader, largest()).await.unwrap().as_slice(),
+            b"second"
+        );
         assert!(matches!(
             read_frame(&mut reader, largest()).await,
             Err(IpcError::Closed)

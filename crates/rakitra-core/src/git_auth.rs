@@ -51,6 +51,14 @@ impl GitToken {
     }
 }
 
+impl Clone for GitToken {
+    /// Another copy of the secret, wiped when dropped as this one is: the
+    /// request that carries a token to the helper is cloned whole.
+    fn clone(&self) -> Self {
+        Self(SecretString::from(self.expose_secret()))
+    }
+}
+
 impl fmt::Debug for GitToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("GitToken(..)")
@@ -207,6 +215,16 @@ mod tests {
         for (text, error) in cases {
             assert_eq!(text.parse::<GitToken>().unwrap_err(), error, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_cloned_token_holds_the_same_secret() {
+        let token: GitToken = "ghp_secret".parse().unwrap();
+
+        let copy = token.clone();
+        drop(token);
+
+        assert_eq!(copy.expose_secret(), "ghp_secret");
     }
 
     #[test]

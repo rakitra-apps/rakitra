@@ -214,6 +214,7 @@ mod tests {
             deployment: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
             url: "https://git.example.com/shop/web".parse().unwrap(),
             branch: "main".parse().unwrap(),
+            auth: None,
         };
 
         let error = driver(&helper).fetch_git(&spec).await.unwrap_err();

@@ -27,8 +27,16 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::Service { .. }
         | HelperRequest::InstallEnvFile { .. }
         | HelperRequest::RemoveAppData { .. }
-        | HelperRequest::RunBuild { .. }
-        | HelperRequest::FetchGit { .. } => {}
+        | HelperRequest::RunBuild { .. } => {}
+        HelperRequest::FetchGit { spec } => {
+            if let Some(auth) = &spec.auth {
+                // The token is in the JSON, never in what may be logged:
+                // the credentials show the name and nothing else.
+                let shown = format!("{auth:?}").replacen(&format!("{:?}", auth.username), "", 1);
+                assert_eq!(shown, "GitAuth { username: , token: GitToken(..) }");
+                assert!(format!("{request:?}").contains(&format!("{auth:?}")));
+            }
+        }
     }
     let payload = request
         .to_payload(helper_limits())

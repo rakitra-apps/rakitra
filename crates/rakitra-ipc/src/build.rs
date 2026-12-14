@@ -11,7 +11,8 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use rakitra_core::{AppName, DeploymentId, GitBranch, GitUrl};
+use ctutils::CtEq as _;
+use rakitra_core::{AppName, DeploymentId, GitBranch, GitToken, GitUrl, GitUsername};
 use serde::{Deserialize, Serialize};
 
 /// How long a whole build may run: every step together (ADR 0012).
@@ -57,6 +58,48 @@ pub struct FetchSpec {
     pub url: GitUrl,
     /// The branch whose last commit is fetched.
     pub branch: GitBranch,
+    /// The credentials of a private repository, or `None` for a public one
+    /// (ADR 0011, amendment 3.5d). Always present in the JSON, `null` when
+    /// there are none.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub auth: Option<GitAuth>,
+}
+
+/// The user name and token git sends to a private repository, over HTTPS
+/// only (ADR 0011, amendment 3.5d).
+///
+/// `Debug` never shows the token. Only the JSON sent to the helper holds it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitAuth {
+    /// The user name; without `:`, so it cannot end early in a Basic
+    /// credential.
+    pub username: GitUsername,
+    /// The token.
+    #[serde(serialize_with = "serialize_token")]
+    pub token: GitToken,
+}
+
+impl PartialEq for GitAuth {
+    /// Compares the tokens too, in time that depends only on their lengths.
+    fn eq(&self, other: &Self) -> bool {
+        let tokens = self
+            .token
+            .expose_secret()
+            .as_bytes()
+            .ct_eq(other.token.expose_secret().as_bytes());
+        self.username == other.username && tokens.to_bool()
+    }
+}
+
+impl Eq for GitAuth {}
+
+/// Writes the token itself, for the helper.
+fn serialize_token<S: serde::Serializer>(
+    token: &GitToken,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(token.expose_secret())
 }
 
 /// One step of a build. The helper fixes its command line.
@@ -263,6 +306,91 @@ mod tests {
         assert_eq!(serde_json::from_str::<BuildSpec>(&text).unwrap(), spec);
         assert_eq!(spec.steps.as_slice().len(), 4);
         assert_eq!(spec.toolchain.to_string(), "node@24.24.0");
+    }
+
+    const FETCH: &str = r#"{"app":"web","deployment":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","url":"https://example.com/team/web.git","branch":"main","auth":AUTH}"#;
+
+    fn fetch_json(auth: &str) -> String {
+        FETCH.replace("AUTH", auth)
+    }
+
+    fn fetch_spec(auth: Option<GitAuth>) -> FetchSpec {
+        FetchSpec {
+            app: "web".parse().unwrap(),
+            deployment: DEPLOYMENT.parse().unwrap(),
+            url: "https://example.com/team/web.git".parse().unwrap(),
+            branch: "main".parse().unwrap(),
+            auth,
+        }
+    }
+
+    fn auth(username: &str, token: &str) -> GitAuth {
+        GitAuth {
+            username: username.parse().unwrap(),
+            token: token.parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_fetch_spec_has_the_documented_json_form() {
+        let public = fetch_spec(None);
+        let text = fetch_json("null");
+        assert_eq!(serde_json::to_string(&public).unwrap(), text);
+        assert_eq!(serde_json::from_str::<FetchSpec>(&text).unwrap(), public);
+
+        let private = fetch_spec(Some(auth("x-access-token", r#"a:b/c"d\e"#)));
+        let text = fetch_json(r#"{"username":"x-access-token","token":"a:b/c\"d\\e"}"#);
+        assert_eq!(serde_json::to_string(&private).unwrap(), text);
+        assert_eq!(serde_json::from_str::<FetchSpec>(&text).unwrap(), private);
+    }
+
+    #[test]
+    fn a_fetch_spec_never_shows_its_token() {
+        let spec = fetch_spec(Some(auth("bot", "ghp_secret")));
+
+        let shown = format!("{spec:?}");
+
+        assert!(!shown.contains("ghp_secret"), "{shown}");
+        assert!(shown.contains("GitToken(..)"), "{shown}");
+        assert!(shown.contains("bot"), "{shown}");
+    }
+
+    #[test]
+    fn credentials_are_equal_only_with_the_same_name_and_token() {
+        let one = auth("bot", "ghp_one");
+        assert_eq!(one, one.clone());
+        assert_ne!(one, auth("bot", "ghp_two"));
+        assert_ne!(one, auth("other", "ghp_one"));
+    }
+
+    #[test]
+    fn a_fetch_spec_refuses_credentials_its_types_refuse() {
+        let long = "a".repeat(1025);
+        let longest = "a".repeat(1024);
+        assert!(
+            serde_json::from_str::<FetchSpec>(&fetch_json(&format!(
+                r#"{{"username":"bot","token":"{longest}"}}"#
+            )))
+            .is_ok()
+        );
+        for bad in [
+            FETCH.replace(r#","auth":AUTH"#, ""),
+            fetch_json("{}"),
+            fetch_json(r#"{"token":"ghp"}"#),
+            fetch_json(r#"{"username":"bot"}"#),
+            fetch_json(r#"{"username":"bot","token":""}"#),
+            fetch_json(r#"{"username":"bot","token":"ghp abc"}"#),
+            fetch_json(r#"{"username":"bot","token":"ghp\nabc"}"#),
+            fetch_json(&format!(r#"{{"username":"bot","token":"{long}"}}"#)),
+            fetch_json(r#"{"username":"b:t","token":"ghp"}"#),
+            fetch_json(r#"{"username":"","token":"ghp"}"#),
+            fetch_json(r#"{"username":null,"token":"ghp"}"#),
+            fetch_json(r#"{"username":"bot","token":"ghp","header":"x"}"#),
+            fetch_json(r#""ghp""#),
+        ] {
+            let result = serde_json::from_str::<FetchSpec>(&bad);
+            assert!(result.is_err(), "{bad} was accepted");
+        }
     }
 
     #[test]
