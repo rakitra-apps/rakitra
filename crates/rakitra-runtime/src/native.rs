@@ -1,7 +1,9 @@
 //! The native runtime: apps as systemd services under their own user.
 
 use rakitra_core::{AppName, AppPort};
-use rakitra_ipc::helper::{BuildSpec, HelperRequest, ServiceAction, UnitSpec, unit_name};
+use rakitra_ipc::helper::{
+    BuildSpec, FetchSpec, HelperRequest, ServiceAction, UnitSpec, unit_name,
+};
 
 use crate::{HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
 
@@ -89,6 +91,12 @@ impl RuntimeDriver for NativeDriver {
     async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::RunBuild { spec: spec.clone() })
+            .await
+    }
+
+    async fn fetch_git(&self, spec: &FetchSpec) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::FetchGit { spec: spec.clone() })
             .await
     }
 
@@ -191,6 +199,37 @@ mod tests {
             RuntimeError::Refused(HelperFailure::BuildFailed)
         ));
         assert_eq!(helper.asked(), [HelperRequest::RunBuild { spec }]);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_is_one_helper_request() {
+        let helper = FakeHelper::start(vec![
+            HelperResponse::Failed {
+                reason: HelperFailure::FetchFailed,
+            },
+            HelperResponse::Done,
+        ]);
+        let spec = FetchSpec {
+            app: app(),
+            deployment: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
+            url: "https://git.example.com/shop/web".parse().unwrap(),
+            branch: "main".parse().unwrap(),
+        };
+
+        let error = driver(&helper).fetch_git(&spec).await.unwrap_err();
+        driver(&helper).fetch_git(&spec).await.unwrap();
+
+        assert!(matches!(
+            error,
+            RuntimeError::Refused(HelperFailure::FetchFailed)
+        ));
+        assert_eq!(
+            helper.asked(),
+            [
+                HelperRequest::FetchGit { spec: spec.clone() },
+                HelperRequest::FetchGit { spec }
+            ]
+        );
     }
 
     #[tokio::test]
