@@ -203,12 +203,7 @@ async fn a_git_deployment_needs_a_git_source() {
         refused,
         Err(DbError::NotFound { what: "git source" })
     ));
-    assert!(
-        f.db.deployments(f.app.id, None, 10)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(f.db.deployments(f.app.id, None, 10).await.unwrap(), []);
     assert_eq!(actions(&f.db).await, before);
 
     f.db.set_git_source(
