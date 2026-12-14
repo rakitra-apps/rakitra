@@ -14,6 +14,14 @@ fn check_tree(fetch: &Path, limits: TreeLimits, done: bool) -> Result<(), Failur
     walk(fetch, limits, done, &AtomicBool::new(false))
 }
 
+/// Awaits a fetch whose clone is held, which only the watch can end: a
+/// broken watch fails the test instead of hanging it.
+async fn within<F: std::future::Future>(fetch: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(10), fetch)
+        .await
+        .expect("the watch never ended the fetch")
+}
+
 fn spec() -> FetchSpec {
     FetchSpec {
         app: app(),
@@ -400,8 +408,7 @@ async fn a_tree_that_grows_over_its_limits_stops_the_clone() {
         std::fs::write(fetch.join("big"), "more than ten bytes").unwrap();
     });
     let slot = Slot::take(&fixture.system.building, "a test").unwrap();
-    let error = small(100)
-        .run(&fixture.system, &spec(), &slot)
+    let error = within(small(100).run(&fixture.system, &spec(), &slot))
         .await
         .unwrap_err();
     assert_eq!(error.reason, HelperFailure::FetchFailed);
@@ -434,7 +441,7 @@ async fn a_tree_over_its_limits_whose_stop_fails_still_says_why() {
         }
     }
     fixture.runner().fail_next(" stop ", None);
-    let error = run.await.unwrap_err();
+    let error = within(run).await.unwrap_err();
     assert_eq!(error.reason, HelperFailure::FetchFailed);
     assert_eq!(
         error.detail,
@@ -459,8 +466,7 @@ async fn an_entry_the_watch_cannot_read_is_passed_over() {
         std::fs::write(locked.with_file_name("big"), "more than ten bytes").unwrap();
     });
     let slot = Slot::take(&fixture.system.building, "a test").unwrap();
-    let error = small(100)
-        .run(&fixture.system, &spec(), &slot)
+    let error = within(small(100).run(&fixture.system, &spec(), &slot))
         .await
         .unwrap_err();
     std::fs::set_permissions(fetch.join("locked"), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -594,6 +600,25 @@ fn an_unreadable_entry_counts_only_once_the_clone_is_over() {
     .unwrap_err();
     assert_eq!(failure.reason, HelperFailure::Io);
     assert!(failure.detail.starts_with("looking at /fetch/x: "));
+}
+
+#[test]
+fn a_directory_that_cannot_be_looked_at_is_the_helpers_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = dir.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A test does not run as root: what is in a 000 directory cannot be
+    // looked at.
+    let failure = require_dir(&locked.join("fetch"), "the fetch");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let failure = failure.unwrap_err();
+    assert_eq!(failure.reason, HelperFailure::Io);
+    assert!(
+        failure.detail.starts_with("looking at "),
+        "{}",
+        failure.detail
+    );
 }
 
 #[test]
