@@ -103,7 +103,7 @@ async fn a_fetch_clones_the_branch_as_the_app_user_and_drops_git() {
     for property in [
         "User=rk-web".to_owned(),
         "Group=rk-web".to_owned(),
-        format!("WorkingDirectory={cache}"),
+        "WorkingDirectory=/tmp".to_owned(),
         format!("ReadWritePaths={cache}"),
         "UMask=0022".to_owned(),
         "MemoryMax=512M".to_owned(),
@@ -111,7 +111,8 @@ async fn a_fetch_clones_the_branch_as_the_app_user_and_drops_git() {
         "TimeoutStopSec=15".to_owned(),
         "NoNewPrivileges=yes".to_owned(),
         "ProtectSystem=strict".to_owned(),
-        format!("Environment=HOME={cache}"),
+        "Environment=HOME=/tmp".to_owned(),
+        "PrivateTmp=yes".to_owned(),
         format!("Environment=PATH={SYSTEM_PATH}"),
         "Environment=GIT_CONFIG_NOSYSTEM=1".to_owned(),
         "Environment=GIT_CONFIG_GLOBAL=/dev/null".to_owned(),

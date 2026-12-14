@@ -111,7 +111,9 @@ pub(crate) fn command(
     let mut properties = vec![
         format!("User={user}"),
         format!("Group={user}"),
-        format!("WorkingDirectory={cache}"),
+        // The unit's own empty /tmp: git never reads a `.git` or `.netrc`
+        // a build of the app left in its cache.
+        "WorkingDirectory=/tmp".to_owned(),
         format!("ReadWritePaths={cache}"),
         // rakitrad reads the tree through the directory's group.
         "UMask=0022".to_owned(),
@@ -122,7 +124,7 @@ pub(crate) fn command(
     ];
     properties.extend(SANDBOX.iter().map(|line| (*line).to_owned()));
     let mut environment = vec![
-        ("HOME".to_owned(), cache),
+        ("HOME".to_owned(), "/tmp".to_owned()),
         ("PATH".to_owned(), SYSTEM_PATH.to_owned()),
         ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
         ("GIT_CONFIG_GLOBAL".to_owned(), "/dev/null".to_owned()),
