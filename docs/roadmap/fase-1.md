@@ -21,7 +21,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
 | M2 | Autentikasi & API | 5 | ✅ 5/5 |
-| M3 | Runtime native systemd (single-server) | 7 | 🔄 4/7 |
+| M3 | Runtime native systemd (single-server) | 7 | 🔄 5/7 |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
@@ -101,11 +101,11 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **3.4c**: tahap build di mesin deploy: sumber di `sources/<deployment-id>`, deteksi, unduhan toolchain, `run_build`, salinan hasil build ke rilis baru, dan pembersihan sumber saat pemulihan ([amandemen 3.4c](../adr/0012-builds-and-toolchains.md#amandemen-34c)). (#68)
   - **Isolasi direktori app**: `/srv/rakitra/apps/<app>` milik `rakitrad:rk-<app>` dan direktori build milik `rk-<app>:rakitrad`, keduanya `0750` dan dibuat helper ([amandemen isolasi](../adr/0012-builds-and-toolchains.md#amandemen-isolasi-direktori-build)). (#69)
   - **3.4d**: `rakitra.toml` (dependensi `toml`, hanya parser) dan tipe binary: sumber disalin ke rilis tanpa build; fuzz target `build_config` ([ADR 0013](../adr/0013-rakitra-toml.md)). (#70)
-- [ ] **3.5** 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran).
-  - **3.5a**: upload `.tar.gz` lewat `POST /v1/apps/{id}/deployments` (`application/gzip`, paling besar 512 MiB, isi 2 GiB / 200 000 entri, 2 upload bersamaan, 15 menit); diantrekan sebelum dibaca (tabel `receiving_uploads`, migrasi `0009`); kode error `archive_invalid` ([amandemen 3.5a](../adr/0011-deployments-and-releases.md#amandemen-35a)).
-  - **3.5b**: request helper `fetch_git`: `git clone --depth=1` sebagai `rk-<app>` lewat `systemd-run` (https saja, tanpa hook, submodule, atau LFS; 512 MB, 10 menit, 1 GiB / 200 000 entri); tipe `GitUrl` dan `GitBranch` ([amandemen 3.5b](../adr/0011-deployments-and-releases.md#amandemen-35b)).
-  - **3.5c**: sumber Git per app di database dan API, deploy `git` yang mengambil repo lalu membangunnya.
-  - **3.5d**: token HTTPS repo privat, tersegel dengan key HKDF sendiri ([amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-35d)), sampai ke git lewat `EnvironmentFile=` root `0600` di tmpfs, bukan property unit; `PUT`/`DELETE /v1/apps/{id}/git/token`, token dihapus bila host URL berubah ([amandemen 3.5d](../adr/0011-deployments-and-releases.md#amandemen-35d)).
+- [x] **3.5** ✅ 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran). (#71, #72, #73, #74, #75, #76)
+  - **3.5a**: upload `.tar.gz` lewat `POST /v1/apps/{id}/deployments` (`application/gzip`, paling besar 512 MiB, isi 2 GiB / 200 000 entri, 2 upload bersamaan, 15 menit); diantrekan sebelum dibaca (tabel `receiving_uploads`, migrasi `0009`); kode error `archive_invalid` ([amandemen 3.5a](../adr/0011-deployments-and-releases.md#amandemen-35a)). (#71)
+  - **3.5b**: request helper `fetch_git`: `git clone --depth=1` sebagai `rk-<app>` lewat `systemd-run` (https saja, tanpa hook, submodule, atau LFS; 512 MB, 10 menit, 1 GiB / 200 000 entri); tipe `GitUrl` dan `GitBranch` ([amandemen 3.5b](../adr/0011-deployments-and-releases.md#amandemen-35b)). (#72)
+  - **3.5c**: sumber Git per app di database dan API, deploy `git` yang mengambil repo lalu membangunnya. (#73)
+  - **3.5d**: token HTTPS repo privat, tersegel dengan key HKDF sendiri ([amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-35d)), sampai ke git lewat `EnvironmentFile=` root `0600` di tmpfs, bukan property unit; `PUT`/`DELETE /v1/apps/{id}/git/token`, token dihapus bila host URL berubah ([amandemen 3.5d](../adr/0011-deployments-and-releases.md#amandemen-35d)). (#74, #75, #76)
 - [ ] **3.6** 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang.
 - [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `0600` milik user app; log app dari journald, bisa di-stream (SSE).
 
