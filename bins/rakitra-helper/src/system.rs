@@ -17,7 +17,7 @@ use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
 use crate::runner::{RunError, Runner};
-use crate::{build, env_file, unit, users};
+use crate::{build, env_file, fetch, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +151,7 @@ impl<R: Runner> System<R> {
             HelperRequest::InstallEnvFile { app } => env_file::install(self, app).await,
             HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
             HelperRequest::RunBuild { spec } => build::run(self, spec).await,
+            HelperRequest::FetchGit { spec } => fetch::run(self, spec).await,
         };
         match outcome {
             Ok(()) => HelperResponse::Done,

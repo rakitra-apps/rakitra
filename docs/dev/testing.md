@@ -75,9 +75,10 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 | `ipc_envelope`, `ipc_frame` | payload dan aliran frame IPC |
 | `helper_request` | request ke `rakitra-helper` (hanya allowlist yang lolos) |
 | `helper_build` | byte apa pun sebagai spec build: setiap baris `systemd-run` yang disusun helper berjalan sebagai user app di unit build app itu, tanpa `$` atau `%` di luar kuota CPU yang tetap, dan programnya hanya `rm`, `cp`, atau program dari toolchain yang disebut ([ADR 0012](../adr/0012-builds-and-toolchains.md)) |
+| `helper_fetch` | byte apa pun sebagai spec fetch Git: baris `systemd-run` yang disusun helper menjalankan `git clone` sebagai user app di unit build app itu, tanpa `$` atau `%`, dengan URL `https` dan branch yang tidak pernah terbaca sebagai opsi ([ADR 0011](../adr/0011-deployments-and-releases.md#amandemen-35b)) |
 | `helper_unit` | byte apa pun sebagai spec unit: unit yang ditulis helper hanya berisi baris miliknya sendiri, dan `ExecStart=` terbaca kembali per kata persis sebagai program dan argumen yang diminta ([ADR 0010](../adr/0010-native-runtime-systemd.md)) |
 | `core_id` | semua ID domain (`RequestId`, `AuditEventId`, `ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`, `UserId`, `SessionId`, `ReleaseId`) |
-| `core_domain` | nilai domain: nama, hostname, wildcard, domain app, port, path di dalam rilis, argumen perintah start, nama env var, memori, CPU ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)) |
+| `core_domain` | nilai domain: nama, hostname, wildcard, domain app, port, path di dalam rilis, argumen perintah start, nama env var, memori, CPU, URL repo Git dan nama branch ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)) |
 | `db_setting_key`, `db_audit_event` | nama setting dan teks audit |
 | `api_answer` | jawaban API, seperti dibaca client |
 | `api_request` | byte apa pun sebagai satu koneksi ke API `rakitrad`, dengan router, batas, dan tenggat produksi |
