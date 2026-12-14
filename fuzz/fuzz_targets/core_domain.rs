@@ -9,8 +9,8 @@ use std::path::Component;
 
 use libfuzzer_sys::fuzz_target;
 use rakitra_core::{
-    AppName, AppPort, CommandArg, CpuQuota, DomainHost, EnvVarName, EnvironmentName, Hostname,
-    MemorySize, ProjectName, ReleasePath, ServerName, Username, WildcardHost,
+    AppName, AppPort, CommandArg, CpuQuota, DomainHost, EnvVarName, EnvironmentName, GitBranch,
+    GitUrl, Hostname, MemorySize, ProjectName, ReleasePath, ServerName, Username, WildcardHost,
 };
 
 /// Asserts that `text` parses as `T` only when it prints back unchanged.
@@ -53,6 +53,21 @@ fuzz_target!(|text: &str| {
             let base = wildcard.base().clone();
             assert_eq!(WildcardHost::try_from(base).ok().as_ref(), Some(wildcard));
         }
+    }
+    exact::<GitBranch>(text);
+    if let Ok(branch) = text.parse::<GitBranch>() {
+        assert!(!branch.as_str().starts_with('-'));
+        assert_ne!(branch.as_str(), "HEAD");
+    }
+    if let Ok(url) = text.parse::<GitUrl>() {
+        let url_text = url.to_string();
+        assert!(url_text.len() <= 512);
+        assert!(url_text.starts_with("https://"));
+        assert!(!url_text.contains(['%', '$', '?', '#', '\\', ' ']));
+        let authority = &url_text["https://".len()..];
+        let authority = authority.split('/').next().unwrap_or_default();
+        assert!(!authority.contains('@'));
+        assert_eq!(url_text.parse::<GitUrl>().ok(), Some(url));
     }
     if let Ok(size) = text.parse::<MemorySize>() {
         assert_eq!(MemorySize::try_from(size.bytes()), Ok(size));

@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, UnitSpec};
+use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, FETCH_TIME_LIMIT, FetchSpec, UnitSpec};
 
 use crate::build::{Stage, command};
 use crate::system::Paths;
@@ -41,6 +41,22 @@ pub fn build_commands(spec: &BuildSpec) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The command line of the clone of `spec`, at the real places: the
+/// program, then its arguments.
+#[must_use]
+pub fn fetch_command(spec: &FetchSpec) -> Vec<String> {
+    let paths = Paths::system(PathBuf::from("/var/lib/rakitra/env-staging"));
+    let command = crate::fetch::command(&paths, spec, FETCH_TIME_LIMIT);
+    std::iter::once(command.program.to_owned())
+        .chain(
+            command
+                .args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned()),
+        )
+        .collect()
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -75,6 +91,21 @@ mod tests {
         assert_eq!(
             commands[1][commands[1].len() - 2..],
             ["/srv/rakitra/toolchains/go@1.27.5/bin/npm", "ci"]
+        );
+        let fetch = FetchSpec {
+            app: "web".parse().unwrap(),
+            deployment: "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap(),
+            url: "https://example.com/web.git".parse().unwrap(),
+            branch: "main".parse().unwrap(),
+        };
+        let line = fetch_command(&fetch);
+        assert_eq!(line[0], "/usr/bin/systemd-run");
+        assert_eq!(
+            line[line.len() - 2..],
+            [
+                "https://example.com/web.git",
+                "/var/cache/rakitra-build/web/fetch"
+            ]
         );
         assert_eq!(
             program_path(&spec),

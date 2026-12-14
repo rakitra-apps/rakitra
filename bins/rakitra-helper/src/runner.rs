@@ -27,6 +27,9 @@ pub(crate) const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 /// `cp`, which a build's first step runs as the app's user.
 pub(crate) const CP: &str = "/bin/cp";
 
+/// `git`, which fetches a repository as the app's user.
+pub(crate) const GIT: &str = "/usr/bin/git";
+
 /// How long one program may run. `systemctl stop` waits for the app to stop,
 /// which its unit bounds at 30 seconds.
 pub(crate) const RUN_TIMEOUT: Duration = Duration::from_secs(60);
@@ -175,6 +178,8 @@ pub(crate) mod tests {
         pub(crate) failures: Mutex<Vec<(&'static str, Option<i32>)>>,
         /// Run as the next run of a program, to change the system under it.
         pub(crate) hooks: Mutex<Vec<(&'static str, Hook)>>,
+        /// Runs that never finish, as a program that hangs.
+        pub(crate) holds: Mutex<Vec<&'static str>>,
     }
 
     impl std::fmt::Debug for FakeRunner {
@@ -199,6 +204,11 @@ pub(crate) mod tests {
         /// `code` (`None`: time out; `Some(-1)`: fail to start).
         pub(crate) fn fail_next(&self, matching: &'static str, code: Option<i32>) {
             self.failures.lock().unwrap().push((matching, code));
+        }
+
+        /// Makes the next run whose line contains `matching` never finish.
+        pub(crate) fn hold_next(&self, matching: &'static str) {
+            self.holds.lock().unwrap().push(matching);
         }
 
         /// What ran, as "program arg arg …" lines.
@@ -246,7 +256,20 @@ pub(crate) mod tests {
                     Some(code) => Err(RunError::Exit(Some(code))),
                 },
             };
-            std::future::ready(outcome)
+            let hold = {
+                let mut holds = self.holds.lock().unwrap();
+                holds
+                    .iter()
+                    .position(|matching| text.contains(matching))
+                    .map(|index| holds.remove(index))
+                    .is_some()
+            };
+            async move {
+                if hold {
+                    std::future::pending::<()>().await;
+                }
+                outcome
+            }
         }
     }
 
