@@ -842,7 +842,7 @@
             }
           },
           "409": {
-            "description": "deploy_queue_full, or conflict for a release that was never live",
+            "description": "deploy_queue_full, no_git_source, or conflict for a release that was never live",
             "content": {
               "application/json": {
                 "schema": {
@@ -1429,6 +1429,256 @@
           },
           "404": {
             "description": "No such app or env var",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/apps/{id}/git": {
+      "get": {
+        "summary": "An app's Git source",
+        "operationId": "git_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitSourceInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app, or it has none",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "put": {
+        "summary": "Sets an app's Git source, creating it or replacing it. Deployments already waiting fetch the new one",
+        "operationId": "set_git_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitSourceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitSourceInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "git_source_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Deletes an app's Git source. Deployments from Git already waiting fail",
+        "operationId": "delete_git_source",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app, or it has none",
             "content": {
               "application/json": {
                 "schema": {
@@ -4056,6 +4306,7 @@
           "domain_taken",
           "too_many_env_vars",
           "deploy_queue_full",
+          "no_git_source",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",
@@ -4069,6 +4320,7 @@
           "domain_invalid",
           "env_name_invalid",
           "env_value_invalid",
+          "git_source_invalid",
           "too_many_requests",
           "internal",
           "unavailable"
@@ -4091,6 +4343,55 @@
             "description": "A sentence for people; it may change between releases."
           }
         }
+      },
+      "GitSourceInfo": {
+        "type": "object",
+        "description": "Where an app's deployments from Git fetch their source.",
+        "required": [
+          "url",
+          "branch",
+          "created_at_unix_ms",
+          "updated_at_unix_ms"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string",
+            "description": "The branch whose last commit each deployment builds."
+          },
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was first set, in Unix milliseconds."
+          },
+          "updated_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it last changed, in Unix milliseconds."
+          },
+          "url": {
+            "type": "string",
+            "description": "The repository, such as `https://github.com/shop/web.git`."
+          }
+        }
+      },
+      "GitSourceRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/apps/{id}/git`.",
+        "required": [
+          "url",
+          "branch"
+        ],
+        "properties": {
+          "branch": {
+            "type": "string",
+            "description": "The branch, as git names it: 1 to 255 characters."
+          },
+          "url": {
+            "type": "string",
+            "description": "The repository: `https://`, without a user, a password, a query or\na fragment, at most 512 characters. A private repository's token\nis not part of it."
+          }
+        },
+        "additionalProperties": false
       },
       "Health": {
         "type": "object",
@@ -4166,6 +4467,21 @@
               "release_id": {
                 "type": "string",
                 "description": "The release's id."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Fetches the app's Git source when the deployment's turn comes, and\nbuilds it (step 3.5c).",
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "git"
+                ]
               }
             }
           }

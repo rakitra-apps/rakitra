@@ -188,13 +188,16 @@ pub enum NewDeploymentRequest {
         /// The release's id.
         release_id: String,
     },
+    /// Fetches the app's Git source when the deployment's turn comes, and
+    /// builds it (step 3.5c).
+    Git {},
 }
 
 /// The description of an app's id in a path.
 const APP_ID: &str = "The app's id";
 
-/// `POST` on an app's deployments: a JSON body asks for a rollback, a
-/// gzip body is an upload.
+/// `POST` on an app's deployments: a JSON body asks for a rollback or a
+/// deployment from Git, a gzip body is an upload.
 fn create_operation() -> Operation {
     let mut create = with_id(
         with_body(
@@ -216,7 +219,10 @@ fn create_operation() -> Operation {
                     .response("404", error("No such app, or release_not_found"))
                     .response(
                         "409",
-                        error("deploy_queue_full, or conflict for a release that was never live"),
+                        error(
+                            "deploy_queue_full, no_git_source, or conflict for a release \
+                             that was never live",
+                        ),
                     )
                     .response(
                         "413",
@@ -421,15 +427,20 @@ mod tests {
     }
 
     #[test]
-    fn a_rollback_is_the_only_deployment_asked_for() {
+    fn a_rollback_or_a_git_deployment_is_asked_for_in_json() {
         let asked: NewDeploymentRequest =
             serde_json::from_value(json!({"kind": "rollback", "release_id": "r"})).unwrap();
-        let NewDeploymentRequest::Rollback { release_id } = asked;
-        assert_eq!(release_id, "r");
+        assert!(
+            matches!(asked, NewDeploymentRequest::Rollback { release_id } if release_id == "r")
+        );
+        let asked: NewDeploymentRequest = serde_json::from_value(json!({"kind": "git"})).unwrap();
+        assert!(matches!(asked, NewDeploymentRequest::Git {}));
         for refused in [
             json!({"kind": "upload"}),
             json!({"kind": "rollback"}),
             json!({"kind": "rollback", "release_id": "r", "force": true}),
+            json!({"kind": "git", "branch": "main"}),
+            json!({"kind": "git", "release_id": "r"}),
             json!({"release_id": "r"}),
         ] {
             assert!(serde_json::from_value::<NewDeploymentRequest>(refused).is_err());

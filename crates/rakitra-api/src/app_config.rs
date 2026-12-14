@@ -1,5 +1,5 @@
-//! An app's domains and env vars (step 2.5e): their types and their paths
-//! in the document.
+//! An app's domains and env vars (step 2.5e), and its Git source (step
+//! 3.5c): their types and their paths in the document.
 //!
 //! An env var's value is a [`Secret`]: it goes in when set and comes out
 //! only from `GET /v1/apps/{id}/env/{name}`, which needs sudo mode and is
@@ -29,6 +29,10 @@ pub const APP_ENV_PATH: &str = "/v1/apps/{id}/env";
 /// `GET`: an env var's value ([`EnvValue`]), in sudo mode and audited;
 /// `PUT`: set it ([`EnvValueRequest`]); `DELETE`: delete it.
 pub const APP_ENV_VAR_PATH: &str = "/v1/apps/{id}/env/{name}";
+
+/// `GET`: an app's Git source ([`GitSourceInfo`]); `PUT`: set it
+/// ([`GitSourceRequest`]); `DELETE`: delete it.
+pub const APP_GIT_PATH: &str = "/v1/apps/{id}/git";
 
 /// A domain an app answers for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -98,6 +102,31 @@ pub struct EnvValue {
     pub value: Secret,
 }
 
+/// Where an app's deployments from Git fetch their source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct GitSourceInfo {
+    /// The repository, such as `https://github.com/shop/web.git`.
+    pub url: String,
+    /// The branch whose last commit each deployment builds.
+    pub branch: String,
+    /// When it was first set, in Unix milliseconds.
+    pub created_at_unix_ms: i64,
+    /// When it last changed, in Unix milliseconds.
+    pub updated_at_unix_ms: i64,
+}
+
+/// The body of `PUT /v1/apps/{id}/git`.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GitSourceRequest {
+    /// The repository: `https://`, without a user, a password, a query or
+    /// a fragment, at most 512 characters. A private repository's token
+    /// is not part of it.
+    pub url: String,
+    /// The branch, as git names it: 1 to 255 characters.
+    pub branch: String,
+}
+
 /// The description of an app's id in a path.
 const APP_ID: &str = "The app's id";
 
@@ -124,6 +153,45 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         .path(DOMAIN_PATH, domain_item())
         .path(APP_ENV_PATH, env_item())
         .path(APP_ENV_VAR_PATH, env_var_item())
+        .path(APP_GIT_PATH, git_item())
+}
+
+/// `/v1/apps/{id}/git`: read, set and delete an app's Git source.
+fn git_item() -> PathItem {
+    let show = operation(
+        "git_source",
+        "An app's Git source",
+        read("Found", "GitSourceInfo").response("404", error("No such app, or it has none")),
+    );
+    let set = with_body(
+        operation(
+            "set_git_source",
+            "Sets an app's Git source, creating it or replacing it. Deployments \
+             already waiting fetch the new one",
+            ok("Set", "GitSourceInfo")
+                .response("401", error(NO_SESSION))
+                .response("403", error(CHANGE_FORBIDDEN))
+                .response("404", error("No such app"))
+                .response("422", error("git_source_invalid")),
+        ),
+        "GitSourceRequest",
+    );
+    let remove = operation(
+        "delete_git_source",
+        "Deletes an app's Git source. Deployments from Git already waiting \
+         fail",
+        Responses::builder()
+            .response("204", ResponseBuilder::new().description("Deleted").build())
+            .response("401", error(NO_SESSION))
+            .response("403", error(CHANGE_FORBIDDEN))
+            .response("404", error("No such app, or it has none")),
+    );
+    let app = |operation: Operation| with_id(signed_in(operation), APP_ID);
+    PathItemBuilder::new()
+        .operation(HttpMethod::Get, app(show))
+        .operation(HttpMethod::Put, app(set))
+        .operation(HttpMethod::Delete, app(remove))
+        .build()
 }
 
 /// `/v1/domains/{id}`: read a domain and remove it.
@@ -300,6 +368,38 @@ mod tests {
     }
 
     #[test]
+    fn a_git_source_serializes_and_is_asked_for_as_documented() {
+        let info = GitSourceInfo {
+            url: "https://github.com/shop/web.git".to_owned(),
+            branch: "main".to_owned(),
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 2,
+        };
+        assert_eq!(
+            serde_json::to_value(&info).unwrap(),
+            json!({"url": "https://github.com/shop/web.git", "branch": "main",
+                   "created_at_unix_ms": 1, "updated_at_unix_ms": 2})
+        );
+        let asked: GitSourceRequest =
+            serde_json::from_value(json!({"url": "https://a.b/c", "branch": "main"})).unwrap();
+        assert_eq!(
+            (asked.url.as_str(), asked.branch.as_str()),
+            ("https://a.b/c", "main")
+        );
+        for refused in [
+            json!({"url": "https://a.b/c"}),
+            json!({"branch": "main"}),
+            json!({"url": "https://a.b/c", "branch": "main", "token": "t"}),
+        ] {
+            assert!(serde_json::from_value::<GitSourceRequest>(refused).is_err());
+        }
+        let all = set(&["url", "branch", "created_at_unix_ms", "updated_at_unix_ms"]);
+        assert_eq!(properties("GitSourceInfo"), (all.clone(), all));
+        let asked = set(&["url", "branch"]);
+        assert_eq!(properties("GitSourceRequest"), (asked.clone(), asked));
+    }
+
+    #[test]
     fn an_env_var_path_takes_the_app_id_and_the_name() {
         let document = document();
 
@@ -364,6 +464,22 @@ mod tests {
         );
         assert_eq!(
             responses(APP_ENV_VAR_PATH, "delete"),
+            ["204", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            responses(APP_GIT_PATH, "get"),
+            ["200", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            responses(APP_GIT_PATH, "put"),
+            ["200", "400", "401", "403", "404", "422", "default"]
+        );
+        assert_eq!(
+            description(APP_GIT_PATH, "put", "422"),
+            "git_source_invalid"
+        );
+        assert_eq!(
+            responses(APP_GIT_PATH, "delete"),
             ["204", "401", "403", "404", "default"]
         );
         assert_eq!(
