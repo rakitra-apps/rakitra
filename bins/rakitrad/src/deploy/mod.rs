@@ -15,11 +15,11 @@ use anyhow::Context as _;
 use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
 use rakitra_core::{AppId, AppName, AppPort, DeploymentId, ReleaseId};
 use rakitra_db::{
-    Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentState, Failed,
-    InstanceRole, StartCommand, StartProgram, WentLive,
+    Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState,
+    Failed, InstanceRole, StartCommand, StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
-    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, HelperFailure, Program, UnitSpec,
+    BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, HelperFailure, Program, UnitSpec,
 };
 use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
 use tokio::sync::{Notify, Semaphore};
@@ -63,10 +63,19 @@ enum Tried<T> {
 /// How long one toolchain download may take.
 const TOOLCHAIN_DOWNLOAD: Duration = Duration::from_mins(10);
 
-/// How often a build the helper is busy for asks again. The helper is
-/// busy for a build `rakitrad` left when it stopped, or for removing an
-/// app's data, and is free again within [`BUILD_ANSWER_TIMEOUT`].
+/// How often a build or fetch the helper is busy for asks again. The helper
+/// is busy for a build or fetch `rakitrad` left when it stopped, or for
+/// removing an app's data, and is free again within the answer timeout of
+/// what it is busy with.
 const BUILD_SLOT_POLL: Duration = Duration::from_secs(15);
+
+/// How much of a fetched repository is copied into a deployment's source:
+/// as much as the helper lets a fetch take.
+const FETCH_LIMITS: CopyLimits = CopyLimits {
+    // 1 GiB.
+    max_bytes: 1_073_741_824,
+    max_entries: 200_000,
+};
 
 /// How much of a build is copied into a release: `node_modules` included.
 const RELEASE_LIMITS: CopyLimits = CopyLimits {
@@ -143,6 +152,14 @@ impl Driver {
             Self::Native(driver) => driver.build(spec).await,
             #[cfg(test)]
             Self::Fake(driver) => driver.build(spec).await,
+        }
+    }
+
+    async fn fetch_git(&self, spec: &FetchSpec) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.fetch_git(spec).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.fetch_git(spec).await,
         }
     }
 
@@ -417,7 +434,13 @@ impl Deployer {
             Ok(None) => return Err(build_failed("reading the app", &"it is gone")),
             Err(error) => return Err(build_failed("reading the app", &error)),
         };
-        let built = self.build_source(&app, deployment.id).await;
+        let built = match deployment.kind {
+            DeploymentKind::Git => match self.fetch_source(&app, deployment.id).await {
+                Ok(()) => self.build_source(&app, deployment.id).await,
+                Err(failure) => Err(failure),
+            },
+            _ => self.build_source(&app, deployment.id).await,
+        };
         self.remove_source(&app.name, deployment.id).await;
         let release = built?;
         let start = release.1;
@@ -432,6 +455,47 @@ impl Deployer {
                 Err(build_failed("recording the release", &error))
             }
         }
+    }
+
+    /// Has the helper fetch the app's Git source, as it is now, and copies
+    /// the fetch into the deployment's source (ADR 0011, amendment 3.5c).
+    async fn fetch_source(&self, app: &App, deployment: DeploymentId) -> Result<(), Failure> {
+        let what = "reading the Git source";
+        let source = match self.database.git_source(app.id).await {
+            Ok(Some(source)) => source,
+            Ok(None) => return Err(build_failed(what, &"the app has none")),
+            Err(error) => return Err(build_failed(what, &error)),
+        };
+        let spec = FetchSpec {
+            app: app.name.clone(),
+            deployment,
+            url: source.url,
+            branch: source.branch,
+        };
+        self.driver
+            .prepare_app(&app.name)
+            .await
+            .map_err(|e| helper_failed("preparing the app's user", &e))?;
+        info!(app = %app.name, %deployment, "fetching the repository");
+        // The helper's one slot may be held by a build of any app, the
+        // longest work it does: a fetch waits as long as a build would.
+        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || {
+            self.driver.fetch_git(&spec)
+        })
+        .await
+        .map_err(|error| match error {
+            RuntimeError::Refused(HelperFailure::FetchFailed) => build_failed(
+                "fetching the repository",
+                &"the fetch failed; its log is in the journal",
+            ),
+            error => helper_failed("fetching the repository", &error),
+        })?;
+        let name = app.name.clone();
+        on_disk(&self.layout, move |layout| {
+            layout.copy_fetch(&name, deployment, &FETCH_LIMITS)
+        })
+        .await
+        .map_err(|e| build_failed("copying the repository", &format!("{e:#}")))
     }
 
     /// Detects the project in the source, installs its toolchain, has the
@@ -497,7 +561,7 @@ impl Deployer {
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         info!(app = %app.name, %deployment, "building");
-        self.build_when_free(&spec)
+        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || self.driver.build(&spec))
             .await
             .map_err(|error| match error {
                 RuntimeError::Refused(HelperFailure::BuildFailed) => build_failed(
@@ -837,23 +901,32 @@ impl Deployer {
         self.recover_directories(&apps).await;
     }
 
-    /// Has the helper build `spec`, asking again while it is busy with
-    /// another build, for as long as a build may take.
-    async fn build_when_free(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
+    /// Asks the helper with `ask`, asking again while it is busy, for as
+    /// long as `patience`: as long as the work it is busy with may take.
+    async fn when_free<F, A>(
+        &self,
+        app: &AppName,
+        patience: Duration,
+        ask: F,
+    ) -> Result<(), RuntimeError>
+    where
+        F: Fn() -> A,
+        A: Future<Output = Result<(), RuntimeError>>,
+    {
         let asked = tokio::time::Instant::now();
-        let busy = |built: &Result<(), RuntimeError>| {
-            matches!(built, Err(RuntimeError::Refused(HelperFailure::InUse)))
+        let busy = |answer: &Result<(), RuntimeError>| {
+            matches!(answer, Err(RuntimeError::Refused(HelperFailure::InUse)))
         };
-        let mut built = self.driver.build(spec).await;
-        if !busy(&built) {
-            return built;
+        let mut answer = ask().await;
+        if !busy(&answer) {
+            return answer;
         }
-        info!(app = %spec.app, "the helper is busy with another build; waiting");
-        while busy(&built) && asked.elapsed() < BUILD_ANSWER_TIMEOUT {
+        info!(%app, "the helper is busy; waiting");
+        while busy(&answer) && asked.elapsed() < patience {
             tokio::time::sleep(BUILD_SLOT_POLL).await;
-            built = self.driver.build(spec).await;
+            answer = ask().await;
         }
-        built
+        answer
     }
 
     /// Removes the sources of an app that no queued deployment builds, and

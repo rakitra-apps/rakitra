@@ -75,12 +75,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
-    APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_PATH, APP_RELEASES_PATH, AUDIT_PATH,
-    DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode,
-    GZIP, HEALTH_PATH, Health, JSON, MAX_UPLOAD_BYTES, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH,
-    PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH,
-    TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH,
-    USERS_PATH, VERSION_PATH, VersionInfo,
+    APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_PATH, APP_RELEASES_PATH,
+    AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody,
+    ErrorCode, GZIP, HEALTH_PATH, Health, JSON, MAX_UPLOAD_BYTES, PASSWORD_PATH,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH,
+    SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
+    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -253,6 +253,12 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
             get(app_config::reveal_env_var)
                 .put(app_config::set_env_var)
                 .delete(app_config::delete_env_var),
+        )
+        .route(
+            APP_GIT_PATH,
+            get(app_config::git_source)
+                .put(app_config::set_git_source)
+                .delete(app_config::delete_git_source),
         )
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
@@ -575,7 +581,7 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
                 "ipc": 3,
-                "schema": 9,
+                "schema": 10,
             })
         );
         assert_hardened(&answer);
@@ -607,7 +613,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 45);
+        assert_eq!(seen, 48);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

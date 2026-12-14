@@ -16,7 +16,7 @@ use std::future::Future;
 
 use rakitra_core::{AppName, AppPort};
 use rakitra_ipc::IpcError;
-use rakitra_ipc::helper::{BuildSpec, HelperFailure, UnitSpec};
+use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, UnitSpec};
 
 mod client;
 mod native;
@@ -97,6 +97,11 @@ pub trait RuntimeDriver: Send + Sync {
     /// Builds a release from the source `rakitrad` put in place, as the
     /// app's user. Waits for the whole build: up to 30 minutes.
     fn build(&self, spec: &BuildSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Fetches a Git repository's branch into the app's build cache, as
+    /// the app's user (ADR 0011, amendment 3.5b). Waits for the whole
+    /// fetch: up to 10 minutes.
+    fn fetch_git(&self, spec: &FetchSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
     /// What an instance is doing.
     fn status(

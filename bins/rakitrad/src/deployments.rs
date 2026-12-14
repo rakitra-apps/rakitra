@@ -1,6 +1,6 @@
 //! Deployments and releases (step 3.3, ADR 0011): what the API reads of
-//! them, and asking for a rollback or an upload. The deploy engine does
-//! the rest.
+//! them, and asking for a rollback, an upload or a deployment from Git.
+//! The deploy engine does the rest.
 //!
 //! Input arrives as text and is parsed here, once, into the `rakitra_core`
 //! types.
@@ -21,6 +21,8 @@ pub enum DeployError {
     NeverLive,
     /// The app already has as many deployments waiting as it may.
     QueueFull,
+    /// A deployment from Git, for an app with no Git source.
+    NoGitSource,
     /// The database failed.
     Internal(anyhow::Error),
 }
@@ -32,6 +34,7 @@ impl std::fmt::Display for DeployError {
             Self::ReleaseNotFound => "the app keeps no release with that id",
             Self::NeverLive => "the release was never live",
             Self::QueueFull => "the app's deployment queue is full",
+            Self::NoGitSource => "the app has no Git source",
             Self::Internal(_) => "the database failed",
         })
     }
@@ -43,6 +46,7 @@ impl From<DbError> for DeployError {
     fn from(error: DbError) -> Self {
         match error {
             DbError::NotFound { what: "release" } => Self::ReleaseNotFound,
+            DbError::NotFound { what: "git source" } => Self::NoGitSource,
             DbError::NotFound { .. } => Self::NotFound,
             DbError::Invalid {
                 what: "deployment", ..
@@ -142,6 +146,25 @@ pub async fn queue_upload(
     Ok(database.queue_upload(permit.actor(), app).await?)
 }
 
+/// Queues a deployment of `app` from its Git source, which is fetched
+/// when the deployment's turn comes.
+///
+/// # Errors
+///
+/// [`DeployError::NotFound`] for an unknown app,
+/// [`DeployError::NoGitSource`] for an app with none,
+/// [`DeployError::QueueFull`] when 10 deployments already wait, and
+/// [`DeployError::Internal`] when the database fails.
+pub async fn queue_git(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+) -> Result<Deployment, DeployError> {
+    Ok(database
+        .queue_deployment(permit.actor(), app, DeploymentKind::Git, None)
+        .await?)
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -157,6 +180,10 @@ mod tests {
             (
                 DbError::NotFound { what: "release" },
                 "the app keeps no release with that id",
+            ),
+            (
+                DbError::NotFound { what: "git source" },
+                "the app has no Git source",
             ),
             (
                 DbError::Invalid {

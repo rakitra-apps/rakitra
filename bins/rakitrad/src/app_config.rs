@@ -1,5 +1,5 @@
-//! An app's domains and env vars (step 2.5e): what the API reads, adds,
-//! sets and removes of them.
+//! An app's domains and env vars (step 2.5e), and its Git source (step
+//! 3.5c): what the API reads, adds, sets and removes of them.
 //!
 //! Every operation takes the permit for itself, so its audit actor comes
 //! from it. Revealing an env var's value needs sudo mode, which the
@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
-use rakitra_core::{AppId, DomainHost, DomainId, EnvVarName};
+use rakitra_core::{AppId, DomainHost, DomainId, EnvVarName, GitBranch, GitUrl};
 use rakitra_crypto::{Keyring, MAX_ENV_VALUE_LEN};
-use rakitra_db::{Database, DbError, Domain, EnvVar};
+use rakitra_db::{Database, DbError, Domain, EnvVar, GitSource};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::access::{Authorized, ops};
@@ -26,6 +26,8 @@ pub enum ConfigError {
     EnvNameInvalid,
     /// The env var value is not one rakitrad can store.
     EnvValueInvalid,
+    /// The Git source's URL or branch breaks the rules for them.
+    GitSourceInvalid,
     /// What the request names does not exist.
     NotFound,
     /// Another app has the domain.
@@ -44,6 +46,7 @@ impl std::fmt::Display for ConfigError {
             Self::DomainInvalid => "the domain is neither a hostname nor a wildcard",
             Self::EnvNameInvalid => "the env var name breaks the rules",
             Self::EnvValueInvalid => "the env var value cannot be stored",
+            Self::GitSourceInvalid => "the Git source's URL or branch breaks the rules",
             Self::NotFound => "there is no such thing",
             Self::DomainTaken => "another app has the domain",
             Self::TooManyEnvVars => "the app has as many env vars as it may",
@@ -225,6 +228,54 @@ pub async fn delete_env_var(
     Ok(database.delete_env_var(permit.actor(), app, &name).await?)
 }
 
+/// The Git source of the app `app`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app or one with no Git
+/// source, and [`ConfigError::Internal`] when the database fails.
+pub async fn git_source(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    app: AppId,
+) -> Result<GitSource, ConfigError> {
+    found(database.git_source(app).await?)
+}
+
+/// Sets the Git source of the app `app` to the repository `url` and its
+/// branch `branch`.
+///
+/// # Errors
+///
+/// [`ConfigError::GitSourceInvalid`], [`ConfigError::NotFound`] for an
+/// unknown app, and [`ConfigError::Internal`] when the database fails.
+pub async fn set_git_source(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+    (url, branch): (&str, &str),
+) -> Result<GitSource, ConfigError> {
+    let url: GitUrl = url.parse().map_err(|_| ConfigError::GitSourceInvalid)?;
+    let branch: GitBranch = branch.parse().map_err(|_| ConfigError::GitSourceInvalid)?;
+    Ok(database
+        .set_git_source(permit.actor(), app, &url, &branch)
+        .await?)
+}
+
+/// Deletes the Git source of the app `app`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app or one with no Git
+/// source, and [`ConfigError::Internal`] when the database fails.
+pub async fn delete_git_source(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+) -> Result<(), ConfigError> {
+    Ok(database.delete_git_source(permit.actor(), app).await?)
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -244,6 +295,10 @@ mod tests {
             (
                 ConfigError::EnvValueInvalid,
                 "the env var value cannot be stored",
+            ),
+            (
+                ConfigError::GitSourceInvalid,
+                "the Git source's URL or branch breaks the rules",
             ),
             (ConfigError::NotFound, "there is no such thing"),
             (ConfigError::DomainTaken, "another app has the domain"),

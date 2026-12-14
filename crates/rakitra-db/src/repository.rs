@@ -494,9 +494,9 @@ impl Database {
     }
 
     /// Deletes an app that has no domains, env vars or deployments under
-    /// way left, with its instances, deployments and releases, and records
-    /// it in `app_cleanups` for the deploy engine to remove what runs on
-    /// the server. Until that is done, no new app takes its name.
+    /// way left, with its instances, deployments, releases and Git source,
+    /// and records it in `app_cleanups` for the deploy engine to remove
+    /// what runs on the server. Until that is done, no new app takes its name.
     ///
     /// # Errors
     ///
@@ -536,6 +536,7 @@ impl Database {
                 tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASE_ARGS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASES, [&key])?;
+                tx.execute(sql::DELETE_GIT_SOURCE, [&key])?;
                 tx.execute(sql::DELETE_APP, [&key])?;
                 Ok(((), target(app.name.as_str(), &app.id)))
             })

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use rakitra_core::{AppId, ReleaseId};
 use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRole, StartCommand};
-use rakitra_ipc::helper::{BuildSpec, HelperFailure};
+use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure};
 use rakitra_runtime::{InstanceStatus, RuntimeError, StatusError};
 
 use super::*;
@@ -145,6 +145,30 @@ impl RuntimeDriver for FakeDriver {
                     .await
                     .unwrap();
             }
+            if let Some(reason) = refused {
+                return Err(RuntimeError::Refused(reason));
+            }
+            recorded.await
+        }
+    }
+
+    fn fetch_git(&self, spec: &FetchSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let refused = {
+            let mut failing = self.failing.lock().unwrap();
+            let found = failing
+                .iter()
+                .position(|name| matches!(*name, "fetch-failed" | "fetch-in-use"));
+            found.map(|index| match failing.remove(index) {
+                "fetch-failed" => HelperFailure::FetchFailed,
+                _ => HelperFailure::InUse,
+            })
+        };
+        let detail = format!(
+            "{} {} {} {}",
+            spec.app, spec.deployment, spec.url, spec.branch
+        );
+        let recorded = self.record("fetch", &detail);
+        async move {
             if let Some(reason) = refused {
                 return Err(RuntimeError::Refused(reason));
             }
@@ -1655,6 +1679,7 @@ async fn a_helper_busy_for_longer_than_any_build_fails_the_deployment() {
     assert_eq!(f.releases(), []);
 }
 
+mod git;
 mod upload;
 
 pub(crate) use upload::app_go;

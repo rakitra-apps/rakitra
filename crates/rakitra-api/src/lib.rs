@@ -43,8 +43,9 @@ use utoipa::openapi::{
 };
 
 pub use app_config::{
-    APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, DOMAIN_PATH, DomainInfo, Domains, EnvValue,
-    EnvValueRequest, EnvVarInfo, EnvVars, NewDomainRequest,
+    APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, DOMAIN_PATH, DomainInfo,
+    Domains, EnvValue, EnvValueRequest, EnvVarInfo, EnvVars, GitSourceInfo, GitSourceRequest,
+    NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
 pub use deployments::{
@@ -126,6 +127,7 @@ pub const PATHS: &[&str] = &[
     APP_DOMAINS_PATH,
     APP_ENV_PATH,
     APP_ENV_VAR_PATH,
+    APP_GIT_PATH,
     APP_RELEASES_PATH,
     AUDIT_PATH,
     DEPLOYMENT_PATH,
@@ -496,6 +498,8 @@ pub enum ErrorCode {
     TooManyEnvVars,
     /// The app already has as many deployments waiting as it may (409).
     DeployQueueFull,
+    /// A deployment from Git, for an app with no Git source (409).
+    NoGitSource,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -524,6 +528,8 @@ pub enum ErrorCode {
     EnvNameInvalid,
     /// The env var value is not one rakitrad can store (422).
     EnvValueInvalid,
+    /// The Git source's URL or branch breaks the rules for them (422).
+    GitSourceInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// Something failed inside rakitrad (500).
@@ -539,7 +545,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 37] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -559,6 +565,7 @@ impl ErrorCode {
         Self::DomainTaken,
         Self::TooManyEnvVars,
         Self::DeployQueueFull,
+        Self::NoGitSource,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -572,6 +579,7 @@ impl ErrorCode {
         Self::DomainInvalid,
         Self::EnvNameInvalid,
         Self::EnvValueInvalid,
+        Self::GitSourceInvalid,
         Self::TooManyRequests,
         Self::Internal,
         Self::Unavailable,
@@ -593,7 +601,8 @@ impl ErrorCode {
             | Self::InUse
             | Self::DomainTaken
             | Self::TooManyEnvVars
-            | Self::DeployQueueFull => 409,
+            | Self::DeployQueueFull
+            | Self::NoGitSource => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
@@ -606,7 +615,8 @@ impl ErrorCode {
             | Self::CpuInvalid
             | Self::DomainInvalid
             | Self::EnvNameInvalid
-            | Self::EnvValueInvalid => 422,
+            | Self::EnvValueInvalid
+            | Self::GitSourceInvalid => 422,
             Self::TooManyRequests => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -636,6 +646,7 @@ impl ErrorCode {
             Self::DomainTaken => "domain_taken",
             Self::TooManyEnvVars => "too_many_env_vars",
             Self::DeployQueueFull => "deploy_queue_full",
+            Self::NoGitSource => "no_git_source",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::PasswordTooShort => "password_too_short",
@@ -649,6 +660,7 @@ impl ErrorCode {
             Self::DomainInvalid => "domain_invalid",
             Self::EnvNameInvalid => "env_name_invalid",
             Self::EnvValueInvalid => "env_value_invalid",
+            Self::GitSourceInvalid => "git_source_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
@@ -679,6 +691,7 @@ impl ErrorCode {
             Self::DomainTaken => "an app already has that domain",
             Self::TooManyEnvVars => "an app holds at most 256 env vars",
             Self::DeployQueueFull => "at most 10 deployments of an app may wait; try again later",
+            Self::NoGitSource => "the app has no Git source; set one first",
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
             Self::PasswordTooShort => "the password needs at least 12 characters",
@@ -704,6 +717,9 @@ impl ErrorCode {
                 "an env var name is 1 to 128 letters, digits and _, not starting with a digit; rakitra sets PORT and every RAKITRA_* variable"
             }
             Self::EnvValueInvalid => "an env var value is UTF-8 without NUL, at most 65536 bytes",
+            Self::GitSourceInvalid => {
+                "a Git source is an https URL without a user, password, query or fragment, at most 512 characters, and a branch name git takes"
+            }
             Self::TooManyRequests => "too many tries; wait as Retry-After says",
             Self::Internal => "rakitrad failed to answer; see its log",
             Self::Unavailable => "rakitrad cannot serve right now; see its log",
@@ -754,6 +770,8 @@ impl ErrorCode {
     EnvVars,
     EnvValueRequest,
     EnvValue,
+    GitSourceRequest,
+    GitSourceInfo,
     AuditEventInfo,
     AuditEvents,
     DeploymentKind,
@@ -1461,7 +1479,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..19],
+            error_table()[..20],
             [
                 (
                     400,
@@ -1530,6 +1548,11 @@ mod tests {
                     "deploy_queue_full",
                     "at most 10 deployments of an app may wait; try again later"
                 ),
+                (
+                    409,
+                    "no_git_source",
+                    "the app has no Git source; set one first"
+                ),
             ]
         );
     }
@@ -1537,7 +1560,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[19..],
+            error_table()[20..],
             [
                 (
                     413,
@@ -1599,6 +1622,11 @@ mod tests {
                     422,
                     "env_value_invalid",
                     "an env var value is UTF-8 without NUL, at most 65536 bytes"
+                ),
+                (
+                    422,
+                    "git_source_invalid",
+                    "a Git source is an https URL without a user, password, query or fragment, at most 512 characters, and a branch name git takes"
                 ),
                 (
                     429,
@@ -1705,6 +1733,7 @@ mod tests {
                 (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_ENV_PATH.to_owned(), set(&["get"])),
                 (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
+                (APP_GIT_PATH.to_owned(), set(&["get", "put", "delete"])),
                 (APP_RELEASES_PATH.to_owned(), set(&["get"])),
                 (AUDIT_PATH.to_owned(), set(&["get"])),
                 (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
@@ -1815,7 +1844,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (37, 5));
+        assert_eq!((signed, by_root), (40, 5));
     }
 
     #[test]
@@ -1917,6 +1946,7 @@ mod tests {
             (ENVIRONMENT_APPS_PATH, "post", "NewAppRequest"),
             (APP_DOMAINS_PATH, "post", "NewDomainRequest"),
             (APP_ENV_VAR_PATH, "put", "EnvValueRequest"),
+            (APP_GIT_PATH, "put", "GitSourceRequest"),
         ] {
             assert_eq!(
                 body(path, method)["content"][JSON]["schema"]["$ref"],
