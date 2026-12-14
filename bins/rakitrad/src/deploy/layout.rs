@@ -145,6 +145,29 @@ impl Layout {
         fs::rename(&partial, &source).with_context(|| format!("renaming {}", partial.display()))
     }
 
+    /// Copies the repository the helper fetched last for the app into the
+    /// deployment's source, through a partial directory renamed whole, with
+    /// the same rules as a build (ADR 0011, amendment 3.5c). A copy that
+    /// fails leaves no partial directory behind.
+    pub(crate) fn copy_fetch(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        limits: &CopyLimits,
+    ) -> Result<()> {
+        make_app_dir(&self.app(app).join("sources"))?;
+        let partial = self.partial(app, deployment);
+        remove_tree(&partial)?;
+        let from = self.build_cache.join(app.as_str()).join("fetch");
+        if let Err(error) = copy_release(&from, &partial, limits) {
+            let _ = remove_tree(&partial);
+            return Err(anyhow::Error::new(error).context("copying the fetched repository"));
+        }
+        self.finish_source(app, deployment).inspect_err(|_| {
+            let _ = remove_tree(&partial);
+        })
+    }
+
     /// Removes what an upload left, whole or not, if anything.
     pub(crate) fn discard_upload(&self, app: &AppName, deployment: DeploymentId) -> Result<()> {
         self.remove_partial(app, deployment)?;
@@ -607,6 +630,50 @@ mod tests {
                 .join(release.to_string())
                 .exists()
         );
+    }
+
+    #[test]
+    fn a_fetched_repository_becomes_the_source_whole_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::create_dir_all(layout.app(&web())).unwrap();
+        let deployment = DeploymentId::generate();
+        // Nothing fetched: nothing is left.
+        assert!(layout.copy_fetch(&web(), deployment, &LIMITS).is_err());
+        assert_eq!(layout.partial_sources(&web()).unwrap(), []);
+        assert!(!layout.has_source(&web(), deployment).unwrap());
+        // A fetch over the limits is cut short and leaves nothing either.
+        let fetch = layout.build_cache.join("web/fetch");
+        fs::create_dir_all(fetch.join("src")).unwrap();
+        fs::write(fetch.join("big"), vec![0_u8; 2048]).unwrap();
+        let error = layout.copy_fetch(&web(), deployment, &LIMITS).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("more than 1024 bytes"),
+            "{error:#}"
+        );
+        assert_eq!(layout.partial_sources(&web()).unwrap(), []);
+        assert!(!layout.has_source(&web(), deployment).unwrap());
+        // What an earlier try left aside is replaced.
+        fs::remove_file(fetch.join("big")).unwrap();
+        fs::write(fetch.join("src/main.rs"), "fn main() {}").unwrap();
+        fs::create_dir_all(layout.partial(&web(), deployment).join("stale")).unwrap();
+        layout.copy_fetch(&web(), deployment, &LIMITS).unwrap();
+        let source = layout.source(&web(), deployment);
+        assert_eq!(
+            fs::read_to_string(source.join("src/main.rs")).unwrap(),
+            "fn main() {}"
+        );
+        assert!(!source.join("stale").exists());
+        assert_eq!(mode(&layout.app(&web()).join("sources")), 0o755);
+        assert_eq!(layout.partial_sources(&web()).unwrap(), []);
+        // A source already there stays, and the second copy is removed.
+        fs::write(fetch.join("src/main.rs"), "changed").unwrap();
+        assert!(layout.copy_fetch(&web(), deployment, &LIMITS).is_err());
+        assert_eq!(
+            fs::read_to_string(source.join("src/main.rs")).unwrap(),
+            "fn main() {}"
+        );
+        assert_eq!(layout.partial_sources(&web()).unwrap(), []);
     }
 
     #[test]
