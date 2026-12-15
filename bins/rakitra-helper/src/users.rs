@@ -4,7 +4,7 @@
 //! `rakitra app <app>` and reads that mark back from `/etc/passwd` first.
 //! A user of the same name without the mark belongs to someone else.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use rakitra_core::AppName;
@@ -44,37 +44,54 @@ fn id(field: Option<&[u8]>) -> Option<u32> {
     (id != 0).then_some(id)
 }
 
-/// Looks `rk-<app>` up in the user database. The file is read as bytes:
-/// another user's comment need not be UTF-8.
+/// What one passwd line says about `user`, if it is that user's line.
+fn entry(line: &[u8], user: &str, mark: &str) -> Option<Account> {
+    let mut fields = line.split(|&byte| byte == b':');
+    if fields.next() != Some(user.as_bytes()) {
+        return None;
+    }
+    // name:password:uid:gid:comment:home:shell
+    let _password = fields.next();
+    let uid = id(fields.next());
+    let gid = id(fields.next());
+    Some(match (uid, gid, fields.next() == Some(mark.as_bytes())) {
+        (Some(uid), Some(gid), true) => Account::Ours(Ids { uid, gid }),
+        _ => Account::Theirs,
+    })
+}
+
+/// Looks `rk-<app>` up in the user database, a line at a time: the search
+/// stops at the user's line, and a file past 8 MiB before it is refused.
+/// The file is read as bytes: another user's comment need not be UTF-8.
 async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
     let path = passwd.to_owned();
     let user = user_name(app);
     let mark = comment(app);
     blocking(move || {
-        let mut text = Vec::new();
-        std::fs::File::open(&path)
-            .and_then(|file| file.take(MAX_PASSWD_LEN + 1).read_to_end(&mut text))
-            .map_err(Failure::io_with("reading", &path))?;
-        if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_PASSWD_LEN {
-            return Err(Failure::new(
-                HelperFailure::Io,
-                format!("{} is larger than 8 MiB", path.display()),
-            ));
-        }
-        for line in text.split(|&byte| byte == b'\n') {
-            let mut fields = line.split(|&byte| byte == b':');
-            if fields.next() == Some(user.as_bytes()) {
-                // name:password:uid:gid:comment:home:shell
-                let _password = fields.next();
-                let uid = id(fields.next());
-                let gid = id(fields.next());
-                return Ok(match (uid, gid, fields.next() == Some(mark.as_bytes())) {
-                    (Some(uid), Some(gid), true) => Account::Ours(Ids { uid, gid }),
-                    _ => Account::Theirs,
-                });
+        let file = std::fs::File::open(&path).map_err(Failure::io_with("reading", &path))?;
+        let mut reader = BufReader::new(file.take(MAX_PASSWD_LEN + 1));
+        let mut line = Vec::new();
+        let mut read: u64 = 0;
+        loop {
+            line.clear();
+            reader
+                .read_until(b'\n', &mut line)
+                .map_err(Failure::io_with("reading", &path))?;
+            if line.is_empty() {
+                return Ok(Account::Missing);
+            }
+            read = read.saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX));
+            if read > MAX_PASSWD_LEN {
+                return Err(Failure::new(
+                    HelperFailure::Io,
+                    format!("{} is larger than 8 MiB", path.display()),
+                ));
+            }
+            let text = line.strip_suffix(b"\n").unwrap_or(&line);
+            if let Some(account) = entry(text, &user, &mark) {
+                return Ok(account);
             }
         }
-        Ok(Account::Missing)
     })
     .await
 }
@@ -123,20 +140,31 @@ pub(crate) async fn create<R: Runner>(system: &System<R>, app: &AppName) -> Resu
     }
 }
 
+/// The ids of `rk-<app>`, if it exists; a user of that name the helper did
+/// not make is a failure.
+pub(crate) async fn find_ours<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+) -> Result<Option<Ids>, Failure> {
+    match account(&system.paths.passwd, app).await? {
+        Account::Ours(ids) => Ok(Some(ids)),
+        Account::Theirs => Err(not_ours(app)),
+        Account::Missing => Ok(None),
+    }
+}
+
 /// Checks that `rk-<app>` exists and is the helper's own, before anything
 /// runs as it, and returns its ids.
 pub(crate) async fn require_ours<R: Runner>(
     system: &System<R>,
     app: &AppName,
 ) -> Result<Ids, Failure> {
-    match account(&system.paths.passwd, app).await? {
-        Account::Ours(ids) => Ok(ids),
-        Account::Theirs => Err(not_ours(app)),
-        Account::Missing => Err(Failure::new(
+    find_ours(system, app).await?.ok_or_else(|| {
+        Failure::new(
             HelperFailure::NotRakitra,
             format!("{} does not exist", user_name(app)),
-        )),
-    }
+        )
+    })
 }
 
 /// The failure for a user of the app's name that Rakitra did not make.
@@ -306,6 +334,33 @@ mod tests {
             .await;
 
         assert_eq!(response, failed(HelperFailure::Io));
+    }
+
+    #[tokio::test]
+    async fn a_line_of_the_user_name_alone_is_not_ours() {
+        let fixture = Fixture::new();
+        fixture.passwd("root:x:0:0::/root:/bin/sh\nrk-web\nother:x:5:5::/:/bin/sh\n");
+
+        let response = fixture
+            .ask(HelperRequest::CreateAppUser { app: app() })
+            .await;
+
+        assert_eq!(response, failed(HelperFailure::NotRakitra));
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn the_search_stops_at_the_users_line() {
+        let fixture = Fixture::new();
+        let rest = "x".repeat(usize::try_from(MAX_PASSWD_LEN).unwrap());
+        fixture.passwd(&format!("{}{rest}", user_line("rakitra app web")));
+
+        let response = fixture
+            .ask(HelperRequest::CreateAppUser { app: app() })
+            .await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(fixture.ran(), Vec::<String>::new());
     }
 
     #[tokio::test]

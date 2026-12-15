@@ -808,6 +808,8 @@ dependencies = [
  "rakitra-core",
  "rakitra-ipc",
  "rakitra-testkit",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tracing",
