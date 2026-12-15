@@ -536,6 +536,8 @@ impl Database {
                 tx.execute(sql::DELETE_APP_DEPLOYMENTS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASE_ARGS, [&key])?;
                 tx.execute(sql::DELETE_APP_RELEASES, [&key])?;
+                tx.execute(sql::DELETE_APP_WEBHOOK_DELIVERIES, [&key])?;
+                tx.execute(sql::DELETE_GIT_WEBHOOK, [&key])?;
                 tx.execute(sql::DELETE_GIT_TOKEN, [&key])?;
                 tx.execute(sql::DELETE_GIT_SOURCE, [&key])?;
                 tx.execute(sql::DELETE_APP, [&key])?;

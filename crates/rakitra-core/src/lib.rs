@@ -20,6 +20,7 @@ mod path;
 mod port;
 mod resource;
 mod text;
+mod webhook;
 
 pub use command::{CommandArg, MAX_COMMAND_ARG_LEN, ParseCommandArgError};
 pub use domain::{DomainHost, ParseDomainHostError};
@@ -40,6 +41,10 @@ pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};
 pub use resource::{CpuQuota, MemorySize, ParseCpuQuotaError, ParseMemorySizeError};
+pub use webhook::{
+    MAX_WEBHOOK_DELIVERY_LEN, ParseWebhookDeliveryError, ParseWebhookProviderError,
+    WebhookDelivery, WebhookProvider,
+};
 
 // Failpoints are for tests. Test builds keep debug assertions on; a release
 // build has them off and stops here.

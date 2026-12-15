@@ -107,6 +107,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **3.5c**: sumber Git per app di database dan API, deploy `git` yang mengambil repo lalu membangunnya. (#73)
   - **3.5d**: token HTTPS repo privat, tersegel dengan key HKDF sendiri ([amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-35d)), sampai ke git lewat `EnvironmentFile=` root `0600` di tmpfs, bukan property unit; `PUT`/`DELETE /v1/apps/{id}/git/token`, token dihapus bila host URL berubah ([amandemen 3.5d](../adr/0011-deployments-and-releases.md#amandemen-35d)). (#74, #75, #76)
 - [ ] **3.6** 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang.
+  - **3.6a**: secret webhook 256 bit tersegel dengan key `rakitra webhook v1` ([amandemen 3.6a](../adr/0008-secret-encryption.md#amandemen-36a)), verifikasi GitHub/GitLab waktu-konstan di `rakitra-auth`, tabel `git_webhooks` dan `webhook_deliveries` (migrasi `0012`) dengan pencatatan push yang idempoten dan menggabungkan antrean ([ADR 0014](../adr/0014-webhooks.md)). Pemeriksaan key saat start, rotasi, dan pembersihan id pengiriman di `rakitrad` menyusul di 3.6b, bersama API yang membuat secret.
 - [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `0600` milik user app; log app dari journald, bisa di-stream (SSE).
 
 ## M4 · CLI
