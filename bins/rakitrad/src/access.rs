@@ -26,7 +26,7 @@ use axum::http::{HeaderMap, Method};
 use rakitra_db::{Actor, Clock, Database, Keep, Role};
 
 pub use crate::server::Peer;
-use crate::session::{AuthError, Authenticated, authenticate};
+use crate::session::{AuthError, Authenticated, authenticate, time};
 
 /// Who a request comes from.
 #[derive(Debug)]
@@ -250,6 +250,32 @@ impl Caller {
         })
     }
 
+    /// Reads the caller's session again at `now_unix_ms`, for an answer
+    /// that goes on after its request, such as a log stream: it may have
+    /// ended, been revoked, or its user's role changed since. Reading it
+    /// records no use, so an open stream does not keep an idle session
+    /// alive. Root without a session has nothing to read again.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthError::Invalid`] when the session is no longer valid, and
+    /// [`AuthError::Database`] when reading it failed.
+    pub async fn refresh(
+        &mut self,
+        database: &Database,
+        now_unix_ms: i64,
+    ) -> Result<(), AuthError> {
+        let Principal::User(found) = &mut self.principal else {
+            return Ok(());
+        };
+        found.session = database
+            .session_without_use(found.token.hash(), time(now_unix_ms))
+            .await
+            .map_err(AuthError::Database)?
+            .ok_or(AuthError::Invalid)?;
+        Ok(())
+    }
+
     /// The caller's own session and the actor to audit under, to read,
     /// re-authenticate or end it. Any signed-in user may, whatever their
     /// role: signing out must always work.
@@ -346,8 +372,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data")).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
-        let password = SecretString::from("correct horse battery".to_owned());
-        let hash = PasswordHash::new(&NewPassword::new(&password).unwrap()).unwrap();
+        // Hashed once: tests at once would otherwise fill Argon2id's queue.
+        static HASH: std::sync::OnceLock<PasswordHash> = std::sync::OnceLock::new();
+        let hash = HASH
+            .get_or_init(|| {
+                let password = SecretString::from("correct horse battery".to_owned());
+                PasswordHash::new(&NewPassword::new(&password).unwrap()).unwrap()
+            })
+            .clone();
         let user = db
             .create_user(&actor, &"ops".parse().unwrap(), Role::Owner, &hash)
             .await
@@ -569,6 +601,65 @@ mod tests {
                 Operation::CreateFirstOwner,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_caller_keeps_its_session_until_it_idles_out() {
+        let f = fixture().await;
+        let mut user = caller(&f, 1000, &bearer(&f.token)).await.unwrap();
+
+        user.refresh(&f.db, NOW + IDLE_TIMEOUT_MS - 1)
+            .await
+            .unwrap();
+
+        let (found, _) = user.session().unwrap();
+        assert_eq!(found.session.last_seen_at_unix_ms, NOW);
+        // No use was recorded, so the idle timeout still counts from NOW.
+        let error = user
+            .refresh(&f.db, NOW + IDLE_TIMEOUT_MS)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AuthError::Invalid), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_caller_loses_a_revoked_session() {
+        let f = fixture().await;
+        let mut user = caller(&f, 1000, &bearer(&f.token)).await.unwrap();
+        let (found, actor) = user.session().unwrap();
+        f.db.revoke_session(
+            actor,
+            found.session.user.id,
+            found.session.id,
+            time(NOW + 2),
+        )
+        .await
+        .unwrap();
+
+        let error = user.refresh(&f.db, NOW + 3).await.unwrap_err();
+
+        assert!(matches!(error, AuthError::Invalid), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_caller_sees_a_failed_database() {
+        let f = fixture().await;
+        let mut user = caller(&f, 1000, &bearer(&f.token)).await.unwrap();
+        f.db.clone().close().await.unwrap();
+
+        let error = user.refresh(&f.db, NOW + 2).await.unwrap_err();
+
+        assert!(matches!(error, AuthError::Database(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn root_without_a_session_has_nothing_to_refresh() {
+        let f = fixture().await;
+        let mut root = caller(&f, 0, &HeaderMap::new()).await.unwrap();
+
+        root.refresh(&f.db, NOW + IDLE_TIMEOUT_MS).await.unwrap();
+
+        assert!(matches!(root.principal, Principal::Root));
     }
 
     #[test]
