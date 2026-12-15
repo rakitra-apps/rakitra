@@ -33,7 +33,19 @@ rakitra tui                                     # dashboard interaktif
 - Perintah pendek dan konsisten: `rakitra <resource> <aksi>`.
 - Output tabel untuk manusia, `--json` untuk script. Format JSON dianggap API publik: perubahan yang merusak = breaking change.
 - Prompt interaktif kalau argumen kurang, kecuali `--no-input` atau stdin bukan TTY.
-- Exit code konsisten: `0` sukses, `1` error umum, `2` argumen salah, `3` tidak terautentikasi, `4` tidak berwenang, `5` tidak ditemukan.
+- `--json` mencetak body jawaban API apa adanya, satu dokumen JSON per perintah di stdout, termasuk field yang belum dikenal versi CLI itu. Error dengan `--json` dicetak ke stderr dengan bentuk `ErrorBody` API (`{"error":{"code":…,"message":…}}`). Error dari CLI sendiri memakai kode `invalid_argument`, `transport_failed`, atau `config_invalid`, dan kode API yang belum dikenal versi CLI itu ditulis `unknown`.
+- Teks dari server dibersihkan sebelum dicetak untuk manusia: karakter kontrol dan karakter bidi (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) diganti `�`, sehingga nama atau pesan tidak bisa menyisipkan escape terminal.
+- `rakitra --version` menampilkan versi CLI, sedangkan `rakitra version` menanyakan versi `rakitrad`, API, IPC, dan skema database ke server.
+- Exit code konsisten ([ADR 0016](adr/0016-cli.md#output-dan-exit-code)):
+
+  | Kode | Arti | Dari |
+  |---|---|---|
+  | 0 | sukses | `2xx`, `--help`, `--version` |
+  | 1 | error lain | `409`, `429`, `5xx`, transport, config, stdout yang tidak bisa ditulis |
+  | 2 | argumen salah | parse argumen di CLI, `400`, `413`, `422` |
+  | 3 | tidak terautentikasi | `401` |
+  | 4 | tidak berwenang | `403` |
+  | 5 | tidak ditemukan | `404` |
 - Secret tidak pernah diterima lewat argumen di riwayat shell bila bisa dihindari: dukung `--from-file` dan stdin.
 
 ## Aturan nama dan nilai
