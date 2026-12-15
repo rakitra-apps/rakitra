@@ -70,6 +70,19 @@ Dipilih A1, B1, C1, D1.
 
 Pelaku di audit adalah `webhook` dengan nama host-nya. Pesan error tidak pernah mengulang header, body, atau secret.
 
+Rincian implementasi (langkah 3.6c):
+
+- `{app}` adalah id app, seperti di path API lainnya: `POST /v1/hooks/<id app>/github`.
+- App yang tidak ada dicek terhadap secret pengganti berisi nol, supaya pemeriksaan signature-nya sama dengan app yang punya webhook. Waktu baca database dan pembukaan secret (beberapa mikrodetik) tetap bisa berbeda. Paling jauh itu membocorkan apakah sebuah id app punya webhook. Id itu tidak bisa ditebak (UUIDv7 dengan 74 bit acak), tetapi terlihat oleh siapa pun yang bisa membuka pengaturan webhook repo, dan orang itu memang sudah tahu webhook-nya ada.
+- Secret yang tidak bisa dibuka (key-nya hilang) juga dijawab `401`. Peringatannya hanya ditulis sekali sampai `rakitrad` restart, karena siapa pun yang tahu id app bisa memicunya. Pemeriksaan saat start menghitung semua secret seperti itu. Webhook itu perlu dibuat ulang.
+- Paling banyak 4 body dibaca bersamaan; pengiriman berikutnya langsung dijawab `503` tanpa dibaca, dan peringatannya ditulis sekali sampai restart. Siapa pun bisa mengirim tanpa sesi, jadi batas ini menahan memori yang bisa mereka pakai di 4 MiB, sesuai anggaran RAM `rakitrad`. Tempat hanya dipegang selama body dibaca, paling lama 10 detik (batas waktu request). Pengirim lambat yang memenuhi 4 tempat itu bisa menunda pengiriman asli. Saat ini hanya user lokal yang boleh memakai socket API, dan mereka sudah bisa memenuhi semua 64 koneksi. Pengiriman dari luar baru datang lewat proxy di M5, yang membawa rate limit.
+- Hanya body JSON yang diterima. Di GitHub, *Content type* webhook harus `application/json`, bukan bawaan `application/x-www-form-urlencoded`. Content type lain dijawab `415`. Itu dicek setelah signature cocok tetapi sebelum event, supaya webhook yang salah atur langsung gagal saat `ping` pertama.
+- Header event yang hilang atau dikirim dua kali dijawab `400`. Header signature yang dikirim dua kali dihitung sebagai signature yang salah (`401`).
+- `202` dan `204` tidak punya body.
+- Payload adalah milik pihak ketiga, jadi field yang tidak dikenal diabaikan. `ref`, `deleted`, dan `after` harus bertipe sesuai dokumentasi host dan muncul paling banyak sekali; kalau tidak, jawabannya `400`.
+- Push dicatat bila webhook masih ada saat transaksi berjalan, tanpa membandingkan secret-nya dengan yang dipakai untuk memeriksa signature. Pengiriman yang signature-nya cocok sesaat sebelum secret diganti masih bisa mengantrekan satu deploy dari sumber yang tersimpan. Jendelanya hanya selama satu request, dan deploy selalu mengambil repo pilihan owner.
+- Belum ada rate limit di endpoint ini. Setiap pengiriman tanpa signature yang sah berhenti di langkah 2 tanpa menulis apa pun. Rate limit menyusul bersama proxy di M5.
+
 ### Retensi
 
 Id pengiriman yang lebih tua dari 7 hari dihapus berkala oleh `rakitrad`, per batch 5000 baris.

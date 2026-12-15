@@ -36,6 +36,7 @@ pub mod deployments;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
+mod hooks;
 mod keys;
 pub mod login;
 mod retention;
