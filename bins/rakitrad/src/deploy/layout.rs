@@ -330,7 +330,9 @@ impl Layout {
                     .with_context(|| format!("listing {}", self.env_staging.display()));
             }
         };
-        // Every name, text or not: nothing else belongs here.
+        // Every name, text or not: nothing else belongs here. One entry
+        // that will not go does not keep the others, and their secrets.
+        let mut first = Ok(());
         for entry in entries {
             let entry = entry.with_context(|| format!("listing {}", self.env_staging.display()))?;
             let path = entry.path();
@@ -338,11 +340,13 @@ impl Layout {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(error) => {
-                    return Err(error).with_context(|| format!("removing {}", path.display()));
+                    if first.is_ok() {
+                        first = Err(error).with_context(|| format!("removing {}", path.display()));
+                    }
                 }
             }
         }
-        Ok(())
+        first
     }
 }
 
@@ -926,9 +930,17 @@ mod tests {
         assert_eq!(names(&layout.env_staging).unwrap(), Vec::<String>::new());
         assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
 
-        fs::create_dir(layout.env_staging.join("web.env")).unwrap();
+        // Entries that will not go are named once; the rest still go,
+        // whichever order the directory lists them in.
+        for name in ["a", "z"] {
+            fs::create_dir(layout.env_staging.join(name)).unwrap();
+        }
+        for name in ["b.env", "y.env"] {
+            fs::write(layout.env_staging.join(name), "A=").unwrap();
+        }
         let error = layout.clear_env_staging().unwrap_err();
         assert!(format!("{error:#}").contains("removing"), "{error:#}");
+        assert_eq!(names(&layout.env_staging).unwrap(), ["a", "z"]);
 
         fs::write(dir.path().join("blocked"), "").unwrap();
         let blocked = Layout {

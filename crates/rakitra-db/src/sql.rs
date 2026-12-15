@@ -157,8 +157,9 @@ pub(crate) const ENV_VALUES: &str =
     "SELECT name, key_id, value FROM env_vars WHERE app_id = ?1 ORDER BY name";
 
 // The bytes all of an app's env vars take, counted as ENV_TOTAL_OTHERS.
+// A row changed outside Rakitra never counts below zero, in either.
 pub(crate) const ENV_TOTAL: &str = "SELECT coalesce(sum(\
-     length(CAST(name AS BLOB)) + length(value) - 43), 0) \
+     max(length(CAST(name AS BLOB)) + length(value) - 43, 0)), 0) \
      FROM env_vars WHERE app_id = ?1";
 
 // The same limit as migration 0004's trigger.
@@ -168,7 +169,7 @@ pub(crate) const APP_ENV_VARS_FULL: &str = "SELECT count(*) >= 256 FROM env_vars
 // `=`, value and NUL; a sealed value is 45 bytes longer than the plain
 // one), leaving out the one named, and that one's own value length.
 pub(crate) const ENV_TOTAL_OTHERS: &str = "SELECT coalesce(sum(\
-     length(CAST(name AS BLOB)) + length(value) - 43), 0) \
+     max(length(CAST(name AS BLOB)) + length(value) - 43, 0)), 0) \
      FROM env_vars WHERE app_id = ?1 AND name <> ?2";
 
 pub(crate) const ENV_VALUE_LEN: &str =
