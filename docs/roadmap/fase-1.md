@@ -112,7 +112,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **3.6c**: endpoint penerima `POST /v1/hooks/{id}/{github|gitlab}` tanpa sesi: body ≤ 1 MiB dibaca sebelum apa pun, `401` yang sama untuk semua pengiriman tanpa signature yang sah, hanya JSON, fuzz target `webhook_delivery` ([ADR 0014](../adr/0014-webhooks.md#endpoint-penerima)). (#80)
 - [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `root:root 0600` yang dibaca systemd ([ADR 0010](../adr/0010-native-runtime-systemd.md)); log app dari journald, bisa di-stream (SSE). ([ADR 0015](../adr/0015-env-file-and-app-logs.md))
   - **3.7a**: batas total env var 1 MiB per app (migrasi `0013`, kode error `env_too_large`); env file berisi nilai env var ditulis setiap start, rollback juga, lewat staging yang dihapus setelah dipasang helper. (#81)
-  - **3.7b**: request helper `read_logs` (protokol IPC versi 4) membaca log unit instance app dari `journalctl` baris demi baris, dengan cursor `LogCursor`, pesan paling besar 4 KiB, dan jawaban paling besar 48 KiB; fuzz target `helper_logs`.
+  - **3.7b**: request helper `read_logs` (protokol IPC versi 4) membaca log unit instance app dari `journalctl` baris demi baris, dengan cursor `LogCursor`, pesan paling besar 4 KiB, dan jawaban paling besar 48 KiB; cocok dengan `_UID` dan `RAKITRA_APP` (`LogExtraFields` di unit instance), paling banyak 2 pembacaan bersamaan; fuzz target `helper_logs`. (#82)
 
 ## M4 · CLI
 
