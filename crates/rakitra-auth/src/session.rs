@@ -173,8 +173,9 @@ fn digit(value: u8) -> char {
 
 /// `prefix` followed by `bytes` in lowercase hex, in a buffer wiped on drop
 /// and never grown.
-fn prefixed(prefix: &str, bytes: &[u8]) -> String {
-    let mut text = Zeroizing::new(String::with_capacity(SESSION_TOKEN_LEN));
+pub(crate) fn prefixed(prefix: &str, bytes: &[u8]) -> String {
+    let len = prefix.len().saturating_add(bytes.len().saturating_mul(2));
+    let mut text = Zeroizing::new(String::with_capacity(len));
     text.push_str(prefix);
     for byte in bytes {
         text.push(digit(byte >> 4));

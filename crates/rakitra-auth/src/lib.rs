@@ -11,6 +11,9 @@
 //! - Sessions are named by 256 random bits; only a labelled SHA-256 of the
 //!   token is stored, and the CSRF token is derived from it under another
 //!   label.
+//! - Webhook secrets are 256 random bits, shown once as `rkh1_` and hex;
+//!   GitHub signatures (HMAC-SHA256) and GitLab tokens are checked against
+//!   that text.
 //! - Every comparison of a guess against a secret is constant-time.
 //! - Secrets live in `secrecy` and `zeroize` wrappers; errors name what
 //!   went wrong, never a password, code or secret.
@@ -36,6 +39,7 @@ mod random;
 mod recovery;
 mod session;
 mod totp;
+mod webhook;
 
 pub use error::AuthError;
 pub use password::{
@@ -46,3 +50,4 @@ pub use session::{
     CSRF_TOKEN_PREFIX, SESSION_TOKEN_LEN, SESSION_TOKEN_PREFIX, SessionToken, SessionTokenHash,
 };
 pub use totp::{TOTP_DIGITS, TOTP_SECRET_LEN, TOTP_STEP_SECS, TotpCode, TotpSecret};
+pub use webhook::{WEBHOOK_SECRET_LEN, WEBHOOK_SECRET_PREFIX, WebhookSecret};

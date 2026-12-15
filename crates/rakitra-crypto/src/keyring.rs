@@ -29,6 +29,10 @@ pub(crate) const TOTP_CONTEXT: &[u8] = b"rakitra totp v1";
 /// associated data (ADR 0008, amendment 3.5d).
 pub(crate) const GIT_TOKEN_CONTEXT: &[u8] = b"rakitra git-token v1";
 
+/// The HKDF `info` for webhook secret keys, also the start of their
+/// associated data (ADR 0014).
+pub(crate) const WEBHOOK_CONTEXT: &[u8] = b"rakitra webhook v1";
+
 /// What a derived key seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -38,6 +42,8 @@ pub(crate) enum Purpose {
     Totp,
     /// Git repository tokens.
     GitToken,
+    /// Webhook secrets.
+    Webhook,
 }
 
 impl Purpose {
@@ -47,6 +53,7 @@ impl Purpose {
             Self::Env => ENV_CONTEXT,
             Self::Totp => TOTP_CONTEXT,
             Self::GitToken => GIT_TOKEN_CONTEXT,
+            Self::Webhook => WEBHOOK_CONTEXT,
         }
     }
 }
@@ -57,6 +64,7 @@ struct Ciphers {
     env: Box<XChaCha20Poly1305>,
     totp: Box<XChaCha20Poly1305>,
     git_token: Box<XChaCha20Poly1305>,
+    webhook: Box<XChaCha20Poly1305>,
 }
 
 impl Ciphers {
@@ -66,6 +74,7 @@ impl Ciphers {
             env: key.cipher(Purpose::Env)?,
             totp: key.cipher(Purpose::Totp)?,
             git_token: key.cipher(Purpose::GitToken)?,
+            webhook: key.cipher(Purpose::Webhook)?,
         })
     }
 
@@ -75,6 +84,7 @@ impl Ciphers {
             Purpose::Env => &self.env,
             Purpose::Totp => &self.totp,
             Purpose::GitToken => &self.git_token,
+            Purpose::Webhook => &self.webhook,
         }
     }
 }
@@ -226,9 +236,9 @@ impl fmt::Debug for MasterKey {
 }
 
 /// The keys `rakitrad` holds: per master key, one cipher for each purpose
-/// (env vars, TOTP secrets). The newest key (highest id) is the active one:
-/// every new value is sealed with it. Not `Clone`, and `Debug` shows only
-/// ids.
+/// (env vars, TOTP secrets, Git tokens, webhook secrets). The newest key
+/// (highest id) is the active one: every new value is sealed with it. Not
+/// `Clone`, and `Debug` shows only ids.
 pub struct Keyring {
     /// The newest key, kept apart so a keyring always has one.
     active: (KeyId, Ciphers),

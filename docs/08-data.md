@@ -36,7 +36,7 @@ Akses SQLite lewat crate `rakitra-db` yang memakai `rusqlite` dengan SQLite di-b
 | Identitas | `users`, `credentials` (password/passkey/totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
 | Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
 | Jaringan | `domains`, `certificates`, `dns_providers` |
-| Konfigurasi | `env_vars` (terenkripsi), `git_sources`, `git_tokens` (terenkripsi), `settings` (bukan untuk secret: disimpan sebagai teks biasa) |
+| Konfigurasi | `env_vars` (terenkripsi), `git_sources`, `git_tokens` (terenkripsi), `git_webhooks` (terenkripsi), `webhook_deliveries`, `settings` (bukan untuk secret: disimpan sebagai teks biasa) |
 | Infrastruktur | `servers`, `backups` |
 | Jejak | `audit_log` (append-only) |
 
@@ -210,6 +210,21 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - Audit mencatat `git_source.token_set` dan `git_source.token_delete` dengan target `app (id)`, tanpa token.
 - `set_git_source` yang mengganti origin URL (hostname atau port, dengan port 443 sama dengan tanpa port) menghapus token di transaksi yang sama dan mencatat `git_source.token_delete` sebelum `git_source.set`. URL tersimpan yang tidak lagi bisa dibaca dianggap origin lain. Menghapus sumber Git atau app-nya ikut menghapus token, tanpa entri audit terpisah.
 - Rotasi key mencakup token Git. `git_token_key_counts`, `git_token_keys_that_fail`, dan `rekey_git_tokens` bekerja seperti versi TOTP-nya: batch berisi 100 baris dengan cursor, entri audit `git_source.token.rekey` (misalnya `2 Git tokens to key 2`), dan baris yang tidak bisa dibuka dilewati. `updated_at` tidak berubah oleh rotasi.
+
+### Webhook Git (migrasi 0012)
+
+- `git_webhooks` (`app_id`, `sealed`, `key_id`, `created_at`) menyimpan secret webhook GitHub/GitLab sebuah app ([ADR 0014](adr/0014-webhooks.md)). Satu sumber Git punya paling banyak satu webhook. `app_id` merujuk ke `git_sources` dengan `RESTRICT`.
+- Secret hanya disimpan tersegel dengan key `rakitra webhook v1`, dengan id app di AAD ([ADR 0008, amandemen 3.6a](adr/0008-secret-encryption.md#amandemen-36a)). CHECK menahan bentuknya: tepat 77 byte, diawali `0x01`, dan `key_id` sama dengan key id di header.
+- `webhook_deliveries` (`app_id`, `provider`, `delivery`, `received_at`, `WITHOUT ROWID`) mencatat id pengiriman yang sudah diterima, dengan primary key (`app_id`, `provider`, `delivery`). `provider` adalah `github` atau `gitlab`; `delivery` 1–64 karakter alfanumerik ASCII dan `-`.
+- Operasi:
+  - `set_git_webhook` membuat atau mengganti secret (audit `git_source.webhook_set`). Untuk app tanpa sumber Git, hasilnya `NotFound` (`git source`).
+  - `delete_git_webhook` menghapusnya (audit `git_source.webhook_delete`), atau `NotFound` (`git webhook`) bila tidak ada.
+  - `git_source` menyebut `has_webhook`, tanpa membaca secret.
+  - `git_webhook` membaca branch dan membuka secret dalam satu snapshot. App tanpa webhook menghasilkan `None`; secret yang tidak bisa dibuka menghasilkan `Crypto`.
+  - `record_webhook_push` mencatat push dalam satu transaksi: id yang sudah ada tidak mengubah apa pun; bila deploy terakhir di antrean app adalah deploy Git, push digabung ke deploy itu (audit `deployment.coalesce`); selain itu deploy Git baru diantrekan (audit `deployment.create`). Antrean penuh menghasilkan `Full` tanpa mencatat id-nya. Actor dalam mode sudo ditolak (`Invalid`).
+  - `purge_webhook_deliveries` menghapus id yang lebih tua dari 7 hari, per batch 5000 baris.
+- `set_git_source` yang mengganti URL (repo lain, walau di server yang sama) menghapus webhook di transaksi yang sama dan mencatat `git_source.webhook_delete` (setelah `git_source.token_delete` bila ada token) sebelum `git_source.set`. Menghapus sumber Git atau app-nya ikut menghapus webhook dan id pengirimannya, tanpa entri audit terpisah.
+- Rotasi key mencakup secret webhook: `git_webhook_key_counts`, `git_webhook_keys_that_fail`, dan `rekey_git_webhooks` bekerja seperti versi token Git, dengan entri audit `git_source.webhook.rekey` (misalnya `2 webhook secrets to key 2`).
 
 ## Backup
 

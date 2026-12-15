@@ -10,19 +10,18 @@
 //! associated data is `header ‖ "rakitra totp v1" ‖ 0x00 ‖ user id`: a
 //! sealed secret opens only for its own user, and never as an env var.
 
-use chacha20poly1305::{AeadInOut, Tag, XNonce};
-use rakitra_core::{UserId, failpoint};
-use secrecy::{ExposeSecret, ExposeSecretMut, SecretBox};
+use rakitra_core::UserId;
+use secrecy::SecretBox;
 
-use crate::env::{HEADER_LEN, NONCE_LEN, TAG_LEN, header, split_header};
-use crate::keyring::{Purpose, TOTP_CONTEXT, fill_random};
+use crate::fixed::sealed_len;
+use crate::keyring::Purpose;
 use crate::{CryptoError, Keyring};
 
 /// A TOTP secret's length: 160 bits (RFC 4226).
 pub const TOTP_SECRET_LEN: usize = 20;
 
 /// The length of a sealed TOTP secret.
-pub const SEALED_TOTP_LEN: usize = HEADER_LEN + NONCE_LEN + TOTP_SECRET_LEN + TAG_LEN;
+pub const SEALED_TOTP_LEN: usize = sealed_len(TOTP_SECRET_LEN);
 
 impl Keyring {
     /// Seals `secret`, the TOTP secret of `user`, with the active key and a
@@ -37,29 +36,7 @@ impl Keyring {
         user: UserId,
         secret: &[u8; TOTP_SECRET_LEN],
     ) -> Result<Vec<u8>, CryptoError> {
-        let (id, cipher) = self.active_cipher(Purpose::Totp);
-        let header = header(id);
-        let mut nonce = XNonce::default();
-        fill_random(nonce.as_mut_slice())?;
-        // Encrypted in place, in a buffer that wipes itself if encrypting
-        // fails while it still holds the secret. Copied straight into the
-        // heap, so no copy is left on the stack.
-        let mut body = SecretBox::new(Box::new([0_u8; TOTP_SECRET_LEN]));
-        body.expose_secret_mut().copy_from_slice(secret);
-        let aad = associated_data(header, user);
-        let tag = cipher.encrypt_inout_detached(
-            &nonce,
-            &aad,
-            body.expose_secret_mut().as_mut_slice().into(),
-        );
-        let tag = failpoint::inject("crypto.encrypt", tag, || chacha20poly1305::Error)
-            .map_err(|_| CryptoError::Encrypt)?;
-        let mut sealed = Vec::with_capacity(SEALED_TOTP_LEN);
-        sealed.extend_from_slice(&header);
-        sealed.extend_from_slice(&nonce);
-        sealed.extend_from_slice(body.expose_secret());
-        sealed.extend_from_slice(&tag);
-        Ok(sealed)
+        self.seal_fixed(Purpose::Totp, &user.to_string(), secret)
     }
 
     /// Opens `sealed`, the TOTP secret of `user`.
@@ -75,46 +52,16 @@ impl Keyring {
         user: UserId,
         sealed: &[u8],
     ) -> Result<SecretBox<[u8; TOTP_SECRET_LEN]>, CryptoError> {
-        // The size is checked before the key is looked up, as for env vars;
-        // past it every part has its place.
-        let sealed: &[u8; SEALED_TOTP_LEN] =
-            sealed.try_into().map_err(|_| CryptoError::Malformed)?;
-        let (id, header, rest) = split_header(sealed)?;
-        // Read in order, nonce, ciphertext and tag, with no offsets to get
-        // wrong; the length above says every part is there.
-        let mut bytes = rest.iter().copied();
-        let nonce: [u8; NONCE_LEN] = std::array::from_fn(|_| bytes.next().unwrap_or_default());
-        // Decrypted in place, in a buffer that wipes itself.
-        let mut plain = SecretBox::new(Box::new([0_u8; TOTP_SECRET_LEN]));
-        for (slot, byte) in plain.expose_secret_mut().iter_mut().zip(&mut bytes) {
-            *slot = byte;
-        }
-        let tag: [u8; TAG_LEN] = std::array::from_fn(|_| bytes.next().unwrap_or_default());
-        let cipher = self.cipher(id, Purpose::Totp)?;
-        let aad = associated_data(*header, user);
-        cipher
-            .decrypt_inout_detached(
-                &XNonce::from(nonce),
-                &aad,
-                plain.expose_secret_mut().as_mut_slice().into(),
-                &Tag::from(tag),
-            )
-            .map_err(|_| CryptoError::Tampered)?;
-        Ok(plain)
+        self.open_fixed(Purpose::Totp, &user.to_string(), sealed)
     }
-}
-
-/// The associated data binding a sealed secret to its header and user.
-fn associated_data(header: [u8; HEADER_LEN], user: UserId) -> Vec<u8> {
-    let user = user.to_string();
-    [header.as_slice(), TOTP_CONTEXT, &[0], user.as_bytes()].concat()
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305};
+    use chacha20poly1305::{AeadInOut, Key, KeyInit, XChaCha20Poly1305, XNonce};
     use rakitra_core::{AppId, EnvVarName};
+    use secrecy::ExposeSecret;
 
     use super::*;
     use crate::keyring::tests::{counting, id};

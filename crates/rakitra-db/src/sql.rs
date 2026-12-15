@@ -165,9 +165,11 @@ pub(crate) const UPDATE_ENV_VAR: &str = "UPDATE env_vars \
 pub(crate) const DELETE_ENV_VAR: &str = "DELETE FROM env_vars WHERE app_id = ?1 AND name = ?2";
 
 // Git sources (migration 0010).
-// An app's Git source and the username of its token, NULL without one.
+// An app's Git source, the username of its token (NULL without one) and
+// whether it has a webhook.
 pub(crate) const GIT_SOURCE: &str = "SELECT s.app_id, s.url, s.branch, s.created_at, \
-     s.updated_at, t.username \
+     s.updated_at, t.username, \
+     EXISTS (SELECT 1 FROM git_webhooks AS w WHERE w.app_id = s.app_id) \
      FROM git_sources AS s LEFT JOIN git_tokens AS t ON t.app_id = s.app_id \
      WHERE s.app_id = ?1";
 
@@ -217,6 +219,68 @@ pub(crate) const GIT_TOKEN_STALE: &str = "SELECT app_id, sealed FROM git_tokens 
 // overwritten with the older one.
 pub(crate) const REKEY_GIT_TOKEN: &str = "UPDATE git_tokens SET key_id = ?3, sealed = ?4 \
      WHERE app_id = ?1 AND sealed = ?2";
+
+// --- Git webhooks (migration 0012, ADR 0014) ---------------------------------
+
+// The branch of an app's Git source and its webhook's sealed secret.
+pub(crate) const GIT_WEBHOOK: &str = "SELECT s.branch, w.key_id, w.sealed \
+     FROM git_sources AS s JOIN git_webhooks AS w ON w.app_id = s.app_id \
+     WHERE s.app_id = ?1";
+
+pub(crate) const GIT_WEBHOOK_EXISTS: &str =
+    "SELECT EXISTS (SELECT 1 FROM git_webhooks WHERE app_id = ?1)";
+
+// Creates or replaces the webhook secret of an app's Git source.
+pub(crate) const SET_GIT_WEBHOOK: &str = "INSERT INTO git_webhooks \
+     (app_id, sealed, key_id, created_at) VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT (app_id) DO UPDATE SET sealed = excluded.sealed, \
+     key_id = excluded.key_id, created_at = excluded.created_at";
+
+pub(crate) const DELETE_GIT_WEBHOOK: &str = "DELETE FROM git_webhooks WHERE app_id = ?1";
+
+pub(crate) const GIT_WEBHOOK_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM git_webhooks GROUP BY key_id ORDER BY key_id";
+
+// Up to three secrets per key that seals any, the lowest rowids.
+pub(crate) const GIT_WEBHOOK_KEY_SAMPLES: &str = "SELECT app_id, key_id, sealed FROM git_webhooks \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM git_webhooks) \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
+
+// Rotation: secrets sealed with a key other than ?1, after the app ?2, at
+// most ?3 of them.
+pub(crate) const GIT_WEBHOOK_STALE: &str = "SELECT app_id, sealed FROM git_webhooks \
+     WHERE key_id <> ?1 AND app_id > ?2 ORDER BY app_id LIMIT ?3";
+
+// Re-seals a secret only if it still holds the bytes that were opened.
+pub(crate) const REKEY_GIT_WEBHOOK: &str = "UPDATE git_webhooks SET key_id = ?3, sealed = ?4 \
+     WHERE app_id = ?1 AND sealed = ?2";
+
+// Records a delivery once: a delivery seen before changes nothing.
+pub(crate) const INSERT_WEBHOOK_DELIVERY: &str = "INSERT INTO webhook_deliveries \
+     (app_id, provider, delivery, received_at) VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT DO NOTHING";
+
+// The oldest Git deployment of an app that still waits, if one does.
+// The app's last queued deployment, by id, if it is a Git one: nothing
+// queued after it can undo the push it takes. (An upload still being
+// received is skipped by the worker until it is whole; it runs after any
+// Git deployment, joined or new, so joining changes nothing for it.)
+pub(crate) const LAST_QUEUED_GIT_DEPLOYMENT: &str = "SELECT id FROM ( \
+     SELECT id, kind FROM deployments WHERE app_id = ?1 AND state = 'queued' \
+     ORDER BY id DESC LIMIT 1) WHERE kind = 'git'";
+
+// Deliveries received before ?1, at most ?2 of them.
+pub(crate) const PURGE_WEBHOOK_DELIVERIES: &str = "DELETE FROM webhook_deliveries \
+     WHERE (app_id, provider, delivery) IN ( \
+         SELECT app_id, provider, delivery FROM webhook_deliveries \
+         WHERE received_at < ?1 ORDER BY received_at LIMIT ?2)";
+
+pub(crate) const DELETE_APP_WEBHOOK_DELIVERIES: &str =
+    "DELETE FROM webhook_deliveries WHERE app_id = ?1";
 
 pub(crate) const ENV_KEY_COUNTS: &str =
     "SELECT key_id, count(*) FROM env_vars GROUP BY key_id ORDER BY key_id";
@@ -630,6 +694,14 @@ pub(crate) const WRITES: &[&str] = &[
     SET_GIT_TOKEN,
     DELETE_GIT_TOKEN,
     REKEY_GIT_TOKEN,
+    GIT_WEBHOOK_EXISTS,
+    SET_GIT_WEBHOOK,
+    DELETE_GIT_WEBHOOK,
+    REKEY_GIT_WEBHOOK,
+    INSERT_WEBHOOK_DELIVERY,
+    LAST_QUEUED_GIT_DEPLOYMENT,
+    PURGE_WEBHOOK_DELIVERIES,
+    DELETE_APP_WEBHOOK_DELIVERIES,
     REKEY_ENV_VAR,
     INSERT_USER,
     USERNAME_TAKEN,
@@ -685,6 +757,10 @@ pub(crate) const READS: &[&str] = &[
     GIT_TOKEN_KEY_COUNTS,
     GIT_TOKEN_KEY_SAMPLES,
     GIT_TOKEN_STALE,
+    GIT_WEBHOOK,
+    GIT_WEBHOOK_KEY_COUNTS,
+    GIT_WEBHOOK_KEY_SAMPLES,
+    GIT_WEBHOOK_STALE,
     ENV_KEY_COUNTS,
     ENV_STALE,
     ENV_KEY_SAMPLES,
