@@ -3,7 +3,9 @@
 //! take no session and no CSRF token: the webhook's secret is the only
 //! proof of where a delivery comes from.
 //!
-//! The body is read whole before anything is looked up, and an app that
+//! At most [`MAX_HOOK_READS`] bodies are read at once; a delivery past
+//! them is answered `503` unread, since anyone can send one. The body is
+//! read whole before anything is looked up, and an app that
 //! is unknown or has no webhook is checked against a stand-in secret, so
 //! the answer (`401` for all of them, and for a wrong signature) does not
 //! tell them apart, and the signature check costs the same. Only a delivery that is signed
@@ -39,8 +41,12 @@ pub(crate) struct Receivers {
     /// The places for [`MAX_HOOK_READS`].
     reads: Semaphore,
     /// Whether a secret that does not open was logged: once is enough, as
-    /// anyone who knows the app's id could otherwise fill the log.
+    /// anyone who knows the app's id could otherwise fill the log. The
+    /// start-up check counts every such secret.
     warned_sealed: AtomicBool,
+    /// Whether a delivery turned away for want of a place was logged, once
+    /// for the same reason.
+    warned_busy: AtomicBool,
 }
 
 impl Default for Receivers {
@@ -48,6 +54,7 @@ impl Default for Receivers {
         Self {
             reads: Semaphore::new(MAX_HOOK_READS),
             warned_sealed: AtomicBool::new(false),
+            warned_busy: AtomicBool::new(false),
         }
     }
 }
@@ -65,12 +72,19 @@ pub(super) async fn gitlab(State(app): State<App>, request: Request) -> Response
 /// Checks a delivery from `provider` and, when it is a push to the Git
 /// source's branch, records it (ADR 0014, "Endpoint penerima").
 async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Response {
-    let Ok(_place) = app.receivers.reads.try_acquire() else {
-        warn!("a webhook delivery was turned away: {MAX_HOOK_READS} are being read");
+    let Ok(place) = app.receivers.reads.try_acquire() else {
+        if !app.receivers.warned_busy.swap(true, Ordering::Relaxed) {
+            warn!(
+                "a webhook delivery was turned away: {MAX_HOOK_READS} are being read \
+                 (logged once until rakitrad restarts)"
+            );
+        }
         return failure(ErrorCode::Unavailable);
     };
     let (parts, body) = request.into_parts();
-    let Ok(body) = axum::body::to_bytes(body, MAX_HOOK_BODY_BYTES).await else {
+    let read = axum::body::to_bytes(body, MAX_HOOK_BODY_BYTES).await;
+    drop(place);
+    let Ok(body) = read else {
         return failure(ErrorCode::PayloadTooLarge);
     };
     let id: Option<AppId> = path_segment(&parts.uri, 3);
@@ -638,14 +652,21 @@ mod tests {
     async fn deliveries_past_the_ones_being_read_are_turned_away_unread() {
         let f = fixture().await;
         let [web, ..] = apps(&f).await;
-        let reading = f.app.receivers.reads.try_acquire_many(4).unwrap();
+        let all = u32::try_from(MAX_HOOK_READS).unwrap();
+        let reading = f.app.receivers.reads.try_acquire_many(all).unwrap();
 
         let busy = gitlab_push(&f, web, "busy", PUSH).await;
+        let again = gitlab_push(&f, web, "busy", PUSH).await;
         drop(reading);
         let read = gitlab_push(&f, web, "busy", PUSH).await;
+        let next = gitlab_push(&f, web, "next", PUSH).await;
 
         assert_error(&busy, ErrorCode::Unavailable);
+        assert_error(&again, ErrorCode::Unavailable);
         assert_empty(&read, 202);
+        assert_empty(&next, 202);
+        // A place is held only while a body is read.
+        assert_eq!(f.app.receivers.reads.available_permits(), MAX_HOOK_READS);
     }
 
     #[test]
