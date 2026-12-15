@@ -70,6 +70,16 @@ Dipilih A1, B1, C1, D1.
 
 Pelaku di audit adalah `webhook` dengan nama host-nya. Pesan error tidak pernah mengulang header, body, atau secret.
 
+Rincian implementasi (langkah 3.6c):
+
+- `{app}` adalah id app, seperti di path API lainnya: `POST /v1/hooks/<id app>/github`.
+- App yang tidak ada dicek terhadap secret pengganti berisi nol, supaya pemeriksaan signature-nya sama dengan app yang punya webhook. Waktu baca database dan pembukaan secret tetap bisa sedikit berbeda. Itu hanya bisa membocorkan apakah sebuah id app punya webhook, dan id app adalah UUIDv7 dengan 74 bit acak yang tidak bisa ditebak. Secret yang tidak bisa dibuka (key-nya hilang) juga dijawab `401`, dengan peringatan di log; webhook itu perlu dibuat ulang.
+- Hanya body JSON yang diterima. Di GitHub, *Content type* webhook harus `application/json`, bukan bawaan `application/x-www-form-urlencoded`. Content type lain dijawab `415`, dan hanya dicek setelah signature cocok.
+- Header event yang hilang atau dikirim dua kali dijawab `400`. Header signature yang dikirim dua kali dihitung sebagai signature yang salah (`401`).
+- `202` dan `204` tidak punya body.
+- Payload adalah milik pihak ketiga, jadi field yang tidak dikenal diabaikan. `ref`, `deleted`, dan `after` harus bertipe sesuai dokumentasi host dan muncul paling banyak sekali; kalau tidak, jawabannya `400`.
+- Belum ada rate limit di endpoint ini. Setiap pengiriman tanpa signature yang sah berhenti di langkah 2 tanpa menulis apa pun. Rate limit menyusul bersama proxy di M5.
+
 ### Retensi
 
 Id pengiriman yang lebih tua dari 7 hari dihapus berkala oleh `rakitrad`, per batch 5000 baris.
