@@ -835,6 +835,8 @@ dependencies = [
  "libc",
  "rakitra-core",
  "rakitra-ipc",
+ "serde",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",

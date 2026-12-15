@@ -49,6 +49,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "helper_logs"
+path = "fuzz_targets/helper_logs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "helper_request"
 path = "fuzz_targets/helper_request.rs"
 test = false

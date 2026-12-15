@@ -3,9 +3,14 @@
 
 use std::path::PathBuf;
 
-use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, FETCH_TIME_LIMIT, FetchSpec, UnitSpec};
+use rakitra_core::{AppName, LogCursor};
+use rakitra_ipc::helper::{
+    BUILD_TIME_LIMIT, BuildSpec, FETCH_TIME_LIMIT, FetchSpec, HelperResponse, UnitSpec,
+};
 
 use crate::build::{Stage, command};
+use crate::logs::Journal;
+use crate::runner::{Line, Lines, OutputLimits};
 use crate::system::Paths;
 
 /// The unit the helper writes for `spec`.
@@ -55,6 +60,30 @@ pub fn fetch_command(spec: &FetchSpec) -> Vec<String> {
                 .map(|arg| arg.to_string_lossy().into_owned()),
         )
         .collect()
+}
+
+/// The answer to a read of `app`'s logs after `after` when journalctl
+/// prints `output`, handed over `chunk` bytes at a time and cut into lines
+/// of at most `line` bytes, `total` bytes in all.
+#[must_use]
+pub fn read_journal(
+    app: &AppName,
+    after: Option<LogCursor>,
+    output: &[u8],
+    chunk: usize,
+    line: usize,
+    total: usize,
+) -> HelperResponse {
+    let mut journal = Journal::new(app, after);
+    let mut on_line = |line: Line<'_>| journal.line(line);
+    let mut lines = Lines::new(OutputLimits { total, line });
+    let fed = output
+        .chunks(chunk.max(1))
+        .try_for_each(|bytes| lines.feed(bytes, &mut on_line));
+    if fed.is_continue() {
+        let _ = lines.finish(&mut on_line);
+    }
+    journal.finish()
 }
 
 #[cfg(test)]
@@ -111,6 +140,47 @@ mod tests {
         assert_eq!(
             program_path(&spec),
             "/srv/rakitra/toolchains/node@22.0.0/bin/node"
+        );
+    }
+
+    #[test]
+    fn the_journal_reads_the_same_in_any_pieces() {
+        let app: AppName = "web".parse().unwrap();
+        let unit = "rakitra-web--20001.service";
+        let output = format!(
+            "{}\n{}\n{}",
+            r#"{"__CURSOR":"c=1","__REALTIME_TIMESTAMP":"5","_SYSTEMD_UNIT":"@unit@","MESSAGE":"one"}"#,
+            r#"{"__CURSOR":"c=2","__REALTIME_TIMESTAMP":"6","_SYSTEMD_UNIT":"@unit@","MESSAGE":"a long line"}"#,
+            r#"{"__CURSOR":"c=3","__REALTIME_TIMESTAMP":"7","_SYSTEMD_UNIT":"@unit@","MESSAGE":"three"}"#,
+        )
+        .replace("@unit@", unit);
+        let whole = read_journal(&app, None, output.as_bytes(), output.len(), 4096, 1 << 20);
+        for chunk in [0, 1, 2, 7, 1000] {
+            assert_eq!(
+                read_journal(&app, None, output.as_bytes(), chunk, 4096, 1 << 20),
+                whole
+            );
+        }
+        let HelperResponse::Logs { entries, cursor } = whole else {
+            panic!("not logs");
+        };
+        assert_eq!(entries.len(), 3);
+        assert_eq!(cursor.unwrap().as_str(), "c=3");
+
+        // The second line is over the limit, and the total ends in the third.
+        let short = read_journal(&app, None, output.as_bytes(), 3, 110, output.len() - 1);
+        let HelperResponse::Logs { entries, cursor } = short else {
+            panic!("not logs");
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(cursor.unwrap().as_str(), "c=1");
+        let after: LogCursor = "c=0".parse().unwrap();
+        assert_eq!(
+            read_journal(&app, Some(after.clone()), b"", 1, 1, 1),
+            HelperResponse::Logs {
+                entries: Vec::new(),
+                cursor: Some(after)
+            }
         );
     }
 }
