@@ -31,6 +31,11 @@ pub(crate) const STATE_DIR: &str = "rakitra-apps";
 /// The most processes and threads an instance may have.
 const TASKS_MAX: u32 = 512;
 
+/// The journal field each entry of an app's instances carries, with the
+/// app's name: reading its log takes these entries, not those of its builds
+/// (ADR 0015).
+pub(crate) const APP_LOG_FIELD: &str = "RAKITRA_APP";
+
 /// The sandbox of every unit the helper starts for an app: its instances
 /// and its builds (ADR 0010, ADR 0012).
 pub(crate) const SANDBOX: &[&str] = &[
@@ -151,6 +156,7 @@ UMask=0077
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=30
+LogExtraFields={APP_LOG_FIELD}={app}
 {limits}TasksMax={TASKS_MAX}
 {sandbox}SocketBindAllow=tcp:{port}
 SocketBindDeny=any
@@ -393,6 +399,7 @@ UMask=0077
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=30
+LogExtraFields=RAKITRA_APP=web
 MemoryMax=268435456
 CPUQuota=50%
 TasksMax=512
@@ -441,7 +448,7 @@ WantedBy=multi-user.target
         assert!(text.contains(&exec), "{text}");
         assert!(!text.contains("MemoryMax"));
         assert!(!text.contains("CPUQuota"));
-        assert!(text.contains("TimeoutStopSec=30\nTasksMax=512\n"));
+        assert!(text.contains("TimeoutStopSec=30\nLogExtraFields=RAKITRA_APP=web\nTasksMax=512\n"));
     }
 
     #[test]

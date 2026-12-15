@@ -27,7 +27,8 @@ fuzz_target!(|data: &[u8]| {
         | HelperRequest::Service { .. }
         | HelperRequest::InstallEnvFile { .. }
         | HelperRequest::RemoveAppData { .. }
-        | HelperRequest::RunBuild { .. } => {}
+        | HelperRequest::RunBuild { .. }
+        | HelperRequest::ReadLogs { .. } => {}
         HelperRequest::FetchGit { spec } => {
             if let Some(auth) = &spec.auth {
                 // The token is in the JSON, never in what may be logged:

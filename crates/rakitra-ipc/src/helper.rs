@@ -9,7 +9,9 @@
 
 use std::time::Duration;
 
-use rakitra_core::{AppName, AppPort, CommandArg, CpuQuota, MemorySize, ReleaseId, ReleasePath};
+use rakitra_core::{
+    AppName, AppPort, CommandArg, CpuQuota, LogCursor, LogLines, MemorySize, ReleaseId, ReleasePath,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::Limits;
@@ -108,6 +110,14 @@ pub const MAX_UNIT_ARGS: usize = 64;
 /// lets a process start with in arguments and environment together.
 pub const MAX_ENV_FILE_LEN: u64 = 2 * 1024 * 1024;
 
+/// The longest message of one log entry, in bytes: a longer one is cut.
+pub const MAX_LOG_MESSAGE_LEN: usize = 4 * 1024;
+
+/// How large the log entries of one [`HelperResponse::Logs`] may be in
+/// JSON, in bytes: the helper stops adding entries before they pass it, so
+/// the answer fits in one frame of [`HELPER_MAX_FRAME_LEN`].
+pub const MAX_LOG_ENTRIES_LEN: usize = 48 * 1024;
+
 /// The name of the systemd unit of one instance of an app, which the helper
 /// writes and `rakitrad` reads the status of. App names never contain `--`,
 /// so the name always splits back into the app and the port.
@@ -190,6 +200,17 @@ pub enum HelperRequest {
         /// What to fetch.
         spec: FetchSpec,
     },
+    /// Reads the app's log from the journal (ADR 0015): the entries of its
+    /// instances' units after `after`, or the last ones without it.
+    ReadLogs {
+        /// The app.
+        app: AppName,
+        /// The cursor of the last entry already read.
+        #[serde(deserialize_with = "Option::deserialize")]
+        after: Option<LogCursor>,
+        /// The most entries to read.
+        max: LogLines,
+    },
 }
 
 impl HelperRequest {
@@ -207,7 +228,8 @@ impl HelperRequest {
             | Self::RemoveUnit { .. }
             | Self::Service { .. }
             | Self::InstallEnvFile { .. }
-            | Self::RemoveAppData { .. } => helper_answer_limits(),
+            | Self::RemoveAppData { .. }
+            | Self::ReadLogs { .. } => helper_answer_limits(),
         }
     }
 }
@@ -345,11 +367,38 @@ pub enum HelperResponse {
     },
     /// The request was carried out, or there was nothing left to do.
     Done,
+    /// The answer to [`HelperRequest::ReadLogs`].
+    Logs {
+        /// The entries read, oldest first.
+        entries: Vec<LogEntry>,
+        /// Where to go on from: the cursor of the last entry read, the
+        /// request's `after` when there was none, or nothing when the app
+        /// has no log yet.
+        #[serde(deserialize_with = "Option::deserialize")]
+        cursor: Option<LogCursor>,
+    },
     /// The request was not carried out.
     Failed {
         /// Why not.
         reason: HelperFailure,
     },
+}
+
+/// One entry of an app's log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogEntry {
+    /// When it was written, in microseconds since the Unix epoch.
+    pub time: u64,
+    /// The instance that wrote it.
+    pub port: AppPort,
+    /// Its syslog priority, from 0 (emergency) to 7 (debug), when it has
+    /// one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub priority: Option<u8>,
+    /// The message, cut at [`MAX_LOG_MESSAGE_LEN`] bytes. Bytes that are not
+    /// UTF-8 are replaced with U+FFFD.
+    pub message: String,
 }
 
 /// Why the helper did not carry out a request.
@@ -419,6 +468,11 @@ mod tests {
         for other in [
             HelperRequest::Ping,
             HelperRequest::RemoveAppData { app: app() },
+            HelperRequest::ReadLogs {
+                app: app(),
+                after: None,
+                max: LogLines::MIN,
+            },
         ] {
             assert_eq!(other.answer_limits().timeout(), Duration::from_secs(150));
         }
@@ -545,6 +599,22 @@ mod tests {
                 r#"{"remove_app_data":{"app":"web"}}"#.to_owned(),
             ),
             (
+                HelperRequest::ReadLogs {
+                    app: app(),
+                    after: Some("s=1;i=2".parse().unwrap()),
+                    max: LogLines::DEFAULT,
+                },
+                r#"{"read_logs":{"app":"web","after":"s=1;i=2","max":100}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::ReadLogs {
+                    app: app(),
+                    after: None,
+                    max: LogLines::MAX,
+                },
+                r#"{"read_logs":{"app":"web","after":null,"max":200}}"#.to_owned(),
+            ),
+            (
                 HelperRequest::FetchGit { spec: fetch_spec() },
                 format!(
                     r#"{{"fetch_git":{{"spec":{{"app":"web","deployment":"{RELEASE}","url":"https://example.com/team/web.git","branch":"main","auth":null}}}}}}"#
@@ -655,11 +725,104 @@ b""#,
                 version: "0.1.0".to_owned(),
                 protocol: 3,
             },
+            HelperResponse::Logs {
+                entries: vec![entry()],
+                cursor: Some("s=1".parse().unwrap()),
+            },
+            HelperResponse::Logs {
+                entries: Vec::new(),
+                cursor: None,
+            },
         ] {
             let envelope = Envelope::new(id, response);
             let payload = envelope.to_payload(helper_limits()).unwrap();
             assert_eq!(Envelope::from_payload(&payload).unwrap(), envelope);
         }
+    }
+
+    fn entry() -> LogEntry {
+        LogEntry {
+            time: 1_765_000_000_000_000,
+            port: port(),
+            priority: Some(6),
+            message: "listening".to_owned(),
+        }
+    }
+
+    #[test]
+    fn read_logs_refuses_what_its_types_refuse() {
+        let good = r#"{"read_logs":{"app":"web","after":"s=1","max":100}}"#;
+        assert!(serde_json::from_str::<HelperRequest>(good).is_ok());
+        for bad in [
+            // The cursor must be written, even when there is none.
+            good.replace(r#""after":"s=1","#, ""),
+            good.replace("s=1", "s=1 --since=x"),
+            good.replace("s=1", "--merge"),
+            good.replace(r#""s=1""#, r#""""#),
+            good.replace("100", "0"),
+            good.replace("100", "201"),
+            good.replace("100", r#""100""#),
+            good.replace(r#""max":100"#, r#""max":100,"unit":"ssh.service""#),
+            good.replace(r#""app":"web""#, r#""app":"web--*""#),
+            good.replace(r#""app":"web""#, r#""app":"*""#),
+        ] {
+            assert!(
+                serde_json::from_str::<HelperRequest>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn logs_have_the_documented_json_form() {
+        let response = HelperResponse::Logs {
+            entries: vec![entry()],
+            cursor: Some("s=1".parse().unwrap()),
+        };
+        let json = r#"{"logs":{"entries":[{"time":1765000000000000,"port":20001,"priority":6,"message":"listening"}],"cursor":"s=1"}}"#;
+        assert_eq!(serde_json::to_string(&response).unwrap(), json);
+        assert_eq!(
+            serde_json::from_str::<HelperResponse>(json).unwrap(),
+            response
+        );
+        for bad in [
+            json.replace(r#","cursor":"s=1""#, ""),
+            json.replace(r#""priority":6,"#, ""),
+            json.replace(
+                r#""message":"listening""#,
+                r#""message":"listening","unit":"x""#,
+            ),
+            json.replace("20001", "22"),
+            json.replace(r#""s=1""#, r#""s 1""#),
+        ] {
+            assert!(
+                serde_json::from_str::<HelperResponse>(&bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_logs_answer_fits_one_frame() {
+        // The worst message: every byte a control character that JSON
+        // writes as \u00XX, six bytes for one.
+        let worst = LogEntry {
+            time: u64::MAX,
+            port: AppPort::MAX,
+            priority: Some(7),
+            message: "\u{1}".repeat(MAX_LOG_MESSAGE_LEN),
+        };
+        let one = serde_json::to_vec(&worst).unwrap().len();
+        assert!(one < MAX_LOG_ENTRIES_LEN, "{one}");
+        let count = MAX_LOG_ENTRIES_LEN / (one + 1);
+        let response = HelperResponse::Logs {
+            entries: vec![worst; count],
+            cursor: Some("a".repeat(256).parse().unwrap()),
+        };
+        let payload = Envelope::new(RequestId::generate(), response)
+            .to_payload(helper_limits())
+            .unwrap();
+        assert!(payload.len() <= HELPER_MAX_FRAME_LEN);
     }
 
     #[test]
@@ -700,6 +863,11 @@ b""#,
             serde_json::to_string(&HelperResponse::Done).unwrap(),
             r#""done""#
         );
+    }
+
+    #[test]
+    fn a_log_message_is_cut_at_4_kib() {
+        assert_eq!(MAX_LOG_MESSAGE_LEN, 4096);
     }
 
     #[test]

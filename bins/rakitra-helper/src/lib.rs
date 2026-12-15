@@ -26,6 +26,7 @@ mod fetch;
 #[doc(hidden)]
 pub mod fuzzing;
 mod git_auth;
+mod logs;
 mod runner;
 mod server;
 mod socket;
@@ -192,6 +193,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         helper_uid: socket::own_uid()?,
         runner: ProcessRunner::default(),
         building: std::sync::atomic::AtomicBool::new(false),
+        log_reads: std::sync::atomic::AtomicUsize::new(0),
     });
     if let Err(failure) = system.tidy().await {
         // Leftovers are hidden files and credentials only root reads;

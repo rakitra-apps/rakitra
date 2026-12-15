@@ -97,6 +97,7 @@ Unit berisi direktif tetap dari 02-runtime, ditambah nilai dari spec:
 - `StateDirectory=rakitra-apps/<app>`;
 - `SocketBindAllow=tcp:<port>` dan `SocketBindDeny=any`;
 - `MemoryMax`, `CPUQuota`, dan `TasksMax` dari batas resource app;
+- `LogExtraFields=RAKITRA_APP=<app>` (sejak 3.7b), supaya helper bisa membaca log instance tanpa entri build;
 - hardening lengkap dari [02-runtime](../02-runtime.md#native-systemd-atau-openrc).
 
 Program harus berupa path absolut yang sudah dinormalisasi, berada di bawah direktori rilis app itu atau `/srv/rakitra/toolchains/`. Program itu berjalan sebagai `rk-<app>` dengan sandbox penuh, jadi pembatasan ini hanyalah lapisan tambahan.
@@ -149,6 +150,10 @@ Perjelasan saat implementasi, tanpa mengubah keputusan:
 ## Amandemen 3.4b
 
 Allowlist helper bertambah satu request, `run_build`, yang menjalankan langkah build sebagai `rk-<app>` lewat `systemd-run` ([ADR 0012](0012-builds-and-toolchains.md#amandemen-34b)). Programnya `/usr/bin/systemd-run`, dengan batas waktu sisa build ditambah 60 detik, bukan 60 detik seperti program helper lain. Unit instance yang programnya dari toolchain mendapat `Environment=PATH=` dengan `bin` toolchain itu di depan. Langkah 3.5b menambah `fetch_git`, yang meng-clone repo Git sebagai `rk-<app>` dengan unit yang sama dan batas 10 menit ditambah 60 detik ([ADR 0011](0011-deployments-and-releases.md#amandemen-35b)).
+
+## Amandemen 3.7b
+
+Allowlist helper bertambah satu request, `read_logs { app, after, max }`, yang membaca log app dengan `/usr/bin/journalctl` dan hanya mengembalikan entri unit instance app itu ([ADR 0015](0015-env-file-and-app-logs.md#request-helper-read_logs)). `rakitrad` tetap bukan anggota grup `systemd-journal`. Unit instance kini membawa `LogExtraFields=RAKITRA_APP=<app>`, sehingga helper mencocokkan `_UID` dan `RAKITRA_APP` dan entri build milik user yang sama tidak ikut terbaca. Request ini menaikkan protokol IPC ke versi 4, dan mendapat fuzz target `helper_logs` untuk pembaca output `journalctl`.
 
 ## Amandemen isolasi direktori app
 

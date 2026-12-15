@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use rakitra_core::AppName;
 use rakitra_ipc::PROTOCOL_VERSION;
@@ -17,7 +17,7 @@ use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
 use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, git_auth, unit, users};
+use crate::{build, env_file, fetch, git_auth, logs, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +79,9 @@ pub(crate) struct System<R> {
     /// Whether a build is running: one at a time on the whole server
     /// (ADR 0012), so a build never takes more than one connection slot.
     pub(crate) building: AtomicBool,
+    /// How many reads of the journal are running: at most
+    /// [`logs::MAX_LOG_READS`], so they never take every connection slot.
+    pub(crate) log_reads: AtomicUsize,
 }
 
 /// Why a request was not carried out, with the detail for the helper's log.
@@ -156,16 +159,21 @@ impl<R: Runner> System<R> {
             HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
             HelperRequest::RunBuild { spec } => build::run(self, spec).await,
             HelperRequest::FetchGit { spec } => fetch::run(self, spec).await,
-        };
-        match outcome {
-            Ok(()) => HelperResponse::Done,
-            Err(failure) => {
-                warn!(reason = ?failure.reason, detail = %failure.detail, "a request failed");
-                HelperResponse::Failed {
-                    reason: failure.reason,
-                }
+            HelperRequest::ReadLogs { app, after, max } => {
+                return logs::read(self, app, after.as_ref(), *max)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
             }
-        }
+        };
+        outcome.map_or_else(|failure| failed(&failure), |()| HelperResponse::Done)
+    }
+}
+
+/// The answer to a request that was not carried out.
+fn failed(failure: &Failure) -> HelperResponse {
+    warn!(reason = ?failure.reason, detail = %failure.detail, "a request failed");
+    HelperResponse::Failed {
+        reason: failure.reason,
     }
 }
 
@@ -375,6 +383,7 @@ pub(crate) mod tests {
                 helper_uid: own().uid,
                 runner: FakeRunner::default(),
                 building: AtomicBool::new(false),
+                log_reads: AtomicUsize::new(0),
             };
             Self { dir, system }
         }
