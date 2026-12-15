@@ -385,6 +385,16 @@ pub(super) mod tests {
     /// A fixture whose API hands uploads to a deploy engine over a fake
     /// runtime, when `engine` is true.
     pub(crate) async fn fixture_with(engine: bool) -> Fixture {
+        fixture_shaped(engine, settings(), |app| app).await
+    }
+
+    /// [`fixture_with`], served behind `served` and with `shape` applied
+    /// to its API.
+    pub(crate) async fn fixture_shaped(
+        engine: bool,
+        served: crate::server::Settings,
+        shape: impl FnOnce(App) -> App,
+    ) -> Fixture {
         let turn = TURN.lock().await;
         let clock = Arc::new(AtomicI64::new(NOW));
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
@@ -393,7 +403,7 @@ pub(super) mod tests {
         let mut kept = None;
         let root = engine.then(|| tempfile::tempdir().unwrap());
         let mut woken = None;
-        let running = start_with(settings(), |database| {
+        let running = start_with(served, |database| {
             let (deploys, wake) = match &root {
                 Some(root) => {
                     crate::deploy::Deploys::with_fake_engine(database.clone(), root.path())
@@ -402,7 +412,7 @@ pub(super) mod tests {
             };
             woken = Some(wake);
             let now = move || time.load(Ordering::SeqCst);
-            let app = App::new(database, keys, Arc::new(now)).with_deploys(deploys);
+            let app = shape(App::new(database, keys, Arc::new(now)).with_deploys(deploys));
             kept = Some(app.clone());
             router(app, Duration::from_secs(30))
         });

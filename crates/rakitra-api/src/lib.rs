@@ -24,6 +24,7 @@ mod app_config;
 mod audit;
 mod deployments;
 mod hooks;
+mod logs;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -56,6 +57,10 @@ pub use deployments::{
     Releases,
 };
 pub use hooks::{GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, MAX_HOOK_BODY_BYTES};
+pub use logs::{
+    APP_LOG_STREAM_PATH, APP_LOGS_PATH, DEFAULT_LOG_LINES, EVENT_STREAM, LogEntryInfo, Logs,
+    MAX_LOG_LINES, MAX_LOG_STREAM_SECS, MAX_LOG_STREAMS,
+};
 pub use workloads::{
     APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
     Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
@@ -132,6 +137,8 @@ pub const PATHS: &[&str] = &[
     APP_GIT_PATH,
     APP_GIT_TOKEN_PATH,
     APP_GIT_WEBHOOK_PATH,
+    APP_LOGS_PATH,
+    APP_LOG_STREAM_PATH,
     APP_RELEASES_PATH,
     AUDIT_PATH,
     DEPLOYMENT_PATH,
@@ -546,6 +553,8 @@ pub enum ErrorCode {
     GitTokenInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
+    /// The most log streams rakitrad serves at once are open (429).
+    TooManyLogStreams,
     /// Something failed inside rakitrad (500).
     Internal,
     /// rakitrad cannot serve right now, for example because its database
@@ -559,7 +568,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 41] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -598,6 +607,7 @@ impl ErrorCode {
         Self::GitSourceInvalid,
         Self::GitTokenInvalid,
         Self::TooManyRequests,
+        Self::TooManyLogStreams,
         Self::Internal,
         Self::Unavailable,
     ];
@@ -637,7 +647,7 @@ impl ErrorCode {
             | Self::EnvValueInvalid
             | Self::GitSourceInvalid
             | Self::GitTokenInvalid => 422,
-            Self::TooManyRequests => 429,
+            Self::TooManyRequests | Self::TooManyLogStreams => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
         }
@@ -685,6 +695,7 @@ impl ErrorCode {
             Self::GitSourceInvalid => "git_source_invalid",
             Self::GitTokenInvalid => "git_token_invalid",
             Self::TooManyRequests => "too_many_requests",
+            Self::TooManyLogStreams => "too_many_log_streams",
             Self::Internal => "internal",
             Self::Unavailable => "unavailable",
             Self::Unknown => "unknown",
@@ -753,6 +764,7 @@ impl ErrorCode {
                 "a Git token is 1 to 1024 visible ASCII characters; a username is 1 to 64 letters, digits and ._@+-"
             }
             Self::TooManyRequests => "too many tries; wait as Retry-After says",
+            Self::TooManyLogStreams => "too many log streams are open; close one first",
             Self::Internal => "rakitrad failed to answer; see its log",
             Self::Unavailable => "rakitrad cannot serve right now; see its log",
             Self::Unknown => "an error this client does not know; see the HTTP status",
@@ -808,6 +820,8 @@ impl ErrorCode {
     GitWebhookSecret,
     AuditEventInfo,
     AuditEvents,
+    LogEntryInfo,
+    Logs,
     DeploymentKind,
     DeploymentState,
     DeploymentFailure,
@@ -867,9 +881,9 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    hooks::add_paths(deployments::add_paths(audit::add_paths(
+    logs::add_paths(hooks::add_paths(deployments::add_paths(audit::add_paths(
         app_config::add_paths(workloads::add_paths(account_paths())),
-    )))
+    ))))
     .build()
 }
 
@@ -1682,6 +1696,11 @@ mod tests {
                     "too_many_requests",
                     "too many tries; wait as Retry-After says"
                 ),
+                (
+                    429,
+                    "too_many_log_streams",
+                    "too many log streams are open; close one first"
+                ),
                 (500, "internal", "rakitrad failed to answer; see its log"),
                 (
                     503,
@@ -1785,6 +1804,8 @@ mod tests {
                 (APP_GIT_PATH.to_owned(), set(&["get", "put", "delete"])),
                 (APP_GIT_TOKEN_PATH.to_owned(), set(&["put", "delete"])),
                 (APP_GIT_WEBHOOK_PATH.to_owned(), set(&["post", "delete"])),
+                (APP_LOGS_PATH.to_owned(), set(&["get"])),
+                (APP_LOG_STREAM_PATH.to_owned(), set(&["get"])),
                 (APP_RELEASES_PATH.to_owned(), set(&["get"])),
                 (AUDIT_PATH.to_owned(), set(&["get"])),
                 (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
@@ -1900,7 +1921,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (44, 5));
+        assert_eq!((signed, by_root), (46, 5));
     }
 
     #[test]

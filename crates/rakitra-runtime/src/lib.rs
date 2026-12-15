@@ -6,17 +6,18 @@
 //! [`HelperClient`], and an instance's status is read with
 //! `systemctl show`, which needs no privilege (ADR 0010).
 //!
-//! Building joined in step 3.4 (ADR 0012); health checks, logs and stats
-//! join the trait in the roadmap steps that bring them.
+//! Building joined in step 3.4 (ADR 0012) and reading an app's log in
+//! step 3.7 (ADR 0015); health checks and stats join the trait in the
+//! roadmap steps that bring them.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 use std::future::Future;
 
-use rakitra_core::{AppName, AppPort};
+use rakitra_core::{AppName, AppPort, LogCursor, LogLines};
 use rakitra_ipc::IpcError;
-use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, UnitSpec};
+use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, LogEntry, UnitSpec};
 
 mod client;
 mod native;
@@ -43,6 +44,17 @@ pub enum RuntimeError {
     /// Reading an instance's status failed.
     #[error("reading the instance's status failed")]
     Status(#[source] StatusError),
+}
+
+/// What one read of an app's log found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppLog {
+    /// The entries, oldest first.
+    pub entries: Vec<LogEntry>,
+    /// Where the next read goes on from: the cursor of the last entry, the
+    /// read's `after` when there was none, or nothing when the app has no
+    /// log yet.
+    pub cursor: Option<LogCursor>,
 }
 
 /// What `rakitrad` asks of a runtime.
@@ -109,4 +121,13 @@ pub trait RuntimeDriver: Send + Sync {
         app: &AppName,
         port: AppPort,
     ) -> impl Future<Output = Result<InstanceStatus, RuntimeError>> + Send;
+
+    /// Reads at most `max` entries of the app's log: those after `after`,
+    /// or the last ones without it.
+    fn logs(
+        &self,
+        app: &AppName,
+        after: Option<LogCursor>,
+        max: LogLines,
+    ) -> impl Future<Output = Result<AppLog, RuntimeError>> + Send;
 }

@@ -239,6 +239,26 @@ async fn the_last_use_is_written_at_most_once_a_minute_and_never_back() {
     assert_eq!(back.unwrap().last_seen_at_unix_ms, START + TOUCH_EVERY_MS);
 }
 
+#[tokio::test]
+async fn a_session_read_without_a_use_keeps_its_last_use_and_its_timeouts() {
+    let f = fixture().await;
+    let (token, session) = open(&f.db, &f.user, START).await;
+    let peek = |now| f.db.session_without_use(token.hash(), at(now));
+
+    let later = peek(START + TOUCH_EVERY_MS).await.unwrap().unwrap();
+    let still = find(&f.db, &token, START + 1).await.unwrap();
+
+    assert_eq!(later.id, session.id);
+    assert_eq!(later.last_seen_at_unix_ms, START);
+    assert_eq!(still.last_seen_at_unix_ms, START);
+    assert!(peek(START + IDLE - 1).await.unwrap().is_some());
+    assert!(peek(START + IDLE).await.unwrap().is_none());
+    f.db.revoke_session(&owner(), f.user.id, session.id, at(START + 1))
+        .await
+        .unwrap();
+    assert!(peek(START + 2).await.unwrap().is_none());
+}
+
 #[test]
 fn sudo_holds_until_its_end() {
     let session = |sudo| Session {

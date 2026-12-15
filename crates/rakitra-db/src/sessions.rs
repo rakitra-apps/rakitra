@@ -301,17 +301,7 @@ impl Database {
         token: SessionTokenHash,
         time: SessionTime,
     ) -> Result<Option<Session>, DbError> {
-        let found = self
-            .read(move |conn| {
-                let at = params![
-                    token.as_bytes().as_slice(),
-                    time.now_unix_ms,
-                    time.idle_timeout_ms
-                ];
-                one(conn, sql::SESSION_BY_TOKEN, at, session)
-            })
-            .await?;
-        let Some(found) = found else {
+        let Some(found) = self.session_without_use(token, time).await? else {
             return Ok(None);
         };
         if time.now_unix_ms.saturating_sub(found.last_seen_at_unix_ms) < TOUCH_EVERY_MS {
@@ -323,6 +313,31 @@ impl Database {
             let at = params![id, time.now_unix_ms, time.idle_timeout_ms];
             conn.execute(sql::TOUCH_SESSION, at)?;
             find_session(conn, found.id, time)
+        })
+        .await
+    }
+
+    /// The session whose token hashes to `token`, if it is still good at
+    /// `time`, without recording a use: for an answer that runs on after
+    /// its request, such as a log stream, which must end when the session
+    /// idles out rather than keep it going.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn session_without_use(
+        &self,
+        token: SessionTokenHash,
+        time: SessionTime,
+    ) -> Result<Option<Session>, DbError> {
+        self.read(move |conn| {
+            let at = params![
+                token.as_bytes().as_slice(),
+                time.now_unix_ms,
+                time.idle_timeout_ms
+            ];
+            one(conn, sql::SESSION_BY_TOKEN, at, session)
         })
         .await
     }
