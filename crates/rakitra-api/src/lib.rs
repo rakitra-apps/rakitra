@@ -62,10 +62,10 @@ pub use logs::{
     MAX_LOG_LINES, MAX_LOG_STREAM_SECS, MAX_LOG_STREAMS,
 };
 pub use workloads::{
-    APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
-    Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
-    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, ProjectInfo, Projects, SERVERS_PATH,
-    ServerInfo, ServerRole, Servers,
+    APP_PATH, APPS_PATH, AppInfo, AppListing, AppListings, Apps, ENVIRONMENT_APPS_PATH,
+    ENVIRONMENT_PATH, EnvironmentInfo, Environments, NewAppRequest, NewEnvironmentRequest,
+    NewProjectRequest, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, ProjectInfo,
+    Projects, SERVERS_PATH, ServerInfo, ServerRole, Servers,
 };
 
 /// The major version of the API, the `1` in `/v1`.
@@ -129,6 +129,7 @@ pub const PATHS: &[&str] = &[
     ACCOUNT_SESSIONS_PATH,
     ACCOUNT_SESSION_PATH,
     TOTP_PATH,
+    APPS_PATH,
     APP_PATH,
     APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH,
@@ -803,6 +804,8 @@ impl ErrorCode {
     NewEnvironmentRequest,
     AppInfo,
     Apps,
+    AppListing,
+    AppListings,
     NewAppRequest,
     ServerInfo,
     ServerRole,
@@ -1796,6 +1799,7 @@ mod tests {
                 (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
                 (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
                 (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
+                (APPS_PATH.to_owned(), set(&["get"])),
                 (APP_PATH.to_owned(), set(&["get", "delete"])),
                 (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
                 (APP_DOMAINS_PATH.to_owned(), set(&["get", "post"])),
@@ -1921,7 +1925,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (46, 5));
+        assert_eq!((signed, by_root), (47, 5));
     }
 
     #[test]

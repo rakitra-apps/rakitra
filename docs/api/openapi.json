@@ -498,6 +498,85 @@
         ]
       }
     },
+    "/v1/apps": {
+      "get": {
+        "summary": "Every app with its project and environment, by name",
+        "operationId": "app_listings",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "description": "Only the app of this name",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 29,
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The apps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppListings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "name is not an app name, or the query holds anything else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/apps/{id}": {
       "get": {
         "summary": "An app",
@@ -4715,6 +4794,60 @@
           "server_id": {
             "type": "string",
             "description": "The server it runs on."
+          }
+        }
+      },
+      "AppListing": {
+        "type": "object",
+        "description": "An app and where it lives, as `GET /v1/apps` lists it.",
+        "required": [
+          "id",
+          "name",
+          "project_id",
+          "project_name",
+          "environment_id",
+          "environment_name"
+        ],
+        "properties": {
+          "environment_id": {
+            "type": "string",
+            "description": "Its environment's id."
+          },
+          "environment_name": {
+            "type": "string",
+            "description": "Its environment's name."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, unique in the installation."
+          },
+          "project_id": {
+            "type": "string",
+            "description": "Its project's id."
+          },
+          "project_name": {
+            "type": "string",
+            "description": "Its project's name."
+          }
+        }
+      },
+      "AppListings": {
+        "type": "object",
+        "description": "The answer of `GET /v1/apps`.",
+        "required": [
+          "apps"
+        ],
+        "properties": {
+          "apps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AppListing"
+            },
+            "description": "Every app, by name; only the one asked for with `?name=`, or none\nwhen there is no such app."
           }
         }
       },

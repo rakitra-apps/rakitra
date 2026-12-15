@@ -10,7 +10,9 @@ use rakitra_core::{
     AppId, AppName, CpuQuota, EnvironmentId, EnvironmentName, MemorySize, ProjectId, ProjectName,
     ServerId, ServerName,
 };
-use rakitra_db::{Actor, App, Database, DbError, Environment, NewApp, Project, Server, ServerRole};
+use rakitra_db::{
+    Actor, App, AppListing, Database, DbError, Environment, NewApp, Project, Server, ServerRole,
+};
 
 use tracing::info;
 
@@ -217,6 +219,20 @@ pub async fn apps(
     environment: EnvironmentId,
 ) -> Result<Vec<App>, WorkloadError> {
     Ok(database.apps(environment).await?)
+}
+
+/// Every app with the project and environment it lives in, by name; only
+/// the app `name` when one is given, and none when there is no such app.
+///
+/// # Errors
+///
+/// [`WorkloadError::Internal`] when the database fails.
+pub async fn app_listings(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+    name: Option<&AppName>,
+) -> Result<Vec<AppListing>, WorkloadError> {
+    Ok(database.app_listings(name).await?)
 }
 
 /// The app `id`.
