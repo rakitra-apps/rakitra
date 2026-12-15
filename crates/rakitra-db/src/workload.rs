@@ -112,6 +112,20 @@ pub struct App {
     pub created_at_unix_ms: i64,
 }
 
+/// An app with the names of the project and environment it lives in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AppListing {
+    /// The app.
+    pub app: App,
+    /// Its project's id.
+    pub project_id: ProjectId,
+    /// Its project's name.
+    pub project_name: ProjectName,
+    /// Its environment's name; the id is the app's `environment_id`.
+    pub environment_name: EnvironmentName,
+}
+
 /// A domain an app answers for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -146,6 +160,21 @@ pub(crate) type AppRow = (
     Option<i64>,
     Option<i64>,
     i64,
+);
+
+/// The columns of an [`AppRow`] followed by the project's id and name and
+/// the environment's name.
+pub(crate) type AppListingRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<i64>,
+    Option<i64>,
+    i64,
+    String,
+    String,
+    String,
 );
 
 /// The columns of `SELECT id, app_id, host, wildcard, created_at FROM
@@ -230,6 +259,29 @@ pub(crate) fn app(
 }
 
 /// Decodes a stored domain.
+/// Decodes an app and the names of where it lives.
+pub(crate) fn app_listing(
+    (
+        id,
+        environment_id,
+        server_id,
+        name,
+        memory,
+        cpu,
+        created,
+        project_id,
+        project_name,
+        environment_name,
+    ): AppListingRow,
+) -> Result<AppListing, DbError> {
+    Ok(AppListing {
+        app: app((id, environment_id, server_id, name, memory, cpu, created))?,
+        project_id: parse(&project_id, "project id")?,
+        project_name: parse(&project_name, "project name")?,
+        environment_name: parse(&environment_name, "environment name")?,
+    })
+}
+
 pub(crate) fn domain((id, app_id, host, wildcard, created): DomainRow) -> Result<Domain, DbError> {
     let corrupt = || DbError::Corrupt {
         what: "domain host",

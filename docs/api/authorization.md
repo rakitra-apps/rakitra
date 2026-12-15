@@ -42,6 +42,7 @@ Kolom untuk role lain (`viewer`, `developer`, `admin`) dan untuk project lain me
 | DELETE | `/v1/users/{id}/second-factor` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | DELETE | `/v1/users/{id}/sessions` | unauthorized | unauthorized | unauthorized | ok | ok | reauth_required | ok | csrf_failed |
 | GET | `/v1/account/sessions` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/deployments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/domains` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |

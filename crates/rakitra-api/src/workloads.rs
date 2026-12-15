@@ -8,8 +8,10 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use utoipa::openapi::path::{HttpMethod, Operation, PathItem, PathItemBuilder};
+use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{PathsBuilder, ResponseBuilder, Responses, ResponsesBuilder};
 
+use super::audit::query;
 use super::{NO_SESSION, SUDO, error, json_response, ok, operation, signed_in, with_body, with_id};
 
 /// `GET`: every project ([`Projects`]); `POST`: create one
@@ -31,6 +33,10 @@ pub const ENVIRONMENT_PATH: &str = "/v1/environments/{id}";
 /// `GET`: an environment's apps ([`Apps`]); `POST`: create one
 /// ([`NewAppRequest`]).
 pub const ENVIRONMENT_APPS_PATH: &str = "/v1/environments/{id}/apps";
+
+/// `GET`: every app with the project and environment it lives in
+/// ([`AppListings`]); `?name=<app>` keeps only that app.
+pub const APPS_PATH: &str = "/v1/apps";
 
 /// `GET`: one app ([`AppInfo`]); `DELETE`: delete it, once it has no domain
 /// and no env var left.
@@ -121,6 +127,31 @@ pub struct AppInfo {
 pub struct Apps {
     /// Every app of the environment, by name.
     pub apps: Vec<AppInfo>,
+}
+
+/// An app and where it lives, as `GET /v1/apps` lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AppListing {
+    /// Its id.
+    pub id: String,
+    /// Its name, unique in the installation.
+    pub name: String,
+    /// Its project's id.
+    pub project_id: String,
+    /// Its project's name.
+    pub project_name: String,
+    /// Its environment's id.
+    pub environment_id: String,
+    /// Its environment's name.
+    pub environment_name: String,
+}
+
+/// The answer of `GET /v1/apps`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct AppListings {
+    /// Every app, by name; only the one asked for with `?name=`, or none
+    /// when there is no such app.
+    pub apps: Vec<AppListing>,
 }
 
 /// The body of `POST /v1/environments/{id}/apps`.
@@ -284,6 +315,30 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ),
         )
         .path(SERVERS_PATH, servers_item())
+        .path(APPS_PATH, app_listings_item())
+}
+
+/// `GET /v1/apps`.
+fn app_listings_item() -> PathItem {
+    let mut list = signed_in(operation(
+        "app_listings",
+        "Every app with its project and environment, by name",
+        read("The apps", "AppListings").response(
+            "400",
+            error("name is not an app name, or the query holds anything else"),
+        ),
+    ));
+    list.parameters = Some(vec![query(
+        "name",
+        "Only the app of this name",
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .min_length(Some(1))
+            .max_length(Some(29)),
+    )]);
+    PathItemBuilder::new()
+        .operation(HttpMethod::Get, list)
+        .build()
 }
 
 /// `GET /v1/servers`.
@@ -404,6 +459,54 @@ mod tests {
 
     use super::super::tests::{document, properties, set};
     use super::*;
+
+    #[test]
+    fn app_listings_serialize_as_documented_and_take_a_name() {
+        let listings = AppListings {
+            apps: vec![AppListing {
+                id: "a".to_owned(),
+                name: "web".to_owned(),
+                project_id: "p".to_owned(),
+                project_name: "shop".to_owned(),
+                environment_id: "e".to_owned(),
+                environment_name: "production".to_owned(),
+            }],
+        };
+        let value = serde_json::to_value(&listings).unwrap();
+        assert_eq!(
+            value,
+            json!({"apps": [{
+                "id": "a", "name": "web", "project_id": "p", "project_name": "shop",
+                "environment_id": "e", "environment_name": "production"
+            }]})
+        );
+        assert_eq!(
+            serde_json::from_value::<AppListings>(value).unwrap(),
+            listings
+        );
+        let (names, required) = properties("AppListing");
+        let sent: Vec<&str> = [
+            "id",
+            "name",
+            "project_id",
+            "project_name",
+            "environment_id",
+            "environment_name",
+        ]
+        .into();
+        assert_eq!((names.clone(), required), (set(&sent), names));
+
+        let document = document();
+        let operation = &document["paths"][APPS_PATH]["get"];
+        let parameters = operation["parameters"].as_array().unwrap();
+        assert_eq!(parameters.len(), 1);
+        assert_eq!(parameters[0]["name"], "name");
+        assert_eq!(parameters[0]["in"], "query");
+        assert_eq!(parameters[0]["required"], false);
+        assert_eq!(parameters[0]["schema"]["maxLength"], 29);
+        let answers: Vec<&String> = operation["responses"].as_object().unwrap().keys().collect();
+        assert_eq!(answers, ["200", "400", "401", "403", "default"]);
+    }
 
     #[test]
     fn workload_answers_serialize_as_documented() {

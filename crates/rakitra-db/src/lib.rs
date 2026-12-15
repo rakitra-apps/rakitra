@@ -101,4 +101,4 @@ pub use sessions::{
     TOUCH_EVERY_MS, UserAgent,
 };
 pub use webhooks::{WEBHOOK_DELIVERY_KEPT_MS, WebhookPush};
-pub use workload::{App, Domain, Environment, NewApp, Project, Server, ServerRole};
+pub use workload::{App, AppListing, Domain, Environment, NewApp, Project, Server, ServerRole};
