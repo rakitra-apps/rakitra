@@ -23,6 +23,7 @@ mod session;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -91,33 +92,63 @@ pub fn main_with_args<I>(args: I) -> ExitCode
 where
     I: IntoIterator<Item = OsString>,
 {
-    let context = Context::default();
     let stdin = io::stdin();
-    let terminal_in = rustix::termios::isatty(&stdin);
-    let terminal_err = rustix::termios::isatty(io::stderr());
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr();
-    let code = if terminal_in {
-        let mut terminal = Terminal::new(stdin.lock(), io::stdin(), io::stderr());
-        let prompt: &mut dyn Prompt = &mut terminal;
-        let io = Io {
-            stdin: None,
-            prompt: terminal_err.then_some(prompt),
-            stdout: &mut stdout,
-            stderr: &mut stderr,
-        };
-        run(args, &context, io)
-    } else {
-        let mut piped = stdin.lock();
-        let io = Io {
-            stdin: Some(&mut piped),
-            prompt: None,
-            stdout: &mut stdout,
-            stderr: &mut stderr,
-        };
-        run(args, &context, io)
+    let ttys = Ttys {
+        stdin: rustix::termios::isatty(&stdin),
+        stderr: rustix::termios::isatty(io::stderr()),
     };
+    let mut terminal = Terminal::new(stdin.lock(), io::stdin(), io::stderr());
+    let code = run_attached(
+        args,
+        &Context::default(),
+        ttys,
+        &mut terminal,
+        &mut io::stdout().lock(),
+        &mut io::stderr(),
+    );
     ExitCode::from(code)
+}
+
+/// Which of the standard streams are a terminal.
+#[derive(Clone, Copy, Debug)]
+struct Ttys {
+    stdin: bool,
+    stderr: bool,
+}
+
+/// Runs `rakitra` with stdin read from `terminal`: through its prompt when
+/// stdin is a terminal (asking only when stderr is one too), else as a pipe.
+fn run_attached<A, R, T, O>(
+    args: A,
+    context: &Context,
+    ttys: Ttys,
+    terminal: &mut Terminal<R, T, O>,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
+) -> u8
+where
+    A: IntoIterator<Item = OsString>,
+    R: BufRead,
+    T: AsFd,
+    O: Write,
+{
+    let io = if ttys.stdin {
+        let prompt: &mut dyn Prompt = terminal;
+        Io {
+            stdin: None,
+            prompt: ttys.stderr.then_some(prompt),
+            stdout,
+            stderr,
+        }
+    } else {
+        Io {
+            stdin: Some(terminal.input()),
+            prompt: None,
+            stdout,
+            stderr,
+        }
+    };
+    run(args, context, io)
 }
 
 /// The global options of a run.

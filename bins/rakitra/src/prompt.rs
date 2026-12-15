@@ -53,6 +53,11 @@ impl<I, T, O> Terminal<I, T, O> {
     pub const fn new(input: I, tty: T, output: O) -> Self {
         Self { input, tty, output }
     }
+
+    /// What the terminal reads answers from, for reading it as a pipe.
+    pub const fn input(&mut self) -> &mut I {
+        &mut self.input
+    }
 }
 
 impl<I: BufRead, T: AsFd, O: Write> Prompt for Terminal<I, T, O> {

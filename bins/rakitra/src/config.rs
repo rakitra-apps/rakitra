@@ -163,17 +163,15 @@ pub fn default_path(xdg_config_home: Option<OsString>, home: Option<OsString>) -
 /// ([`vet`]), is larger than [`MAX_CONFIG`] bytes, or is not a config.
 pub fn load(path: &Path) -> Result<Config, ConfigError> {
     let shown = path.display();
+    let unreadable = |error: io::Error| ConfigError::new(format!("cannot read {shown}: {error}"));
     let before = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
-        Err(error) => return Err(ConfigError::new(format!("cannot read {shown}: {error}"))),
+        Err(error) => return Err(unreadable(error)),
     };
     vet(&before, current_uid()?, path)?;
-    let file = File::open(path)
-        .map_err(|error| ConfigError::new(format!("cannot read {shown}: {error}")))?;
-    let opened = file
-        .metadata()
-        .map_err(|error| ConfigError::new(format!("cannot read {shown}: {error}")))?;
+    let file = File::open(path).map_err(unreadable)?;
+    let opened = file.metadata().map_err(unreadable)?;
     if (opened.dev(), opened.ino()) != (before.dev(), before.ino()) {
         return Err(ConfigError::new(format!(
             "{shown} was replaced while it was read"
@@ -186,7 +184,7 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
             .saturating_add(1),
     )
     .read_to_end(&mut bytes)
-    .map_err(|error| ConfigError::new(format!("cannot read {shown}: {error}")))?;
+    .map_err(unreadable)?;
     if bytes.len() > MAX_CONFIG {
         return Err(ConfigError::new(format!(
             "{shown} is larger than {MAX_CONFIG} bytes"

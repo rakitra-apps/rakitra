@@ -440,3 +440,96 @@ fn the_default_context_is_the_server_socket() {
         PathBuf::from("/run/rakitra/rakitrad/api.sock")
     );
 }
+
+/// `rakitra` with `input` as stdin, a terminal or not as `ttys` say, and
+/// a config path that has no file yet; also returns what was asked.
+fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let context = Context {
+        socket: dir.path().join("absent.sock"),
+        config: Some(dir.path().join("config.json")),
+    };
+    // Not a terminal: a hidden question cannot be made quiet on it.
+    let tty = std::fs::File::open(dir.path()).unwrap();
+    let mut asked = Vec::new();
+    let mut terminal = Terminal::new(input, tty, &mut asked);
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = run_attached(
+        args.iter().map(OsString::from),
+        &context,
+        ttys,
+        &mut terminal,
+        &mut stdout,
+        &mut stderr,
+    );
+    drop(terminal);
+    let outcome = Outcome {
+        code,
+        stdout: String::from_utf8(stdout).unwrap(),
+        stderr: String::from_utf8(stderr).unwrap(),
+    };
+    (outcome, String::from_utf8(asked).unwrap())
+}
+
+#[test]
+fn a_terminal_on_stdin_and_stderr_asks_on_it() {
+    let ttys = Ttys {
+        stdin: true,
+        stderr: true,
+    };
+
+    let (outcome, asked) = attached(&["login"], ttys, b"ana\npw\n");
+
+    // The username was read from the terminal; the password needed it
+    // quiet, which a directory cannot be.
+    assert_eq!(asked, "Username: Password: ");
+    assert_eq!(outcome.code, EXIT_USAGE, "{}", outcome.stderr);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: cannot read the answer: "),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn a_terminal_on_stdin_alone_asks_nothing_and_reads_nothing() {
+    let ttys = Ttys {
+        stdin: true,
+        stderr: false,
+    };
+
+    let (outcome, asked) = attached(&["login", "--username", "ana"], ttys, b"pw\n");
+
+    assert_eq!(asked, "");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert_eq!(
+        outcome.stderr,
+        "rakitra: the password cannot be asked without a terminal on stderr; pipe it to stdin\n"
+    );
+}
+
+#[test]
+fn a_piped_stdin_is_read_as_lines() {
+    for stderr in [false, true] {
+        let ttys = Ttys {
+            stdin: false,
+            stderr,
+        };
+
+        let (outcome, asked) = attached(&["login", "--username", "ana"], ttys, b"pw\n");
+
+        // The password was read from the pipe and sent: rakitrad is absent.
+        assert_eq!(asked, "");
+        assert_eq!(outcome.code, EXIT_FAILURE, "{}", outcome.stderr);
+        assert!(
+            outcome
+                .stderr
+                .starts_with("rakitra: cannot connect to rakitrad: "),
+            "{}",
+            outcome.stderr
+        );
+    }
+}
