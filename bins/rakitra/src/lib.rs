@@ -400,7 +400,7 @@ struct JsonDetail<'a> {
 
 /// Writes `failure` to stderr. A failed write is dropped: stderr is the
 /// last place left to report anything.
-fn report(failure: &Failure, json: bool, stderr: &mut dyn Write) {
+pub(crate) fn report(failure: &Failure, json: bool, stderr: &mut dyn Write) {
     let text = if json {
         let body = JsonError {
             error: JsonDetail {

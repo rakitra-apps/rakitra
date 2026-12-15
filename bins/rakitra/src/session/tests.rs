@@ -428,30 +428,37 @@ fn a_previous_session_that_had_already_ended_is_no_warning() {
 
 #[test]
 fn a_previous_session_that_could_not_be_ended_is_a_warning() {
-    let script = Script::new(&[
-        ("200 OK", &good()),
-        ("500 Internal Server Error", &error("internal")),
-    ]);
-    script.keep(OLD);
+    for json in [false, true] {
+        let script = Script::new(&[
+            ("200 OK", &good()),
+            ("500 Internal Server Error", &error("internal")),
+        ]);
+        script.keep(OLD);
+        let mut args = vec!["login", "--username", "ana"];
+        if json {
+            args.push("--json");
+        }
 
-    let outcome = rakitra(
-        &["login", "--username", "ana", "--json"],
-        &script.context,
-        Some("pw\n"),
-        None,
-    );
+        let outcome = rakitra(&args, &script.context, Some("pw\n"), None);
 
-    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
-    assert!(
-        outcome.stderr.starts_with(
-            "rakitra: warning: the previous session was not ended and may still be alive: "
-        ),
-        "{}",
-        outcome.stderr
-    );
-    assert!(!outcome.stderr.contains(OLD) && !outcome.stderr.contains(TOKEN));
-    assert!(!outcome.stdout.contains(TOKEN));
-    assert_eq!(script.kept().as_deref(), Some(TOKEN));
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        let warning = "warning: the previous session was not ended and may still be alive: ";
+        if json {
+            let body: serde_json::Value = serde_json::from_str(&outcome.stderr).unwrap();
+            assert_eq!(body["error"]["code"], "internal");
+            let message = body["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with(warning), "{message}");
+        } else {
+            assert!(
+                outcome.stderr.starts_with(&format!("rakitra: {warning}")),
+                "{}",
+                outcome.stderr
+            );
+        }
+        assert!(!outcome.stderr.contains(OLD) && !outcome.stderr.contains(TOKEN));
+        assert!(!outcome.stdout.contains(TOKEN));
+        assert_eq!(script.kept().as_deref(), Some(TOKEN));
+    }
 }
 
 #[test]
@@ -743,27 +750,33 @@ fn a_token_that_cannot_be_saved_fails_the_login() {
 
 #[test]
 fn six_digits_are_a_totp_code_and_anything_else_a_recovery_code() {
+    let padded = format!("123 456{}", " ".repeat(20));
     let cases = [
-        ("123456", "totp"),
-        ("000000", "totp"),
-        ("123 456", "totp"),
-        ("123456 \t", "totp"),
-        (" 123456", "totp"),
-        ("1\u{a0}2 3 4 5 6", "totp"),
-        ("12345", "recovery_code"),
-        ("1234567", "recovery_code"),
-        ("12345a", "recovery_code"),
-        (" 12345", "recovery_code"),
-        ("123 4567", "recovery_code"),
-        ("12345 a", "recovery_code"),
-        ("１２３４５６", "recovery_code"),
-        ("٠١٢٣٤٥", "recovery_code"),
-        ("ABCD-EFGH-IJKL-MNOP", "recovery_code"),
-        ("", "recovery_code"),
+        ("123456", "totp", "123456"),
+        ("000000", "totp", "000000"),
+        ("123 456", "totp", "123456"),
+        ("123456 \t", "totp", "123456"),
+        (" 123456", "totp", "123456"),
+        ("1\u{a0}2 3 4 5 6", "totp", "123456"),
+        (&padded, "totp", "123456"),
+        ("12345", "recovery_code", "12345"),
+        ("1234567", "recovery_code", "1234567"),
+        ("12345a", "recovery_code", "12345a"),
+        (" 12345", "recovery_code", " 12345"),
+        ("123 4567", "recovery_code", "123 4567"),
+        ("12345 a", "recovery_code", "12345 a"),
+        ("１２３４５６", "recovery_code", "１２３４５６"),
+        ("٠١٢٣٤٥", "recovery_code", "٠١٢٣٤٥"),
+        (
+            "ABCD-EFGH-IJKL-MNOP",
+            "recovery_code",
+            "ABCD-EFGH-IJKL-MNOP",
+        ),
+        ("", "recovery_code", ""),
     ];
-    for (code, kind) in cases {
+    for (code, kind, sent) in cases {
         let value = serde_json::to_value(second_factor(code)).unwrap();
-        assert_eq!(value, serde_json::json!({ kind: code }), "{code:?}");
+        assert_eq!(value, serde_json::json!({ kind: sent }), "{code:?}");
     }
 }
 

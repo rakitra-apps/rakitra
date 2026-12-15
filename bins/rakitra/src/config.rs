@@ -239,7 +239,9 @@ fn current_uid() -> Result<u32, ConfigError> {
 ///
 /// # Errors
 ///
-/// [`ConfigError`] when any step fails; the new file is removed then.
+/// [`ConfigError`] when the directory, the new file or the rename fails;
+/// the new file is removed then. Syncing the directory after the rename
+/// is best effort.
 pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     let shown = path.display();
     let fail = |error: io::Error| ConfigError::new(format!("cannot write {shown}: {error}"));

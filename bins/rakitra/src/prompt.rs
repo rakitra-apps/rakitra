@@ -147,6 +147,7 @@ pub fn read_line<R: BufRead + ?Sized>(input: &mut R) -> io::Result<Answer> {
 pub fn read_hidden<R: Read + ?Sized>(input: &mut R) -> io::Result<Answer> {
     let mut line = Vec::new();
     let mut byte = [0_u8; 1];
+    let mut escape = Escape::Off;
     loop {
         if input.read(&mut byte)? == 0 {
             return if line.is_empty() {
@@ -155,7 +156,20 @@ pub fn read_hidden<R: Read + ?Sized>(input: &mut R) -> io::Result<Answer> {
                 finish(line)
             };
         }
-        match byte[0] {
+        let key = byte[0];
+        // The rest of a key's escape sequence: an arrow, Home or an Alt
+        // chord is no part of an answer. A control key still acts, and
+        // a character beyond ASCII is typed text.
+        if escape != Escape::Off && (0x20..0x7f).contains(&key) {
+            escape = match (escape, key) {
+                (Escape::Started, b'[') | (Escape::Sequence, 0x20..=0x3f) => Escape::Sequence,
+                (Escape::Started, b'O') => Escape::Last,
+                _ => Escape::Off,
+            };
+            continue;
+        }
+        escape = Escape::Off;
+        match key {
             b'\r' | b'\n' => return finish(line),
             // Ctrl-C and Ctrl-\, the keys that would signal without raw mode.
             0x03 | 0x1c => return Ok(Answer::Interrupted),
@@ -165,14 +179,28 @@ pub fn read_hidden<R: Read + ?Sized>(input: &mut R) -> io::Result<Answer> {
             0x08 | 0x7f => while line.pop().is_some_and(|last| last & 0xc0 == 0x80) {},
             // Ctrl-U: start again.
             0x15 => line.clear(),
-            // Any other control key, Ctrl-D within an answer and Escape
-            // included, is no part of an answer; a tab may be.
+            0x1b => escape = Escape::Started,
+            // Any other control key, Ctrl-D within an answer included, is
+            // no part of an answer; a tab may be.
             0x00..=0x08 | 0x0a..=0x1f => {}
             // The cap first: an endless input is not kept.
             _ if line.len() == MAX_ANSWER => return Err(too_long()),
             other => line.push(other),
         }
     }
+}
+
+/// Where [`read_hidden`] is in a key's escape sequence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Escape {
+    /// In none.
+    Off,
+    /// After `ESC`.
+    Started,
+    /// After `ESC [`: parameters until a final byte.
+    Sequence,
+    /// After `ESC O`: one more byte.
+    Last,
 }
 
 /// `line` as text, when it is short enough and UTF-8.

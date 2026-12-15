@@ -81,6 +81,31 @@ fn a_hidden_answer_ends_at_enter_or_the_end_of_input() {
 }
 
 #[test]
+fn the_escape_sequences_of_keys_are_no_part_of_a_hidden_answer() {
+    let cases: [(&[u8], Answer); 12] = [
+        // Arrows, Home and End, as CSI and as SS3.
+        (b"p\x1b[Dw\r", line("pw")),
+        (b"\x1b[Apw\x1b[B\r", line("pw")),
+        (b"p\x1bOHw\x1bOF\r", line("pw")),
+        // Parameters before the final byte: Ctrl-Right, Delete.
+        (b"p\x1b[1;5Cw\x1b[3~\r", line("pw")),
+        // An Alt chord and a lone Escape.
+        (b"p\x1bxw\r", line("pw")),
+        ("p\x1bé w\r".as_bytes(), line("pé w")),
+        // A control key still acts within a sequence, and ends it.
+        (b"p\x1b[\x03", Answer::Interrupted),
+        (b"p\x1b\rw", line("p")),
+        (b"p\x1b[1\x7fw\r", line("w")),
+        (b"p\x1b\x1bw\r", line("p")),
+        (b"\x1b[A", Answer::End),
+        (b"pw\x1b[", line("pw")),
+    ];
+    for (bytes, answer) in cases {
+        assert_eq!(hidden(bytes).unwrap(), answer, "{bytes:?}");
+    }
+}
+
+#[test]
 fn control_keys_edit_or_stop_a_hidden_answer() {
     let cases: [(&[u8], Answer); 17] = [
         (b"\x03", Answer::Interrupted),
