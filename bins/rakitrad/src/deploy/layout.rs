@@ -336,14 +336,11 @@ impl Layout {
         for entry in entries {
             let entry = entry.with_context(|| format!("listing {}", self.env_staging.display()))?;
             let path = entry.path();
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => {
-                    if first.is_ok() {
-                        first = Err(error).with_context(|| format!("removing {}", path.display()));
-                    }
-                }
+            // Nothing else changes the directory while recovery runs.
+            if let Err(error) = fs::remove_file(&path)
+                && first.is_ok()
+            {
+                first = Err(error).with_context(|| format!("removing {}", path.display()));
             }
         }
         first

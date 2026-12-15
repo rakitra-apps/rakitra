@@ -1015,6 +1015,10 @@ async fn env_values_refuses_an_app_over_the_limit_from_before_0013() {
     .await;
 
     let over = f.db.env_values(&ring, f.app.id).await;
+    // Over the limit, a value that does not grow is still taken.
+    let same =
+        f.db.set_env_var(&owner(), &ring, f.app.id, &name("B1"), &big)
+            .await;
     tamper(&f.db, "DELETE FROM env_vars WHERE name <> 'A'".to_owned()).await;
     let under = f.db.env_values(&ring, f.app.id).await.unwrap();
 
@@ -1028,8 +1032,31 @@ async fn env_values_refuses_an_app_over_the_limit_from_before_0013() {
         ),
         "{over:?}"
     );
+    assert!(same.is_ok(), "{same:?}");
     assert_eq!(under.len(), 1);
     assert_eq!(under[0].1.expose_secret().len(), 65_536);
+}
+
+#[tokio::test]
+async fn env_values_opens_an_app_at_exactly_1_mib() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    let each = MAX_ENV_BYTES_PER_APP / 16 - env_bytes(3, 0);
+    for n in 0..16 {
+        f.db.set_env_var(
+            &owner(),
+            &ring,
+            f.app.id,
+            &name(&format!("V{n:02}")),
+            &secret(&"a".repeat(each)),
+        )
+        .await
+        .unwrap();
+    }
+
+    let values = f.db.env_values(&ring, f.app.id).await.unwrap();
+
+    assert_eq!(values.len(), 16);
 }
 
 #[tokio::test]
