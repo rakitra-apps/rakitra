@@ -366,8 +366,10 @@ async fn serve(
             keys::report_rekey(&totp, keyring.active(), keys::TOTP_SECRETS);
             let git = database.rekey_git_tokens(&keyring).await;
             keys::report_rekey(&git, keyring.active(), keys::GIT_TOKENS);
+            let hooks = database.rekey_git_webhooks(&keyring).await;
+            keys::report_rekey(&hooks, keyring.active(), keys::WEBHOOK_SECRETS);
             // Only when all went through; otherwise their warnings stand.
-            if keys::rotated_fully(&[&env, &totp, &git]) {
+            if keys::rotated_fully(&[&env, &totp, &git, &hooks]) {
                 info!(key = %keyring.active(), "rotation at start is done");
             }
         })

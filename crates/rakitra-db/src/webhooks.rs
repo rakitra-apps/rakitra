@@ -307,6 +307,35 @@ impl Database {
         Ok((total, batches))
     }
 
+    /// Records `delivery` from `provider` to an app's webhook as received
+    /// at `at_unix_ms`, queueing nothing, for tests of code that purges
+    /// deliveries. Only with the `testing` feature, which a release build
+    /// never has.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing, an unknown app among them.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn record_webhook_delivery_at(
+        &self,
+        app_id: AppId,
+        provider: WebhookProvider,
+        delivery: &WebhookDelivery,
+        at_unix_ms: i64,
+    ) -> Result<(), DbError> {
+        let row = (app_id.to_string(), provider.as_str(), delivery.clone());
+        self.write(move |conn| {
+            let (app, provider, delivery) = &row;
+            conn.execute(
+                sql::INSERT_WEBHOOK_DELIVERY,
+                params![app, provider, delivery.as_str(), at_unix_ms],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// How many webhook secrets each key seals, lowest key id first.
     ///
     /// # Errors

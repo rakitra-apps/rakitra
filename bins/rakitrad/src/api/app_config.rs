@@ -1,5 +1,6 @@
 //! An app's domains and env vars (step 2.5e), and its Git source (step
-//! 3.5c) with a private repository's token (step 3.5d). Each handler
+//! 3.5c) with a private repository's token (step 3.5d) and its webhook
+//! (step 3.6b). Each handler
 //! knows its
 //! caller and checks its permit before it reads a path segment or a body,
 //! so a caller who may not ask learns nothing from the answer.
@@ -257,6 +258,49 @@ pub(super) async fn delete_git_token(
     gone(app_config::delete_git_token(&app.database, permit, id).await)
 }
 
+/// `POST /v1/apps/{id}/git/webhook`: the new secret, shown this once.
+pub(super) async fn create_git_webhook(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    match app_config::create_git_webhook(&app.database, &app.keyring, permit, id).await {
+        Ok(secret) => answer(
+            StatusCode::CREATED,
+            &WebhookShown {
+                secret: Shown::secret(&secret.text()),
+            },
+        ),
+        Err(error) => refused(&error),
+    }
+}
+
+/// `DELETE /v1/apps/{id}/git/webhook`.
+pub(super) async fn delete_git_webhook(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    gone(app_config::delete_git_webhook(&app.database, permit, id).await)
+}
+
+/// [`rakitra_api::GitWebhookSecret`], serialized from where the secret is
+/// kept, without another `String` of it.
+#[derive(Serialize)]
+struct WebhookShown<'a> {
+    secret: Shown<'a>,
+}
+
 /// [`rakitra_api::EnvValue`], serialized from where the value is kept,
 /// without another `String` of it.
 #[derive(Serialize)]
@@ -335,6 +379,7 @@ fn git_source_info(source: &GitSource) -> GitSourceInfo {
             .token_username
             .as_ref()
             .map(|username| username.as_str().to_owned()),
+        has_webhook: source.has_webhook,
         created_at_unix_ms: source.created_at_unix_ms,
         updated_at_unix_ms: source.updated_at_unix_ms,
     }
@@ -345,7 +390,7 @@ fn git_source_info(source: &GitSource) -> GitSourceInfo {
 mod tests {
     use rakitra_api::{
         APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-        DOMAIN_PATH,
+        APP_GIT_WEBHOOK_PATH, DOMAIN_PATH,
     };
     use rakitra_core::{AppId, DomainId};
     use rakitra_db::{Actor, MAX_ENV_VARS_PER_APP, NewApp};
@@ -747,6 +792,134 @@ mod tests {
         assert_eq!(same_host["has_token"], true);
         assert_eq!(other_host["has_token"], false);
         assert_eq!(other_host["username"], json!(null));
+    }
+
+    #[tokio::test]
+    async fn an_owner_creates_and_deletes_a_webhook_whose_secret_is_shown_once() {
+        let f = fixture().await;
+        let (web, auth, _) = private_source(&f).await;
+        let source = at(APP_GIT_PATH, &web);
+        let path = at(APP_GIT_WEBHOOK_PATH, &web);
+        let stored = || async {
+            f.app
+                .database
+                .git_webhook(&f.app.keyring, web.parse().unwrap())
+                .await
+                .unwrap()
+        };
+
+        let without = f.send("GET", &source, &auth, None).await;
+        let first = f.send("POST", &path, &auth, None).await;
+        let with = f.send("GET", &source, &auth, None).await;
+        let second = f.send("POST", &path, &auth, None).await;
+        let (branch, kept) = stored().await.unwrap();
+        let deleted = f.send("DELETE", &path, &auth, None).await;
+        let again = f.send("DELETE", &path, &auth, None).await;
+        let after = f.send("GET", &source, &auth, None).await;
+
+        assert_eq!(without.json()["has_webhook"], false);
+        assert_eq!(with.json()["has_webhook"], true);
+        assert_eq!(after.json()["has_webhook"], false);
+        let secrets: Vec<String> = [&first, &second]
+            .iter()
+            .map(|answer| {
+                assert_eq!(answer.status, 201, "{answer:?}");
+                let body = answer.json();
+                assert_eq!(body.as_object().unwrap().len(), 1, "{answer:?}");
+                body["secret"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        for secret in &secrets {
+            let hex = secret.strip_prefix("rkh1_").unwrap();
+            assert_eq!(hex.len(), 64, "{secret}");
+            assert!(
+                hex.bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                "{secret}"
+            );
+        }
+        assert_ne!(secrets[0], secrets[1]);
+        assert_eq!(branch.as_str(), "main");
+        assert!(kept.verify_gitlab(secrets[1].as_bytes()));
+        assert!(!kept.verify_gitlab(secrets[0].as_bytes()));
+        assert_eq!((deleted.status, deleted.body.as_str()), (204, ""));
+        assert_error(&again, ErrorCode::NotFound);
+        assert!(stored().await.is_none());
+        let events = f.app.database.audit_events(0, 100).await.unwrap();
+        for secret in &secrets {
+            assert!(!format!("{events:?}").contains(&secret[5..]));
+            for answer in [&without, &with, &after, &deleted] {
+                assert!(!answer.body.contains(&secret[5..]), "{answer:?}");
+            }
+        }
+        let changes: Vec<_> = events
+            .iter()
+            .filter(|event| event.action.starts_with("git_source.webhook"))
+            .map(|event| (event.action.as_str(), event.target.as_deref()))
+            .collect();
+        let target = format!("web ({web})");
+        let target = Some(target.as_str());
+        assert_eq!(
+            changes,
+            [
+                ("git_source.webhook_set", target),
+                ("git_source.webhook_set", target),
+                ("git_source.webhook_delete", target),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_webhook_needs_an_app_with_a_git_source() {
+        let f = fixture().await;
+        let (web, api) = apps(&f).await;
+        let auth = [bearer(&f.signed_in("bearer").await)];
+        let body = json!({"url": "https://github.com/shop/web.git", "branch": "main"});
+        f.send("PUT", &at(APP_GIT_PATH, &web), &auth, Some(&body))
+            .await;
+        let nowhere = at(APP_GIT_WEBHOOK_PATH, &AppId::generate().to_string());
+        let path = at(APP_GIT_WEBHOOK_PATH, &web);
+
+        let sourceless = f
+            .send("POST", &at(APP_GIT_WEBHOOK_PATH, &api), &auth, None)
+            .await;
+        let unknown = f.send("POST", &nowhere, &auth, None).await;
+        let unknown_delete = f.send("DELETE", &nowhere, &auth, None).await;
+        let malformed = f
+            .send("POST", "/v1/apps/not-an-id/git/webhook", &auth, None)
+            .await;
+        let never_set = f.send("DELETE", &path, &auth, None).await;
+        let created = f.send("POST", &path, &auth, None).await;
+        let moved = f
+            .send(
+                "PUT",
+                &at(APP_GIT_PATH, &web),
+                &auth,
+                Some(&json!({"url": "https://github.com/shop/other.git", "branch": "main"})),
+            )
+            .await;
+        let rebranched_back = {
+            f.send("POST", &path, &auth, None).await;
+            f.send(
+                "PUT",
+                &at(APP_GIT_PATH, &web),
+                &auth,
+                Some(&json!({"url": "https://github.com/shop/other.git", "branch": "next"})),
+            )
+            .await
+        };
+        f.send("DELETE", &at(APP_GIT_PATH, &web), &auth, None).await;
+        let gone = f.send("POST", &path, &auth, None).await;
+
+        assert_error(&sourceless, ErrorCode::NoGitSource);
+        assert_error(&unknown, ErrorCode::NotFound);
+        assert_error(&unknown_delete, ErrorCode::NotFound);
+        assert_error(&malformed, ErrorCode::NotFound);
+        assert_error(&never_set, ErrorCode::NotFound);
+        assert_eq!(created.status, 201, "{created:?}");
+        assert_eq!(moved.json()["has_webhook"], false, "{moved:?}");
+        assert_eq!(rebranched_back.json()["has_webhook"], true);
+        assert_error(&gone, ErrorCode::NoGitSource);
     }
 
     #[tokio::test]

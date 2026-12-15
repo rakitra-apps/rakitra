@@ -1886,6 +1886,161 @@
         ]
       }
     },
+    "/v1/apps/{id}/git/webhook": {
+      "post": {
+        "summary": "Creates the webhook of an app's Git source, or gives it a new secret in place of the old one. The secret is shown this once; the webhook is deleted when the Git source moves to another repository",
+        "operationId": "create_git_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitWebhookSecret"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "no_git_source",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "summary": "Deletes the webhook of an app's Git source",
+        "operationId": "delete_git_webhook",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app, or it has no webhook",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/apps/{id}/releases": {
       "get": {
         "summary": "The releases an app keeps, newest first",
@@ -4532,6 +4687,7 @@
           "branch",
           "has_token",
           "username",
+          "has_webhook",
           "created_at_unix_ms",
           "updated_at_unix_ms"
         ],
@@ -4548,6 +4704,10 @@
           "has_token": {
             "type": "boolean",
             "description": "Whether a token for a private repository is set. Its value is\nnever shown."
+          },
+          "has_webhook": {
+            "type": "boolean",
+            "description": "Whether a webhook is set. Its secret is never shown again."
           },
           "updated_at_unix_ms": {
             "type": "integer",
@@ -4611,6 +4771,19 @@
           }
         },
         "additionalProperties": false
+      },
+      "GitWebhookSecret": {
+        "type": "object",
+        "description": "The answer of `POST /v1/apps/{id}/git/webhook`: the webhook's secret,\nshown this once. GitHub takes it as the webhook's secret, GitLab as its\nsecret token.",
+        "required": [
+          "secret"
+        ],
+        "properties": {
+          "secret": {
+            "$ref": "#/components/schemas/Secret",
+            "description": "`rkh1_` and 64 lowercase hex digits."
+          }
+        }
       },
       "Health": {
         "type": "object",
