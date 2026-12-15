@@ -7,10 +7,12 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
-    AppInfo, Apps, EnvironmentInfo, Environments, ErrorCode, NewAppRequest, NewEnvironmentRequest,
-    NewProjectRequest, ProjectInfo, Projects, ServerInfo, ServerRole, Servers,
+    AppInfo, AppListing, AppListings, Apps, EnvironmentInfo, Environments, ErrorCode,
+    NewAppRequest, NewEnvironmentRequest, NewProjectRequest, ProjectInfo, Projects, ServerInfo,
+    ServerRole, Servers,
 };
-use rakitra_db::{App as AppRow, Environment, Project, Server};
+use rakitra_core::AppName;
+use rakitra_db::{App as AppRow, AppListing as AppListingRow, Environment, Project, Server};
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::{Deserialize as _, Serialize};
@@ -186,6 +188,48 @@ pub(super) async fn create_app(
     respond(StatusCode::CREATED, made.map(|found| app_info(&found)))
 }
 
+/// `GET /v1/apps`.
+pub(super) async fn app_listings(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Read);
+    let name = match name_query(uri.query()) {
+        Ok(name) => name,
+        Err(code) => return failure(code),
+    };
+    let found = workloads::app_listings(&app.database, permit, name.as_ref()).await;
+    respond(
+        StatusCode::OK,
+        found.map(|found| AppListings {
+            apps: found.iter().map(app_listing).collect(),
+        }),
+    )
+}
+
+/// The app name `query` asks for: `None` for none (no query, or a bare
+/// `?`) and the name for `name=<app name>`.
+///
+/// # Errors
+///
+/// [`ErrorCode::BadRequest`] for anything else, an escape or a repeated
+/// `name` included.
+fn name_query(query: Option<&str>) -> Result<Option<AppName>, ErrorCode> {
+    let Some(query) = query.filter(|query| !query.is_empty()) else {
+        return Ok(None);
+    };
+    // App names never need an escape, and `&` would start a second pair.
+    query
+        .strip_prefix("name=")
+        .and_then(|value| value.parse().ok())
+        .map(Some)
+        .ok_or(ErrorCode::BadRequest)
+}
+
 /// `GET /v1/apps/{id}`.
 pub(super) async fn app(
     State(app): State<App>,
@@ -308,6 +352,18 @@ fn app_info(app: &AppRow) -> AppInfo {
     }
 }
 
+/// An app and where it lives, as the API lists it.
+fn app_listing(listing: &AppListingRow) -> AppListing {
+    AppListing {
+        id: listing.app.id.to_string(),
+        name: listing.app.name.to_string(),
+        project_id: listing.project_id.to_string(),
+        project_name: listing.project_name.to_string(),
+        environment_id: listing.app.environment_id.to_string(),
+        environment_name: listing.environment_name.to_string(),
+    }
+}
+
 /// A server's role, as the API names it. A role the API does not know
 /// becomes [`ServerRole::Unknown`], which never serializes: the answer
 /// fails rather than call it something else.
@@ -330,8 +386,8 @@ fn server_info(server: &Server) -> ServerInfo {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use rakitra_api::{
-        APP_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
-        PROJECTS_PATH, SERVERS_PATH,
+        APP_PATH, APPS_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, PROJECT_ENVIRONMENTS_PATH,
+        PROJECT_PATH, PROJECTS_PATH, SERVERS_PATH,
     };
     use rakitra_core::{AppId, EnvironmentId, ProjectId, ServerId};
     use rakitra_db::Actor;
@@ -457,6 +513,87 @@ mod tests {
         }
         let after = f.send("GET", PROJECTS_PATH, &auth, None).await;
         assert_eq!(names(&after, "projects"), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn every_app_is_listed_with_where_it_lives() {
+        let f = fixture().await;
+        workloads::register_main(&f.app.database).await.unwrap();
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let empty = f.send("GET", APPS_PATH, &auth, None).await;
+        let (project, production) = shop(&f, &auth).await;
+        let staging = f
+            .send(
+                "POST",
+                &at(PROJECT_ENVIRONMENTS_PATH, &project),
+                &auth,
+                Some(&json!({"name": "staging"})),
+            )
+            .await;
+        let staging = id_of(&staging);
+        let web = create_app(&f, &auth, &production, &json!({"name": "web"})).await;
+        let api = create_app(&f, &auth, &staging, &json!({"name": "api"})).await;
+
+        let all = f.send("GET", APPS_PATH, &auth, None).await;
+        let bare = f.send("GET", &format!("{APPS_PATH}?"), &auth, None).await;
+        let one = f
+            .send("GET", &format!("{APPS_PATH}?name=web"), &auth, None)
+            .await;
+        let none = f
+            .send("GET", &format!("{APPS_PATH}?name=nope"), &auth, None)
+            .await;
+
+        assert_eq!(empty.status, 200, "{empty:?}");
+        assert_eq!(empty.json(), json!({"apps": []}));
+        assert_eq!(names(&all, "apps"), ["api", "web"]);
+        assert_eq!(bare.json(), all.json());
+        assert_eq!(
+            one.json(),
+            json!({"apps": [{
+                "id": id_of(&web),
+                "name": "web",
+                "project_id": project,
+                "project_name": "shop",
+                "environment_id": production,
+                "environment_name": "production",
+            }]})
+        );
+        assert_eq!(all.json()["apps"][0]["id"], id_of(&api).as_str());
+        assert_eq!(all.json()["apps"][0]["environment_id"], staging.as_str());
+        assert_eq!(all.json()["apps"][0]["environment_name"], "staging");
+        assert_eq!(none.status, 200, "{none:?}");
+        assert_eq!(none.json(), json!({"apps": []}));
+    }
+
+    #[tokio::test]
+    async fn the_app_listing_takes_only_a_valid_name() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let too_long = format!("name={}", "a".repeat(30));
+
+        for query in [
+            "name=",
+            "name=Web",
+            "name=web&name=web",
+            "name=web&x=1",
+            "name=%77eb",
+            "x=web",
+            "name",
+            "&",
+            too_long.as_str(),
+        ] {
+            let answer = f
+                .send("GET", &format!("{APPS_PATH}?{query}"), &auth, None)
+                .await;
+            assert_error(&answer, ErrorCode::BadRequest);
+        }
+        let longest = format!("name={}", "a".repeat(29));
+        let answer = f
+            .send("GET", &format!("{APPS_PATH}?{longest}"), &auth, None)
+            .await;
+        assert_eq!(answer.status, 200, "{answer:?}");
     }
 
     #[tokio::test]

@@ -17,7 +17,8 @@ use rusqlite::{Connection, Params, Row, params};
 use crate::database::now_unix_ms;
 use crate::model::Actor;
 use crate::workload::{
-    self, App, Domain, Environment, NewApp, Project, Server, ServerRole, domain_target, target,
+    self, App, AppListing, Domain, Environment, NewApp, Project, Server, ServerRole, domain_target,
+    target,
 };
 use crate::{Database, DbError, sql};
 
@@ -471,6 +472,19 @@ impl Database {
     pub async fn app_by_name(&self, name: &AppName) -> Result<Option<App>, DbError> {
         let name = name.clone();
         self.read(move |conn| one(conn, sql::APP_BY_NAME, [name.as_str()], workload::app))
+            .await
+    }
+
+    /// Every app with the project and environment it lives in, by name;
+    /// only the app `name` when one is given.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn app_listings(&self, name: Option<&AppName>) -> Result<Vec<AppListing>, DbError> {
+        let name = name.map(|name| name.as_str().to_owned());
+        self.read(move |conn| rows(conn, sql::APP_LISTINGS, [name], workload::app_listing))
             .await
     }
 

@@ -81,8 +81,8 @@ use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
     APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH,
-    AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody,
-    ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, Health, JSON,
+    APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
+    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, Health, JSON,
     MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
     PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
     USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
@@ -252,6 +252,7 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
             ENVIRONMENT_APPS_PATH,
             get(workloads::apps).post(workloads::create_app),
         )
+        .route(APPS_PATH, get(workloads::app_listings))
         .route(APP_PATH, get(workloads::app).delete(workloads::delete_app))
         .route(SERVERS_PATH, get(workloads::servers))
         .route(
@@ -651,7 +652,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 56);
+        assert_eq!(seen, 57);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

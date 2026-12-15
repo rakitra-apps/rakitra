@@ -11,8 +11,8 @@ use rakitra_core::{
 };
 
 use crate::{
-    Actor, App, AuditEvent, Database, DbError, Domain, Environment, NewApp, Project, Server,
-    ServerRole,
+    Actor, App, AppListing, AuditEvent, Database, DbError, Domain, Environment, NewApp, Project,
+    Server, ServerRole,
 };
 
 struct Fixture {
@@ -499,6 +499,29 @@ async fn apps_are_created_read_listed_and_deleted() {
         std::slice::from_ref(&other)
     );
 
+    let listing = |app: &App, environment: &Environment| AppListing {
+        app: app.clone(),
+        project_id: t.project.id,
+        project_name: t.project.name.clone(),
+        environment_name: environment.name.clone(),
+    };
+    assert_eq!(
+        f.db.app_listings(None).await.unwrap(),
+        [
+            listing(&other, &staging),
+            listing(&api, &t.environment),
+            listing(&t.app, &t.environment)
+        ]
+    );
+    assert_eq!(
+        f.db.app_listings(Some(&app_name("api"))).await.unwrap(),
+        [listing(&api, &t.environment)]
+    );
+    assert_eq!(
+        f.db.app_listings(Some(&app_name("none"))).await.unwrap(),
+        []
+    );
+
     f.db.delete_app(&owner(), api.id).await.unwrap();
     assert_eq!(f.db.app(api.id).await.unwrap(), None);
     assert_eq!(
@@ -927,13 +950,17 @@ async fn rows_changed_outside_rakitra_are_reported_not_returned() {
             "projects" => vec![
                 found_all(db.projects().await),
                 found(db.project(t.project.id).await),
+                found_all(db.app_listings(None).await),
             ],
             "environments" => vec![
                 found_all(db.environments(t.project.id).await),
                 found(db.environment(t.environment.id).await),
+                found_all(db.app_listings(None).await),
             ],
             "apps" => vec![
                 found_all(db.apps(t.environment.id).await),
+                found_all(db.app_listings(None).await),
+                found_all(db.app_listings(Some(&t.app.name)).await),
                 found(db.app(t.app.id).await),
                 found(db.app_by_name(&t.app.name).await),
             ],
