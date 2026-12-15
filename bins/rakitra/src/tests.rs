@@ -1,0 +1,441 @@
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::net::UnixListener;
+use std::thread::{self, JoinHandle};
+
+use rakitra_testkit::PrivateDir;
+
+use super::*;
+
+const VERSION_BODY: &str = r#"{"version":"0.1.0","api":1,"ipc":3,"schema":7}"#;
+
+/// A fake rakitrad that answers one request with `status` and `body`, and
+/// returns the request line.
+struct Server {
+    _dir: PrivateDir,
+    context: Context,
+    thread: JoinHandle<String>,
+}
+
+impl Server {
+    fn answer(status: &str, body: &str) -> Self {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let socket = dir.path().join("api.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let answer = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut line = String::new();
+            while line != "\r\n" {
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+            }
+            let mut stream = reader.into_inner();
+            stream.write_all(answer.as_bytes()).unwrap();
+            let _ = stream.read_to_end(&mut Vec::new());
+            first
+        });
+        Self {
+            _dir: dir,
+            context: Context { socket },
+            thread,
+        }
+    }
+
+    fn request_line(self) -> String {
+        self.thread.join().unwrap()
+    }
+}
+
+/// What one run printed, and its exit code.
+struct Outcome {
+    code: u8,
+    stdout: String,
+    stderr: String,
+}
+
+fn rakitra(args: &[&str], context: &Context) -> Outcome {
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = run(
+        args.iter().map(OsString::from),
+        context,
+        &mut stdout,
+        &mut stderr,
+    );
+    Outcome {
+        code,
+        stdout: String::from_utf8(stdout).unwrap(),
+        stderr: String::from_utf8(stderr).unwrap(),
+    }
+}
+
+fn missing_socket() -> (PrivateDir, Context) {
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let socket = dir.path().join("absent.sock");
+    (dir, Context { socket })
+}
+
+#[test]
+fn version_shows_what_rakitrad_reports() {
+    let server = Server::answer("200 OK", VERSION_BODY);
+
+    let outcome = rakitra(&["version"], &server.context);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "version  0.1.0\napi      v1\nipc      3\nschema   7\n"
+    );
+    assert_eq!(outcome.stderr, "");
+    assert_eq!(server.request_line(), "GET /v1/version HTTP/1.1\r\n");
+}
+
+#[test]
+fn version_with_json_prints_the_answer_as_sent() {
+    let body = r#"{"schema":7,"later":{"a":1},"version":"0.1.0","api":1,"ipc":3}"#;
+    for args in [["--json", "version"], ["version", "--json"]] {
+        let server = Server::answer("200 OK", body);
+
+        let outcome = rakitra(&args, &server.context);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert_eq!(outcome.stdout, format!("{body}\n"));
+    }
+}
+
+#[test]
+fn text_from_the_server_cannot_steer_the_terminal() {
+    let body = r#"{"version":"0.1.0\u001b[2J\u202e","api":1,"ipc":3,"schema":7}"#;
+    let server = Server::answer("200 OK", body);
+
+    let outcome = rakitra(&["version"], &server.context);
+
+    assert_eq!(outcome.code, EXIT_OK);
+    assert!(
+        outcome
+            .stdout
+            .starts_with("version  0.1.0\u{fffd}[2J\u{fffd}\n"),
+        "{:?}",
+        outcome.stdout
+    );
+}
+
+#[test]
+fn an_answer_that_is_not_version_info_fails() {
+    let server = Server::answer("200 OK", r#"{"version":1}"#);
+
+    let outcome = rakitra(&["version"], &server.context);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: the answer of rakitrad is not what this client expects: "),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn an_error_answer_maps_to_its_exit_code() {
+    let cases = [
+        ("400 Bad Request", "bad_request", EXIT_USAGE),
+        ("401 Unauthorized", "unauthenticated", EXIT_UNAUTHENTICATED),
+        ("403 Forbidden", "forbidden", EXIT_FORBIDDEN),
+        ("404 Not Found", "not_found", EXIT_NOT_FOUND),
+        ("409 Conflict", "conflict", EXIT_FAILURE),
+        ("500 Internal Server Error", "internal", EXIT_FAILURE),
+    ];
+    for (status, code, exit) in cases {
+        let body = format!(r#"{{"error":{{"code":"{code}","message":"said {code}"}}}}"#);
+        let server = Server::answer(status, &body);
+
+        let outcome = rakitra(&["version"], &server.context);
+
+        assert_eq!(outcome.code, exit, "{status}");
+        assert_eq!(outcome.stdout, "");
+        assert_eq!(outcome.stderr, format!("rakitra: said {code}\n"));
+    }
+}
+
+#[test]
+fn an_error_with_json_goes_to_stderr_as_an_error_body() {
+    let body = r#"{"error":{"code":"not_found","message":"no such thing"}}"#;
+    let server = Server::answer("404 Not Found", body);
+
+    let outcome = rakitra(&["--json", "version"], &server.context);
+
+    assert_eq!(outcome.code, EXIT_NOT_FOUND);
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(outcome.stderr, format!("{body}\n"));
+}
+
+#[test]
+fn an_error_code_this_build_does_not_know_is_reported_as_unknown() {
+    let body = r#"{"error":{"code":"from_later","message":"m"}}"#;
+    let server = Server::answer("418 I'm a teapot", body);
+
+    let outcome = rakitra(&["--json", "version"], &server.context);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(
+        outcome.stderr,
+        "{\"error\":{\"code\":\"unknown\",\"message\":\"m\"}}\n"
+    );
+}
+
+#[test]
+fn an_error_message_from_the_server_is_sanitized() {
+    let body = r#"{"error":{"code":"conflict","message":"a\u001b]0;x\u0007b\nc"}}"#;
+    let server = Server::answer("409 Conflict", body);
+
+    let outcome = rakitra(&["version"], &server.context);
+
+    assert_eq!(outcome.stderr, "rakitra: a\u{fffd}]0;x\u{fffd}b\u{fffd}c\n");
+}
+
+#[test]
+fn a_missing_socket_is_a_transport_failure() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["version"], &context);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: cannot connect to rakitrad: "),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn a_missing_socket_with_json_has_the_cli_code() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["version", "--json"], &context);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    let body: serde_json::Value = serde_json::from_str(&outcome.stderr).unwrap();
+    assert_eq!(body["error"]["code"], "transport_failed");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("cannot connect to rakitrad: ")
+    );
+}
+
+#[test]
+fn no_arguments_is_a_usage_error_with_the_help() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&[], &context);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert_eq!(outcome.stdout, "");
+    assert!(
+        outcome.stderr.contains("Usage: rakitra"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn an_unknown_subcommand_is_a_usage_error() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["nope"], &context);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("error: unrecognized subcommand 'nope'"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn a_usage_error_with_json_is_an_error_body() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["--json", "nope"], &context);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert_eq!(
+        outcome.stderr,
+        "{\"error\":{\"code\":\"invalid_argument\",\"message\":\"unrecognized subcommand 'nope'\"}}\n"
+    );
+}
+
+#[test]
+fn json_after_a_double_dash_is_not_the_flag() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["version", "--", "--json"], &context);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.starts_with("error: "), "{}", outcome.stderr);
+}
+
+#[test]
+fn help_and_version_go_to_stdout() {
+    let (_dir, context) = missing_socket();
+
+    let help = rakitra(&["--help"], &context);
+    let version = rakitra(&["--version"], &context);
+
+    assert_eq!(help.code, EXIT_OK);
+    assert!(help.stdout.contains("Usage: rakitra"), "{}", help.stdout);
+    assert_eq!(help.stderr, "");
+    assert_eq!(version.code, EXIT_OK);
+    assert_eq!(
+        version.stdout,
+        format!("rakitra {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+/// A reader that has gone away.
+struct Closed;
+
+impl Write for Closed {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn output_that_cannot_be_written_fails() {
+    let server = Server::answer("200 OK", VERSION_BODY);
+
+    let code = run(
+        [OsString::from("version")],
+        &server.context,
+        &mut Closed,
+        &mut Vec::new(),
+    );
+
+    assert_eq!(code, EXIT_FAILURE);
+}
+
+#[test]
+fn help_that_cannot_be_written_fails() {
+    let (_dir, context) = missing_socket();
+
+    let code = run(
+        [OsString::from("--help")],
+        &context,
+        &mut Closed,
+        &mut Vec::new(),
+    );
+
+    assert_eq!(code, EXIT_FAILURE);
+}
+
+#[test]
+fn an_error_that_cannot_be_written_keeps_its_exit_code() {
+    let (_dir, context) = missing_socket();
+
+    let code = run(
+        [OsString::from("version")],
+        &context,
+        &mut Vec::new(),
+        &mut Closed,
+    );
+
+    assert_eq!(code, EXIT_FAILURE);
+}
+
+#[test]
+fn exit_codes_follow_the_status() {
+    let cases = [
+        (400, EXIT_USAGE),
+        (401, EXIT_UNAUTHENTICATED),
+        (402, EXIT_FAILURE),
+        (403, EXIT_FORBIDDEN),
+        (404, EXIT_NOT_FOUND),
+        (405, EXIT_FAILURE),
+        (409, EXIT_FAILURE),
+        (412, EXIT_FAILURE),
+        (413, EXIT_USAGE),
+        (414, EXIT_FAILURE),
+        (421, EXIT_FAILURE),
+        (422, EXIT_USAGE),
+        (423, EXIT_FAILURE),
+        (429, EXIT_FAILURE),
+        (500, EXIT_FAILURE),
+        (503, EXIT_FAILURE),
+        (0, EXIT_FAILURE),
+        (u16::MAX, EXIT_FAILURE),
+    ];
+    for (status, exit) in cases {
+        assert_eq!(exit_code(status), exit, "{status}");
+    }
+}
+
+#[test]
+fn the_exit_codes_are_the_documented_numbers() {
+    assert_eq!(
+        [
+            EXIT_OK,
+            EXIT_FAILURE,
+            EXIT_USAGE,
+            EXIT_UNAUTHENTICATED,
+            EXIT_FORBIDDEN,
+            EXIT_NOT_FOUND
+        ],
+        [0, 1, 2, 3, 4, 5]
+    );
+}
+
+#[test]
+fn sanitize_replaces_controls_and_bidi_marks() {
+    let cases = [
+        ("plain", "plain"),
+        ("", ""),
+        ("ünïcödé 名前 🚀", "ünïcödé 名前 🚀"),
+        ("a\tb", "a\u{fffd}b"),
+        ("a\r\nb", "a\u{fffd}\u{fffd}b"),
+        ("\u{0}\u{1b}\u{7f}", "\u{fffd}\u{fffd}\u{fffd}"),
+        ("\u{80}\u{9b}\u{9f}", "\u{fffd}\u{fffd}\u{fffd}"),
+        ("\u{061c}\u{200e}\u{200f}", "\u{fffd}\u{fffd}\u{fffd}"),
+        (
+            "\u{202a}\u{202b}\u{202c}\u{202d}\u{202e}",
+            "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+        ),
+        (
+            "\u{2066}\u{2067}\u{2068}\u{2069}",
+            "\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+        ),
+        // The neighbours of the ranges stay.
+        (
+            "\u{200d}\u{2029}\u{202f}\u{2065}\u{206a}",
+            "\u{200d}\u{2029}\u{202f}\u{2065}\u{206a}",
+        ),
+        ("\u{a0}~", "\u{a0}~"),
+    ];
+    for (text, shown) in cases {
+        assert_eq!(sanitize(text), shown, "{text:?}");
+    }
+}
+
+#[test]
+fn the_default_context_is_the_server_socket() {
+    assert_eq!(
+        Context::default().socket,
+        PathBuf::from("/run/rakitra/rakitrad/api.sock")
+    );
+}
