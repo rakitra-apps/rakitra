@@ -39,3 +39,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0013](0013-rakitra-toml.md) | Skema `rakitra.toml` dan tipe binary | Diterima |
 | [0014](0014-webhooks.md) | Webhook GitHub dan GitLab | Diterima |
 | [0015](0015-env-file-and-app-logs.md) | Env file saat deploy dan log app | Diterima |
+| [0016](0016-cli.md) | CLI `rakitra`: transport, sesi, dan output | Diterima |
