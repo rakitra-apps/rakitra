@@ -1,6 +1,7 @@
 //! Keeping the audit log within its retention (ADR 0007): a purge when
 //! rakitrad starts and every 24 hours after, each logged. The same turn
-//! deletes the sessions that ended (step 2.2). Nothing here
+//! deletes the sessions that ended (step 2.2) and forgets the webhook
+//! deliveries older than 7 days (ADR 0014). Nothing here
 //! stops rakitrad: a purge that fails leaves the events in place and runs
 //! again at the next turn.
 
@@ -40,8 +41,9 @@ where
 }
 
 /// One purge: first the sessions that ended more than
-/// [`SESSION_GRACE_MS`] ago, then audit events past their retention, each
-/// logged, followed by a look at the oldest event left.
+/// [`SESSION_GRACE_MS`] ago, then the webhook deliveries older than 7 days,
+/// then audit events past their retention, each logged, followed by a look
+/// at the oldest event left.
 pub(crate) async fn purge(database: &Database, retention: AuditRetention) {
     match database
         .purge_sessions(crate::session::time(
@@ -54,6 +56,14 @@ pub(crate) async fn purge(database: &Database, retention: AuditRetention) {
         Err(error) => warn!(
             error = chain(&error),
             "removing sessions that ended failed; they wait for the next run"
+        ),
+    }
+    match database.purge_webhook_deliveries().await {
+        Ok(0) => {}
+        Ok(removed) => info!(removed, "forgot webhook deliveries older than 7 days"),
+        Err(error) => warn!(
+            error = chain(&error),
+            "forgetting old webhook deliveries stopped on an error; batches already done stay done, the rest waits for the next run"
         ),
     }
     match database.purge_audit(retention).await {
@@ -275,6 +285,70 @@ mod tests {
             text.matches("removing sessions that ended failed; they wait for the next run error=\"the database writer has stopped\"").count(),
             2,
             "{text}"
+        );
+        assert_eq!(
+            text.matches("forgetting old webhook deliveries stopped on an error; batches already done stay done, the rest waits for the next run error=\"the database writer has stopped\"").count(),
+            2,
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_deliveries_older_than_7_days_are_forgotten_and_counted() {
+        use rakitra_core::WebhookProvider;
+        use rakitra_db::{Actor, NewApp};
+
+        let f = fixture();
+        let actor = Actor::new("owner", "socket").unwrap();
+        crate::workloads::register_main(&f.database).await.unwrap();
+        let server = f.database.servers().await.unwrap()[0].id;
+        let project = f
+            .database
+            .create_project(&actor, &"shop".parse().unwrap())
+            .await
+            .unwrap();
+        let environment = f
+            .database
+            .create_environment(&actor, project.id, &"production".parse().unwrap())
+            .await
+            .unwrap();
+        let new = NewApp {
+            environment_id: environment.id,
+            server_id: server,
+            name: "web".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        let app = f.database.create_app(&actor, &new).await.unwrap().id;
+        let now = now_unix_ms();
+        // 7 days written out, a minute either side.
+        let week = 7 * DAY_MS;
+        for (delivery, at) in [("old", now - week - 60_000), ("young", now - week + 60_000)] {
+            f.database
+                .record_webhook_delivery_at(
+                    app,
+                    WebhookProvider::Github,
+                    &delivery.parse().unwrap(),
+                    at,
+                )
+                .await
+                .unwrap();
+        }
+        let log = rakitra_testkit::log::capture();
+
+        once(&f.database).await;
+        let first = log.text();
+        once(&f.database).await;
+
+        assert!(
+            first.contains("forgot webhook deliveries older than 7 days removed=1"),
+            "{first}"
+        );
+        assert_eq!(
+            log.text().matches("forgot webhook deliveries").count(),
+            1,
+            "the young delivery is kept: {}",
+            log.text()
         );
     }
 
