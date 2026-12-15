@@ -8,6 +8,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
 
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use rakitra_core::{GitBranch, WebhookProvider};
+
+use crate::hooks;
 use crate::server::{Deadlines, Peer, connection};
 use crate::{CONNECTION_TIMEOUT, HEADER_TIMEOUT, REQUEST_TIMEOUT};
 
@@ -49,6 +53,71 @@ pub async fn answer(database: Database, request: &[u8]) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Reads `input` as a signed delivery would be read once its signature
+/// matched: the first byte picks the Git host (even for GitHub), the lines
+/// up to the first empty one are `name: value` headers (lines that are not
+/// a valid header are left out), and the rest is the payload, for a Git
+/// source on `main`. Returns whether it is a push to `main` and its
+/// delivery id, after checking what holds for any input: a payload taken
+/// as a push to `main` is JSON naming that branch, and an id is 1 to 64
+/// ASCII letters, digits and `-`.
+///
+/// # Panics
+///
+/// When one of those does not hold: that is the bug the target looks for.
+#[must_use]
+pub fn webhook(input: &[u8]) -> (bool, Option<String>) {
+    let Some((&first, rest)) = input.split_first() else {
+        return (false, None);
+    };
+    let provider = if first % 2 == 0 {
+        WebhookProvider::Github
+    } else {
+        WebhookProvider::Gitlab
+    };
+    let end = rest.windows(2).position(|pair| pair == b"\n\n");
+    let head = end.and_then(|at| rest.get(..at)).unwrap_or(rest);
+    let payload = end
+        .and_then(|at| rest.get(at..))
+        .and_then(|tail| tail.strip_prefix(b"\n\n"))
+        .unwrap_or_default();
+    let mut headers = HeaderMap::new();
+    for line in head.split(|&byte| byte == b'\n') {
+        let mut halves = line.splitn(2, |&byte| byte == b':');
+        if let (Some(name), Some(value)) = (halves.next(), halves.next())
+            && let (Ok(name), Ok(value)) = (
+                HeaderName::from_bytes(name),
+                HeaderValue::from_bytes(value.trim_ascii_start()),
+            )
+        {
+            headers.append(name, value);
+        }
+    }
+    let pushed = hooks::is_push(provider, &headers).unwrap_or(false)
+        && "main"
+            .parse::<GitBranch>()
+            .is_ok_and(|main| hooks::pushes_to(payload, &main) == Ok(true));
+    if pushed {
+        let text = String::from_utf8_lossy(payload);
+        assert!(
+            text.contains("refs/heads/main") || text.contains('\\'),
+            "{text}"
+        );
+    }
+    let id = hooks::delivery(provider, &headers)
+        .ok()
+        .map(|id| id.to_string());
+    if let Some(id) = &id {
+        assert!((1..=64).contains(&id.len()), "{id}");
+        assert!(
+            id.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+            "{id}"
+        );
+    }
+    (pushed, id)
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -64,6 +133,18 @@ mod tests {
         let answer = answer(database.clone(), request).await.unwrap();
         database.close().await.unwrap();
         text(&answer)
+    }
+
+    #[test]
+    fn a_webhook_input_is_read_as_a_signed_delivery() {
+        let push = b"\x00x-github-event: push\nx-github-delivery: d-1\nbad line\n\n{\"ref\":\"refs/heads/main\"}";
+        assert_eq!(webhook(push), (true, Some("d-1".to_owned())));
+
+        let gitlab = b"\x01x-gitlab-event: Push Hook\nx-gitlab-event-uuid: u-2\n\n{\"ref\":\"refs/heads/dev\"}";
+        assert_eq!(webhook(gitlab), (false, Some("u-2".to_owned())));
+
+        assert_eq!(webhook(b"\x00x-github-event: push"), (false, None));
+        assert_eq!(webhook(b""), (false, None));
     }
 
     #[tokio::test]

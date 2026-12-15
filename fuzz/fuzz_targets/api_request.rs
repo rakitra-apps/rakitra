@@ -29,7 +29,7 @@ static DATABASE: LazyLock<(PrivateDir, Database)> = LazyLock::new(|| {
 
 /// Statuses the routes answer with; all carry the headers, and JSON when
 /// they have a body.
-const ROUTE_STATUSES: &[u16] = &[200, 204, 400, 401, 403, 404, 405, 413, 415, 429, 500, 503];
+const ROUTE_STATUSES: &[u16] = &[200, 202, 204, 400, 401, 403, 404, 405, 413, 415, 429, 500, 503];
 
 /// Statuses hyper answers itself, before any route, without a body. A
 /// route answers 400 too, with JSON.
