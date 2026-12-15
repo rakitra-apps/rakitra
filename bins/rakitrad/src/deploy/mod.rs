@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
-use rakitra_core::{AppId, AppName, AppPort, DeploymentId, ReleaseId};
+use rakitra_core::{AppId, AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId};
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState,
@@ -23,7 +23,9 @@ use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
     UnitSpec,
 };
-use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError};
+use rakitra_runtime::{
+    AppLog, InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError,
+};
 use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
@@ -173,6 +175,19 @@ impl Driver {
             Self::Fake(driver) => driver.status(app, port).await,
         }
     }
+
+    async fn logs(
+        &self,
+        app: &AppName,
+        after: Option<LogCursor>,
+        max: LogLines,
+    ) -> Result<AppLog, RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.logs(app, after, max).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.logs(app, after, max).await,
+        }
+    }
 }
 
 /// Logs a step that failed, and says whether it went through. Steps after
@@ -239,6 +254,28 @@ impl Deploys {
     /// Wakes the engine: a deployment was queued or an app deleted.
     pub(crate) fn wake(&self) {
         self.wake.notify_one();
+    }
+
+    /// Reads at most `max` entries of `app`'s log after `after`, or its
+    /// last ones, through the engine's runtime. `None` when there is no
+    /// engine, and so no runtime to read from.
+    pub(crate) async fn logs(
+        &self,
+        app: &AppName,
+        after: Option<LogCursor>,
+        max: LogLines,
+    ) -> Option<Result<AppLog, RuntimeError>> {
+        let engine = self.engine.as_ref()?;
+        Some(engine.driver.logs(app, after, max).await)
+    }
+
+    /// The fake runtime of an engine [`Self::with_fake_engine`] made.
+    #[cfg(test)]
+    pub(crate) fn fake_driver(&self) -> &tests::FakeDriver {
+        match self.engine.as_deref().map(|engine| &engine.driver) {
+            Some(Driver::Fake(fake)) => fake,
+            _ => unreachable!("only a fake engine's handle is asked"),
+        }
     }
 }
 

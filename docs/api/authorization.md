@@ -48,6 +48,8 @@ Kolom untuk role lain (`viewer`, `developer`, `admin`) dan untuk project lain me
 | GET | `/v1/apps/{id}/env` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/env/{name}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | reauth_required | ok | ok |
 | GET | `/v1/apps/{id}/git` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/apps/{id}/logs` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
+| GET | `/v1/apps/{id}/logs/stream` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/apps/{id}/releases` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/audit` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |
 | GET | `/v1/deployments/{id}` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | ok |

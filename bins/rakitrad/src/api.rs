@@ -55,6 +55,7 @@ mod app_config;
 mod audit;
 mod deployments;
 mod hooks;
+mod logs;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod matrix;
@@ -77,12 +78,13 @@ use axum::routing::{delete, get, post, put};
 use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-    APP_GIT_WEBHOOK_PATH, APP_PATH, APP_RELEASES_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH,
-    ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH,
-    GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES,
-    PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
-    RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH,
-    USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH,
+    AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody,
+    ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, Health, JSON,
+    MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
+    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -141,6 +143,7 @@ pub(crate) struct App {
     throttle: Arc<Throttle>,
     enrollments: Arc<Enrollments>,
     receivers: Arc<hooks::Receivers>,
+    log_streams: Arc<logs::LogStreams>,
     clock: Clock,
 }
 
@@ -155,6 +158,7 @@ impl App {
             throttle,
             enrollments: Arc::default(),
             receivers: Arc::default(),
+            log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             clock,
         }
     }
@@ -181,6 +185,15 @@ impl App {
     /// The same state, talking to the deploy engine through `deploys`.
     pub(crate) fn with_deploys(self, deploys: crate::deploy::Deploys) -> Self {
         Self { deploys, ..self }
+    }
+
+    /// The same state, with log streams at `timing`'s pace.
+    #[cfg(test)]
+    pub(crate) fn with_log_timing(self, timing: logs::LogTiming) -> Self {
+        Self {
+            log_streams: Arc::new(logs::LogStreams::new(timing)),
+            ..self
+        }
     }
 
     /// Now, in Unix milliseconds.
@@ -275,6 +288,8 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
             APP_GIT_WEBHOOK_PATH,
             post(app_config::create_git_webhook).delete(app_config::delete_git_webhook),
         )
+        .route(APP_LOGS_PATH, get(logs::logs))
+        .route(APP_LOG_STREAM_PATH, get(logs::stream))
         .route(GITHUB_HOOK_PATH, post(hooks::github))
         .route(GITLAB_HOOK_PATH, post(hooks::gitlab))
         .fallback(not_found)
@@ -634,7 +649,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 54);
+        assert_eq!(seen, 56);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

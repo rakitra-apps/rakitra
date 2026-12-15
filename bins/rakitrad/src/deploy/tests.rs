@@ -10,10 +10,10 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::Mutex;
 
-use rakitra_core::{AppId, ReleaseId};
+use rakitra_core::{AppId, LogCursor, LogLines, ReleaseId};
 use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRole, StartCommand};
 use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure};
-use rakitra_runtime::{InstanceStatus, RuntimeError, StatusError};
+use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError, StatusError};
 
 use super::*;
 
@@ -33,6 +33,9 @@ pub(crate) struct FakeDriver {
     env_staging: std::path::PathBuf,
     /// The env files installed, in turn.
     installed_env: Mutex<Vec<String>>,
+    /// What reads of the log find, in turn: a failure is the helper's.
+    /// Nothing new after the read's cursor once empty.
+    logs: Mutex<VecDeque<Result<AppLog, HelperFailure>>>,
 }
 
 impl FakeDriver {
@@ -46,12 +49,20 @@ impl FakeDriver {
         ready(Ok(()))
     }
 
-    fn calls(&self) -> Vec<String> {
+    pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
 
     fn installed_env(&self) -> Vec<String> {
         self.installed_env.lock().unwrap().clone()
+    }
+
+    /// Makes the next reads of the log find `reads`, in turn.
+    pub(crate) fn script_logs(
+        &self,
+        reads: impl IntoIterator<Item = Result<AppLog, HelperFailure>>,
+    ) {
+        self.logs.lock().unwrap().extend(reads);
     }
 }
 
@@ -208,6 +219,27 @@ impl RuntimeDriver for FakeDriver {
             Some(None) => Err(RuntimeError::Status(StatusError::TimedOut)),
             Some(Some((state, restarts))) => Ok(status(state, restarts)),
             None => Ok(status(InstanceState::Active, 0)),
+        })
+    }
+
+    fn logs(
+        &self,
+        app: &AppName,
+        after: Option<LogCursor>,
+        max: LogLines,
+    ) -> impl Future<Output = Result<AppLog, RuntimeError>> + Send {
+        let after_text = after.as_ref().map_or("-", LogCursor::as_str);
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("logs {app} after={after_text} max={max}"));
+        ready(match self.logs.lock().unwrap().pop_front() {
+            Some(Ok(read)) => Ok(read),
+            Some(Err(reason)) => Err(RuntimeError::Refused(reason)),
+            None => Ok(AppLog {
+                entries: Vec::new(),
+                cursor: after,
+            }),
         })
     }
 }
