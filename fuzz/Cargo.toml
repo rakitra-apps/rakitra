@@ -154,6 +154,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "api_log_request"
+path = "fuzz_targets/api_log_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "webhook_delivery"
 path = "fuzz_targets/webhook_delivery.rs"
 test = false

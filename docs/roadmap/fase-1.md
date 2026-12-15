@@ -21,7 +21,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
 | M2 | Autentikasi & API | 5 | ✅ 5/5 |
-| M3 | Runtime native systemd (single-server) | 7 | 🔄 6/7 |
+| M3 | Runtime native systemd (single-server) | 7 | ✅ 7/7 |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
@@ -110,9 +110,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **3.6a**: secret webhook 256 bit tersegel dengan key `rakitra webhook v1` ([amandemen 3.6a](../adr/0008-secret-encryption.md#amandemen-36a)), verifikasi GitHub/GitLab waktu-konstan di `rakitra-auth`, tabel `git_webhooks` dan `webhook_deliveries` (migrasi `0012`) dengan pencatatan push yang idempoten dan menggabungkan antrean ([ADR 0014](../adr/0014-webhooks.md)). (#78)
   - **3.6b**: `POST`/`DELETE /v1/apps/{id}/git/webhook` membuat (menampilkan secret sekali) dan menghapus webhook, `has_webhook` di detail sumber Git; secret webhook ikut diperiksa dan dirotasi saat start; id pengiriman yang lebih tua dari 7 hari dihapus di putaran retensi. (#79)
   - **3.6c**: endpoint penerima `POST /v1/hooks/{id}/{github|gitlab}` tanpa sesi: body ≤ 1 MiB dibaca sebelum apa pun, `401` yang sama untuk semua pengiriman tanpa signature yang sah, hanya JSON, fuzz target `webhook_delivery` ([ADR 0014](../adr/0014-webhooks.md#endpoint-penerima)). (#80)
-- [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `root:root 0600` yang dibaca systemd ([ADR 0010](../adr/0010-native-runtime-systemd.md)); log app dari journald, bisa di-stream (SSE). ([ADR 0015](../adr/0015-env-file-and-app-logs.md))
+- [x] **3.7** ✅ Env vars terenkripsi disuntikkan lewat env file `root:root 0600` yang dibaca systemd ([ADR 0010](../adr/0010-native-runtime-systemd.md)); log app dari journald, bisa di-stream (SSE). ([ADR 0015](../adr/0015-env-file-and-app-logs.md)) (#81, #82, #83)
   - **3.7a**: batas total env var 1 MiB per app (migrasi `0013`, kode error `env_too_large`); env file berisi nilai env var ditulis setiap start, rollback juga, lewat staging yang dihapus setelah dipasang helper. (#81)
   - **3.7b**: request helper `read_logs` (protokol IPC versi 4) membaca log unit instance app dari `journalctl` baris demi baris, dengan cursor `LogCursor`, pesan paling besar 4 KiB, dan jawaban paling besar 48 KiB; cocok dengan `_UID` dan `RAKITRA_APP` (`LogExtraFields` di unit instance), paling banyak 2 pembacaan bersamaan; fuzz target `helper_logs`. (#82)
+  - **3.7c**: `GET /v1/apps/{id}/logs` dan stream SSE `GET /v1/apps/{id}/logs/stream` (event `log`, `id` = cursor, `Last-Event-ID`, poll 1 detik, keep-alive 15 detik, umur 1 jam, paling banyak 4 stream, kode error `too_many_log_streams`); sesi dibaca ulang setiap putaran tanpa mencatat pemakaian; fuzz target `api_log_request` ([ADR 0015](../adr/0015-env-file-and-app-logs.md#api-log)). (#83)
 
 ## M4 · CLI
 

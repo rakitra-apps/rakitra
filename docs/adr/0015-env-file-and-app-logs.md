@@ -70,6 +70,21 @@ Dipilih A1, B1, C1, D1.
 - `GET /v1/apps/{id}/logs/stream?after=<cursor>`: `text/event-stream`. Setiap entri satu event `log` dengan `id:` berisi cursor, sehingga `Last-Event-ID` melanjutkan stream setelah koneksi putus. `rakitrad` menanyai helper 1 detik sekali, mengirim komentar keep-alive setiap 15 detik, dan menutup stream setelah 1 jam atau saat sesi berakhir (dicek setiap putaran). Paling banyak 4 stream bersamaan di satu `rakitrad`; stream kelima dijawab `429 too_many_log_streams`.
 - Izinnya sama dengan `GET /v1/apps/{id}/deployments`: tanpa mode sudo. Log bisa memuat data sensitif yang ditulis app sendiri, tetapi Rakitra tidak pernah menulis nilai env var ke log.
 
+Rincian yang ditetapkan saat implementasi (3.7c):
+
+- `after` di query boleh ditulis dengan percent-encoding (`%3D` untuk `=`, `%3B` untuk `;`), seperti yang dilakukan klien HTTP pada umumnya. Hasilnya tetap harus cursor yang sah. Kunci yang tidak dikenal, kunci ganda, nilai kosong, dan `lines` di luar 1 sampai 200 (termasuk `+5`) dijawab `400`. Stream tidak menerima `lines`.
+- Di stream, `Last-Event-ID` lebih diutamakan daripada `after`, karena itulah yang dikirim browser saat menyambung ulang. Header yang tidak sah atau lebih dari satu dijawab `400`.
+- Hanya event terakhir dari setiap putaran yang membawa `id:`, karena cursor dari helper hanya menunjuk entri terakhir. Klien yang terputus di tengah putaran bisa menerima ulang beberapa entri dari putaran itu, tetapi tidak kehilangan entri. Isi event adalah satu baris JSON, jadi baris baru di pesan app tidak bisa membuat field atau event palsu.
+- Pembacaan pertama stream mengambil 100 entri terakhir (atau 100 entri setelah cursor). Putaran berikutnya mengambil paling banyak 200.
+- Sesi dibaca ulang sebelum setiap putaran tanpa mencatat pemakaian. Stream yang terbuka tidak membuat sesi tetap hidup; stream berakhir setelah sesi idle 30 menit, dicabut, atau sign-out. Database yang gagal dibaca juga mengakhiri stream.
+- Setiap putaran memperpanjang batas waktu koneksi 30 detik, sehingga stream tidak diputus oleh batas koneksi biasa. Stream berakhir dengan rapi (chunk terakhir terkirim) saat umurnya habis.
+- Setiap putaran juga mencari app-nya lagi. Stream berakhir begitu app dihapus, sehingga tidak pernah berlanjut ke log app baru yang kelak memakai nama yang sama.
+- Klien yang pergi diketahui saat stream berikutnya menulis ke koneksinya, yaitu paling lambat pada keep-alive berikutnya (15 detik). Sampai saat itu, slot stream-nya masih terpakai, sehingga browser yang memuat ulang halaman dengan 4 stream terbuka bisa mendapat `429` untuk sementara. Klien yang tidak lagi membaca (buffer stream penuh selama satu keep-alive) juga diakhiri.
+- `journalctl` yang gagal saat melanjutkan dari cursor dicatat di log `rakitrad` pada level debug saja, karena setiap pemanggil bisa mengirim cursor yang tidak dikenal journal.
+- Karena satu putaran paling besar 48 KiB (ditambah escaping JSON) dan setiap pengiriman diberi waktu satu keep-alive, klien butuh kecepatan baca sekitar 4 KB/s saat app menulis log sangat banyak. Klien yang lebih lambat diakhiri dan bisa menyambung ulang dengan `Last-Event-ID`.
+- Pemetaan error: helper sedang membaca dua log (`in_use`) dijawab `503`; di tengah stream, putaran itu dilewati. `journalctl` yang gagal saat melanjutkan dari cursor berarti cursor-nya tidak dikenal, dijawab `400`. Kegagalan lain dicatat di log `rakitrad` dan dijawab `503`; di tengah stream, stream diakhiri. Tanpa runtime, jawabannya `503`. App yang tidak ada dijawab `404` sebelum slot stream diambil.
+- Saat `rakitrad` berhenti, stream yang masih terbuka diputus setelah batas drain (5 detik), seperti koneksi lain.
+
 ## Konsekuensi
 
 - Positif:

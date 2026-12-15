@@ -97,6 +97,55 @@ pub fn webhook(input: &[u8]) -> (bool, Option<String>, &[u8]) {
     (pushed, id, payload)
 }
 
+/// What [`log_request`] read from one input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogRequest {
+    /// The query's `after` cursor and `lines`, `None` when it was refused.
+    pub query: Option<(Option<String>, u8)>,
+    /// The `Last-Event-ID` cursor, `None` when the header was refused.
+    pub last_event_id: Option<Option<String>>,
+    /// The event an entry with the input's message became, with the
+    /// header's cursor as its id.
+    pub event: String,
+}
+
+/// Reads `input` as a log request (ADR 0015): the first byte allows
+/// `lines` when odd, the next line is the query, the lines up to the first
+/// empty one are `Last-Event-ID` values (lines that are no valid header
+/// value are left out), and the rest, as UTF-8 with replacements, is the
+/// message of an entry written as an event.
+#[must_use]
+pub fn log_request(input: &[u8]) -> LogRequest {
+    let Some((&first, rest)) = input.split_first() else {
+        return LogRequest {
+            query: None,
+            last_event_id: None,
+            event: String::new(),
+        };
+    };
+    let mut lines = rest.split(|&byte| byte == b'\n');
+    let query = String::from_utf8_lossy(lines.next().unwrap_or_default());
+    let mut headers = HeaderMap::new();
+    let mut message = Vec::new();
+    let mut in_head = true;
+    for line in lines {
+        if in_head {
+            if line.is_empty() {
+                in_head = false;
+            } else if let Ok(value) = HeaderValue::from_bytes(line) {
+                headers.append("last-event-id", value);
+            }
+        } else {
+            if !message.is_empty() {
+                message.push(b'\n');
+            }
+            message.extend_from_slice(line);
+        }
+    }
+    let message = String::from_utf8_lossy(&message);
+    crate::api::read_log_request(&query, first % 2 == 1, &headers, &message)
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -112,6 +161,39 @@ mod tests {
         let answer = answer(database.clone(), request).await.unwrap();
         database.close().await.unwrap();
         text(&answer)
+    }
+
+    #[test]
+    fn a_log_input_is_read_as_a_request_and_an_event() {
+        let read = log_request(b"\x01after=s%3D1&lines=7\ns=2\n\x7f\n\nhi\nthere");
+        assert_eq!(read.query, Some((Some("s=1".to_owned()), 7)));
+        assert_eq!(read.last_event_id, Some(Some("s=2".to_owned())));
+        assert!(
+            read.event.starts_with("event: log\ndata: {"),
+            "{}",
+            read.event
+        );
+        assert!(
+            read.event.contains(r#""message":"hi\nthere""#),
+            "{}",
+            read.event
+        );
+        assert!(read.event.ends_with("\nid: s=2\n\n"), "{}", read.event);
+
+        // Without `lines` allowed, and with two headers, one of them no cursor.
+        let read = log_request(b"\x00lines=7\ns=1\nx y\n\n");
+        assert_eq!(read.query, None);
+        assert_eq!(read.last_event_id, None);
+        assert!(!read.event.contains("id: "), "{}", read.event);
+
+        let read = log_request(b"\x00\n");
+        assert_eq!(read.query, Some((None, 100)));
+        assert_eq!(read.last_event_id, Some(None));
+        assert!(read.event.contains(r#""message":"""#), "{}", read.event);
+
+        let empty = log_request(b"");
+        assert_eq!((empty.query, empty.last_event_id), (None, None));
+        assert_eq!(empty.event, "");
     }
 
     #[test]
