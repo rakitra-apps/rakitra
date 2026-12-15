@@ -145,3 +145,10 @@ path = "fuzz_targets/build_config.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "webhook_delivery"
+path = "fuzz_targets/webhook_delivery.rs"
+test = false
+doc = false
+bench = false

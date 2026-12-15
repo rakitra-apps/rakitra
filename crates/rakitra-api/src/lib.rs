@@ -23,6 +23,7 @@
 mod app_config;
 mod audit;
 mod deployments;
+mod hooks;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,7 @@ pub use deployments::{
     MAX_DEPLOYMENT_LIMIT, MAX_UPLOAD_BYTES, NewDeploymentRequest, ProgramPlace, ReleaseInfo,
     Releases,
 };
+pub use hooks::{GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, MAX_HOOK_BODY_BYTES};
 pub use workloads::{
     APP_PATH, AppInfo, Apps, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, EnvironmentInfo,
     Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
@@ -137,6 +139,8 @@ pub const PATHS: &[&str] = &[
     ENVIRONMENT_PATH,
     ENVIRONMENT_APPS_PATH,
     HEALTH_PATH,
+    GITHUB_HOOK_PATH,
+    GITLAB_HOOK_PATH,
     PROJECTS_PATH,
     PROJECT_PATH,
     PROJECT_ENVIRONMENTS_PATH,
@@ -855,8 +859,8 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    deployments::add_paths(audit::add_paths(app_config::add_paths(
-        workloads::add_paths(account_paths()),
+    hooks::add_paths(deployments::add_paths(audit::add_paths(
+        app_config::add_paths(workloads::add_paths(account_paths())),
     )))
     .build()
 }
@@ -1775,6 +1779,8 @@ mod tests {
                 (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
                 (HEALTH_PATH.to_owned(), set(&["get"])),
+                (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
+                (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
                 (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
                 (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
                 (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
@@ -1853,6 +1859,9 @@ mod tests {
             (HEALTH_PATH, "get"),
             (VERSION_PATH, "get"),
             (SESSION_PATH, "post"),
+            // Webhook receivers: the webhook's secret is the proof (ADR 0014).
+            (GITHUB_HOOK_PATH, "post"),
+            (GITLAB_HOOK_PATH, "post"),
         ];
         // Root on the socket may call these without a session (ADR 0009).
         let emergency = [

@@ -10,6 +10,8 @@ Isi sel:
 - `csrf_failed` (403): request cookie yang mengubah state tanpa token CSRF.
 - `forbidden` (403): role yang tidak boleh. Belum muncul selama semua user adalah owner.
 
+Penerima webhook (`POST /v1/hooks/{id}/github` dan `/gitlab`) tidak memakai sesi sama sekali. Buktinya adalah signature dari secret webhook app ([ADR 0014](../adr/0014-webhooks.md)). Test ini tidak mengirim signature, jadi semua kolomnya `unauthorized`, termasuk untuk root dan pemanggil yang punya sesi.
+
 Kolom:
 
 - **tanpa sesi**: user selain root, tanpa token.
@@ -66,6 +68,8 @@ Kolom untuk role lain (`viewer`, `developer`, `admin`) dan untuk project lain me
 | POST | `/v1/apps/{id}/domains` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/git/webhook` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/environments/{id}/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| POST | `/v1/hooks/{id}/github` | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized |
+| POST | `/v1/hooks/{id}/gitlab` | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized |
 | POST | `/v1/projects` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/projects/{id}/environments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/session` | ok | ok | ok | ok | ok | ok | ok | ok |

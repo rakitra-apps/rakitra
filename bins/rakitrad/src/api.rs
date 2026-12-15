@@ -54,6 +54,7 @@ mod account;
 mod app_config;
 mod audit;
 mod deployments;
+mod hooks;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod matrix;
@@ -77,10 +78,11 @@ use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
     APP_GIT_WEBHOOK_PATH, APP_PATH, APP_RELEASES_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH,
-    ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode, GZIP, HEALTH_PATH, Health, JSON,
-    MAX_UPLOAD_BYTES, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH,
-    REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH,
-    USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH,
+    GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES,
+    PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
+    RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH,
+    USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -95,6 +97,9 @@ use crate::account::Enrollments;
 use crate::server::{Lease, Leases};
 use crate::session::AuthError;
 use crate::throttle::Throttle;
+
+/// Where the webhook receivers' paths start.
+const HOOKS_PREFIX: &str = "/v1/hooks/";
 
 /// The largest body a request may carry: 64 KiB.
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -135,6 +140,7 @@ pub(crate) struct App {
     keyring: Arc<Keyring>,
     throttle: Arc<Throttle>,
     enrollments: Arc<Enrollments>,
+    receivers: Arc<hooks::Receivers>,
     clock: Clock,
 }
 
@@ -148,6 +154,7 @@ impl App {
             keyring,
             throttle,
             enrollments: Arc::default(),
+            receivers: Arc::default(),
             clock,
         }
     }
@@ -268,6 +275,8 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
             APP_GIT_WEBHOOK_PATH,
             post(app_config::create_git_webhook).delete(app_config::delete_git_webhook),
         )
+        .route(GITHUB_HOOK_PATH, post(hooks::github))
+        .route(GITLAB_HOOK_PATH, post(hooks::gitlab))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .with_state(app)
@@ -277,7 +286,7 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
 /// Refuses bodies a request may not carry, limits the time a request may
 /// take, and adds the headers every answer carries.
 async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next) -> Response {
-    let mut response = if refuses_body(request.method(), request.headers()) {
+    let mut response = if refuses_body(request.method(), request.uri(), request.headers()) {
         failure(ErrorCode::PayloadTooLarge)
     } else {
         let started = tokio::time::Instant::now();
@@ -305,17 +314,20 @@ async fn guard(State(timeout): State<Duration>, mut request: Request, next: Next
     response
 }
 
-/// Whether a `method` request with `headers` is refused before it is read:
-/// a body on a method that takes none, or a declared length over
-/// [`MAX_BODY_BYTES`], or over [`MAX_UPLOAD_BYTES`] for a `POST` of
+/// Whether a `method` request to `uri` with `headers` is refused before
+/// it is read: a body on a method that takes none, or a declared length
+/// over [`MAX_BODY_BYTES`], over [`MAX_HOOK_BODY_BYTES`] for a `POST` to a
+/// webhook receiver, or over [`MAX_UPLOAD_BYTES`] for another `POST` of
 /// [`GZIP`] (only the deployments of an app take one, and only from a
 /// caller who may deploy). A body sent in chunks is cut off at the limit
-/// while it is read ([`Json`], the upload).
-fn refuses_body(method: &Method, headers: &HeaderMap) -> bool {
+/// while it is read ([`Json`], the receivers, the upload).
+fn refuses_body(method: &Method, uri: &axum::http::Uri, headers: &HeaderMap) -> bool {
     if ![Method::POST, Method::PUT, Method::PATCH].contains(method) {
         return declares_body(headers);
     }
-    let max = if *method == Method::POST && has_type(headers, GZIP) {
+    let max = if *method == Method::POST && uri.path().starts_with(HOOKS_PREFIX) {
+        u64::try_from(MAX_HOOK_BODY_BYTES).unwrap_or(u64::MAX)
+    } else if *method == Method::POST && has_type(headers, GZIP) {
         MAX_UPLOAD_BYTES
     } else {
         u64::try_from(MAX_BODY_BYTES).unwrap_or(u64::MAX)
@@ -515,6 +527,7 @@ mod tests {
     use std::collections::HashMap;
 
     use axum::body::to_bytes;
+    use axum::http::Uri;
     use serde_json::json;
 
     use super::*;
@@ -621,7 +634,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 52);
+        assert_eq!(seen, 54);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
@@ -822,18 +835,19 @@ mod tests {
         let large = headers(&[("content-length", "65537")]);
         let chunked = headers(&[("transfer-encoding", "chunked")]);
         let odd = headers(&[("content-length", "five")]);
+        let api = Uri::from_static("/v1/users");
 
         for method in [Method::POST, Method::PUT, Method::PATCH] {
-            assert!(!refuses_body(&method, &none), "{method}");
-            assert!(!refuses_body(&method, &small), "{method}");
-            assert!(!refuses_body(&method, &chunked), "{method}");
-            assert!(refuses_body(&method, &large), "{method}");
-            assert!(refuses_body(&method, &odd), "{method}");
+            assert!(!refuses_body(&method, &api, &none), "{method}");
+            assert!(!refuses_body(&method, &api, &small), "{method}");
+            assert!(!refuses_body(&method, &api, &chunked), "{method}");
+            assert!(refuses_body(&method, &api, &large), "{method}");
+            assert!(refuses_body(&method, &api, &odd), "{method}");
         }
         for method in [Method::GET, Method::HEAD, Method::DELETE, Method::OPTIONS] {
-            assert!(!refuses_body(&method, &none), "{method}");
-            assert!(refuses_body(&method, &small), "{method}");
-            assert!(refuses_body(&method, &chunked), "{method}");
+            assert!(!refuses_body(&method, &api, &none), "{method}");
+            assert!(refuses_body(&method, &api, &small), "{method}");
+            assert!(refuses_body(&method, &api, &chunked), "{method}");
         }
         assert_eq!(MAX_BODY_BYTES, 65_536);
     }
@@ -861,16 +875,57 @@ mod tests {
             ("content-type", "application/gzip"),
             ("content-length", "99999999999999999999999"),
         ]);
+        let api = Uri::from_static("/v1/apps/x/deployments");
 
-        assert!(!refuses_body(&Method::POST, &at));
-        assert!(refuses_body(&Method::POST, &over));
-        assert!(refuses_body(&Method::POST, &json));
-        assert!(refuses_body(&Method::POST, &twice));
-        assert!(refuses_body(&Method::POST, &huge));
+        assert!(!refuses_body(&Method::POST, &api, &at));
+        assert!(refuses_body(&Method::POST, &api, &over));
+        assert!(refuses_body(&Method::POST, &api, &json));
+        assert!(refuses_body(&Method::POST, &api, &twice));
+        assert!(refuses_body(&Method::POST, &api, &huge));
         for method in [Method::PUT, Method::PATCH, Method::GET, Method::DELETE] {
-            assert!(refuses_body(&method, &at), "{method}");
+            assert!(refuses_body(&method, &api, &at), "{method}");
         }
         assert_eq!(MAX_UPLOAD_BYTES, 512 * 1024 * 1024);
+    }
+
+    #[test]
+    fn only_a_post_to_a_webhook_receiver_may_declare_up_to_one_mib() {
+        let at = headers(&[("content-length", "1048576")]);
+        let over = headers(&[("content-length", "1048577")]);
+        let gzip = headers(&[
+            ("content-type", "application/gzip"),
+            ("content-length", "1048577"),
+        ]);
+        let chunked = headers(&[("transfer-encoding", "chunked")]);
+        let hooks = [
+            Uri::from_static("/v1/hooks/x/github"),
+            Uri::from_static("/v1/hooks/x/gitlab"),
+            Uri::from_static("/v1/hooks/"),
+        ];
+
+        for hook in &hooks {
+            assert!(!refuses_body(&Method::POST, hook, &at), "{hook}");
+            assert!(!refuses_body(&Method::POST, hook, &chunked), "{hook}");
+            assert!(refuses_body(&Method::POST, hook, &over), "{hook}");
+            // A receiver never takes an upload's limit.
+            assert!(refuses_body(&Method::POST, hook, &gzip), "{hook}");
+            for method in [Method::PUT, Method::PATCH] {
+                assert!(refuses_body(&method, hook, &at), "{method} {hook}");
+            }
+            assert!(refuses_body(&Method::GET, hook, &chunked), "{hook}");
+        }
+        for other in [
+            "/v1/hooks",
+            "/v1/hookss/x/github",
+            "/v2/hooks/x/github",
+            "/v1/users",
+        ] {
+            let other = Uri::from_static(other);
+            assert!(refuses_body(&Method::POST, &other, &at), "{other}");
+        }
+        assert!(GITHUB_HOOK_PATH.starts_with(HOOKS_PREFIX));
+        assert!(GITLAB_HOOK_PATH.starts_with(HOOKS_PREFIX));
+        assert_eq!(MAX_HOOK_BODY_BYTES, 1024 * 1024);
     }
 
     #[test]
