@@ -34,7 +34,7 @@ pub const MAX_ENV_BYTES_PER_APP: usize = 1 << 20;
 /// its value and a closing NUL.
 #[must_use]
 pub const fn env_bytes(name_len: usize, value_len: usize) -> usize {
-    name_len + value_len + 2
+    name_len.saturating_add(value_len).saturating_add(2)
 }
 
 /// Rows re-sealed in one transaction by [`Database::rekey_env`].

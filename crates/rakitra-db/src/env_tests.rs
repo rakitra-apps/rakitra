@@ -822,7 +822,9 @@ async fn fill_app_to_the_limit(f: &Fixture, ring: &Keyring) -> usize {
             .await
             .unwrap();
     }
-    let last = MAX_ENV_BYTES_PER_APP - 15 * env_bytes(3, 65_536) - env_bytes(4, 0);
+    let last = MAX_ENV_BYTES_PER_APP
+        .saturating_sub(env_bytes(3, 65_536).saturating_mul(15))
+        .saturating_sub(env_bytes(4, 0));
     f.db.set_env_var(
         &owner(),
         ring,
