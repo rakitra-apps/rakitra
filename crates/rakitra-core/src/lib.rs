@@ -15,6 +15,7 @@ mod git;
 mod git_auth;
 mod host;
 mod id;
+mod log;
 mod name;
 mod path;
 mod port;
@@ -37,6 +38,7 @@ pub use id::{
     AppId, AuditEventId, DeploymentId, DomainId, EnvironmentId, ParseIdError, ProjectId, ReleaseId,
     RequestId, ServerId, SessionId, UserId,
 };
+pub use log::{LogCursor, LogLines, MAX_LOG_CURSOR_LEN, ParseLogCursorError, ParseLogLinesError};
 pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};
 pub use path::{ParseReleasePathError, ReleasePath};
 pub use port::{AppPort, ParsePortError};
