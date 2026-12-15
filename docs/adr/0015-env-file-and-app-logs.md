@@ -80,7 +80,8 @@ Rincian yang ditetapkan saat implementasi (3.7c):
 - Setiap putaran memperpanjang batas waktu koneksi 30 detik, sehingga stream tidak diputus oleh batas koneksi biasa. Stream berakhir dengan rapi (chunk terakhir terkirim) saat umurnya habis.
 - Setiap putaran juga mencari app-nya lagi. Stream berakhir begitu app dihapus, sehingga tidak pernah berlanjut ke log app baru yang kelak memakai nama yang sama.
 - Klien yang pergi diketahui saat stream berikutnya menulis ke koneksinya, yaitu paling lambat pada keep-alive berikutnya (15 detik). Sampai saat itu, slot stream-nya masih terpakai, sehingga browser yang memuat ulang halaman dengan 4 stream terbuka bisa mendapat `429` untuk sementara. Klien yang tidak lagi membaca (buffer stream penuh selama satu keep-alive) juga diakhiri.
-- `journalctl` yang gagal saat melanjutkan dari cursor juga dicatat di log `rakitrad`, untuk berjaga-jaga bila yang rusak adalah journal-nya.
+- `journalctl` yang gagal saat melanjutkan dari cursor dicatat di log `rakitrad` pada level debug saja, karena setiap pemanggil bisa mengirim cursor yang tidak dikenal journal.
+- Karena satu putaran paling besar 48 KiB (ditambah escaping JSON) dan setiap pengiriman diberi waktu satu keep-alive, klien butuh kecepatan baca sekitar 4 KB/s saat app menulis log sangat banyak. Klien yang lebih lambat diakhiri dan bisa menyambung ulang dengan `Last-Event-ID`.
 - Pemetaan error: helper sedang membaca dua log (`in_use`) dijawab `503`; di tengah stream, putaran itu dilewati. `journalctl` yang gagal saat melanjutkan dari cursor berarti cursor-nya tidak dikenal, dijawab `400`. Kegagalan lain dicatat di log `rakitrad` dan dijawab `503`; di tengah stream, stream diakhiri. Tanpa runtime, jawabannya `503`. App yang tidak ada dijawab `404` sebelum slot stream diambil.
 - Saat `rakitrad` berhenti, stream yang masih terbuka diputus setelah batas drain (5 detik), seperti koneksi lain.
 

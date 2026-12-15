@@ -33,7 +33,7 @@ use rakitra_ipc::helper::{HelperFailure, LogEntry};
 use rakitra_runtime::{AppLog, RuntimeError};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::Instant;
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 use super::{App, answer, failure};
 use crate::access::{Authorized, Caller, Peer, ops};
@@ -46,8 +46,7 @@ use crate::workloads::{self, WorkloadError};
 const STREAM_LEASE: Duration = Duration::from_secs(30);
 
 /// How many chunks a stream holds for a client that reads slowly. A
-/// client that stops reading stops the stream until its connection's
-/// deadline passes.
+/// client that takes none of them for a keep-alive ends the stream.
 const STREAM_BUFFER: usize = 4;
 
 /// The comment that keeps a quiet stream alive.
@@ -214,8 +213,9 @@ async fn read(
         // journalctl fails on a cursor it cannot place, and only on that:
         // every other argument is rakitrad's own.
         Some(Err(RuntimeError::Refused(HelperFailure::CommandFailed))) if resumed => {
-            // Logged too, should the journal itself be what failed.
-            warn!(app = %name, "the helper could not read an app's log on from a cursor");
+            // At debug only: any caller may send a cursor the journal does
+            // not know.
+            debug!(app = %name, "the helper could not read an app's log on from a cursor");
             Err(LogFailure::BadCursor)
         }
         Some(Err(error)) => {
@@ -451,13 +451,16 @@ impl Follower {
             .checked_add(self.timing.keep_alive)
             .map_or(ends, |at| at.min(ends));
         tokio::select! {
+            // Room in the buffer wins over a deadline that passed already.
+            biased;
             sent = self.sender.send(chunk) => sent.is_ok(),
             () = tokio::time::sleep_until(waited) => false,
         }
     }
 
     /// Whether the caller's session is still good and may still read, and
-    /// the app is still the one the stream was opened for.
+    /// the app is still there. Its id is never used again, and an app is
+    /// never renamed, so the id alone tells.
     async fn still_open(&mut self) -> bool {
         let now = self.app.now();
         match self.caller.refresh(&self.app.database, now).await {
@@ -471,14 +474,11 @@ impl Follower {
         let Ok(permit) = self.caller.authorize::<ops::Read>(now) else {
             return false;
         };
-        match workloads::app(&self.app.database, permit, self.id).await {
-            Ok(found) => found.name == self.name,
-            Err(WorkloadError::NotFound) => false,
-            Err(error) => {
-                warn!(%error, "looking a log stream's app up failed; ending it");
-                false
-            }
-        }
+        // A database that fails here failed the session read just before,
+        // which logged it.
+        workloads::app(&self.app.database, permit, self.id)
+            .await
+            .is_ok()
     }
 }
 
