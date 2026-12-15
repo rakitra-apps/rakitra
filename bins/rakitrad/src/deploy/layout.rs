@@ -7,7 +7,7 @@
 //! changing them goes through the helper.
 
 use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{
     DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
@@ -47,7 +47,8 @@ pub(crate) struct Layout {
     pub(crate) build_cache: PathBuf,
 }
 
-/// Numbers the temporary links of [`Layout::point_current`].
+/// Numbers the temporary files of [`Layout::point_current`] and
+/// [`Layout::stage_env`].
 static LINKS: AtomicU64 = AtomicU64::new(0);
 
 impl Layout {
@@ -287,25 +288,51 @@ impl Layout {
             .collect())
     }
 
-    /// Makes sure an app has a staged env file for the helper: an empty one
-    /// unless one is there. Values join in step 3.7.
-    pub(crate) fn stage_env(&self, app: &AppName) -> Result<()> {
+    /// Stages an app's env file for the helper, in place of the one there.
+    ///
+    /// `contents` goes into a new temporary file only `rakitrad` reads,
+    /// renamed over the staged file once whole: the helper never reads a
+    /// file half written, nor one another process could have opened.
+    pub(crate) fn stage_env(&self, app: &AppName, contents: &[u8]) -> Result<()> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.env_staging)
             .with_context(|| format!("creating {}", self.env_staging.display()))?;
-        let path = self.env_staging.join(format!("{app}.env"));
-        match OpenOptions::new()
+        let number = LINKS.fetch_add(1, Ordering::Relaxed);
+        let temporary = self.env_staging.join(format!(".{app}.env.{number}.tmp"));
+        let written = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&path)
-        {
-            Ok(_) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(()),
-            Err(error) => Err(error).with_context(|| format!("creating {}", path.display())),
+            .open(&temporary)
+            .and_then(|mut file| file.write_all(contents));
+        if let Err(error) = written {
+            let _ = fs::remove_file(&temporary);
+            return Err(error).with_context(|| format!("writing {}", temporary.display()));
         }
+        let path = self.env_staging.join(format!("{app}.env"));
+        fs::rename(&temporary, &path).with_context(|| {
+            let _ = fs::remove_file(&temporary);
+            format!("replacing {}", path.display())
+        })
+    }
+
+    /// Removes every staged env file, and the temporary files a stop cut
+    /// short left: what is staged is installed before a deployment goes
+    /// on, so none is needed once `rakitrad` starts again.
+    pub(crate) fn clear_env_staging(&self) -> Result<()> {
+        for name in names(&self.env_staging)? {
+            let path = self.env_staging.join(name);
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("removing {}", path.display()));
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -801,40 +828,94 @@ mod tests {
     }
 
     #[test]
-    fn an_env_file_is_staged_once_and_root_only() {
+    fn an_env_file_is_staged_whole_and_root_only() {
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
 
-        layout.stage_env(&web()).unwrap();
+        layout.stage_env(&web(), b"A=\"1\"\n").unwrap();
         let path = layout.env_staging.join("web.env");
-        fs::write(&path, "A=1\n").unwrap();
-        layout.stage_env(&web()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"A=\"1\"\n");
+        layout.stage_env(&web(), b"").unwrap();
 
-        assert_eq!(fs::read_to_string(&path).unwrap(), "A=1\n");
+        // Replaced, not appended to, with no temporary file left.
+        assert_eq!(fs::read(&path).unwrap(), b"");
+        assert_eq!(names(&layout.env_staging).unwrap(), ["web.env"]);
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&path), 0o600);
         assert_eq!(mode(&layout.env_staging), 0o700);
+    }
 
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
-        fs::remove_dir(&path).unwrap();
+    #[test]
+    fn a_staged_env_file_replaces_a_link_without_following_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::create_dir_all(&layout.env_staging).unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "kept").unwrap();
+        let path = layout.env_staging.join("web.env");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        layout.stage_env(&web(), b"A=\"1\"\n").unwrap();
+
+        assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+        assert!(fs::symlink_metadata(&path).unwrap().file_type().is_file());
+    }
+
+    #[test]
+    fn staging_an_env_file_that_cannot_be_written_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
         fs::write(dir.path().join("blocked"), "").unwrap();
         let blocked = Layout {
             env_staging: dir.path().join("blocked"),
             ..layout.clone()
         };
-        assert!(blocked.stage_env(&web()).is_err());
+        assert!(blocked.stage_env(&web(), b"").is_err());
+
+        // A directory where the file goes cannot be replaced by it.
+        fs::create_dir_all(layout.env_staging.join("web.env/inside")).unwrap();
+        let error = layout.stage_env(&web(), b"A=\"1\"\n").unwrap_err();
+        assert!(format!("{error:#}").contains("replacing"), "{error:#}");
+        assert_eq!(names(&layout.env_staging).unwrap(), ["web.env"]);
+
         let unwritable = Layout {
             env_staging: dir.path().join("ro"),
             ..layout
         };
         fs::create_dir(&unwritable.env_staging).unwrap();
         fs::set_permissions(&unwritable.env_staging, fs::Permissions::from_mode(0o500)).unwrap();
-        let result = unwritable.stage_env(&web());
+        let result = unwritable.stage_env(&web(), b"");
         fs::set_permissions(&unwritable.env_staging, fs::Permissions::from_mode(0o700)).unwrap();
-        // Root writes anyway; anyone else is refused.
+        // Root writes anyway; anyone else is refused, and nothing is left.
         if rakitra_testkit::own_uid().unwrap() != 0 {
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            assert!(format!("{error:#}").contains("writing"), "{error:#}");
+            assert_eq!(
+                names(&unwritable.env_staging).unwrap(),
+                Vec::<String>::new()
+            );
         }
+    }
+
+    #[test]
+    fn clearing_env_staging_removes_every_file_and_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        // Nothing staged yet: nothing to do.
+        layout.clear_env_staging().unwrap();
+        layout.stage_env(&web(), b"A=\"1\"\n").unwrap();
+        fs::write(layout.env_staging.join(".web.env.7.tmp"), "A=").unwrap();
+        let target = dir.path().join("target");
+        fs::write(&target, "kept").unwrap();
+        std::os::unix::fs::symlink(&target, layout.env_staging.join("shop.env")).unwrap();
+
+        layout.clear_env_staging().unwrap();
+
+        assert_eq!(names(&layout.env_staging).unwrap(), Vec::<String>::new());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "kept");
+
+        fs::create_dir(layout.env_staging.join("web.env")).unwrap();
+        let error = layout.clear_env_staging().unwrap_err();
+        assert!(format!("{error:#}").contains("removing"), "{error:#}");
     }
 }
