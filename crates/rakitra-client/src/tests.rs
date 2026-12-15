@@ -170,16 +170,6 @@ async fn get_raw_reports_an_error_answer() {
 }
 
 #[tokio::test]
-async fn an_answer_of_exactly_the_cap_is_read() {
-    let body = vec![b'x'; MAX_ANSWER];
-    let (mut client, _server) = serve(answer("500 Internal Server Error", &body)).await;
-
-    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
-
-    assert!(matches!(error, Error::Api { status: 500, .. }), "{error:?}");
-}
-
-#[tokio::test]
 async fn an_answer_over_the_cap_is_refused() {
     let body = vec![b'x'; MAX_ANSWER + 1];
     let (mut client, _server) = serve(answer("200 OK", &body)).await;
@@ -199,8 +189,8 @@ async fn a_peer_that_closes_without_answering_breaks_the_connection() {
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
-    server.await.unwrap();
     assert!(matches!(error, Error::Connection(_)), "{error:?}");
+    server.await.unwrap();
 }
 
 #[tokio::test]
@@ -239,11 +229,37 @@ async fn a_peer_that_never_answers_times_out_and_the_drop_closes_the_pipe() {
 
     assert!(matches!(error, Error::Timeout), "{error:?}");
     assert_eq!(started.elapsed(), ANSWER_TIMEOUT);
-    // The request is still in flight on the connection: only the abort in
-    // `Drop` closes the pipe.
     drop(client);
     let closed = tokio::time::timeout(Duration::from_secs(1), peer).await;
     assert_eq!(closed.unwrap().unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_the_client_stops_a_connection_stuck_on_a_peer_that_never_reads() {
+    // A pipe too small for the request head, and a peer that never reads:
+    // the connection task blocks on its write and would stay so forever.
+    let (near, _far) = tokio::io::duplex(8);
+    let mut client = Client::over(near).await.unwrap();
+    let connection = client.connection.abort_handle();
+
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+    assert!(matches!(error, Error::Timeout), "{error:?}");
+    assert!(!connection.is_finished());
+
+    drop(client);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    assert!(connection.is_finished());
+}
+
+#[tokio::test]
+async fn an_answer_of_four_mebibytes_is_read() {
+    let body = vec![b'x'; 4_194_304];
+    let (mut client, _server) = serve(answer("500 Internal Server Error", &body)).await;
+
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+
+    assert!(matches!(error, Error::Api { status: 500, .. }), "{error:?}");
 }
 
 #[tokio::test]
