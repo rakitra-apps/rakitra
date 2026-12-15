@@ -1,11 +1,11 @@
 //! The native runtime: apps as systemd services under their own user.
 
-use rakitra_core::{AppName, AppPort};
+use rakitra_core::{AppName, AppPort, LogCursor, LogLines};
 use rakitra_ipc::helper::{
-    BuildSpec, FetchSpec, HelperRequest, ServiceAction, UnitSpec, unit_name,
+    BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, UnitSpec, unit_name,
 };
 
-use crate::{HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
+use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
 
 /// Runs apps as systemd services through `rakitra-helper` (ADR 0010).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -106,6 +106,26 @@ impl RuntimeDriver for NativeDriver {
             .await
             .map_err(RuntimeError::Status)
     }
+
+    async fn logs(
+        &self,
+        app: &AppName,
+        after: Option<LogCursor>,
+        max: LogLines,
+    ) -> Result<AppLog, RuntimeError> {
+        let request = HelperRequest::ReadLogs {
+            app: app.clone(),
+            after,
+            max,
+        };
+        match self.helper.ask(request).await? {
+            HelperResponse::Logs { entries, cursor } => Ok(AppLog { entries, cursor }),
+            HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
+            HelperResponse::Pong | HelperResponse::Version { .. } | HelperResponse::Done => {
+                Err(RuntimeError::UnexpectedAnswer)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -113,7 +133,7 @@ impl RuntimeDriver for NativeDriver {
 mod tests {
     use std::path::PathBuf;
 
-    use rakitra_ipc::helper::{HelperFailure, HelperResponse, Program};
+    use rakitra_ipc::helper::{HelperFailure, LogEntry, Program};
 
     use super::*;
     use crate::StatusError;
@@ -263,6 +283,69 @@ mod tests {
         assert_eq!(
             helper.asked(),
             [HelperRequest::RemoveAppData { app: app() }]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_log_read_is_one_helper_request() {
+        let entry = LogEntry {
+            time: 1_796_947_200_000_000,
+            port: port(),
+            priority: Some(6),
+            message: "listening".to_owned(),
+        };
+        let cursor: LogCursor = "s=1;i=2".parse().unwrap();
+        let helper = FakeHelper::start(vec![
+            HelperResponse::Logs {
+                entries: vec![entry.clone()],
+                cursor: Some(cursor.clone()),
+            },
+            HelperResponse::Failed {
+                reason: HelperFailure::InUse,
+            },
+            HelperResponse::Done,
+        ]);
+        let driver = driver(&helper);
+        let max = LogLines::try_from(7).unwrap();
+
+        let read = driver.logs(&app(), None, max).await.unwrap();
+        let busy = driver
+            .logs(&app(), Some(cursor.clone()), LogLines::MAX)
+            .await
+            .unwrap_err();
+        let odd = driver.logs(&app(), None, max).await.unwrap_err();
+
+        assert_eq!(
+            read,
+            AppLog {
+                entries: vec![entry],
+                cursor: Some(cursor.clone())
+            }
+        );
+        assert!(
+            matches!(busy, RuntimeError::Refused(HelperFailure::InUse)),
+            "{busy:?}"
+        );
+        assert!(matches!(odd, RuntimeError::UnexpectedAnswer), "{odd:?}");
+        assert_eq!(
+            helper.asked(),
+            [
+                HelperRequest::ReadLogs {
+                    app: app(),
+                    after: None,
+                    max
+                },
+                HelperRequest::ReadLogs {
+                    app: app(),
+                    after: Some(cursor),
+                    max: LogLines::MAX
+                },
+                HelperRequest::ReadLogs {
+                    app: app(),
+                    after: None,
+                    max
+                },
+            ]
         );
     }
 
