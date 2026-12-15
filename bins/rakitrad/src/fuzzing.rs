@@ -57,18 +57,12 @@ pub async fn answer(database: Database, request: &[u8]) -> io::Result<Vec<u8>> {
 /// matched: the first byte picks the Git host (even for GitHub), the lines
 /// up to the first empty one are `name: value` headers (lines that are not
 /// a valid header are left out), and the rest is the payload, for a Git
-/// source on `main`. Returns whether it is a push to `main` and its
-/// delivery id, after checking what holds for any input: a payload taken
-/// as a push to `main` is JSON naming that branch, and an id is 1 to 64
-/// ASCII letters, digits and `-`.
-///
-/// # Panics
-///
-/// When one of those does not hold: that is the bug the target looks for.
+/// source on `main`. Returns whether it is a push to `main`, its delivery
+/// id, and the payload, for the target to check.
 #[must_use]
-pub fn webhook(input: &[u8]) -> (bool, Option<String>) {
+pub fn webhook(input: &[u8]) -> (bool, Option<String>, &[u8]) {
     let Some((&first, rest)) = input.split_first() else {
-        return (false, None);
+        return (false, None, &[]);
     };
     let provider = if first % 2 == 0 {
         WebhookProvider::Github
@@ -97,25 +91,10 @@ pub fn webhook(input: &[u8]) -> (bool, Option<String>) {
         && "main"
             .parse::<GitBranch>()
             .is_ok_and(|main| hooks::pushes_to(payload, &main) == Ok(true));
-    if pushed {
-        let text = String::from_utf8_lossy(payload);
-        assert!(
-            text.contains("refs/heads/main") || text.contains('\\'),
-            "{text}"
-        );
-    }
     let id = hooks::delivery(provider, &headers)
         .ok()
         .map(|id| id.to_string());
-    if let Some(id) = &id {
-        assert!((1..=64).contains(&id.len()), "{id}");
-        assert!(
-            id.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-            "{id}"
-        );
-    }
-    (pushed, id)
+    (pushed, id, payload)
 }
 
 #[cfg(test)]
@@ -137,14 +116,20 @@ mod tests {
 
     #[test]
     fn a_webhook_input_is_read_as_a_signed_delivery() {
-        let push = b"\x00x-github-event: push\nx-github-delivery: d-1\nbad line\n\n{\"ref\":\"refs/heads/main\"}";
-        assert_eq!(webhook(push), (true, Some("d-1".to_owned())));
+        let push = b"\x00x-github-event: push\nx-github-delivery: d-1\nbad line\nbad name: x\n\n{\"ref\":\"refs/heads/main\"}";
+        let payload = &b"{\"ref\":\"refs/heads/main\"}"[..];
+        assert_eq!(webhook(push), (true, Some("d-1".to_owned()), payload));
+
+        let ping = b"\x00x-github-event: ping\n\n{\"ref\":\"refs/heads/main\"}";
+        assert_eq!(webhook(ping), (false, None, payload));
 
         let gitlab = b"\x01x-gitlab-event: Push Hook\nx-gitlab-event-uuid: u-2\n\n{\"ref\":\"refs/heads/dev\"}";
-        assert_eq!(webhook(gitlab), (false, Some("u-2".to_owned())));
+        let dev = &b"{\"ref\":\"refs/heads/dev\"}"[..];
+        assert_eq!(webhook(gitlab), (false, Some("u-2".to_owned()), dev));
 
-        assert_eq!(webhook(b"\x00x-github-event: push"), (false, None));
-        assert_eq!(webhook(b""), (false, None));
+        let empty = &b""[..];
+        assert_eq!(webhook(b"\x00x-github-event: push"), (false, None, empty));
+        assert_eq!(webhook(b""), (false, None, empty));
     }
 
     #[tokio::test]
