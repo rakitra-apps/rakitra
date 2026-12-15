@@ -123,20 +123,31 @@ pub(crate) async fn create<R: Runner>(system: &System<R>, app: &AppName) -> Resu
     }
 }
 
+/// The ids of `rk-<app>`, if it exists; a user of that name the helper did
+/// not make is a failure.
+pub(crate) async fn find_ours<R: Runner>(
+    system: &System<R>,
+    app: &AppName,
+) -> Result<Option<Ids>, Failure> {
+    match account(&system.paths.passwd, app).await? {
+        Account::Ours(ids) => Ok(Some(ids)),
+        Account::Theirs => Err(not_ours(app)),
+        Account::Missing => Ok(None),
+    }
+}
+
 /// Checks that `rk-<app>` exists and is the helper's own, before anything
 /// runs as it, and returns its ids.
 pub(crate) async fn require_ours<R: Runner>(
     system: &System<R>,
     app: &AppName,
 ) -> Result<Ids, Failure> {
-    match account(&system.paths.passwd, app).await? {
-        Account::Ours(ids) => Ok(ids),
-        Account::Theirs => Err(not_ours(app)),
-        Account::Missing => Err(Failure::new(
+    find_ours(system, app).await?.ok_or_else(|| {
+        Failure::new(
             HelperFailure::NotRakitra,
             format!("{} does not exist", user_name(app)),
-        )),
-    }
+        )
+    })
 }
 
 /// The failure for a user of the app's name that Rakitra did not make.

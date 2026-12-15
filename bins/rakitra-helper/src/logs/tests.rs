@@ -1,10 +1,16 @@
 use rakitra_ipc::helper::{HelperFailure, HelperRequest};
 use serde_json::{Value, json};
 
-use rakitra_core::MAX_LOG_CURSOR_LEN;
-
 use super::*;
-use crate::system::tests::{Fixture, app};
+use crate::runner::Lines;
+use crate::system::tests::{Fixture, app, own, user_line};
+
+/// A helper where `rk-web` is the helper's own user, with the test's uid.
+fn fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.passwd(&user_line(&users::comment(&app())));
+    fixture
+}
 
 /// One line of `journalctl --output=json`.
 fn record(cursor: &str, unit: &str, message: Value, priority: Value) -> String {
@@ -53,34 +59,107 @@ fn messages(entries: &[LogEntry]) -> Vec<&str> {
 }
 
 #[test]
-fn journalctl_reads_the_apps_units_only() {
-    let command = command(&app(), None, LogLines::DEFAULT);
-    assert_eq!(command.program, "/usr/bin/journalctl");
+fn journalctl_reads_the_apps_user_only() {
+    let first = command(1234, None, LogLines::DEFAULT);
+    assert_eq!(first.program, "/usr/bin/journalctl");
     assert_eq!(
-        command.args,
+        first.args,
         [
             "--no-pager",
             "--quiet",
+            "--all",
             "--output=json",
             "--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT",
-            "--unit=rakitra-web--*.service",
             "--lines=100",
+            "--",
+            "_UID=1234",
         ]
     );
-    assert_eq!(command.timeout, Some(Duration::from_secs(10)));
+    assert_eq!(first.timeout, Some(Duration::from_secs(10)));
     let after = cursor("s=1;i=2");
-    let command = command_after(&after);
-    assert_eq!(command.args.last().unwrap(), "--after-cursor=s=1;i=2");
-    assert_eq!(command.args.len(), 7);
+    let resumed = command(1234, Some(&after), LogLines::MAX);
+    assert_eq!(
+        resumed.args[5..],
+        ["--lines=200", "--after-cursor=s=1;i=2", "--", "_UID=1234"]
+    );
 }
 
-fn command_after(after: &LogCursor) -> SystemCommand {
-    command(&app(), Some(after), LogLines::MAX)
+#[tokio::test]
+async fn an_app_without_its_user_has_no_logs_yet() {
+    let fixture = Fixture::new();
+    fixture.passwd("");
+    let (entries, last) = logs(fixture.ask(read(Some("s=1"), 10)).await);
+    assert_eq!(entries, Vec::<LogEntry>::new());
+    assert_eq!(last, Some(cursor("s=1")));
+    let (_, last) = logs(fixture.ask(read(None, 10)).await);
+    assert_eq!(last, None);
+    // journalctl is not even asked.
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+}
+
+#[test]
+fn only_two_reads_run_at_once() {
+    let reads = AtomicUsize::new(0);
+    let first = LogRead::take(&reads).unwrap();
+    let second = LogRead::take(&reads).unwrap();
+    let refused = LogRead::take(&reads).err().unwrap();
+    assert_eq!(refused.reason, HelperFailure::InUse);
+    assert_eq!(reads.load(Ordering::Acquire), 2);
+    drop(first);
+    assert_eq!(reads.load(Ordering::Acquire), 1);
+    let third = LogRead::take(&reads).unwrap();
+    drop((second, third));
+    assert_eq!(reads.load(Ordering::Acquire), 0);
+}
+
+#[tokio::test]
+async fn a_read_past_the_limit_is_refused_and_a_finished_one_frees_its_place() {
+    let fixture = fixture();
+    fixture
+        .system
+        .log_reads
+        .store(MAX_LOG_READS, Ordering::Release);
+    assert_eq!(
+        fixture.ask(read(None, 10)).await,
+        HelperResponse::Failed {
+            reason: HelperFailure::InUse
+        }
+    );
+    assert_eq!(fixture.ran(), Vec::<String>::new());
+    assert_eq!(
+        fixture.system.log_reads.load(Ordering::Acquire),
+        MAX_LOG_READS
+    );
+
+    fixture
+        .system
+        .log_reads
+        .store(MAX_LOG_READS - 1, Ordering::Release);
+    logs(fixture.ask(read(None, 10)).await);
+    fixture.runner().fail_next(JOURNALCTL, Some(1));
+    fixture.ask(read(None, 10)).await;
+    assert_eq!(
+        fixture.system.log_reads.load(Ordering::Acquire),
+        MAX_LOG_READS - 1
+    );
+}
+
+#[tokio::test]
+async fn a_user_rakitra_did_not_make_is_refused() {
+    let fixture = Fixture::new();
+    fixture.passwd(&user_line("someone else"));
+    assert_eq!(
+        fixture.ask(read(None, 10)).await,
+        HelperResponse::Failed {
+            reason: HelperFailure::NotRakitra
+        }
+    );
+    assert_eq!(fixture.ran(), Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn the_apps_entries_come_back_in_order_with_the_last_cursor() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let output = [
         line("c=1", 20001, "listening"),
         line("c=2", 20002, "second instance"),
@@ -122,15 +201,16 @@ async fn the_apps_entries_come_back_in_order_with_the_last_cursor() {
     assert_eq!(last, Some(cursor("c=3")));
     assert_eq!(
         fixture.ran(),
-        [
-            "/usr/bin/journalctl --no-pager --quiet --output=json --output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT --unit=rakitra-web--*.service --lines=100"
-        ]
+        [format!(
+            "/usr/bin/journalctl --no-pager --quiet --all --output=json --output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT --lines=100 -- _UID={}",
+            own().uid
+        )]
     );
 }
 
 #[tokio::test]
 async fn entries_of_other_units_are_left_out_but_still_move_the_cursor() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let output = [
         line("c=1", 20001, "mine"),
         record("c=2", "rakitra-webx--20001.service", json!("other app"), json!("6")),
@@ -158,7 +238,7 @@ async fn entries_of_other_units_are_left_out_but_still_move_the_cursor() {
 
 #[tokio::test]
 async fn messages_are_kept_as_text_whatever_journald_holds() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let output = [
         record("c=1", "rakitra-web--20001.service", json!([104, 105, 255, 0, 10]), json!("6")),
         record("c=2", "rakitra-web--20001.service", json!(["one", "two"]), json!("6")),
@@ -183,7 +263,7 @@ async fn messages_are_kept_as_text_whatever_journald_holds() {
 
 #[tokio::test]
 async fn priorities_outside_syslogs_are_dropped_not_the_entry() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let unit = "rakitra-web--20001.service";
     let output = [
         record("c=1", unit, json!("p0"), json!("0")),
@@ -210,7 +290,7 @@ async fn priorities_outside_syslogs_are_dropped_not_the_entry() {
 
 #[tokio::test]
 async fn lines_that_name_no_cursor_are_skipped() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let output = [
         line("c=1", 20001, "first"),
         "not json".to_owned(),
@@ -232,18 +312,18 @@ async fn lines_that_name_no_cursor_are_skipped() {
     assert_eq!(last, Some(cursor("c=1")));
 }
 
-/// A line of `journalctl --output=json` with `__CURSOR` first, as it
-/// writes it, and a message of `len` bytes.
+/// A line of `journalctl --output=json` with a message of `len` bytes
+/// and `__CURSOR` last: journalctl writes the fields in no set order.
 fn big(cursor: &str, len: usize) -> String {
     format!(
-        r#"{{"__CURSOR":"{cursor}","__REALTIME_TIMESTAMP":"1","_SYSTEMD_UNIT":"rakitra-web--20001.service","MESSAGE":"{}"}}"#,
+        r#"{{"__SEQNUM":"9","MESSAGE":"{}","_SYSTEMD_UNIT":"rakitra-web--20001.service","__REALTIME_TIMESTAMP":"1","__CURSOR":"{cursor}"}}"#,
         "a".repeat(len)
     )
 }
 
 #[tokio::test]
 async fn an_entry_too_long_to_read_is_left_out_but_gone_past() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let output = [
         line("c=1", 20001, "first"),
         big("c=2", LOG_OUTPUT_LIMITS.line),
@@ -259,69 +339,147 @@ async fn an_entry_too_long_to_read_is_left_out_but_gone_past() {
     assert_eq!(last, Some(cursor("c=4")));
 }
 
-#[tokio::test]
-async fn an_entry_past_the_output_limit_does_not_hold_the_logs_up() {
-    let fixture = Fixture::new();
-    let output = [
-        line("c=1", 20001, "first"),
-        big("c=2", LOG_OUTPUT_LIMITS.total),
-        line("c=3", 20001, "never read"),
-    ]
-    .join("\n");
-    fixture.runner().print_next(JOURNALCTL, output);
-
-    let (entries, last) = logs(fixture.ask(read(None, 100)).await);
-
-    // The next read starts after the entry, not in front of it again.
-    assert_eq!(messages(&entries), ["first"]);
-    assert_eq!(last, Some(cursor("c=2")));
+/// The answer to `output` read with `limits`, as it comes.
+fn through(output: &str, limits: OutputLimits) -> (Vec<LogEntry>, Option<LogCursor>) {
+    let app = app();
+    let mut journal = Journal::new(&app, None);
+    let mut lines = Lines::new(limits);
+    let mut on_line = |line: Line<'_>| journal.line(line);
+    if lines.feed(output.as_bytes(), &mut on_line).is_continue() {
+        let _ = lines.finish(&mut on_line);
+    }
+    logs(journal.finish())
 }
 
 #[test]
-fn the_cursor_of_a_line_too_long_is_read_from_its_head() {
-    for head in [
-        r#"{"__CURSOR":"s=1;i=2","MESSAGE":"#,
-        r#"{ "__CURSOR" : "s=1;i=2", "__REALTIME_TIMESTAMP" : "1""#,
-        "\n\t{\t\"__CURSOR\"\t:\t\"s=1;i=2\"",
-        r#"{"__CURSOR":"s=1;i=2""#,
-    ] {
+fn an_entry_the_output_limit_cuts_is_gone_past_if_its_cursor_came() {
+    let limits = OutputLimits {
+        total: 2048,
+        line: 256,
+    };
+    let first = line("c=1", 20001, "first");
+    // The cursor first, as some versions write it: the cut comes after.
+    let early = format!(r#"{{"__CURSOR":"c=2","MESSAGE":"{}"}}"#, "a".repeat(4096));
+    let (entries, last) = through(&format!("{first}\n{early}\n{first}"), limits);
+    assert_eq!(messages(&entries), ["first"]);
+    assert_eq!(last, Some(cursor("c=2")));
+    // The cursor after the cut: reading stays before the entry. Only the
+    // app itself can write an entry that long, and the real limit is far
+    // past it (LOG_OUTPUT_LIMITS).
+    let (entries, last) = through(&format!("{first}\n{}\n{first}", big("c=2", 4096)), limits);
+    assert_eq!(messages(&entries), ["first"]);
+    assert_eq!(last, Some(cursor("c=1")));
+}
+
+/// What a search finds in `line`, fed `chunk` bytes at a time.
+fn search(line: &[u8], chunk: usize) -> CursorSearch {
+    let mut search = CursorSearch::default();
+    for piece in line.chunks(chunk) {
+        search.feed(piece);
+    }
+    search
+}
+
+/// Checks that `line` gives `expected` however it is cut.
+fn finds(line: &[u8], expected: &CursorSearch) {
+    for chunk in (1..=14).chain([line.len().max(1)]) {
         assert_eq!(
-            head_cursor(head.as_bytes()),
-            Some(cursor("s=1;i=2")),
-            "{head}"
+            &search(line, chunk),
+            expected,
+            "{} in pieces of {chunk}",
+            String::from_utf8_lossy(line)
         );
     }
-    for head in [
+}
+
+#[test]
+fn the_cursor_of_a_line_too_long_is_found_wherever_it_is() {
+    let found = CursorSearch::Found(cursor("s=1;i=2"));
+    for line in [
+        r#"{"__CURSOR":"s=1;i=2","MESSAGE":"#,
+        r#"{"MESSAGE":"aaaa","__CURSOR":"s=1;i=2"}"#,
+        r#"{"MESSAGE":"a\"__CURSOR\":\"s=9\"","__CURSOR":"s=1;i=2"}"#,
+        r#"{"MESSAGE":""__CURSOR"","__CURSOR":"s=1;i=2","x":"__CURSOR":"s=9"}"#,
+        r#""""__CURSOR":"s=1;i=2""#,
+        r#""__CURSOR""__CURSOR":"s=1;i=2""#,
+    ] {
+        finds(line.as_bytes(), &found);
+    }
+    let mut longest = String::from(r#"{"__CURSOR":""#);
+    longest.push_str(&"a".repeat(MAX_LOG_CURSOR_LEN));
+    finds(
+        format!("{longest}\"").as_bytes(),
+        &CursorSearch::Found(cursor(&"a".repeat(MAX_LOG_CURSOR_LEN))),
+    );
+    longest.push('a');
+    finds(format!("{longest}\"").as_bytes(), &CursorSearch::Lost);
+    finds(format!("{longest}aaaa").as_bytes(), &CursorSearch::Lost);
+}
+
+#[test]
+fn a_line_without_a_cursor_gives_none() {
+    // No key: what is kept is the last bytes, fewer than the key's.
+    for line in [
         "",
         "{",
-        r#"{"__CURSOR":"s=1;i=2"#,
-        r#"{"__CURSOR":""}"#,
-        r#"{"__CURSOR":"bad cursor"}"#,
-        r#"{"__CURSOR":"s=\u0031"}"#,
+        r#"{"MESSAGE":"x"}"#,
         r#"{"__CURSOR":5}"#,
-        r#"{"MESSAGE":"{"__CURSOR":"s=9""}"#,
-        r#"["__CURSOR","s=1"]"#,
-        r#"{"__CURSOR""s=1"}"#,
-        r#"{__CURSOR:"s=1"}"#,
-        r#"x{"__CURSOR":"s=1"}"#,
+        r#"{"MESSAGE":"\"__CURSOR\":\"s=9\""}"#,
+        r#"{"__CURSOR" : "s=1"}"#,
         r#"{"__CURSORS":"s=1"}"#,
+        r#"{__CURSOR:"s=1"}"#,
     ] {
-        assert_eq!(head_cursor(head.as_bytes()), None, "{head}");
+        let tail = &line.as_bytes()[line.len().saturating_sub(11)..];
+        finds(line.as_bytes(), &CursorSearch::Seeking(tail.to_vec()));
     }
-    let mut long = String::from(r#"{"__CURSOR":""#);
-    long.push_str(&"a".repeat(MAX_LOG_CURSOR_LEN));
-    assert_eq!(
-        head_cursor(format!("{long}\"").as_bytes()).map(|c| c.as_str().len()),
-        Some(256)
+    finds(
+        br#"{"__CURSOR":"s=1"#,
+        &CursorSearch::Reading(b"s=1".to_vec()),
     );
-    long.push('a');
-    assert_eq!(head_cursor(format!("{long}\"").as_bytes()), None);
-    assert_eq!(head_cursor(b"{\"__CURSOR\":\"s=\xff\""), None);
+    for line in [
+        &br#"{"__CURSOR":""}"#[..],
+        br#"{"__CURSOR":"bad cursor"}"#,
+        br#"{"__CURSOR":"s=\u0031"}"#,
+        b"{\"__CURSOR\":\"s=\xff\"",
+    ] {
+        finds(line, &CursorSearch::Lost);
+    }
+}
+
+#[test]
+fn a_found_cursor_is_kept_whatever_follows() {
+    let mut search = search(br#""__CURSOR":"s=1""#, 3);
+    search.feed(br#","__CURSOR":"s=2""#);
+    assert_eq!(search, CursorSearch::Found(cursor("s=1")));
+    let mut lost = CursorSearch::Lost;
+    lost.feed(br#""__CURSOR":"s=2""#);
+    assert_eq!(lost, CursorSearch::Lost);
+}
+
+#[test]
+fn a_line_too_long_moves_the_cursor_only_once_ended() {
+    let app = app();
+    let mut journal = Journal::new(&app, Some(cursor("s=0")));
+    for piece in [&br#"{"MESSAGE":"aa","__CURS"#[..], br#"OR":"s=1"}"#] {
+        assert!(journal.line(Line::Long(piece)).is_continue());
+        assert_eq!(journal.cursor, Some(cursor("s=0")));
+    }
+    assert!(journal.line(Line::LongEnd).is_continue());
+    assert_eq!(journal.cursor, Some(cursor("s=1")));
+    // The next line too long is searched afresh: no cursor, no move.
+    assert!(
+        journal
+            .line(Line::Long(br#"{"MESSAGE":"b"}"#))
+            .is_continue()
+    );
+    assert!(journal.line(Line::LongEnd).is_continue());
+    assert_eq!(journal.cursor, Some(cursor("s=1")));
+    assert_eq!(journal.long, CursorSearch::default());
 }
 
 #[tokio::test]
 async fn an_entry_without_a_usable_time_is_left_out_but_moves_the_cursor() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let unit = "rakitra-web--20001.service";
     let output = [
         json!({"__CURSOR": "c=1", "__REALTIME_TIMESTAMP": "soon", "_SYSTEMD_UNIT": unit, "MESSAGE": "a"}).to_string(),
@@ -340,11 +498,16 @@ async fn an_entry_without_a_usable_time_is_left_out_but_moves_the_cursor() {
 
 #[tokio::test]
 async fn without_new_entries_the_cursor_stays_where_it_was() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let (entries, last) = logs(fixture.ask(read(Some("s=1;i=2"), 5)).await);
     assert_eq!(entries, Vec::<LogEntry>::new());
     assert_eq!(last, Some(cursor("s=1;i=2")));
-    assert!(fixture.ran()[0].ends_with("--lines=5 --after-cursor=s=1;i=2"));
+    let uid = own().uid;
+    assert!(
+        fixture.ran()[0].ends_with(&format!("--lines=5 --after-cursor=s=1;i=2 -- _UID={uid}")),
+        "{:?}",
+        fixture.ran()
+    );
 
     let (entries, last) = logs(fixture.ask(read(None, 1)).await);
     assert_eq!(entries, Vec::<LogEntry>::new());
@@ -353,7 +516,7 @@ async fn without_new_entries_the_cursor_stays_where_it_was() {
 
 #[tokio::test]
 async fn long_messages_are_cut_on_a_character() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let output = [
         line("c=1", 20001, &"a".repeat(MAX_LOG_MESSAGE_LEN)),
         line("c=2", 20001, &"a".repeat(MAX_LOG_MESSAGE_LEN + 1)),
@@ -376,7 +539,7 @@ async fn long_messages_are_cut_on_a_character() {
 
 #[tokio::test]
 async fn entries_stop_before_the_answer_outgrows_its_frame() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     let output: Vec<String> = (1..=40)
         .map(|n| line(&format!("c={n}"), 20001, &"a".repeat(MAX_LOG_MESSAGE_LEN)))
         .collect();
@@ -431,7 +594,7 @@ fn an_entry_that_would_pass_the_budget_by_one_byte_is_left_out() {
 
 #[tokio::test]
 async fn a_journalctl_that_fails_or_hangs_answers_why() {
-    let fixture = Fixture::new();
+    let fixture = fixture();
     fixture.runner().fail_next(JOURNALCTL, Some(1));
     assert_eq!(
         fixture.ask(read(Some("s=1"), 10)).await,

@@ -1,50 +1,97 @@
 //! Reads an app's log from the journal (ADR 0015).
 //!
 //! `rakitrad` is not in the `systemd-journal` group, so it asks the helper,
-//! which runs `journalctl` for the units of that one app and nothing else.
-//! The answer holds only entries whose `_SYSTEMD_UNIT`, which journald sets
-//! and an app cannot write, is one of the app's instance units, even if
-//! `journalctl` were to read more than it was asked for.
+//! which runs `journalctl` for the entries of the app's user `rk-<app>`
+//! and nothing else. The answer holds only entries whose `_SYSTEMD_UNIT`,
+//! which journald sets and an app cannot write, is one of the app's
+//! instance units: not those of a user that had the same uid before.
 
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use rakitra_core::{AppName, AppPort, LogCursor, LogLines};
+use rakitra_core::{AppName, AppPort, LogCursor, LogLines, MAX_LOG_CURSOR_LEN};
 use rakitra_ipc::helper::{
-    HelperResponse, LogEntry, MAX_LOG_ENTRIES_LEN, MAX_LOG_MESSAGE_LEN, unit_name, unit_prefix,
+    HelperFailure, HelperResponse, LogEntry, MAX_LOG_ENTRIES_LEN, MAX_LOG_MESSAGE_LEN, unit_name,
+    unit_prefix,
 };
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use crate::runner::{JOURNALCTL, Line, OutputLimits, Runner, SystemCommand};
 use crate::system::{Failure, System};
+use crate::users;
+
+/// How many reads of the journal may run at once. Each holds a connection
+/// slot, and about 250 KiB of the helper's memory while it runs.
+pub(crate) const MAX_LOG_READS: usize = 2;
+
+/// One of the [`MAX_LOG_READS`] places, held while a read runs.
+struct LogRead<'a>(&'a AtomicUsize);
+
+impl<'a> LogRead<'a> {
+    /// Takes a place, or refuses with `in_use` while every one is held:
+    /// `rakitrad` tries again at its next round.
+    fn take(reads: &'a AtomicUsize) -> Result<Self, Failure> {
+        reads
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+                (running < MAX_LOG_READS).then(|| running.saturating_add(1))
+            })
+            .map(|_| Self(reads))
+            .map_err(|_| {
+                Failure::new(
+                    HelperFailure::InUse,
+                    format!("{MAX_LOG_READS} reads of the journal are running"),
+                )
+            })
+    }
+}
+
+impl Drop for LogRead<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// How long `journalctl` may run.
 pub(crate) const LOG_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How much of `journalctl`'s output is read: 4 MiB in all, and lines of
-/// 64 KiB, enough for the longest line journald takes from a program's
-/// output (48 KiB) as plain text. Only one line is held at a time, so the
-/// helper's 8 connections stay well within its 3 MB: a longer line is
-/// left out, and only its cursor read.
+/// How much of `journalctl`'s output is read: lines of 64 KiB, enough for
+/// the longest line journald takes from a program's output (48 KiB) as
+/// plain text, and 1 GiB in all.
+///
+/// Only one line is held at a time: a longer one, which only the app can
+/// write, through journald's own protocol, is left out, and only its
+/// cursor read as it streams past. `journalctl` may write that cursor after
+/// the message, so the total is far past any entry, and bounds only time,
+/// as [`LOG_TIMEOUT`] does: the `--lines` lines that are held come to
+/// 200 × 64 KiB at most.
 pub(crate) const LOG_OUTPUT_LIMITS: OutputLimits = OutputLimits {
-    total: 4 * 1024 * 1024,
+    total: 1024 * 1024 * 1024,
     line: 64 * 1024,
 };
 
-/// The `journalctl` command that reads `app`'s log.
-pub(crate) fn command(app: &AppName, after: Option<&LogCursor>, max: LogLines) -> SystemCommand {
+/// The `journalctl` command that reads the log of the user `uid`.
+///
+/// `_UID` is matched, not `--unit` with a pattern: a pattern that matches
+/// no unit in the journal yet makes `journalctl` fail, and it also takes
+/// systemd's own messages about the unit, which would count against
+/// `--lines` and then be left out. `--all` keeps fields over 4096 bytes,
+/// which `journalctl` otherwise writes as `null`.
+pub(crate) fn command(uid: u32, after: Option<&LogCursor>, max: LogLines) -> SystemCommand {
     let mut args = vec![
         "--no-pager".to_owned(),
         "--quiet".to_owned(),
+        "--all".to_owned(),
         "--output=json".to_owned(),
         "--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT".to_owned(),
-        format!("--unit={}*.service", unit_prefix(app)),
         format!("--lines={max}"),
     ];
     if let Some(after) = after {
         args.push(format!("--after-cursor={after}"));
     }
+    args.push("--".to_owned());
+    args.push(format!("_UID={uid}"));
     SystemCommand::new(JOURNALCTL, args).with_timeout(LOG_TIMEOUT)
 }
 
@@ -55,10 +102,15 @@ pub(crate) async fn read<R: Runner>(
     after: Option<&LogCursor>,
     max: LogLines,
 ) -> Result<HelperResponse, Failure> {
+    let _read = LogRead::take(&system.log_reads)?;
     let mut journal = Journal::new(app, after.cloned());
+    // No user, no instance yet: nothing to read.
+    let Some(user) = users::find_ours(system, app).await? else {
+        return Ok(journal.finish());
+    };
     system
         .runner
-        .read_lines(&command(app, after, max), LOG_OUTPUT_LIMITS, |line| {
+        .read_lines(&command(user.uid, after, max), LOG_OUTPUT_LIMITS, |line| {
             journal.line(line)
         })
         .await
@@ -100,6 +152,8 @@ pub(crate) struct Journal<'a> {
     /// The entries' length in JSON, with a comma after each.
     len: usize,
     cursor: Option<LogCursor>,
+    /// The cursor of the line too long that is streaming past.
+    long: CursorSearch,
 }
 
 impl<'a> Journal<'a> {
@@ -109,6 +163,7 @@ impl<'a> Journal<'a> {
             entries: Vec::new(),
             len: 0,
             cursor: after,
+            long: CursorSearch::default(),
         }
     }
 
@@ -118,10 +173,14 @@ impl<'a> Journal<'a> {
     pub(crate) fn line(&mut self, line: Line<'_>) -> ControlFlow<()> {
         let bytes = match line {
             Line::Whole(bytes) => bytes,
-            Line::TooLong { head } => {
+            Line::Long(piece) => {
+                self.long.feed(piece);
+                return ControlFlow::Continue(());
+            }
+            Line::LongEnd => {
                 // Left out, but gone past, so that one entry too big to
                 // read never holds the logs up.
-                if let Some(cursor) = head_cursor(head) {
+                if let CursorSearch::Found(cursor) = std::mem::take(&mut self.long) {
                     self.cursor = Some(cursor);
                 }
                 return ControlFlow::Continue(());
@@ -187,17 +246,89 @@ impl<'a> Journal<'a> {
     }
 }
 
-/// The cursor at the start of a line of `journalctl --output=json`, which
-/// writes `__CURSOR` first: `{"__CURSOR":"<cursor>"`, with or without
-/// blanks around the colon, as older versions write it. A cursor holds no
-/// `"` or `\`, so it ends at the first `"`.
-fn head_cursor(head: &[u8]) -> Option<LogCursor> {
-    let rest = head.trim_ascii_start().strip_prefix(b"{")?;
-    let rest = rest.trim_ascii_start().strip_prefix(br#""__CURSOR""#)?;
-    let rest = rest.trim_ascii_start().strip_prefix(b":")?;
-    let rest = rest.trim_ascii_start().strip_prefix(b"\"")?;
-    let end = rest.iter().position(|byte| *byte == b'"')?;
-    std::str::from_utf8(rest.get(..end)?).ok()?.parse().ok()
+/// What `journalctl --output=json` writes before an entry's cursor.
+const CURSOR_KEY: &[u8] = br#""__CURSOR":""#;
+
+/// Looks for the cursor in a line too long to hold, piece by piece.
+/// `journalctl` writes the fields in no set order, so the cursor may come
+/// anywhere, even after a long message. Inside a JSON string every `"` is
+/// escaped, so [`CURSOR_KEY`] is only found where the field starts: no
+/// message can fake it. A cursor holds no `"` or `\`, so it ends at the
+/// next `"`.
+#[derive(Debug, PartialEq, Eq)]
+enum CursorSearch {
+    /// Not found yet: the last bytes seen, fewer than the key's, in case
+    /// the key starts there.
+    Seeking(Vec<u8>),
+    /// After the key: the cursor so far.
+    Reading(Vec<u8>),
+    Found(LogCursor),
+    /// What follows the key is no cursor.
+    Lost,
+}
+
+impl Default for CursorSearch {
+    fn default() -> Self {
+        Self::Seeking(Vec::new())
+    }
+}
+
+impl CursorSearch {
+    fn feed(&mut self, piece: &[u8]) {
+        let mut piece = piece;
+        if let Self::Seeking(tail) = self {
+            let Some(rest) = after_key(tail, piece) else {
+                return;
+            };
+            piece = rest;
+            *self = Self::Reading(Vec::new());
+        }
+        if let Self::Reading(cursor) = self {
+            let end = piece.iter().position(|byte| *byte == b'"');
+            // One byte past the longest cursor is enough to know it is not.
+            let room = MAX_LOG_CURSOR_LEN
+                .saturating_add(1)
+                .saturating_sub(cursor.len());
+            let take = end.unwrap_or(piece.len()).min(room);
+            cursor.extend_from_slice(piece.get(..take).unwrap_or(piece));
+            if end.is_some() || cursor.len() > MAX_LOG_CURSOR_LEN {
+                *self = std::str::from_utf8(cursor)
+                    .ok()
+                    .and_then(|cursor| cursor.parse().ok())
+                    .map_or(Self::Lost, Self::Found);
+            }
+        }
+    }
+}
+
+/// What follows [`CURSOR_KEY`] in `piece`, if the key ends there, having
+/// started in `tail` or in `piece`. Otherwise `tail` becomes the last bytes
+/// seen, fewer than the key's.
+fn after_key<'a>(tail: &mut Vec<u8>, piece: &'a [u8]) -> Option<&'a [u8]> {
+    let short = CURSOR_KEY.len().saturating_sub(1);
+    // A key that starts in the tail ends in the first bytes of the piece.
+    let mut joined = tail.clone();
+    joined.extend_from_slice(piece.get(..short).unwrap_or(piece));
+    if let Some(start) = joined
+        .windows(CURSOR_KEY.len())
+        .position(|bytes| bytes == CURSOR_KEY)
+    {
+        let end = start
+            .saturating_add(CURSOR_KEY.len())
+            .saturating_sub(tail.len());
+        return piece.get(end..);
+    }
+    if let Some(start) = piece
+        .windows(CURSOR_KEY.len())
+        .position(|bytes| bytes == CURSOR_KEY)
+    {
+        return piece.get(start.saturating_add(CURSOR_KEY.len())..);
+    }
+    let last = piece.len().saturating_sub(short);
+    tail.extend_from_slice(piece.get(last..).unwrap_or(piece));
+    let drop = tail.len().saturating_sub(short);
+    tail.drain(..drop);
+    None
 }
 
 /// `message` cut at [`MAX_LOG_MESSAGE_LEN`] bytes, on a character boundary.

@@ -104,38 +104,35 @@ impl std::error::Error for RunError {}
 pub(crate) struct OutputLimits {
     /// The most bytes read in all: reading stops there.
     pub(crate) total: usize,
-    /// The longest line kept, without its newline: a longer one is passed
-    /// on as [`Line::TooLong`], with only its first bytes.
+    /// The longest line held, without its newline: a longer one is passed
+    /// on in pieces, as [`Line::Long`], and never held whole.
     pub(crate) line: usize,
 }
 
-/// How much of a line too long to keep is passed on: enough for the
-/// fields a program writes first, such as journalctl's cursor.
-pub(crate) const LINE_HEAD: usize = 512;
-
-/// One line of a program's output.
+/// One line of a program's output, or a piece of one too long to hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Line<'a> {
     /// The line, without its newline.
     Whole(&'a [u8]),
-    /// A line longer than [`OutputLimits::line`], or cut by
-    /// [`OutputLimits::total`] once it was: its first [`LINE_HEAD`] bytes,
-    /// or fewer if the limit is shorter.
-    TooLong { head: &'a [u8] },
+    /// The next piece of a line longer than [`OutputLimits::line`]. Its
+    /// pieces come in order, none empty, and then [`Line::LongEnd`].
+    Long(&'a [u8]),
+    /// The end of a line passed on as [`Line::Long`] pieces.
+    LongEnd,
 }
 
 /// Cuts a program's output into lines as it comes, holding at most one line
 /// of [`OutputLimits::line`] bytes, never the whole output.
 ///
-/// A line too long is still passed on, by its head, even when the total
-/// limit cuts it: a reader that goes on from the last line it saw (a
+/// A line too long is still passed on, in pieces, and ended even when the
+/// total limit cuts it: a reader that goes on from the last line it saw (a
 /// journal cursor) then never stops in front of one entry too big to read.
 #[derive(Debug)]
 pub(crate) struct Lines {
     limits: OutputLimits,
-    /// The line so far, or its head once it is too long.
+    /// The line so far, while it is not too long.
     line: Vec<u8>,
-    /// Whether the line so far is already too long.
+    /// Whether the line so far is too long, and passed on in pieces.
     too_long: bool,
     /// The bytes read so far.
     read: usize,
@@ -152,9 +149,10 @@ impl Lines {
     }
 
     /// Takes the next bytes of output and calls `on_line` for each line
-    /// they end. Breaks when `on_line` does, or when the output reaches
-    /// [`OutputLimits::total`]: what is past it is not read, and the line
-    /// it cuts is passed on only if it is already too long.
+    /// they end, and each piece of a line too long. Breaks when `on_line`
+    /// does, or when the output reaches [`OutputLimits::total`]: what is
+    /// past it is not read, and the line it cuts is passed on only if it is
+    /// already too long.
     pub(crate) fn feed<F>(&mut self, bytes: &[u8], on_line: &mut F) -> ControlFlow<()>
     where
         F: FnMut(Line<'_>) -> ControlFlow<()>,
@@ -169,15 +167,16 @@ impl Lines {
         for piece in bytes.split_inclusive(|byte| *byte == b'\n') {
             match piece.strip_suffix(b"\n") {
                 Some(text) => {
-                    self.push(text);
+                    self.push(text, on_line)?;
                     self.end(on_line)?;
                 }
-                None => self.push(piece),
+                None => self.push(piece, on_line)?,
             }
         }
         if over {
             if self.too_long {
-                // The line is cut anyway: its head is all a reader gets.
+                // The line is cut anyway: its pieces so far are all a
+                // reader gets.
                 let _ = self.end(on_line);
             }
             ControlFlow::Break(())
@@ -198,20 +197,27 @@ impl Lines {
         }
     }
 
-    fn push(&mut self, text: &[u8]) {
-        if self.too_long {
-            return;
-        }
-        if self.line.len().saturating_add(text.len()) > self.limits.line {
+    fn push<F>(&mut self, text: &[u8], on_line: &mut F) -> ControlFlow<()>
+    where
+        F: FnMut(Line<'_>) -> ControlFlow<()>,
+    {
+        if !self.too_long && self.line.len().saturating_add(text.len()) > self.limits.line {
             self.too_long = true;
-            // The line and the text are longer than the head together.
-            let head = LINE_HEAD.min(self.limits.line);
-            let missing = head.saturating_sub(self.line.len());
-            self.line
-                .extend_from_slice(text.get(..missing).unwrap_or(text));
-            self.line.truncate(head);
+            if !self.line.is_empty() {
+                let flow = on_line(Line::Long(&self.line));
+                self.line.clear();
+                flow?;
+            }
+        }
+        if self.too_long {
+            if text.is_empty() {
+                ControlFlow::Continue(())
+            } else {
+                on_line(Line::Long(text))
+            }
         } else {
             self.line.extend_from_slice(text);
+            ControlFlow::Continue(())
         }
     }
 
@@ -220,7 +226,7 @@ impl Lines {
         F: FnMut(Line<'_>) -> ControlFlow<()>,
     {
         let flow = if self.too_long {
-            on_line(Line::TooLong { head: &self.line })
+            on_line(Line::LongEnd)
         } else {
             on_line(Line::Whole(&self.line))
         };
@@ -651,21 +657,32 @@ pub(crate) mod tests {
         );
     }
 
-    /// A line [`cut`] saw: whole, or the head of one too long.
+    /// A line [`cut`] saw: whole, or one too long, its pieces joined.
     #[derive(Debug, PartialEq, Eq)]
     enum Seen {
         Whole(Vec<u8>),
-        Head(Vec<u8>),
+        Long(Vec<u8>),
     }
 
     /// The lines `output` cuts into, fed in pieces of `chunk` bytes.
+    /// Checks that no piece of a line too long is empty, or larger than
+    /// the line limit or the bytes fed at once.
     fn cut(output: &[u8], limits: OutputLimits, chunk: usize) -> (Vec<Seen>, bool) {
         let mut seen = Vec::new();
+        let mut long = Vec::new();
         let mut on_line = |line: Line<'_>| {
-            seen.push(match line {
-                Line::Whole(bytes) => Seen::Whole(bytes.to_vec()),
-                Line::TooLong { head } => Seen::Head(head.to_vec()),
-            });
+            match line {
+                Line::Whole(bytes) => {
+                    assert!(long.is_empty(), "a whole line amid pieces");
+                    seen.push(Seen::Whole(bytes.to_vec()));
+                }
+                Line::Long(piece) => {
+                    assert!(!piece.is_empty(), "an empty piece");
+                    assert!(piece.len() <= limits.line.max(chunk), "a piece too big");
+                    long.extend_from_slice(piece);
+                }
+                Line::LongEnd => seen.push(Seen::Long(std::mem::take(&mut long))),
+            }
             ControlFlow::Continue(())
         };
         let mut lines = Lines::new(limits);
@@ -686,8 +703,8 @@ pub(crate) mod tests {
         Seen::Whole(text.as_bytes().to_vec())
     }
 
-    fn head(text: &str) -> Seen {
-        Seen::Head(text.as_bytes().to_vec())
+    fn long(text: &str) -> Seen {
+        Seen::Long(text.as_bytes().to_vec())
     }
 
     const ROOMY: OutputLimits = OutputLimits {
@@ -712,16 +729,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_line_longer_than_the_limit_is_passed_on_by_its_head() {
+    fn a_line_longer_than_the_limit_is_passed_on_in_pieces() {
         for chunk in [1, 4, 1024] {
             let (seen, _) = cut(b"12345678\n123456789\nok\nabcdefghi", ROOMY, chunk);
             assert_eq!(
                 seen,
                 [
                     whole("12345678"),
-                    head("12345678"),
+                    long("123456789"),
                     whole("ok"),
-                    head("abcdefgh")
+                    long("abcdefghi")
                 ],
                 "{chunk}"
             );
@@ -745,7 +762,7 @@ pub(crate) mod tests {
         let limits = OutputLimits { total: 7, line: 2 };
         for chunk in [1, 3, 1024] {
             let (seen, stopped) = cut(b"ab\ncdefgh\n", limits, chunk);
-            assert_eq!(seen, [whole("ab"), head("cd")], "{chunk}");
+            assert_eq!(seen, [whole("ab"), long("cdef")], "{chunk}");
             assert!(stopped, "{chunk}");
         }
         // One that still fits is not: it is read whole next time.
@@ -756,24 +773,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_head_of_a_long_line_is_its_first_bytes() {
+    fn a_long_line_comes_whole_in_pieces_without_being_held() {
         let limits = OutputLimits {
             total: 1 << 20,
             line: 4096,
         };
-        let long: Vec<u8> = b"0123456789".iter().copied().cycle().take(5000).collect();
-        let expected = long[..LINE_HEAD].to_vec();
-        let mut output = long.clone();
+        let text: Vec<u8> = b"0123456789".iter().copied().cycle().take(50_000).collect();
+        let mut output = text.clone();
         output.push(b'\n');
         output.extend_from_slice(b"next");
-        for chunk in [1, 100, 511, 512, 513, 4096, 4097, 1 << 20] {
+        for chunk in [1, 100, 4095, 4096, 4097, 1 << 20] {
             let (seen, _) = cut(&output, limits, chunk);
-            assert_eq!(
-                seen,
-                [Seen::Head(expected.clone()), whole("next")],
-                "{chunk}"
-            );
+            assert_eq!(seen, [Seen::Long(text.clone()), whole("next")], "{chunk}");
         }
+        // One byte over the limit, ended by the end of the output.
+        let (seen, _) = cut(&text[..4097], limits, 4097);
+        assert_eq!(seen, [Seen::Long(text[..4097].to_vec())]);
+        let (seen, _) = cut(&text[..4096], limits, 4097);
+        assert_eq!(seen, [Seen::Whole(text[..4096].to_vec())]);
     }
 
     #[test]
@@ -786,6 +803,18 @@ pub(crate) mod tests {
         };
         assert!(lines.feed(b"a\nb\nc\n", &mut on_line).is_break());
         assert_eq!(count, 1);
+        // A piece of a line too long can stop it too, held or not.
+        for (held, rest) in [(&b"abc"[..], &b"defghi\n"[..]), (b"", b"abcdefghi")] {
+            let mut lines = Lines::new(ROOMY);
+            let mut pieces = 0;
+            let mut on_piece = |_: Line<'_>| {
+                pieces += 1;
+                ControlFlow::Break(())
+            };
+            assert!(lines.feed(held, &mut on_piece).is_continue());
+            assert!(lines.feed(rest, &mut on_piece).is_break());
+            assert_eq!(pieces, 1);
+        }
         let mut lines = Lines::new(ROOMY);
         let mut never = |_: Line<'_>| ControlFlow::Break(());
         assert!(lines.finish(&mut never).is_continue());
@@ -804,9 +833,8 @@ pub(crate) mod tests {
             .read_lines(command, limits, |line| {
                 seen.push(match line {
                     Line::Whole(bytes) => String::from_utf8_lossy(bytes).into_owned(),
-                    Line::TooLong { head } => {
-                        format!("<too long: {}>", String::from_utf8_lossy(head))
-                    }
+                    Line::Long(piece) => format!("<piece of {}>", piece.len()),
+                    Line::LongEnd => "<end>".to_owned(),
                 });
                 if seen.len() >= stop_after {
                     ControlFlow::Break(())

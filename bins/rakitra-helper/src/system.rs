@@ -8,7 +8,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use rakitra_core::AppName;
 use rakitra_ipc::PROTOCOL_VERSION;
@@ -79,6 +79,9 @@ pub(crate) struct System<R> {
     /// Whether a build is running: one at a time on the whole server
     /// (ADR 0012), so a build never takes more than one connection slot.
     pub(crate) building: AtomicBool,
+    /// How many reads of the journal are running: at most
+    /// [`logs::MAX_LOG_READS`], so they never take every connection slot.
+    pub(crate) log_reads: AtomicUsize,
 }
 
 /// Why a request was not carried out, with the detail for the helper's log.
@@ -380,6 +383,7 @@ pub(crate) mod tests {
                 helper_uid: own().uid,
                 runner: FakeRunner::default(),
                 building: AtomicBool::new(false),
+                log_reads: AtomicUsize::new(0),
             };
             Self { dir, system }
         }
