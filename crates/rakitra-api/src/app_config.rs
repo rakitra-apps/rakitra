@@ -1,5 +1,6 @@
 //! An app's domains and env vars (step 2.5e), and its Git source (step
-//! 3.5c): their types and their paths in the document.
+//! 3.5c) with its token (step 3.5d) and webhook (step 3.6b): their types
+//! and their paths in the document.
 //!
 //! An env var's value is a [`Secret`]: it goes in when set and comes out
 //! only from `GET /v1/apps/{id}/env/{name}`, which needs sudo mode and is
@@ -14,7 +15,9 @@ use utoipa::openapi::schema::{ObjectBuilder, Type};
 use utoipa::openapi::{PathsBuilder, Required, ResponseBuilder, Responses};
 
 use super::workloads::{Body, CHANGE_FORBIDDEN, Parent, collection, item, read};
-use super::{NO_SESSION, SUDO, Secret, error, ok, operation, signed_in, with_body, with_id};
+use super::{
+    NO_SESSION, SUDO, Secret, error, json_response, ok, operation, signed_in, with_body, with_id,
+};
 
 /// `GET`: an app's domains ([`Domains`]); `POST`: add one
 /// ([`NewDomainRequest`]).
@@ -37,6 +40,10 @@ pub const APP_GIT_PATH: &str = "/v1/apps/{id}/git";
 /// `PUT`: set the token a private repository takes
 /// ([`GitTokenRequest`]); `DELETE`: delete it.
 pub const APP_GIT_TOKEN_PATH: &str = "/v1/apps/{id}/git/token";
+
+/// `POST`: create or replace the secret of a Git source's webhook, shown
+/// this once ([`GitWebhookSecret`]); `DELETE`: delete the webhook.
+pub const APP_GIT_WEBHOOK_PATH: &str = "/v1/apps/{id}/git/webhook";
 
 /// A domain an app answers for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -119,6 +126,8 @@ pub struct GitSourceInfo {
     /// The username sent with the token; `null` without a token.
     #[schema(required = true)]
     pub username: Option<String>,
+    /// Whether a webhook is set. Its secret is never shown again.
+    pub has_webhook: bool,
     /// When it was first set, in Unix milliseconds.
     pub created_at_unix_ms: i64,
     /// When it last changed, in Unix milliseconds.
@@ -135,6 +144,15 @@ pub struct GitSourceRequest {
     pub url: String,
     /// The branch, as git names it: 1 to 255 characters.
     pub branch: String,
+}
+
+/// The answer of `POST /v1/apps/{id}/git/webhook`: the webhook's secret,
+/// shown this once. GitHub takes it as the webhook's secret, GitLab as its
+/// secret token.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct GitWebhookSecret {
+    /// `rkh1_` and 64 lowercase hex digits.
+    pub secret: Secret,
 }
 
 /// The body of `PUT /v1/apps/{id}/git/token`.
@@ -181,6 +199,39 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         .path(APP_ENV_VAR_PATH, env_var_item())
         .path(APP_GIT_PATH, git_item())
         .path(APP_GIT_TOKEN_PATH, git_token_item())
+        .path(APP_GIT_WEBHOOK_PATH, git_webhook_item())
+}
+
+/// `/v1/apps/{id}/git/webhook`: create and delete the webhook of an app's
+/// Git source.
+fn git_webhook_item() -> PathItem {
+    let create = operation(
+        "create_git_webhook",
+        "Creates the webhook of an app's Git source, or gives it a new \
+         secret in place of the old one. The secret is shown this once; \
+         the webhook is deleted when the Git source moves to another \
+         repository",
+        Responses::builder()
+            .response("201", json_response("Created", "GitWebhookSecret"))
+            .response("401", error(NO_SESSION))
+            .response("403", error(CHANGE_FORBIDDEN))
+            .response("404", error("No such app"))
+            .response("409", error("no_git_source")),
+    );
+    let remove = operation(
+        "delete_git_webhook",
+        "Deletes the webhook of an app's Git source",
+        Responses::builder()
+            .response("204", ResponseBuilder::new().description("Deleted").build())
+            .response("401", error(NO_SESSION))
+            .response("403", error(CHANGE_FORBIDDEN))
+            .response("404", error("No such app, or it has no webhook")),
+    );
+    let app = |operation: Operation| with_id(signed_in(operation), APP_ID);
+    PathItemBuilder::new()
+        .operation(HttpMethod::Post, app(create))
+        .operation(HttpMethod::Delete, app(remove))
+        .build()
 }
 
 /// `/v1/apps/{id}/git/token`: set and delete a private repository's
@@ -436,24 +487,26 @@ mod tests {
             branch: "main".to_owned(),
             has_token: false,
             username: None,
+            has_webhook: false,
             created_at_unix_ms: 1,
             updated_at_unix_ms: 2,
         };
         let private = GitSourceInfo {
             has_token: true,
             username: Some("x-access-token".to_owned()),
+            has_webhook: true,
             ..info.clone()
         };
         assert_eq!(
             serde_json::to_value(&info).unwrap(),
             json!({"url": "https://github.com/shop/web.git", "branch": "main",
-                   "has_token": false, "username": null,
+                   "has_token": false, "username": null, "has_webhook": false,
                    "created_at_unix_ms": 1, "updated_at_unix_ms": 2})
         );
         assert_eq!(
             serde_json::to_value(&private).unwrap(),
             json!({"url": "https://github.com/shop/web.git", "branch": "main",
-                   "has_token": true, "username": "x-access-token",
+                   "has_token": true, "username": "x-access-token", "has_webhook": true,
                    "created_at_unix_ms": 1, "updated_at_unix_ms": 2})
         );
         let asked: GitSourceRequest =
@@ -474,6 +527,7 @@ mod tests {
             "branch",
             "has_token",
             "username",
+            "has_webhook",
             "created_at_unix_ms",
             "updated_at_unix_ms",
         ]);
@@ -517,6 +571,64 @@ mod tests {
             properties("GitTokenRequest"),
             (set(&["url", "token", "username"]), set(&["url", "token"]))
         );
+    }
+
+    #[test]
+    fn webhook_operations_document_their_answers() {
+        let document = document();
+        let responses = |path: &str, method: &str| -> Vec<String> {
+            document["paths"][path][method]["responses"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        };
+        let description = |path: &str, method: &str, status: &str| -> Value {
+            document["paths"][path][method]["responses"][status]["description"].clone()
+        };
+
+        assert_eq!(
+            responses(APP_GIT_WEBHOOK_PATH, "post"),
+            ["201", "401", "403", "404", "409", "default"]
+        );
+        assert_eq!(
+            document["paths"][APP_GIT_WEBHOOK_PATH]["post"]["responses"]["201"]["content"]["application/json"]
+                ["schema"]["$ref"],
+            "#/components/schemas/GitWebhookSecret"
+        );
+        assert_eq!(
+            description(APP_GIT_WEBHOOK_PATH, "post", "409"),
+            "no_git_source"
+        );
+        assert!(
+            document["paths"][APP_GIT_WEBHOOK_PATH]["post"]
+                .get("requestBody")
+                .is_none()
+        );
+        assert_eq!(
+            responses(APP_GIT_WEBHOOK_PATH, "delete"),
+            ["204", "401", "403", "404", "default"]
+        );
+        assert_eq!(
+            description(APP_GIT_WEBHOOK_PATH, "delete", "404"),
+            "No such app, or it has no webhook"
+        );
+    }
+
+    #[test]
+    fn a_webhook_secret_is_shown_once_and_kept_out_of_debug() {
+        let shown = GitWebhookSecret {
+            secret: Secret::new("rkh1_s3cret".to_owned()),
+        };
+
+        assert!(!format!("{shown:?}").contains("s3cret"));
+        assert_eq!(
+            serde_json::to_value(&shown).unwrap(),
+            json!({"secret": "rkh1_s3cret"})
+        );
+        let all = set(&["secret"]);
+        assert_eq!(properties("GitWebhookSecret"), (all.clone(), all));
     }
 
     #[test]

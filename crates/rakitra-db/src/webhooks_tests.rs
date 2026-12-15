@@ -738,6 +738,36 @@ async fn deliveries_are_forgotten_after_7_days_in_batches() {
     );
 }
 
+#[cfg(feature = "testing")]
+#[tokio::test]
+async fn tests_can_record_a_delivery_received_at_any_time() {
+    let f = hooked().await;
+    let now = crate::database::now_unix_ms();
+    let old = now - WEBHOOK_DELIVERY_KEPT_MS - 60_000;
+    f.db.record_webhook_delivery_at(f.app.id, WebhookProvider::Github, &delivery("old"), old)
+        .await
+        .unwrap();
+    f.db.record_webhook_delivery_at(f.app.id, WebhookProvider::Gitlab, &delivery("new"), now)
+        .await
+        .unwrap();
+
+    assert_eq!(f.db.purge_webhook_deliveries().await.unwrap(), 1);
+    // The young one is kept, so it is a duplicate; nothing was queued.
+    assert_eq!(
+        push(&f, WebhookProvider::Gitlab, "new").await.unwrap(),
+        WebhookPush::Duplicate
+    );
+    let unknown =
+        f.db.record_webhook_delivery_at(
+            AppId::generate(),
+            WebhookProvider::Github,
+            &delivery("x"),
+            now,
+        )
+        .await;
+    assert!(unknown.is_err(), "{unknown:?}");
+}
+
 // --- The schema ---------------------------------------------------------------
 
 #[tokio::test]

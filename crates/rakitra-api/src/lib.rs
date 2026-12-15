@@ -44,8 +44,8 @@ use utoipa::openapi::{
 
 pub use app_config::{
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-    DOMAIN_PATH, DomainInfo, Domains, EnvValue, EnvValueRequest, EnvVarInfo, EnvVars,
-    GitSourceInfo, GitSourceRequest, GitTokenRequest, NewDomainRequest,
+    APP_GIT_WEBHOOK_PATH, DOMAIN_PATH, DomainInfo, Domains, EnvValue, EnvValueRequest, EnvVarInfo,
+    EnvVars, GitSourceInfo, GitSourceRequest, GitTokenRequest, GitWebhookSecret, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
 pub use deployments::{
@@ -129,6 +129,7 @@ pub const PATHS: &[&str] = &[
     APP_ENV_VAR_PATH,
     APP_GIT_PATH,
     APP_GIT_TOKEN_PATH,
+    APP_GIT_WEBHOOK_PATH,
     APP_RELEASES_PATH,
     AUDIT_PATH,
     DEPLOYMENT_PATH,
@@ -792,6 +793,7 @@ impl ErrorCode {
     GitSourceRequest,
     GitSourceInfo,
     GitTokenRequest,
+    GitWebhookSecret,
     AuditEventInfo,
     AuditEvents,
     DeploymentKind,
@@ -1765,6 +1767,7 @@ mod tests {
                 (APP_ENV_VAR_PATH.to_owned(), set(&["get", "put", "delete"])),
                 (APP_GIT_PATH.to_owned(), set(&["get", "put", "delete"])),
                 (APP_GIT_TOKEN_PATH.to_owned(), set(&["put", "delete"])),
+                (APP_GIT_WEBHOOK_PATH.to_owned(), set(&["post", "delete"])),
                 (APP_RELEASES_PATH.to_owned(), set(&["get"])),
                 (AUDIT_PATH.to_owned(), set(&["get"])),
                 (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
@@ -1875,7 +1878,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (42, 5));
+        assert_eq!((signed, by_root), (44, 5));
     }
 
     #[test]
@@ -1905,6 +1908,8 @@ mod tests {
             (APP_GIT_PATH, "delete"),
             (APP_GIT_TOKEN_PATH, "put"),
             (APP_GIT_TOKEN_PATH, "delete"),
+            (APP_GIT_WEBHOOK_PATH, "post"),
+            (APP_GIT_WEBHOOK_PATH, "delete"),
             (USER_PASSWORD_PATH, "put"),
             (USER_SECOND_FACTOR_PATH, "delete"),
             (USER_SESSIONS_PATH, "delete"),
