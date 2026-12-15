@@ -2041,6 +2041,255 @@
         ]
       }
     },
+    "/v1/apps/{id}/logs": {
+      "get": {
+        "summary": "The last entries of an app's log, or those after a cursor",
+        "operationId": "logs",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The cursor of the last read; none for the last entries",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9;=]+$"
+            }
+          },
+          {
+            "name": "lines",
+            "in": "query",
+            "description": "The most entries to answer",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "maximum": 200,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Logs"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "lines or after is not valid, or the query holds anything else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The log cannot be read now: no runtime, or two reads already running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/apps/{id}/logs/stream": {
+      "get": {
+        "summary": "An app's log as it is written",
+        "operationId": "log_stream",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The app's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The cursor of the last read; none for the last entries",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 256,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9;=]+$"
+            }
+          },
+          {
+            "name": "Last-Event-ID",
+            "in": "header",
+            "description": "The id of the last event already read, sent again when a stream reconnects; it wins over after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The stream: an event `log` per entry, whose data is a LogEntryInfo as JSON, and the cursor as the `id` of the last event of each read. A comment keeps the stream alive every 15 seconds. It ends after an hour, or when the session ends.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "after or Last-Event-ID is not valid, or the query holds anything else",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Four log streams are open already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The log cannot be read now: no runtime, or two reads already running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/apps/{id}/releases": {
       "get": {
         "summary": "The releases an app keeps, newest first",
@@ -4904,6 +5153,7 @@
           "git_source_invalid",
           "git_token_invalid",
           "too_many_requests",
+          "too_many_log_streams",
           "internal",
           "unavailable"
         ]
@@ -5051,6 +5301,68 @@
         "enum": [
           "ok"
         ]
+      },
+      "LogEntryInfo": {
+        "type": "object",
+        "description": "An entry of an app's log.",
+        "required": [
+          "time_unix_us",
+          "port",
+          "priority",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The message, cut at 16 KiB. Bytes that are not UTF-8 are replaced\nwith U+FFFD."
+          },
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port of the instance that wrote it.",
+            "minimum": 0
+          },
+          "priority": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Its syslog priority, from 0 (emergency) to 7 (debug); `null` when it\nhas none.",
+            "maximum": 7,
+            "minimum": 0
+          },
+          "time_unix_us": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was written, in Unix microseconds.",
+            "minimum": 0
+          }
+        }
+      },
+      "Logs": {
+        "type": "object",
+        "description": "The answer of `GET /v1/apps/{id}/logs`.",
+        "required": [
+          "entries",
+          "cursor"
+        ],
+        "properties": {
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the next read goes on from, as its `after`; `null` while the\nlog holds nothing."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogEntryInfo"
+            },
+            "description": "The entries, oldest first."
+          }
+        }
       },
       "NewAppRequest": {
         "type": "object",
