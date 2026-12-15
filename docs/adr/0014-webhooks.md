@@ -49,7 +49,7 @@ Dipilih A1, B1, C1, D1.
 - Secret berupa 32 byte acak. Bentuk teksnya `rkh1_` diikuti 64 hex huruf kecil (69 karakter), dan teks inilah yang ditempel ke host: kunci HMAC untuk GitHub, token untuk GitLab.
 - Disimpan tersegel dengan key `rakitra webhook v1`, terikat ke app ([ADR 0008, amandemen 3.6a](0008-secret-encryption.md#amandemen-36a)). Satu sumber Git punya paling banyak satu webhook. Secret yang sama berlaku untuk kedua host.
 - `POST /v1/apps/{id}/git/webhook` membuat atau mengganti secret dan menampilkannya sekali (`201`). `DELETE` menghapusnya (`204`). Izinnya sama dengan token Git. Detail sumber Git hanya menyebut apakah webhook ada.
-- Mengganti origin sumber Git menghapus webhook di transaksi yang sama (audit `git_source.webhook_delete`), seperti token Git: host lama masih memegang secret-nya dan tidak boleh lagi bisa memicu deploy repo baru. Mengganti branch atau path di origin yang sama tidak mengubahnya. Menghapus sumber Git atau app ikut menghapus webhook dan id pengirimannya.
+- Mengganti URL sumber Git menghapus webhook di transaksi yang sama (audit `git_source.webhook_delete`), juga untuk repo lain di server yang sama: repo lama, dan siapa pun yang mengelolanya, masih memegang secret-nya dan tidak boleh lagi bisa memicu deploy repo baru. Ini lebih ketat dari token Git, yang hanya dihapus bila origin berubah. Mengganti branch saja tidak mengubahnya. Deploy Git yang sudah antre tetap berjalan, karena deploy selalu mengambil sumber yang tersimpan saat itu, yaitu repo yang dipilih owner. Menghapus sumber Git atau app ikut menghapus webhook dan id pengirimannya.
 
 ### Endpoint penerima
 

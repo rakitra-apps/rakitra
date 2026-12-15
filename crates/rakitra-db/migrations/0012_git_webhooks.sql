@@ -9,8 +9,8 @@
 -- key from the index.
 --
 -- A webhook belongs to its Git source: it goes first, in the transaction
--- that deletes the source or the app. Pointing the source elsewhere keeps
--- it: the secret is Rakitra's, not the Git server's.
+-- that deletes the source or the app, and in the one that points the
+-- source at another repository, whose old host still holds the secret.
 
 CREATE TABLE git_webhooks (
     app_id TEXT PRIMARY KEY NOT NULL REFERENCES git_sources (app_id) ON DELETE RESTRICT,

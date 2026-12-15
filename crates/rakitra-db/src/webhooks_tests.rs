@@ -322,20 +322,15 @@ async fn a_secret_that_does_not_open_fails_the_read() {
 // --- Origins, sources and apps ------------------------------------------------
 
 #[tokio::test]
-async fn the_webhook_stays_on_its_origin_and_goes_when_the_origin_moves() {
+async fn the_webhook_stays_with_its_repository_and_goes_when_the_url_changes() {
     let f = hooked().await;
     let before = events(&f.db).await.len();
 
-    // Another branch and path on the same server keeps it.
+    // Another branch of the same repository keeps it.
     let stayed =
-        f.db.set_git_source(
-            &owner(),
-            f.app.id,
-            &url("https://git.example.com:443/shop/other.git"),
-            &branch("release"),
-        )
-        .await
-        .unwrap();
+        f.db.set_git_source(&owner(), f.app.id, &url(SOURCE), &branch("release"))
+            .await
+            .unwrap();
 
     assert!(stayed.has_webhook);
     let (found, opened) =
@@ -346,8 +341,27 @@ async fn the_webhook_stays_on_its_origin_and_goes_when_the_origin_moves() {
     assert_eq!(found, branch("release"));
     assert_eq!(opened.expose_secret(), &[7; 32]);
 
-    // The old host still holds the secret: another server does not get it.
+    // Another repository on the same server: its old host still holds
+    // the secret, so it goes, while the token for that server stays.
+    let other_repo = url("https://git.example.com/shop/other.git");
     let moved =
+        f.db.set_git_source(&owner(), f.app.id, &other_repo, &branch("release"))
+            .await
+            .unwrap();
+
+    assert!(!moved.has_webhook);
+    assert!(
+        f.db.git_webhook(&ring(&[1]), f.app.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+
+    // Another server drops it too.
+    f.db.set_git_webhook(&owner(), &ring(&[1]), f.app.id, &secret(7))
+        .await
+        .unwrap();
+    let elsewhere =
         f.db.set_git_source(
             &owner(),
             f.app.id,
@@ -357,13 +371,7 @@ async fn the_webhook_stays_on_its_origin_and_goes_when_the_origin_moves() {
         .await
         .unwrap();
 
-    assert!(!moved.has_webhook);
-    assert!(
-        f.db.git_webhook(&ring(&[1]), f.app.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(!elsewhere.has_webhook);
     let after = events(&f.db).await.split_off(before);
     assert_eq!(
         after
@@ -372,6 +380,9 @@ async fn the_webhook_stays_on_its_origin_and_goes_when_the_origin_moves() {
             .collect::<Vec<_>>(),
         [
             "git_source.set",
+            "git_source.webhook_delete",
+            "git_source.set",
+            "git_source.webhook_set",
             "git_source.webhook_delete",
             "git_source.set"
         ]
@@ -385,7 +396,7 @@ async fn the_webhook_stays_on_its_origin_and_goes_when_the_origin_moves() {
     f.db.set_git_source(&owner(), f.app.id, &url(SOURCE), &branch("main"))
         .await
         .unwrap();
-    assert_eq!(events(&f.db).await.len(), before.saturating_add(4));
+    assert_eq!(events(&f.db).await.len(), before.saturating_add(7));
 }
 
 #[tokio::test]

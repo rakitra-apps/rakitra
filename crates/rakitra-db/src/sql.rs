@@ -265,8 +265,10 @@ pub(crate) const INSERT_WEBHOOK_DELIVERY: &str = "INSERT INTO webhook_deliveries
      ON CONFLICT DO NOTHING";
 
 // The oldest Git deployment of an app that still waits, if one does.
-// The app's last queued deployment, in the worker's order, if it is a
-// Git one: only then does it run after everything else waiting.
+// The app's last queued deployment, by id, if it is a Git one: nothing
+// queued after it can undo the push it takes. (An upload still being
+// received is skipped by the worker until it is whole; it runs after any
+// Git deployment, joined or new, so joining changes nothing for it.)
 pub(crate) const LAST_QUEUED_GIT_DEPLOYMENT: &str = "SELECT id FROM ( \
      SELECT id, kind FROM deployments WHERE app_id = ?1 AND state = 'queued' \
      ORDER BY id DESC LIMIT 1) WHERE kind = 'git'";

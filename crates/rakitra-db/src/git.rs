@@ -148,22 +148,20 @@ impl Database {
                 // A stored URL that no longer reads counts as another
                 // origin: the token is never kept on a guess.
                 let old = one(tx, sql::GIT_SOURCE_URL, [&key], |(url,): (String,)| Ok(url))?;
-                let same = old.is_some_and(|old| {
-                    old.parse::<GitUrl>().is_ok_and(|old| old.same_origin(&url))
-                });
+                let old = old.and_then(|old| old.parse::<GitUrl>().ok());
+                let same_origin = old.as_ref().is_some_and(|old| old.same_origin(&url));
                 let mut token_username = None;
-                if same {
+                if same_origin {
                     let token = one(tx, sql::GIT_TOKEN, [&key], git_token)?;
                     token_username = token.map(|(username, _)| username);
-                } else {
-                    // A new origin gets neither the old host's token nor
-                    // its webhook, whose secret that host still holds.
-                    if tx.execute(sql::DELETE_GIT_TOKEN, [&key])? != 0 {
-                        audit(tx, &actor, "git_source.token_delete", &target, now)?;
-                    }
-                    if tx.execute(sql::DELETE_GIT_WEBHOOK, [&key])? != 0 {
-                        audit(tx, &actor, "git_source.webhook_delete", &target, now)?;
-                    }
+                } else if tx.execute(sql::DELETE_GIT_TOKEN, [&key])? != 0 {
+                    audit(tx, &actor, "git_source.token_delete", &target, now)?;
+                }
+                // The webhook is the old repository's: that repository's
+                // host, and whoever administers it there, holds its secret.
+                // Any other URL, even on the same server, drops it.
+                if old.as_ref() != Some(&url) && tx.execute(sql::DELETE_GIT_WEBHOOK, [&key])? != 0 {
+                    audit(tx, &actor, "git_source.webhook_delete", &target, now)?;
                 }
                 let row = params![key, url.as_str(), branch.as_str(), now];
                 let created: i64 = tx.query_row(sql::SET_GIT_SOURCE, row, |row| row.get(0))?;

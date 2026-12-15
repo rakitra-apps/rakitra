@@ -223,7 +223,7 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
   - `git_webhook` membaca branch dan membuka secret dalam satu snapshot. App tanpa webhook menghasilkan `None`; secret yang tidak bisa dibuka menghasilkan `Crypto`.
   - `record_webhook_push` mencatat push dalam satu transaksi: id yang sudah ada tidak mengubah apa pun; bila deploy terakhir di antrean app adalah deploy Git, push digabung ke deploy itu (audit `deployment.coalesce`); selain itu deploy Git baru diantrekan (audit `deployment.create`). Antrean penuh menghasilkan `Full` tanpa mencatat id-nya. Actor dalam mode sudo ditolak (`Invalid`).
   - `purge_webhook_deliveries` menghapus id yang lebih tua dari 7 hari, per batch 5000 baris.
-- `set_git_source` yang mengganti origin menghapus webhook di transaksi yang sama dan mencatat `git_source.webhook_delete` (setelah `git_source.token_delete` bila ada token) sebelum `git_source.set`. Menghapus sumber Git atau app-nya ikut menghapus webhook dan id pengirimannya, tanpa entri audit terpisah.
+- `set_git_source` yang mengganti URL (repo lain, walau di server yang sama) menghapus webhook di transaksi yang sama dan mencatat `git_source.webhook_delete` (setelah `git_source.token_delete` bila ada token) sebelum `git_source.set`. Menghapus sumber Git atau app-nya ikut menghapus webhook dan id pengirimannya, tanpa entri audit terpisah.
 - Rotasi key mencakup secret webhook: `git_webhook_key_counts`, `git_webhook_keys_that_fail`, dan `rekey_git_webhooks` bekerja seperti versi token Git, dengan entri audit `git_source.webhook.rekey` (misalnya `2 webhook secrets to key 2`).
 
 ## Backup
