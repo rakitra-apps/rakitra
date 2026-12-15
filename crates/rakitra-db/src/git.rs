@@ -10,6 +10,9 @@
 //! opened only for a fetch. Pointing the source at another origin drops the
 //! token in the same transaction, so a token given for one server is never
 //! sent to another.
+//!
+//! A source may also have a webhook (migration 0012, ADR 0014), kept in
+//! `webhooks.rs`; it is deleted with the source.
 
 use rakitra_core::{AppId, AuditEventId, GitBranch, GitToken, GitUrl, GitUsername};
 use rakitra_crypto::{KeyId, Keyring, sealed_key_id};
@@ -18,16 +21,26 @@ use rusqlite::{Connection, params};
 use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
-use crate::repository::{change, find, one, rows};
+use crate::repository::{change, find, one};
+use crate::sealed::{MAX_REKEY_BATCHES, PerApp, REKEY_BATCH, stored_key_id};
 use crate::workload::{self, parse, target};
 use crate::{Database, DbError, sql};
 
-/// Tokens a rotation re-seals in one transaction.
-const REKEY_BATCH: i64 = 100;
-
-/// Batches one rotation goes through at most; at 100 tokens each, far more
-/// than there can be apps.
-const MAX_REKEY_BATCHES: usize = 1_000;
+/// Git tokens, for key rotation.
+static GIT_TOKENS: PerApp = PerApp {
+    key_id: "git token key id",
+    key_counts: sql::GIT_TOKEN_KEY_COUNTS,
+    key_samples: sql::GIT_TOKEN_KEY_SAMPLES,
+    stale: sql::GIT_TOKEN_STALE,
+    rekey: sql::REKEY_GIT_TOKEN,
+    action: "git_source.token.rekey",
+    plural: "Git tokens",
+    opens: |keyring, app, sealed| keyring.open_git_token(app, sealed).is_ok(),
+    reseal: |keyring, app, sealed| {
+        let token = keyring.open_git_token(app, sealed).ok()?;
+        Some(keyring.seal_git_token(app, &token))
+    },
+};
 
 /// An app's Git source.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +58,9 @@ pub struct GitSource {
     /// The username sent with its HTTPS token, or `None` when it has no
     /// token. The token itself is read only by [`Database::git_fetch`].
     pub token_username: Option<GitUsername>,
+    /// Whether it has a webhook (migration 0012, ADR 0014). Its secret is
+    /// read only by [`Database::git_webhook`].
+    pub has_webhook: bool,
 }
 
 /// What a fetch sends to the Git server: a username and an opened token.
@@ -58,11 +74,11 @@ pub struct GitAuth {
 }
 
 /// The columns of [`sql::GIT_SOURCE`].
-type GitSourceRow = (String, String, String, i64, i64, Option<String>);
+type GitSourceRow = (String, String, String, i64, i64, Option<String>, bool);
 
 /// Decodes a stored Git source.
 fn git_source(
-    (app_id, url, branch, created, updated, username): GitSourceRow,
+    (app_id, url, branch, created, updated, username, has_webhook): GitSourceRow,
 ) -> Result<GitSource, DbError> {
     Ok(GitSource {
         app_id: parse(&app_id, "git source app id")?,
@@ -73,17 +89,8 @@ fn git_source(
         token_username: username
             .map(|name| parse(&name, "git token username"))
             .transpose()?,
+        has_webhook,
     })
-}
-
-/// Decodes a stored key id.
-fn stored_key_id(stored: i64) -> Result<KeyId, DbError> {
-    u32::try_from(stored)
-        .ok()
-        .and_then(KeyId::new)
-        .ok_or(DbError::Corrupt {
-            what: "git token key id",
-        })
 }
 
 /// The columns of [`sql::GIT_TOKEN`].
@@ -93,7 +100,7 @@ type GitTokenRow = (String, i64, Vec<u8>);
 /// which must name that key.
 fn git_token((username, key_id, sealed): GitTokenRow) -> Result<(GitUsername, Vec<u8>), DbError> {
     let username = parse(&username, "git token username")?;
-    if sealed_key_id(&sealed).ok() != Some(stored_key_id(key_id)?) {
+    if sealed_key_id(&sealed).ok() != Some(stored_key_id(key_id, "git token key id")?) {
         return Err(DbError::Corrupt { what: "git token" });
     }
     Ok((username, sealed))
@@ -153,6 +160,9 @@ impl Database {
                 }
                 let row = params![key, url.as_str(), branch.as_str(), now];
                 let created: i64 = tx.query_row(sql::SET_GIT_SOURCE, row, |row| row.get(0))?;
+                // The webhook's secret is Rakitra's: it stays for any origin.
+                let has_webhook: bool =
+                    tx.query_row(sql::GIT_WEBHOOK_EXISTS, [&key], |row| row.get(0))?;
                 let set = GitSource {
                     app_id,
                     url,
@@ -160,6 +170,7 @@ impl Database {
                     created_at_unix_ms: created,
                     updated_at_unix_ms: now,
                     token_username,
+                    has_webhook,
                 };
                 Ok((set, target))
             })
@@ -196,8 +207,9 @@ impl Database {
             change(conn, &actor, "git_source.delete", now, |tx| {
                 let key = app_id.to_string();
                 let app = find(tx, sql::APP, [&key], workload::app, "app")?;
-                // Its token goes with it.
+                // Its token and its webhook go with it.
                 tx.execute(sql::DELETE_GIT_TOKEN, [&key])?;
+                tx.execute(sql::DELETE_GIT_WEBHOOK, [&key])?;
                 if tx.execute(sql::DELETE_GIT_SOURCE, [&key])? == 0 {
                     return Err(DbError::NotFound { what: "git source" });
                 }
@@ -322,15 +334,7 @@ impl Database {
     /// [`DbError::Corrupt`] for a key id that does not decode, and the
     /// errors of reading.
     pub async fn git_token_key_counts(&self) -> Result<Vec<(KeyId, u64)>, DbError> {
-        self.read(|conn| {
-            rows(
-                conn,
-                sql::GIT_TOKEN_KEY_COUNTS,
-                [],
-                |(key_id, count): (i64, i64)| Ok((stored_key_id(key_id)?, count.unsigned_abs())),
-            )
-        })
-        .await
+        self.per_app_key_counts(&GIT_TOKENS).await
     }
 
     /// The keys, lowest id first, that open none of up to three Git tokens
@@ -342,32 +346,7 @@ impl Database {
     /// reading. A row whose app id does not decode counts as one that does
     /// not open.
     pub async fn git_token_keys_that_fail(&self, keyring: &Keyring) -> Result<Vec<KeyId>, DbError> {
-        let samples = self
-            .read(|conn| {
-                rows(
-                    conn,
-                    sql::GIT_TOKEN_KEY_SAMPLES,
-                    [],
-                    |(app, key_id, sealed): (String, i64, Vec<u8>)| {
-                        Ok((stored_key_id(key_id)?, app, sealed))
-                    },
-                )
-            })
-            .await?;
-        let mut keys: Vec<(KeyId, bool)> = Vec::new();
-        for (key, app, sealed) in samples {
-            let opened = app
-                .parse::<AppId>()
-                .is_ok_and(|app| keyring.open_git_token(app, &sealed).is_ok());
-            match keys.last_mut() {
-                Some((last, any)) if *last == key => *any |= opened,
-                _ => keys.push((key, opened)),
-            }
-        }
-        Ok(keys
-            .into_iter()
-            .filter_map(|(key, any)| (!any).then_some(key))
-            .collect())
+        self.per_app_keys_that_fail(&GIT_TOKENS, keyring).await
     }
 
     /// Re-seals with the keyring's active key every Git token sealed with
@@ -394,88 +373,7 @@ impl Database {
         batch: i64,
         max_batches: usize,
     ) -> Result<Rekeyed, DbError> {
-        let active = keyring.active();
-        let (mut resealed, mut unopened): (usize, usize) = (0, 0);
-        let mut after = String::new();
-        for _ in 0..max_batches {
-            let cursor = after.clone();
-            let found = self
-                .read(move |conn| {
-                    rows(
-                        conn,
-                        sql::GIT_TOKEN_STALE,
-                        params![active.get(), cursor, batch],
-                        |(app, sealed): (String, Vec<u8>)| Ok((app, sealed)),
-                    )
-                })
-                .await?;
-            let Some((last, _)) = found.last() else {
-                return Ok(Rekeyed {
-                    resealed,
-                    unopened,
-                    complete: true,
-                });
-            };
-            after.clone_from(last);
-            let mut resealing = Vec::with_capacity(found.len());
-            for (app, old) in found {
-                let opened = app
-                    .parse::<AppId>()
-                    .ok()
-                    .and_then(|id| Some((id, keyring.open_git_token(id, &old).ok()?)));
-                let Some((id, token)) = opened else {
-                    unopened = unopened.saturating_add(1);
-                    continue;
-                };
-                let new = keyring.seal_git_token(id, &token)?;
-                resealing.push((app, old, new));
-            }
-            if resealing.is_empty() {
-                continue;
-            }
-            let now = now_unix_ms();
-            let changed = self
-                .write(move |conn| {
-                    let tx = conn.transaction()?;
-                    let changed = resealing
-                        .iter()
-                        .map(|(app, old, new)| {
-                            tx.execute(sql::REKEY_GIT_TOKEN, params![app, old, active.get(), new])
-                        })
-                        .sum::<Result<usize, _>>()?;
-                    if changed != 0 {
-                        let id = AuditEventId::generate().to_string();
-                        let target = format!("{changed} Git tokens to key {active}");
-                        let event = params![
-                            id,
-                            now,
-                            "rakitrad",
-                            "git_source.token.rekey",
-                            target,
-                            "rotation"
-                        ];
-                        tx.execute(sql::APPEND_AUDIT, event)?;
-                    }
-                    tx.commit()?;
-                    Ok(changed)
-                })
-                .await?;
-            resealed = resealed.saturating_add(changed);
-        }
-        let left = self
-            .read(move |conn| {
-                rows(
-                    conn,
-                    sql::GIT_TOKEN_STALE,
-                    params![active.get(), after, 1],
-                    |(app, _): (String, Vec<u8>)| Ok(app),
-                )
-            })
-            .await?;
-        Ok(Rekeyed {
-            resealed,
-            unopened,
-            complete: left.is_empty(),
-        })
+        self.rekey_per_app(&GIT_TOKENS, keyring, batch, max_batches)
+            .await
     }
 }

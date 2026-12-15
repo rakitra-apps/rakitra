@@ -364,3 +364,57 @@ fn a_git_token_rotation_that_cannot_reseal_changes_nothing() {
         assert_eq!(database.git_token_key_counts().await.unwrap(), [(one, 1)]);
     });
 }
+
+/// A webhook secret of all 7s.
+fn webhook_secret() -> rakitra_auth::WebhookSecret {
+    rakitra_auth::WebhookSecret::new(secrecy::SecretBox::new(Box::new([7; 32])))
+}
+
+#[test]
+fn a_webhook_secret_that_cannot_be_sealed_is_not_stored() {
+    let _serial = failpoint::serial();
+    block_on(async {
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let (database, app, ring) = with_app(&parent).await;
+        with_git_source(&database, app).await;
+        let events = database.audit_events(0, 100).await.unwrap().len();
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            database
+                .set_git_webhook(&actor, &ring, app, &webhook_secret())
+                .await
+                .unwrap_err()
+        };
+
+        assert_random(&error);
+        assert_eq!(database.git_webhook_key_counts().await.unwrap(), []);
+        assert_eq!(database.audit_events(0, 100).await.unwrap().len(), events);
+    });
+}
+
+#[test]
+fn a_webhook_rotation_that_cannot_reseal_changes_nothing() {
+    let _serial = failpoint::serial();
+    block_on(async {
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let (database, app, ring) = with_app(&parent).await;
+        with_git_source(&database, app).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        database
+            .set_git_webhook(&actor, &ring, app, &webhook_secret())
+            .await
+            .unwrap();
+        let rotated = keyring(&[1, 2]);
+
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            database.rekey_git_webhooks(&rotated).await.unwrap_err()
+        };
+
+        assert_random(&error);
+        let one = rakitra_crypto::KeyId::new(1).unwrap();
+        assert_eq!(database.git_webhook_key_counts().await.unwrap(), [(one, 1)]);
+    });
+}

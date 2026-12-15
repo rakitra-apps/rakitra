@@ -64,6 +64,7 @@ mod repository_tests;
 mod retention;
 #[cfg(test)]
 mod schema_tests;
+mod sealed;
 mod sessions;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -73,6 +74,10 @@ mod uploads;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod uploads_tests;
+mod webhooks;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod webhooks_tests;
 mod workload;
 
 pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
@@ -95,4 +100,5 @@ pub use sessions::{
     Clock, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime,
     TOUCH_EVERY_MS, UserAgent,
 };
+pub use webhooks::{WEBHOOK_DELIVERY_KEPT_MS, WebhookPush};
 pub use workload::{App, Domain, Environment, NewApp, Project, Server, ServerRole};
