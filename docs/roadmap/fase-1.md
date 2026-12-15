@@ -117,9 +117,16 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M4 · CLI
 
-- [ ] **4.1** Binary `rakitra`: struktur `rakitra <resource> <aksi>`, output tabel + `--json`, exit code sesuai [06-interfaces](../06-interfaces.md#cli), secret dari stdin/`--from-file`, prompt hanya di TTY.
-- [ ] **4.2** Transport: socket lokal, HTTPS ke panel public, dan SSH tunnel (`ssh <host> rakitra bridge`, tanpa port forwarding TCP). Konfigurasi remote tersimpan dengan mode `0600`.
+- [ ] **4.1** Binary `rakitra`: struktur `rakitra <resource> <aksi>`, output tabel + `--json`, exit code sesuai [06-interfaces](../06-interfaces.md#cli), secret dari stdin/`--from-file`, prompt hanya di TTY ([ADR 0016](../adr/0016-cli.md)).
+  - **4.1a**: 📝 ADR 0016: transport, bridge, file config, output, exit code, dan `GET /v1/apps`.
+  - **4.1b**: crate `rakitra-client` (klien API bertipe) dan binary `rakitra`: struktur perintah, tabel dan `--json`, exit code, prompt tanpa echo.
+- [ ] **4.2** Transport: socket lokal dan SSH tunnel (`ssh <host> rakitra bridge`, tanpa port forwarding TCP). Konfigurasi remote tersimpan dengan mode `0600`. Transport HTTPS ke panel public pindah ke 5.7 (keputusan owner 2026-12-16).
+  - **4.2a**: remote `local`, `login`/`logout`, file config `0600`, endpoint `GET /v1/apps`.
+  - **4.2b**: `rakitra bridge` dan remote `ssh://`.
 - [ ] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya.
+  - **4.3a**: `project`, `environment`, `app`, `env`, `git`.
+  - **4.3b**: `deploy` (Git, `--archive`, `--dir`), `deployment`, `release`, `rollback`, `logs -f`, `domain`.
+  - **4.3c**: jalur darurat root, `user`, `session`, `audit`.
 
 ## M5 · `rakitra-proxy` + ACME HTTP-01
 
@@ -129,7 +136,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
-- [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal.
+- [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)).
 
 ## M6 · Installer & `rakitra setup` (Debian/Ubuntu)
 
