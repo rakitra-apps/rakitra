@@ -369,11 +369,11 @@ mod tests {
 
     /// `ops` signed in at `NOW`, in sudo mode until `NOW + SUDO_WINDOW_MS`.
     async fn fixture() -> Fixture {
+        // Hashed once: tests at once would otherwise fill Argon2id's queue.
+        static HASH: std::sync::OnceLock<PasswordHash> = std::sync::OnceLock::new();
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data")).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
-        // Hashed once: tests at once would otherwise fill Argon2id's queue.
-        static HASH: std::sync::OnceLock<PasswordHash> = std::sync::OnceLock::new();
         let hash = HASH
             .get_or_init(|| {
                 let password = SecretString::from("correct horse battery".to_owned());
