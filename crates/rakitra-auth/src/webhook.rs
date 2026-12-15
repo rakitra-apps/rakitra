@@ -104,7 +104,9 @@ fn unhex(text: &[u8]) -> Option<[u8; 32]> {
     }
     let mut bytes = [0_u8; 32];
     for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-        *byte = nibble(*high)? << 4 | nibble(*low)?;
+        // Not bit operators: `^` for `|` would decode the same, so a
+        // mutant of it could not be told apart. It never overflows.
+        *byte = nibble(*high)?.checked_mul(16)?.checked_add(nibble(*low)?)?;
     }
     Some(bytes)
 }

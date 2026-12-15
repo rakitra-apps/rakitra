@@ -693,8 +693,11 @@ async fn deliveries_are_forgotten_after_7_days_in_batches() {
     let f = hooked().await;
     let app = f.app.id;
     let now = crate::database::now_unix_ms();
-    let old = now - WEBHOOK_DELIVERY_KEPT_MS - 60_000;
-    let young = now - WEBHOOK_DELIVERY_KEPT_MS + 3_600_000;
+    // 7 days written out, so the constant itself is under test.
+    let week = 7 * 24 * 3_600_000;
+    assert_eq!(WEBHOOK_DELIVERY_KEPT_MS, week);
+    let old = now - week - 60_000;
+    let young = now - week + 60_000;
     let mut rows = Vec::new();
     for n in 0..5 {
         rows.push(format!("('{app}', 'github', 'old{n}', {old})"));
@@ -710,9 +713,16 @@ async fn deliveries_are_forgotten_after_7_days_in_batches() {
     let first = f.db.purge_webhook_deliveries_in(2, 2).await.unwrap();
     let rest = f.db.purge_webhook_deliveries_in(2, 5).await.unwrap();
     let none = f.db.purge_webhook_deliveries().await.unwrap();
+    raw(
+        &f.db,
+        format!("INSERT INTO webhook_deliveries VALUES ('{app}', 'github', 'late', {old})"),
+    )
+    .await
+    .unwrap();
+    let late = f.db.purge_webhook_deliveries().await.unwrap();
 
     // Full batches go on, the first short one ends the call.
-    assert_eq!((first, rest, none), ((4, 2), (1, 1), 0));
+    assert_eq!((first, rest, none, late), ((4, 2), (1, 1), 0, 1));
     assert_eq!(
         count(&f.db, "SELECT count(*) FROM webhook_deliveries").await,
         1
