@@ -359,6 +359,38 @@ fn event(text: &mut String, entry: &LogEntry, id: Option<&LogCursor>) {
     text.push('\n');
 }
 
+/// Reads a log request's `query` (with `lines` when `with_lines`) and
+/// `Last-Event-ID` values, and writes the event of an entry with `message`
+/// and the header's cursor as its id, for the fuzz target.
+#[cfg(feature = "fuzzing")]
+pub(crate) fn read_request(
+    query: &str,
+    with_lines: bool,
+    headers: &HeaderMap,
+    message: &str,
+) -> crate::fuzzing::LogRequest {
+    let query = log_query(Some(query), with_lines).map(|query| {
+        (
+            query.after.map(|after| after.to_string()),
+            query.lines.get(),
+        )
+    });
+    let cursor = last_event_id(headers).ok();
+    let entry = LogEntry {
+        time: 0,
+        port: rakitra_core::AppPort::MIN,
+        priority: None,
+        message: message.to_owned(),
+    };
+    let mut text = String::new();
+    event(&mut text, &entry, cursor.as_ref().and_then(Option::as_ref));
+    crate::fuzzing::LogRequest {
+        query,
+        last_event_id: cursor.map(|cursor| cursor.map(|cursor| cursor.to_string())),
+        event: text,
+    }
+}
+
 /// The body of a stream: the chunks its follower sends, until the
 /// follower is gone.
 struct EventStream(mpsc::Receiver<Bytes>);

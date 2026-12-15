@@ -56,6 +56,8 @@ mod audit;
 mod deployments;
 mod hooks;
 mod logs;
+#[cfg(feature = "fuzzing")]
+pub(crate) use logs::read_request as read_log_request;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod matrix;

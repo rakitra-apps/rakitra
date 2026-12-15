@@ -113,7 +113,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **3.7** ✅ Env vars terenkripsi disuntikkan lewat env file `root:root 0600` yang dibaca systemd ([ADR 0010](../adr/0010-native-runtime-systemd.md)); log app dari journald, bisa di-stream (SSE). ([ADR 0015](../adr/0015-env-file-and-app-logs.md)) (#81, #82, #83)
   - **3.7a**: batas total env var 1 MiB per app (migrasi `0013`, kode error `env_too_large`); env file berisi nilai env var ditulis setiap start, rollback juga, lewat staging yang dihapus setelah dipasang helper. (#81)
   - **3.7b**: request helper `read_logs` (protokol IPC versi 4) membaca log unit instance app dari `journalctl` baris demi baris, dengan cursor `LogCursor`, pesan paling besar 4 KiB, dan jawaban paling besar 48 KiB; cocok dengan `_UID` dan `RAKITRA_APP` (`LogExtraFields` di unit instance), paling banyak 2 pembacaan bersamaan; fuzz target `helper_logs`. (#82)
-  - **3.7c**: `GET /v1/apps/{id}/logs` dan stream SSE `GET /v1/apps/{id}/logs/stream` (event `log`, `id` = cursor, `Last-Event-ID`, poll 1 detik, keep-alive 15 detik, umur 1 jam, paling banyak 4 stream, kode error `too_many_log_streams`); sesi dibaca ulang setiap putaran tanpa mencatat pemakaian ([ADR 0015](../adr/0015-env-file-and-app-logs.md#api-log)). (#83)
+  - **3.7c**: `GET /v1/apps/{id}/logs` dan stream SSE `GET /v1/apps/{id}/logs/stream` (event `log`, `id` = cursor, `Last-Event-ID`, poll 1 detik, keep-alive 15 detik, umur 1 jam, paling banyak 4 stream, kode error `too_many_log_streams`); sesi dibaca ulang setiap putaran tanpa mencatat pemakaian; fuzz target `api_log_request` ([ADR 0015](../adr/0015-env-file-and-app-logs.md#api-log)). (#83)
 
 ## M4 · CLI
 
