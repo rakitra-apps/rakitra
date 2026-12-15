@@ -65,7 +65,7 @@ mod tests {
     }
 
     #[test]
-    fn login_with_piped_input_reads_the_password_from_stdin() {
+    fn login_without_a_terminal_needs_a_username() {
         let home = rakitra_testkit::private_dir().unwrap();
 
         // No --username and no terminal: refused before anything is read.

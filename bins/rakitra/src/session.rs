@@ -62,8 +62,12 @@ pub(crate) fn login(
             code: "transport_failed".to_owned(),
             message: "rakitrad signed in without a session token this client can keep".to_owned(),
         })?;
+    let previous = config.token(&options.remote).cloned();
     config.set_token(&options.remote, Some(token));
     config::save(&path, &config).map_err(|error| config_failure(&error))?;
+    if let Some(previous) = previous {
+        end_previous(context, previous, input.io);
+    }
     if options.json {
         return Ok(without_token(&raw));
     }
@@ -106,6 +110,26 @@ pub(crate) fn logout(context: &Context, options: &Options) -> Result<Vec<u8>, Fa
     }
 }
 
+/// Ends the session a new sign-in replaced, so its token, forgotten here,
+/// does not stay alive on rakitrad. The sign-in has succeeded either way:
+/// a failure is only a warning.
+fn end_previous(context: &Context, previous: SessionToken, io: &mut Io<'_>) {
+    let ended = request(context, Some(previous), async |client| {
+        client.delete(SESSION_PATH).await
+    });
+    // 401: the previous session had already ended.
+    if let Err(failure) = ended
+        && failure.exit != EXIT_UNAUTHENTICATED
+    {
+        // A warning that cannot be written has nowhere else to go.
+        let _ = writeln!(
+            io.stderr,
+            "rakitra: warning: the previous session was not ended and may still be alive: {}",
+            sanitize(&failure.message)
+        );
+    }
+}
+
 /// The body of a sign-in.
 fn sign_in(username: &str, password: &SecretString, code: Option<&SecretString>) -> SignInRequest {
     SignInRequest {
@@ -116,10 +140,15 @@ fn sign_in(username: &str, password: &SecretString, code: Option<&SecretString>)
     }
 }
 
-/// Six digits are a TOTP code; anything else is tried as a recovery code.
+/// Six digits, with whitespace anywhere as authenticator apps show them
+/// (`123 456`), are a TOTP code; anything else is tried as a recovery code.
+/// The code is sent as typed: rakitrad drops the same whitespace.
 fn second_factor(code: &str) -> SecondFactor {
     let secret = Secret::new(code.to_owned());
-    if code.len() == 6 && code.bytes().all(|byte| byte.is_ascii_digit()) {
+    let mut kept = code.chars().filter(|character| !character.is_whitespace());
+    let totp =
+        kept.by_ref().take(6).filter(char::is_ascii_digit).count() == 6 && kept.next().is_none();
+    if totp {
         SecondFactor::Totp(secret)
     } else {
         SecondFactor::RecoveryCode(secret)

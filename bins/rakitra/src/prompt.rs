@@ -157,16 +157,17 @@ pub fn read_hidden<R: Read + ?Sized>(input: &mut R) -> io::Result<Answer> {
         }
         match byte[0] {
             b'\r' | b'\n' => return finish(line),
-            // Ctrl-C.
-            0x03 => return Ok(Answer::Interrupted),
+            // Ctrl-C and Ctrl-\, the keys that would signal without raw mode.
+            0x03 | 0x1c => return Ok(Answer::Interrupted),
             // Ctrl-D on an empty answer ends the input, as in a shell.
             0x04 if line.is_empty() => return Ok(Answer::End),
-            // Elsewhere it is no part of an answer.
-            0x04 => {}
             // Backspace and Delete: drop the last character, all its bytes.
             0x08 | 0x7f => while line.pop().is_some_and(|last| last & 0xc0 == 0x80) {},
             // Ctrl-U: start again.
             0x15 => line.clear(),
+            // Any other control key, Ctrl-D within an answer and Escape
+            // included, is no part of an answer; a tab may be.
+            0x00..=0x08 | 0x0a..=0x1f => {}
             // The cap first: an endless input is not kept.
             _ if line.len() == MAX_ANSWER => return Err(too_long()),
             other => line.push(other),

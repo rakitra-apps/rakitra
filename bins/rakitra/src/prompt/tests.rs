@@ -82,8 +82,9 @@ fn a_hidden_answer_ends_at_enter_or_the_end_of_input() {
 
 #[test]
 fn control_keys_edit_or_stop_a_hidden_answer() {
-    let cases: [(&[u8], Answer); 11] = [
+    let cases: [(&[u8], Answer); 17] = [
         (b"\x03", Answer::Interrupted),
+        (b"pw\x1c\r", Answer::Interrupted),
         (b"pw\x03\r", Answer::Interrupted),
         (b"\x04", Answer::End),
         (b"\x04pw\r", Answer::End),
@@ -94,6 +95,11 @@ fn control_keys_edit_or_stop_a_hidden_answer() {
         ("pé\x7f\r".as_bytes(), line("p")),
         ("p🚀\x7fw\r".as_bytes(), line("pw")),
         (b"wrong\x15pw\r", line("pw")),
+        (b"p\x00\x01\x1b\x1f\x1aw\r", line("pw")),
+        (b"\x1b\x07\x0c\x0b\x16\x17\x18\x19\r", line("")),
+        (b"p\tw\r", line("p\tw")),
+        (b"p\x09\x0aw", line("p\t")),
+        (b"\x1b\x04\r", Answer::End),
     ];
     for (bytes, answer) in cases {
         assert_eq!(hidden(bytes).unwrap(), answer, "{bytes:?}");

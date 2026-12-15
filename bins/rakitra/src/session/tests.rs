@@ -369,8 +369,8 @@ fn a_missing_second_factor_is_a_usage_error() {
 }
 
 #[test]
-fn login_replaces_the_token_it_had() {
-    let script = Script::new(&[("200 OK", &good())]);
+fn login_replaces_the_token_it_had_and_ends_its_session() {
+    let script = Script::new(&[("200 OK", &good()), ("204 No Content", "")]);
     script.keep(OLD);
 
     let outcome = rakitra(
@@ -381,6 +381,76 @@ fn login_replaces_the_token_it_had() {
     );
 
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stderr, "");
+    assert_eq!(script.kept().as_deref(), Some(TOKEN));
+    let seen = script.seen();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen[0].head.starts_with("post /v1/session "),
+        "{}",
+        seen[0].head
+    );
+    assert!(!seen[0].head.contains("authorization"), "{}", seen[0].head);
+    assert!(
+        seen[1].head.starts_with("delete /v1/session "),
+        "{}",
+        seen[1].head
+    );
+    assert!(
+        seen[1]
+            .head
+            .contains(&format!("authorization: bearer {}", OLD.to_lowercase())),
+        "{}",
+        seen[1].head
+    );
+}
+
+#[test]
+fn a_previous_session_that_had_already_ended_is_no_warning() {
+    let script = Script::new(&[
+        ("200 OK", &good()),
+        ("401 Unauthorized", &error("unauthenticated")),
+    ]);
+    script.keep(OLD);
+
+    let outcome = rakitra(
+        &["login", "--username", "ana"],
+        &script.context,
+        Some("pw\n"),
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stderr, "");
+    assert_eq!(outcome.stdout, "Signed in to local as ana.\n");
+    assert_eq!(script.kept().as_deref(), Some(TOKEN));
+}
+
+#[test]
+fn a_previous_session_that_could_not_be_ended_is_a_warning() {
+    let script = Script::new(&[
+        ("200 OK", &good()),
+        ("500 Internal Server Error", &error("internal")),
+    ]);
+    script.keep(OLD);
+
+    let outcome = rakitra(
+        &["login", "--username", "ana", "--json"],
+        &script.context,
+        Some("pw\n"),
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.starts_with(
+            "rakitra: warning: the previous session was not ended and may still be alive: "
+        ),
+        "{}",
+        outcome.stderr
+    );
+    assert!(!outcome.stderr.contains(OLD) && !outcome.stderr.contains(TOKEN));
+    assert!(!outcome.stdout.contains(TOKEN));
     assert_eq!(script.kept().as_deref(), Some(TOKEN));
 }
 
@@ -676,10 +746,16 @@ fn six_digits_are_a_totp_code_and_anything_else_a_recovery_code() {
     let cases = [
         ("123456", "totp"),
         ("000000", "totp"),
+        ("123 456", "totp"),
+        ("123456 \t", "totp"),
+        (" 123456", "totp"),
+        ("1\u{a0}2 3 4 5 6", "totp"),
         ("12345", "recovery_code"),
         ("1234567", "recovery_code"),
         ("12345a", "recovery_code"),
         (" 12345", "recovery_code"),
+        ("123 4567", "recovery_code"),
+        ("12345 a", "recovery_code"),
         ("１２３４５６", "recovery_code"),
         ("٠١٢٣٤٥", "recovery_code"),
         ("ABCD-EFGH-IJKL-MNOP", "recovery_code"),

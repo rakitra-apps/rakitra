@@ -257,14 +257,16 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     staged.push(name);
     staged.push(format!(".{}.tmp", std::process::id()));
     let staged = dir.join(staged);
-    let written = write_new(&staged, &config.to_bytes())
-        .and_then(|()| fs::rename(&staged, path))
-        .and_then(|()| File::open(dir)?.sync_all());
-    if written.is_err() {
-        // The rename may not have happened; a leftover is only clutter.
+    let written = write_new(&staged, &config.to_bytes()).and_then(|()| fs::rename(&staged, path));
+    if let Err(error) = written {
+        // The rename did not happen; a leftover is only clutter.
         let _ = fs::remove_file(&staged);
+        return Err(fail(error));
     }
-    written.map_err(fail)
+    // The file is in place: syncing the directory only makes the rename
+    // survive a crash, so a directory that cannot be synced is no failure.
+    let _ = File::open(dir).and_then(|dir| dir.sync_all());
+    Ok(())
 }
 
 /// Creates `path`, which must not exist, as `0600` with `bytes`, synced.
