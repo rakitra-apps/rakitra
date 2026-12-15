@@ -495,6 +495,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_secret_that_does_not_open_is_logged_once() {
+        let f = fixture().await;
+        let [web, ..] = apps(&f).await;
+        let foreign = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[9; 32]).unwrap();
+        let foreign = Keyring::new([foreign]).unwrap();
+        f.app
+            .database
+            .set_git_webhook(&owner(), &foreign, web, &secret())
+            .await
+            .unwrap();
+        let log = rakitra_testkit::log::capture();
+        let sealed = || log.text().matches("secret does not").count();
+
+        let first = gitlab_push(&f, web, "k-1", PUSH).await;
+        assert_eq!(sealed(), 1, "the first one is logged");
+        let second = gitlab_push(&f, web, "k-2", PUSH).await;
+        assert_eq!(sealed(), 1, "and only the first");
+
+        assert_error(&first, ErrorCode::Unauthorized);
+        assert_error(&second, ErrorCode::Unauthorized);
+        assert!(!log.text().contains(SECRET), "no secret in the log");
+    }
+
+    #[tokio::test]
     async fn events_other_than_a_push_are_taken_and_do_nothing() {
         let f = fixture().await;
         let [web, ..] = apps(&f).await;
@@ -654,9 +678,13 @@ mod tests {
         let [web, ..] = apps(&f).await;
         let all = u32::try_from(MAX_HOOK_READS).unwrap();
         let reading = f.app.receivers.reads.try_acquire_many(all).unwrap();
+        let log = rakitra_testkit::log::capture();
+        let turned_away = || log.text().matches("delivery was turned away").count();
 
         let busy = gitlab_push(&f, web, "busy", PUSH).await;
+        assert_eq!(turned_away(), 1, "the first one is logged");
         let again = gitlab_push(&f, web, "busy", PUSH).await;
+        assert_eq!(turned_away(), 1, "and only the first");
         drop(reading);
         let read = gitlab_push(&f, web, "busy", PUSH).await;
         let next = gitlab_push(&f, web, "next", PUSH).await;

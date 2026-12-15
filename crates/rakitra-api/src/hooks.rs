@@ -140,3 +140,16 @@ fn receiver(id: &str, summary: &str, headers: &[(&str, &str)]) -> utoipa::openap
         .operation(HttpMethod::Post, post)
         .build()
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delivery_may_be_one_mib_as_adr_0014_says() {
+        // GitHub caps its payloads at 25 MB, but a push names at most 20
+        // commits, which fit with room to spare.
+        assert_eq!(MAX_HOOK_BODY_BYTES, 1_048_576);
+    }
+}
