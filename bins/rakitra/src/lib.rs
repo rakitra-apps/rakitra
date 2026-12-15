@@ -8,21 +8,30 @@
 //! - With `--json`, the API's answer as sent, one document on stdout; an
 //!   error goes to stderr in the API's `ErrorBody` shape.
 //! - The exit code says what kind of failure it was ([`exit_code`]).
+//! - Secrets are asked without echo when stdin and stderr are terminals,
+//!   else read from stdin; never taken from an argument ([`prompt`]).
+//! - Session tokens are kept in a `0600` file ([`config`]).
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+pub mod config;
+pub mod prompt;
+mod session;
+
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, Command};
 use rakitra_api::{ErrorCode, VersionInfo};
-use rakitra_client::{Bytes, Client, SOCKET_PATH};
+use rakitra_client::{Client, SOCKET_PATH, SessionToken};
 use serde::Serialize;
+
+use crate::prompt::{Prompt, Terminal};
 
 /// Exit code: the command did what it was asked.
 pub const EXIT_OK: u8 = 0;
@@ -36,44 +45,95 @@ pub const EXIT_UNAUTHENTICATED: u8 = 3;
 pub const EXIT_FORBIDDEN: u8 = 4;
 /// Exit code: what the command names does not exist.
 pub const EXIT_NOT_FOUND: u8 = 5;
+/// Exit code: the person pressed `Ctrl-C` at a prompt (128 + `SIGINT`, as a
+/// shell reports it).
+pub const EXIT_INTERRUPTED: u8 = 130;
 
-/// Where a run reaches rakitrad. Tests point it at their own socket.
+/// Where a run reaches rakitrad and keeps its config. Tests point both at
+/// their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
     /// rakitrad's API socket.
     pub socket: PathBuf,
+    /// The config file; `None` when neither `XDG_CONFIG_HOME` nor `HOME`
+    /// says where it goes.
+    pub config: Option<PathBuf>,
 }
 
 impl Default for Context {
     fn default() -> Self {
         Self {
             socket: PathBuf::from(SOCKET_PATH),
+            config: config::default_path(
+                std::env::var_os("XDG_CONFIG_HOME"),
+                std::env::var_os("HOME"),
+            ),
         }
     }
 }
 
+/// What a run reads and writes.
+pub struct Io<'a> {
+    /// stdin, when it is not a terminal: secrets are read from it a line
+    /// each.
+    pub stdin: Option<&'a mut dyn BufRead>,
+    /// The terminal, when stdin and stderr both are one.
+    pub prompt: Option<&'a mut dyn Prompt>,
+    /// Where the output goes.
+    pub stdout: &'a mut dyn Write,
+    /// Where errors go.
+    pub stderr: &'a mut dyn Write,
+}
+
 /// Runs `rakitra` with `args` (without the program name) against the real
-/// socket, stdout and stderr.
+/// socket, config, stdin, stdout and stderr.
 pub fn main_with_args<I>(args: I) -> ExitCode
 where
     I: IntoIterator<Item = OsString>,
 {
-    let code = run(
-        args,
-        &Context::default(),
-        &mut io::stdout().lock(),
-        &mut io::stderr().lock(),
-    );
+    let context = Context::default();
+    let stdin = io::stdin();
+    let terminal_in = rustix::termios::isatty(&stdin);
+    let terminal_err = rustix::termios::isatty(io::stderr());
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr();
+    let code = if terminal_in {
+        let mut terminal = Terminal::new(stdin.lock(), io::stdin(), io::stderr());
+        let prompt: &mut dyn Prompt = &mut terminal;
+        let io = Io {
+            stdin: None,
+            prompt: terminal_err.then_some(prompt),
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        run(args, &context, io)
+    } else {
+        let mut piped = stdin.lock();
+        let io = Io {
+            stdin: Some(&mut piped),
+            prompt: None,
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        run(args, &context, io)
+    };
     ExitCode::from(code)
 }
 
-/// Runs `rakitra` with `args` (without the program name), writes its output
-/// to `stdout` and `stderr`, and returns the exit code.
-pub fn run<I, O, E>(args: I, context: &Context, stdout: &mut O, stderr: &mut E) -> u8
+/// The global options of a run.
+#[derive(Debug)]
+struct Options {
+    json: bool,
+    no_input: bool,
+    /// The remote's name.
+    remote: String,
+}
+
+/// Runs `rakitra` with `args` (without the program name) on `io`, and
+/// returns the exit code.
+pub fn run<I>(args: I, context: &Context, mut io: Io<'_>) -> u8
 where
     I: IntoIterator<Item = OsString>,
-    O: Write,
-    E: Write,
 {
     let args: Vec<OsString> = args.into_iter().collect();
     let json = wants_json(&args);
@@ -81,19 +141,40 @@ where
         .try_get_matches_from(std::iter::once(OsString::from("rakitra")).chain(args))
     {
         Ok(matches) => matches,
-        Err(error) => return usage_error(&error, json, stdout, stderr),
+        Err(error) => return usage_error(&error, json, io.stdout, io.stderr),
     };
-    // `version` is the only subcommand clap accepts for now.
-    debug_assert_eq!(matches.subcommand_name(), Some("version"));
-    let outcome = version(context, json);
+    let options = Options {
+        json,
+        no_input: matches.get_flag("no-input"),
+        remote: matches
+            .get_one::<String>("remote")
+            .cloned()
+            .unwrap_or_else(|| config::LOCAL.to_owned()),
+    };
+    let outcome = if options.remote == config::LOCAL {
+        match matches.subcommand() {
+            Some(("login", sub)) => session::login(context, &options, sub, &mut io),
+            Some(("logout", _)) => session::logout(context, &options),
+            _ => version(context, json),
+        }
+    } else {
+        Err(Failure {
+            exit: EXIT_USAGE,
+            code: "invalid_argument".to_owned(),
+            message: format!(
+                "--remote: there is no such remote; only `{}` is known",
+                config::LOCAL
+            ),
+        })
+    };
     match outcome {
-        Ok(text) => match stdout.write_all(&text).and_then(|()| stdout.flush()) {
+        Ok(text) => match io.stdout.write_all(&text).and_then(|()| io.stdout.flush()) {
             Ok(()) => EXIT_OK,
             // The reader is gone (a closed pipe): nothing more to say.
             Err(_) => EXIT_FAILURE,
         },
         Err(failure) => {
-            report(&failure, json, stderr);
+            report(&failure, json, io.stderr);
             failure.exit
         }
     }
@@ -113,6 +194,37 @@ fn command() -> Command {
                 .action(ArgAction::SetTrue)
                 .help("Print the API's answer as JSON"),
         )
+        .arg(
+            Arg::new("no-input")
+                .long("no-input")
+                .global(true)
+                .action(ArgAction::SetTrue)
+                .help("Never prompt: take secrets from stdin, fail when an argument is missing"),
+        )
+        .arg(
+            Arg::new("remote")
+                .long("remote")
+                .global(true)
+                .value_name("NAME")
+                .help("The server to speak to [default: local]"),
+        )
+        .subcommand(
+            Command::new("login")
+                .about("Sign in and keep the session for later commands")
+                .long_about(
+                    "Sign in and keep the session for later commands.\n\n\
+                     The password, and the TOTP or recovery code when the account has \
+                     one, are asked without echo on a terminal; otherwise they are read \
+                     from stdin, one line each.",
+                )
+                .arg(
+                    Arg::new("username")
+                        .long("username")
+                        .value_name("NAME")
+                        .help("The account to sign in as [default: asked]"),
+                ),
+        )
+        .subcommand(Command::new("logout").about("End the session and forget its token"))
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
 }
 
@@ -126,11 +238,11 @@ fn wants_json(args: &[OsString]) -> bool {
 
 /// Writes clap's error, or the help and version it asked for, and returns
 /// the exit code.
-fn usage_error<O: Write, E: Write>(
+fn usage_error(
     error: &clap::Error,
     json: bool,
-    stdout: &mut O,
-    stderr: &mut E,
+    stdout: &mut dyn Write,
+    stderr: &mut dyn Write,
 ) -> u8 {
     let text = error.render().to_string();
     if !error.use_stderr() {
@@ -164,7 +276,9 @@ fn usage_error<O: Write, E: Write>(
 
 /// `rakitra version`: rakitrad's version, API, IPC and schema.
 fn version(context: &Context, json: bool) -> Result<Vec<u8>, Failure> {
-    let raw = request(context, async |client| client.get_raw("/v1/version").await)?;
+    let raw = request(context, None, async |client| {
+        client.get_raw("/v1/version").await
+    })?;
     if json {
         return Ok(json_line(&raw));
     }
@@ -180,9 +294,11 @@ fn version(context: &Context, json: bool) -> Result<Vec<u8>, Failure> {
     .into_bytes())
 }
 
-/// Connects to rakitrad and runs `call` on a runtime of its own.
+/// Connects to rakitrad, with `token` when given, and runs `call` on a
+/// runtime of its own.
 fn request<T>(
     context: &Context,
+    token: Option<SessionToken>,
     call: impl AsyncFnOnce(&mut Client) -> Result<T, rakitra_client::Error>,
 ) -> Result<T, Failure> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -196,13 +312,16 @@ fn request<T>(
     runtime
         .block_on(async {
             let mut client = Client::connect(&context.socket).await?;
+            if let Some(token) = token {
+                client.set_token(token);
+            }
             call(&mut client).await
         })
         .map_err(|error| Failure::from(&error))
 }
 
 /// `raw` and a newline: one JSON document per line.
-fn json_line(raw: &Bytes) -> Vec<u8> {
+fn json_line(raw: &[u8]) -> Vec<u8> {
     let mut line = Vec::with_capacity(raw.len().saturating_add(1));
     line.extend_from_slice(raw);
     line.push(b'\n');
@@ -281,7 +400,7 @@ struct JsonDetail<'a> {
 
 /// Writes `failure` to stderr. A failed write is dropped: stderr is the
 /// last place left to report anything.
-fn report<E: Write>(failure: &Failure, json: bool, stderr: &mut E) {
+fn report(failure: &Failure, json: bool, stderr: &mut dyn Write) {
     let text = if json {
         let body = JsonError {
             error: JsonDetail {

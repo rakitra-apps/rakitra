@@ -704,6 +704,8 @@ dependencies = [
  "rakitra-api",
  "rakitra-client",
  "rakitra-testkit",
+ "rustix",
+ "secrecy",
  "serde",
  "serde_json",
  "tokio",

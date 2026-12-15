@@ -16,6 +16,7 @@ cargo-fuzz = true
 [dependencies]
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 libfuzzer-sys = { version = "0.4", default-features = false, features = ["link_libfuzzer"] }
+rakitra = { path = "../bins/rakitra" }
 rakitra-api = { path = "../crates/rakitra-api" }
 rakitra-auth = { path = "../crates/rakitra-auth" }
 rakitra-build = { path = "../crates/rakitra-build" }
@@ -166,3 +167,9 @@ path = "fuzz_targets/webhook_delivery.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cli_config"
+path = "fuzz_targets/cli_config.rs"
+test = false
+doc = false

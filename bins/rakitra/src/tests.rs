@@ -42,7 +42,10 @@ impl Server {
         });
         Self {
             _dir: dir,
-            context: Context { socket },
+            context: Context {
+                socket,
+                config: None,
+            },
             thread,
         }
     }
@@ -59,15 +62,21 @@ struct Outcome {
     stderr: String,
 }
 
+/// Runs with no stdin and no terminal, writing to `stdout` and `stderr`.
+fn run_io(args: &[&str], context: &Context, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
+    let io = Io {
+        stdin: None,
+        prompt: None,
+        stdout,
+        stderr,
+    };
+    run(args.iter().map(OsString::from), context, io)
+}
+
 fn rakitra(args: &[&str], context: &Context) -> Outcome {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
-    let code = run(
-        args.iter().map(OsString::from),
-        context,
-        &mut stdout,
-        &mut stderr,
-    );
+    let code = run_io(args, context, &mut stdout, &mut stderr);
     Outcome {
         code,
         stdout: String::from_utf8(stdout).unwrap(),
@@ -78,7 +87,13 @@ fn rakitra(args: &[&str], context: &Context) -> Outcome {
 fn missing_socket() -> (PrivateDir, Context) {
     let dir = rakitra_testkit::private_dir().unwrap();
     let socket = dir.path().join("absent.sock");
-    (dir, Context { socket })
+    (
+        dir,
+        Context {
+            socket,
+            config: None,
+        },
+    )
 }
 
 #[test]
@@ -321,12 +336,7 @@ impl Write for Closed {
 fn output_that_cannot_be_written_fails() {
     let server = Server::answer("200 OK", VERSION_BODY);
 
-    let code = run(
-        [OsString::from("version")],
-        &server.context,
-        &mut Closed,
-        &mut Vec::new(),
-    );
+    let code = run_io(&["version"], &server.context, &mut Closed, &mut Vec::new());
 
     assert_eq!(code, EXIT_FAILURE);
 }
@@ -335,12 +345,7 @@ fn output_that_cannot_be_written_fails() {
 fn help_that_cannot_be_written_fails() {
     let (_dir, context) = missing_socket();
 
-    let code = run(
-        [OsString::from("--help")],
-        &context,
-        &mut Closed,
-        &mut Vec::new(),
-    );
+    let code = run_io(&["--help"], &context, &mut Closed, &mut Vec::new());
 
     assert_eq!(code, EXIT_FAILURE);
 }
@@ -349,12 +354,7 @@ fn help_that_cannot_be_written_fails() {
 fn an_error_that_cannot_be_written_keeps_its_exit_code() {
     let (_dir, context) = missing_socket();
 
-    let code = run(
-        [OsString::from("version")],
-        &context,
-        &mut Vec::new(),
-        &mut Closed,
-    );
+    let code = run_io(&["version"], &context, &mut Vec::new(), &mut Closed);
 
     assert_eq!(code, EXIT_FAILURE);
 }
@@ -395,9 +395,10 @@ fn the_exit_codes_are_the_documented_numbers() {
             EXIT_USAGE,
             EXIT_UNAUTHENTICATED,
             EXIT_FORBIDDEN,
-            EXIT_NOT_FOUND
+            EXIT_NOT_FOUND,
+            EXIT_INTERRUPTED
         ],
-        [0, 1, 2, 3, 4, 5]
+        [0, 1, 2, 3, 4, 5, 130]
     );
 }
 

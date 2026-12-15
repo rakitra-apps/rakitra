@@ -44,4 +44,43 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(body["error"]["code"], "invalid_argument");
     }
+
+    #[test]
+    fn logout_without_a_session_finds_the_config_under_home() {
+        let home = rakitra_testkit::private_dir().unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_rakitra"))
+            .arg("logout")
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "Not signed in to local.\n"
+        );
+        assert!(!home.path().join(".config").exists());
+    }
+
+    #[test]
+    fn login_with_piped_input_reads_the_password_from_stdin() {
+        let home = rakitra_testkit::private_dir().unwrap();
+
+        // No --username and no terminal: refused before anything is read.
+        let output = Command::new(env!("CARGO_BIN_EXE_rakitra"))
+            .arg("login")
+            .env("HOME", home.path())
+            .env_remove("XDG_CONFIG_HOME")
+            .stdin(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "rakitra: --username is required without a terminal\n"
+        );
+    }
 }

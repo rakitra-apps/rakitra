@@ -46,7 +46,17 @@ rakitra tui                                     # dashboard interaktif
   | 3 | tidak terautentikasi | `401` |
   | 4 | tidak berwenang | `403` |
   | 5 | tidak ditemukan | `404` |
+  | 130 | dihentikan dengan `Ctrl-C` di prompt (kode CLI `interrupted`) | prompt |
 - Secret tidak pernah diterima lewat argumen di riwayat shell bila bisa dihindari: dukung `--from-file` dan stdin.
+
+**Sesi CLI** ([ADR 0016](adr/0016-cli.md#sesi-dan-file-config))
+- `rakitra login [--username <nama>]` masuk dengan `transport: "bearer"`. Username diminta di prompt bila tidak diberikan. Password, lalu kode TOTP atau recovery code bila server menjawab `second_factor_required`, diminta tanpa echo. Enam digit dikirim sebagai kode TOTP, selain itu sebagai recovery code.
+- Tanpa terminal, atau dengan `--no-input`, `--username` wajib dan secret dibaca dari stdin satu baris per secret: password, lalu faktor kedua bila diminta. Contoh: `printf '%s\n' "$PASS" | rakitra login --username ana --no-input`.
+- Prompt hanya muncul bila stdin dan stderr keduanya terminal. Saat prompt tanpa echo, `Ctrl-C` menghentikan perintah dengan kode 130 setelah mode terminal dipulihkan.
+- Token sesi disimpan di `$XDG_CONFIG_HOME/rakitra/config.json` (default `~/.config/rakitra/config.json`): direktori `0700`, file `0600`, ditulis lewat file baru lalu `rename`. File yang berupa symlink, bukan milik user, terbuka untuk grup atau user lain, lebih dari 64 KiB, atau berisi field yang tidak dikenal ditolak dengan kode `config_invalid` beserta cara memperbaikinya, sebelum password diminta.
+- `rakitra login --json` mencetak jawaban sign-in tanpa field `token`. Token hanya ada di file config.
+- `rakitra logout` memanggil `DELETE /v1/session`, lalu menghapus token dari config walaupun server tidak terjangkau atau menolak. Bila sesi di server tidak berhasil diakhiri (selain `401`, yang berarti sesi sudah berakhir), CLI keluar dengan kode error dan memberi tahu bahwa sesi mungkin masih hidup. Tanpa token, `logout` mencetak `Not signed in to local.` dan keluar 0.
+- `--remote <nama>` untuk sementara hanya menerima `local`. Remote `ssh://` datang di langkah 4.2b.
 
 ## Aturan nama dan nilai
 
