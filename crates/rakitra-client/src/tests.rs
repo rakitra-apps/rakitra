@@ -40,6 +40,21 @@ async fn serve(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
     (client, server)
 }
 
+/// As [`serve`], but returns everything the client sent: the head and
+/// whatever followed it until the client was dropped.
+async fn serve_all(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
+    let (near, mut far) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let mut sent = read_head(&mut far).await.into_bytes();
+        far.write_all(&answer).await.unwrap();
+        far.flush().await.unwrap();
+        let _ = far.read_to_end(&mut sent).await;
+        String::from_utf8(sent).unwrap()
+    });
+    let client = Client::over(near).await.unwrap();
+    (client, server)
+}
+
 fn answer(status: &str, body: &[u8]) -> Vec<u8> {
     let mut answer = format!(
         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
@@ -84,6 +99,101 @@ async fn a_set_token_goes_out_as_a_bearer_header() {
             .contains(&format!("\r\nauthorization: bearer {TOKEN}\r\n")),
         "{head}"
     );
+}
+
+#[tokio::test]
+async fn post_raw_sends_the_body_as_json_and_keeps_the_answer() {
+    let (mut client, server) = serve_all(answer("200 OK", br#"{"b": 2}"#)).await;
+    client.set_token(token());
+
+    let body = client
+        .post_raw("/v1/session", &serde_json::json!({"a": 1}))
+        .await
+        .unwrap();
+    drop(client);
+
+    assert_eq!(&body[..], br#"{"b": 2}"#);
+    let sent = server.await.unwrap();
+    let lower = sent.to_ascii_lowercase();
+    assert!(lower.starts_with("post /v1/session http/1.1\r\n"), "{sent}");
+    assert!(
+        lower.contains("\r\ncontent-type: application/json\r\n"),
+        "{sent}"
+    );
+    assert!(lower.contains("\r\ncontent-length: 7\r\n"), "{sent}");
+    assert!(lower.contains("\r\nhost: rakitra\r\n"), "{sent}");
+    assert!(lower.contains("\r\nauthorization: bearer "), "{sent}");
+    assert!(sent.ends_with("\r\n\r\n{\"a\":1}"), "{sent}");
+}
+
+#[tokio::test]
+async fn post_raw_refuses_an_answer_that_is_not_json_and_reports_errors() {
+    let (mut client, _server) = serve(answer("200 OK", b"{")).await;
+    let not_json = client.post_raw("/v1/x", &1).await.unwrap_err();
+    let (mut client, _server) = serve(answer(
+        "401 Unauthorized",
+        br#"{"error":{"code":"sign_in_failed","message":"no"}}"#,
+    ))
+    .await;
+    let refused = client.post_raw("/v1/x", &1).await.unwrap_err();
+
+    assert!(matches!(not_json, Error::Decode(_)), "{not_json:?}");
+    assert!(
+        matches!(&refused, Error::Api { status: 401, detail } if detail.code == ErrorCode::SignInFailed),
+        "{refused:?}"
+    );
+}
+
+/// A body serde cannot write as JSON.
+struct Unwritable;
+
+impl Serialize for Unwritable {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("no"))
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_cannot_be_json_is_refused_before_sending() {
+    let (mut client, server) = serve(answer("200 OK", b"{}")).await;
+
+    let error = client.post_raw("/v1/x", &Unwritable).await.unwrap_err();
+    // Whatever goes out next is the first request the server sees.
+    client.get_raw("/v1/version").await.unwrap();
+    drop(client);
+
+    assert!(matches!(error, Error::Encode(_)), "{error:?}");
+    assert!(server.await.unwrap().starts_with("GET /v1/version "));
+}
+
+#[tokio::test]
+async fn delete_sends_no_body_and_ignores_the_answer_body() {
+    let (mut client, server) = serve_all(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()).await;
+
+    client.delete("/v1/session").await.unwrap();
+    drop(client);
+
+    let sent = server.await.unwrap();
+    let lower = sent.to_ascii_lowercase();
+    assert!(
+        lower.starts_with("delete /v1/session http/1.1\r\n"),
+        "{sent}"
+    );
+    assert!(!lower.contains("content-type"), "{sent}");
+    assert!(sent.ends_with("\r\n\r\n"), "{sent}");
+}
+
+#[tokio::test]
+async fn delete_reports_an_error_answer() {
+    let (mut client, _server) = serve(answer(
+        "401 Unauthorized",
+        br#"{"error":{"code":"unauthorized","message":"no"}}"#,
+    ))
+    .await;
+
+    let error = client.delete("/v1/session").await.unwrap_err();
+
+    assert!(matches!(error, Error::Api { status: 401, .. }), "{error:?}");
 }
 
 #[tokio::test]

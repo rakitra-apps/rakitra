@@ -31,6 +31,7 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use rakitra_api::{ErrorBody, ErrorCode, ErrorDetail};
 use secrecy::{ExposeSecret, SecretString};
+use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
@@ -78,6 +79,9 @@ pub enum Error {
     /// A successful answer that is not the JSON the request expects.
     #[error("the answer of rakitrad is not what this client expects")]
     Decode(#[source] serde_json::Error),
+    /// The request body could not be written as JSON: a bug in the caller.
+    #[error("the request body cannot be written as JSON")]
+    Encode(#[source] serde_json::Error),
     /// The path is not one this client can send: a bug in the caller.
     #[error("the request path is not valid")]
     InvalidPath,
@@ -212,7 +216,7 @@ impl Client {
     /// [`Error::Api`] when rakitrad answers with an error, and the transport
     /// errors of [`Error`].
     pub async fn get<T: DeserializeOwned>(&mut self, path: &str) -> Result<T, Error> {
-        let body = self.send(Method::GET, path).await?;
+        let body = self.send(Method::GET, path, None).await?;
         serde_json::from_slice(&body).map_err(Error::Decode)
     }
 
@@ -224,22 +228,56 @@ impl Client {
     ///
     /// As [`Client::get`].
     pub async fn get_raw(&mut self, path: &str) -> Result<Bytes, Error> {
-        let body = self.send(Method::GET, path).await?;
-        serde_json::from_slice::<IgnoredAny>(&body).map_err(Error::Decode)?;
-        Ok(body)
+        let body = self.send(Method::GET, path, None).await?;
+        json_document(body)
     }
 
-    /// Sends one request and reads the whole answer within the deadline.
-    async fn send(&mut self, method: Method, path: &str) -> Result<Bytes, Error> {
+    /// `POST path` with `body` as JSON, with the answer kept as in
+    /// [`Client::get_raw`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Encode`] when `body` cannot be written as JSON, and the
+    /// errors of [`Client::get`].
+    pub async fn post_raw<B: Serialize>(&mut self, path: &str, body: &B) -> Result<Bytes, Error> {
+        let body = serde_json::to_vec(body).map_err(Error::Encode)?;
+        let answer = self
+            .send(Method::POST, path, Some(Bytes::from(body)))
+            .await?;
+        json_document(answer)
+    }
+
+    /// `DELETE path`, for an answer without a body that matters.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] when rakitrad answers with an error, and the transport
+    /// errors of [`Error`].
+    pub async fn delete(&mut self, path: &str) -> Result<(), Error> {
+        self.send(Method::DELETE, path, None).await.map(drop)
+    }
+
+    /// Sends one request, with `body` as JSON when there is one, and reads
+    /// the whole answer within the deadline.
+    async fn send(
+        &mut self,
+        method: Method,
+        path: &str,
+        body: Option<Bytes>,
+    ) -> Result<Bytes, Error> {
         if !path.starts_with('/') {
             return Err(Error::InvalidPath);
         }
-        let mut request = Request::builder()
+        let mut builder = Request::builder()
             .method(method)
             .uri(path)
             .header(header::HOST, HOST)
-            .header(header::ACCEPT, "application/json")
-            .body(Full::new(Bytes::new()))
+            .header(header::ACCEPT, "application/json");
+        if body.is_some() {
+            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        }
+        let mut request = builder
+            .body(Full::new(body.unwrap_or_default()))
             .map_err(|_| Error::InvalidPath)?;
         if let Some(token) = &self.token {
             request
@@ -278,6 +316,12 @@ impl Client {
             })
         }
     }
+}
+
+/// `body`, after checking that it is one JSON document.
+fn json_document(body: Bytes) -> Result<Bytes, Error> {
+    serde_json::from_slice::<IgnoredAny>(&body).map_err(Error::Decode)?;
+    Ok(body)
 }
 
 /// The detail of an error answer: its body, or `unknown` with the status
