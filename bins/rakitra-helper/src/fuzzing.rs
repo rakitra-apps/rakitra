@@ -167,13 +167,14 @@ mod tests {
         assert_eq!(entries.len(), 3);
         assert_eq!(cursor.unwrap().as_str(), "c=3");
 
-        // The second line is over the limit, and the total ends in the third.
+        // The second line is over the limit, so it is left out and gone
+        // past, and the total ends in the third, which is not read.
         let short = read_journal(&app, None, output.as_bytes(), 3, 110, output.len() - 1);
         let HelperResponse::Logs { entries, cursor } = short else {
             panic!("not logs");
         };
         assert_eq!(entries.len(), 1);
-        assert_eq!(cursor.unwrap().as_str(), "c=1");
+        assert_eq!(cursor.unwrap().as_str(), "c=2");
         let after: LogCursor = "c=0".parse().unwrap();
         assert_eq!(
             read_journal(&app, Some(after.clone()), b"", 1, 1, 1),

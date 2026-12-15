@@ -1,6 +1,8 @@
 use rakitra_ipc::helper::{HelperFailure, HelperRequest};
 use serde_json::{Value, json};
 
+use rakitra_core::MAX_LOG_CURSOR_LEN;
+
 use super::*;
 use crate::system::tests::{Fixture, app};
 
@@ -209,10 +211,6 @@ async fn priorities_outside_syslogs_are_dropped_not_the_entry() {
 #[tokio::test]
 async fn lines_that_name_no_cursor_are_skipped() {
     let fixture = Fixture::new();
-    let too_long = format!(
-        r#"{{"__CURSOR":"c=9","__REALTIME_TIMESTAMP":"1","_SYSTEMD_UNIT":"rakitra-web--20001.service","MESSAGE":"{}"}}"#,
-        "a".repeat(LOG_OUTPUT_LIMITS.line)
-    );
     let output = [
         line("c=1", 20001, "first"),
         "not json".to_owned(),
@@ -224,7 +222,6 @@ async fn lines_that_name_no_cursor_are_skipped() {
         json!({"__REALTIME_TIMESTAMP": "1", "_SYSTEMD_UNIT": "rakitra-web--20001.service", "MESSAGE": "no cursor"}).to_string(),
         json!({"__CURSOR": "c=2", "_SYSTEMD_UNIT": "rakitra-web--20001.service", "MESSAGE": "no time"}).to_string(),
         r#"{"__CURSOR":"c=3","__CURSOR":"c=4","__REALTIME_TIMESTAMP":"1","MESSAGE":"twice"}"#.to_owned(),
-        too_long,
     ]
     .join("\n");
     fixture.runner().print_next(JOURNALCTL, output);
@@ -233,6 +230,93 @@ async fn lines_that_name_no_cursor_are_skipped() {
 
     assert_eq!(messages(&entries), ["first"]);
     assert_eq!(last, Some(cursor("c=1")));
+}
+
+/// A line of `journalctl --output=json` with `__CURSOR` first, as it
+/// writes it, and a message of `len` bytes.
+fn big(cursor: &str, len: usize) -> String {
+    format!(
+        r#"{{"__CURSOR":"{cursor}","__REALTIME_TIMESTAMP":"1","_SYSTEMD_UNIT":"rakitra-web--20001.service","MESSAGE":"{}"}}"#,
+        "a".repeat(len)
+    )
+}
+
+#[tokio::test]
+async fn an_entry_too_long_to_read_is_left_out_but_gone_past() {
+    let fixture = Fixture::new();
+    let output = [
+        line("c=1", 20001, "first"),
+        big("c=2", LOG_OUTPUT_LIMITS.line),
+        line("c=3", 20001, "third"),
+        big("c=4", LOG_OUTPUT_LIMITS.line),
+    ]
+    .join("\n");
+    fixture.runner().print_next(JOURNALCTL, output);
+
+    let (entries, last) = logs(fixture.ask(read(None, 100)).await);
+
+    assert_eq!(messages(&entries), ["first", "third"]);
+    assert_eq!(last, Some(cursor("c=4")));
+}
+
+#[tokio::test]
+async fn an_entry_past_the_output_limit_does_not_hold_the_logs_up() {
+    let fixture = Fixture::new();
+    let output = [
+        line("c=1", 20001, "first"),
+        big("c=2", LOG_OUTPUT_LIMITS.total),
+        line("c=3", 20001, "never read"),
+    ]
+    .join("\n");
+    fixture.runner().print_next(JOURNALCTL, output);
+
+    let (entries, last) = logs(fixture.ask(read(None, 100)).await);
+
+    // The next read starts after the entry, not in front of it again.
+    assert_eq!(messages(&entries), ["first"]);
+    assert_eq!(last, Some(cursor("c=2")));
+}
+
+#[test]
+fn the_cursor_of_a_line_too_long_is_read_from_its_head() {
+    for head in [
+        r#"{"__CURSOR":"s=1;i=2","MESSAGE":"#,
+        r#"{ "__CURSOR" : "s=1;i=2", "__REALTIME_TIMESTAMP" : "1""#,
+        "\n\t{\t\"__CURSOR\"\t:\t\"s=1;i=2\"",
+        r#"{"__CURSOR":"s=1;i=2""#,
+    ] {
+        assert_eq!(
+            head_cursor(head.as_bytes()),
+            Some(cursor("s=1;i=2")),
+            "{head}"
+        );
+    }
+    for head in [
+        "",
+        "{",
+        r#"{"__CURSOR":"s=1;i=2"#,
+        r#"{"__CURSOR":""}"#,
+        r#"{"__CURSOR":"bad cursor"}"#,
+        r#"{"__CURSOR":"s=\u0031"}"#,
+        r#"{"__CURSOR":5}"#,
+        r#"{"MESSAGE":"{"__CURSOR":"s=9""}"#,
+        r#"["__CURSOR","s=1"]"#,
+        r#"{"__CURSOR""s=1"}"#,
+        r#"{__CURSOR:"s=1"}"#,
+        r#"x{"__CURSOR":"s=1"}"#,
+        r#"{"__CURSORS":"s=1"}"#,
+    ] {
+        assert_eq!(head_cursor(head.as_bytes()), None, "{head}");
+    }
+    let mut long = String::from(r#"{"__CURSOR":""#);
+    long.push_str(&"a".repeat(MAX_LOG_CURSOR_LEN));
+    assert_eq!(
+        head_cursor(format!("{long}\"").as_bytes()).map(|c| c.as_str().len()),
+        Some(256)
+    );
+    long.push('a');
+    assert_eq!(head_cursor(format!("{long}\"").as_bytes()), None);
+    assert_eq!(head_cursor(b"{\"__CURSOR\":\"s=\xff\""), None);
 }
 
 #[tokio::test]

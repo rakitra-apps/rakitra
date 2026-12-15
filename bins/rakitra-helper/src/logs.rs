@@ -23,11 +23,13 @@ use crate::system::{Failure, System};
 pub(crate) const LOG_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How much of `journalctl`'s output is read: 4 MiB in all, and lines of
-/// 256 KiB, enough for journald's longest message (48 KiB) written as an
-/// array of byte values. Only one line is held at a time.
+/// 64 KiB, enough for the longest line journald takes from a program's
+/// output (48 KiB) as plain text. Only one line is held at a time, so the
+/// helper's 8 connections stay well within its 3 MB: a longer line is
+/// left out, and only its cursor read.
 pub(crate) const LOG_OUTPUT_LIMITS: OutputLimits = OutputLimits {
     total: 4 * 1024 * 1024,
-    line: 256 * 1024,
+    line: 64 * 1024,
 };
 
 /// The `journalctl` command that reads `app`'s log.
@@ -114,11 +116,18 @@ impl<'a> Journal<'a> {
     /// answer: the cursor then stays at the last entry taken, so the next
     /// read starts with the one left out.
     pub(crate) fn line(&mut self, line: Line<'_>) -> ControlFlow<()> {
-        // A line too long or not of journalctl's form names no cursor to
-        // go on from: it is skipped, and read again only if it is the last.
-        let Line::Whole(bytes) = line else {
-            return ControlFlow::Continue(());
+        let bytes = match line {
+            Line::Whole(bytes) => bytes,
+            Line::TooLong { head } => {
+                // Left out, but gone past, so that one entry too big to
+                // read never holds the logs up.
+                if let Some(cursor) = head_cursor(head) {
+                    self.cursor = Some(cursor);
+                }
+                return ControlFlow::Continue(());
+            }
         };
+        // A line not of journalctl's form names no cursor to go on from.
         let Ok(record) = serde_json::from_slice::<Record>(bytes) else {
             return ControlFlow::Continue(());
         };
@@ -176,6 +185,19 @@ impl<'a> Journal<'a> {
             cursor: self.cursor,
         }
     }
+}
+
+/// The cursor at the start of a line of `journalctl --output=json`, which
+/// writes `__CURSOR` first: `{"__CURSOR":"<cursor>"`, with or without
+/// blanks around the colon, as older versions write it. A cursor holds no
+/// `"` or `\`, so it ends at the first `"`.
+fn head_cursor(head: &[u8]) -> Option<LogCursor> {
+    let rest = head.trim_ascii_start().strip_prefix(b"{")?;
+    let rest = rest.trim_ascii_start().strip_prefix(br#""__CURSOR""#)?;
+    let rest = rest.trim_ascii_start().strip_prefix(b":")?;
+    let rest = rest.trim_ascii_start().strip_prefix(b"\"")?;
+    let end = rest.iter().position(|byte| *byte == b'"')?;
+    std::str::from_utf8(rest.get(..end)?).ok()?.parse().ok()
 }
 
 /// `message` cut at [`MAX_LOG_MESSAGE_LEN`] bytes, on a character boundary.
