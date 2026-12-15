@@ -415,8 +415,9 @@ async fn check_missing(
     // seals only older TOTP secrets warns: a refused start would lock
     // everyone out, while their users sign in with a recovery code, or
     // root resets their TOTP through the emergency path (step 2.4). Git
-    // tokens and webhook secrets are like TOTP secrets: their apps deploy
-    // again once they are set again.
+    // tokens and webhook secrets are like TOTP secrets: apps deploy again
+    // once their token is set again, and webhooks take deliveries again
+    // once they are created again.
     let active = keyring.active();
     let mut missing: BTreeMap<KeyId, (bool, Sealed)> = BTreeMap::new();
     for (what, counts) in kinds {
