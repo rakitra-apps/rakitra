@@ -186,9 +186,15 @@ impl Input<'_, '_> {
         ) {
             (false, Some(prompt), _) => prompt.ask(label, true),
             (_, _, Some(stdin)) => prompt::read_line(stdin),
-            (_, _, None) => {
+            (true, _, None) => {
                 return Err(usage(format!(
                     "{what} is read from stdin with --no-input, and stdin is a terminal"
+                )));
+            }
+            // stdin is a terminal but stderr is not: no place to ask.
+            (false, _, None) => {
+                return Err(usage(format!(
+                    "{what} cannot be asked without a terminal on stderr; pipe it to stdin"
                 )));
             }
         };

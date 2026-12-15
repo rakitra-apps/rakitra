@@ -808,3 +808,16 @@ fn a_logout_that_cannot_be_saved_fails() {
     assert_eq!(script.kept().as_deref(), Some(TOKEN));
     drop(script.dir);
 }
+
+#[test]
+fn a_terminal_without_stderr_cannot_ask_for_a_password() {
+    let (_dir, context) = nowhere();
+
+    let outcome = rakitra(&["login", "--username", "ana"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert_eq!(
+        outcome.stderr,
+        "rakitra: the password cannot be asked without a terminal on stderr; pipe it to stdin\n"
+    );
+}
