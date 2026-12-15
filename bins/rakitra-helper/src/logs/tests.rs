@@ -618,3 +618,9 @@ async fn a_journalctl_that_fails_or_hangs_answers_why() {
         }
     );
 }
+
+#[test]
+fn journalctl_output_is_read_up_to_4_mib_and_lines_up_to_64_kib() {
+    assert_eq!(LOG_OUTPUT_LIMITS.total, 4_194_304);
+    assert_eq!(LOG_OUTPUT_LIMITS.line, 65_536);
+}

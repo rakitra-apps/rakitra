@@ -866,6 +866,11 @@ b""#,
     }
 
     #[test]
+    fn a_log_message_is_cut_at_4_kib() {
+        assert_eq!(MAX_LOG_MESSAGE_LEN, 4096);
+    }
+
+    #[test]
     fn the_env_file_limit_is_2_mib() {
         assert_eq!(MAX_ENV_FILE_LEN, 2_097_152);
     }

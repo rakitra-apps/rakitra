@@ -74,13 +74,13 @@ async fn account(passwd: &Path, app: &AppName) -> Result<Account, Failure> {
         let mut read: u64 = 0;
         loop {
             line.clear();
-            let len = reader
+            reader
                 .read_until(b'\n', &mut line)
                 .map_err(Failure::io_with("reading", &path))?;
-            if len == 0 {
+            if line.is_empty() {
                 return Ok(Account::Missing);
             }
-            read = read.saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
+            read = read.saturating_add(u64::try_from(line.len()).unwrap_or(u64::MAX));
             if read > MAX_PASSWD_LEN {
                 return Err(Failure::new(
                     HelperFailure::Io,

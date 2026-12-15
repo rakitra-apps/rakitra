@@ -354,6 +354,11 @@ pub(crate) mod tests {
 
     use super::*;
 
+    #[test]
+    fn output_is_read_16_kib_at_a_time() {
+        assert_eq!(READ_CHUNK, 16_384);
+    }
+
     /// A test that starts a process forks this test binary, and the child
     /// holds a copy of every open socket until it execs. Tests that watch a
     /// peer hang up would then see the socket stay open, so they exclude
@@ -828,8 +833,10 @@ pub(crate) mod tests {
         limits: OutputLimits,
         stop_after: usize,
     ) -> (Result<(), RunError>, Vec<String>) {
+        // Far below the mutation run's timeout: a reader that never stops
+        // fails here instead of hanging the run.
         let mut seen = Vec::new();
-        let result = runner(RUN_TIMEOUT)
+        let result = runner(Duration::from_secs(5))
             .read_lines(command, limits, |line| {
                 seen.push(match line {
                     Line::Whole(bytes) => String::from_utf8_lossy(bytes).into_owned(),
