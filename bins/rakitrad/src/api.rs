@@ -140,6 +140,7 @@ pub(crate) struct App {
     keyring: Arc<Keyring>,
     throttle: Arc<Throttle>,
     enrollments: Arc<Enrollments>,
+    receivers: Arc<hooks::Receivers>,
     clock: Clock,
 }
 
@@ -153,6 +154,7 @@ impl App {
             keyring,
             throttle,
             enrollments: Arc::default(),
+            receivers: Arc::default(),
             clock,
         }
     }

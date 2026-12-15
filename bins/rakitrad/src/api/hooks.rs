@@ -10,6 +10,8 @@
 //! has its event, payload and id read. No answer or log line repeats a
 //! header, the body or the secret.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
@@ -18,6 +20,7 @@ use rakitra_auth::WebhookSecret;
 use rakitra_core::{AppId, WebhookProvider};
 use rakitra_db::{Actor, DbError, MAX_QUEUED_DEPLOYMENTS, WebhookPush};
 use secrecy::SecretBox;
+use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
 use super::{App, failure, has_type, path_segment};
@@ -25,6 +28,29 @@ use crate::hooks;
 
 /// The audit actor of every webhook; its source names the Git host.
 const ACTOR: &str = "webhook";
+
+/// How many deliveries may be read at once. Anyone can send one, so this
+/// bounds what they hold: 4 bodies of at most 1 MiB.
+const MAX_HOOK_READS: usize = 4;
+
+/// What the receivers share across deliveries.
+#[derive(Debug)]
+pub(crate) struct Receivers {
+    /// The places for [`MAX_HOOK_READS`].
+    reads: Semaphore,
+    /// Whether a secret that does not open was logged: once is enough, as
+    /// anyone who knows the app's id could otherwise fill the log.
+    warned_sealed: AtomicBool,
+}
+
+impl Default for Receivers {
+    fn default() -> Self {
+        Self {
+            reads: Semaphore::new(MAX_HOOK_READS),
+            warned_sealed: AtomicBool::new(false),
+        }
+    }
+}
 
 /// `POST /v1/hooks/{id}/github`.
 pub(super) async fn github(State(app): State<App>, request: Request) -> Response {
@@ -39,6 +65,10 @@ pub(super) async fn gitlab(State(app): State<App>, request: Request) -> Response
 /// Checks a delivery from `provider` and, when it is a push to the Git
 /// source's branch, records it (ADR 0014, "Endpoint penerima").
 async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Response {
+    let Ok(_place) = app.receivers.reads.try_acquire() else {
+        warn!("a webhook delivery was turned away: {MAX_HOOK_READS} are being read");
+        return failure(ErrorCode::Unavailable);
+    };
     let (parts, body) = request.into_parts();
     let Ok(body) = axum::body::to_bytes(body, MAX_HOOK_BODY_BYTES).await else {
         return failure(ErrorCode::PayloadTooLarge);
@@ -49,11 +79,13 @@ async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Resp
         Some(id) => match app.database.git_webhook(&app.keyring, id).await {
             Ok(found) => found,
             Err(DbError::Crypto(_)) => {
-                warn!(
-                    app = %id,
-                    "a webhook delivery cannot be checked: the webhook's secret does not open; \
-                     create the webhook again"
-                );
+                if !app.receivers.warned_sealed.swap(true, Ordering::Relaxed) {
+                    warn!(
+                        app = %id,
+                        "a webhook delivery cannot be checked: the webhook's secret does not \
+                         open; create the webhook again (logged once until rakitrad restarts)"
+                    );
+                }
                 None
             }
             Err(cause) => {
@@ -74,13 +106,15 @@ async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Resp
     let (Some(id), Some((branch, _)), true) = (id, found, signed) else {
         return failure(ErrorCode::Unauthorized);
     };
+    // Before the event, so a hook set to send a form fails on its first
+    // ping, not on its first push.
+    if !has_type(&parts.headers, JSON) {
+        return failure(ErrorCode::UnsupportedMediaType);
+    }
     match hooks::is_push(provider, &parts.headers) {
         Ok(true) => {}
         Ok(false) => return StatusCode::NO_CONTENT.into_response(),
         Err(hooks::Malformed) => return failure(ErrorCode::BadRequest),
-    }
-    if !has_type(&parts.headers, JSON) {
-        return failure(ErrorCode::UnsupportedMediaType);
     }
     match hooks::pushes_to(&body, &branch) {
         Ok(true) => {}
@@ -459,6 +493,9 @@ mod tests {
         let target = at(GITHUB_HOOK_PATH, &web.to_string());
         let before = event_count(&f).await;
 
+        let mut as_form = ping;
+        as_form[0].1 = "application/x-www-form-urlencoded";
+        let form_ping = f.raw(&post(&target, &as_form, PING)).await;
         let pinged = f.raw(&post(&target, &ping, PING)).await;
         let tag = gitlab(&f, &web.to_string(), SECRET, "Tag Push Hook", &[], PUSH).await;
         let merge = gitlab(&f, &web.to_string(), SECRET, "Merge Request Hook", &[], "x").await;
@@ -466,6 +503,7 @@ mod tests {
         for answer in [&pinged, &tag, &merge] {
             assert_empty(answer, 204);
         }
+        assert_error(&form_ping, ErrorCode::UnsupportedMediaType);
         assert_eq!(event_count(&f).await, before);
         assert_eq!(deployments(&f, web).await.len(), 0);
     }
@@ -594,6 +632,20 @@ mod tests {
         assert_error(&full, ErrorCode::Unavailable);
         assert_eq!(event_count(&f).await, before);
         assert_eq!(deployments(&f, web).await.len(), MAX_QUEUED_DEPLOYMENTS);
+    }
+
+    #[tokio::test]
+    async fn deliveries_past_the_ones_being_read_are_turned_away_unread() {
+        let f = fixture().await;
+        let [web, ..] = apps(&f).await;
+        let reading = f.app.receivers.reads.try_acquire_many(4).unwrap();
+
+        let busy = gitlab_push(&f, web, "busy", PUSH).await;
+        drop(reading);
+        let read = gitlab_push(&f, web, "busy", PUSH).await;
+
+        assert_error(&busy, ErrorCode::Unavailable);
+        assert_empty(&read, 202);
     }
 
     #[test]
