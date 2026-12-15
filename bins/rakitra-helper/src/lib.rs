@@ -26,6 +26,7 @@ mod fetch;
 #[doc(hidden)]
 pub mod fuzzing;
 mod git_auth;
+mod logs;
 mod runner;
 mod server;
 mod socket;

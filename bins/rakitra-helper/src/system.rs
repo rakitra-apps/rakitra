@@ -17,7 +17,7 @@ use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
 use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, git_auth, unit, users};
+use crate::{build, env_file, fetch, git_auth, logs, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,16 +156,21 @@ impl<R: Runner> System<R> {
             HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
             HelperRequest::RunBuild { spec } => build::run(self, spec).await,
             HelperRequest::FetchGit { spec } => fetch::run(self, spec).await,
-        };
-        match outcome {
-            Ok(()) => HelperResponse::Done,
-            Err(failure) => {
-                warn!(reason = ?failure.reason, detail = %failure.detail, "a request failed");
-                HelperResponse::Failed {
-                    reason: failure.reason,
-                }
+            HelperRequest::ReadLogs { app, after, max } => {
+                return logs::read(self, app, after.as_ref(), *max)
+                    .await
+                    .unwrap_or_else(|failure| failed(&failure));
             }
-        }
+        };
+        outcome.map_or_else(|failure| failed(&failure), |()| HelperResponse::Done)
+    }
+}
+
+/// The answer to a request that was not carried out.
+fn failed(failure: &Failure) -> HelperResponse {
+    warn!(reason = ?failure.reason, detail = %failure.detail, "a request failed");
+    HelperResponse::Failed {
+        reason: failure.reason,
     }
 }
 
