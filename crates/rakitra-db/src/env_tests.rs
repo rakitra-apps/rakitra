@@ -996,6 +996,92 @@ async fn env_values_refuses_a_stored_name_that_does_not_decode() {
 }
 
 #[tokio::test]
+async fn env_values_refuses_an_app_over_the_limit_from_before_0013() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    let big = secret(&"a".repeat(65_536));
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("A"), &big)
+        .await
+        .unwrap();
+    // As 0004 alone allowed: 17 values of 64 KiB, copied from A.
+    tamper(
+        &f.db,
+        "DROP TRIGGER env_vars_total_on_insert; \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 16) \
+         INSERT INTO env_vars SELECT app_id, 'B' || i, key_id, value, created_at, updated_at \
+         FROM env_vars, n WHERE name = 'A'"
+            .to_owned(),
+    )
+    .await;
+
+    let over = f.db.env_values(&ring, f.app.id).await;
+    tamper(&f.db, "DELETE FROM env_vars WHERE name <> 'A'".to_owned()).await;
+    let under = f.db.env_values(&ring, f.app.id).await.unwrap();
+
+    assert!(
+        matches!(
+            over,
+            Err(DbError::TooLarge {
+                max: MAX_ENV_BYTES_PER_APP,
+                ..
+            })
+        ),
+        "{over:?}"
+    );
+    assert_eq!(under.len(), 1);
+    assert_eq!(under[0].1.expose_secret().len(), 65_536);
+}
+
+#[tokio::test]
+async fn rows_that_count_below_zero_take_no_room() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("A"), &secret("v"))
+        .await
+        .unwrap();
+    tamper(
+        &f.db,
+        "PRAGMA ignore_check_constraints = ON; DROP TRIGGER env_vars_total_on_update; \
+         UPDATE env_vars SET value = x'01' WHERE name = 'A'"
+            .to_owned(),
+    )
+    .await;
+
+    let set =
+        f.db.set_env_var(&owner(), &ring, f.app.id, &name("B"), &secret("v"))
+            .await;
+
+    assert!(set.is_ok(), "{set:?}");
+}
+
+#[tokio::test]
+async fn a_full_app_answers_full_before_too_large() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    let big = secret(&"a".repeat(65_536));
+    // 256 vars, 15 of them of 64 KiB: about 984 KiB in all.
+    for n in 0..MAX_ENV_VARS_PER_APP {
+        let value = if n < 15 { big.clone() } else { secret("") };
+        f.db.set_env_var(
+            &owner(),
+            &ring,
+            f.app.id,
+            &name(&format!("V{n:03}")),
+            &value,
+        )
+        .await
+        .unwrap();
+    }
+
+    // A new name of 64 KiB would be both one too many and too large.
+    let new =
+        f.db.set_env_var(&owner(), &ring, f.app.id, &name("NEW"), &big)
+            .await;
+
+    assert!(matches!(new, Err(DbError::Full { .. })), "{new:?}");
+}
+
+#[tokio::test]
 async fn deleting_removes_the_value_and_is_audited_and_frees_the_app() {
     let f = fixture().await;
     let ring = ring(&[1]);

@@ -30,8 +30,8 @@ pub(crate) fn render(vars: &[(EnvVarName, SecretString)]) -> Result<Zeroizing<Ve
             bail!("the value of {name} holds a NUL");
         }
         let escapes = value.iter().filter(|byte| ESCAPED.contains(byte)).count();
-        // `NAME="` and `"\n` around the value. The sums cannot overflow:
-        // the database holds an app to 1 MiB of env vars.
+        // `NAME="` and `"\n` around the value. The database hands out at
+        // most 1 MiB of env vars, so the sums stay far from overflowing.
         size = size
             .saturating_add(name.as_str().len())
             .saturating_add(value.len())

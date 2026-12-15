@@ -156,6 +156,11 @@ pub(crate) const ENV_VALUE: &str =
 pub(crate) const ENV_VALUES: &str =
     "SELECT name, key_id, value FROM env_vars WHERE app_id = ?1 ORDER BY name";
 
+// The bytes all of an app's env vars take, counted as ENV_TOTAL_OTHERS.
+pub(crate) const ENV_TOTAL: &str = "SELECT coalesce(sum(\
+     length(CAST(name AS BLOB)) + length(value) - 43), 0) \
+     FROM env_vars WHERE app_id = ?1";
+
 // The same limit as migration 0004's trigger.
 pub(crate) const APP_ENV_VARS_FULL: &str = "SELECT count(*) >= 256 FROM env_vars WHERE app_id = ?1";
 
@@ -768,6 +773,7 @@ pub(crate) const READS: &[&str] = &[
     ENV_VARS,
     ENV_VALUE,
     ENV_VALUES,
+    ENV_TOTAL,
     GIT_SOURCE,
     GIT_TOKEN,
     GIT_TOKEN_KEY_COUNTS,

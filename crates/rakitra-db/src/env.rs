@@ -218,7 +218,8 @@ fn refuse_too_large(
         .optional()?;
     let others: i64 = tx.query_row(sql::ENV_TOTAL_OTHERS, key, |row| row.get(0))?;
     let grows = old.is_none_or(|old| usize::try_from(old).map_or(true, |old| value_len > old));
-    let total = usize::try_from(others)
+    // Rows changed outside Rakitra may count below zero: none takes room.
+    let total = usize::try_from(others.max(0))
         .unwrap_or(usize::MAX)
         .saturating_add(env_bytes(name.as_str().len(), value_len));
     if grows && total > MAX_ENV_BYTES_PER_APP {
@@ -261,9 +262,9 @@ impl Database {
                 let app_key = app_id.to_string();
                 let app = find(tx, sql::APP, [&app_key], workload::app, "app")?;
                 let key = params![app_key, name.as_str()];
-                refuse_too_large(tx, &app_key, &name, value_len)?;
                 let row = params![app_key, name.as_str(), key_id.get(), sealed, now];
                 let created = if let Some(old) = one(tx, sql::ENV_VAR, key, env_var)? {
+                    refuse_too_large(tx, &app_key, &name, value_len)?;
                     tx.execute(sql::UPDATE_ENV_VAR, row)?;
                     old.created_at_unix_ms
                 } else {
@@ -273,6 +274,7 @@ impl Database {
                         max: MAX_ENV_VARS_PER_APP,
                     };
                     refuse_if(tx, sql::APP_ENV_VARS_FULL, [&app_key], full)?;
+                    refuse_too_large(tx, &app_key, &name, value_len)?;
                     tx.execute(sql::INSERT_ENV_VAR, row)?;
                     now
                 };
@@ -319,11 +321,14 @@ impl Database {
     /// Every env var of an app with its value, opened with `keyring`, by
     /// name: what `rakitrad` writes to the app's env file when it starts
     /// an instance. Not audited, as [`Database::env_var`]. All values are
-    /// read in one snapshot; [`MAX_ENV_BYTES_PER_APP`] bounds them.
+    /// read in one snapshot.
     ///
     /// # Errors
     ///
-    /// The errors of [`Database::env_var`], for any one of the values.
+    /// [`DbError::TooLarge`] when the app's env vars take more than
+    /// [`MAX_ENV_BYTES_PER_APP`], as rows stored before migration 0013 may:
+    /// none is read then. The errors of [`Database::env_var`], for any one
+    /// of the values.
     pub async fn env_values(
         &self,
         keyring: &Keyring,
@@ -335,6 +340,15 @@ impl Database {
                 // Only reads; dropping it ends it.
                 let snapshot = conn.unchecked_transaction()?;
                 find(&snapshot, sql::APP, [&app_key], workload::app, "app")?;
+                let total: i64 =
+                    snapshot.query_row(sql::ENV_TOTAL, [&app_key], |row| row.get(0))?;
+                if usize::try_from(total).is_ok_and(|total| total > MAX_ENV_BYTES_PER_APP) {
+                    return Err(DbError::TooLarge {
+                        what: "app",
+                        of: "env vars",
+                        max: MAX_ENV_BYTES_PER_APP,
+                    });
+                }
                 rows(
                     &snapshot,
                     sql::ENV_VALUES,

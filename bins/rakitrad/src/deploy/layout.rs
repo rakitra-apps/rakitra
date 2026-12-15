@@ -322,8 +322,18 @@ impl Layout {
     /// short left: what is staged is installed before a deployment goes
     /// on, so none is needed once `rakitrad` starts again.
     pub(crate) fn clear_env_staging(&self) -> Result<()> {
-        for name in names(&self.env_staging)? {
-            let path = self.env_staging.join(name);
+        let entries = match fs::read_dir(&self.env_staging) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("listing {}", self.env_staging.display()));
+            }
+        };
+        // Every name, text or not: nothing else belongs here.
+        for entry in entries {
+            let entry = entry.with_context(|| format!("listing {}", self.env_staging.display()))?;
+            let path = entry.path();
             match fs::remove_file(&path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -905,6 +915,8 @@ mod tests {
         layout.clear_env_staging().unwrap();
         layout.stage_env(&web(), b"A=\"1\"\n").unwrap();
         fs::write(layout.env_staging.join(".web.env.7.tmp"), "A=").unwrap();
+        let not_text: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"web\xff.env");
+        fs::write(layout.env_staging.join(not_text), "A=").unwrap();
         let target = dir.path().join("target");
         fs::write(&target, "kept").unwrap();
         std::os::unix::fs::symlink(&target, layout.env_staging.join("shop.env")).unwrap();
@@ -917,5 +929,13 @@ mod tests {
         fs::create_dir(layout.env_staging.join("web.env")).unwrap();
         let error = layout.clear_env_staging().unwrap_err();
         assert!(format!("{error:#}").contains("removing"), "{error:#}");
+
+        fs::write(dir.path().join("blocked"), "").unwrap();
+        let blocked = Layout {
+            env_staging: dir.path().join("blocked"),
+            ..layout
+        };
+        let error = blocked.clear_env_staging().unwrap_err();
+        assert!(format!("{error:#}").contains("listing"), "{error:#}");
     }
 }
