@@ -103,7 +103,11 @@ impl Drop for Quiet<'_> {
 /// byte at a time, and `Ctrl-C` arrives as a byte.
 #[must_use]
 pub fn quiet_modes(modes: LocalModes) -> LocalModes {
-    modes.difference(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG | LocalModes::IEXTEN)
+    modes
+        .difference(LocalModes::ECHO)
+        .difference(LocalModes::ICANON)
+        .difference(LocalModes::ISIG)
+        .difference(LocalModes::IEXTEN)
 }
 
 /// Reads one line from `input`, with its end (`\n` or `\r\n`) removed.

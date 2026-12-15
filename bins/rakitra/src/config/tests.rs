@@ -234,7 +234,8 @@ fn the_current_user_owns_what_it_creates() {
 #[test]
 fn a_file_over_the_cap_is_refused() {
     let (_dir, path) = place();
-    let mut largest = vec![b' '; MAX_CONFIG];
+    // 64 KiB, as ADR 0016 says.
+    let mut largest = vec![b' '; 64 * 1024];
     largest[..2].copy_from_slice(b"{}");
     put(&path, &largest, 0o600);
     load(&path).unwrap();
@@ -245,7 +246,7 @@ fn a_file_over_the_cap_is_refused() {
 
     assert_eq!(
         error,
-        format!("{} is larger than {MAX_CONFIG} bytes", path.display())
+        format!("{} is larger than 65536 bytes", path.display())
     );
 }
 

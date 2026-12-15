@@ -82,10 +82,11 @@ fn a_hidden_answer_ends_at_enter_or_the_end_of_input() {
 
 #[test]
 fn control_keys_edit_or_stop_a_hidden_answer() {
-    let cases: [(&[u8], Answer); 10] = [
+    let cases: [(&[u8], Answer); 11] = [
         (b"\x03", Answer::Interrupted),
         (b"pw\x03\r", Answer::Interrupted),
         (b"\x04", Answer::End),
+        (b"\x04pw\r", Answer::End),
         (b"p\x04w\r", line("pw")),
         (b"pwx\x7f\r", line("pw")),
         (b"pwx\x08\r", line("pw")),
@@ -112,6 +113,10 @@ fn a_hidden_answer_is_capped_and_must_be_utf8() {
         hidden(format!("{longest}\x7fb\r").as_bytes()).unwrap(),
         line(&format!("{}b", "a".repeat(MAX_ANSWER - 1)))
     );
+    // Reading stops at the first byte past the cap.
+    let mut endless = Cursor::new(format!("{longest}bcd\r").into_bytes());
+    assert!(read_hidden(&mut endless).is_err());
+    assert_eq!(endless.position(), u64::try_from(MAX_ANSWER + 1).unwrap());
     for bytes in [format!("{longest}b").into_bytes(), b"\xff\r".to_vec()] {
         let error = hidden(&bytes).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -194,4 +199,108 @@ fn a_label_that_cannot_be_shown_is_an_error() {
     let error = terminal.ask("Username: ", false).unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+}
+
+/// A new pseudo-terminal's master side. On Linux its termios calls act on
+/// the pair, so the terminal's modes can be set and read through it.
+fn pty() -> File {
+    File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/ptmx")
+        .unwrap()
+}
+
+/// The modes that matter here: local modes, VMIN and VTIME.
+fn modes(tty: &File) -> (LocalModes, u8, u8) {
+    let now = termios::tcgetattr(tty).unwrap();
+    (
+        now.local_modes,
+        now.special_codes[SpecialCodeIndex::VMIN],
+        now.special_codes[SpecialCodeIndex::VTIME],
+    )
+}
+
+#[test]
+fn a_quiet_terminal_is_restored_when_dropped() {
+    let tty = pty();
+    let before = modes(&tty);
+    assert!(
+        before
+            .0
+            .contains(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG)
+    );
+
+    let quiet = Quiet::new(tty.as_fd()).unwrap();
+    assert_eq!(modes(&tty), (quiet_modes(before.0), 1, 0));
+    drop(quiet);
+
+    assert_eq!(modes(&tty), before);
+}
+
+/// Input that records the terminal's modes at each read.
+struct Watched {
+    bytes: Cursor<Vec<u8>>,
+    tty: File,
+    seen: Vec<(LocalModes, u8, u8)>,
+}
+
+impl Read for Watched {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.seen.push(modes(&self.tty));
+        self.bytes.read(buf)
+    }
+}
+
+impl BufRead for Watched {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.seen.push(modes(&self.tty));
+        self.bytes.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.bytes.consume(amount);
+    }
+}
+
+#[test]
+fn a_hidden_question_is_read_quietly_and_the_terminal_restored() {
+    for (typed, answer) in [(&b"pw\r"[..], line("pw")), (b"p\x03", Answer::Interrupted)] {
+        let tty = pty();
+        let before = modes(&tty);
+        let input = Watched {
+            bytes: Cursor::new(typed.to_vec()),
+            tty: tty.try_clone().unwrap(),
+            seen: Vec::new(),
+        };
+        let mut terminal = Terminal::new(input, tty, Vec::new());
+
+        assert_eq!(terminal.ask("Password: ", true).unwrap(), answer);
+
+        let quiet = (quiet_modes(before.0), 1, 0);
+        assert_ne!(terminal.input.seen.len(), 0);
+        assert!(
+            terminal.input.seen.iter().all(|seen| *seen == quiet),
+            "{typed:?}"
+        );
+        assert_eq!(modes(&terminal.tty), before);
+        assert_eq!(terminal.output, b"Password: \n");
+    }
+}
+
+#[test]
+fn a_visible_question_leaves_the_terminal_as_it_is() {
+    let tty = pty();
+    let before = modes(&tty);
+    let input = Watched {
+        bytes: Cursor::new(b"ana\n".to_vec()),
+        tty: tty.try_clone().unwrap(),
+        seen: Vec::new(),
+    };
+    let mut terminal = Terminal::new(input, tty, Vec::new());
+
+    assert_eq!(terminal.ask("Username: ", false).unwrap(), line("ana"));
+
+    assert!(terminal.input.seen.iter().all(|seen| *seen == before));
+    assert_eq!(terminal.output, b"Username: ");
 }

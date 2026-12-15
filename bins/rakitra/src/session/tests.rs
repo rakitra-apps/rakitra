@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
@@ -71,7 +71,10 @@ impl Script {
                 let mut length = 0;
                 loop {
                     let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
+                    if reader.read_line(&mut line).unwrap() == 0 {
+                        // The knock of `seen`: nothing more is coming.
+                        return seen;
+                    }
                     if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         length = value.trim().parse().unwrap();
                     }
@@ -128,7 +131,12 @@ impl Script {
         config::save(self.config(), &kept).unwrap();
     }
 
+    /// What was sent. A run that made fewer requests than there are
+    /// replies is let go with an empty connection, rather than waited for.
     fn seen(self) -> Vec<Seen> {
+        if !self.thread.is_finished() {
+            let _ = UnixStream::connect(&self.context.socket);
+        }
         self.thread.join().unwrap()
     }
 }
