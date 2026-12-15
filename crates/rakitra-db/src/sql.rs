@@ -265,9 +265,11 @@ pub(crate) const INSERT_WEBHOOK_DELIVERY: &str = "INSERT INTO webhook_deliveries
      ON CONFLICT DO NOTHING";
 
 // The oldest Git deployment of an app that still waits, if one does.
-pub(crate) const QUEUED_GIT_DEPLOYMENT: &str = "SELECT id FROM deployments \
-     WHERE app_id = ?1 AND state = 'queued' AND kind = 'git' \
-     ORDER BY created_at, id LIMIT 1";
+// The app's last queued deployment, in the worker's order, if it is a
+// Git one: only then does it run after everything else waiting.
+pub(crate) const LAST_QUEUED_GIT_DEPLOYMENT: &str = "SELECT id FROM ( \
+     SELECT id, kind FROM deployments WHERE app_id = ?1 AND state = 'queued' \
+     ORDER BY id DESC LIMIT 1) WHERE kind = 'git'";
 
 // Deliveries received before ?1, at most ?2 of them.
 pub(crate) const PURGE_WEBHOOK_DELIVERIES: &str = "DELETE FROM webhook_deliveries \
@@ -695,7 +697,7 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_GIT_WEBHOOK,
     REKEY_GIT_WEBHOOK,
     INSERT_WEBHOOK_DELIVERY,
-    QUEUED_GIT_DEPLOYMENT,
+    LAST_QUEUED_GIT_DEPLOYMENT,
     PURGE_WEBHOOK_DELIVERIES,
     DELETE_APP_WEBHOOK_DELIVERIES,
     REKEY_ENV_VAR,

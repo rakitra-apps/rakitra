@@ -14,7 +14,7 @@ Batasan:
 
 - Request webhook datang dari internet (setelah proxy M5) tanpa sesi. Satu-satunya bukti asalnya adalah secret bersama. Pembandingnya harus waktu-konstan, dan jawaban untuk app yang tidak ada, app tanpa webhook, dan signature salah tidak boleh bisa dibedakan.
 - GitHub dan GitLab mengirim ulang pengiriman yang sama (otomatis atau dari tombol "redeliver"). Pengiriman ulang tidak boleh mengantrekan deploy kedua.
-- Antrean deploy dibatasi 10 per instance. Rentetan push tidak boleh memenuhinya.
+- Antrean deploy dibatasi 10 per app. Rentetan push tidak boleh memenuhinya.
 - Secret harus bisa dibaca lagi untuk memverifikasi, jadi tidak bisa di-hash seperti token API.
 - Tanpa dependensi baru: `hmac`, `sha2`, dan `ctutils` sudah dipakai `rakitra-auth`.
 
@@ -37,7 +37,7 @@ Batasan:
 
 ### D. Rentetan push
 
-1. **Gabungkan ke deploy Git yang masih antre.** Deploy mengambil kepala branch saat fetch, jadi satu deploy antre sudah mencakup semua push sebelum ia mulai.
+1. **Gabungkan ke deploy Git yang masih antre**, asal deploy itu yang terakhir di antrean app. Deploy mengambil kepala branch saat fetch, jadi satu deploy antre sudah mencakup semua push sebelum ia mulai. Deploy Git yang diikuti rollback atau upload di antrean tidak menerima push, karena push itu akan dibatalkan oleh deploy sesudahnya.
 2. **Satu deploy per push.** Antrean cepat penuh dan deploy di tengahnya sia-sia.
 
 ## Keputusan
@@ -49,7 +49,7 @@ Dipilih A1, B1, C1, D1.
 - Secret berupa 32 byte acak. Bentuk teksnya `rkh1_` diikuti 64 hex huruf kecil (69 karakter), dan teks inilah yang ditempel ke host: kunci HMAC untuk GitHub, token untuk GitLab.
 - Disimpan tersegel dengan key `rakitra webhook v1`, terikat ke app ([ADR 0008, amandemen 3.6a](0008-secret-encryption.md#amandemen-36a)). Satu sumber Git punya paling banyak satu webhook. Secret yang sama berlaku untuk kedua host.
 - `POST /v1/apps/{id}/git/webhook` membuat atau mengganti secret dan menampilkannya sekali (`201`). `DELETE` menghapusnya (`204`). Izinnya sama dengan token Git. Detail sumber Git hanya menyebut apakah webhook ada.
-- Mengganti URL sumber Git tidak menghapus webhook: secret-nya milik Rakitra, bukan milik host, dan tidak pernah dikirim ke URL itu. Menghapus sumber Git atau app ikut menghapus webhook dan id pengirimannya.
+- Mengganti origin sumber Git menghapus webhook di transaksi yang sama (audit `git_source.webhook_delete`), seperti token Git: host lama masih memegang secret-nya dan tidak boleh lagi bisa memicu deploy repo baru. Mengganti branch atau path di origin yang sama tidak mengubahnya. Menghapus sumber Git atau app ikut menghapus webhook dan id pengirimannya.
 
 ### Endpoint penerima
 
@@ -64,7 +64,7 @@ Dipilih A1, B1, C1, D1.
 4. Id pengiriman: `X-GitHub-Delivery` untuk GitHub; `Idempotency-Key`, atau `X-Gitlab-Event-UUID` bila yang pertama tidak ada, untuk GitLab. Bentuknya 1–64 karakter alfanumerik ASCII dan `-`. Tanpa id yang sah, jawabannya `400`.
 5. Push dicatat dalam satu transaksi:
    - id yang sudah tercatat: tidak ada yang berubah dan tidak ada entri audit, jawaban `202`;
-   - ada deploy Git yang masih antre: id dicatat dan push digabung ke deploy antre tertua (audit `deployment.coalesce`), jawaban `202`;
+   - deploy terakhir di antrean app adalah deploy Git: id dicatat dan push digabung ke deploy itu (audit `deployment.coalesce`), jawaban `202`;
    - selain itu: deploy Git baru diantrekan (audit `deployment.create`), jawaban `202`;
    - antrean penuh: tidak ada yang dicatat, termasuk id-nya, jawaban `503`, sehingga pengiriman ulang dari host bisa berhasil.
 
@@ -79,5 +79,5 @@ Id pengiriman yang lebih tua dari 7 hari dihapus berkala oleh `rakitrad`, per ba
 - Satu kelompok route tidak melewati autentikasi sesi [ADR 0009](0009-api-authentication.md). Route ini hanya bisa mengantrekan deploy Git untuk app yang secret-nya cocok, dan tercatat di [authorization](../api/authorization.md).
 - Siapa pun yang tahu secret GitLab bisa memicu deploy. Deploy hanya mengambil repo dan branch yang tersimpan, jadi dampaknya terbatas pada deploy ulang. Secret yang bocor diganti dengan `POST` lagi.
 - Webhook baru bisa dicapai dari internet setelah proxy M5. Sampai itu, endpoint hanya ada di socket lokal.
-- Rotasi master key mencakup secret webhook (entri audit `git_source.webhook.rekey`).
+- Rotasi master key dan pemeriksaan key saat start mencakup secret webhook (entri audit `git_source.webhook.rekey`).
 - Tabel baru: `git_webhooks` dan `webhook_deliveries` (migrasi `0012`).

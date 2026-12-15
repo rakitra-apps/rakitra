@@ -139,11 +139,11 @@ impl Database {
             after.clone_from(last);
             let mut resealing = Vec::with_capacity(found.len());
             for (app, old) in found {
-                let resealed = app
+                let fresh = app
                     .parse::<AppId>()
                     .ok()
                     .and_then(|id| (kind.reseal)(keyring, id, &old));
-                let Some(new) = resealed else {
+                let Some(new) = fresh else {
                     unopened = unopened.saturating_add(1);
                     continue;
                 };

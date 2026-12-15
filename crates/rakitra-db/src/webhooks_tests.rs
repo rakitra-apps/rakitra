@@ -1,6 +1,6 @@
 //! Each Git source's webhook (migration 0012, ADR 0014): set sealed,
-//! replaced, read for a delivery, deleted, kept across origins, gone with
-//! its source and its app, pushes recorded once and queued or coalesced,
+//! replaced, read for a delivery, deleted, dropped when the origin moves,
+//! gone with its source and its app, pushes recorded once and queued or coalesced,
 //! deliveries purged after 7 days, rotated, and held to the schema's rules.
 
 use std::path::PathBuf;
@@ -322,9 +322,31 @@ async fn a_secret_that_does_not_open_fails_the_read() {
 // --- Origins, sources and apps ------------------------------------------------
 
 #[tokio::test]
-async fn the_webhook_stays_when_the_source_moves() {
+async fn the_webhook_stays_on_its_origin_and_goes_when_the_origin_moves() {
     let f = hooked().await;
+    let before = events(&f.db).await.len();
 
+    // Another branch and path on the same server keeps it.
+    let stayed =
+        f.db.set_git_source(
+            &owner(),
+            f.app.id,
+            &url("https://git.example.com:443/shop/other.git"),
+            &branch("release"),
+        )
+        .await
+        .unwrap();
+
+    assert!(stayed.has_webhook);
+    let (found, opened) =
+        f.db.git_webhook(&ring(&[1]), f.app.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(found, branch("release"));
+    assert_eq!(opened.expose_secret(), &[7; 32]);
+
+    // The old host still holds the secret: another server does not get it.
     let moved =
         f.db.set_git_source(
             &owner(),
@@ -335,23 +357,50 @@ async fn the_webhook_stays_when_the_source_moves() {
         .await
         .unwrap();
 
-    assert!(moved.has_webhook);
-    let (found, opened) =
+    assert!(!moved.has_webhook);
+    assert!(
         f.db.git_webhook(&ring(&[1]), f.app.id)
             .await
             .unwrap()
-            .unwrap();
-    assert_eq!(found, branch("release"));
-    assert_eq!(opened.expose_secret(), &[7; 32]);
+            .is_none()
+    );
+    let after = events(&f.db).await.split_off(before);
+    assert_eq!(
+        after
+            .iter()
+            .map(|event| event.action.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "git_source.set",
+            "git_source.webhook_delete",
+            "git_source.set"
+        ]
+    );
+    assert_eq!(
+        after[1].target.as_deref(),
+        Some(format!("web ({})", f.app.id).as_str())
+    );
+
+    // Moving again with no webhook writes no delete.
+    f.db.set_git_source(&owner(), f.app.id, &url(SOURCE), &branch("main"))
+        .await
+        .unwrap();
+    assert_eq!(events(&f.db).await.len(), before.saturating_add(4));
 }
 
 #[tokio::test]
 async fn the_webhook_goes_with_its_source_and_with_its_app() {
     let f = hooked().await;
 
+    push(&f, WebhookProvider::Github, "d0").await.unwrap();
+
     f.db.delete_git_source(&owner(), f.app.id).await.unwrap();
 
     assert_eq!(count(&f.db, "SELECT count(*) FROM git_webhooks").await, 0);
+    assert_eq!(
+        count(&f.db, "SELECT count(*) FROM webhook_deliveries").await,
+        0
+    );
 
     f.db.set_git_source(&owner(), f.app.id, &url(SOURCE), &branch("main"))
         .await
@@ -484,7 +533,7 @@ async fn a_push_while_a_git_deployment_waits_joins_it() {
 }
 
 #[tokio::test]
-async fn a_push_joins_a_waiting_git_deployment_and_not_another_kind() {
+async fn a_push_joins_only_a_git_deployment_that_waits_last() {
     let f = hooked().await;
     let upload =
         f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
@@ -497,13 +546,56 @@ async fn a_push_joins_a_waiting_git_deployment_and_not_another_kind() {
         panic!("{pushed:?}");
     };
     assert_ne!(git.id, upload.id);
-    // A second Git deployment asked by hand: the oldest takes the push.
-    f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Git, None)
-        .await
-        .unwrap();
+    // A second Git deployment asked by hand: the last one takes the push.
+    let by_hand =
+        f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Git, None)
+            .await
+            .unwrap();
     assert_eq!(
         push(&f, WebhookProvider::Github, "b").await.unwrap(),
-        WebhookPush::Coalesced(git.id)
+        WebhookPush::Coalesced(by_hand.id)
+    );
+    // An upload after it would undo the push if the push ran first.
+    f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
+        .await
+        .unwrap();
+    let after_upload = push(&f, WebhookProvider::Github, "c").await.unwrap();
+    let WebhookPush::Queued(last) = after_upload else {
+        panic!("{after_upload:?}");
+    };
+    assert_eq!(
+        push(&f, WebhookProvider::Github, "d").await.unwrap(),
+        WebhookPush::Coalesced(last.id)
+    );
+}
+
+#[tokio::test]
+async fn a_push_refuses_an_actor_in_sudo_mode() {
+    let f = hooked().await;
+    let before = events(&f.db).await.len();
+    let sudo = github().in_sudo(crate::Keep {
+        session: rakitra_core::SessionId::generate(),
+        clock: std::sync::Arc::new(|| 0),
+    });
+
+    let refused =
+        f.db.record_webhook_push(&sudo, f.app.id, WebhookProvider::Github, &delivery("a"))
+            .await;
+
+    assert!(
+        matches!(
+            refused,
+            Err(DbError::Invalid {
+                what: "actor",
+                rule: "a webhook acts without a session"
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(events(&f.db).await.len(), before);
+    assert_eq!(
+        count(&f.db, "SELECT count(*) FROM webhook_deliveries").await,
+        0
     );
 }
 

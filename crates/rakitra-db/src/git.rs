@@ -155,12 +155,18 @@ impl Database {
                 if same {
                     let token = one(tx, sql::GIT_TOKEN, [&key], git_token)?;
                     token_username = token.map(|(username, _)| username);
-                } else if tx.execute(sql::DELETE_GIT_TOKEN, [&key])? != 0 {
-                    audit(tx, &actor, "git_source.token_delete", &target, now)?;
+                } else {
+                    // A new origin gets neither the old host's token nor
+                    // its webhook, whose secret that host still holds.
+                    if tx.execute(sql::DELETE_GIT_TOKEN, [&key])? != 0 {
+                        audit(tx, &actor, "git_source.token_delete", &target, now)?;
+                    }
+                    if tx.execute(sql::DELETE_GIT_WEBHOOK, [&key])? != 0 {
+                        audit(tx, &actor, "git_source.webhook_delete", &target, now)?;
+                    }
                 }
                 let row = params![key, url.as_str(), branch.as_str(), now];
                 let created: i64 = tx.query_row(sql::SET_GIT_SOURCE, row, |row| row.get(0))?;
-                // The webhook's secret is Rakitra's: it stays for any origin.
                 let has_webhook: bool =
                     tx.query_row(sql::GIT_WEBHOOK_EXISTS, [&key], |row| row.get(0))?;
                 let set = GitSource {
@@ -207,9 +213,11 @@ impl Database {
             change(conn, &actor, "git_source.delete", now, |tx| {
                 let key = app_id.to_string();
                 let app = find(tx, sql::APP, [&key], workload::app, "app")?;
-                // Its token and its webhook go with it.
+                // Its token, its webhook and the webhook's deliveries go
+                // with it.
                 tx.execute(sql::DELETE_GIT_TOKEN, [&key])?;
                 tx.execute(sql::DELETE_GIT_WEBHOOK, [&key])?;
+                tx.execute(sql::DELETE_APP_WEBHOOK_DELIVERIES, [&key])?;
                 if tx.execute(sql::DELETE_GIT_SOURCE, [&key])? == 0 {
                     return Err(DbError::NotFound { what: "git source" });
                 }

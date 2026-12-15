@@ -165,16 +165,19 @@ impl Database {
     }
 
     /// Records a push `delivery` from `provider` to an app's webhook and,
-    /// unless it was taken before, has a Git deployment do it: the one
-    /// that already waits, or a new one with a `deployment.create` event
-    /// of `actor`. A push taken by a waiting deployment writes a
-    /// `deployment.coalesce` event naming it.
+    /// unless it was taken before, has a Git deployment do it: the last
+    /// deployment waiting, when it is a Git one, or a new one with a
+    /// `deployment.create` event of `actor`. A push taken by a waiting
+    /// deployment writes a `deployment.coalesce` event naming it. A Git
+    /// deployment with a rollback or upload queued after it never takes a
+    /// push, which would then run before them and be undone.
     ///
-    /// `actor` is the webhook's (`webhook` from `github` or `gitlab`),
-    /// never one in sudo mode.
+    /// `actor` is the webhook's (`webhook` from `github` or `gitlab`):
+    /// one in sudo mode is refused, as nothing here checks its session.
     ///
     /// # Errors
     ///
+    /// [`DbError::Invalid`] for an actor in sudo mode;
     /// [`DbError::NotFound`] for an unknown app, or one without a Git
     /// source (`"git source"`) or webhook (`"git webhook"`), which may
     /// have gone since the delivery was checked; [`DbError::Full`] when
@@ -187,6 +190,12 @@ impl Database {
         provider: WebhookProvider,
         delivery: &WebhookDelivery,
     ) -> Result<WebhookPush, DbError> {
+        if actor.sudo.is_some() {
+            return Err(DbError::Invalid {
+                what: "actor",
+                rule: "a webhook acts without a session",
+            });
+        }
         let (actor, delivery) = (actor.clone(), delivery.clone());
         let queued = Deployment {
             id: DeploymentId::generate(),
@@ -219,7 +228,7 @@ impl Database {
             }
             let waiting = one(
                 &tx,
-                sql::QUEUED_GIT_DEPLOYMENT,
+                sql::LAST_QUEUED_GIT_DEPLOYMENT,
                 [&app],
                 |(id,): (String,)| parse::<DeploymentId>(&id, "deployment id"),
             )?;
