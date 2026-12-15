@@ -1341,7 +1341,7 @@
             }
           },
           "409": {
-            "description": "too_many_env_vars",
+            "description": "too_many_env_vars or env_too_large",
             "content": {
               "application/json": {
                 "schema": {
@@ -4884,6 +4884,7 @@
           "in_use",
           "domain_taken",
           "too_many_env_vars",
+          "env_too_large",
           "deploy_queue_full",
           "no_git_source",
           "git_source_changed",
