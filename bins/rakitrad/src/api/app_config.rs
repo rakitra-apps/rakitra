@@ -339,6 +339,7 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::GitSourceChanged => ErrorCode::GitSourceChanged,
         ConfigError::DomainTaken => ErrorCode::DomainTaken,
         ConfigError::TooManyEnvVars => ErrorCode::TooManyEnvVars,
+        ConfigError::EnvTooLarge => ErrorCode::EnvTooLarge,
         ConfigError::SudoEnded => ErrorCode::ReauthRequired,
         ConfigError::Internal(cause) => {
             error!(
@@ -393,7 +394,7 @@ mod tests {
         APP_GIT_WEBHOOK_PATH, DOMAIN_PATH,
     };
     use rakitra_core::{AppId, DomainId};
-    use rakitra_db::{Actor, MAX_ENV_VARS_PER_APP, NewApp};
+    use rakitra_db::{Actor, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, NewApp, env_bytes};
     use serde_json::json;
 
     use super::super::session::tests::{
@@ -1179,6 +1180,37 @@ mod tests {
             "{refused:?}"
         );
         assert!(stored.is_ok(), "{stored:?}");
+    }
+
+    #[tokio::test]
+    async fn an_app_holds_at_most_1_mib_of_env_vars() {
+        let f = fixture().await;
+        let (web, _) = apps(&f).await;
+        let actor = Actor::new("owner", "socket").unwrap();
+        let app: AppId = web.parse().unwrap();
+        // 16 values that, with 3-byte names, take exactly 1 MiB.
+        let len = MAX_ENV_BYTES_PER_APP / 16 - env_bytes(3, 0);
+        for n in 0..16 {
+            f.app
+                .database
+                .set_env_var(
+                    &actor,
+                    &f.app.keyring,
+                    app,
+                    &format!("V{n:02}").parse().unwrap(),
+                    &SecretString::from("v".repeat(len)),
+                )
+                .await
+                .unwrap();
+        }
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+
+        let one_more = set(&f, &auth, &var(&web, "X"), "").await;
+        let shrunk = set(&f, &auth, &var(&web, "V00"), "w").await;
+
+        assert_error(&one_more, ErrorCode::EnvTooLarge);
+        assert_eq!(shrunk.status, 200, "{shrunk:?}");
     }
 
     #[test]

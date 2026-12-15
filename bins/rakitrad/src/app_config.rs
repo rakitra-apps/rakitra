@@ -44,6 +44,8 @@ pub enum ConfigError {
     DomainTaken,
     /// The app has as many env vars as it may.
     TooManyEnvVars,
+    /// The app's env vars would take more than 1 MiB.
+    EnvTooLarge,
     /// Sudo mode ended before the change was written.
     SudoEnded,
     /// The database or the keys failed.
@@ -63,6 +65,7 @@ impl std::fmt::Display for ConfigError {
             Self::GitSourceChanged => "the Git source now points to another server",
             Self::DomainTaken => "another app has the domain",
             Self::TooManyEnvVars => "the app has as many env vars as it may",
+            Self::EnvTooLarge => "the app's env vars would take more than 1 MiB",
             Self::SudoEnded => "sudo mode ended before the change was written",
             Self::Internal(_) => "the database or the keys failed",
         })
@@ -84,6 +87,7 @@ impl From<DbError> for ConfigError {
             DbError::NotFound { .. } => Self::NotFound,
             DbError::Duplicate { .. } => Self::DomainTaken,
             DbError::Full { .. } => Self::TooManyEnvVars,
+            DbError::TooLarge { .. } => Self::EnvTooLarge,
             DbError::SudoEnded => Self::SudoEnded,
             DbError::GitOriginChanged => Self::GitSourceChanged,
             other => Self::Internal(other.into()),
@@ -183,8 +187,8 @@ pub async fn env_vars(
 /// [`ConfigError::EnvNameInvalid`], [`ConfigError::EnvValueInvalid`] for
 /// a value with NUL or over [`MAX_ENV_VALUE_LEN`] bytes,
 /// [`ConfigError::NotFound`] for an unknown app,
-/// [`ConfigError::TooManyEnvVars`], and [`ConfigError::Internal`] when the
-/// database or the keys fail.
+/// [`ConfigError::TooManyEnvVars`], [`ConfigError::EnvTooLarge`], and
+/// [`ConfigError::Internal`] when the database or the keys fail.
 pub async fn set_env_var(
     database: &Database,
     keyring: &Keyring,
@@ -422,6 +426,10 @@ mod tests {
                 "the app has as many env vars as it may",
             ),
             (
+                ConfigError::EnvTooLarge,
+                "the app's env vars would take more than 1 MiB",
+            ),
+            (
                 ConfigError::SudoEnded,
                 "sudo mode ended before the change was written",
             ),
@@ -448,6 +456,11 @@ mod tests {
                 of: "env vars",
                 max: 256,
             },
+            DbError::TooLarge {
+                what: "app",
+                of: "env vars",
+                max: 1 << 20,
+            },
             DbError::SudoEnded,
             DbError::GitOriginChanged,
             DbError::Corrupt {
@@ -462,6 +475,7 @@ mod tests {
                 ConfigError::NotFound,
                 ConfigError::DomainTaken,
                 ConfigError::TooManyEnvVars,
+                ConfigError::EnvTooLarge,
                 ConfigError::SudoEnded,
                 ConfigError::GitSourceChanged,
                 ConfigError::Internal(_),

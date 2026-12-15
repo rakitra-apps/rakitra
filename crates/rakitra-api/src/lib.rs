@@ -502,6 +502,8 @@ pub enum ErrorCode {
     DomainTaken,
     /// The app already has as many env vars as it may (409).
     TooManyEnvVars,
+    /// The app's env vars would take more than 1 MiB (409).
+    EnvTooLarge,
     /// The app already has as many deployments waiting as it may (409).
     DeployQueueFull,
     /// A deployment from Git, or a token, for an app with no Git source
@@ -557,7 +559,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -576,6 +578,7 @@ impl ErrorCode {
         Self::InUse,
         Self::DomainTaken,
         Self::TooManyEnvVars,
+        Self::EnvTooLarge,
         Self::DeployQueueFull,
         Self::NoGitSource,
         Self::GitSourceChanged,
@@ -615,6 +618,7 @@ impl ErrorCode {
             | Self::InUse
             | Self::DomainTaken
             | Self::TooManyEnvVars
+            | Self::EnvTooLarge
             | Self::DeployQueueFull
             | Self::NoGitSource
             | Self::GitSourceChanged => 409,
@@ -661,6 +665,7 @@ impl ErrorCode {
             Self::InUse => "in_use",
             Self::DomainTaken => "domain_taken",
             Self::TooManyEnvVars => "too_many_env_vars",
+            Self::EnvTooLarge => "env_too_large",
             Self::DeployQueueFull => "deploy_queue_full",
             Self::NoGitSource => "no_git_source",
             Self::GitSourceChanged => "git_source_changed",
@@ -708,6 +713,9 @@ impl ErrorCode {
             Self::InUse => "something still belongs to it; delete that first",
             Self::DomainTaken => "an app already has that domain",
             Self::TooManyEnvVars => "an app holds at most 256 env vars",
+            Self::EnvTooLarge => {
+                "an app's env vars hold at most 1 MiB, counting each name, value and 2 bytes"
+            }
             Self::DeployQueueFull => "at most 10 deployments of an app may wait; try again later",
             Self::NoGitSource => "the app has no Git source; set one first",
             Self::GitSourceChanged => {
@@ -1505,7 +1513,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..21],
+            error_table()[..22],
             [
                 (
                     400,
@@ -1571,6 +1579,11 @@ mod tests {
                 ),
                 (
                     409,
+                    "env_too_large",
+                    "an app's env vars hold at most 1 MiB, counting each name, value and 2 bytes"
+                ),
+                (
+                    409,
                     "deploy_queue_full",
                     "at most 10 deployments of an app may wait; try again later"
                 ),
@@ -1591,7 +1604,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[21..],
+            error_table()[22..],
             [
                 (
                     413,

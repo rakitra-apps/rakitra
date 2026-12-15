@@ -29,6 +29,10 @@ pub(crate) struct FakeDriver {
     /// A deployment the next build puts back in the queue behind the
     /// deployer's back, as another process could.
     requeue_during_build: Mutex<Option<(Database, DeploymentId)>>,
+    /// Where env files are staged, to read as the helper would.
+    env_staging: std::path::PathBuf,
+    /// The env files installed, in turn.
+    installed_env: Mutex<Vec<String>>,
 }
 
 impl FakeDriver {
@@ -45,6 +49,10 @@ impl FakeDriver {
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
     }
+
+    fn installed_env(&self) -> Vec<String> {
+        self.installed_env.lock().unwrap().clone()
+    }
 }
 
 impl RuntimeDriver for FakeDriver {
@@ -53,7 +61,12 @@ impl RuntimeDriver for FakeDriver {
     }
 
     fn install_env(&self, app: &AppName) -> impl Future<Output = Result<(), RuntimeError>> + Send {
-        self.record("env", app.as_str())
+        let staged = self.env_staging.join(format!("{app}.env"));
+        let answer = self.record("env", app.as_str());
+        if let Ok(contents) = fs::read_to_string(staged) {
+            self.installed_env.lock().unwrap().push(contents);
+        }
+        answer
     }
 
     fn write_instance(
@@ -240,7 +253,10 @@ pub(crate) fn fake_engine(database: Database, root: &Path) -> Deployer {
     };
     fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
     fs::create_dir_all(&layout.units).unwrap();
-    let fake = Driver::Fake(FakeDriver::default());
+    let fake = Driver::Fake(FakeDriver {
+        env_staging: layout.env_staging.clone(),
+        ..FakeDriver::default()
+    });
     let mut deployer = Deployer::new(database, Arc::new(test_keyring(1)), fake, layout).unwrap();
     deployer.patience = Duration::from_millis(500);
     deployer.settle = Duration::from_millis(5);
@@ -371,7 +387,9 @@ async fn a_rollback_goes_live_and_replaces_the_old_instance() {
         f.current(),
         Some(Path::new(&format!("releases/{}", old.id)).to_path_buf())
     );
-    assert!(f.dir.path().join("staging/web.env").exists());
+    // The app had no env vars; what was staged went once installed.
+    assert_eq!(f.driver().installed_env(), [String::new()]);
+    assert!(!f.dir.path().join("staging/web.env").exists());
     let _ = newer;
 }
 
@@ -423,9 +441,104 @@ async fn a_helper_failure_fails_the_deployment_and_removes_its_instance() {
             .iter()
             .any(|c| c.starts_with("remove web 20001"));
         assert_eq!(removed, removes, "{call}");
+        // Whatever failed, no staged copy of the values is left.
+        assert!(!f.dir.path().join("staging/web.env").exists(), "{call}");
         // The release went live before, so it stays.
         assert!(f.db().release(release.id).await.unwrap().is_some());
     }
+}
+
+impl Fixture {
+    async fn set_env(&self, name: &str, value: &str) {
+        self.db()
+            .set_env_var(
+                &owner(),
+                &self.deployer.keyring,
+                self.app.id,
+                &name.parse().unwrap(),
+                &secrecy::SecretString::from(value),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_start_installs_the_env_vars_as_they_are_now() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.set_env("TOKEN", "a\"b$c\nd").await;
+    f.set_env("API_URL", "https://example.test").await;
+    let first = f.rollback(release.id).await;
+    f.deployer.drain().await;
+    // A change after a deployment reaches the next one, a rollback too.
+    f.set_env("TOKEN", "new").await;
+    let second = f.rollback(release.id).await;
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&first).await.state, DeploymentState::Live);
+    assert_eq!(f.stored(&second).await.state, DeploymentState::Live);
+    assert_eq!(
+        f.driver().installed_env(),
+        [
+            "API_URL=\"https://example.test\"\nTOKEN=\"a\\\"b\\$c\nd\"\n",
+            "API_URL=\"https://example.test\"\nTOKEN=\"new\"\n",
+        ]
+    );
+    assert!(!f.dir.path().join("staging/web.env").exists());
+}
+
+#[tokio::test]
+async fn env_vars_that_do_not_open_fail_the_start_before_any_unit() {
+    let mut f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.set_env("TOKEN", "secret").await;
+    // The key the value was sealed with is gone.
+    f.deployer.keyring = Arc::new(test_keyring(2));
+    let deployment = f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Failed);
+    assert_eq!(stored.failure, Some(DeploymentFailure::StartFailed));
+    assert_eq!(f.driver().calls(), ["prepare web"]);
+    assert!(!f.dir.path().join("staging").exists());
+}
+
+#[tokio::test]
+async fn an_env_file_that_cannot_be_staged_fails_the_start() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    fs::write(f.dir.path().join("staging"), "").unwrap();
+    let deployment = f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::StartFailed));
+    assert_eq!(f.driver().calls(), ["prepare web"]);
+}
+
+#[tokio::test]
+async fn recovery_clears_what_was_left_staged() {
+    let f = fixture().await;
+    let staging = f.dir.path().join("staging");
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("web.env"), "TOKEN=\"secret\"\n").unwrap();
+    fs::write(staging.join(".web.env.3.tmp"), "TOKEN=").unwrap();
+    // An app the database does not know is cleared too: staging is ours.
+    fs::write(staging.join("shop.env"), "").unwrap();
+
+    f.deployer.recover().await;
+
+    assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+    // A staging directory that cannot be cleared does not stop recovery.
+    fs::create_dir(staging.join("web.env")).unwrap();
+    let stray = ReleaseId::generate();
+    fs::create_dir_all(f.release_dir(stray)).unwrap();
+    f.deployer.recover().await;
+    assert!(!f.release_dir(stray).exists());
 }
 
 #[tokio::test]
