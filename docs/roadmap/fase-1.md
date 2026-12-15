@@ -21,7 +21,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
 | M2 | Autentikasi & API | 5 | ✅ 5/5 |
-| M3 | Runtime native systemd (single-server) | 7 | 🔄 5/7 |
+| M3 | Runtime native systemd (single-server) | 7 | 🔄 6/7 |
 | M4 | CLI | 3 | ⬜ |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
@@ -55,7 +55,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **1.4** ✅ 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key, rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
   - ADR [0008](../adr/0008-secret-encryption.md) diterima (2026-12-11): XChaCha20-Poly1305 dengan AAD terikat ke app + nama, HKDF-SHA256 per tujuan, key dari systemd credential (`LoadCredentialEncrypted`), rotasi dengan key id di header, dan 6 dependensi langsung RustCrypto/iqlusion.
   - **1.4a** (#34): crate `rakitra-crypto` (`MasterKey`, `Keyring` dengan key aktif dan key lama, `seal_env`/`open_env` format v1, error tanpa isi secret), failpoint untuk sumber acak, HKDF, dan enkripsi, serta fuzz target `crypto_env`.
-  - **1.4b** (#36): migrasi `0004` (`env_vars`: `CHECK` bentuk nilai tersegel dan key id, paling banyak 256 per app, baris tidak bisa pindah app/nama, `RESTRICT`), repository set/baca/daftar/hapus dengan audit tanpa nilai, jumlah baris per key, dan rotasi `rekey_env` per batch ([env var](../08-data.md#env-var-migrasi-0004)).
+  - **1.4b** (#36): migrasi `0004` (`env_vars`: `CHECK` bentuk nilai tersegel dan key id, paling banyak 256 per app, baris tidak bisa pindah app/nama, `RESTRICT`), repository set/baca/daftar/hapus dengan audit tanpa nilai, jumlah baris per key, dan rotasi `rekey_env` per batch ([env var](../08-data.md#env-var-migrasi-0004-dan-0013)).
   - [Amandemen kedua ADR 0008](../adr/0008-secret-encryption.md#amandemen-14c) (aturan jalur dan mode file key, penolakan start untuk key aktif yang salah, rotasi yang melewati baris rusak) diterapkan di 1.4c dan disetujui owner (2026-12-11).
   - **1.4c** (#37): `rakitrad --key-dir` (default `$CREDENTIALS_DIRECTORY`), pemeriksaan direktori dan file key, start ditolak tanpa key atau saat key yang dipakai tabel hilang, dan rotasi saat start ([memuat master key](../04-security.md#memuat-master-key)).
 
@@ -110,7 +110,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **3.6a**: secret webhook 256 bit tersegel dengan key `rakitra webhook v1` ([amandemen 3.6a](../adr/0008-secret-encryption.md#amandemen-36a)), verifikasi GitHub/GitLab waktu-konstan di `rakitra-auth`, tabel `git_webhooks` dan `webhook_deliveries` (migrasi `0012`) dengan pencatatan push yang idempoten dan menggabungkan antrean ([ADR 0014](../adr/0014-webhooks.md)). (#78)
   - **3.6b**: `POST`/`DELETE /v1/apps/{id}/git/webhook` membuat (menampilkan secret sekali) dan menghapus webhook, `has_webhook` di detail sumber Git; secret webhook ikut diperiksa dan dirotasi saat start; id pengiriman yang lebih tua dari 7 hari dihapus di putaran retensi. (#79)
   - **3.6c**: endpoint penerima `POST /v1/hooks/{id}/{github|gitlab}` tanpa sesi: body ≤ 1 MiB dibaca sebelum apa pun, `401` yang sama untuk semua pengiriman tanpa signature yang sah, hanya JSON, fuzz target `webhook_delivery` ([ADR 0014](../adr/0014-webhooks.md#endpoint-penerima)). (#80)
-- [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `0600` milik user app; log app dari journald, bisa di-stream (SSE).
+- [ ] **3.7** Env vars terenkripsi disuntikkan lewat env file `root:root 0600` yang dibaca systemd ([ADR 0010](../adr/0010-native-runtime-systemd.md)); log app dari journald, bisa di-stream (SSE). ([ADR 0015](../adr/0015-env-file-and-app-logs.md))
+  - **3.7a**: batas total env var 1 MiB per app (migrasi `0013`, kode error `env_too_large`); env file berisi nilai env var ditulis setiap start, rollback juga, lewat staging yang dihapus setelah dipasang helper.
 
 ## M4 · CLI
 

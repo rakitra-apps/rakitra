@@ -115,7 +115,7 @@ Program harus berupa path absolut yang sudah dinormalisasi, berada di bawah dire
 - **Lebih sulit**:
   - Render unit dan escaping `ExecStart` adalah kode root yang harus benar. Kode ini dites per karakter, dengan property test, fuzz, dan pemeriksaan `systemd-analyze verify` di VM test sistem.
   - Operasi yang menjalankan `useradd` dan `systemctl` hanya bisa dites sungguhan di VM ([ADR 0006](0006-system-test-vm.md)). Di unit test, program eksternal diganti runner palsu yang merekam argumen.
-  - `rakitrad` perlu batas total env var per app, agar env file selalu muat dalam batas 2 MiB. Ini masuk langkah 3.7, termasuk perubahan di `rakitra-db` dan API.
+  - `rakitrad` perlu batas total env var per app, agar env file selalu muat dalam batas 2 MiB. Ini masuk langkah 3.7, termasuk perubahan di `rakitra-db` dan API. Batasnya 1 MiB per app, dihitung seperti environment proses ([ADR 0015](0015-env-file-and-app-logs.md#env-file)).
   - Installer (M6) harus membuat `/srv/rakitra/apps` dan `/srv/rakitra/toolchains` milik `rakitrad`, serta `/etc/rakitra/env` milik root `0700`.
 - **Dokumen yang diperbarui** (setelah ADR diterima, di branch yang sama dengan kode 3.1):
   - 02-runtime (struktur rilis);
