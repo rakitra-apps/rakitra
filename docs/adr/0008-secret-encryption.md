@@ -8,6 +8,7 @@
 - **Amandemen kedua**: disetujui owner, 2026-12-11, setelah langkah 1.4c dibangun (PR #37). Lihat [Amandemen 1.4c](#amandemen-14c).
 - **Amandemen ketiga**: disetujui owner, 2026-12-11, dalam rencana langkah 2.1 (secret TOTP disegel `rakitra-crypto`). Lihat [Amandemen 2.1b](#amandemen-21b).
 - **Amandemen keempat**: disetujui owner, 2026-12-14, dalam rencana langkah 3.5d (token HTTPS repo Git privat). Lihat [Amandemen 3.5d](#amandemen-35d).
+- **Amandemen kelima**: disetujui owner, 2026-12-13, dalam rencana langkah 3.6 (secret webhook). Lihat [Amandemen 3.6a](#amandemen-36a).
 
 ## Konteks
 
@@ -184,3 +185,12 @@ Repo Git privat butuh token HTTPS yang harus bisa dibaca lagi setiap kali repo d
 4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start (sampai 3 nilai per key, [amandemen 1.4c](#amandemen-14c)) dan rotasi saat start mencakup token repo juga, dengan batch dan cursor seperti env var. Entri audit rotasinya `git_source.token.rekey`.
 5. **Tidak pernah ditampilkan lagi.** API hanya menjawab apakah token ada. Plaintext hanya dibuka di `rakitrad` saat fetch, dikirim ke helper sebagai `SecretString`, dan tidak pernah masuk log, audit, atau pesan error.
 
+## Amandemen 3.6a
+
+Webhook GitHub dan GitLab ([ADR 0014](0014-webhooks.md)) memverifikasi setiap pengiriman dengan secret bersama yang harus bisa dibaca lagi, jadi secret itu disimpan tersegel seperti secret TOTP. Owner memilih cara ini pada 2026-12-13. Bagian ini menambah tujuan keempat untuk master key, tanpa mengubah format atau aturan tujuan lain.
+
+1. **Key tersendiri.** Key untuk secret webhook diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra webhook v1`. Key env var, TOTP, dan token repo tidak pernah dipakai untuk secret webhook, dan sebaliknya.
+2. **Format yang sama, ukuran tetap.** Format versi 1 dipakai apa adanya. Secret webhook selalu 32 byte, jadi nilai tersegelnya tepat 77 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
+3. **Terikat ke app.** Associated data-nya `header ‖ "rakitra webhook v1" ‖ 0x00 ‖ app id`. Secret yang dipindah ke app lain, atau dibaca sebagai tujuan lain, tidak terbuka (`Tampered`).
+4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup secret webhook juga, dengan batch dan cursor seperti token repo. Entri audit rotasinya `git_source.webhook.rekey`.
+5. **Ditampilkan sekali.** Plaintext hanya ditampilkan dalam jawaban yang membuatnya. Setelah itu API hanya menjawab apakah webhook ada, dan secret hanya dibuka di `rakitrad` untuk memverifikasi pengiriman.
