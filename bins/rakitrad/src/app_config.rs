@@ -1,6 +1,6 @@
 //! An app's domains and env vars (step 2.5e), and its Git source (step
-//! 3.5c) with a private repository's token (step 3.5d): what the API
-//! reads, adds, sets and removes of them.
+//! 3.5c) with a private repository's token (step 3.5d) and its webhook
+//! (step 3.6b): what the API reads, adds, sets and removes of them.
 //!
 //! Every operation takes the permit for itself, so its audit actor comes
 //! from it. Revealing an env var's value needs sudo mode, which the
@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use rakitra_auth::WebhookSecret;
 use rakitra_core::{
     AppId, DomainHost, DomainId, EnvVarName, GitBranch, GitToken, GitUrl, GitUsername,
 };
@@ -339,6 +340,46 @@ pub async fn delete_git_token(
     app: AppId,
 ) -> Result<(), ConfigError> {
     Ok(database.delete_git_token(permit.actor(), app).await?)
+}
+
+/// Creates the webhook of the app `app`'s Git source, or gives it a new
+/// secret in place of the old one, sealed with the active key of
+/// `keyring`. The secret is returned to be shown this once.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app,
+/// [`ConfigError::NoGitSource`], and [`ConfigError::Internal`] when no
+/// secret can be drawn, or the database or the keys fail.
+pub async fn create_git_webhook(
+    database: &Database,
+    keyring: &Keyring,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+) -> Result<WebhookSecret, ConfigError> {
+    let secret = WebhookSecret::generate().map_err(|error| ConfigError::Internal(error.into()))?;
+    database
+        .set_git_webhook(permit.actor(), keyring, app, &secret)
+        .await
+        .map_err(|error| match error {
+            DbError::NotFound { what: "git source" } => ConfigError::NoGitSource,
+            other => other.into(),
+        })?;
+    Ok(secret)
+}
+
+/// Deletes the webhook of the app `app`'s Git source.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] for an unknown app or one with no webhook,
+/// and [`ConfigError::Internal`] when the database fails.
+pub async fn delete_git_webhook(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    app: AppId,
+) -> Result<(), ConfigError> {
+    Ok(database.delete_git_webhook(permit.actor(), app).await?)
 }
 
 #[cfg(test)]
