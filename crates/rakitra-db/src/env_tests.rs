@@ -10,8 +10,8 @@ use rusqlite::{Connection, ErrorCode, params};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::{
-    Actor, App, AuditEvent, Database, DbError, EnvVar, MAX_ENV_VARS_PER_APP, NewApp, ServerRole,
-    connection, files, migrate,
+    Actor, App, AuditEvent, Database, DbError, EnvVar, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP,
+    NewApp, ServerRole, connection, env_bytes, files, migrate,
 };
 
 const APP: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e04";
@@ -222,6 +222,117 @@ fn an_app_holds_at_most_256_env_vars() {
     assert_eq!(elsewhere, Answer::Written);
     assert_eq!(replaced, Answer::Written);
     assert_eq!(MAX_ENV_VARS_PER_APP, 256);
+}
+
+// --- Migration 0013 ---------------------------------------------------------
+
+/// 16 rows `V00`..`V15` for `APP` whose sealed values of 65576 bytes make
+/// exactly 1 MiB: each takes 3 + 65576 - 43 = 65536 bytes.
+fn fill_to_the_limit(conn: &Connection) {
+    for n in 0..16 {
+        let row = params![APP, format!("V{n:02}"), 1, blob(1, 65_576)];
+        conn.execute("INSERT INTO env_vars VALUES (?1, ?2, ?3, ?4, 0, 0)", row)
+            .unwrap();
+    }
+}
+
+fn set_value(conn: &Connection, name: &str, len: usize) -> Answer {
+    probe(
+        conn,
+        "UPDATE env_vars SET value = ?1 WHERE app_id = ?2 AND name = ?3",
+        params![blob(1, len), APP, name],
+    )
+}
+
+const TOO_LARGE: &str = "an app holds at most 1 MiB of env vars";
+
+#[test]
+fn an_app_holds_at_most_1_mib_of_env_vars() {
+    let s = schema();
+    let conn = &s.conn;
+    fill_to_the_limit(conn);
+
+    // The smallest new row: a 1-byte name and an empty value, 3 bytes.
+    let one_more = insert(conn, APP, "X", 1, &blob(1, 45));
+    let elsewhere = insert(conn, OTHER_APP, "X", 1, &blob(1, 45));
+    let grown = set_value(conn, "V00", 65_577);
+    let same = set_value(conn, "V00", 65_576);
+    let shrunk = set_value(conn, "V00", 65_575);
+    let key_only = probe(
+        conn,
+        "UPDATE env_vars SET updated_at = 1 WHERE app_id = ?1",
+        [APP],
+    );
+
+    assert_eq!(one_more, Answer::Raised(TOO_LARGE.into()));
+    assert_eq!(elsewhere, Answer::Written);
+    assert_eq!(grown, Answer::Raised(TOO_LARGE.into()));
+    assert_eq!(same, Answer::Written);
+    assert_eq!(shrunk, Answer::Written);
+    assert_eq!(key_only, Answer::Written);
+}
+
+#[test]
+fn a_row_fits_once_another_shrinks() {
+    let s = schema();
+    let conn = &s.conn;
+    fill_to_the_limit(conn);
+    // 3 bytes free, exactly what `X` with an empty value takes.
+    conn.execute(
+        "UPDATE env_vars SET value = ?1 WHERE name = 'V00'",
+        [blob(1, 65_573)],
+    )
+    .unwrap();
+
+    assert_eq!(insert(conn, APP, "X", 1, &blob(1, 45)), Answer::Written);
+    assert_eq!(
+        insert(conn, APP, "XY", 1, &blob(1, 45)),
+        Answer::Raised(TOO_LARGE.into())
+    );
+}
+
+#[test]
+fn rows_over_the_limit_from_before_0013_may_shrink_but_not_grow() {
+    let s = schema();
+    let conn = &s.conn;
+    conn.execute_batch(
+        "DROP TRIGGER env_vars_total_on_insert; DROP TRIGGER env_vars_total_on_update;",
+    )
+    .unwrap();
+    fill_to_the_limit(conn);
+    conn.execute(
+        "INSERT INTO env_vars VALUES (?1, 'OVER', 1, ?2, 0, 0)",
+        params![APP, blob(1, 1_000)],
+    )
+    .unwrap();
+    conn.execute_batch(include_str!("../migrations/0013_env_total.sql"))
+        .unwrap();
+
+    assert_eq!(set_value(conn, "OVER", 999), Answer::Written);
+    assert_eq!(set_value(conn, "OVER", 1_000), Answer::Written);
+    assert_eq!(
+        set_value(conn, "OVER", 1_001),
+        Answer::Raised(TOO_LARGE.into())
+    );
+}
+
+#[test]
+fn a_row_counts_its_name_in_bytes() {
+    let s = schema();
+    let conn = &s.conn;
+    fill_to_the_limit(conn);
+    conn.execute(
+        "UPDATE env_vars SET value = ?1 WHERE name = 'V00'",
+        [blob(1, 65_571)],
+    )
+    .unwrap();
+
+    // 5 bytes free: `ABC` and an empty value take 3 + 2.
+    assert_eq!(insert(conn, APP, "ABC", 1, &blob(1, 45)), Answer::Written);
+    assert_eq!(
+        insert(conn, APP, "ABCD", 1, &blob(1, 45)),
+        Answer::Raised(TOO_LARGE.into())
+    );
 }
 
 #[test]
@@ -700,6 +811,186 @@ async fn the_257th_env_var_of_an_app_is_refused_but_a_replacement_is_not() {
     assert!(replaced.is_ok(), "{replaced:?}");
     assert_eq!(open(&f, &ring, "V0").await.unwrap(), "w");
     assert_eq!(f.db.env_vars(f.app.id).await.unwrap().len(), 256);
+}
+
+/// 15 values of 64 KiB under `V00`..`V14` and `LAST` sized so the app's
+/// env vars take exactly [`MAX_ENV_BYTES_PER_APP`].
+async fn fill_app_to_the_limit(f: &Fixture, ring: &Keyring) -> usize {
+    for n in 0..15 {
+        let value = secret(&"a".repeat(65_536));
+        f.db.set_env_var(&owner(), ring, f.app.id, &name(&format!("V{n:02}")), &value)
+            .await
+            .unwrap();
+    }
+    let last = MAX_ENV_BYTES_PER_APP - 15 * env_bytes(3, 65_536) - env_bytes(4, 0);
+    f.db.set_env_var(
+        &owner(),
+        ring,
+        f.app.id,
+        &name("LAST"),
+        &secret(&"b".repeat(last)),
+    )
+    .await
+    .unwrap();
+    last
+}
+
+#[tokio::test]
+async fn an_app_takes_env_vars_up_to_1_mib() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    let last = fill_app_to_the_limit(&f, &ring).await;
+    let events = audit(&f.db).await.len();
+
+    let set = |text: &'static str, value: String| {
+        let (db, ring, app) = (&f.db, &ring, f.app.id);
+        async move {
+            db.set_env_var(&owner(), ring, app, &name(text), &secret(&value))
+                .await
+        }
+    };
+    let new = set("X", String::new()).await.unwrap_err();
+    let grown = set("LAST", "b".repeat(last + 1)).await.unwrap_err();
+    let refused_events = audit(&f.db).await.len();
+    let same = set("LAST", "c".repeat(last)).await;
+    let shrunk = set("LAST", "d".repeat(last - 3)).await;
+    let fits = set("X", String::new()).await;
+
+    assert!(
+        matches!(new, DbError::TooLarge { max: 1_048_576, .. }),
+        "{new:?}"
+    );
+    assert_eq!(
+        new.to_string(),
+        "app may hold at most 1048576 bytes of env vars"
+    );
+    assert!(matches!(grown, DbError::TooLarge { .. }), "{grown:?}");
+    assert_eq!(refused_events, events, "a refusal is not audited");
+    assert!(same.is_ok(), "{same:?}");
+    assert!(shrunk.is_ok(), "{shrunk:?}");
+    assert!(fits.is_ok(), "{fits:?}");
+    assert_eq!(open(&f, &ring, "LAST").await.unwrap(), "d".repeat(last - 3));
+}
+
+#[tokio::test]
+async fn the_limit_is_per_app() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    fill_app_to_the_limit(&f, &ring).await;
+    let other =
+        f.db.create_app(
+            &owner(),
+            &NewApp {
+                environment_id: f.app.environment_id,
+                server_id: f.app.server_id,
+                name: "api".parse().unwrap(),
+                memory: None,
+                cpu: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let set =
+        f.db.set_env_var(&owner(), &ring, other.id, &name("X"), &secret("v"))
+            .await;
+
+    assert!(set.is_ok(), "{set:?}");
+}
+
+#[tokio::test]
+async fn env_values_opens_every_value_by_name() {
+    let f = fixture().await;
+    let ring = ring(&[1, 2]);
+    for (text, value) in [("B", "two\nlines"), ("A", ""), ("C", "$HOME \"q\"")] {
+        f.db.set_env_var(&owner(), &ring, f.app.id, &name(text), &secret(value))
+            .await
+            .unwrap();
+    }
+    let events = audit(&f.db).await.len();
+
+    let values = f.db.env_values(&ring, f.app.id).await.unwrap();
+
+    let plain: Vec<(String, String)> = values
+        .iter()
+        .map(|(n, v)| (n.to_string(), v.expose_secret().to_owned()))
+        .collect();
+    assert_eq!(
+        plain,
+        [
+            ("A".to_owned(), String::new()),
+            ("B".to_owned(), "two\nlines".to_owned()),
+            ("C".to_owned(), "$HOME \"q\"".to_owned()),
+        ]
+    );
+    assert_eq!(audit(&f.db).await.len(), events, "not audited");
+}
+
+#[tokio::test]
+async fn env_values_of_an_app_without_any_is_empty() {
+    let f = fixture().await;
+
+    let values = f.db.env_values(&ring(&[1]), f.app.id).await.unwrap();
+
+    assert!(values.is_empty());
+}
+
+#[tokio::test]
+async fn env_values_refuses_an_unknown_app() {
+    let f = fixture().await;
+    let unknown: AppId = OTHER_APP.parse().unwrap();
+
+    let result = f.db.env_values(&ring(&[1]), unknown).await;
+
+    assert_eq!(not_found(result), "app");
+}
+
+#[tokio::test]
+async fn env_values_fails_when_any_value_does_not_open() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    for text in ["A", "B"] {
+        f.db.set_env_var(&owner(), &ring, f.app.id, &name(text), &secret("v"))
+            .await
+            .unwrap();
+    }
+    let other_key = self::ring(&[2]);
+
+    let missing_key = f.db.env_values(&other_key, f.app.id).await;
+    tamper(&f.db, flip_byte_45("B")).await;
+    let changed = f.db.env_values(&ring, f.app.id).await;
+    tamper(
+        &f.db,
+        "UPDATE env_vars SET key_id = 7 WHERE name = 'A'".to_owned(),
+    )
+    .await;
+    let mismatched = f.db.env_values(&ring, f.app.id).await;
+
+    assert!(
+        matches!(missing_key, Err(DbError::Crypto(_))),
+        "{missing_key:?}"
+    );
+    assert!(matches!(changed, Err(DbError::Crypto(_))), "{changed:?}");
+    assert_eq!(corrupt(mismatched), "env var value");
+}
+
+#[tokio::test]
+async fn env_values_refuses_a_stored_name_that_does_not_decode() {
+    let f = fixture().await;
+    let ring = ring(&[1]);
+    f.db.set_env_var(&owner(), &ring, f.app.id, &name("A"), &secret("v"))
+        .await
+        .unwrap();
+    tamper(
+        &f.db,
+        "DROP TRIGGER env_vars_stay_put; UPDATE env_vars SET name = 'PORT' WHERE name = 'A'"
+            .to_owned(),
+    )
+    .await;
+
+    let result = f.db.env_values(&ring, f.app.id).await;
+
+    assert_eq!(corrupt(result), "env var name");
 }
 
 #[tokio::test]

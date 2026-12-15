@@ -103,6 +103,16 @@ pub enum DbError {
         /// The most allowed.
         max: usize,
     },
+    /// A write would make a row's children hold more bytes than allowed.
+    #[error("{what} may hold at most {max} bytes of {of}")]
+    TooLarge {
+        /// What would hold too much, such as "app".
+        what: &'static str,
+        /// What it would hold too much of, such as "env vars".
+        of: &'static str,
+        /// The most bytes allowed.
+        max: usize,
+    },
     /// A Git token was given for a source URL whose origin is no longer
     /// the one stored: the source was pointed at another server meanwhile.
     #[error("the Git source now points to another server")]

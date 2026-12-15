@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use rakitra_core::{AppId, AppName, AuditEventId, EnvVarName};
 use rakitra_crypto::{KeyId, Keyring, sealed_key_id};
-use rusqlite::params;
-use secrecy::SecretString;
+use rusqlite::{OptionalExtension as _, params};
+use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::database::now_unix_ms;
 use crate::model::Actor;
@@ -24,6 +24,18 @@ use crate::{Database, DbError, sql};
 /// The most env vars one app may have (ADR 0008). Migration 0004's trigger
 /// holds the database to the same number.
 pub const MAX_ENV_VARS_PER_APP: usize = 256;
+
+/// The most bytes one app's env vars may take (ADR 0015), each counted
+/// as a process environment holds it: [`env_bytes`]. Migration 0013's
+/// triggers hold the database to the same number.
+pub const MAX_ENV_BYTES_PER_APP: usize = 1 << 20;
+
+/// The bytes an env var takes in a process environment: its name, `=`,
+/// its value and a closing NUL.
+#[must_use]
+pub const fn env_bytes(name_len: usize, value_len: usize) -> usize {
+    name_len + value_len + 2
+}
 
 /// Rows re-sealed in one transaction by [`Database::rekey_env`].
 const REKEY_BATCH: usize = 100;
@@ -191,6 +203,34 @@ fn open_value(
     Ok(keyring.open_env(app_id, name, sealed)?)
 }
 
+/// Refuses a value of `value_len` bytes for `name` when the app's env vars
+/// would then take more than [`MAX_ENV_BYTES_PER_APP`] and the value does
+/// not shrink, as migration 0013's triggers do.
+fn refuse_too_large(
+    tx: &rusqlite::Connection,
+    app_key: &str,
+    name: &EnvVarName,
+    value_len: usize,
+) -> Result<(), DbError> {
+    let key = params![app_key, name.as_str()];
+    let old: Option<i64> = tx
+        .query_row(sql::ENV_VALUE_LEN, key, |row| row.get(0))
+        .optional()?;
+    let others: i64 = tx.query_row(sql::ENV_TOTAL_OTHERS, key, |row| row.get(0))?;
+    let grows = old.is_none_or(|old| usize::try_from(old).map_or(true, |old| value_len > old));
+    let total = usize::try_from(others)
+        .unwrap_or(usize::MAX)
+        .saturating_add(env_bytes(name.as_str().len(), value_len));
+    if grows && total > MAX_ENV_BYTES_PER_APP {
+        return Err(DbError::TooLarge {
+            what: "app",
+            of: "env vars",
+            max: MAX_ENV_BYTES_PER_APP,
+        });
+    }
+    Ok(())
+}
+
 impl Database {
     /// Sets an env var of an app, creating it or replacing its value. The
     /// value is sealed with the keyring's active key.
@@ -199,6 +239,8 @@ impl Database {
     ///
     /// [`DbError::NotFound`] for an unknown app, [`DbError::Full`] for a
     /// new variable when the app has [`MAX_ENV_VARS_PER_APP`],
+    /// [`DbError::TooLarge`] when the app's env vars would take more than
+    /// [`MAX_ENV_BYTES_PER_APP`] (a value that shrinks is always taken),
     /// [`DbError::Crypto`] for a value that cannot be sealed (over 64 KiB,
     /// or with a NUL) or a failing random source, and the errors of
     /// writing.
@@ -212,12 +254,14 @@ impl Database {
     ) -> Result<EnvVar, DbError> {
         let sealed = keyring.seal_env(app_id, name, value)?;
         let key_id = keyring.active();
+        let value_len = value.expose_secret().len();
         let (actor, name, now) = (actor.clone(), name.clone(), now_unix_ms());
         self.write(move |conn| {
             change(conn, &actor, "env.set", now, |tx| {
                 let app_key = app_id.to_string();
                 let app = find(tx, sql::APP, [&app_key], workload::app, "app")?;
                 let key = params![app_key, name.as_str()];
+                refuse_too_large(tx, &app_key, &name, value_len)?;
                 let row = params![app_key, name.as_str(), key_id.get(), sealed, now];
                 let created = if let Some(old) = one(tx, sql::ENV_VAR, key, env_var)? {
                     tx.execute(sql::UPDATE_ENV_VAR, row)?;
@@ -270,6 +314,48 @@ impl Database {
             })
             .await?;
         open_value(keyring, app_id, name, key_id, &sealed)
+    }
+
+    /// Every env var of an app with its value, opened with `keyring`, by
+    /// name: what `rakitrad` writes to the app's env file when it starts
+    /// an instance. Not audited, as [`Database::env_var`]. All values are
+    /// read in one snapshot; [`MAX_ENV_BYTES_PER_APP`] bounds them.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Database::env_var`], for any one of the values.
+    pub async fn env_values(
+        &self,
+        keyring: &Keyring,
+        app_id: AppId,
+    ) -> Result<Vec<(EnvVarName, SecretString)>, DbError> {
+        let app_key = app_id.to_string();
+        let sealed = self
+            .read(move |conn| {
+                // Only reads; dropping it ends it.
+                let snapshot = conn.unchecked_transaction()?;
+                find(&snapshot, sql::APP, [&app_key], workload::app, "app")?;
+                rows(
+                    &snapshot,
+                    sql::ENV_VALUES,
+                    [&app_key],
+                    |(name, key_id, sealed): (String, i64, Vec<u8>)| {
+                        Ok((
+                            parse(&name, "env var name")?,
+                            stored_key_id(key_id)?,
+                            sealed,
+                        ))
+                    },
+                )
+            })
+            .await?;
+        sealed
+            .into_iter()
+            .map(|(name, key_id, sealed)| {
+                let value = open_value(keyring, app_id, &name, key_id, &sealed)?;
+                Ok((name, value))
+            })
+            .collect()
     }
 
     /// The value of an app's env var for a person to see, opened with
@@ -548,5 +634,27 @@ mod tests {
             "the trigger"
         );
         assert!(migration.contains(&format!("at most {MAX_ENV_VARS_PER_APP} env vars")));
+    }
+
+    #[test]
+    fn the_byte_limit_in_sql_is_the_rust_constant() {
+        let migration = include_str!("../migrations/0013_env_total.sql");
+        // A sealed value is 45 bytes longer than its plain value, so
+        // `length(value) - 43` is the value's length plus `=` and NUL.
+        let around = i64::try_from(rakitra_crypto::MIN_SEALED_LEN).unwrap();
+
+        assert_eq!(MAX_ENV_BYTES_PER_APP, 1_048_576);
+        assert_eq!(around, 45);
+        assert_eq!(env_bytes(4, 10), 16);
+        assert_eq!(migration.matches("> 1048576").count(), 2);
+        assert_eq!(migration.matches("length(value) - 43), 0)").count(), 2);
+        assert_eq!(
+            migration
+                .matches("RAISE(ABORT, 'an app holds at most 1 MiB of env vars')")
+                .count(),
+            2
+        );
+        assert!(sql::ENV_TOTAL_OTHERS.contains("length(value) - 43"));
+        assert!(sql::ENV_VALUE_LEN.contains(&format!("length(value) - {around}")));
     }
 }

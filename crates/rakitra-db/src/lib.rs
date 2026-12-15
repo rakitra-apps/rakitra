@@ -87,7 +87,7 @@ pub use deploys::{
     KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, StartCommand,
     StartProgram, WentLive,
 };
-pub use env::{EnvVar, MAX_ENV_VARS_PER_APP, Rekeyed};
+pub use env::{EnvVar, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, Rekeyed, env_bytes};
 pub use error::DbError;
 pub use git::{GitAuth, GitSource};
 pub use migrate::SCHEMA_VERSION;
