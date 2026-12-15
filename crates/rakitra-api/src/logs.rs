@@ -51,7 +51,7 @@ pub struct LogEntryInfo {
     /// has none.
     #[schema(required = true, minimum = 0, maximum = 7)]
     pub priority: Option<u8>,
-    /// The message, cut at 16 KiB. Bytes that are not UTF-8 are replaced
+    /// The message, cut at 4 KiB. Bytes that are not UTF-8 are replaced
     /// with U+FFFD.
     pub message: String,
 }

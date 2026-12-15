@@ -5314,7 +5314,7 @@
         "properties": {
           "message": {
             "type": "string",
-            "description": "The message, cut at 16 KiB. Bytes that are not UTF-8 are replaced\nwith U+FFFD."
+            "description": "The message, cut at 4 KiB. Bytes that are not UTF-8 are replaced\nwith U+FFFD."
           },
           "port": {
             "type": "integer",

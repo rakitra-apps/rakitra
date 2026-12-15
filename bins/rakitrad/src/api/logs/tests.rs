@@ -529,6 +529,42 @@ async fn a_stream_ends_when_its_session_cannot_be_read() {
 }
 
 #[tokio::test]
+async fn a_stream_ends_with_its_app() {
+    let (f, id, auth) = served(LASTING).await;
+    let (stream, _) = open(&f, &stream_of(&id, ""), &[auth]).await;
+    let actor = Actor::new("owner", "socket").unwrap();
+    f.app
+        .database
+        .delete_app(&actor, id.parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(dechunk(&rest(stream).await), "");
+    timeout(PATIENCE, f.app.log_streams.all_closed())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_stream_ends_when_its_client_stops_reading() {
+    let timing = LogTiming {
+        poll: ms(10),
+        keep_alive: ms(200),
+        max_age: Duration::from_secs(3600),
+    };
+    let (f, id, auth) = served(timing).await;
+    // Far more than the socket and the stream's buffer hold.
+    let long = "x".repeat(4000);
+    let messages = vec![long.as_str(); 50];
+    script(&f, (0..40).map(|_| Ok(page(&messages, Some("c=1")))));
+    let (_stream, head) = open(&f, &stream_of(&id, ""), &[auth]).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    // The client keeps its connection but reads nothing more.
+    timeout(PATIENCE, f.app.log_streams.all_closed())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn at_most_four_streams_are_open_at_once() {
     let wide = Settings {
         max_connections: 8,

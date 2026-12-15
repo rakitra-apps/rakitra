@@ -7,8 +7,11 @@
 //! when it has sent nothing for [`LogTiming::keep_alive`]. Before each
 //! read it reads its session again, without recording a use: it ends with
 //! the session, and an open stream does not keep an idle session alive.
-//! It ends after [`LogTiming::max_age`] too, and at most
-//! [`MAX_LOG_STREAMS`] are open at once.
+//! It looks its app up again too, and ends with the app, so a stream never
+//! goes on to the log of a new app that took a deleted one's name. It ends
+//! after [`LogTiming::max_age`], or when its client has not taken what it
+//! sent for a [`LogTiming::keep_alive`], and at most [`MAX_LOG_STREAMS`]
+//! are open at once.
 
 use std::convert::Infallible;
 use std::pin::Pin;
@@ -211,6 +214,8 @@ async fn read(
         // journalctl fails on a cursor it cannot place, and only on that:
         // every other argument is rakitrad's own.
         Some(Err(RuntimeError::Refused(HelperFailure::CommandFailed))) if resumed => {
+            // Logged too, should the journal itself be what failed.
+            warn!(app = %name, "the helper could not read an app's log on from a cursor");
             Err(LogFailure::BadCursor)
         }
         Some(Err(error)) => {
@@ -309,6 +314,7 @@ pub(super) async fn stream(
         timing: app.log_streams.timing,
         leases: request.extensions().get::<Leases>().cloned(),
         after: first.cursor.clone().or(after),
+        id,
         app,
         caller,
         name,
@@ -374,6 +380,8 @@ impl hyper::body::Body for EventStream {
 /// What follows a stream's log after its first read.
 struct Follower {
     app: App,
+    /// The app whose log it follows, looked up again on each read.
+    id: AppId,
     caller: Caller,
     name: AppName,
     timing: LogTiming,
@@ -388,13 +396,14 @@ struct Follower {
 
 impl Follower {
     /// Sends `first`, then the log as it is written, until the client is
-    /// gone, the stream is old, the session ended, or a read failed.
+    /// gone or stopped reading, the stream is old, the session or the app
+    /// ended, or a read failed.
     async fn follow(mut self, first: Option<Bytes>) {
         let started = Instant::now();
         let ends = started.checked_add(self.timing.max_age).unwrap_or(started);
         let mut sent = started;
         if let Some(first) = first
-            && self.sender.send(first).await.is_err()
+            && !self.deliver(first, ends).await
         {
             return;
         }
@@ -404,7 +413,7 @@ impl Follower {
                 () = tokio::time::sleep_until(ends) => return,
                 () = tokio::time::sleep(self.timing.poll) => {}
             }
-            if !self.still_allowed().await {
+            if !self.still_open().await {
                 return;
             }
             if let Some(leases) = &self.leases {
@@ -413,7 +422,7 @@ impl Follower {
             match read(&self.app, &self.name, self.after.clone(), LogLines::MAX).await {
                 Ok(log) => {
                     if let Some(chunk) = events(&log.entries, log.cursor.as_ref()) {
-                        if self.sender.send(chunk).await.is_err() {
+                        if !self.deliver(chunk, ends).await {
                             return;
                         }
                         sent = Instant::now();
@@ -427,12 +436,7 @@ impl Follower {
                 Err(_) => return,
             }
             if sent.elapsed() >= self.timing.keep_alive {
-                if self
-                    .sender
-                    .send(Bytes::from_static(KEEP_ALIVE))
-                    .await
-                    .is_err()
-                {
+                if !self.deliver(Bytes::from_static(KEEP_ALIVE), ends).await {
                     return;
                 }
                 sent = Instant::now();
@@ -440,16 +444,40 @@ impl Follower {
         }
     }
 
-    /// Whether the caller's session is still good and may still read.
-    async fn still_allowed(&mut self) -> bool {
+    /// Sends `chunk`: `false` when the client is gone, or has not taken
+    /// what was sent before within a keep-alive or before `ends`.
+    async fn deliver(&self, chunk: Bytes, ends: Instant) -> bool {
+        let waited = Instant::now()
+            .checked_add(self.timing.keep_alive)
+            .map_or(ends, |at| at.min(ends));
+        tokio::select! {
+            sent = self.sender.send(chunk) => sent.is_ok(),
+            () = tokio::time::sleep_until(waited) => false,
+        }
+    }
+
+    /// Whether the caller's session is still good and may still read, and
+    /// the app is still the one the stream was opened for.
+    async fn still_open(&mut self) -> bool {
         let now = self.app.now();
         match self.caller.refresh(&self.app.database, now).await {
-            Ok(()) => self.caller.authorize::<ops::Read>(now).is_ok(),
+            Ok(()) => {}
             Err(AuthError::Database(cause)) => {
                 warn!(error = %cause, "reading a log stream's session failed; ending it");
+                return false;
+            }
+            Err(_) => return false,
+        }
+        let Ok(permit) = self.caller.authorize::<ops::Read>(now) else {
+            return false;
+        };
+        match workloads::app(&self.app.database, permit, self.id).await {
+            Ok(found) => found.name == self.name,
+            Err(WorkloadError::NotFound) => false,
+            Err(error) => {
+                warn!(%error, "looking a log stream's app up failed; ending it");
                 false
             }
-            Err(_) => false,
         }
     }
 }
