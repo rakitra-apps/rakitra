@@ -153,8 +153,27 @@ pub(crate) const ENV_VARS: &str = "SELECT app_id, name, key_id, created_at, upda
 pub(crate) const ENV_VALUE: &str =
     "SELECT key_id, value FROM env_vars WHERE app_id = ?1 AND name = ?2";
 
+pub(crate) const ENV_VALUES: &str =
+    "SELECT name, key_id, value FROM env_vars WHERE app_id = ?1 ORDER BY name";
+
+// The bytes all of an app's env vars take, counted as ENV_TOTAL_OTHERS.
+// A row changed outside Rakitra never counts below zero, in either.
+pub(crate) const ENV_TOTAL: &str = "SELECT coalesce(sum(\
+     max(length(CAST(name AS BLOB)) + length(value) - 43, 0)), 0) \
+     FROM env_vars WHERE app_id = ?1";
+
 // The same limit as migration 0004's trigger.
 pub(crate) const APP_ENV_VARS_FULL: &str = "SELECT count(*) >= 256 FROM env_vars WHERE app_id = ?1";
+
+// The bytes an app's env vars take, as migration 0013 counts them (name,
+// `=`, value and NUL; a sealed value is 45 bytes longer than the plain
+// one), leaving out the one named, and that one's own value length.
+pub(crate) const ENV_TOTAL_OTHERS: &str = "SELECT coalesce(sum(\
+     max(length(CAST(name AS BLOB)) + length(value) - 43, 0)), 0) \
+     FROM env_vars WHERE app_id = ?1 AND name <> ?2";
+
+pub(crate) const ENV_VALUE_LEN: &str =
+    "SELECT length(value) - 45 FROM env_vars WHERE app_id = ?1 AND name = ?2";
 
 pub(crate) const INSERT_ENV_VAR: &str = "INSERT INTO env_vars \
      (app_id, name, key_id, value, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)";
@@ -683,6 +702,8 @@ pub(crate) const WRITES: &[&str] = &[
     APP_HAS_ENV_VARS,
     ENV_VAR,
     APP_ENV_VARS_FULL,
+    ENV_TOTAL_OTHERS,
+    ENV_VALUE_LEN,
     INSERT_ENV_VAR,
     UPDATE_ENV_VAR,
     DELETE_ENV_VAR,
@@ -752,6 +773,8 @@ pub(crate) const READS: &[&str] = &[
     DOMAINS,
     ENV_VARS,
     ENV_VALUE,
+    ENV_VALUES,
+    ENV_TOTAL,
     GIT_SOURCE,
     GIT_TOKEN,
     GIT_TOKEN_KEY_COUNTS,

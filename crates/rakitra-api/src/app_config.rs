@@ -360,7 +360,7 @@ fn env_var_item() -> PathItem {
                 .response("401", error(NO_SESSION))
                 .response("403", error(CHANGE_FORBIDDEN))
                 .response("404", error("No such app"))
-                .response("409", error("too_many_env_vars"))
+                .response("409", error("too_many_env_vars or env_too_large"))
                 .response("422", error("env_name_invalid or env_value_invalid")),
         ),
         "EnvValueRequest",

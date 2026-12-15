@@ -27,6 +27,7 @@ use rakitra_runtime::{InstanceState, InstanceStatus, NativeDriver, RuntimeDriver
 use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
+mod env_file;
 mod layout;
 pub(crate) mod upload;
 
@@ -658,14 +659,28 @@ impl Deployer {
             .prepare_app(&app.name)
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
+        // The env vars as they are now go into the env file every start
+        // reads, rollbacks too (ADR 0015).
+        let vars = self
+            .database
+            .env_values(&self.keyring, app.id)
+            .await
+            .map_err(|e| start_failed("opening the env vars", &e))?;
         let name = app.name.clone();
-        on_disk(&self.layout, move |layout| layout.stage_env(&name))
-            .await
-            .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
-        self.driver
-            .install_env(&app.name)
-            .await
-            .map_err(|e| helper_failed("installing the env file", &e))?;
+        on_disk(&self.layout, move |layout| {
+            let contents = env_file::render(&vars)?;
+            layout.stage_env(&name, &contents)
+        })
+        .await
+        .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
+        let installed = self.driver.install_env(&app.name).await;
+        // The values stay open only in the file the helper installed.
+        let name = app.name.clone();
+        log_failure(
+            &format!("removing {name}'s staged env file"),
+            on_disk(&self.layout, move |layout| layout.remove_env(&name)).await,
+        );
+        installed.map_err(|e| helper_failed("installing the env file", &e))?;
         let next = self
             .database
             .open_next_instance(deployment.id)
@@ -896,6 +911,11 @@ impl Deployer {
     /// database that is new, or another installation's, must never make
     /// `rakitrad` remove apps it has not seen.
     pub(crate) async fn recover(&self) {
+        // Nothing staged is needed any more, and it holds secrets.
+        log_failure(
+            "clearing the env staging directory",
+            on_disk(&self.layout, Layout::clear_env_staging).await,
+        );
         for state in [DeploymentState::Building, DeploymentState::Starting] {
             match self.database.deployments_in(state).await {
                 Ok(cut_short) => {
