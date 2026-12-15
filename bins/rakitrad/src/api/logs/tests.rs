@@ -391,6 +391,28 @@ async fn a_quiet_stream_sends_a_comment_now_and_then() {
 }
 
 #[tokio::test]
+async fn a_stream_goes_on_after_a_comment() {
+    let timing = LogTiming {
+        poll: ms(10),
+        keep_alive: ms(40),
+        max_age: ms(1000),
+    };
+    let (f, id, auth) = served(timing).await;
+    // Six quiet reads take more than a keep-alive, then an entry comes.
+    let quiet = (0..6).map(|_| Ok(page(&[], None)));
+    script(&f, quiet.chain([Ok(page(&["late"], None))]));
+    let answer = f.send("GET", &stream_of(&id, ""), &[auth], None).await;
+    let body = dechunk(&answer.body);
+    let (before, after) = body.split_once(&event_of("late", None)).unwrap();
+    assert!(before.starts_with(": keep-alive\n\n"), "{body:?}");
+    assert_eq!(
+        before,
+        ": keep-alive\n\n".repeat(before.matches(':').count())
+    );
+    assert_eq!(after, ": keep-alive\n\n".repeat(after.matches(':').count()));
+}
+
+#[tokio::test]
 async fn a_comment_waits_for_a_quiet_keep_alive() {
     let timing = LogTiming {
         poll: ms(10),
