@@ -60,7 +60,7 @@ fn messages(entries: &[LogEntry]) -> Vec<&str> {
 
 #[test]
 fn journalctl_reads_the_apps_user_only() {
-    let first = command(1234, None, LogLines::DEFAULT);
+    let first = command(&app(), 1234, None, LogLines::DEFAULT);
     assert_eq!(first.program, "/usr/bin/journalctl");
     assert_eq!(
         first.args,
@@ -73,14 +73,21 @@ fn journalctl_reads_the_apps_user_only() {
             "--lines=100",
             "--",
             "_UID=1234",
+            "RAKITRA_APP=web",
         ]
     );
     assert_eq!(first.timeout, Some(Duration::from_secs(10)));
     let after = cursor("s=1;i=2");
-    let resumed = command(1234, Some(&after), LogLines::MAX);
+    let resumed = command(&app(), 1234, Some(&after), LogLines::MAX);
     assert_eq!(
         resumed.args[5..],
-        ["--lines=200", "--after-cursor=s=1;i=2", "--", "_UID=1234"]
+        [
+            "--lines=200",
+            "--after-cursor=s=1;i=2",
+            "--",
+            "_UID=1234",
+            "RAKITRA_APP=web"
+        ]
     );
 }
 
@@ -202,7 +209,7 @@ async fn the_apps_entries_come_back_in_order_with_the_last_cursor() {
     assert_eq!(
         fixture.ran(),
         [format!(
-            "/usr/bin/journalctl --no-pager --quiet --all --output=json --output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT --lines=100 -- _UID={}",
+            "/usr/bin/journalctl --no-pager --quiet --all --output=json --output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT --lines=100 -- _UID={} RAKITRA_APP=web",
             own().uid
         )]
     );
@@ -364,8 +371,7 @@ fn an_entry_the_output_limit_cuts_is_gone_past_if_its_cursor_came() {
     assert_eq!(messages(&entries), ["first"]);
     assert_eq!(last, Some(cursor("c=2")));
     // The cursor after the cut: reading stays before the entry. Only the
-    // app itself can write an entry that long, and the real limit is far
-    // past it (LOG_OUTPUT_LIMITS).
+    // app itself can write an entry that long, so only its own view stalls.
     let (entries, last) = through(&format!("{first}\n{}\n{first}", big("c=2", 4096)), limits);
     assert_eq!(messages(&entries), ["first"]);
     assert_eq!(last, Some(cursor("c=1")));
@@ -504,7 +510,9 @@ async fn without_new_entries_the_cursor_stays_where_it_was() {
     assert_eq!(last, Some(cursor("s=1;i=2")));
     let uid = own().uid;
     assert!(
-        fixture.ran()[0].ends_with(&format!("--lines=5 --after-cursor=s=1;i=2 -- _UID={uid}")),
+        fixture.ran()[0].ends_with(&format!(
+            "--lines=5 --after-cursor=s=1;i=2 -- _UID={uid} RAKITRA_APP=web"
+        )),
         "{:?}",
         fixture.ran()
     );

@@ -20,6 +20,7 @@ use serde::de::IgnoredAny;
 
 use crate::runner::{JOURNALCTL, Line, OutputLimits, Runner, SystemCommand};
 use crate::system::{Failure, System};
+use crate::unit::APP_LOG_FIELD;
 use crate::users;
 
 /// How many reads of the journal may run at once. Each holds a connection
@@ -58,27 +59,35 @@ pub(crate) const LOG_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How much of `journalctl`'s output is read: lines of 64 KiB, enough for
 /// the longest line journald takes from a program's output (48 KiB) as
-/// plain text, and 1 GiB in all.
+/// plain text, and 4 MiB in all, which bounds the work of one read.
 ///
 /// Only one line is held at a time: a longer one, which only the app can
 /// write, through journald's own protocol, is left out, and only its
-/// cursor read as it streams past. `journalctl` may write that cursor after
-/// the message, so the total is far past any entry, and bounds only time,
-/// as [`LOG_TIMEOUT`] does: the `--lines` lines that are held come to
-/// 200 × 64 KiB at most.
+/// cursor read as it streams past. Reading stops at the total with the
+/// entries before it answered. An entry cut there before its cursor came
+/// stops the app's log in front of it; only the app can write one, and
+/// only its own log stops.
 pub(crate) const LOG_OUTPUT_LIMITS: OutputLimits = OutputLimits {
-    total: 1024 * 1024 * 1024,
+    total: 4 * 1024 * 1024,
     line: 64 * 1024,
 };
 
-/// The `journalctl` command that reads the log of the user `uid`.
+/// The `journalctl` command that reads the log of `app`, whose user is
+/// `uid`.
 ///
-/// `_UID` is matched, not `--unit` with a pattern: a pattern that matches
-/// no unit in the journal yet makes `journalctl` fail, and it also takes
-/// systemd's own messages about the unit, which would count against
-/// `--lines` and then be left out. `--all` keeps fields over 4096 bytes,
-/// which `journalctl` otherwise writes as `null`.
-pub(crate) fn command(uid: u32, after: Option<&LogCursor>, max: LogLines) -> SystemCommand {
+/// Entries are matched by `_UID`, which journald sets, and by the field
+/// the app's units add to them: not the entries of the app's builds, also
+/// run as its user, nor those another app writes with that field. A
+/// `--unit` pattern is not used: one that matches no unit in the journal
+/// yet makes `journalctl` fail, and it also takes systemd's own messages
+/// about the unit, which count against `--lines`. `--all` keeps fields over
+/// 4096 bytes, which `journalctl` otherwise writes as `null`.
+pub(crate) fn command(
+    app: &AppName,
+    uid: u32,
+    after: Option<&LogCursor>,
+    max: LogLines,
+) -> SystemCommand {
     let mut args = vec![
         "--no-pager".to_owned(),
         "--quiet".to_owned(),
@@ -92,6 +101,7 @@ pub(crate) fn command(uid: u32, after: Option<&LogCursor>, max: LogLines) -> Sys
     }
     args.push("--".to_owned());
     args.push(format!("_UID={uid}"));
+    args.push(format!("{APP_LOG_FIELD}={app}"));
     SystemCommand::new(JOURNALCTL, args).with_timeout(LOG_TIMEOUT)
 }
 
@@ -110,9 +120,11 @@ pub(crate) async fn read<R: Runner>(
     };
     system
         .runner
-        .read_lines(&command(user.uid, after, max), LOG_OUTPUT_LIMITS, |line| {
-            journal.line(line)
-        })
+        .read_lines(
+            &command(app, user.uid, after, max),
+            LOG_OUTPUT_LIMITS,
+            |line| journal.line(line),
+        )
         .await
         .map_err(|error| Failure::run("reading the journal", &error))?;
     Ok(journal.finish())
