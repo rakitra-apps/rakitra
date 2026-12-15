@@ -180,8 +180,8 @@ mod support {
         app.id
     }
 
-    /// Gives app `app` a private Git source whose token is sealed with key
-    /// `key`.
+    /// Gives app `app` a private Git source whose token and webhook secret
+    /// are sealed with key `key`.
     async fn seal_a_git_token(database: &Database, app: AppId, key: u8) {
         let actor = Actor::new("owner", "socket").unwrap();
         let url = "https://git.example.com/shop/web.git".parse().unwrap();
@@ -198,6 +198,11 @@ mod support {
                 &rakitra_core::GitUsername::default(),
                 &"ghp_token".parse().unwrap(),
             )
+            .await
+            .unwrap();
+        let secret = rakitra_auth::WebhookSecret::generate().unwrap();
+        database
+            .set_git_webhook(&actor, &keyring(&[key]), app, &secret)
             .await
             .unwrap();
     }
@@ -409,7 +414,7 @@ async fn rakitrad_refuses_env_vars_sealed_with_a_key_it_lacks() {
 }
 
 #[tokio::test]
-async fn a_start_reseals_env_vars_and_git_tokens_with_the_newest_key() {
+async fn a_start_reseals_env_vars_and_git_secrets_with_the_newest_key() {
     let parent = private_dir().unwrap();
     let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
     let app = seal_secrets(&data, 1, true).await;
@@ -434,6 +439,12 @@ async fn a_start_reseals_env_vars_and_git_tokens_with_the_newest_key() {
             .contains("re-sealed secrets with the active key what=\"Git tokens\" resealed=1 key=2"),
         "{resealed}"
     );
+    assert!(
+        resealed.contains(
+            "re-sealed secrets with the active key what=\"webhook secrets\" resealed=1 key=2"
+        ),
+        "{resealed}"
+    );
     let database = Database::open(&data).unwrap();
     assert_eq!(
         database.env_key_counts().await.unwrap(),
@@ -455,5 +466,16 @@ async fn a_start_reseals_env_vars_and_git_tokens_with_the_newest_key() {
         .unwrap()
         .unwrap();
     assert_eq!(auth.unwrap().token.expose_secret(), "ghp_token");
+    assert_eq!(
+        database.git_webhook_key_counts().await.unwrap(),
+        [(KeyId::new(2).unwrap(), 1)]
+    );
+    assert!(
+        database
+            .git_webhook(&keyring(&[2]), app)
+            .await
+            .unwrap()
+            .is_some()
+    );
     database.close().await.unwrap();
 }

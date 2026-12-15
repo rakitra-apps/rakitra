@@ -286,25 +286,28 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
 /// is newer than the active key (a rolled-back key directory), or when the
 /// active key, held under its id, opens none of up to three env vars sealed
 /// with it, or (with no env var on it to prove it right) none of up to
-/// three TOTP secrets or Git tokens (a wrong key file restored, say): such
-/// values could never be opened, and new ones would be sealed with that
-/// key. Better found at start than at deploy time. The rest only warns,
-/// counting the users left without a recovery code: a missing older key
-/// that seals only TOTP secrets or Git tokens, an older key that opens none
-/// of its samples, and TOTP secrets or Git tokens that do not open on an
+/// three TOTP secrets, Git tokens or webhook secrets (a wrong key file
+/// restored, say): such values could never be opened, and new ones would
+/// be sealed with that key. Better found at start than at deploy time. The
+/// rest only warns, counting the users left without a recovery code: a
+/// missing older key that seals none of the env vars, an older key that
+/// opens none of its samples, and other secrets that do not open on an
 /// active key env vars prove right. After a rotation a key may seal only
 /// values changed outside Rakitra, those can be set again only while
 /// rakitrad runs, a user whose TOTP secret does not open signs in with a
-/// recovery code, or has root reset it (step 2.4), and an app whose token
-/// does not open deploys from Git again once it is set again.
+/// recovery code, or has root reset it (step 2.4), an app whose token
+/// does not open deploys from Git again once it is set again, and a
+/// webhook whose secret does not open takes deliveries again once it is
+/// created again.
 ///
-/// Returns whether any env var, TOTP secret or Git token is sealed with a
-/// key other than the active one, so rotation has work to do.
+/// Returns whether any env var, TOTP secret, Git token or webhook secret is
+/// sealed with a key other than the active one, so rotation has work to
+/// do.
 ///
 /// # Errors
 ///
 /// When a key is missing or the active key is wrong, naming them, or when
-/// the env vars, TOTP secrets or Git tokens cannot be read.
+/// the secrets cannot be read.
 pub(crate) async fn check_in_use(
     database: &Database,
     keyring: &Keyring,
@@ -322,9 +325,18 @@ pub(crate) async fn check_in_use(
         .git_token_key_counts()
         .await
         .context("counting Git tokens per key")?;
+    let hooks = database
+        .git_webhook_key_counts()
+        .await
+        .context("counting webhook secrets per key")?;
     let active = keyring.active();
     let env_on_active = env.iter().any(|(id, _)| *id == active);
-    let kinds = [(ENV_VARS, env), (TOTP_SECRETS, totp), (GIT_TOKENS, git)];
+    let kinds = [
+        (ENV_VARS, env),
+        (TOTP_SECRETS, totp),
+        (GIT_TOKENS, git),
+        (WEBHOOK_SECRETS, hooks),
+    ];
     let missing = check_missing(database, keyring, dir, &kinds).await?;
     let env_wrong = database
         .env_keys_that_fail(keyring)
@@ -338,18 +350,23 @@ pub(crate) async fn check_in_use(
         .git_token_keys_that_fail(keyring)
         .await
         .context("opening up to three Git tokens per key")?;
+    let hooks_wrong = database
+        .git_webhook_keys_that_fail(keyring)
+        .await
+        .context("opening up to three webhook secrets per key")?;
     // Missing keys were reported above; these are keys held but wrong.
     let wrong = env_wrong
         .into_iter()
         .map(|id| (ENV_VARS, id))
         .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)))
         .chain(git_wrong.into_iter().map(|id| (GIT_TOKENS, id)))
+        .chain(hooks_wrong.into_iter().map(|id| (WEBHOOK_SECRETS, id)))
         .filter(|(_, id)| !missing.contains(id));
     for (what, id) in wrong {
         // A wrong active key would seal new values no one could open
-        // again: refuse. Env vars that open on it prove it right, so TOTP
-        // secrets and Git tokens that do not only warn; without that
-        // proof, they are all there is.
+        // again: refuse. Env vars that open on it prove it right, so other
+        // secrets that do not only warn; without that proof, they are all
+        // there is.
         let proven = what != ENV_VARS && env_on_active;
         ensure!(
             id != active || proven,
@@ -398,8 +415,8 @@ async fn check_missing(
     // seals only older TOTP secrets warns: a refused start would lock
     // everyone out, while their users sign in with a recovery code, or
     // root resets their TOTP through the emergency path (step 2.4). Git
-    // tokens are like TOTP secrets: their apps deploy again once the
-    // token is set again.
+    // tokens and webhook secrets are like TOTP secrets: their apps deploy
+    // again once they are set again.
     let active = keyring.active();
     let mut missing: BTreeMap<KeyId, (bool, Sealed)> = BTreeMap::new();
     for (what, counts) in kinds {
@@ -437,11 +454,17 @@ async fn check_missing(
                     stranded,
                     "TOTP secrets are sealed with a key that is not loaded; their users sign in with a recovery code and set TOTP again, and root resets TOTP for those with none left (stranded)"
                 );
-            } else {
+            } else if *what == GIT_TOKENS {
                 warn!(
                     key = %id,
                     count,
                     "Git tokens are sealed with a key that is not loaded; their apps cannot deploy from Git until their tokens are set again"
+                );
+            } else {
+                warn!(
+                    key = %id,
+                    count,
+                    "webhook secrets are sealed with a key that is not loaded; their webhooks refuse every delivery until they are created again"
                 );
             }
         }
@@ -476,6 +499,9 @@ pub(crate) const TOTP_SECRETS: &str = "TOTP secrets";
 
 /// The tokens of private Git repositories, in messages.
 pub(crate) const GIT_TOKENS: &str = "Git tokens";
+
+/// The secrets of Git webhooks, in messages.
+pub(crate) const WEBHOOK_SECRETS: &str = "webhook secrets";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.
@@ -1122,6 +1148,101 @@ pub(crate) mod tests {
             !text.contains("Git tokens are sealed with a key that is not loaded"),
             "{text}"
         );
+    }
+
+    /// Gives app `app` a Git source with a webhook whose secret is sealed
+    /// with `ring`'s active key.
+    async fn add_webhook(database: &Database, ring: &Keyring, app: rakitra_core::AppId) {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let url = "https://git.example.com/shop/web.git".parse().unwrap();
+        database
+            .set_git_source(&actor, app, &url, &"main".parse().unwrap())
+            .await
+            .unwrap();
+        let secret = rakitra_auth::WebhookSecret::generate().unwrap();
+        database
+            .set_git_webhook(&actor, ring, app, &secret)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn webhook_secrets_are_checked_as_git_tokens_are() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, app) = database_with_app(parent.path()).await;
+        add_webhook(&database, &keyring(&[2]), app).await;
+        let log = rakitra_testkit::log::capture();
+
+        let missing = check_in_use(&database, &keyring(&[3]), &dir).await;
+        let older = check_in_use(&database, &keyring(&[2, 3]), &dir).await;
+        let current = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        let newer = check_in_use(&database, &keyring(&[1]), &dir)
+            .await
+            .unwrap_err();
+        let wrong_active = check_in_use(&database, &Keyring::new([wrong_two()]).unwrap(), &dir)
+            .await
+            .unwrap_err();
+        let wrong_older = check_in_use(
+            &database,
+            &Keyring::new([
+                wrong_two(),
+                MasterKey::from_bytes(id(3), &key_bytes(3)).unwrap(),
+            ])
+            .unwrap(),
+            &dir,
+        )
+        .await;
+        database.close().await.unwrap();
+
+        assert!(missing.unwrap());
+        assert!(older.unwrap());
+        assert!(!current.unwrap());
+        assert!(
+            newer
+                .to_string()
+                .starts_with("secrets are sealed with key 2 (1 webhook secrets), not in "),
+            "{newer}"
+        );
+        assert!(
+            wrong_active.to_string().starts_with("master-2.key in ")
+                && wrong_active
+                    .to_string()
+                    .contains("opens none of the webhook secrets"),
+            "{wrong_active}"
+        );
+        assert!(wrong_older.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("webhook secrets are sealed with a key that is not loaded; their webhooks refuse every delivery until they are created again key=2 count=1"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Git tokens are sealed with a key that is not loaded"),
+            "{text}"
+        );
+        assert!(
+            text.contains("set those secrets again key=2 what=\"webhook secrets\" stranded=0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("secrets sealed with this key key=2 what=\"webhook secrets\" count=1"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
+    async fn env_vars_on_the_active_key_prove_it_right_for_webhook_secrets() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, app) = database_with_app(parent.path()).await;
+        add_env_var(&database, &keyring(&[2]), app).await;
+        add_webhook(&database, &Keyring::new([wrong_two()]).unwrap(), app).await;
+
+        let warned = check_in_use(&database, &keyring(&[2]), &dir).await;
+        database.close().await.unwrap();
+
+        assert!(!warned.unwrap(), "everything is on the active key");
     }
 
     #[tokio::test]
