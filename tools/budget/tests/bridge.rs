@@ -266,3 +266,87 @@ fn entering_with_a_missing_socket_directory_fails_before_mounting() {
         result.stderr
     );
 }
+
+#[test]
+fn a_socket_already_in_the_way_fails_before_starting() {
+    let dir = tempfile::tempdir().unwrap();
+    let _taken = std::os::unix::net::UnixListener::bind(dir.path().join("api.sock")).unwrap();
+
+    let result = run(&[
+        "bridge",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--socket-dir",
+        dir.path().to_str().unwrap(),
+        TOOL,
+        "serve-rakitra",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("binding the echo socket"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn a_socket_directory_that_is_a_file_fails_before_starting() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+
+    let result = run(&[
+        "bridge",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--socket-dir",
+        file.path().to_str().unwrap(),
+        TOOL,
+        "serve-rakitra",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("creating the socket directory"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn bridge_that_stops_after_the_probe_answers_none_of_the_load() {
+    // The first five bytes (the probe) come back, then nothing.
+    let result = measure(&[
+        "/bin/sh",
+        "-c",
+        r#""$0" serve-rakitra "$1" | head -c 5"#,
+        TOOL,
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result
+            .stdout
+            .contains("the bridge answered none of the requests"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn bridge_that_never_echoes_is_not_ready() {
+    // It connects and keeps running, but its answers go nowhere; fd 3
+    // keeps the measured stdout open.
+    let result = measure(&[
+        "/bin/sh",
+        "-c",
+        r#"exec 3>&1; exec "$0" serve-rakitra "$1" >/dev/null"#,
+        TOOL,
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("was not ready after 3s"),
+        "{}",
+        result.stdout
+    );
+}
