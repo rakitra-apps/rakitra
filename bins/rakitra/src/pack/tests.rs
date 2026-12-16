@@ -482,15 +482,19 @@ fn a_file_is_opened_only_if_it_is_the_one_seen() {
     assert_eq!(content, "1");
 }
 
-fn exact(content: &[u8], length: u64) -> (PrivateDir, Exact<'static, fn() -> io::Error>) {
+/// What [`write`] sends of one file, here with a short message.
+type Sent = io::Take<Exact<'static, fn() -> io::Error>>;
+
+fn exact(content: &[u8], length: u64) -> (PrivateDir, Sent) {
     static CHANGED: fn() -> io::Error = || io::Error::other("it changed");
     let dir = private_dir().unwrap();
     put(dir.path(), "file", content);
     let file = File::open(dir.path().join("file")).unwrap();
     let reader = Exact {
-        file: file.take(length),
+        file,
         changed: &CHANGED,
-    };
+    }
+    .take(length);
     (dir, reader)
 }
 

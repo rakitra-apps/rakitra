@@ -222,9 +222,10 @@ pub(crate) fn write(tree: &Tree, out: &mut dyn Write) -> io::Result<()> {
                 };
                 header.set_metadata_in_mode(&opened, HeaderMode::Deterministic);
                 let content = Exact {
-                    file: file.take(opened.len()),
+                    file,
                     changed: &changed,
-                };
+                }
+                .take(opened.len());
                 archive.append_data(&mut header, entry.path.as_str(), content)?;
             }
             Kind::Directory => {
@@ -267,16 +268,17 @@ fn open(local: &Path, seen: &Metadata) -> io::Result<Option<(File, Metadata)>> {
     Ok(same.then_some((file, opened)))
 }
 
-/// The first bytes of a file, as many as its header says: reading them
-/// fails if the file ends sooner.
+/// A file that may not end: read through [`Read::take`] with the length
+/// its header says, so a file that grew is cut there, and one that ends
+/// sooner fails instead of leaving the archive broken.
 struct Exact<'a, F: Fn() -> io::Error> {
-    file: io::Take<File>,
+    file: File,
     changed: &'a F,
 }
 
 impl<F: Fn() -> io::Error> Read for Exact<'_, F> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.file.limit() == 0 || buf.is_empty() {
+        if buf.is_empty() {
             return Ok(0);
         }
         let read = self.file.read(buf)?;
