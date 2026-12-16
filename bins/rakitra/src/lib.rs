@@ -38,7 +38,7 @@ use rakitra_api::{ErrorCode, VersionInfo};
 use rakitra_client::SOCKET_PATH;
 use serde::Serialize;
 
-use crate::config::{Config, Remote};
+use crate::config::{Config, LOCAL, Remote};
 use crate::prompt::{Prompt, Terminal};
 use crate::remote::RemoteName;
 pub use crate::transport::Ssh;
@@ -191,6 +191,20 @@ where
         json,
         no_input: matches.get_flag("no-input"),
         remote: matches.get_one::<String>("remote").cloned(),
+    };
+    // With --no-input, ssh does not ask either.
+    let batch;
+    let context = if options.no_input {
+        batch = Context {
+            ssh: Ssh {
+                batch: true,
+                ..context.ssh.clone()
+            },
+            ..context.clone()
+        };
+        &batch
+    } else {
+        context
     };
     let outcome = match matches.subcommand() {
         Some(("login", sub)) => session::login(context, &options, sub, &mut io),
@@ -353,6 +367,8 @@ fn usage_error(
 /// `rakitra version`: rakitrad's version, API, IPC and schema.
 fn version(context: &Context, options: &Options) -> Result<Vec<u8>, Failure> {
     let config = match &context.config {
+        // `local` is always there: its config is not needed.
+        Some(_) if options.remote.as_deref() == Some(LOCAL) => Config::default(),
         Some(path) => config::load(path).map_err(|error| config_failure(&error))?,
         // No place for a config: only `local` is known.
         None => Config::default(),

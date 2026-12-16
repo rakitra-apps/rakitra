@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::config::{self, Config, LOCAL, Remote};
 use crate::prompt::{self, Answer};
-use crate::remote::{Address, RemoteName, SshAddress};
+use crate::remote::{Address, RemoteName};
 use crate::{
     Context, EXIT_FAILURE, EXIT_INTERRUPTED, EXIT_UNAUTHENTICATED, Failure, Io, Options, Target,
     config_failure, find, json_line, report, request, sanitize, target, usage,
@@ -30,8 +30,7 @@ pub(crate) fn login(
 ) -> Result<Vec<u8>, Failure> {
     let path = config_path(context)?;
     // A config that cannot be used fails before a password is asked.
-    let mut config = load(&path)?;
-    let (Target { name, remote }, new) = login_target(&config, options, matches)?;
+    let Target { name, remote } = login_target(&load(&path)?, options, matches)?;
     let mut input = Input {
         io,
         no_input: options.no_input,
@@ -67,13 +66,23 @@ pub(crate) fn login(
             code: "transport_failed".to_owned(),
             message: "rakitrad signed in without a session token this client can keep".to_owned(),
         })?;
-    if let Some(ssh) = new {
-        config.add(name.clone(), ssh);
+    // Read again: another run may have saved while this one was asking
+    // and signing in. What it kept under this name is replaced.
+    let mut config = load(&path)?;
+    let previous = config.remote(name.as_str());
+    if let Address::Ssh(ssh) = &remote.address
+        && previous.as_ref().map(|kept| &kept.address) != Some(&remote.address)
+    {
+        config.add(name.clone(), ssh.clone());
     }
     config.set_token(name.as_str(), Some(token));
     config::save(&path, &config).map_err(|error| config_failure(&error))?;
-    if let Some(previous) = remote.token {
-        end_previous(context, &remote.address, previous, options.json, input.io);
+    if let Some(Remote {
+        address,
+        token: Some(token),
+    }) = previous
+    {
+        end_previous(context, &address, token, options.json, input.io);
     }
     if options.json {
         return Ok(without_token(&raw));
@@ -92,15 +101,14 @@ pub(crate) fn login(
     Ok(text.into_bytes())
 }
 
-/// The remote `login` signs in to, and the address to keep when it is a
-/// new one.
+/// The remote `login` signs in to.
 fn login_target(
     config: &Config,
     options: &Options,
     matches: &ArgMatches,
-) -> Result<(Target, Option<SshAddress>), Failure> {
+) -> Result<Target, Failure> {
     let Some(text) = matches.get_one::<String>("address") else {
-        return Ok((target(config, options.remote.as_deref())?, None));
+        return target(config, options.remote.as_deref());
     };
     if options.remote.is_some() {
         return Err(usage("give an address or --remote, not both".to_owned()));
@@ -108,7 +116,7 @@ fn login_target(
     let named = matches.get_one::<String>("as");
     let ssh = match text.parse::<Address>() {
         Ok(Address::Ssh(ssh)) => ssh,
-        Ok(Address::Local) if named.is_none() => return Ok((target(config, Some(LOCAL))?, None)),
+        Ok(Address::Local) if named.is_none() => return target(config, Some(LOCAL)),
         Ok(Address::Local) => {
             return Err(usage(format!(
                 "--as names an ssh:// remote; `{LOCAL}` keeps its name"
@@ -129,25 +137,22 @@ fn login_target(
             "`{LOCAL}` is this machine's socket; give the remote another name with --as"
         )));
     }
-    let address = Address::Ssh(ssh.clone());
+    let address = Address::Ssh(ssh);
     match config.remote(name.as_str()) {
         // Signing in again: the session it had is ended after the new one.
-        Some(remote) if remote.address == address => Ok((Target { name, remote }, None)),
+        Some(remote) if remote.address == address => Ok(Target { name, remote }),
         Some(remote) => Err(usage(format!(
             "the remote `{name}` is at {}; remove it first with `rakitra remote remove {name}`, \
              or give this one another name with --as",
             remote.address
         ))),
-        None => Ok((
-            Target {
-                name,
-                remote: Remote {
-                    address,
-                    token: None,
-                },
+        None => Ok(Target {
+            name,
+            remote: Remote {
+                address,
+                token: None,
             },
-            Some(ssh),
-        )),
+        }),
     }
 }
 
@@ -155,8 +160,7 @@ fn login_target(
 /// even when rakitrad cannot be reached.
 pub(crate) fn logout(context: &Context, options: &Options) -> Result<Vec<u8>, Failure> {
     let path = config_path(context)?;
-    let mut config = load(&path)?;
-    let Target { name, remote } = target(&config, options.remote.as_deref())?;
+    let Target { name, remote } = target(&load(&path)?, options.remote.as_deref())?;
     let Some(token) = remote.token else {
         return Ok(if options.json {
             Vec::new()
@@ -164,9 +168,14 @@ pub(crate) fn logout(context: &Context, options: &Options) -> Result<Vec<u8>, Fa
             format!("Not signed in to {name}.\n").into_bytes()
         });
     };
-    let ended = end_session(context, &remote.address, token);
-    config.set_token(name.as_str(), None);
-    config::save(&path, &config).map_err(|error| config_failure(&error))?;
+    let ended = end_session(context, &remote.address, token.clone());
+    // Read again: another run may have saved meanwhile. A token another
+    // sign-in kept is not this one, and stays.
+    let mut config = load(&path)?;
+    if config.token(name.as_str()).map(SessionToken::expose) == Some(token.expose()) {
+        config.set_token(name.as_str(), None);
+        config::save(&path, &config).map_err(|error| config_failure(&error))?;
+    }
     ended.map_err(|failure| Failure {
         message: format!(
             "signed out here, but rakitrad did not end the session, which may still be alive: {}",
@@ -288,8 +297,7 @@ fn remote_remove(
     matches: &ArgMatches,
 ) -> Result<Vec<u8>, Failure> {
     let path = config_path(context)?;
-    let mut config = load(&path)?;
-    let Target { name, remote } = named(&config, matches)?;
+    let Target { name, remote } = named(&load(&path)?, matches)?;
     if name.is_local() {
         return Err(usage(format!(
             "`{LOCAL}` cannot be removed; sign out of it with: rakitra logout --remote {LOCAL}"
@@ -298,6 +306,8 @@ fn remote_remove(
     let ended = remote
         .token
         .map_or(Ok(()), |token| end_session(context, &remote.address, token));
+    // Read again: another run may have saved meanwhile.
+    let mut config = load(&path)?;
     config.remove(name.as_str());
     config::save(&path, &config).map_err(|error| config_failure(&error))?;
     ended.map_err(|failure| Failure {

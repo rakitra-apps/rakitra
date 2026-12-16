@@ -66,9 +66,11 @@ impl Config {
             .map_err(|error| ConfigError::new(format!("it is not a config: {error}")))?;
         let mut remotes = BTreeMap::new();
         for (name, remote) in file.remotes {
-            let name: RemoteName = name
-                .parse()
-                .map_err(|error| ConfigError::new(format!("it lists a remote whose {error}")))?;
+            let name: RemoteName = name.parse().map_err(|error| {
+                ConfigError::new(format!(
+                    "it lists a remote with a name that is not valid: {error}"
+                ))
+            })?;
             let address = match (name.is_local(), remote.address) {
                 (true, None) => Address::Local,
                 (true, Some(_)) => {
@@ -108,9 +110,11 @@ impl Config {
             remotes,
         };
         if let Some(current) = file.current {
-            let current: RemoteName = current
-                .parse()
-                .map_err(|error| ConfigError::new(format!("the default remote's {error}")))?;
+            let current: RemoteName = current.parse().map_err(|error| {
+                ConfigError::new(format!(
+                    "the default remote has a name that is not valid: {error}"
+                ))
+            })?;
             if config.remote(current.as_str()).is_none() {
                 return Err(ConfigError::new(format!(
                     "the default remote `{current}` is not in the list of remotes"

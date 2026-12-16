@@ -117,11 +117,11 @@ fn anything_this_build_does_not_know_is_refused() {
         ),
         (
             r#"{"remotes":{"Local":{}}}"#.to_owned(),
-            "it lists a remote whose a remote name",
+            "it lists a remote with a name that is not valid: a remote name",
         ),
         (
             r#"{"current":"Prod","remotes":{}}"#.to_owned(),
-            "the default remote's a remote name",
+            "the default remote has a name that is not valid: a remote name",
         ),
         (
             r#"{"current":"prod","remotes":{}}"#.to_owned(),

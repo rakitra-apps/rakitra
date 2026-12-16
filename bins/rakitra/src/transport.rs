@@ -2,20 +2,23 @@
 //! machine, or `ssh <host> rakitra bridge` for an `ssh://` remote.
 //!
 //! - `ssh` is the one on `PATH`, run without a shell, with the arguments
-//!   of [`SshAddress::ssh_args`]. Its stderr is the CLI's, so its prompts
-//!   and host key warnings are seen; host keys, agents and sign-in are
-//!   left to `ssh` and the person's own config.
+//!   of [`SshAddress::ssh_args`], and `-o BatchMode=yes` with
+//!   `--no-input`. Its stderr is the CLI's, so its prompts and host key
+//!   warnings are seen; host keys, agents and sign-in are left to `ssh`
+//!   and the person's own config.
 //! - HTTP goes through its stdin and stdout, with the client's deadline.
 //! - When the request is done, `ssh` gets the end of its stdin and a grace
 //!   period to end; after it, `ssh` is killed. When it was killed in the
-//!   middle of a prompt with echo off, the terminal mode saved before it
-//!   started is put back.
-//! - When `ssh` failed, the failure says so with its exit status: its own
-//!   message is already on stderr.
+//!   middle of a prompt with echo off, the mode of the controlling
+//!   terminal, saved before it started, is put back.
+//! - When `ssh` (exit status 255) or `rakitra bridge` on the server failed,
+//!   the failure says which, with the exit status: their own message is
+//!   already on stderr.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#transport
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
 use std::process::{ExitStatus, Stdio};
@@ -41,6 +44,8 @@ pub struct Ssh {
     pub args: Vec<OsString>,
     /// How long `ssh` may take to end after the request is done.
     pub grace: Duration,
+    /// Never ask: `--no-input`.
+    pub batch: bool,
 }
 
 impl Default for Ssh {
@@ -49,6 +54,7 @@ impl Default for Ssh {
             program: OsString::from("ssh"),
             args: Vec::new(),
             grace: SSH_GRACE,
+            batch: false,
         }
     }
 }
@@ -90,9 +96,11 @@ async fn over_ssh<T>(
     token: Option<SessionToken>,
     call: impl AsyncFnOnce(&mut Client) -> Result<T, rakitra_client::Error>,
 ) -> Result<T, Failure> {
-    let terminal = SavedTerminal::save(io::stdin());
+    let terminal = controlling_terminal().map(SavedTerminal::save);
+    let batch = command.batch.then_some(["-o", "BatchMode=yes"]);
     let mut child = Command::new(&command.program)
         .args(&command.args)
+        .args(batch.into_iter().flatten())
         .args(address.ssh_args())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -123,7 +131,9 @@ async fn over_ssh<T>(
         Some(status)
     } else {
         let _ = child.kill().await;
-        terminal.restore();
+        if let Some(terminal) = &terminal {
+            terminal.restore();
+        }
         None
     };
     outcome.map_err(|error| {
@@ -137,16 +147,29 @@ async fn over_ssh<T>(
     })
 }
 
-/// `failure`, saying that `ssh` ended with `status`.
+/// `failure`, saying what ended with `status`: `ssh` itself exits with
+/// 255, and with the status of `rakitra bridge` on the server otherwise.
 fn ssh_failed(status: ExitStatus, failure: Failure) -> Failure {
+    let what = match status.code() {
+        Some(SSH_ERROR) | None => format!("ssh failed ({status})"),
+        Some(SHELL_NOT_FOUND) => format!(
+            "the server could not run `rakitra bridge` ({status}): is rakitra installed there?"
+        ),
+        Some(_) => format!("`rakitra bridge` on the server failed ({status})"),
+    };
     Failure {
         message: format!(
-            "ssh failed ({status}), with its message above if it gave one: {}",
+            "{what}, with its message above if it gave one: {}",
             failure.message
         ),
         ..failure
     }
 }
+
+/// The exit status of `ssh` for its own errors.
+const SSH_ERROR: i32 = 255;
+/// The exit status of a shell that did not find the command.
+const SHELL_NOT_FOUND: i32 = 127;
 
 fn transport(message: String) -> Failure {
     Failure {
@@ -156,7 +179,13 @@ fn transport(message: String) -> Failure {
     }
 }
 
-/// The mode of a terminal before `ssh` ran: stdin's, if it is one.
+/// The controlling terminal, where `ssh` asks for passwords and
+/// passphrases, if there is one.
+fn controlling_terminal() -> Option<File> {
+    File::options().read(true).write(true).open("/dev/tty").ok()
+}
+
+/// The mode of a terminal before `ssh` ran.
 struct SavedTerminal<Fd: AsFd> {
     fd: Fd,
     mode: Option<Termios>,

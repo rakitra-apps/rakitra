@@ -13,6 +13,24 @@ use crate::{EXIT_NOT_FOUND, EXIT_OK, Io, run};
 
 const VERSION_BODY: &str = r#"{"version":"0.1.0","api":1,"ipc":3,"schema":7}"#;
 const TOKEN: &str = "rks1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const OLD: &str = "rks1_ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+fn token(text: &str) -> SessionToken {
+    SessionToken::new(secrecy::SecretString::from(text)).unwrap()
+}
+
+fn ssh_address(text: &str) -> SshAddress {
+    let Ok(Address::Ssh(address)) = text.parse() else {
+        panic!("{text} is no ssh address");
+    };
+    address
+}
+
+fn signed_in_body() -> String {
+    format!(
+        r#"{{"session":{{"id":"s1","user":{{"id":"u1","username":"ana","role":"owner"}},"created_at_unix_ms":1,"last_seen_at_unix_ms":1,"expires_at_unix_ms":2,"sudo_until_unix_ms":null,"source":"socket:uid=1000","user_agent":null}},"token":"{TOKEN}","csrf_token":null}}"#
+    )
+}
 
 fn reply(status: &str, body: &str) -> String {
     format!(
@@ -39,6 +57,7 @@ impl FakeSsh {
             r#"d='{dir}'
 printf '%s\n' "$@" > "$d/args"
 echo $$ > "$d/pid"
+[ -e "$d/swap/config.json" ] && mv "$d/swap/config.json" '{config}'
 first=
 while IFS= read -r line; do
   [ -z "$first" ] && first="$line" && printf '%s\n' "$line" > "$d/request"
@@ -47,7 +66,12 @@ done
 cat "$d/answer"
 {after}
 "#,
-            dir = path.display()
+            dir = path.display(),
+            config = path
+                .join("config")
+                .join("rakitra")
+                .join("config.json")
+                .display()
         );
         fs::write(path.join("ssh.sh"), script).unwrap();
         let context = Context {
@@ -57,6 +81,7 @@ cat "$d/answer"
                 program: OsString::from("/bin/sh"),
                 args: vec![path.join("ssh.sh").into_os_string()],
                 grace: Duration::from_secs(30),
+                batch: false,
             },
         };
         Self { dir, context }
@@ -75,6 +100,17 @@ cat "$d/answer"
         );
         config::save(self.config(), &config).unwrap();
         self
+    }
+
+    /// Has the first `ssh` that runs put `config` in place of the config
+    /// file, as another run of the CLI saving in the meantime.
+    fn swap(&self, config: &Config) {
+        config::save(&self.dir.path().join("swap").join("config.json"), config).unwrap();
+        if let Some(parent) = self.config().parent() {
+            std::os::unix::fs::DirBuilderExt::mode(fs::DirBuilder::new().recursive(true), 0o700)
+                .create(parent)
+                .unwrap();
+        }
     }
 
     fn config(&self) -> &Path {
@@ -190,6 +226,154 @@ fn a_failed_ssh_says_so_with_its_exit_status() {
         "{}",
         outcome.stderr
     );
+}
+
+#[test]
+fn a_failed_rakitra_bridge_is_not_an_ssh_failure() {
+    for (status, message) in [
+        (
+            "1",
+            "rakitra: `rakitra bridge` on the server failed (exit status: 1), with its message above if it gave one: ",
+        ),
+        (
+            "127",
+            "rakitra: the server could not run `rakitra bridge` (exit status: 127): is rakitra installed there?, with its message above if it gave one: ",
+        ),
+    ] {
+        let ssh = FakeSsh::new("", &format!("exit {status}")).with_prod("ssh://host.example", None);
+
+        let outcome = rakitra(&["--remote", "prod", "version"], &ssh.context, None);
+
+        assert_eq!(outcome.code, EXIT_FAILURE);
+        assert!(outcome.stderr.starts_with(message), "{}", outcome.stderr);
+    }
+}
+
+#[test]
+fn a_killed_ssh_is_an_ssh_failure() {
+    let ssh = FakeSsh::new("", "kill -9 $$").with_prod("ssh://host.example", None);
+
+    let outcome = rakitra(&["--remote", "prod", "version"], &ssh.context, None);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: ssh failed (signal: 9 (SIGKILL)), "),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn no_input_tells_ssh_not_to_ask() {
+    let ssh = FakeSsh::new(&reply("200 OK", VERSION_BODY), "exec cat >/dev/null")
+        .with_prod("ssh://host.example", None);
+
+    let outcome = rakitra(
+        &["--no-input", "--remote", "prod", "version"],
+        &ssh.context,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        ssh.file("args"),
+        "-o\nBatchMode=yes\n-T\n-x\n-a\n-o\nClearAllForwardings=yes\n--\nhost.example\nrakitra\nbridge\n"
+    );
+}
+
+#[test]
+fn login_keeps_what_another_run_saved_in_the_meantime() {
+    let ssh = FakeSsh::new(&reply("200 OK", &signed_in_body()), "exec cat >/dev/null")
+        .with_prod("ssh://prod.example", None);
+    let mut other = config::load(ssh.config()).unwrap();
+    other.add(
+        "staging".parse().unwrap(),
+        ssh_address("ssh://staging.example"),
+    );
+    ssh.swap(&other);
+
+    let outcome = rakitra(
+        &["login", "ssh://host.example", "--username", "ana"],
+        &ssh.context,
+        Some("pw\n"),
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let config = config::load(ssh.config()).unwrap();
+    let names: Vec<String> = config
+        .remotes()
+        .iter()
+        .map(|(name, _)| name.to_string())
+        .collect();
+    assert_eq!(names, ["local", "host.example", "prod", "staging"]);
+    assert!(config.token("host.example").is_some());
+}
+
+#[test]
+fn login_ends_the_session_another_run_kept_under_the_name_meanwhile() {
+    let ssh = FakeSsh::new(&reply("200 OK", &signed_in_body()), "exec cat >/dev/null");
+    let mut other = Config::default();
+    other.add(
+        "host.example".parse().unwrap(),
+        ssh_address("ssh://ana@host.example:2222"),
+    );
+    other.set_token("host.example", Some(token(OLD)));
+    ssh.swap(&other);
+
+    let outcome = rakitra(
+        &["login", "ssh://host.example", "--username", "ana"],
+        &ssh.context,
+        Some("pw\n"),
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    // The last ssh ended the old session, at the address it was kept at.
+    assert_eq!(ssh.file("request"), "DELETE /v1/session HTTP/1.1\r\n");
+    assert!(
+        ssh.file("args").contains("-l\nana\n-p\n2222\n"),
+        "{}",
+        ssh.file("args")
+    );
+    let config = config::load(ssh.config()).unwrap();
+    let remote = config.remote("host.example").unwrap();
+    assert_eq!(remote.address.to_string(), "ssh://host.example");
+    assert_eq!(remote.token.as_ref().map(SessionToken::expose), Some(TOKEN));
+}
+
+#[test]
+fn logout_keeps_a_token_another_run_kept_in_the_meantime() {
+    let ssh = FakeSsh::new(&reply("204 No Content", ""), "exec cat >/dev/null")
+        .with_prod("ssh://prod.example", Some(TOKEN));
+    let mut other = config::load(ssh.config()).unwrap();
+    other.set_token("prod", Some(token(OLD)));
+    ssh.swap(&other);
+
+    let outcome = rakitra(&["--remote", "prod", "logout"], &ssh.context, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let config = config::load(ssh.config()).unwrap();
+    assert_eq!(config.token("prod").map(SessionToken::expose), Some(OLD));
+}
+
+#[test]
+fn remote_remove_keeps_what_another_run_saved_in_the_meantime() {
+    let ssh = FakeSsh::new(&reply("204 No Content", ""), "exec cat >/dev/null")
+        .with_prod("ssh://prod.example", Some(TOKEN));
+    let mut other = config::load(ssh.config()).unwrap();
+    other.add(
+        "staging".parse().unwrap(),
+        ssh_address("ssh://staging.example"),
+    );
+    ssh.swap(&other);
+
+    let outcome = rakitra(&["remote", "remove", "prod"], &ssh.context, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let config = config::load(ssh.config()).unwrap();
+    assert!(config.remote("prod").is_none());
+    assert!(config.remote("staging").is_some());
 }
 
 #[test]

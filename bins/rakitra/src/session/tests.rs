@@ -929,6 +929,7 @@ fn fake_ssh(script: &str) -> crate::Ssh {
         program: OsString::from("/bin/sh"),
         args: vec![OsString::from("-c"), OsString::from(script)],
         grace: std::time::Duration::from_secs(30),
+        batch: false,
     }
 }
 
@@ -1256,4 +1257,28 @@ fn login_again_at_the_same_address_replaces_the_token() {
     let config = load_config(&context);
     assert_eq!(config.remotes().len(), 3);
     assert!(config.token("prod").is_some());
+}
+
+#[test]
+fn version_at_local_does_not_need_the_config() {
+    let (_dir, context) = nowhere();
+    let path = context.config.as_deref().unwrap();
+    config::save(path, &Config::default()).unwrap();
+    fs::write(path, "not a config").unwrap();
+
+    let local = rakitra(&["--remote", "local", "version"], &context, None, None);
+    let default = rakitra(&["version"], &context, None, None);
+
+    assert_eq!(local.code, EXIT_FAILURE);
+    assert!(
+        local.stderr.starts_with("rakitra: cannot connect"),
+        "{}",
+        local.stderr
+    );
+    assert_eq!(default.code, EXIT_FAILURE);
+    assert!(
+        default.stderr.contains("it is not a config"),
+        "{}",
+        default.stderr
+    );
 }
