@@ -21,12 +21,14 @@
 //!   the answer ends the connection as a plain close does; one in the
 //!   middle of an answer, the same way, and the client sees the answer cut
 //!   short through HTTP's own framing.
-//! - The end of stdin between two requests ends the bridge. It sets no
+//! - The end of stdin between two requests ends the bridge, and so does
+//!   its end in a request rakitrad has already answered: the client read
+//!   the answer and went away. It sets no
 //!   deadline of its own: rakitrad closes idle and long-lived connections
 //!   ([ADR 0015]), and ssh ends the bridge with the session.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#transport
-//! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-api-http-socket.md
+//! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-local-api.md
 //! [ADR 0015]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0015-env-file-and-app-logs.md#api-log
 
 use std::fmt;
@@ -96,19 +98,25 @@ where
             let sent = send(&head, &mut input, upstream);
             (input, sent)
         });
-        if let Err(error) = pump(&mut downstream, output) {
-            // Left running: it may be blocked on stdin, and the process
-            // ends with the bridge.
-            let _ = downstream.shutdown(Shutdown::Both);
-            return Err(error);
-        }
+        let answered = match pump(&mut downstream, output) {
+            Ok(answered) => answered,
+            Err(error) => {
+                // Left running: it may be blocked on stdin, and the process
+                // ends with the bridge.
+                let _ = downstream.shutdown(Shutdown::Both);
+                return Err(error);
+            }
+        };
         // Waits for the rest of a request rakitrad did not read. The thread
         // does not panic; were it to, the bug shows as it is.
         let (back, sent) = sender
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-        sent.map_err(BridgeError::Request)?;
-        input = back;
+        match sent {
+            Ok(()) => input = back,
+            Err(FramingError::Truncated) if answered => return Ok(()),
+            Err(error) => return Err(BridgeError::Request(error)),
+        }
     }
 }
 
@@ -153,16 +161,18 @@ impl Write for Lossy {
     }
 }
 
-/// Copies `from` to `output` until its end, flushing after every read.
-fn pump(from: &mut dyn Read, output: &mut dyn Write) -> Result<(), BridgeError> {
+/// Copies `from` to `output` until its end, flushing after every read;
+/// whether there was anything to copy.
+fn pump(from: &mut dyn Read, output: &mut dyn Write) -> Result<bool, BridgeError> {
     let mut buffer = vec![0; CHUNK];
+    let mut copied = false;
     loop {
         let read = match from.read(&mut buffer) {
             // Linux resets the reads once rakitrad has closed with
             // requests left unread, after its answer has been read:
             // the connection ended as with a plain close.
-            Ok(0) => return Ok(()),
-            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(()),
+            Ok(0) => return Ok(copied),
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(copied),
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(BridgeError::Socket(error)),
@@ -173,6 +183,7 @@ fn pump(from: &mut dyn Read, output: &mut dyn Write) -> Result<(), BridgeError> 
             .write_all(bytes)
             .and_then(|()| output.flush())
             .map_err(BridgeError::Output)?;
+        copied = true;
     }
 }
 

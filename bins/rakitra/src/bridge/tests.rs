@@ -132,6 +132,26 @@ fn the_rest_of_a_request_rakitrad_did_not_read_is_dropped() {
 }
 
 #[test]
+fn stdin_that_ends_in_a_request_rakitrad_answered_ends_the_bridge_quietly() {
+    // The client read the early answer and went away, mid-upload: nothing
+    // is wrong, and nobody is left to hear about it.
+    let (dir, server) = server(1, |mut stream| {
+        let mut first = [0; 4];
+        stream.read_exact(&mut first).unwrap();
+        stream.write_all(b"HTTP/1.1 401").unwrap();
+        first
+    });
+    let mut input = put(&noise());
+    input.truncate(input.len() - 1);
+    let mut output = Vec::new();
+
+    bridge(&socket(&dir), Cursor::new(input), &mut output).unwrap();
+
+    assert_eq!(output, b"HTTP/1.1 401");
+    assert_eq!(server.join().unwrap(), [*b"PUT "]);
+}
+
+#[test]
 fn a_request_that_cannot_be_read_ends_the_bridge_before_connecting() {
     use std::error::Error as _;
     let dir = private_dir().unwrap();
@@ -295,16 +315,29 @@ impl Read for Steps {
 #[test]
 fn an_interrupted_read_is_retried() {
     let mut output = Vec::new();
-    pump(
+    let copied = pump(
         &mut Steps(vec![
             Ok(b"a"),
             Err(io::Error::from(ErrorKind::Interrupted)),
             Ok(b"b"),
         ]),
         &mut output,
-    )
-    .unwrap();
+    );
+    assert!(copied.unwrap());
     assert_eq!(output, b"ab");
+}
+
+#[test]
+fn pump_says_whether_rakitrad_sent_anything_before_its_end() {
+    let reset = || Err(io::Error::from(ErrorKind::ConnectionReset));
+    for (steps, sent) in [
+        (vec![], false),
+        (vec![reset()], false),
+        (vec![Ok(&b"answer"[..])], true),
+        (vec![Ok(&b"answer"[..]), reset()], true),
+    ] {
+        assert_eq!(pump(&mut Steps(steps), &mut Vec::new()).unwrap(), sent);
+    }
 }
 
 #[test]
@@ -353,6 +386,6 @@ fn each_read_from_rakitrad_asks_for_16_kib() {
     // The bridge's one buffer: big enough for a log page, small for the
     // 4 MiB bridge budget.
     let mut asks = Asks(Vec::new());
-    pump(&mut asks, &mut Vec::new()).unwrap();
+    assert!(!pump(&mut asks, &mut Vec::new()).unwrap());
     assert_eq!(asks.0, [16 * 1024]);
 }

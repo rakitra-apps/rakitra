@@ -21,14 +21,14 @@
 //! [`FramingError`], since the requests after it could not be told apart.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#transport
-//! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-api-http-socket.md
+//! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-local-api.md
 
 use std::fmt;
 use std::io::{self, BufRead, Write};
 
 /// The most bytes of a request head: rakitrad's own limit ([ADR 0004]).
 ///
-/// [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-api-http-socket.md
+/// [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-local-api.md
 pub const MAX_HEAD: usize = 16 * 1024;
 
 /// The most bytes of one chunk-size line, with its extensions.
