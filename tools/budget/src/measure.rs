@@ -623,11 +623,10 @@ fn echo_load(
     let pieces = BRIDGE_LOAD.div_ceil(BRIDGE_PIECE);
     let sent = piece.clone();
     let writer = std::thread::spawn(move || {
-        if input.write_all(&request_head(BRIDGE_LOAD)).is_err() {
-            return input;
-        }
-        for _ in 0..pieces {
-            if input.write_all(&sent).is_err() {
+        let head = request_head(BRIDGE_LOAD);
+        let load = std::iter::repeat_n(sent.as_slice(), pieces);
+        for part in std::iter::once(head.as_slice()).chain(load) {
+            if input.write_all(part).is_err() {
                 break;
             }
         }

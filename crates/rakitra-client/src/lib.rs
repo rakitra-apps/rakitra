@@ -34,7 +34,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -52,7 +51,7 @@ use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
-use tokio::sync::{OwnedMutexGuard, mpsc, oneshot};
+use tokio::sync::{OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
 
 /// Where rakitrad serves its API on the server.
@@ -219,18 +218,27 @@ enum Peer {
     /// One byte stream, lent to one request at a time.
     Stream {
         io: Arc<tokio::sync::Mutex<Box<dyn Io>>>,
-        /// Whether the last turn ended cleanly.
-        clean: Arc<AtomicBool>,
-        /// The connection of the last turn, while it may still be ending.
-        last: Option<Driver>,
+        /// How the last turn left the stream.
+        last: Turn,
     },
+}
+
+/// How the last turn over [`Peer::Stream`] left the stream.
+#[derive(Debug)]
+enum Turn {
+    /// No request went over it yet.
+    Fresh,
+    /// Its answer was read whole; its connection may still be ending.
+    Answered(Driver),
+    /// It stopped before its answer was read whole.
+    Broken,
 }
 
 impl fmt::Debug for Peer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Socket { path, .. } => f.debug_tuple("Socket").field(path).finish(),
-            Self::Stream { clean, .. } => f.debug_tuple("Stream").field(clean).finish(),
+            Self::Stream { last, .. } => f.debug_tuple("Stream").field(last).finish(),
         }
     }
 }
@@ -267,27 +275,21 @@ impl AsyncWrite for Lent {
     }
 }
 
-/// The task that drives one connection; aborted when dropped.
+/// The task that drives one connection, and says whether it ended well;
+/// aborted when dropped.
 #[derive(Debug)]
 struct Driver {
-    task: JoinHandle<()>,
-    /// Tells the task that the answer was read whole.
-    answered: Option<oneshot::Sender<()>>,
+    task: JoinHandle<bool>,
 }
 
 impl Driver {
-    /// Records that the answer was read whole: only then may the stream
-    /// the connection ran over be used again.
-    fn answered(&mut self) {
-        if let Some(answered) = self.answered.take() {
-            let _ = answered.send(());
-        }
-    }
-
-    /// Waits up to [`FINISH_WAIT`] for the connection to end; past that it
-    /// is aborted.
-    async fn finish(mut self) {
-        let _ = tokio::time::timeout(FINISH_WAIT, &mut self.task).await;
+    /// Waits up to [`FINISH_WAIT`] for the connection to end, and says
+    /// whether it ended well; past that it is aborted.
+    async fn finish(mut self) -> bool {
+        matches!(
+            tokio::time::timeout(FINISH_WAIT, &mut self.task).await,
+            Ok(Ok(true))
+        )
     }
 }
 
@@ -324,8 +326,7 @@ impl Client {
         Self {
             peer: Peer::Stream {
                 io: Arc::new(tokio::sync::Mutex::new(Box::new(io))),
-                clean: Arc::new(AtomicBool::new(true)),
-                last: None,
+                last: Turn::Fresh,
             },
             token: None,
         }
@@ -333,50 +334,38 @@ impl Client {
 
     /// A connection for one request, and the task that drives it.
     async fn open(&mut self) -> Result<(SendRequest<RequestBody>, Driver), Error> {
-        let (io, clean): (Box<dyn Io>, _) = match &mut self.peer {
+        let io: Box<dyn Io> = match &mut self.peer {
             Peer::Socket { path, first } => {
                 let stream = match first.take() {
                     Some(stream) => stream,
                     None => dial(path).await?,
                 };
-                (Box::new(stream), None)
+                Box::new(stream)
             }
-            Peer::Stream { io, clean, last } => {
-                if let Some(last) = last.take() {
-                    last.finish().await;
-                }
-                // Free once the connection of the last request has ended.
-                let lent = Lent(Arc::clone(io).lock_owned().await);
-                if !clean.swap(false, Ordering::AcqRel) {
+            Peer::Stream { io, last } => {
+                // Broken until this turn's answer is read whole.
+                let clean = match std::mem::replace(last, Turn::Broken) {
+                    Turn::Fresh => true,
+                    // A connection that ended well, whose answer was read
+                    // whole, wrote all of its request and left nothing of
+                    // it in the stream.
+                    Turn::Answered(driver) => driver.finish().await,
+                    Turn::Broken => false,
+                };
+                if !clean {
                     return Err(Error::Unusable);
                 }
-                (Box::new(lent), Some(Arc::clone(clean)))
+                // Free once the connection of the last request is gone.
+                Box::new(Lent(Arc::clone(io).lock_owned().await))
             }
         };
         let (sender, connection) = http1::handshake(TokioIo::new(io))
             .await
             .map_err(Error::Connection)?;
-        let (answered, read) = oneshot::channel();
         // A broken connection shows up in the request's result, so the
-        // driver's own error has nothing more to say. A connection that
-        // ended well, whose answer was read whole, wrote all of its
-        // request and left nothing of it in the stream.
-        let task = tokio::spawn(async move {
-            let ended = connection.await.is_ok();
-            if ended
-                && read.await.is_ok()
-                && let Some(clean) = clean
-            {
-                clean.store(true, Ordering::Release);
-            }
-        });
-        Ok((
-            sender,
-            Driver {
-                task,
-                answered: Some(answered),
-            },
-        ))
+        // driver's own error has nothing more to say.
+        let task = tokio::spawn(async move { connection.await.is_ok() });
+        Ok((sender, Driver { task }))
     }
 
     /// Sends `token` with every later request.
@@ -587,7 +576,7 @@ impl Client {
     }
 
     async fn exchange(&mut self, request: Request<RequestBody>) -> Result<Bytes, Error> {
-        let (mut sender, mut driver) = self.open().await?;
+        let (mut sender, driver) = self.open().await?;
         let answer = sender
             .send_request(request)
             .await
@@ -607,10 +596,9 @@ impl Client {
                 }
             })?
             .to_bytes();
-        driver.answered();
         if let Peer::Stream { last, .. } = &mut self.peer {
             // Ends once rakitrad closes; the next request waits for it.
-            *last = Some(driver);
+            *last = Turn::Answered(driver);
         }
         if status.is_success() {
             Ok(body)
