@@ -1,5 +1,8 @@
 use super::*;
 
+/// No events.
+const NONE: [Event; 0] = [];
+
 /// The events of `stream`, read in one piece, and the last id.
 fn read(stream: &[u8]) -> (Result<Vec<Event>, StreamError>, Option<String>) {
     let mut parser = Parser::new();
@@ -8,10 +11,11 @@ fn read(stream: &[u8]) -> (Result<Vec<Event>, StreamError>, Option<String>) {
     (outcome, parser.last_id().map(str::to_owned))
 }
 
-fn log(data: &str) -> Event {
+fn log(data: &str, id: Option<&str>) -> Event {
     Event {
         name: "log".to_owned(),
         data: data.to_owned(),
+        id: id.map(str::to_owned),
     }
 }
 
@@ -21,7 +25,10 @@ fn events_as_rakitrad_writes_them_are_read_with_the_cursor_of_the_last() {
 
     let (events, id) = read(stream);
 
-    assert_eq!(events.unwrap(), [log("{\"a\":1}"), log("{\"b\":2}")]);
+    assert_eq!(
+        events.unwrap(),
+        [log("{\"a\":1}", None), log("{\"b\":2}", Some("s=1;i=2"))]
+    );
     assert_eq!(id.as_deref(), Some("s=1;i=2"));
 }
 
@@ -59,6 +66,7 @@ fn data_lines_are_joined_with_lf_and_an_event_without_a_name_is_a_message() {
         [Event {
             name: "message".to_owned(),
             data: "\n\n two spaces\nx".to_owned(),
+            id: None,
         }]
     );
 }
@@ -67,7 +75,7 @@ fn data_lines_are_joined_with_lf_and_an_event_without_a_name_is_a_message() {
 fn a_blank_line_without_data_makes_no_event_but_its_id_counts() {
     let (events, id) = read(b"event: log\nid: c9\n\n\n\n");
 
-    assert!(events.unwrap().is_empty());
+    assert_eq!(events.unwrap(), NONE);
     assert_eq!(id.as_deref(), Some("c9"));
 }
 
@@ -80,10 +88,10 @@ fn an_id_counts_only_once_its_event_ends() {
         .push(b"id: c1\n\nevent: log\nid: c2\ndata: x\n", &mut events)
         .unwrap();
 
-    assert!(events.is_empty());
+    assert_eq!(events, NONE);
     assert_eq!(parser.last_id(), Some("c1"));
     parser.push(b"\n", &mut events).unwrap();
-    assert_eq!(events, [log("x")]);
+    assert_eq!(events, [log("x", Some("c2"))]);
     assert_eq!(parser.last_id(), Some("c2"));
 }
 
@@ -100,7 +108,7 @@ fn an_empty_id_forgets_the_last() {
 fn comments_and_unknown_fields_are_skipped() {
     let (events, id) = read(b": hi\nretry: 10\nfoo: bar\n:\nevent: log\ndata: x\n\n");
 
-    assert_eq!(events.unwrap(), [log("x")]);
+    assert_eq!(events.unwrap(), [log("x", None)]);
     assert_eq!(id, None);
 }
 
@@ -108,7 +116,7 @@ fn comments_and_unknown_fields_are_skipped() {
 fn a_last_event_without_its_blank_line_is_not_given() {
     let (events, _) = read(b"event: log\ndata: x\n");
 
-    assert!(events.unwrap().is_empty());
+    assert_eq!(events.unwrap(), NONE);
 }
 
 #[test]
@@ -178,7 +186,7 @@ fn events_before_an_error_are_kept() {
     let outcome = parser.push(b"event: log\ndata: x\n\ndata: \xff\n", &mut events);
 
     assert_eq!(outcome, Err(StreamError::NotUtf8));
-    assert_eq!(events, [log("x")]);
+    assert_eq!(events, [log("x", None)]);
 }
 
 #[test]

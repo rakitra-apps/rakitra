@@ -1358,3 +1358,5 @@ async fn a_lent_stream_flushes_on_shutdown_and_stays_open() {
         .unwrap();
     assert_eq!(&got, b"pong");
 }
+
+mod stream;

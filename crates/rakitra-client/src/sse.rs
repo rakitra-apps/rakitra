@@ -30,6 +30,9 @@ pub struct Event {
     pub name: String,
     /// Its data lines, joined with LF.
     pub data: String,
+    /// The last `id` of the stream when it ended, its own or an earlier
+    /// one: where to go on from once it is handled.
+    pub id: Option<String>,
 }
 
 /// Why a stream cannot be read on.
@@ -51,6 +54,9 @@ pub enum StreamError {
     /// An `id` holds what cannot be sent back as `Last-Event-ID`.
     #[error("an event id is not visible ASCII")]
     InvalidId,
+    /// The answer is not `text/event-stream`.
+    #[error("the answer is not an event stream")]
+    NotAStream,
 }
 
 /// Reads events from a stream fed to it in pieces.
@@ -59,10 +65,10 @@ pub struct Parser {
     /// The line read so far.
     line: Vec<u8>,
     /// The event read so far: its type, its data, and its `id` when it
-    /// has one (`Some(None)` for an empty one).
+    /// has one (empty to forget the last).
     name: Option<String>,
     data: Option<String>,
-    id: Option<Option<String>>,
+    id: Option<String>,
     /// The `id` of the last event that ended.
     last_id: Option<String>,
 }
@@ -111,9 +117,7 @@ impl Parser {
         if self.line.last() == Some(&b'\r') && !piece.is_empty() {
             return Err(StreamError::BareCr);
         }
-        if let Some(cr) = piece.iter().position(|&byte| byte == b'\r')
-            && cr + 1 < piece.len()
-        {
+        if piece.strip_suffix(b"\r").unwrap_or(piece).contains(&b'\r') {
             return Err(StreamError::BareCr);
         }
         if self.line.len().saturating_add(piece.len()) > MAX_LINE {
@@ -128,12 +132,13 @@ impl Parser {
         let line = std::str::from_utf8(line).map_err(|_| StreamError::NotUtf8)?;
         if line.is_empty() {
             if let Some(id) = self.id.take() {
-                self.last_id = id;
+                self.last_id = (!id.is_empty()).then_some(id);
             }
             let name = self.name.take();
             return Ok(self.data.take().map(|data| Event {
                 name: name.unwrap_or_else(|| "message".to_owned()),
                 data,
+                id: self.last_id.clone(),
             }));
         }
         if line.starts_with(':') {
@@ -162,7 +167,7 @@ impl Parser {
                 if !value.bytes().all(|byte| byte.is_ascii_graphic()) {
                     return Err(StreamError::InvalidId);
                 }
-                self.id = Some((!value.is_empty()).then(|| value.to_owned()));
+                self.id = Some(value.to_owned());
             }
             _ => {}
         }

@@ -23,6 +23,9 @@
 //!   and streamed through a bounded queue, so an archive of 512 MiB never
 //!   sits in memory whole. A write that fails ends the body with an
 //!   error, so rakitrad never takes a cut archive for a whole one.
+//! - An event stream ([`Client::event_stream`]) has no deadline of its
+//!   own, only one for silence ([`STREAM_IDLE`]), and is read through the
+//!   bounded parser of [`sse`].
 //!
 //! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-local-api.md
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
@@ -30,6 +33,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -40,12 +44,12 @@ use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 pub use hyper::body::Bytes;
-use hyper::body::{Body, Frame, SizeHint};
+use hyper::body::{Body, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use rakitra_api::{ErrorBody, ErrorCode, ErrorDetail, GZIP, MAX_UPLOAD_BYTES};
+use rakitra_api::{EVENT_STREAM, ErrorBody, ErrorCode, ErrorDetail, GZIP, MAX_UPLOAD_BYTES};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -80,6 +84,11 @@ pub const UPLOAD_TIMEOUT: Duration = Duration::from_mins(16);
 /// of its request may still be in it (an upload refused before it was read
 /// whole).
 const FINISH_WAIT: Duration = Duration::from_secs(5);
+
+/// How long an event stream may stay silent before the client takes the
+/// connection as broken: rakitrad sends a comment every 15 seconds to keep
+/// it alive (ADR 0016).
+pub const STREAM_IDLE: Duration = Duration::from_secs(45);
 
 /// The bytes an upload gathers before it queues them.
 const CHUNK: usize = 64 * 1024;
@@ -126,13 +135,17 @@ pub enum Error {
     /// What an upload sends could not be written in full.
     #[error("cannot send the upload")]
     Upload(#[source] io::Error),
-    /// The path is not one this client can send: a bug in the caller.
+    /// The path, or the event id to go on from, is not one this client can
+    /// send: a bug in the caller.
     #[error("the request path is not valid")]
     InvalidPath,
     /// An earlier request over the same byte stream did not end cleanly,
     /// so what comes next on it may be the rest of that one.
     #[error("the connection to rakitrad was left in the middle of a request")]
     Unusable,
+    /// An event stream that cannot be read on.
+    #[error("the event stream of rakitrad cannot be read")]
+    Stream(#[source] sse::StreamError),
     /// rakitrad answered with an error.
     #[error("{}", detail.message)]
     Api {
@@ -532,6 +545,83 @@ impl Client {
         }
     }
 
+    /// `GET path` as an event stream, going on after `last_event_id` when
+    /// there is one. The answer's head, or an error answer whole, must come
+    /// within [`ANSWER_TIMEOUT`]; after that the stream has no deadline,
+    /// only [`STREAM_IDLE`] for silence. Over a byte stream, a request
+    /// after it goes out only once rakitrad ends the stream: one dropped
+    /// before its end leaves the byte stream [`Error::Unusable`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Api`] when rakitrad answers with an error,
+    /// [`Error::Stream`] when its answer is not an event stream,
+    /// [`Error::InvalidPath`] when `path` or `last_event_id` cannot be
+    /// sent, and the transport errors of [`Error`].
+    pub async fn event_stream(
+        &mut self,
+        path: &str,
+        last_event_id: Option<&str>,
+    ) -> Result<EventStream<'_>, Error> {
+        let mut request =
+            self.request(Method::GET, path, None, RequestBody::Whole(Full::default()))?;
+        let headers = request.headers_mut();
+        headers.insert(header::ACCEPT, HeaderValue::from_static(EVENT_STREAM));
+        if let Some(id) = last_event_id {
+            let id = HeaderValue::try_from(id).map_err(|_| Error::InvalidPath)?;
+            headers.insert("last-event-id", id);
+        }
+        let (body, driver) = tokio::time::timeout(ANSWER_TIMEOUT, async {
+            let (mut sender, driver) = self.open().await?;
+            let answer = sender
+                .send_request(request)
+                .await
+                .map_err(Error::Connection)?;
+            // No other request goes over this connection.
+            drop(sender);
+            let status = answer.status();
+            if !status.is_success() {
+                let body = collect(answer.into_body()).await?;
+                self.answered(driver);
+                return Err(Error::Api {
+                    status: status.as_u16(),
+                    detail: error_detail(status, &body),
+                });
+            }
+            let kind = answer
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|kind| kind.to_str().ok())
+                .and_then(|kind| kind.split(';').next())
+                .map(str::trim);
+            if !kind.is_some_and(|kind| kind.eq_ignore_ascii_case(EVENT_STREAM)) {
+                return Err(Error::Stream(sse::StreamError::NotAStream));
+            }
+            Ok((answer.into_body(), driver))
+        })
+        .await
+        .map_err(|_| Error::Timeout)??;
+        Ok(EventStream {
+            body,
+            parser: sse::Parser::new(),
+            events: VecDeque::new(),
+            failed: None,
+            ended: false,
+            taken_id: None,
+            client: self,
+            driver: Some(driver),
+        })
+    }
+
+    /// Records that the answer of the connection `driver` drives was read
+    /// whole, so the next request over a byte stream may follow it.
+    fn answered(&mut self, driver: Driver) {
+        if let Peer::Stream { last, .. } = &mut self.peer {
+            // Ends once rakitrad closes; the next request waits for it.
+            *last = Turn::Answered(driver);
+        }
+    }
+
     /// Sends one request, with `body` as JSON when there is one, and reads
     /// the whole answer within the deadline.
     async fn send(
@@ -587,21 +677,8 @@ impl Client {
         // answer is read.
         drop(sender);
         let status = answer.status();
-        let body = Limited::new(answer.into_body(), MAX_ANSWER)
-            .collect()
-            .await
-            .map_err(|error| match error.downcast::<hyper::Error>() {
-                Ok(error) => Error::Connection(*error),
-                Err(error) => {
-                    debug_assert!(error.is::<LengthLimitError>(), "{error}");
-                    Error::TooLarge
-                }
-            })?
-            .to_bytes();
-        if let Peer::Stream { last, .. } = &mut self.peer {
-            // Ends once rakitrad closes; the next request waits for it.
-            *last = Turn::Answered(driver);
-        }
+        let body = collect(answer.into_body()).await?;
+        self.answered(driver);
         if status.is_success() {
             Ok(body)
         } else {
@@ -609,6 +686,96 @@ impl Client {
                 status: status.as_u16(),
                 detail: error_detail(status, &body),
             })
+        }
+    }
+}
+
+/// An answer body, up to [`MAX_ANSWER`] bytes.
+async fn collect(body: Incoming) -> Result<Bytes, Error> {
+    Ok(Limited::new(body, MAX_ANSWER)
+        .collect()
+        .await
+        .map_err(|error| match error.downcast::<hyper::Error>() {
+            Ok(error) => Error::Connection(*error),
+            Err(error) => {
+                debug_assert!(error.is::<LengthLimitError>(), "{error}");
+                Error::TooLarge
+            }
+        })?
+        .to_bytes())
+}
+
+/// The events of one stream, read as they come. It borrows its client,
+/// whose connection carries it.
+#[derive(Debug)]
+pub struct EventStream<'a> {
+    body: Incoming,
+    parser: sse::Parser,
+    /// Events read and not yet taken.
+    events: VecDeque<Event>,
+    /// What stopped the stream, given after the events read before it.
+    failed: Option<sse::StreamError>,
+    ended: bool,
+    /// The `id` of the last event taken.
+    taken_id: Option<String>,
+    /// The client whose connection carries the stream.
+    client: &'a mut Client,
+    /// Drives the stream's connection until the stream ends.
+    driver: Option<Driver>,
+}
+
+pub use sse::Event;
+
+impl EventStream<'_> {
+    /// The next event, or `None` once rakitrad ends the stream. An event
+    /// the end cuts short is dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Timeout`] after [`STREAM_IDLE`] without a byte,
+    /// [`Error::Stream`] when the stream cannot be read on, and
+    /// [`Error::Connection`] when the connection breaks.
+    pub async fn next(&mut self) -> Result<Option<Event>, Error> {
+        loop {
+            if let Some(event) = self.events.pop_front() {
+                self.taken_id.clone_from(&event.id);
+                return Ok(Some(event));
+            }
+            if let Some(error) = self.failed.take() {
+                self.ended = true;
+                return Err(Error::Stream(error));
+            }
+            if self.ended {
+                return Ok(None);
+            }
+            let frame = tokio::time::timeout(STREAM_IDLE, self.body.frame())
+                .await
+                .map_err(|_| Error::Timeout)?;
+            let Some(frame) = frame else {
+                self.ended = true;
+                if let Some(driver) = self.driver.take() {
+                    self.client.answered(driver);
+                }
+                continue;
+            };
+            let Ok(bytes) = frame.map_err(Error::Connection)?.into_data() else {
+                continue;
+            };
+            let mut events = Vec::new();
+            self.failed = self.parser.push(&bytes, &mut events).err();
+            self.events.extend(events);
+        }
+    }
+
+    /// The last `id` of the stream up to the last event taken, to go on
+    /// from with [`Client::event_stream`]. Once every event read is taken,
+    /// it is the last the stream gave, even one without an event.
+    #[must_use]
+    pub fn last_id(&self) -> Option<&str> {
+        if self.events.is_empty() {
+            self.parser.last_id()
+        } else {
+            self.taken_id.as_deref()
         }
     }
 }
