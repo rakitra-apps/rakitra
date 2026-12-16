@@ -268,7 +268,7 @@ fn read_request(reader: &mut BufReader<UnixStream>) -> Option<Seen> {
     let body = if head.contains("content-type: application/gzip") {
         String::from_utf8_lossy(&bytes).into_owned()
     } else {
-        String::from_utf8(bytes.clone()).unwrap()
+        String::from_utf8(bytes.clone()).expect("a JSON body is UTF-8")
     };
     Some(Seen { head, body, bytes })
 }

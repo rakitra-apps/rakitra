@@ -225,17 +225,10 @@ fn a_symlink_out_of_the_directory_is_refused() {
         "../../outside",
         "a/../../outside",
         "./a",
-        "",
     ] {
         let src = private_dir().unwrap();
         fs::create_dir(src.path().join("a")).unwrap();
-        if target.is_empty() {
-            // An empty target cannot be made; a non-UTF-8 one stands in for
-            // a target that cannot be checked.
-            symlink(OsStr::from_bytes(b"\xff"), src.path().join("a/link")).unwrap();
-        } else {
-            symlink(target, src.path().join("a/link")).unwrap();
-        }
+        symlink(target, src.path().join("a/link")).unwrap();
 
         let error = failure(src.path());
 
@@ -244,6 +237,19 @@ fn a_symlink_out_of_the_directory_is_refused() {
             "{target}: {error}"
         );
     }
+}
+
+#[test]
+fn a_symlink_target_that_is_not_utf_8_is_refused() {
+    let src = private_dir().unwrap();
+    symlink(OsStr::from_bytes(b"\xff"), src.path().join("link")).unwrap();
+
+    let error = failure(src.path());
+
+    assert!(
+        error.ends_with("link: the symlink target is not UTF-8"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -436,6 +442,22 @@ fn a_file_that_became_a_symlink_out_of_the_tree_is_not_followed() {
         error.to_string(),
         "a/file changed while the archive was made"
     );
+}
+
+#[test]
+fn a_symlink_pointed_out_of_the_tree_after_the_scan_stops_the_upload() {
+    let out = changed_after_scan(|root| {
+        fs::remove_file(root.join("link")).unwrap();
+        symlink("/etc", root.join("link")).unwrap();
+    });
+    let unreadable = changed_after_scan(|root| {
+        fs::remove_file(root.join("link")).unwrap();
+        symlink(OsStr::from_bytes(b"\xff"), root.join("link")).unwrap();
+    });
+
+    for error in [out, unreadable] {
+        assert_eq!(error.to_string(), "link changed while the archive was made");
+    }
 }
 
 #[test]

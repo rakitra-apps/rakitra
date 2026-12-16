@@ -16,7 +16,8 @@
 //!   place in between is not followed out of the tree. The directories
 //!   above it are walked by path: one swapped for a symlink while the
 //!   archive is made is followed. Closing that, and a FIFO swapped in
-//!   that would block the open, needs `openat` with `O_NOFOLLOW` and
+//!   that would block the open (in [`scan`], which opens each file to see
+//!   it can be read, as in [`write`]), needs `openat` with `O_NOFOLLOW` and
 //!   `O_NONBLOCK`, which std does not offer.
 //! - Headers carry the path, the kind, the size and whether a file runs:
 //!   no owner, group or times, which rakitrad keeps none of. Symlink
@@ -123,11 +124,10 @@ fn walk(root: &Path, under: Option<&ReleasePath>, entries: &mut Vec<Entry>) -> R
         } else if kind.is_symlink() {
             let target = fs::read_link(&local)
                 .map_err(|error| format!("cannot read {}: {error}", shown()))?;
-            let depth = path.as_str().matches('/').count();
-            if !target
-                .to_str()
-                .is_some_and(|target| stays_inside(depth, target))
-            {
+            let Some(target) = target.to_str() else {
+                return Err(format!("{}: the symlink target is not UTF-8", shown()));
+            };
+            if !stays_inside(depth(&path), target) {
                 return Err(format!(
                     "{} leads out of the directory, which rakitrad does not take",
                     shown()
@@ -150,6 +150,11 @@ fn walk(root: &Path, under: Option<&ReleasePath>, entries: &mut Vec<Entry>) -> R
         }
     }
     Ok(())
+}
+
+/// How many directories down from the root `path` is.
+fn depth(path: &ReleasePath) -> usize {
+    path.as_str().matches('/').count()
 }
 
 /// Whether a symlink `depth` directories down, to `target`, stays inside
@@ -235,6 +240,12 @@ pub(crate) fn write(tree: &Tree, out: &mut dyn Write) -> io::Result<()> {
                     return Err(changed());
                 }
                 let target = fs::read_link(&local).map_err(at)?;
+                if !target
+                    .to_str()
+                    .is_some_and(|target| stays_inside(depth(&entry.path), target))
+                {
+                    return Err(changed());
+                }
                 header.set_metadata_in_mode(&seen, HeaderMode::Deterministic);
                 header.set_size(0);
                 archive.append_link(&mut header, entry.path.as_str(), target)?;
