@@ -580,9 +580,10 @@ fn echo_load(
         }
         let _ = done.send(intact);
     });
+    let deadline = patience.saturating_mul(10);
     let intact = result
-        .recv_timeout(patience.saturating_mul(10))
-        .map_err(|_| Fault::NotReady { after: patience })?;
+        .recv_timeout(deadline)
+        .map_err(|_| Fault::NotReady { after: deadline })?;
     if intact == 0 {
         return Err(Fault::NothingAnswered { who: "bridge" });
     }
