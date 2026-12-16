@@ -46,6 +46,7 @@ impl Server {
                 socket,
                 config: None,
                 ssh: crate::Ssh::default(),
+                config_wait: crate::CONFIG_WAIT,
             },
             thread,
         }
@@ -94,6 +95,7 @@ fn missing_socket() -> (PrivateDir, Context) {
             socket,
             config: None,
             ssh: crate::Ssh::default(),
+            config_wait: crate::CONFIG_WAIT,
         },
     )
 }
@@ -265,6 +267,7 @@ fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
         socket,
         config: None,
         ssh: crate::Ssh::default(),
+        config_wait: crate::CONFIG_WAIT,
     };
 
     let outcome = rakitra(&["bridge"], &context);
@@ -503,6 +506,7 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
         socket: dir.path().join("absent.sock"),
         config: Some(dir.path().join("config.json")),
         ssh: crate::Ssh::default(),
+        config_wait: crate::CONFIG_WAIT,
     };
     // Not a terminal: a hidden question cannot be made quiet on it.
     let tty = std::fs::File::open(dir.path()).unwrap();

@@ -18,10 +18,11 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
+use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use rakitra_client::SessionToken;
 use secrecy::SecretString;
@@ -417,6 +418,81 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
     // survive a crash, so a directory that cannot be synced is no failure.
     let _ = File::open(dir).and_then(|dir| dir.sync_all());
     Ok(())
+}
+
+/// An exclusive hold on the config, kept by a run that changes it from
+/// before it reads the config until after it saves it, so that two runs
+/// cannot overwrite each other's changes. Let go when dropped, or when
+/// the run ends in any way.
+#[derive(Debug)]
+pub struct ConfigLock {
+    /// `None` when there was no directory to lock, and so no config.
+    _dir: Option<File>,
+}
+
+/// How often a busy lock is tried again while [`lock`] waits for it.
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+/// Takes the lock on the directory of `path`, waiting at most `wait` for
+/// another run to let it go. A missing directory is made `0700` when
+/// `create`, else there is no config to change and nothing is locked. `None` when that
+/// run still holds it: it is not waited for longer, since it may be
+/// waiting for a password.
+///
+/// # Errors
+///
+/// [`ConfigError`] when the directory cannot be made, opened or locked.
+pub fn lock(path: &Path, wait: Duration, create: bool) -> Result<Option<ConfigLock>, ConfigError> {
+    let shown = path.display();
+    let fail = |error: io::Error| ConfigError::new(format!("cannot lock {shown}: {error}"));
+    let Some(dir) = path.parent() else {
+        return Err(ConfigError::new(format!(
+            "cannot lock {shown}: not a file path"
+        )));
+    };
+    if create {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(fail)?;
+    }
+    let dir = match File::open(dir) {
+        Ok(dir) => dir,
+        Err(error) if !create && error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Some(ConfigLock { _dir: None }));
+        }
+        Err(error) => return Err(fail(error)),
+    };
+    let taken = retry_until(wait, || match dir.try_lock() {
+        Ok(()) => Ok(Some(())),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    })
+    .map_err(fail)?;
+    Ok(taken.map(|()| ConfigLock { _dir: Some(dir) }))
+}
+
+/// Runs `attempt` until it gives a value or an error, every [`LOCK_POLL`],
+/// and at least once; `None` when it gave neither within `wait`.
+///
+/// A lock let go is not always free at once: a child forked by another
+/// thread holds a copy of the lock's descriptor until it runs its program.
+fn retry_until<T>(
+    wait: Duration,
+    mut attempt: impl FnMut() -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = attempt()? {
+            return Ok(Some(value));
+        }
+        let left = wait.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(left.min(LOCK_POLL));
+    }
 }
 
 /// Creates `path`, which must not exist, as `0600` with `bytes`, synced.

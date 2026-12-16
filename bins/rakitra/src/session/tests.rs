@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use rakitra_testkit::PrivateDir;
 use secrecy::SecretString;
@@ -105,6 +106,7 @@ impl Script {
                 socket,
                 config: Some(config),
                 ssh: crate::Ssh::default(),
+                config_wait: crate::CONFIG_WAIT,
             },
             dir,
             thread,
@@ -204,6 +206,7 @@ fn nowhere() -> (PrivateDir, Context) {
         socket: dir.path().join("absent.sock"),
         config: Some(dir.path().join("rakitra").join("config.json")),
         ssh: crate::Ssh::default(),
+        config_wait: crate::CONFIG_WAIT,
     };
     (dir, context)
 }
@@ -1281,4 +1284,47 @@ fn version_at_local_does_not_need_the_config() {
         "{}",
         default.stderr
     );
+}
+
+#[test]
+fn a_run_that_changes_the_config_gives_up_on_another() {
+    let (_dir, mut context) = nowhere();
+    two_remotes(&context);
+    context.ssh = fake_ssh("exit 255");
+    context.config_wait = Duration::ZERO;
+    let path = context.config.clone().unwrap();
+    let held = config::lock(&path, Duration::ZERO, true).unwrap().unwrap();
+
+    for args in [
+        &["login", "--username", "ana"][..],
+        &["logout"][..],
+        &["remote", "use", "local"][..],
+        &["remote", "remove", "staging"][..],
+    ] {
+        let outcome = rakitra(args, &context, Some("pw\n"), None);
+
+        assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}");
+        assert_eq!(
+            outcome.stderr,
+            format!(
+                "rakitra: another rakitra is changing {}; try again when it is done\n",
+                path.display()
+            ),
+            "{args:?}"
+        );
+    }
+    let outcome = rakitra(&["--json", "logout"], &context, None, None);
+    assert!(
+        outcome
+            .stderr
+            .starts_with(r#"{"error":{"code":"config_busy","#),
+        "{}",
+        outcome.stderr
+    );
+    assert_eq!(load_config(&context).remotes().len(), 3);
+
+    drop(held);
+    context.config_wait = crate::CONFIG_WAIT;
+    let outcome = rakitra(&["remote", "use", "local"], &context, None, None);
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
 }

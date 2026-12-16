@@ -32,6 +32,7 @@ use std::io::{self, BufRead, Write};
 use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{Arg, ArgAction, Command};
 use rakitra_api::{ErrorCode, VersionInfo};
@@ -71,7 +72,14 @@ pub struct Context {
     pub config: Option<PathBuf>,
     /// The `ssh` that reaches an `ssh://` remote.
     pub ssh: Ssh,
+    /// How long a run that changes the config waits for another one to
+    /// let it go.
+    pub config_wait: Duration,
 }
+
+/// [`Context::config_wait`] by default: long enough for a run that has
+/// just finished, short enough not to wait on one asking for a password.
+pub const CONFIG_WAIT: Duration = Duration::from_secs(1);
 
 impl Default for Context {
     fn default() -> Self {
@@ -82,6 +90,7 @@ impl Default for Context {
                 std::env::var_os("HOME"),
             ),
             ssh: Ssh::default(),
+            config_wait: CONFIG_WAIT,
         }
     }
 }

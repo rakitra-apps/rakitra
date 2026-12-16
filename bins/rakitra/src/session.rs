@@ -29,8 +29,10 @@ pub(crate) fn login(
     io: &mut Io<'_>,
 ) -> Result<Vec<u8>, Failure> {
     let path = config_path(context)?;
+    let _lock = lock(&path, context, true)?;
     // A config that cannot be used fails before a password is asked.
-    let Target { name, remote } = login_target(&load(&path)?, options, matches)?;
+    let mut config = load(&path)?;
+    let Target { name, remote } = login_target(&config, options, matches)?;
     let mut input = Input {
         io,
         no_input: options.no_input,
@@ -66,23 +68,15 @@ pub(crate) fn login(
             code: "transport_failed".to_owned(),
             message: "rakitrad signed in without a session token this client can keep".to_owned(),
         })?;
-    // Read again: another run may have saved while this one was asking
-    // and signing in. What it kept under this name is replaced.
-    let mut config = load(&path)?;
-    let previous = config.remote(name.as_str());
     if let Address::Ssh(ssh) = &remote.address
-        && previous.as_ref().map(|kept| &kept.address) != Some(&remote.address)
+        && config.remote(name.as_str()).is_none()
     {
         config.add(name.clone(), ssh.clone());
     }
     config.set_token(name.as_str(), Some(token));
     config::save(&path, &config).map_err(|error| config_failure(&error))?;
-    if let Some(Remote {
-        address,
-        token: Some(token),
-    }) = previous
-    {
-        end_previous(context, &address, token, options.json, input.io);
+    if let Some(previous) = remote.token {
+        end_previous(context, &remote.address, previous, options.json, input.io);
     }
     if options.json {
         return Ok(without_token(&raw));
@@ -160,7 +154,9 @@ fn login_target(
 /// even when rakitrad cannot be reached.
 pub(crate) fn logout(context: &Context, options: &Options) -> Result<Vec<u8>, Failure> {
     let path = config_path(context)?;
-    let Target { name, remote } = target(&load(&path)?, options.remote.as_deref())?;
+    let _lock = lock(&path, context, false)?;
+    let mut config = load(&path)?;
+    let Target { name, remote } = target(&config, options.remote.as_deref())?;
     let Some(token) = remote.token else {
         return Ok(if options.json {
             Vec::new()
@@ -168,14 +164,9 @@ pub(crate) fn logout(context: &Context, options: &Options) -> Result<Vec<u8>, Fa
             format!("Not signed in to {name}.\n").into_bytes()
         });
     };
-    let ended = end_session(context, &remote.address, token.clone());
-    // Read again: another run may have saved meanwhile. A token another
-    // sign-in kept is not this one, and stays.
-    let mut config = load(&path)?;
-    if config.token(name.as_str()).map(SessionToken::expose) == Some(token.expose()) {
-        config.set_token(name.as_str(), None);
-        config::save(&path, &config).map_err(|error| config_failure(&error))?;
-    }
+    let ended = end_session(context, &remote.address, token);
+    config.set_token(name.as_str(), None);
+    config::save(&path, &config).map_err(|error| config_failure(&error))?;
     ended.map_err(|failure| Failure {
         message: format!(
             "signed out here, but rakitrad did not end the session, which may still be alive: {}",
@@ -278,6 +269,7 @@ fn remote_use(
     matches: &ArgMatches,
 ) -> Result<Vec<u8>, Failure> {
     let path = config_path(context)?;
+    let _lock = lock(&path, context, true)?;
     let mut config = load(&path)?;
     let Target { name, .. } = named(&config, matches)?;
     config.set_current(name.clone());
@@ -297,7 +289,9 @@ fn remote_remove(
     matches: &ArgMatches,
 ) -> Result<Vec<u8>, Failure> {
     let path = config_path(context)?;
-    let Target { name, remote } = named(&load(&path)?, matches)?;
+    let _lock = lock(&path, context, false)?;
+    let mut config = load(&path)?;
+    let Target { name, remote } = named(&config, matches)?;
     if name.is_local() {
         return Err(usage(format!(
             "`{LOCAL}` cannot be removed; sign out of it with: rakitra logout --remote {LOCAL}"
@@ -306,8 +300,6 @@ fn remote_remove(
     let ended = remote
         .token
         .map_or(Ok(()), |token| end_session(context, &remote.address, token));
-    // Read again: another run may have saved meanwhile.
-    let mut config = load(&path)?;
     config.remove(name.as_str());
     config::save(&path, &config).map_err(|error| config_failure(&error))?;
     ended.map_err(|failure| Failure {
@@ -407,6 +399,27 @@ fn config_path(context: &Context) -> Result<PathBuf, Failure> {
         code: "config_invalid".to_owned(),
         message: "cannot tell where the config file goes: set HOME or XDG_CONFIG_HOME".to_owned(),
     })
+}
+
+/// The lock on the config, for a run that changes it; see [`config::lock`]
+/// for `create`.
+fn lock(
+    path: &std::path::Path,
+    context: &Context,
+    create: bool,
+) -> Result<config::ConfigLock, Failure> {
+    match config::lock(path, context.config_wait, create) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(Failure {
+            exit: EXIT_FAILURE,
+            code: "config_busy".to_owned(),
+            message: format!(
+                "another rakitra is changing {}; try again when it is done",
+                path.display()
+            ),
+        }),
+        Err(error) => Err(config_failure(&error)),
+    }
 }
 
 fn load(path: &std::path::Path) -> Result<Config, Failure> {

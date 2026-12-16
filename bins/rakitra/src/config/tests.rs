@@ -556,3 +556,116 @@ fn a_path_that_names_no_file_cannot_be_written() {
 
     assert_eq!(error, "cannot write /: not a file path");
 }
+
+#[test]
+fn the_lock_is_held_by_one_run_at_a_time() {
+    let (dir, path) = place();
+
+    let first = lock(&path, Duration::ZERO, true).unwrap();
+    let second = lock(&path, Duration::ZERO, true).unwrap();
+
+    assert!(first.is_some());
+    assert!(second.is_none());
+    let made = fs::metadata(path.parent().unwrap()).unwrap();
+    assert_eq!(made.permissions().mode() & 0o777, 0o700);
+    drop(first);
+    assert!(lock(&path, Duration::ZERO, true).unwrap().is_some());
+    drop(dir);
+}
+
+#[test]
+fn a_busy_lock_is_waited_for_until_the_deadline() {
+    let (dir, path) = place();
+    let held = lock(&path, Duration::ZERO, true).unwrap();
+    let start = Instant::now();
+
+    let waited = lock(&path, Duration::from_millis(30), true).unwrap();
+
+    assert!(held.is_some());
+    assert!(waited.is_none());
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    drop(dir);
+}
+
+#[test]
+fn a_retry_goes_on_until_the_attempt_gives_a_value() {
+    let mut calls = 0;
+
+    let taken = retry_until(Duration::from_secs(60), || {
+        calls += 1;
+        Ok((calls == 3).then_some(calls))
+    });
+
+    assert_eq!(taken.unwrap(), Some(3));
+    assert_eq!(calls, 3);
+}
+
+#[test]
+fn a_retry_past_its_deadline_tries_once() {
+    let mut calls = 0;
+
+    let taken = retry_until(Duration::ZERO, || {
+        calls += 1;
+        Ok(None::<()>)
+    });
+
+    assert_eq!(taken.unwrap(), None);
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_retry_stops_at_an_error() {
+    let mut calls = 0;
+
+    let taken = retry_until(Duration::from_secs(60), || {
+        calls += 1;
+        Err::<Option<()>, _>(io::Error::other("broken"))
+    });
+
+    assert_eq!(taken.unwrap_err().to_string(), "broken");
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_lock_that_may_not_create_skips_a_missing_directory() {
+    let (dir, path) = place();
+
+    let first = lock(&path, Duration::ZERO, false).unwrap();
+    let second = lock(&path, Duration::ZERO, false).unwrap();
+
+    assert!(first.is_some());
+    assert!(second.is_some());
+    assert!(!path.parent().unwrap().exists());
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let held = lock(&path, Duration::ZERO, false).unwrap();
+    assert!(held.is_some());
+    assert!(lock(&path, Duration::ZERO, false).unwrap().is_none());
+    drop(dir);
+}
+
+#[test]
+fn a_lock_needs_a_directory() {
+    let (dir, _) = place();
+    let file = dir.path().join("file");
+    fs::write(&file, b"").unwrap();
+    let path = file.join("config.json");
+
+    let under_a_file = lock(&path, Duration::ZERO, true).unwrap_err().to_string();
+    let deeper = file.join("rakitra").join("config.json");
+    let not_made = lock(&deeper, Duration::ZERO, false)
+        .unwrap_err()
+        .to_string();
+    let no_parent = lock(Path::new("/"), Duration::ZERO, true)
+        .unwrap_err()
+        .to_string();
+
+    assert!(
+        under_a_file.starts_with(&format!("cannot lock {}: ", path.display())),
+        "{under_a_file}"
+    );
+    assert!(
+        not_made.starts_with(&format!("cannot lock {}: ", deeper.display())),
+        "{not_made}"
+    );
+    assert_eq!(no_parent, "cannot lock /: not a file path");
+}

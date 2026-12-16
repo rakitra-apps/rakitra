@@ -199,12 +199,26 @@ impl<Fd: AsFd> SavedTerminal<Fd> {
 
     /// Puts the mode back: `ssh` was killed, maybe in the middle of a
     /// passphrase prompt with echo off.
+    /// Only a mode that changed is put back: setting it from a run in the
+    /// background would stop that run with `SIGTTOU`.
     fn restore(&self) {
-        if let Some(mode) = &self.mode {
-            // Nothing else can be done when the terminal refuses.
-            let _ = termios::tcsetattr(&self.fd, OptionalActions::Now, mode);
+        let Some(mode) = &self.mode else {
+            return;
+        };
+        if termios::tcgetattr(&self.fd).is_ok_and(|now| same_mode(&now, mode)) {
+            return;
         }
+        // Nothing else can be done when the terminal refuses.
+        let _ = termios::tcsetattr(&self.fd, OptionalActions::Now, mode);
     }
+}
+
+/// Whether `a` and `b` have the same modes: those a prompt changes.
+fn same_mode(a: &Termios, b: &Termios) -> bool {
+    a.input_modes == b.input_modes
+        && a.output_modes == b.output_modes
+        && a.control_modes == b.control_modes
+        && a.local_modes == b.local_modes
 }
 
 #[cfg(test)]
