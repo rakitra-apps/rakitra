@@ -21,6 +21,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsFd;
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -96,7 +97,7 @@ async fn over_ssh<T>(
     token: Option<SessionToken>,
     call: impl AsyncFnOnce(&mut Client) -> Result<T, rakitra_client::Error>,
 ) -> Result<T, Failure> {
-    let terminal = controlling_terminal().map(SavedTerminal::save);
+    let terminal = open_terminal(Path::new(CONTROLLING_TERMINAL)).map(SavedTerminal::save);
     let batch = command.batch.then_some(["-o", "BatchMode=yes"]);
     let mut child = Command::new(&command.program)
         .args(&command.args)
@@ -180,9 +181,13 @@ fn transport(message: String) -> Failure {
 }
 
 /// The controlling terminal, where `ssh` asks for passwords and
-/// passphrases, if there is one.
-fn controlling_terminal() -> Option<File> {
-    File::options().read(true).write(true).open("/dev/tty").ok()
+/// passphrases.
+const CONTROLLING_TERMINAL: &str = "/dev/tty";
+
+/// The terminal at `path`, if it can be opened: a run without a
+/// controlling terminal has none.
+fn open_terminal(path: &Path) -> Option<File> {
+    File::options().read(true).write(true).open(path).ok()
 }
 
 /// The mode of a terminal before `ssh` ran.

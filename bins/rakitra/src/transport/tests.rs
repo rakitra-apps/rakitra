@@ -328,6 +328,17 @@ fn pty() -> File {
 }
 
 #[test]
+fn a_terminal_is_opened_when_there_is_one() {
+    let dir = rakitra_testkit::private_dir().unwrap();
+
+    let opened = open_terminal(Path::new("/dev/ptmx"));
+    let missing = open_terminal(&dir.path().join("tty"));
+
+    assert!(opened.is_some_and(|tty| termios::tcgetattr(&tty).is_ok()));
+    assert!(missing.is_none());
+}
+
+#[test]
 fn a_saved_terminal_gets_its_mode_back() {
     let tty = pty();
     let echo = termios::tcgetattr(&tty).unwrap().local_modes & LocalModes::ECHO;
