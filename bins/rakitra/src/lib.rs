@@ -25,6 +25,7 @@ mod bridge;
 mod call;
 pub mod config;
 mod deploys;
+mod domains;
 pub mod prompt;
 pub mod remote;
 mod session;
@@ -243,6 +244,7 @@ where
         Some(("deployment", sub)) => deploys::deployment(context, &options, sub, &mut io),
         Some(("release", sub)) => deploys::release(context, &options, sub, &mut io),
         Some(("rollback", sub)) => deploys::rollback(context, &options, sub, &mut io),
+        Some(("domain", sub)) => domains::domain(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
         _ => version(context, &options),
     };
@@ -339,6 +341,7 @@ fn command() -> Command {
         .subcommands(workloads::commands())
         .subcommands(app_config::commands())
         .subcommands(deploys::commands())
+        .subcommand(domains::command())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
             Command::new("bridge")
