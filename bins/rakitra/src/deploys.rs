@@ -11,7 +11,6 @@
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#upload-dari-direktori
 
-use std::cmp::Reverse;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -94,8 +93,8 @@ pub(crate) fn commands() -> [Command; 4] {
             .about("Make an earlier release of an app live again")
             .long_about(
                 "Make an earlier release of an app live again.\n\n\
-                 Without RELEASE, the release that was live last before the one \
-                 live now. The rollback is queued like a deployment.",
+                 Without RELEASE, the release that was live last before the \
+                 current one. The rollback is queued like a deployment.",
             )
             .arg(app())
             .arg(
@@ -149,21 +148,22 @@ pub(crate) fn deploy(
 ///
 /// The path is looked at before it is opened, so a FIFO is refused instead
 /// of blocking the open, and the opened file again, as the path may have
-/// changed in between.
+/// changed in between. A FIFO put there in between still blocks the open;
+/// only someone who can already change the user's path can do that.
 fn archive(file: &Path) -> Result<(File, u64), Failure> {
-    let regular = |metadata: io::Result<std::fs::Metadata>| {
-        let metadata =
-            metadata.map_err(|error| usage(format!("--archive: cannot open the file: {error}")))?;
+    let regular = |metadata: io::Result<std::fs::Metadata>, doing: &str| {
+        let metadata = metadata
+            .map_err(|error| usage(format!("--archive: cannot {doing} the file: {error}")))?;
         if metadata.is_file() {
             Ok(metadata)
         } else {
             Err(usage("--archive: not a regular file".to_owned()))
         }
     };
-    regular(std::fs::metadata(file))?;
+    regular(std::fs::metadata(file), "open")?;
     let opened = File::open(file)
         .map_err(|error| usage(format!("--archive: cannot open the file: {error}")))?;
-    let metadata = regular(opened.metadata())?;
+    let metadata = regular(opened.metadata(), "read")?;
     let length = metadata.len();
     if length > MAX_UPLOAD_BYTES {
         return Err(usage(format!(
@@ -372,7 +372,8 @@ fn earlier(app: &AppName, releases: Vec<ReleaseInfo>) -> Result<String, Error> {
         .filter(|release| !release.live)
         .filter_map(|release| release.live_at_unix_ms.map(|at| (at, release.id)))
         .collect();
-    been_live.sort_by_key(|(at, _)| Reverse(*at));
+    // Newest first, ties broken as rakitrad breaks them.
+    been_live.sort_by(|left, right| right.cmp(left));
     been_live
         .into_iter()
         .nth(usize::from(!any_live))
