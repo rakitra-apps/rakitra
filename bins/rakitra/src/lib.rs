@@ -21,11 +21,17 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 mod bridge;
+mod call;
 pub mod config;
 pub mod prompt;
 pub mod remote;
 mod session;
+mod table;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod testing;
 mod transport;
+mod workloads;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
@@ -219,6 +225,9 @@ where
         Some(("login", sub)) => session::login(context, &options, sub, &mut io),
         Some(("logout", _)) => session::logout(context, &options),
         Some(("remote", sub)) => session::remote(context, &options, sub),
+        Some(("project", sub)) => workloads::project(context, &options, sub, &mut io),
+        Some(("environment", sub)) => workloads::environment(context, &options, sub, &mut io),
+        Some(("app", sub)) => workloads::app(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
         _ => version(context, &options),
     };
@@ -312,6 +321,7 @@ fn command() -> Command {
                         .arg(Arg::new("name").value_name("NAME").required(true)),
                 ),
         )
+        .subcommands(workloads::commands())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
             Command::new("bridge")

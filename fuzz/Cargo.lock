@@ -731,6 +731,7 @@ dependencies = [
  "clap",
  "rakitra-api",
  "rakitra-client",
+ "rakitra-core",
  "rustix",
  "secrecy",
  "serde",
