@@ -7,7 +7,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
@@ -505,10 +505,13 @@ pub(crate) fn bridge(
         .spawn()
         .map_err(Fault::io("starting unshare"))?;
     let lines = forward(child.stderr.take());
-    let (input, output) = (child.stdin.take(), child.stdout.take());
+    let pipes = (child.stdin.take(), child.stdout.take());
     let running = Running { child };
+    let (Some(input), Some(output)) = pipes else {
+        return Err(Fault::NothingAnswered { who: "bridge" });
+    };
 
-    let (accepted, connection) = mpsc::channel();
+    let (accepted, connection) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         // Nobody listens any more when the bridge never connected in time.
         let _ = accepted.send(listener.accept().map(|(stream, _)| stream));
@@ -529,6 +532,7 @@ pub(crate) fn bridge(
             .and_then(|mut back| io::copy(&mut &stream, &mut back));
     });
 
+    let (input, output) = settle(input, output, patience)?;
     let idle_kib = memory(&running, "VmRSS")?;
     let (echoed, peak_kib) = echo_load(&running, input, output, patience)?;
     Ok(Measurement {
@@ -542,21 +546,43 @@ pub(crate) fn bridge(
     })
 }
 
+/// Echoes one small probe through the bridge, so its stdin thread is
+/// running before its idle RSS is read, and hands the pipes back.
+fn settle(
+    mut input: ChildStdin,
+    mut output: ChildStdout,
+    patience: Duration,
+) -> Result<(ChildStdin, ChildStdout), Fault> {
+    const PROBE: &[u8; 5] = b"ready";
+    let (done, result) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut back = [0; PROBE.len()];
+        let echoed = input
+            .write_all(PROBE)
+            .and_then(|()| output.read_exact(&mut back))
+            .is_ok()
+            && back == *PROBE;
+        let _ = done.send(echoed.then_some((input, output)));
+    });
+    match result.recv_timeout(patience) {
+        Ok(Some(pipes)) => Ok(pipes),
+        Ok(None) => Err(Fault::NothingAnswered { who: "bridge" }),
+        Err(_) => Err(Fault::NotReady { after: patience }),
+    }
+}
+
 /// Writes [`BRIDGE_LOAD`] bytes to `input` and reads them back from
 /// `output`, and returns how many pieces came back intact and the bridge's
 /// peak RSS. stdin stays open until the peak is read, so the bridge is
 /// still running then.
 fn echo_load(
     bridge: &Running,
-    input: Option<impl Write + Send + 'static>,
-    output: Option<impl Read + Send + 'static>,
+    mut input: ChildStdin,
+    mut output: ChildStdout,
     patience: Duration,
 ) -> Result<(u64, u64), Fault> {
     let piece: Vec<u8> = (0..=u8::MAX).cycle().take(BRIDGE_PIECE).collect();
     let pieces = BRIDGE_LOAD.div_ceil(BRIDGE_PIECE);
-    let (Some(mut input), Some(mut output)) = (input, output) else {
-        return Err(Fault::NothingAnswered { who: "bridge" });
-    };
     let sent = piece.clone();
     let writer = std::thread::spawn(move || {
         for _ in 0..pieces {
@@ -568,7 +594,7 @@ fn echo_load(
         // bridge.
         input
     });
-    let (done, result) = mpsc::channel();
+    let (done, result) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut back = vec![0; BRIDGE_PIECE];
         let mut intact = 0_u64;
@@ -602,8 +628,23 @@ fn echo_load(
 /// Inside the namespace `unshare -Urm` made: puts a fresh tmpfs on `/run`,
 /// binds `dir` at [`BRIDGE_SOCKET_DIR`], and becomes `program args… bridge`.
 /// Returns only when one of those steps fails.
+///
+/// `dir` is opened before the tmpfs goes on and bound through that open
+/// file, so a `dir` under `/run` (a `TMPDIR` of `/run/user/<uid>`) is not
+/// hidden by the tmpfs. `program` itself is run by its path after the
+/// mounts, so it must not live under `/run`.
 pub(crate) fn enter_bridge(dir: &OsStr, program: &OsStr, args: &[OsString]) -> Fault {
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
+    let held = match fs::File::open(dir) {
+        Ok(held) => held,
+        Err(error) => return Fault::io(format!("opening {}", dir.to_string_lossy()))(error),
+    };
+    let source = OsString::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        held.as_raw_fd()
+    ));
     let mount = |args: &[&OsStr], action: &str| -> Result<(), Fault> {
         let status = Command::new("mount")
             .args(args)
@@ -628,7 +669,11 @@ pub(crate) fn enter_bridge(dir: &OsStr, program: &OsStr, args: &[OsString]) -> F
     })
     .and_then(|()| {
         mount(
-            &[OsStr::new("--bind"), dir, OsStr::new(BRIDGE_SOCKET_DIR)],
+            &[
+                OsStr::new("--bind"),
+                source.as_os_str(),
+                OsStr::new(BRIDGE_SOCKET_DIR),
+            ],
             "binding the socket directory",
         )
     });

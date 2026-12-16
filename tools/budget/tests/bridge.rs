@@ -232,3 +232,18 @@ fn entering_outside_a_namespace_fails_at_the_first_mount() {
         result.stderr
     );
 }
+
+#[test]
+fn entering_with_a_missing_socket_directory_fails_before_mounting() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+
+    let result = run(&["enter-bridge", missing.to_str().unwrap(), "/bin/true"]);
+
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result.stderr.contains("opening ") && result.stderr.contains("missing"),
+        "{}",
+        result.stderr
+    );
+}
