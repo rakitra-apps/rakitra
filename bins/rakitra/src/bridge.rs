@@ -137,8 +137,9 @@ where
 
 /// Writes `head` and the body after it in `input` to `socket`. Once rakitrad
 /// stops reading, the rest of the body is read and dropped. A request that
-/// cannot be read is told on `failure`, then shuts the connection, which
-/// ends its answer, and is the error.
+/// cannot be read is told on `failure`, then ends the request side of the
+/// connection: rakitrad sees the request end, answers if it will, and
+/// closes. It is the error.
 fn send<R: Read>(
     head: &Head,
     input: &mut BufReader<R>,
@@ -153,10 +154,9 @@ fn send<R: Read>(
     let _ = out.write_all(&head.bytes);
     let copied = framing::copy_body(input, head.body, &mut out);
     if copied.is_err() {
-        // Told first, so that it is known when the shut connection ends
-        // the answer.
+        // Told first, so that it is known when the connection ends.
         let _ = failure.send(());
-        let _ = out.socket.shutdown(Shutdown::Both);
+        let _ = out.socket.shutdown(Shutdown::Write);
     }
     copied
 }

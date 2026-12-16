@@ -192,7 +192,13 @@ fn read_all(mut stream: UnixStream) -> Vec<u8> {
 
 #[test]
 fn a_body_that_cannot_be_read_ends_its_connection_and_the_bridge() {
-    let (dir, server) = server(1, read_all);
+    // rakitrad sees the request end, and its answer still comes through.
+    let (dir, server) = server(1, |stream| {
+        let request = read_all(stream.try_clone().unwrap());
+        // With the read side shut, the answer may have nowhere to go.
+        let _ = (&stream).write_all(b"HTTP/1.1 400");
+        request
+    });
     let input = b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n1\r\nxy\r\n".to_vec();
     let mut output = Vec::new();
 
@@ -205,7 +211,7 @@ fn a_body_that_cannot_be_read_ends_its_connection_and_the_bridge() {
         error.to_string(),
         "the request is malformed: a chunk is longer than its size"
     );
-    assert_eq!(output, b"");
+    assert_eq!(output, b"HTTP/1.1 400");
     // What went on is the start of the request.
     let seen = server.join().unwrap().remove(0);
     assert_eq!(seen, input[..seen.len()]);
