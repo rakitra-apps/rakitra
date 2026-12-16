@@ -263,11 +263,14 @@ fn read_request(reader: &mut BufReader<UnixStream>) -> Option<Seen> {
         reader.read_exact(&mut body).unwrap();
         body
     };
-    Some(Seen {
-        head: head.to_ascii_lowercase(),
-        body: String::from_utf8_lossy(&bytes).into_owned(),
-        bytes,
-    })
+    let head = head.to_ascii_lowercase();
+    // JSON must be UTF-8; only an upload may hold other bytes.
+    let body = if head.contains("content-type: application/gzip") {
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        String::from_utf8(bytes.clone()).unwrap()
+    };
+    Some(Seen { head, body, bytes })
 }
 
 /// A body sent in chunks, to its last.
