@@ -1,4 +1,4 @@
-use std::io::{Cursor, ErrorKind};
+use std::io::{BufReader, Cursor, ErrorKind};
 use std::os::unix::net::UnixListener;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
@@ -11,21 +11,42 @@ use super::*;
 /// How long a test waits for the other side before it fails.
 const PATIENCE: Duration = Duration::from_secs(10);
 
-/// A socket in a fresh directory whose one connection is handed to `serve`.
+/// A socket in a fresh directory whose first `count` connections are
+/// handed to `serve` in turn.
 fn server<T: Send + 'static>(
-    serve: impl FnOnce(UnixStream) -> T + Send + 'static,
-) -> (PrivateDir, JoinHandle<T>) {
+    count: usize,
+    serve: impl Fn(UnixStream) -> T + Send + 'static,
+) -> (PrivateDir, JoinHandle<Vec<T>>) {
     let dir = private_dir().unwrap();
     let listener = UnixListener::bind(dir.path().join("api.sock")).unwrap();
     let handle = std::thread::spawn(move || {
-        let (stream, _) = listener.accept().unwrap();
-        serve(stream)
+        (0..count)
+            .map(|_| serve(listener.accept().unwrap().0))
+            .collect()
     });
     (dir, handle)
 }
 
 fn socket(dir: &PrivateDir) -> std::path::PathBuf {
     dir.path().join("api.sock")
+}
+
+/// One request from `stream`, as it came.
+fn read_request(stream: &UnixStream) -> Vec<u8> {
+    let mut reader = BufReader::new(stream);
+    let head = framing::read_head(&mut reader).unwrap().unwrap();
+    let mut request = head.bytes;
+    framing::copy_body(&mut reader, head.body, &mut request).unwrap();
+    request
+}
+
+/// Answers one request with `answer` and closes, as rakitrad does.
+fn answer_with(answer: &'static [u8]) -> impl Fn(UnixStream) -> Vec<u8> {
+    move |mut stream| {
+        let request = read_request(&stream);
+        stream.write_all(answer).unwrap();
+        request
+    }
 }
 
 /// A reader that records how much each read asks for, then ends.
@@ -43,74 +64,146 @@ fn noise() -> Vec<u8> {
     (0..=u8::MAX).cycle().take(CHUNK * 5 + 7).collect()
 }
 
+const GET: &[u8] = b"GET /v1/version HTTP/1.1\r\nhost: rakitra\r\n\r\n";
+
+/// A `PUT` with `body`, framed by its length.
+fn put(body: &[u8]) -> Vec<u8> {
+    let mut request = format!(
+        "PUT /v1/x HTTP/1.1\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    request.extend_from_slice(body);
+    request
+}
+
+const CHUNKED: &[u8] =
+    b"POST /v1/y HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n3;x\r\nabc\r\n0\r\nt: 1\r\n\r\n";
+
 #[test]
-fn bytes_go_both_ways_unchanged() {
-    let (dir, server) = server(|mut stream| {
-        let mut request = Vec::new();
-        stream.read_to_end(&mut request).unwrap();
-        stream.write_all(&request).unwrap();
+fn each_request_goes_over_a_connection_of_its_own() {
+    let (dir, server) = server(3, |mut stream| {
+        let request = read_request(&stream);
+        let mut answer = b"answer to ".to_vec();
+        answer.extend_from_slice(&request[..4]);
+        stream.write_all(&answer).unwrap();
         request
     });
+    let mut input = GET.to_vec();
+    input.extend_from_slice(&put(&noise()));
+    input.extend_from_slice(CHUNKED);
     let mut output = Vec::new();
-    bridge(&socket(&dir), Cursor::new(noise()), &mut output).unwrap();
-    assert_eq!(output, noise());
-    assert_eq!(server.join().unwrap(), noise());
+
+    bridge(&socket(&dir), Cursor::new(input), &mut output).unwrap();
+
+    assert_eq!(output, b"answer to GET answer to PUT answer to POST");
+    let seen = server.join().unwrap();
+    assert_eq!(seen[0], GET);
+    assert_eq!(seen[1], put(&noise()));
+    assert_eq!(seen[2], CHUNKED);
 }
 
 #[test]
-fn the_end_of_stdin_ends_the_requests_but_not_the_answer() {
-    // The server only answers once it has seen the end of the requests.
-    let (dir, server) = server(|mut stream| {
-        let mut request = Vec::new();
-        stream.read_to_end(&mut request).unwrap();
-        stream.write_all(b"answer").unwrap();
-        request
-    });
-    let mut output = Vec::new();
-    bridge(&socket(&dir), Cursor::new(b"GET".to_vec()), &mut output).unwrap();
-    assert_eq!(output, b"answer");
-    assert_eq!(server.join().unwrap(), b"GET");
-}
-
-#[test]
-fn empty_stdin_still_gets_the_answer() {
-    let (dir, server) = server(|mut stream| {
-        let mut request = Vec::new();
-        stream.read_to_end(&mut request).unwrap();
-        stream.write_all(b"bye").unwrap();
-        request
-    });
+fn empty_stdin_ends_the_bridge_without_connecting() {
+    let dir = private_dir().unwrap();
     let mut output = Vec::new();
     bridge(&socket(&dir), io::empty(), &mut output).unwrap();
-    assert_eq!(output, b"bye");
-    assert_eq!(server.join().unwrap(), b"");
+    assert_eq!(output, b"");
 }
 
 #[test]
-fn rakitrad_closing_with_requests_unread_still_ends_cleanly() {
+fn the_rest_of_a_request_rakitrad_did_not_read_is_dropped() {
     // rakitrad may answer early (401, 413) and close without reading the
     // whole request; Linux then resets the bridge's reads after the answer.
-    let (dir, server) = server(|mut stream| {
-        let mut first = [0; 1];
+    let (dir, server) = server(2, |mut stream| {
+        let mut first = [0; 4];
         stream.read_exact(&mut first).unwrap();
         stream.write_all(b"HTTP/1.1 413").unwrap();
         first
     });
+    let mut input = put(&noise());
+    input.extend_from_slice(GET);
     let mut output = Vec::new();
-    bridge(&socket(&dir), Cursor::new(b"ab".to_vec()), &mut output).unwrap();
-    assert_eq!(output, b"HTTP/1.1 413");
-    assert_eq!(server.join().unwrap(), *b"a");
+
+    bridge(&socket(&dir), Cursor::new(input), &mut output).unwrap();
+
+    assert_eq!(output, b"HTTP/1.1 413HTTP/1.1 413");
+    assert_eq!(server.join().unwrap(), [*b"PUT ", *b"GET "]);
 }
 
 #[test]
-fn rakitrad_closing_ends_the_bridge_while_stdin_stays_open() {
-    let (dir, server) = server(|mut stream| stream.write_all(b"closing"));
-    // The far end of `input` stays open, so stdin never ends.
-    let (input, _keep_open) = UnixStream::pair().unwrap();
-    let mut output = Vec::new();
-    bridge(&socket(&dir), input, &mut output).unwrap();
-    assert_eq!(output, b"closing");
-    server.join().unwrap().unwrap();
+fn a_request_that_cannot_be_read_ends_the_bridge_before_connecting() {
+    use std::error::Error as _;
+    let dir = private_dir().unwrap();
+    let error = bridge(
+        &socket(&dir),
+        Cursor::new(b"GET / HTTP/1.1\n\n".to_vec()),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        BridgeError::Request(FramingError::Invalid(_))
+    ));
+    assert_eq!(error.to_string(), "cannot read a request from stdin");
+    assert_eq!(
+        error.source().unwrap().to_string(),
+        "the request is malformed: a line does not end with its one CRLF"
+    );
+}
+
+#[test]
+fn a_body_that_cannot_be_read_ends_its_connection_and_the_bridge() {
+    for (body, what) in [
+        (
+            &b"1\r\nxy\r\n"[..],
+            "the request is malformed: a chunk is longer than its size",
+        ),
+        (&b"5\r\nab"[..], "the request ended early"),
+    ] {
+        let (dir, server) = server(1, |mut stream| {
+            let mut request = Vec::new();
+            // The shut connection ends what rakitrad reads.
+            stream.read_to_end(&mut request).unwrap();
+            request
+        });
+        let mut input = b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n".to_vec();
+        input.extend_from_slice(body);
+        let mut output = Vec::new();
+
+        let error = bridge(&socket(&dir), Cursor::new(input.clone()), &mut output).unwrap_err();
+
+        let BridgeError::Request(error) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(error.to_string(), what);
+        assert_eq!(output, b"");
+        // What went on is the start of the request.
+        let seen = server.join().unwrap().remove(0);
+        assert_eq!(seen, input[..seen.len()]);
+    }
+}
+
+#[test]
+fn stdin_that_stays_open_after_a_request_does_not_hold_back_its_answer() {
+    let (notes, answered) = mpsc::channel();
+    let (dir, server) = server(1, answer_with(b"answer"));
+    // The far end of `input` stays open, so stdin does not end.
+    let (input, mut far) = UnixStream::pair().unwrap();
+    far.write_all(GET).unwrap();
+    let output = Flushes {
+        held: Vec::new(),
+        notes,
+    };
+    let running = std::thread::spawn(move || {
+        let mut output = output;
+        bridge(&socket(&dir), input, &mut output).map(|()| output.held)
+    });
+
+    assert_eq!(answered.recv_timeout(PATIENCE).unwrap(), b"answer");
+    drop(far);
+    assert_eq!(running.join().unwrap().unwrap(), b"answer");
+    assert_eq!(server.join().unwrap(), [GET]);
 }
 
 /// Sends a note each time it is flushed, with what it holds by then.
@@ -137,26 +230,26 @@ fn each_piece_of_an_answer_is_flushed_before_the_next_arrives() {
     let (notes, flushed) = mpsc::channel();
     // The second event is only sent once the first reached the output, as
     // a log stream sends its next event only after a poll.
-    let (dir, server) = server(move |mut stream| {
+    let (dir, server) = server(1, move |mut stream| {
+        read_request(&stream);
         stream.write_all(b"event: log\n\n").unwrap();
         let first = flushed.recv_timeout(PATIENCE).unwrap();
         stream.write_all(b": keep-alive\n").unwrap();
         first
     });
-    let (input, _keep_open) = UnixStream::pair().unwrap();
     let mut output = Flushes {
         held: Vec::new(),
         notes,
     };
-    bridge(&socket(&dir), input, &mut output).unwrap();
+    bridge(&socket(&dir), Cursor::new(GET.to_vec()), &mut output).unwrap();
     assert_eq!(output.held, b"event: log\n\n: keep-alive\n");
-    assert_eq!(server.join().unwrap(), b"event: log\n\n");
+    assert_eq!(server.join().unwrap(), [b"event: log\n\n"]);
 }
 
 #[test]
 fn a_missing_socket_is_a_connect_error() {
     let dir = private_dir().unwrap();
-    let error = bridge(&socket(&dir), io::empty(), &mut Vec::new()).unwrap_err();
+    let error = bridge(&socket(&dir), Cursor::new(GET.to_vec()), &mut Vec::new()).unwrap_err();
     assert!(matches!(&error, BridgeError::Connect(source) if source.kind() == ErrorKind::NotFound));
     assert_eq!(error.to_string(), "cannot connect to rakitrad");
 }
@@ -176,10 +269,9 @@ impl Write for Closed {
 
 #[test]
 fn an_output_that_cannot_be_written_ends_the_bridge() {
-    let (dir, server) = server(|mut stream| stream.write_all(b"lost"));
-    let (input, _keep_open) = UnixStream::pair().unwrap();
-    let error = bridge(&socket(&dir), input, &mut Closed).unwrap_err();
-    server.join().unwrap().unwrap();
+    let (dir, server) = server(1, answer_with(b"lost"));
+    let error = bridge(&socket(&dir), Cursor::new(GET.to_vec()), &mut Closed).unwrap_err();
+    assert_eq!(server.join().unwrap(), [GET]);
     assert!(
         matches!(&error, BridgeError::Output(source) if source.kind() == ErrorKind::BrokenPipe)
     );
@@ -246,6 +338,11 @@ fn errors_name_their_cause_as_source() {
     );
     assert!(
         BridgeError::Socket(io::Error::from(ErrorKind::BrokenPipe))
+            .source()
+            .is_some()
+    );
+    assert!(
+        BridgeError::Request(FramingError::Truncated)
             .source()
             .is_some()
     );

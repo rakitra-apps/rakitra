@@ -1,37 +1,47 @@
 //! `rakitra bridge`: joins stdin and stdout to rakitrad's socket ([ADR 0016]).
 //!
 //! On a laptop, `rakitra --remote ssh://…` runs `ssh <host> rakitra bridge`
-//! and speaks HTTP through its pipes. On the server, the bridge copies bytes
-//! both ways without reading them:
+//! and speaks HTTP through its pipes, one request after the other. rakitrad
+//! answers one request per connection ([ADR 0004]), so the bridge gives each
+//! request a connection of its own:
 //!
-//! - It connects to the socket path it is given, which `rakitra` fixes at
-//!   [`rakitra_client::SOCKET_PATH`]; no argument chooses it. It has no right
-//!   beyond those of the user ssh signed in, so rakitrad sees an ordinary
-//!   local connection from that user.
-//! - stdin goes to the socket on a thread of its own. When stdin ends, the
-//!   socket's write side is shut, so rakitrad sees the end of the requests.
-//! - The socket goes to stdout on the calling thread, flushed after every
-//!   read, so a stream of log events is not held back. When rakitrad closes
-//!   the connection, the bridge ends without waiting for stdin, also when
-//!   requests were left unread and the socket reports a reset. A reset in
-//!   the middle of an answer ends it the same way; the client sees the
-//!   answer cut short through HTTP's own framing.
-//! - It sets no deadline of its own: rakitrad closes idle and long-lived
-//!   connections ([ADR 0015]), and ssh ends the bridge with the session.
+//! - It reads where each request on stdin ends ([`crate::framing`]), and
+//!   only that: the bytes go on as they came. A request it cannot read ends
+//!   the bridge, since the requests after it could not be told apart.
+//! - For each request it connects to the socket path it is given, which
+//!   `rakitra` fixes at [`rakitra_client::SOCKET_PATH`]; no argument chooses
+//!   it. It has no right beyond those of the user ssh signed in, so
+//!   rakitrad sees an ordinary local connection from that user.
+//! - The request goes to the socket on a thread of its own, while the
+//!   answer goes to stdout on the calling thread, flushed after every read,
+//!   so a stream of log events is not held back.
+//! - When rakitrad closes the connection, the next request is read. If
+//!   rakitrad answered before it read the whole request (a refused upload),
+//!   the rest of that request is read from stdin and dropped. A reset after
+//!   the answer ends the connection as a plain close does; one in the
+//!   middle of an answer, the same way, and the client sees the answer cut
+//!   short through HTTP's own framing.
+//! - The end of stdin between two requests ends the bridge. It sets no
+//!   deadline of its own: rakitrad closes idle and long-lived connections
+//!   ([ADR 0015]), and ssh ends the bridge with the session.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#transport
+//! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-api-http-socket.md
 //! [ADR 0015]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0015-env-file-and-app-logs.md#api-log
 
 use std::fmt;
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-/// The most bytes read from the socket before they are written on.
+use crate::framing::{self, FramingError, Head};
+
+/// The most bytes read from the socket before they are written on, and
+/// from stdin at a time.
 const CHUNK: usize = 16 * 1024;
 
-/// Why the bridge stopped before rakitrad closed the connection.
+/// Why the bridge stopped before stdin ended.
 #[derive(Debug)]
 pub(crate) enum BridgeError {
     /// The socket could not be reached.
@@ -40,6 +50,8 @@ pub(crate) enum BridgeError {
     Socket(io::Error),
     /// stdout could not be written: ssh went away.
     Output(io::Error),
+    /// A request on stdin could not be read.
+    Request(FramingError),
 }
 
 impl fmt::Display for BridgeError {
@@ -48,6 +60,7 @@ impl fmt::Display for BridgeError {
             Self::Connect(_) => "cannot connect to rakitrad",
             Self::Socket(_) => "the connection to rakitrad failed",
             Self::Output(_) => "cannot write to stdout",
+            Self::Request(_) => "cannot read a request from stdin",
         })
     }
 }
@@ -56,36 +69,88 @@ impl std::error::Error for BridgeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Connect(source) | Self::Socket(source) | Self::Output(source) => Some(source),
+            Self::Request(source) => Some(source),
         }
     }
 }
 
-/// Connects to `socket` and copies `input` to it and its answers to
-/// `output`, until rakitrad closes the connection.
+/// Reads each request from `input`, sends it over a connection of its own
+/// to `socket`, and copies its answer to `output`, until `input` ends.
 ///
 /// # Errors
 ///
-/// [`BridgeError`] when the socket cannot be reached, reading it fails, or
-/// `output` cannot be written.
-pub(crate) fn bridge<R>(
-    socket: &Path,
-    mut input: R,
-    output: &mut dyn Write,
-) -> Result<(), BridgeError>
+/// [`BridgeError`] when a request cannot be read, the socket cannot be
+/// reached, reading it fails, or `output` cannot be written.
+pub(crate) fn bridge<R>(socket: &Path, input: R, output: &mut dyn Write) -> Result<(), BridgeError>
 where
     R: Read + Send + 'static,
 {
-    let mut downstream = UnixStream::connect(socket).map_err(BridgeError::Connect)?;
-    let mut upstream = downstream.try_clone().map_err(BridgeError::Connect)?;
-    // Left running when rakitrad closes first: it is blocked on stdin, and
-    // the process ends with the bridge.
-    std::thread::spawn(move || {
-        // A failed read ends the requests as the end of stdin does; a failed
-        // write means rakitrad closed, which the other direction reports.
-        let _ = io::copy(&mut input, &mut upstream);
-        let _ = upstream.shutdown(Shutdown::Write);
-    });
-    pump(&mut downstream, output)
+    let mut input = BufReader::with_capacity(CHUNK, input);
+    loop {
+        let Some(head) = framing::read_head(&mut input).map_err(BridgeError::Request)? else {
+            return Ok(());
+        };
+        let mut downstream = UnixStream::connect(socket).map_err(BridgeError::Connect)?;
+        let upstream = downstream.try_clone().map_err(BridgeError::Connect)?;
+        let sender = std::thread::spawn(move || {
+            let sent = send(&head, &mut input, upstream);
+            (input, sent)
+        });
+        if let Err(error) = pump(&mut downstream, output) {
+            // Left running: it may be blocked on stdin, and the process
+            // ends with the bridge.
+            let _ = downstream.shutdown(Shutdown::Both);
+            return Err(error);
+        }
+        // Waits for the rest of a request rakitrad did not read. The thread
+        // does not panic; were it to, the bug shows as it is.
+        let (back, sent) = sender
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        sent.map_err(BridgeError::Request)?;
+        input = back;
+    }
+}
+
+/// Writes `head` and the body after it in `input` to `socket`. Once rakitrad
+/// stops reading, the rest of the body is read and dropped. A request that
+/// cannot be read shuts the connection, which ends its answer.
+fn send<R: Read>(
+    head: &Head,
+    input: &mut BufReader<R>,
+    socket: UnixStream,
+) -> Result<(), FramingError> {
+    let mut out = Lossy {
+        socket,
+        gone: false,
+    };
+    // A failed write only drops the bytes, so `Lossy` never fails.
+    let _ = out.write_all(&head.bytes);
+    let copied = framing::copy_body(input, head.body, &mut out);
+    if copied.is_err() {
+        let _ = out.socket.shutdown(Shutdown::Both);
+    }
+    copied
+}
+
+/// The socket as the request goes to it: once a write fails, rakitrad
+/// closed, and the rest is dropped.
+struct Lossy {
+    socket: UnixStream,
+    gone: bool,
+}
+
+impl Write for Lossy {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if !self.gone && self.socket.write_all(bytes).is_err() {
+            self.gone = true;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Copies `from` to `output` until its end, flushing after every read.

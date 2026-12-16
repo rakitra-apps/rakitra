@@ -2,9 +2,13 @@ use std::io::{BufReader, Cursor, ErrorKind, Read};
 
 use super::*;
 
+/// The requests read, each with its body as passed on, and how reading
+/// them ended.
+type Requests = (Vec<(Head, Vec<u8>)>, Result<(), FramingError>);
+
 /// Every request in `input`, each as its head and body as passed on, and
 /// how reading them ended.
-fn requests(input: &mut dyn BufRead) -> (Vec<(Head, Vec<u8>)>, Result<(), FramingError>) {
+fn requests(input: &mut dyn BufRead) -> Requests {
     let mut seen = Vec::new();
     loop {
         let head = match read_head(input) {
@@ -23,7 +27,7 @@ fn requests(input: &mut dyn BufRead) -> (Vec<(Head, Vec<u8>)>, Result<(), Framin
 
 /// [`requests`] of `bytes`, read whole and one byte at a time, which must
 /// agree.
-fn parse(bytes: &[u8]) -> (Vec<(Head, Vec<u8>)>, Result<(), FramingError>) {
+fn parse(bytes: &[u8]) -> Requests {
     let whole = requests(&mut Cursor::new(bytes));
     let byte_by_byte = requests(&mut BufReader::with_capacity(1, Cursor::new(bytes)));
     assert_eq!(whole.0, byte_by_byte.0);
@@ -48,14 +52,14 @@ fn a_request_without_a_body_is_its_head() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0.bytes, GET);
     assert_eq!(seen[0].0.body, Body::Empty);
-    assert!(seen[0].1.is_empty());
+    assert_eq!(seen[0].1, b"");
 }
 
 #[test]
 fn no_requests_at_all_is_a_clean_end() {
     let (seen, outcome) = parse(b"");
     outcome.unwrap();
-    assert!(seen.is_empty());
+    assert_eq!(seen, []);
 }
 
 #[test]

@@ -96,6 +96,7 @@ impl Script {
                 config: Some(config),
                 ssh: crate::Ssh::default(),
                 config_wait: crate::CONFIG_WAIT,
+                bridge_input: None,
             },
             dir,
             thread,
@@ -217,6 +218,7 @@ pub(crate) fn nowhere() -> (PrivateDir, Context) {
         config: Some(dir.path().join("rakitra").join("config.json")),
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
+        bridge_input: None,
     };
     (dir, context)
 }
