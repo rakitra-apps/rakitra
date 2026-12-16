@@ -54,6 +54,8 @@ use tokio::net::UnixStream;
 use tokio::sync::{OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
 
+pub mod sse;
+
 /// Where rakitrad serves its API on the server.
 pub const SOCKET_PATH: &str = "/run/rakitra/rakitrad/api.sock";
 
