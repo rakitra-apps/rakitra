@@ -1189,3 +1189,15 @@ fn read_all_trims_one_newline_only_when_asked() {
         "cannot read it: gone"
     );
 }
+
+#[test]
+fn counter_counts_what_is_written_and_has_nothing_to_flush() {
+    use std::io::Write;
+    let mut counter = super::Counter(0);
+
+    counter.write_all(b"abc").unwrap();
+    counter.flush().unwrap();
+    counter.write_all(b"de").unwrap();
+
+    assert_eq!(counter.0, 5);
+}

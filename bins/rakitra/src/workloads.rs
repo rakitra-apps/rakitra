@@ -349,7 +349,7 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
         .map_err(|failure| Failure {
             message: format!(
                 "created app {name}, but its Git source was not set: {}; set it with: \
-                 rakitra git set {name} <URL>",
+                 rakitra git set {name} {url} --branch {branch}",
                 failure.message
             ),
             ..failure

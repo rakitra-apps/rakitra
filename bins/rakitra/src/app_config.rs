@@ -324,14 +324,32 @@ fn assignment(
 /// a value, and the escapes of its quotes, backslashes and control
 /// characters, count too.
 fn fits_one_request(body: &EnvValueRequest) -> Result<(), Failure> {
-    let sent = serde_json::to_vec(body).map_or(usize::MAX, |json| Zeroizing::new(json).len());
-    if sent > MAX_REQUEST_BODY {
+    // Counted as it is written, so the value is not copied again.
+    let mut sent = Counter(0);
+    serde_json::to_writer(&mut sent, body)
+        .map_err(|error| usage(format!("cannot encode the value: {error}")))?;
+    if sent.0 > MAX_REQUEST_BODY {
         return Err(usage(format!(
-            "the value is too long to send: {sent} bytes as JSON, and rakitrad reads at most \
-             {MAX_REQUEST_BODY} bytes in a request"
+            "the value is too long to send: {} bytes as JSON, and rakitrad reads at most \
+             {MAX_REQUEST_BODY} bytes in a request",
+            sent.0
         )));
     }
     Ok(())
+}
+
+/// A writer that only counts the bytes written to it.
+struct Counter(usize);
+
+impl std::io::Write for Counter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The file of `--from-file`, at most `max` bytes, less one final newline
