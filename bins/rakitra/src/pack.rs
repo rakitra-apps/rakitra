@@ -12,7 +12,11 @@
 //!   had when opened.
 //! - A file is opened by its path and then checked to be the very file
 //!   that path named (same device and inode), so a symlink put in its
-//!   place in between is not followed out of the tree.
+//!   place in between is not followed out of the tree. The directories
+//!   above it are walked by path: one swapped for a symlink while the
+//!   archive is made is followed. Closing that, and a FIFO swapped in
+//!   that would block the open, needs `openat` with `O_NOFOLLOW` and
+//!   `O_NONBLOCK`, which std does not offer.
 //! - Headers carry the path, the kind, the size and whether a file runs:
 //!   no owner, group or times, which rakitrad keeps none of. Symlink
 //!   targets are sent as they are; rakitrad refuses one that leads out of
