@@ -316,7 +316,7 @@ fn project_delete_keeps_the_project_on_anything_else() {
         assert_eq!(outcome.code, EXIT_FAILURE, "{word:?}");
         assert!(
             outcome.stderr.contains("\"cancelled\"")
-                && outcome.stderr.contains("nothing was deleted"),
+                && outcome.stderr.contains("nothing was deleted\""),
             "{word:?}: {}",
             outcome.stderr
         );
@@ -340,7 +340,8 @@ fn project_delete_keeps_the_project_when_the_answer_ends_or_fails() {
 
         assert_eq!(outcome.code, EXIT_FAILURE);
         assert!(
-            outcome.stderr.contains("\"cancelled\""),
+            outcome.stderr.contains("\"cancelled\"")
+                && outcome.stderr.contains("nothing was deleted; "),
             "{}",
             outcome.stderr
         );

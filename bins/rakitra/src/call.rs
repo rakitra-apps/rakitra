@@ -179,17 +179,23 @@ pub(crate) fn confirm(input: &mut Input<'_, '_>, yes: bool, question: &str) -> R
         Err(failure) if !input.can_ask() || failure.exit == crate::EXIT_INTERRUPTED => {
             return Err(failure);
         }
-        // The input ended or could not be read: nothing is deleted.
-        Err(_) => String::new(),
+        // The input ended or could not be read: nothing is deleted, and
+        // the message says why.
+        Err(failure) => return Err(cancelled(&format!("; {}", failure.message))),
     };
     if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         Ok(())
     } else {
-        Err(Failure {
-            exit: crate::EXIT_FAILURE,
-            code: "cancelled".to_owned(),
-            message: "nothing was deleted".to_owned(),
-        })
+        Err(cancelled(""))
+    }
+}
+
+/// A delete that was not confirmed; `why` follows the message.
+fn cancelled(why: &str) -> Failure {
+    Failure {
+        exit: crate::EXIT_FAILURE,
+        code: "cancelled".to_owned(),
+        message: format!("nothing was deleted{why}"),
     }
 }
 
