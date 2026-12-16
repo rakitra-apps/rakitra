@@ -145,15 +145,24 @@ pub(crate) fn deploy(
 
 /// The archive of `--archive`, opened, with its length: a regular file of
 /// at most [`MAX_UPLOAD_BYTES`].
+///
+/// The path is looked at before it is opened, so a FIFO is refused instead
+/// of blocking the open, and the opened file again, as the path may have
+/// changed in between.
 fn archive(file: &Path) -> Result<(File, u64), Failure> {
+    let regular = |metadata: io::Result<std::fs::Metadata>| {
+        let metadata =
+            metadata.map_err(|error| usage(format!("--archive: cannot open the file: {error}")))?;
+        if metadata.is_file() {
+            Ok(metadata)
+        } else {
+            Err(usage("--archive: not a regular file".to_owned()))
+        }
+    };
+    regular(std::fs::metadata(file))?;
     let opened = File::open(file)
         .map_err(|error| usage(format!("--archive: cannot open the file: {error}")))?;
-    let metadata = opened
-        .metadata()
-        .map_err(|error| usage(format!("--archive: cannot read the file: {error}")))?;
-    if !metadata.is_file() {
-        return Err(usage("--archive: not a regular file".to_owned()));
-    }
+    let metadata = regular(opened.metadata())?;
     let length = metadata.len();
     if length > MAX_UPLOAD_BYTES {
         return Err(usage(format!(

@@ -229,6 +229,27 @@ fn deploy_an_archive_that_cannot_be_used_sends_nothing() {
 }
 
 #[test]
+fn deploy_an_archive_that_is_a_fifo_is_refused_without_waiting_for_a_writer() {
+    let (dir, context) = nowhere();
+    let fifo = dir.path().join("fifo.tar.gz");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    let outcome = rakitra(
+        &["deploy", "web", "--archive", fifo.to_str().unwrap()],
+        &context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_USAGE, "{}", outcome.stderr);
+    assert_eq!(outcome.stderr, "rakitra: --archive: not a regular file\n");
+}
+
+#[test]
 fn an_archive_may_have_as_many_bytes_as_rakitrad_takes() {
     let dir = rakitra_testkit::private_dir().unwrap();
     let file = dir.path().join("full.tar.gz");
