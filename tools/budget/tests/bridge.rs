@@ -169,6 +169,25 @@ fn bridge_that_sends_nothing_back_fails() {
 }
 
 #[test]
+fn bridge_that_fails_after_connecting_shows_its_log() {
+    // Every write to its stdout fails: it connects, then exits saying why.
+    let result = measure(&[
+        "/bin/sh",
+        "-c",
+        r#"exec "$0" serve-rakitra "$1" >/dev/full"#,
+        TOOL,
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.contains("exited before it was ready")
+            && result.stdout.contains("cannot write to stdout"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
 fn bridge_that_sends_part_back_fails() {
     let result = measure(&[
         "/bin/sh",

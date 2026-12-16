@@ -13,7 +13,9 @@
 //! - The socket goes to stdout on the calling thread, flushed after every
 //!   read, so a stream of log events is not held back. When rakitrad closes
 //!   the connection, the bridge ends without waiting for stdin, also when
-//!   requests were left unread and the socket reports a reset.
+//!   requests were left unread and the socket reports a reset. A reset in
+//!   the middle of an answer ends it the same way; the client sees the
+//!   answer cut short through HTTP's own framing.
 //! - It sets no deadline of its own: rakitrad closes idle and long-lived
 //!   connections ([ADR 0015]), and ssh ends the bridge with the session.
 //!

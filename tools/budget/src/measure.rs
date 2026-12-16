@@ -532,7 +532,8 @@ pub(crate) fn bridge(
             .and_then(|mut back| io::copy(&mut &stream, &mut back));
     });
 
-    let (input, output) = settle(input, output, patience)?;
+    let (input, output) =
+        settle(input, output, patience).map_err(|fault| with_log(fault, &lines, patience))?;
     let idle_kib = memory(&running, "VmRSS")?;
     let (echoed, peak_kib) = echo_load(&running, input, output, patience)?;
     Ok(Measurement {
@@ -544,6 +545,30 @@ pub(crate) fn bridge(
             ..Tally::default()
         },
     })
+}
+
+/// `fault`, or the process's log when it wrote one before its stderr
+/// closed: waits up to `patience` for that, so a bridge that failed is shown
+/// with its own words.
+fn with_log(fault: Fault, lines: &Receiver<String>, patience: Duration) -> Fault {
+    let now = std::time::Instant::now();
+    let deadline = now.checked_add(patience).unwrap_or(now);
+    let mut log = String::new();
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match lines.recv_timeout(left) {
+            Ok(line) => {
+                log.push_str(&line);
+                log.push('\n');
+            }
+            Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if log.is_empty() {
+        fault
+    } else {
+        Fault::ExitedEarly { log }
+    }
 }
 
 /// Echoes one small probe through the bridge, so its stdin thread is
