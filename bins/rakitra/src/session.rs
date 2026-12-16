@@ -12,6 +12,7 @@ use rakitra_api::{
     Transport,
 };
 use rakitra_client::SessionToken;
+use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 
@@ -599,25 +600,26 @@ pub(crate) fn read_all<R: Read + ?Sized>(
     max: usize,
     trim: bool,
 ) -> Result<SecretString, Failure> {
-    let mut bytes = Vec::new();
-    // Two bytes more than `max`: room for the newline that may be trimmed,
-    // and one more to tell that there was too much.
-    let room = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(2);
-    Read::take(&mut *input, room)
+    // Two bytes more than `max` for the newline that may be trimmed, and
+    // one more to tell that there was too much. Read into room made once
+    // and wiped after, so no copy of a secret is left behind.
+    let room = max.saturating_add(3);
+    let mut bytes = Zeroizing::new(Vec::with_capacity(room));
+    Read::take(&mut *input, u64::try_from(room).unwrap_or(u64::MAX))
         .read_to_end(&mut bytes)
         .map_err(|error| usage(format!("cannot read {what}: {error}")))?;
-    if trim && bytes.last() == Some(&b'\n') {
-        bytes.pop();
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
-        }
+    let mut kept: &[u8] = &bytes;
+    if trim
+        && kept.len() < room
+        && let Some(line) = kept.strip_suffix(b"\n")
+    {
+        kept = line.strip_suffix(b"\r").unwrap_or(line);
     }
-    if bytes.len() > max {
+    if kept.len() > max {
         return Err(usage(format!("{what} is longer than {max} bytes")));
     }
-    String::from_utf8(bytes)
-        .map(SecretString::from)
-        .map_err(|_| usage(format!("{what} is not UTF-8")))
+    let text = std::str::from_utf8(kept).map_err(|_| usage(format!("{what} is not UTF-8")))?;
+    Ok(SecretString::from(text))
 }
 
 /// The text of an answer, or why there is none.

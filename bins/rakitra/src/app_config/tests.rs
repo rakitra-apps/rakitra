@@ -1119,12 +1119,23 @@ fn read_all_trims_one_newline_only_when_asked() {
     assert_eq!(read(b"ab\r", true).unwrap(), "ab\r");
     assert_eq!(read(b"ab\n", false).unwrap(), "ab\n");
     assert_eq!(read(b"", true).unwrap(), "");
+    assert_eq!(read(b"\n", true).unwrap(), "");
+    assert_eq!(read(b"\r\n", true).unwrap(), "");
     assert_eq!(
         read(b"abcd\n", false).unwrap_err().message,
         "it is longer than 4 bytes"
     );
     assert_eq!(
         read(b"abcde\n", true).unwrap_err().message,
+        "it is longer than 4 bytes"
+    );
+    // More after a trimmed newline is not dropped unseen.
+    assert_eq!(
+        read(b"abcd\r\nzz", true).unwrap_err().message,
+        "it is longer than 4 bytes"
+    );
+    assert_eq!(
+        read(b"abcd\nz", true).unwrap_err().message,
         "it is longer than 4 bytes"
     );
     assert_eq!(read(b"\xff", true).unwrap_err().message, "it is not UTF-8");
