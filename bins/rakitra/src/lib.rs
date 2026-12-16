@@ -188,13 +188,7 @@ where
         match matches.subcommand() {
             Some(("login", sub)) => session::login(context, &options, sub, &mut io),
             Some(("logout", _)) => session::logout(context, &options),
-            Some(("bridge", _)) => bridge::bridge(&context.socket, io::stdin(), io.stdout)
-                .map(|()| Vec::new())
-                .map_err(|error| Failure {
-                    exit: EXIT_FAILURE,
-                    code: "transport_failed".to_owned(),
-                    message: chain(&error),
-                }),
+            Some(("bridge", _)) => run_bridge(context, io.stdout),
             _ => version(context, json),
         }
     } else {
@@ -344,6 +338,25 @@ fn version(context: &Context, json: bool) -> Result<Vec<u8>, Failure> {
         info.schema
     )
     .into_bytes())
+}
+
+/// `rakitra bridge`: stdin and stdout joined to the socket.
+fn run_bridge(context: &Context, stdout: &mut dyn Write) -> Result<Vec<u8>, Failure> {
+    let failure = |error: &dyn std::error::Error| Failure {
+        exit: EXIT_FAILURE,
+        code: "transport_failed".to_owned(),
+        message: chain(error),
+    };
+    // A copy of fd 0, not `io::stdin()`: the caller may hold stdin's lock
+    // (the prompt's reader does), and the copying thread would wait on it
+    // for ever.
+    let input = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(std::fs::File::from)
+        .map_err(|error| failure(&error))?;
+    bridge::bridge(&context.socket, input, stdout).map_err(|error| failure(&error))?;
+    Ok(Vec::new())
 }
 
 /// Connects to rakitrad, with `token` when given, and runs `call` on a
