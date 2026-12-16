@@ -647,6 +647,9 @@ async fn the_client_and_its_requests_can_move_between_threads() {
 /// A fake rakitrad that reads one upload whole before it answers: the
 /// head, then `content-length` bytes, or chunks up to the last one. It
 /// returns the head and the body as sent, chunk framing included.
+/// How long a fake rakitrad waits for the rest of an upload's body.
+const BODY_WAIT: Duration = Duration::from_secs(10);
+
 async fn serve_upload(answer: Vec<u8>) -> (Client, JoinHandle<(String, Vec<u8>)>) {
     let (near, mut far) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
@@ -657,16 +660,21 @@ async fn serve_upload(answer: Vec<u8>) -> (Client, JoinHandle<(String, Vec<u8>)>
             .find_map(|line| line.strip_prefix("content-length: "))
             .map(|length| length.parse::<usize>().unwrap());
         let mut body = Vec::new();
-        if let Some(length) = length {
-            body.resize(length, 0);
-            far.read_exact(&mut body).await.unwrap();
-        } else {
-            let mut byte = [0_u8; 1];
-            while !body.ends_with(b"\r\n0\r\n\r\n") && body != b"0\r\n\r\n" {
-                assert_eq!(far.read(&mut byte).await.unwrap(), 1);
-                body.push(byte[0]);
+        // A body that stops short fails the test instead of hanging it.
+        tokio::time::timeout(BODY_WAIT, async {
+            if let Some(length) = length {
+                body.resize(length, 0);
+                far.read_exact(&mut body).await.unwrap();
+            } else {
+                let mut byte = [0_u8; 1];
+                while !body.ends_with(b"\r\n0\r\n\r\n") && body != b"0\r\n\r\n" {
+                    assert_eq!(far.read(&mut byte).await.unwrap(), 1);
+                    body.push(byte[0]);
+                }
             }
-        }
+        })
+        .await
+        .expect("the client stopped sending the body");
         far.write_all(&answer).await.unwrap();
         far.flush().await.unwrap();
         let mut rest = Vec::new();
@@ -1059,5 +1067,38 @@ fn a_poisoned_slot_still_keeps_why_an_upload_failed() {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_some()
+    );
+}
+
+#[test]
+fn an_upload_queues_its_bytes_64_kib_at_a_time() {
+    let (sender, mut chunks_sent) = mpsc::channel(4);
+    let mut out = Chunks {
+        sender,
+        buffer: Vec::new(),
+        written: 0,
+        max: 1 << 20,
+    };
+
+    io::Write::write_all(&mut out, &vec![1; 65_535]).unwrap();
+    assert!(chunks_sent.try_recv().is_err());
+    io::Write::write_all(&mut out, &[2; 2]).unwrap();
+
+    let chunk = chunks_sent.try_recv().unwrap().unwrap();
+    assert_eq!(chunk.len(), 65_537);
+    assert_eq!(CHUNK, 65_536);
+}
+
+#[test]
+fn a_whole_body_ends_when_its_bytes_do_and_an_upload_only_when_its_sender_does() {
+    assert!(RequestBody::Whole(Full::new(Bytes::new())).is_end_stream());
+    assert!(!RequestBody::Whole(Full::new(Bytes::from_static(b"x"))).is_end_stream());
+    let (_sender, chunks) = mpsc::channel(1);
+    assert!(
+        !RequestBody::Upload {
+            chunks,
+            length: Some(0)
+        }
+        .is_end_stream()
     );
 }
