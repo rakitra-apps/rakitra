@@ -11,7 +11,7 @@ use flate2::read::GzDecoder;
 use rakitra_build::{Extract, Symlinks, extract_tar_gz};
 use rakitra_testkit::{PrivateDir, private_dir};
 
-use super::{Exact, open, scan, special, write};
+use super::{Exact, open, scan, special, stays_inside, write};
 
 /// What rakitrad lets an upload unpack to.
 const AS_RAKITRAD: Extract = Extract {
@@ -189,18 +189,98 @@ fn a_symlinked_directory_is_packed_as_the_directory() {
     );
 }
 
+// --- what is refused before sending ---------------------------------------
+
 #[test]
-fn an_empty_directory_packs_to_an_archive_with_nothing_in_it() {
+fn an_empty_directory_is_refused() {
     let src = private_dir().unwrap();
 
-    let archive = packed(src.path());
-
-    assert_eq!(headers(&archive).len(), 0);
-    let dest = unpacked(&archive);
-    assert_eq!(fs::read_dir(dest.path()).unwrap().count(), 0);
+    assert_eq!(failure(src.path()), "the directory is empty");
 }
 
-// --- what is refused before sending ---------------------------------------
+#[test]
+fn a_directory_with_only_git_data_is_refused_as_empty() {
+    let src = private_dir().unwrap();
+    put(src.path(), ".git/HEAD", b"ref: refs/heads/main\n");
+
+    assert_eq!(failure(src.path()), "the directory is empty");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_refused() {
+    let src = private_dir().unwrap();
+    put(src.path(), "app/secret", b"x");
+    fs::set_permissions(src.path().join("app/secret"), Permissions::from_mode(0o000)).unwrap();
+
+    let error = failure(src.path());
+
+    assert!(error.starts_with("cannot read "), "{error}");
+    assert!(error.contains("app/secret: "), "{error}");
+}
+
+#[test]
+fn a_symlink_out_of_the_directory_is_refused() {
+    for target in [
+        "/usr/bin/python3",
+        "../../outside",
+        "a/../../outside",
+        "./a",
+        "",
+    ] {
+        let src = private_dir().unwrap();
+        fs::create_dir(src.path().join("a")).unwrap();
+        if target.is_empty() {
+            // An empty target cannot be made; a non-UTF-8 one stands in for
+            // a target that cannot be checked.
+            symlink(OsStr::from_bytes(b"\xff"), src.path().join("a/link")).unwrap();
+        } else {
+            symlink(target, src.path().join("a/link")).unwrap();
+        }
+
+        let error = failure(src.path());
+
+        assert!(
+            error.ends_with("a/link leads out of the directory, which rakitrad does not take"),
+            "{target}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_symlink_that_climbs_but_stays_inside_is_taken() {
+    let src = private_dir().unwrap();
+    put(src.path(), "lib/main.js", b"1");
+    fs::create_dir_all(src.path().join("node/bin")).unwrap();
+    symlink("../../lib/main.js", src.path().join("node/bin/main")).unwrap();
+
+    let dest = unpacked(&packed(src.path()));
+
+    assert_eq!(fs::read(dest.path().join("node/bin/main")).unwrap(), b"1");
+}
+
+#[test]
+fn symlink_targets_are_held_to_the_rule_rakitrad_unpacks_with() {
+    for (depth, target, inside) in [
+        (0, "a", true),
+        (0, "a/b/c", true),
+        (1, "../a", true),
+        (2, "../../a", true),
+        (1, "../../a", false),
+        (0, "../a", false),
+        (1, "..", false),
+        (0, ".", false),
+        (0, "a/./b", false),
+        (2, "a/../b", false),
+        (0, "a//b", false),
+        (0, "a/", false),
+        (0, "/etc/passwd", false),
+        (0, "a\nb", false),
+        (0, &"a".repeat(1024), true),
+        (0, &"a".repeat(1025), false),
+    ] {
+        assert_eq!(stays_inside(depth, target), inside, "{depth} {target}");
+    }
+}
 
 #[test]
 fn a_missing_directory_is_refused() {
@@ -363,6 +443,7 @@ fn an_entry_gone_since_the_scan_stops_the_upload() {
     let error = changed_after_scan(|root| fs::remove_file(root.join("link")).unwrap());
 
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(error.to_string().starts_with("link: "), "{error}");
 }
 
 #[test]

@@ -2,9 +2,10 @@
 //! ([ADR 0016]).
 //!
 //! - The tree is looked at before anything is sent ([`scan`]): only
-//!   regular files, directories and symlinks, each with a path rakitrad
-//!   takes. A FIFO, socket or device is refused there, so a mistake costs
-//!   no upload. `.git` is skipped wherever it is.
+//!   regular files it can read, directories and symlinks that stay
+//!   inside the tree, each with a path rakitrad takes, and at least one
+//!   of them. Anything else is refused there, so a mistake costs no
+//!   upload. `.git` is skipped wherever it is.
 //! - The archive is written while it is sent ([`write`]), compressed, and
 //!   never whole in memory. Each entry is looked at again as it is
 //!   written: one that is no longer of the kind it was, or a file that got
@@ -19,8 +20,7 @@
 //!   `O_NONBLOCK`, which std does not offer.
 //! - Headers carry the path, the kind, the size and whether a file runs:
 //!   no owner, group or times, which rakitrad keeps none of. Symlink
-//!   targets are sent as they are; rakitrad refuses one that leads out of
-//!   the release.
+//!   targets are sent as they are.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#upload-dari-direktori
 
@@ -75,6 +75,9 @@ pub(crate) fn scan(root: &Path) -> Result<Tree, String> {
     }
     let mut entries = Vec::new();
     walk(root, None, &mut entries)?;
+    if entries.is_empty() {
+        return Err("the directory is empty".to_owned());
+    }
     Ok(Tree {
         root: root.to_owned(),
         entries,
@@ -111,10 +114,25 @@ fn walk(root: &Path, under: Option<&ReleasePath>, entries: &mut Vec<Entry>) -> R
             .map_err(|error| format!("cannot read {}: {error}", shown()))?
             .file_type();
         let kind = if kind.is_file() {
+            // Opened now, so a file that cannot be read costs no upload. Only
+            // a regular file is opened: a FIFO would block.
+            File::open(&local).map_err(|error| format!("cannot read {}: {error}", shown()))?;
             Kind::File
         } else if kind.is_dir() {
             Kind::Directory
         } else if kind.is_symlink() {
+            let target = fs::read_link(&local)
+                .map_err(|error| format!("cannot read {}: {error}", shown()))?;
+            let depth = path.as_str().matches('/').count();
+            if !target
+                .to_str()
+                .is_some_and(|target| stays_inside(depth, target))
+            {
+                return Err(format!(
+                    "{} leads out of the directory, which rakitrad does not take",
+                    shown()
+                ));
+            }
             Kind::Symlink
         } else {
             return Err(format!(
@@ -132,6 +150,27 @@ fn walk(root: &Path, under: Option<&ReleasePath>, entries: &mut Vec<Entry>) -> R
         }
     }
     Ok(())
+}
+
+/// Whether a symlink `depth` directories down, to `target`, stays inside
+/// the tree: the rule rakitrad unpacks uploads with
+/// (`symlink_stays_inside` in rakitra-build), kept the same so the two
+/// agree. Leading `..` may climb no higher than the root, and every other
+/// component is a plain name.
+fn stays_inside(depth: usize, target: &str) -> bool {
+    if target.starts_with('/') || target.len() > 1024 || target.chars().any(char::is_control) {
+        return false;
+    }
+    let mut climbing = true;
+    let mut ups = 0_usize;
+    for part in target.split('/') {
+        match part {
+            ".." if climbing => ups = ups.saturating_add(1),
+            "" | "." | ".." => return false,
+            _ => climbing = false,
+        }
+    }
+    ups <= depth && !climbing
 }
 
 /// The names in `dir`, sorted.
@@ -165,17 +204,15 @@ pub(crate) fn write(tree: &Tree, out: &mut dyn Write) -> io::Result<()> {
     let mut archive = Builder::new(GzEncoder::new(out, Compression::default()));
     for entry in &tree.entries {
         let local = tree.root.join(entry.path.as_str());
-        let changed = || {
-            io::Error::other(format!(
-                "{} changed while the archive was made",
-                sanitize(entry.path.as_str())
-            ))
-        };
-        let seen = fs::symlink_metadata(&local)?;
+        let shown = || sanitize(entry.path.as_str());
+        let changed =
+            || io::Error::other(format!("{} changed while the archive was made", shown()));
+        let at = |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", shown()));
+        let seen = fs::symlink_metadata(&local).map_err(at)?;
         let mut header = Header::new_gnu();
         match entry.kind {
             Kind::File => {
-                let Some((file, opened)) = open(&local, &seen)? else {
+                let Some((file, opened)) = open(&local, &seen).map_err(at)? else {
                     return Err(changed());
                 };
                 header.set_metadata_in_mode(&opened, HeaderMode::Deterministic);
@@ -197,7 +234,7 @@ pub(crate) fn write(tree: &Tree, out: &mut dyn Write) -> io::Result<()> {
                 if !seen.is_symlink() {
                     return Err(changed());
                 }
-                let target = fs::read_link(&local)?;
+                let target = fs::read_link(&local).map_err(at)?;
                 header.set_metadata_in_mode(&seen, HeaderMode::Deterministic);
                 header.set_size(0);
                 archive.append_link(&mut header, entry.path.as_str(), target)?;
