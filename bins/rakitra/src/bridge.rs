@@ -21,9 +21,11 @@
 //!   the answer ends the connection as a plain close does; one in the
 //!   middle of an answer, the same way, and the client sees the answer cut
 //!   short through HTTP's own framing.
-//! - The end of stdin between two requests ends the bridge, and so does
-//!   its end in a request rakitrad has already answered: the client read
-//!   the answer and went away. It sets no
+//! - rakitrad closing a connection without an answer (one past its limit)
+//!   ends the bridge, so that the client sees the end at once.
+//! - The end of stdin ends the bridge, between two requests or in the
+//!   middle of one: the client went away, and its error, if any, is its
+//!   own to tell. It sets no
 //!   deadline of its own: rakitrad closes idle and long-lived connections
 //!   ([ADR 0015]), and ssh ends the bridge with the session.
 //!
@@ -36,6 +38,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::sync::mpsc::{self, SyncSender};
 
 use crate::framing::{self, FramingError, Head};
 
@@ -54,6 +57,8 @@ pub(crate) enum BridgeError {
     Output(io::Error),
     /// A request on stdin could not be read.
     Request(FramingError),
+    /// rakitrad closed a connection without an answer.
+    Unanswered,
 }
 
 impl fmt::Display for BridgeError {
@@ -63,6 +68,7 @@ impl fmt::Display for BridgeError {
             Self::Socket(_) => "the connection to rakitrad failed",
             Self::Output(_) => "cannot write to stdout",
             Self::Request(_) => "cannot read a request from stdin",
+            Self::Unanswered => "rakitrad closed the connection without an answer",
         })
     }
 }
@@ -72,6 +78,7 @@ impl std::error::Error for BridgeError {
         match self {
             Self::Connect(source) | Self::Socket(source) | Self::Output(source) => Some(source),
             Self::Request(source) => Some(source),
+            Self::Unanswered => None,
         }
     }
 }
@@ -82,39 +89,47 @@ impl std::error::Error for BridgeError {
 /// # Errors
 ///
 /// [`BridgeError`] when a request cannot be read, the socket cannot be
-/// reached, reading it fails, or `output` cannot be written.
+/// reached, reading it fails, rakitrad does not answer, or `output` cannot
+/// be written.
 pub(crate) fn bridge<R>(socket: &Path, input: R, output: &mut dyn Write) -> Result<(), BridgeError>
 where
     R: Read + Send + 'static,
 {
     let mut input = BufReader::with_capacity(CHUNK, input);
     loop {
-        let Some(head) = framing::read_head(&mut input).map_err(BridgeError::Request)? else {
-            return Ok(());
+        let head = match framing::read_head(&mut input) {
+            Ok(Some(head)) => head,
+            Ok(None) | Err(FramingError::Truncated) => return Ok(()),
+            Err(error) => return Err(BridgeError::Request(error)),
         };
         let mut downstream = UnixStream::connect(socket).map_err(BridgeError::Connect)?;
         let upstream = downstream.try_clone().map_err(BridgeError::Connect)?;
+        let (failure, failed) = mpsc::sync_channel(1);
         let sender = std::thread::spawn(move || {
-            let sent = send(&head, &mut input, upstream);
+            let sent = send(&head, &mut input, upstream, &failure);
             (input, sent)
         });
-        let answered = match pump(&mut downstream, output) {
-            Ok(answered) => answered,
-            Err(error) => {
-                // Left running: it may be blocked on stdin, and the process
-                // ends with the bridge.
-                let _ = downstream.shutdown(Shutdown::Both);
-                return Err(error);
-            }
-        };
-        // Waits for the rest of a request rakitrad did not read. The thread
-        // does not panic; were it to, the bug shows as it is.
+        let answered = pump(&mut downstream, output).inspect_err(|_| {
+            // The sender is left running: it may be blocked on stdin, and
+            // the process ends with the bridge.
+            let _ = downstream.shutdown(Shutdown::Both);
+        })?;
+        // Without an answer, the connection ended either because the
+        // request could not be read, which the sender has told, or because
+        // rakitrad closed it; the sender may then be blocked on stdin.
+        if !answered && failed.try_recv().is_err() {
+            let _ = downstream.shutdown(Shutdown::Both);
+            return Err(BridgeError::Unanswered);
+        }
+        // Waits for the rest of a request rakitrad did not read, or for the
+        // sender that failed to end. The thread does not panic; were it to,
+        // the bug shows as it is.
         let (back, sent) = sender
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         match sent {
             Ok(()) => input = back,
-            Err(FramingError::Truncated) if answered => return Ok(()),
+            Err(FramingError::Truncated) => return Ok(()),
             Err(error) => return Err(BridgeError::Request(error)),
         }
     }
@@ -122,11 +137,13 @@ where
 
 /// Writes `head` and the body after it in `input` to `socket`. Once rakitrad
 /// stops reading, the rest of the body is read and dropped. A request that
-/// cannot be read shuts the connection, which ends its answer.
+/// cannot be read is told on `failure`, then shuts the connection, which
+/// ends its answer, and is the error.
 fn send<R: Read>(
     head: &Head,
     input: &mut BufReader<R>,
     socket: UnixStream,
+    failure: &SyncSender<()>,
 ) -> Result<(), FramingError> {
     let mut out = Lossy {
         socket,
@@ -136,6 +153,9 @@ fn send<R: Read>(
     let _ = out.write_all(&head.bytes);
     let copied = framing::copy_body(input, head.body, &mut out);
     if copied.is_err() {
+        // Told first, so that it is known when the shut connection ends
+        // the answer.
+        let _ = failure.send(());
         let _ = out.socket.shutdown(Shutdown::Both);
     }
     copied

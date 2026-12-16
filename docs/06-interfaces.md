@@ -113,7 +113,7 @@ rakitra tui                                     # dashboard interaktif
 
 **Bridge** ([ADR 0016](adr/0016-cli.md#transport))
 - `rakitra bridge` dijalankan di server, biasanya oleh `ssh <host> rakitra bridge` dari laptop. Ia menyambungkan stdin dan stdout ke socket API `/run/rakitra/rakitrad/api.sock`. Ia membaca batas setiap request di stdin (head paling besar 16 KiB, lalu `Content-Length` atau chunked), membuka koneksi baru untuk request itu, dan meneruskannya tanpa mengubah isinya; request yang rusak membuat bridge keluar dengan kode 1 ([Amandemen 4.3b](adr/0016-cli.md#amandemen-43b)). Bridge tidak punya hak selain hak user yang login lewat ssh, dan `rakitrad` melihatnya sebagai koneksi lokal biasa dari user itu: anggota grup `rakitra` tetap harus `rakitra login`, dan ssh sebagai root mendapat jalur darurat root yang sama seperti root yang bekerja langsung di server. Path socket tetap dan tidak bisa diganti lewat argumen atau env var.
-- Akhir stdin tidak memotong jawaban yang sedang dikirim. Bridge selesai saat stdin berakhir di antara dua request, atau di tengah request yang sudah dijawab `rakitrad`. Setiap potongan jawaban langsung di-flush ke stdout.
+- Akhir stdin tidak memotong jawaban yang sedang dikirim. Bridge selesai saat stdin berakhir, di antara dua request maupun di tengah request. Koneksi yang ditutup `rakitrad` tanpa jawaban membuat bridge keluar dengan kode 1. Setiap potongan jawaban langsung di-flush ke stdout.
 - Socket yang tidak ada atau tidak bisa dibuka, dan stdout yang tertutup, membuat bridge keluar dengan kode 1 dan pesan error di stderr (dengan `--json`, kode error `transport_failed`). Stdout tidak pernah berisi apa pun selain byte dari `rakitrad`.
 
 ## Aturan nama dan nilai

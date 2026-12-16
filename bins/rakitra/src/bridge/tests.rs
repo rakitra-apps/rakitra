@@ -135,19 +135,30 @@ fn the_rest_of_a_request_rakitrad_did_not_read_is_dropped() {
 fn stdin_that_ends_in_a_request_rakitrad_answered_ends_the_bridge_quietly() {
     // The client read the early answer and went away, mid-upload: nothing
     // is wrong, and nobody is left to hear about it.
+    let (notes, answered) = mpsc::channel();
     let (dir, server) = server(1, |mut stream| {
         let mut first = [0; 4];
         stream.read_exact(&mut first).unwrap();
         stream.write_all(b"HTTP/1.1 401").unwrap();
         first
     });
-    let mut input = put(&noise());
-    input.truncate(input.len() - 1);
-    let mut output = Vec::new();
+    let (input, mut far) = UnixStream::pair().unwrap();
+    let mut request = put(&noise());
+    request.truncate(request.len() - 1);
+    far.write_all(&request).unwrap();
+    let output = Flushes {
+        held: Vec::new(),
+        notes,
+    };
+    let running = std::thread::spawn(move || {
+        let mut output = output;
+        bridge(&socket(&dir), input, &mut output).map(|()| output.held)
+    });
 
-    bridge(&socket(&dir), Cursor::new(input), &mut output).unwrap();
-
-    assert_eq!(output, b"HTTP/1.1 401");
+    // The client goes once it has the answer.
+    assert_eq!(answered.recv_timeout(PATIENCE).unwrap(), b"HTTP/1.1 401");
+    drop(far);
+    assert_eq!(running.join().unwrap().unwrap(), b"HTTP/1.1 401");
     assert_eq!(server.join().unwrap(), [*b"PUT "]);
 }
 
@@ -172,35 +183,80 @@ fn a_request_that_cannot_be_read_ends_the_bridge_before_connecting() {
     );
 }
 
+/// Reads what comes over `stream` until the bridge shuts it.
+fn read_all(mut stream: UnixStream) -> Vec<u8> {
+    let mut request = Vec::new();
+    stream.read_to_end(&mut request).unwrap();
+    request
+}
+
 #[test]
 fn a_body_that_cannot_be_read_ends_its_connection_and_the_bridge() {
-    for (body, what) in [
-        (
-            &b"1\r\nxy\r\n"[..],
-            "the request is malformed: a chunk is longer than its size",
-        ),
-        (&b"5\r\nab"[..], "the request ended early"),
-    ] {
-        let (dir, server) = server(1, |mut stream| {
-            let mut request = Vec::new();
-            // The shut connection ends what rakitrad reads.
-            stream.read_to_end(&mut request).unwrap();
-            request
+    let (dir, server) = server(1, read_all);
+    let input = b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n1\r\nxy\r\n".to_vec();
+    let mut output = Vec::new();
+
+    let error = bridge(&socket(&dir), Cursor::new(input.clone()), &mut output).unwrap_err();
+
+    let BridgeError::Request(error) = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        error.to_string(),
+        "the request is malformed: a chunk is longer than its size"
+    );
+    assert_eq!(output, b"");
+    // What went on is the start of the request.
+    let seen = server.join().unwrap().remove(0);
+    assert_eq!(seen, input[..seen.len()]);
+}
+
+#[test]
+fn stdin_that_ends_in_an_unanswered_request_ends_the_bridge_quietly() {
+    // The client went away: its own deadline, or an upload it could not
+    // finish. Its error is its own to tell, not the bridge's.
+    let (dir, server) = server(1, read_all);
+    let input = b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n5\r\nab".to_vec();
+    let mut output = Vec::new();
+
+    bridge(&socket(&dir), Cursor::new(input.clone()), &mut output).unwrap();
+
+    assert_eq!(output, b"");
+    assert_eq!(server.join().unwrap(), [input]);
+}
+
+#[test]
+fn stdin_that_ends_in_a_request_head_ends_the_bridge_quietly() {
+    let dir = private_dir().unwrap();
+    bridge(
+        &socket(&dir),
+        Cursor::new(b"GET / HTTP/1.1\r\nhost: r".to_vec()),
+        &mut Vec::new(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_connection_rakitrad_closes_without_an_answer_ends_the_bridge() {
+    // rakitrad closes at once what it will not serve (too many
+    // connections); the client must see its end, not wait for an answer.
+    for body in [Vec::new(), noise()] {
+        let (dir, server) = server(1, |stream| {
+            let mut first = [0; 4];
+            (&stream).read_exact(&mut first).unwrap();
+            first
         });
-        let mut input = b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n".to_vec();
-        input.extend_from_slice(body);
-        let mut output = Vec::new();
+        let mut input = put(&body);
+        input.extend_from_slice(GET);
 
-        let error = bridge(&socket(&dir), Cursor::new(input.clone()), &mut output).unwrap_err();
+        let error = bridge(&socket(&dir), Cursor::new(input), &mut Vec::new()).unwrap_err();
 
-        let BridgeError::Request(error) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(error.to_string(), what);
-        assert_eq!(output, b"");
-        // What went on is the start of the request.
-        let seen = server.join().unwrap().remove(0);
-        assert_eq!(seen, input[..seen.len()]);
+        assert!(matches!(error, BridgeError::Unanswered), "{error:?}");
+        assert_eq!(
+            error.to_string(),
+            "rakitrad closed the connection without an answer"
+        );
+        assert_eq!(server.join().unwrap(), [*b"PUT "]);
     }
 }
 
@@ -379,6 +435,7 @@ fn errors_name_their_cause_as_source() {
             .source()
             .is_some()
     );
+    assert!(BridgeError::Unanswered.source().is_none());
 }
 
 #[test]

@@ -302,9 +302,8 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Connect`] when the socket cannot be reached,
-    /// [`Error::Timeout`] after [`CONNECT_TIMEOUT`], and
-    /// [`Error::Connection`] when the HTTP handshake fails.
+    /// [`Error::Connect`] when the socket cannot be reached, and
+    /// [`Error::Timeout`] after [`CONNECT_TIMEOUT`].
     pub async fn connect(path: &Path) -> Result<Self, Error> {
         let first = dial(path).await?;
         Ok(Self {
