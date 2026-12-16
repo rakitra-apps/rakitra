@@ -58,6 +58,11 @@ rakitra tui                                     # dashboard interaktif
 - `rakitra logout` memanggil `DELETE /v1/session`, lalu menghapus token dari config walaupun server tidak terjangkau atau menolak. Bila sesi di server tidak berhasil diakhiri (selain `401`, yang berarti sesi sudah berakhir), CLI keluar dengan kode error dan memberi tahu bahwa sesi mungkin masih hidup. Tanpa token, `logout` mencetak `Not signed in to local.` dan keluar 0. Dengan `--json`, `logout` yang berhasil tidak mencetak apa pun ke stdout.
 - `--remote <nama>` untuk sementara hanya menerima `local`. Remote `ssh://` datang di langkah 4.2b.
 
+**Bridge** ([ADR 0016](adr/0016-cli.md#transport))
+- `rakitra bridge` dijalankan di server, biasanya oleh `ssh <host> rakitra bridge` dari laptop. Ia menyambungkan stdin dan stdout ke socket API `/run/rakitra/rakitrad/api.sock` byte demi byte, tanpa membaca atau mengubah isinya, sehingga yang memakainya tetap harus login. Path socket tetap dan tidak bisa diganti lewat argumen atau env var.
+- Akhir stdin menutup arah request saja, sehingga jawaban yang sedang dikirim tetap sampai. Bridge selesai saat `rakitrad` menutup koneksi. Setiap potongan jawaban langsung di-flush ke stdout.
+- Socket yang tidak ada atau tidak bisa dibuka, dan stdout yang tertutup, membuat bridge keluar dengan kode 1 dan kode error `transport_failed` di stderr. Stdout tidak pernah berisi apa pun selain byte dari `rakitrad`.
+
 ## Aturan nama dan nilai
 
 Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, dan `rakitra.toml`, karena semuanya di-parse oleh tipe yang sama di `rakitra-core`. Pesan error menyebut aturan yang dilanggar, tetapi tidak mengulang nilai yang ditolak.

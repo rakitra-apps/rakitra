@@ -104,6 +104,7 @@ Unit dan direktori milik app yang tidak dikenal database tidak pernah disentuh, 
 | `rakitrad` | ≤ 25 MB | ≤ 6 MB |
 | `rakitra-proxy` | ≤ 15 MB | belum ditetapkan |
 | `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
+| `rakitra` (CLI; RAM untuk `rakitra bridge`) | ≤ 4 MB | ≤ 6 MB |
 | **Total Rakitra** | **≤ ~45 MB** | |
 
 Di VPS 512 MB, sekitar 400 MB lebih tetap tersedia untuk aplikasi. Angka ini diukur di CI dan menjadi gate ([dev/testing](dev/testing.md#lapisan-test)): PR yang melewati anggaran gagal.
@@ -113,6 +114,7 @@ Cara mengukurnya:
 - RAM adalah RSS (`VmRSS`) saat binary siap melayani, dan RSS puncak (`VmHWM`) setelah dibebani. Keduanya harus di bawah target. MB di sini berarti MiB.
 - Untuk helper, beban berupa 8 klien paralel × 1000 request (masing-masing satu koneksi), termasuk request di luar allowlist yang harus ditolak.
 - Untuk `rakitrad`, beban berupa 16 klien paralel × 250 request HTTP lewat socket API (masing-masing satu koneksi). Sepersepuluhnya meminta path yang tidak ada. Database-nya baru setiap kali diukur.
+- Untuk `rakitra bridge`, beban berupa 512 potongan 64 KiB (32 MiB) yang dikirim lewat stdin, di-echo oleh socket palsu, dan harus kembali utuh lewat stdout. Karena path socket-nya tetap, bridge dijalankan di user dan mount namespace (`unshare --user --map-root-user --mount`) dengan tmpfs di `/run`, sehingga pengukuran tidak butuh root dan tidak menyentuh `/run` milik host. Runner yang menolak user namespace membuat pengukuran gagal, bukan dilewati.
 - Log proses yang diukur tidak dibaca lagi setelah proses siap, sehingga pipe stderr-nya tertutup. Binary harus tetap melayani walau log-nya tidak bisa ditulis lagi, dan setiap pengukuran ikut membuktikannya.
 - Alatnya `rakitra-budget` di `tools/budget/`, dijalankan dengan `just budget`.
 
