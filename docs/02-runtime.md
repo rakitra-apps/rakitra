@@ -105,9 +105,9 @@ Unit dan direktori milik app yang tidak dikenal database tidak pernah disentuh, 
 | `rakitra-proxy` | ≤ 15 MB | belum ditetapkan |
 | `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
 | `rakitra` (CLI; RAM untuk `rakitra bridge`) | ≤ 4 MB | ≤ 6 MB |
-| **Total Rakitra** | **≤ ~45 MB** | |
+| **Total Rakitra** (tanpa bridge) | **≤ ~45 MB** | |
 
-Di VPS 512 MB, sekitar 400 MB lebih tetap tersedia untuk aplikasi. Angka ini diukur di CI dan menjadi gate ([dev/testing](dev/testing.md#lapisan-test)): PR yang melewati anggaran gagal.
+`rakitra bridge` hanya hidup selama sesi CLI remote terbuka (satu proses per koneksi), jadi tidak masuk total tetap. Di VPS 512 MB, sekitar 400 MB lebih tetap tersedia untuk aplikasi. Angka ini diukur di CI dan menjadi gate ([dev/testing](dev/testing.md#lapisan-test)): PR yang melewati anggaran gagal.
 
 Cara mengukurnya:
 - Yang diukur adalah build release musl statis, yaitu binary yang dirilis.

@@ -59,9 +59,9 @@ rakitra tui                                     # dashboard interaktif
 - `--remote <nama>` untuk sementara hanya menerima `local`. Remote `ssh://` datang di langkah 4.2b.
 
 **Bridge** ([ADR 0016](adr/0016-cli.md#transport))
-- `rakitra bridge` dijalankan di server, biasanya oleh `ssh <host> rakitra bridge` dari laptop. Ia menyambungkan stdin dan stdout ke socket API `/run/rakitra/rakitrad/api.sock` byte demi byte, tanpa membaca atau mengubah isinya, sehingga yang memakainya tetap harus login. Path socket tetap dan tidak bisa diganti lewat argumen atau env var.
+- `rakitra bridge` dijalankan di server, biasanya oleh `ssh <host> rakitra bridge` dari laptop. Ia menyambungkan stdin dan stdout ke socket API `/run/rakitra/rakitrad/api.sock` byte demi byte, tanpa membaca atau mengubah isinya. Bridge tidak punya hak selain hak user yang login lewat ssh, dan `rakitrad` melihatnya sebagai koneksi lokal biasa dari user itu: anggota grup `rakitra` tetap harus `rakitra login`, dan ssh sebagai root mendapat jalur darurat root yang sama seperti root yang bekerja langsung di server. Path socket tetap dan tidak bisa diganti lewat argumen atau env var.
 - Akhir stdin menutup arah request saja, sehingga jawaban yang sedang dikirim tetap sampai. Bridge selesai saat `rakitrad` menutup koneksi. Setiap potongan jawaban langsung di-flush ke stdout.
-- Socket yang tidak ada atau tidak bisa dibuka, dan stdout yang tertutup, membuat bridge keluar dengan kode 1 dan kode error `transport_failed` di stderr. Stdout tidak pernah berisi apa pun selain byte dari `rakitrad`.
+- Socket yang tidak ada atau tidak bisa dibuka, dan stdout yang tertutup, membuat bridge keluar dengan kode 1 dan pesan error di stderr (dengan `--json`, kode error `transport_failed`). Stdout tidak pernah berisi apa pun selain byte dari `rakitrad`.
 
 ## Aturan nama dan nilai
 
