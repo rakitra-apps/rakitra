@@ -926,7 +926,29 @@ async fn an_upload_waits_for_its_answer_as_long_as_an_upload_may_take() {
 
     assert!(matches!(error, Error::Timeout), "{error:?}");
     assert_eq!(started.elapsed(), UPLOAD_TIMEOUT);
-    assert_eq!(UPLOAD_TIMEOUT, Duration::from_mins(15));
+    assert_eq!(UPLOAD_TIMEOUT, Duration::from_mins(16));
+}
+
+#[tokio::test]
+async fn an_upload_cut_off_by_rakitrad_fails_on_the_connection() {
+    let (near, far) = tokio::io::duplex(1024);
+    // Goes once it has read the head.
+    let peer = tokio::spawn(async move {
+        let mut far = far;
+        read_head(&mut far).await;
+    });
+    let mut client = Client::over(near).await.unwrap();
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", None, move |out| {
+            let block = vec![0; 65_536];
+            (0..10_000).try_for_each(|_| out.write_all(&block))
+        })
+        .await
+        .unwrap_err();
+    peer.await.unwrap();
+
+    assert!(matches!(error, Error::Connection(_)), "{error:?}");
 }
 
 #[tokio::test]

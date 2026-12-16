@@ -688,6 +688,44 @@ fn rollback_without_an_earlier_release_is_not_found() {
 }
 
 #[test]
+fn rollback_of_a_stopped_app_goes_back_before_the_release_live_last() {
+    let releases = format!(
+        r#"{{"releases":[{},{},{}]}}"#,
+        release(RELEASE, false, &AT.to_string()),
+        release(EARLIER, false, &(AT - 1000).to_string()),
+        release(LONG_AGO, false, &(AT - 2000).to_string()),
+    );
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &releases),
+        ("202 Accepted", &rollback_queued()),
+    ]);
+
+    let outcome = rakitra(&["rollback", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        script.seen()[2].body,
+        format!(r#"{{"kind":"rollback","release_id":"{EARLIER}"}}"#)
+    );
+}
+
+#[test]
+fn rollback_of_a_stopped_app_with_one_release_ever_live_is_not_found() {
+    let releases = format!(
+        r#"{{"releases":[{},{}]}}"#,
+        release(RELEASE, false, &AT.to_string()),
+        release(EARLIER, false, "null"),
+    );
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &releases)]);
+
+    let outcome = rakitra(&["rollback", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_NOT_FOUND, "{}", outcome.stderr);
+    assert_eq!(script.seen().len(), 2);
+}
+
+#[test]
 fn rollback_json_prints_the_answer_as_sent() {
     let script = Script::new(&[
         ("200 OK", &listings()),

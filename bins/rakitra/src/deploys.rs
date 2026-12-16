@@ -7,10 +7,11 @@
 //!   the archive is streamed as it is read, so a large one never sits in
 //!   memory, and one over 512 MiB is refused before anything is sent.
 //! - `rollback` without a release goes back to the release that was live
-//!   last before the one live now.
+//!   last before the current one.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#upload-dari-direktori
 
+use std::cmp::Reverse;
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -361,13 +362,20 @@ pub(crate) fn rollback(
     })
 }
 
-/// The release of `releases` that was live last before the one live now.
+/// The release of `releases` that was live last before the current one:
+/// the one live now or, when none is (the app was stopped), the one live
+/// last.
 fn earlier(app: &AppName, releases: Vec<ReleaseInfo>) -> Result<String, Error> {
-    releases
+    let any_live = releases.iter().any(|release| release.live);
+    let mut been_live: Vec<(i64, String)> = releases
         .into_iter()
         .filter(|release| !release.live)
         .filter_map(|release| release.live_at_unix_ms.map(|at| (at, release.id)))
-        .max_by_key(|(at, _)| *at)
+        .collect();
+    been_live.sort_by_key(|(at, _)| Reverse(*at));
+    been_live
+        .into_iter()
+        .nth(usize::from(!any_live))
         .map(|(_, id)| id)
         .ok_or_else(|| {
             call::missing(format!(

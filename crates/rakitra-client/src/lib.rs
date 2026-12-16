@@ -56,7 +56,11 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long an upload may take, from sending it to the end of the answer.
-pub const UPLOAD_TIMEOUT: Duration = Duration::from_mins(15);
+///
+/// rakitrad gives an upload 15 minutes, then up to 30 seconds more to
+/// record how it ended; this waits a little longer, so that its answer,
+/// a queued deployment or a refusal, always arrives.
+pub const UPLOAD_TIMEOUT: Duration = Duration::from_mins(16);
 
 /// The bytes an upload gathers before it queues them.
 const CHUNK: usize = 64 * 1024;
@@ -371,7 +375,12 @@ impl Client {
             };
             if let Err(error) = write(&mut out).and_then(|()| out.finish(length)) {
                 let kind = error.kind();
-                if let Ok(mut slot) = slot.lock() {
+                // A write that failed because the body was dropped says
+                // nothing the connection's own error does not.
+                let dropped = error
+                    .get_ref()
+                    .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Dropped>);
+                if !dropped && let Ok(mut slot) = slot.lock() {
                     *slot = Some(error);
                 }
                 // The connection fails on it instead of ending the body.
@@ -525,18 +534,18 @@ struct Chunks {
     max: u64,
 }
 
+/// The error a write gets once the body it feeds is dropped.
+#[derive(Debug, thiserror::Error)]
+#[error("rakitrad stopped reading the upload")]
+struct Dropped;
+
 impl Chunks {
     /// Queues what is gathered.
     fn queue(&mut self) -> io::Result<()> {
         let chunk = std::mem::replace(&mut self.buffer, Vec::with_capacity(CHUNK));
         self.sender
             .blocking_send(Ok(Bytes::from(chunk)))
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "rakitrad stopped reading the upload",
-                )
-            })
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, Dropped))
     }
 
     /// Queues the rest, after checking that `length` bytes were written
