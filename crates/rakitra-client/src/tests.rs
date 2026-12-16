@@ -643,3 +643,322 @@ async fn the_client_and_its_requests_can_move_between_threads() {
     drop(request);
     is_send(&client);
 }
+
+/// A fake rakitrad that reads one upload whole before it answers: the
+/// head, then `content-length` bytes, or chunks up to the last one. It
+/// returns the head and the body as sent, chunk framing included.
+async fn serve_upload(answer: Vec<u8>) -> (Client, JoinHandle<(String, Vec<u8>)>) {
+    let (near, mut far) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let head = read_head(&mut far).await;
+        let lower = head.to_ascii_lowercase();
+        let length = lower
+            .split("\r\n")
+            .find_map(|line| line.strip_prefix("content-length: "))
+            .map(|length| length.parse::<usize>().unwrap());
+        let mut body = Vec::new();
+        if let Some(length) = length {
+            body.resize(length, 0);
+            far.read_exact(&mut body).await.unwrap();
+        } else {
+            let mut byte = [0_u8; 1];
+            while !body.ends_with(b"\r\n0\r\n\r\n") && body != b"0\r\n\r\n" {
+                assert_eq!(far.read(&mut byte).await.unwrap(), 1);
+                body.push(byte[0]);
+            }
+        }
+        far.write_all(&answer).await.unwrap();
+        far.flush().await.unwrap();
+        let mut rest = Vec::new();
+        let _ = far.read_to_end(&mut rest).await;
+        (head, body)
+    });
+    let client = Client::over(near).await.unwrap();
+    (client, server)
+}
+
+/// The body of a chunked upload, without its framing.
+fn unchunked(mut sent: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    loop {
+        let end = sent.windows(2).position(|pair| pair == b"\r\n").unwrap();
+        let size = usize::from_str_radix(std::str::from_utf8(&sent[..end]).unwrap(), 16).unwrap();
+        if size == 0 {
+            return body;
+        }
+        body.extend_from_slice(&sent[end + 2..end + 2 + size]);
+        sent = &sent[end + 2 + size + 2..];
+    }
+}
+
+const QUEUED: &[u8] = br#"{"id":"d"}"#;
+
+#[tokio::test]
+async fn an_upload_of_known_length_is_sent_as_gzip_with_its_length() {
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+    client.set_token(token());
+    let archive: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
+    let sent = archive.clone();
+
+    let body = client
+        .upload_raw("/v1/apps/a/deployments", Some(200_000), move |out| {
+            out.write_all(&sent)
+        })
+        .await
+        .unwrap();
+    drop(client);
+
+    assert_eq!(&body[..], QUEUED);
+    let (head, received) = server.await.unwrap();
+    let lower = head.to_ascii_lowercase();
+    assert!(
+        lower.starts_with("post /v1/apps/a/deployments http/1.1\r\n"),
+        "{head}"
+    );
+    assert!(
+        lower.contains("\r\ncontent-type: application/gzip\r\n"),
+        "{head}"
+    );
+    assert!(lower.contains("\r\ncontent-length: 200000\r\n"), "{head}");
+    assert!(lower.contains("\r\naccept: application/json\r\n"), "{head}");
+    assert!(lower.contains("\r\nauthorization: bearer "), "{head}");
+    assert!(!lower.contains("transfer-encoding"), "{head}");
+    assert_eq!(received, archive);
+}
+
+#[tokio::test]
+async fn an_upload_of_unknown_length_is_sent_in_chunks() {
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+    let archive: Vec<u8> = (0..150_000_u32).map(|n| (n % 7) as u8).collect();
+    let sent = archive.clone();
+
+    let body = client
+        .upload_raw("/v1/apps/a/deployments", None, move |out| {
+            // Small writes, as an encoder makes them.
+            for piece in sent.chunks(1000) {
+                out.write_all(piece)?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    drop(client);
+
+    assert_eq!(&body[..], QUEUED);
+    let (head, received) = server.await.unwrap();
+    let lower = head.to_ascii_lowercase();
+    assert!(
+        lower.contains("\r\ntransfer-encoding: chunked\r\n"),
+        "{head}"
+    );
+    assert!(!lower.contains("content-length"), "{head}");
+    assert_eq!(unchunked(&received), archive);
+}
+
+#[tokio::test]
+async fn an_empty_upload_of_unknown_length_still_ends() {
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+
+    client
+        .upload_raw("/v1/apps/a/deployments", None, |_| Ok(()))
+        .await
+        .unwrap();
+    drop(client);
+
+    let (_, received) = server.await.unwrap();
+    assert_eq!(unchunked(&received), b"");
+}
+
+#[tokio::test]
+async fn a_failed_write_stops_the_upload_with_its_own_error() {
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let _peer = silent_peer(far);
+    let mut client = Client::over(near).await.unwrap();
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", None, |out| {
+            out.write_all(b"part of it")?;
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "no read"))
+        })
+        .await
+        .unwrap_err();
+
+    let Error::Upload(cause) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(cause.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(cause.to_string(), "no read");
+    assert_eq!(error.to_string(), "cannot send the upload");
+}
+
+#[tokio::test]
+async fn an_upload_shorter_than_its_length_is_stopped() {
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let _peer = silent_peer(far);
+    let mut client = Client::over(near).await.unwrap();
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", Some(10), |out| {
+            out.write_all(b"123456789")
+        })
+        .await
+        .unwrap_err();
+
+    let Error::Upload(cause) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(cause.kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(cause.to_string(), "it ended after 9 of its 10 bytes");
+}
+
+#[tokio::test]
+async fn an_upload_longer_than_its_length_is_stopped() {
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let _peer = silent_peer(far);
+    let mut client = Client::over(near).await.unwrap();
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", Some(10), |out| {
+            out.write_all(b"12345678901")
+        })
+        .await
+        .unwrap_err();
+
+    let Error::Upload(cause) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(cause.to_string(), "it is larger than 10 bytes");
+}
+
+#[tokio::test]
+async fn an_upload_may_reach_its_cap_but_not_pass_it() {
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+    client
+        .upload("/v1/apps/a/deployments", None, 5, |out| {
+            out.write_all(b"12345")
+        })
+        .await
+        .unwrap();
+    drop(client);
+    let (_, received) = server.await.unwrap();
+    assert_eq!(unchunked(&received), b"12345");
+
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let _peer = silent_peer(far);
+    let mut client = Client::over(near).await.unwrap();
+    let error = client
+        .upload("/v1/apps/a/deployments", None, 5, |out| {
+            out.write_all(b"123")?;
+            out.write_all(b"456")
+        })
+        .await
+        .unwrap_err();
+
+    let Error::Upload(cause) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(cause.to_string(), "it is larger than 5 bytes");
+}
+
+#[test]
+fn an_upload_without_a_length_is_capped_at_what_rakitrad_takes() {
+    assert_eq!(rakitra_api::MAX_UPLOAD_BYTES, 512 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn an_error_answer_to_an_upload_is_an_api_error() {
+    let refused = br#"{"error":{"code":"no_git_source","message":"no source"}}"#;
+    let (mut client, _server) = serve_upload(answer("409 Conflict", refused)).await;
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", Some(3), |out| {
+            out.write_all(b"abc")
+        })
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Api { status: 409, .. }), "{error:?}");
+    assert_eq!(error.to_string(), "no source");
+}
+
+#[tokio::test]
+async fn an_upload_answered_with_text_that_is_not_json_is_refused() {
+    let (mut client, _server) = serve_upload(answer("202 Accepted", b"queued")).await;
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", Some(1), |out| out.write_all(b"a"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Decode(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn an_upload_to_a_path_without_a_leading_slash_is_refused() {
+    let (near, _far) = tokio::io::duplex(1024);
+    let mut client = Client::over(near).await.unwrap();
+
+    let error = client
+        .upload_raw("v1/apps", None, |_| Ok(()))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::InvalidPath), "{error:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_waits_for_its_answer_as_long_as_an_upload_may_take() {
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let _peer = silent_peer(far);
+    let mut client = Client::over(near).await.unwrap();
+    let started = tokio::time::Instant::now();
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", Some(1), |out| out.write_all(b"a"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, Error::Timeout), "{error:?}");
+    assert_eq!(started.elapsed(), UPLOAD_TIMEOUT);
+    assert_eq!(UPLOAD_TIMEOUT, Duration::from_secs(15 * 60));
+}
+
+#[tokio::test]
+async fn an_upload_stops_writing_once_the_connection_is_gone() {
+    let (near, far) = tokio::io::duplex(1024);
+    // Answers before reading the body.
+    let peer = tokio::spawn(async move {
+        let mut far = far;
+        read_head(&mut far).await;
+        far.write_all(&answer("413 Payload Too Large", b""))
+            .await
+            .unwrap();
+        // Kept open, unread: the body stays stuck until the client goes.
+        far
+    });
+    let mut client = Client::over(near).await.unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+
+    let error = client
+        .upload_raw("/v1/apps/a/deployments", None, move |out| {
+            // Far more than the pipe and the queue hold.
+            let outcome = (0..10_000).try_for_each(|_| out.write_all(&[0; 65_536]));
+            done.send(outcome.map_err(|error| error.to_string()))
+                .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+    let far = peer.await.unwrap();
+    drop(client);
+
+    assert!(matches!(error, Error::Api { status: 413, .. }), "{error:?}");
+    // Waited for off the runtime, which must run to drop the connection.
+    let outcome =
+        tokio::task::spawn_blocking(move || finished.recv_timeout(Duration::from_secs(10)))
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(outcome.unwrap_err(), "rakitrad stopped reading the upload");
+    drop(far);
+}
