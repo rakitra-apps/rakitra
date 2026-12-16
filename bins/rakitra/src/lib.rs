@@ -497,6 +497,10 @@ fn find(config: &Config, text: &str, what: &str) -> Result<Target, Failure> {
     Ok(Target { name, remote })
 }
 
+/// The code of a command that stopped because its stdout was closed
+/// (`rakitra logs -f web | head`); it is never reported.
+pub(crate) const STDOUT_CLOSED: &str = "stdout_closed";
+
 /// A failure of the arguments.
 fn usage(message: String) -> Failure {
     Failure {
@@ -596,9 +600,8 @@ struct JsonDetail<'a> {
 /// Writes `failure` to stderr. A failed write is dropped: stderr is the
 /// last place left to report anything.
 pub(crate) fn report(failure: &Failure, json: bool, stderr: &mut dyn Write) {
-    // A failure without a message has been told already, or has no one to
-    // tell: stdout is closed.
-    if failure.message.is_empty() {
+    // Once stdout is closed, there is no one to tell.
+    if failure.code == STDOUT_CLOSED {
         return;
     }
     let text = if json {

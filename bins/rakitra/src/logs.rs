@@ -31,7 +31,9 @@ use rakitra_core::AppName;
 use crate::call::{self, parse, path};
 use crate::table::utc_seconds;
 use crate::workloads::{Run, decode, text};
-use crate::{Context, EXIT_FAILURE, Failure, Io, Options, json_line, request, sanitize};
+use crate::{
+    Context, EXIT_FAILURE, Failure, Io, Options, STDOUT_CLOSED, json_line, request, sanitize,
+};
 
 /// The event a log entry comes in.
 const LOG_EVENT: &str = "log";
@@ -111,8 +113,8 @@ fn follow(
     // cannot write its output, there is nothing more to say.
     Err(Failure {
         exit: EXIT_FAILURE,
-        code: String::new(),
-        message: String::new(),
+        code: STDOUT_CLOSED.to_owned(),
+        message: "stdout was closed".to_owned(),
     })
 }
 

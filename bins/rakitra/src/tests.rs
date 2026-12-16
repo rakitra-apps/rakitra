@@ -643,3 +643,36 @@ fn a_terminal_on_stdout_gets_a_value_cleaned_and_a_pipe_gets_it_exactly() {
         script.seen();
     }
 }
+
+#[test]
+fn a_failure_without_a_message_is_still_reported() {
+    let failure = Failure {
+        exit: EXIT_FAILURE,
+        code: "internal".to_owned(),
+        message: String::new(),
+    };
+    let mut human = Vec::new();
+    report(&failure, false, &mut human);
+    let mut json = Vec::new();
+    report(&failure, true, &mut json);
+
+    assert_eq!(String::from_utf8(human).unwrap(), "rakitra: \n");
+    assert_eq!(
+        String::from_utf8(json).unwrap(),
+        "{\"error\":{\"code\":\"internal\",\"message\":\"\"}}\n"
+    );
+}
+
+#[test]
+fn a_command_whose_stdout_was_closed_says_nothing() {
+    let failure = Failure {
+        exit: EXIT_FAILURE,
+        code: STDOUT_CLOSED.to_owned(),
+        message: "stdout was closed".to_owned(),
+    };
+    for json in [false, true] {
+        let mut stderr = Vec::new();
+        report(&failure, json, &mut stderr);
+        assert_eq!(String::from_utf8(stderr).unwrap(), "");
+    }
+}
