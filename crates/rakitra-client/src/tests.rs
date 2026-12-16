@@ -647,6 +647,14 @@ async fn the_client_and_its_requests_can_move_between_threads() {
 /// A fake rakitrad that reads one upload whole before it answers: the
 /// head, then `content-length` bytes, or chunks up to the last one. It
 /// returns the head and the body as sent, chunk framing included.
+/// `upload`, failing the test instead of hanging it when the upload never
+/// ends: a peer that never answers waits for the client to give up.
+async fn bounded<T>(upload: impl Future<Output = T>) -> T {
+    tokio::time::timeout(BODY_WAIT, upload)
+        .await
+        .expect("the upload never ended")
+}
+
 /// How long a fake rakitrad waits for the rest of an upload's body.
 const BODY_WAIT: Duration = Duration::from_secs(10);
 
@@ -789,13 +797,12 @@ async fn a_failed_write_stops_the_upload_with_its_own_error() {
     let _peer = silent_peer(far);
     let mut client = Client::over(near).await.unwrap();
 
-    let error = client
-        .upload_raw("/v1/apps/a/deployments", None, |out| {
-            out.write_all(b"part of it")?;
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "no read"))
-        })
-        .await
-        .unwrap_err();
+    let error = bounded(client.upload_raw("/v1/apps/a/deployments", None, |out| {
+        out.write_all(b"part of it")?;
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "no read"))
+    }))
+    .await
+    .unwrap_err();
 
     let Error::Upload(cause) = &error else {
         panic!("{error:?}");
@@ -811,12 +818,13 @@ async fn an_upload_shorter_than_its_length_is_stopped() {
     let _peer = silent_peer(far);
     let mut client = Client::over(near).await.unwrap();
 
-    let error = client
-        .upload_raw("/v1/apps/a/deployments", Some(10), |out| {
+    let error = bounded(
+        client.upload_raw("/v1/apps/a/deployments", Some(10), |out| {
             out.write_all(b"123456789")
-        })
-        .await
-        .unwrap_err();
+        }),
+    )
+    .await
+    .unwrap_err();
 
     let Error::Upload(cause) = &error else {
         panic!("{error:?}");
@@ -831,12 +839,13 @@ async fn an_upload_longer_than_its_length_is_stopped() {
     let _peer = silent_peer(far);
     let mut client = Client::over(near).await.unwrap();
 
-    let error = client
-        .upload_raw("/v1/apps/a/deployments", Some(10), |out| {
+    let error = bounded(
+        client.upload_raw("/v1/apps/a/deployments", Some(10), |out| {
             out.write_all(b"12345678901")
-        })
-        .await
-        .unwrap_err();
+        }),
+    )
+    .await
+    .unwrap_err();
 
     let Error::Upload(cause) = &error else {
         panic!("{error:?}");
@@ -860,13 +869,12 @@ async fn an_upload_may_reach_its_cap_but_not_pass_it() {
     let (near, far) = tokio::io::duplex(64 * 1024);
     let _peer = silent_peer(far);
     let mut client = Client::over(near).await.unwrap();
-    let error = client
-        .upload("/v1/apps/a/deployments", None, 5, |out| {
-            out.write_all(b"123")?;
-            out.write_all(b"456")
-        })
-        .await
-        .unwrap_err();
+    let error = bounded(client.upload("/v1/apps/a/deployments", None, 5, |out| {
+        out.write_all(b"123")?;
+        out.write_all(b"456")
+    }))
+    .await
+    .unwrap_err();
 
     let Error::Upload(cause) = &error else {
         panic!("{error:?}");
