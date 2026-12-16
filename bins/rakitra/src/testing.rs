@@ -32,6 +32,22 @@ pub(crate) fn good() -> String {
     signed_in("ana", &format!("\"{TOKEN}\""))
 }
 
+/// A `200` answer with `body` as an event stream, which ends with it.
+pub(crate) fn event_stream(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A JSON answer with `status` and `body`.
+pub(crate) fn json_answer(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
 pub(crate) fn error(code: &str) -> String {
     format!(r#"{{"error":{{"code":"{code}","message":"{code} said"}}}}"#)
 }
@@ -56,18 +72,19 @@ pub(crate) struct Script {
 
 impl Script {
     pub(crate) fn new(replies: &[(&str, &str)]) -> Self {
+        Self::raw(
+            replies
+                .iter()
+                .map(|(status, body)| json_answer(status, body))
+                .collect(),
+        )
+    }
+
+    /// As [`Script::new`], with each answer written as it is given.
+    pub(crate) fn raw(answers: Vec<String>) -> Self {
         let dir = rakitra_testkit::private_dir().unwrap();
         let socket = dir.path().join("api.sock");
         let listener = UnixListener::bind(&socket).unwrap();
-        let answers: Vec<String> = replies
-            .iter()
-            .map(|(status, body)| {
-                format!(
-                    "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-            })
-            .collect();
         let thread = thread::spawn(move || {
             let mut seen = Vec::new();
             for answer in answers {
@@ -97,6 +114,7 @@ impl Script {
                 ssh: crate::Ssh::default(),
                 config_wait: crate::CONFIG_WAIT,
                 bridge_input: None,
+                log_reopen: std::time::Duration::ZERO,
             },
             dir,
             thread,
@@ -219,6 +237,7 @@ pub(crate) fn nowhere() -> (PrivateDir, Context) {
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
         bridge_input: None,
+        log_reopen: std::time::Duration::ZERO,
     };
     (dir, context)
 }

@@ -27,6 +27,7 @@ pub mod config;
 mod deploys;
 mod domains;
 pub mod framing;
+mod logs;
 mod pack;
 pub mod prompt;
 pub mod remote;
@@ -88,7 +89,14 @@ pub struct Context {
     pub config_wait: Duration,
     /// What `rakitra bridge` reads in place of stdin; `None` for stdin.
     pub bridge_input: Option<Vec<u8>>,
+    /// How long `logs -f` waits before it opens again a log stream that
+    /// rakitrad ended.
+    pub log_reopen: Duration,
 }
+
+/// [`Context::log_reopen`] by default: a stream that ends at once is not
+/// opened again and again.
+pub const LOG_REOPEN: Duration = Duration::from_secs(1);
 
 /// [`Context::config_wait`] by default: long enough for a run that has
 /// just finished, short enough not to wait on one asking for a password.
@@ -105,6 +113,7 @@ impl Default for Context {
             ssh: Ssh::default(),
             config_wait: CONFIG_WAIT,
             bridge_input: None,
+            log_reopen: LOG_REOPEN,
         }
     }
 }
@@ -250,6 +259,7 @@ where
         Some(("release", sub)) => deploys::release(context, &options, sub, &mut io),
         Some(("rollback", sub)) => deploys::rollback(context, &options, sub, &mut io),
         Some(("domain", sub)) => domains::domain(context, &options, sub, &mut io),
+        Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
         _ => version(context, &options),
     };
@@ -346,6 +356,7 @@ fn command() -> Command {
         .subcommands(workloads::commands())
         .subcommands(app_config::commands())
         .subcommands(deploys::commands())
+        .subcommand(logs::command())
         .subcommand(domains::command())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
@@ -585,6 +596,11 @@ struct JsonDetail<'a> {
 /// Writes `failure` to stderr. A failed write is dropped: stderr is the
 /// last place left to report anything.
 pub(crate) fn report(failure: &Failure, json: bool, stderr: &mut dyn Write) {
+    // A failure without a message has been told already, or has no one to
+    // tell: stdout is closed.
+    if failure.message.is_empty() {
+        return;
+    }
     let text = if json {
         let body = JsonError {
             error: JsonDetail {

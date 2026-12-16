@@ -61,6 +61,7 @@ cat "$d/answer"
             },
             config_wait: crate::CONFIG_WAIT,
             bridge_input: None,
+            log_reopen: crate::LOG_REOPEN,
         };
         Self { dir, context }
     }
