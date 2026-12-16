@@ -26,6 +26,7 @@ mod call;
 pub mod config;
 mod deploys;
 mod domains;
+mod pack;
 pub mod prompt;
 pub mod remote;
 mod session;
