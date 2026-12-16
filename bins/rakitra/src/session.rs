@@ -6,7 +6,10 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use clap::ArgMatches;
-use rakitra_api::{SESSION_PATH, SecondFactor, Secret, SignInRequest, SignedIn, Transport};
+use rakitra_api::{
+    REAUTH_PATH, ReauthRequest, SESSION_PATH, SecondFactor, Secret, SignInRequest, SignedIn,
+    Transport,
+};
 use rakitra_client::SessionToken;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
@@ -15,8 +18,8 @@ use crate::config::{self, Config, LOCAL, Remote};
 use crate::prompt::{self, Answer};
 use crate::remote::{Address, RemoteName};
 use crate::{
-    Context, EXIT_FAILURE, EXIT_INTERRUPTED, EXIT_UNAUTHENTICATED, Failure, Io, Options, Target,
-    config_failure, find, json_line, report, request, sanitize, target, usage,
+    Context, EXIT_FAILURE, EXIT_FORBIDDEN, EXIT_INTERRUPTED, EXIT_UNAUTHENTICATED, Failure, Io,
+    Options, Target, config_failure, find, json_line, report, request, sanitize, target, usage,
 };
 
 /// `rakitra login`: signs in with a username, a password and, when the
@@ -58,16 +61,7 @@ pub(crate) fn login(
         }
         other => other?,
     };
-    let signed: SignedIn = serde_json::from_slice(&raw)
-        .map_err(|error| Failure::from(&rakitra_client::Error::Decode(error)))?;
-    let token = signed
-        .token
-        .and_then(|token| SessionToken::new(SecretString::from(token.expose())).ok())
-        .ok_or_else(|| Failure {
-            exit: EXIT_FAILURE,
-            code: "transport_failed".to_owned(),
-            message: "rakitrad signed in without a session token this client can keep".to_owned(),
-        })?;
+    let (signed, token) = session_of(&raw)?;
     if let Address::Ssh(ssh) = &remote.address
         && config.remote(name.as_str()).is_none()
     {
@@ -93,6 +87,97 @@ pub(crate) fn login(
         );
     }
     Ok(text.into_bytes())
+}
+
+/// The answer of a sign-in or a re-authentication, and the token in it.
+fn session_of(raw: &[u8]) -> Result<(SignedIn, SessionToken), Failure> {
+    let mut signed: SignedIn = serde_json::from_slice(raw)
+        .map_err(|error| Failure::from(&rakitra_client::Error::Decode(error)))?;
+    let token = signed
+        .token
+        .take()
+        .and_then(|token| SessionToken::new(SecretString::from(token.expose())).ok())
+        .ok_or_else(|| Failure {
+            exit: EXIT_FAILURE,
+            code: "transport_failed".to_owned(),
+            message: "rakitrad signed in without a session token this client can keep".to_owned(),
+        })?;
+    Ok((signed, token))
+}
+
+/// Proves the password, and the second factor when the account has one,
+/// again for sudo mode ([ADR 0009]), after rakitrad answered
+/// `reauth_required`. rakitrad hands out a new token in place of the old
+/// one, which is kept in the config before it is returned.
+///
+/// Only at a terminal: a script gets exit code 4, as for the refusal.
+///
+/// [ADR 0009]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0009-api-authentication.md
+pub(crate) fn reauth(
+    context: &Context,
+    target: &Target,
+    input: &mut Input<'_, '_>,
+) -> Result<SessionToken, Failure> {
+    let refused = |message: &str| Failure {
+        exit: EXIT_FORBIDDEN,
+        code: "reauth_required".to_owned(),
+        message: message.to_owned(),
+    };
+    // Sudo mode belongs to a session: without a token there is none.
+    let Some(old) = target.remote.token.clone() else {
+        return Err(refused(
+            "this needs a session in sudo mode; sign in with: rakitra login",
+        ));
+    };
+    if !input.can_ask() {
+        return Err(refused(
+            "this needs the password again (sudo mode), which is asked only at a terminal \
+             without --no-input",
+        ));
+    }
+    // stderr is the terminal the prompt writes to: a failed write shows
+    // in the prompt's own.
+    let _ = writeln!(input.io.stderr, "This needs your password again.");
+    let password = input.secret("Password: ", "the password")?;
+    let address = &target.remote.address;
+    let send = |code: Option<&SecretString>| {
+        let body = ReauthRequest {
+            password: Secret::new(password.expose_secret().to_owned()),
+            second_factor: code.map(|code| second_factor(code.expose_secret())),
+        };
+        request(context, address, Some(old.clone()), async |client| {
+            client.post_raw(REAUTH_PATH, &body).await
+        })
+    };
+    let raw = match send(None) {
+        Err(failure) if failure.code == "second_factor_required" => {
+            let code = input.secret("TOTP code or recovery code: ", "the second factor")?;
+            send(Some(&code))?
+        }
+        other => other?,
+    };
+    let (_, token) = session_of(&raw)?;
+    let path = config_path(context)?;
+    let _lock = lock(&path, context, false)?;
+    let mut config = load(&path)?;
+    if keep_reauthed(&mut config, target, &token) {
+        config::save(&path, &config).map_err(|error| config_failure(&error))?;
+    }
+    Ok(token)
+}
+
+/// Keeps `token` for `target` in `config`, unless the remote was removed
+/// or pointed elsewhere meanwhile; says whether it did. The old token no
+/// longer works, so the new one takes its place even after a `logout`
+/// meanwhile: dropped, it would be a session nobody can sign out of.
+fn keep_reauthed(config: &mut Config, target: &Target, token: &SessionToken) -> bool {
+    let same = config
+        .remote(target.name.as_str())
+        .is_some_and(|remote| remote.address == target.remote.address);
+    if same {
+        config.set_token(target.name.as_str(), Some(token.clone()));
+    }
+    same
 }
 
 /// The remote `login` signs in to.
@@ -428,14 +513,19 @@ fn load(path: &std::path::Path) -> Result<Config, Failure> {
 
 /// Where answers come from: the prompt, when there is a terminal and
 /// `--no-input` is not set, else stdin for secrets.
-struct Input<'a, 'io> {
-    io: &'a mut Io<'io>,
-    no_input: bool,
+pub(crate) struct Input<'a, 'io> {
+    pub(crate) io: &'a mut Io<'io>,
+    pub(crate) no_input: bool,
 }
 
 impl Input<'_, '_> {
+    /// Whether a question can be asked at the terminal.
+    pub(crate) const fn can_ask(&self) -> bool {
+        !self.no_input && self.io.prompt.is_some()
+    }
+
     /// A visible answer: only from the prompt, else `flag` is required.
-    fn visible(&mut self, label: &str, flag: &str) -> Result<String, Failure> {
+    pub(crate) fn visible(&mut self, label: &str, flag: &str) -> Result<String, Failure> {
         if self.no_input {
             return Err(usage(format!("{flag} is required with --no-input")));
         }
@@ -446,7 +536,7 @@ impl Input<'_, '_> {
     }
 
     /// A secret: from the prompt without echo, else a line of stdin.
-    fn secret(&mut self, label: &str, what: &str) -> Result<SecretString, Failure> {
+    pub(crate) fn secret(&mut self, label: &str, what: &str) -> Result<SecretString, Failure> {
         let line = match (
             self.no_input,
             self.io.prompt.as_deref_mut(),

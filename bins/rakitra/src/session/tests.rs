@@ -1,215 +1,16 @@
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fs::{self, Permissions};
-use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::thread::{self, JoinHandle};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use rakitra_testkit::PrivateDir;
 use secrecy::SecretString;
 
 use super::*;
-use crate::prompt::Prompt;
-use crate::{EXIT_OK, EXIT_USAGE, run};
-
-const TOKEN: &str = "rks1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-/// What a prompt that was never used asked.
-const NOT_ASKED: [(String, bool); 0] = [];
-const OLD: &str = "rks1_ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
-
-fn signed_in(username: &str, token: &str) -> String {
-    format!(
-        r#"{{"session":{{"id":"s1","user":{{"id":"u1","username":"{username}","role":"owner"}},"created_at_unix_ms":1,"last_seen_at_unix_ms":1,"expires_at_unix_ms":2,"sudo_until_unix_ms":null,"source":"socket:uid=1000","user_agent":null}},"token":{token},"csrf_token":null}}"#
-    )
-}
-
-fn good() -> String {
-    signed_in("ana", &format!("\"{TOKEN}\""))
-}
-
-fn error(code: &str) -> String {
-    format!(r#"{{"error":{{"code":"{code}","message":"{code} said"}}}}"#)
-}
-
-/// One request as the fake rakitrad saw it.
-#[derive(Debug)]
-struct Seen {
-    head: String,
-    body: String,
-}
-
-/// A fake rakitrad that answers one request per connection with the next
-/// of its replies, and returns what it was sent.
-struct Script {
-    dir: PrivateDir,
-    context: Context,
-    thread: JoinHandle<Vec<Seen>>,
-}
-
-impl Script {
-    fn new(replies: &[(&str, &str)]) -> Self {
-        let dir = rakitra_testkit::private_dir().unwrap();
-        let socket = dir.path().join("api.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        let answers: Vec<String> = replies
-            .iter()
-            .map(|(status, body)| {
-                format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-                    body.len()
-                )
-            })
-            .collect();
-        let thread = thread::spawn(move || {
-            let mut seen = Vec::new();
-            for answer in answers {
-                let (stream, _) = listener.accept().unwrap();
-                let mut reader = BufReader::new(stream);
-                let mut head = String::new();
-                let mut length = 0;
-                loop {
-                    let mut line = String::new();
-                    if reader.read_line(&mut line).unwrap() == 0 {
-                        // The knock of `seen`: nothing more is coming.
-                        return seen;
-                    }
-                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                        length = value.trim().parse().unwrap();
-                    }
-                    head.push_str(&line);
-                    if line == "\r\n" {
-                        break;
-                    }
-                }
-                let mut body = vec![0; length];
-                reader.read_exact(&mut body).unwrap();
-                let mut stream = reader.into_inner();
-                stream.write_all(answer.as_bytes()).unwrap();
-                let _ = stream.read_to_end(&mut Vec::new());
-                seen.push(Seen {
-                    head: head.to_ascii_lowercase(),
-                    body: String::from_utf8(body).unwrap(),
-                });
-            }
-            seen
-        });
-        let config = dir
-            .path()
-            .join("config")
-            .join("rakitra")
-            .join("config.json");
-        Self {
-            context: Context {
-                socket,
-                config: Some(config),
-                ssh: crate::Ssh::default(),
-                config_wait: crate::CONFIG_WAIT,
-            },
-            dir,
-            thread,
-        }
-    }
-
-    fn config(&self) -> &Path {
-        self.context.config.as_deref().unwrap()
-    }
-
-    /// The token kept for `local`, if any.
-    fn kept(&self) -> Option<String> {
-        config::load(self.config())
-            .unwrap()
-            .token(config::LOCAL)
-            .map(|token| token.expose().to_owned())
-    }
-
-    fn keep(&self, token: &str) {
-        let mut kept = Config::default();
-        kept.set_token(
-            config::LOCAL,
-            Some(SessionToken::new(SecretString::from(token)).unwrap()),
-        );
-        config::save(self.config(), &kept).unwrap();
-    }
-
-    /// What was sent. A run that made fewer requests than there are
-    /// replies is let go with an empty connection, rather than waited for.
-    fn seen(self) -> Vec<Seen> {
-        if !self.thread.is_finished() {
-            let _ = UnixStream::connect(&self.context.socket);
-        }
-        self.thread.join().unwrap()
-    }
-}
-
-/// A prompt that gives its answers in order and records its questions.
-#[derive(Default)]
-struct FakePrompt {
-    answers: VecDeque<io::Result<Answer>>,
-    asked: Vec<(String, bool)>,
-}
-
-impl FakePrompt {
-    fn lines(lines: &[&str]) -> Self {
-        Self {
-            answers: lines
-                .iter()
-                .map(|line| Ok(Answer::Line((*line).to_owned())))
-                .collect(),
-            asked: Vec::new(),
-        }
-    }
-}
-
-impl Prompt for FakePrompt {
-    fn ask(&mut self, label: &str, hidden: bool) -> io::Result<Answer> {
-        self.asked.push((label.to_owned(), hidden));
-        self.answers.pop_front().unwrap_or(Ok(Answer::End))
-    }
-}
-
-struct Outcome {
-    code: u8,
-    stdout: String,
-    stderr: String,
-}
-
-fn rakitra(
-    args: &[&str],
-    context: &Context,
-    stdin: Option<&str>,
-    prompt: Option<&mut FakePrompt>,
-) -> Outcome {
-    let mut input = stdin.map(|text| Cursor::new(text.as_bytes().to_vec()));
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let io = Io {
-        stdin: input.as_mut().map(|input| -> &mut dyn BufRead { input }),
-        prompt: prompt.map(|prompt| -> &mut dyn Prompt { prompt }),
-        stdout: &mut stdout,
-        stderr: &mut stderr,
-    };
-    let code = run(args.iter().map(OsString::from), context, io);
-    Outcome {
-        code,
-        stdout: String::from_utf8(stdout).unwrap(),
-        stderr: String::from_utf8(stderr).unwrap(),
-    }
-}
-
-/// A context whose socket and config are both missing from a private dir.
-fn nowhere() -> (PrivateDir, Context) {
-    let dir = rakitra_testkit::private_dir().unwrap();
-    let context = Context {
-        socket: dir.path().join("absent.sock"),
-        config: Some(dir.path().join("rakitra").join("config.json")),
-        ssh: crate::Ssh::default(),
-        config_wait: crate::CONFIG_WAIT,
-    };
-    (dir, context)
-}
+use crate::testing::*;
+use crate::{EXIT_OK, EXIT_USAGE};
 
 #[test]
 fn login_with_piped_secrets_keeps_the_token() {
@@ -1327,4 +1128,43 @@ fn a_run_that_changes_the_config_gives_up_on_another() {
     context.config_wait = crate::CONFIG_WAIT;
     let outcome = rakitra(&["remote", "use", "local"], &context, None, None);
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+}
+
+#[test]
+fn a_reauthed_token_is_kept_only_for_the_same_remote() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+    let config = load_config(&context);
+    let prod = crate::target(&config, Some("prod")).unwrap();
+    let new = SessionToken::new(SecretString::from(OLD)).unwrap();
+
+    // Unchanged: the new token replaces the old one.
+    let mut same = load_config(&context);
+    assert!(keep_reauthed(&mut same, &prod, &new));
+    assert_eq!(same.token("prod").map(SessionToken::expose), Some(OLD));
+
+    // Signed out meanwhile: still kept, or the session could not be ended.
+    let mut signed_out = load_config(&context);
+    signed_out.set_token("prod", None);
+    assert!(keep_reauthed(&mut signed_out, &prod, &new));
+    assert_eq!(
+        signed_out.token("prod").map(SessionToken::expose),
+        Some(OLD)
+    );
+
+    // Removed meanwhile: not brought back.
+    let mut removed = load_config(&context);
+    removed.remove("prod");
+    assert!(!keep_reauthed(&mut removed, &prod, &new));
+    assert!(removed.remote("prod").is_none());
+
+    // Pointed elsewhere meanwhile: the token is not the new address's.
+    let mut moved = config;
+    moved.remove("prod");
+    let Ok(crate::remote::Address::Ssh(elsewhere)) = "ssh://other.example".parse() else {
+        panic!("address");
+    };
+    moved.add("prod".parse().unwrap(), elsewhere);
+    assert!(!keep_reauthed(&mut moved, &prod, &new));
+    assert!(moved.token("prod").is_none());
 }

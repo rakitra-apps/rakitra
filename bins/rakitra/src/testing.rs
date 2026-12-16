@@ -1,0 +1,234 @@
+//! A fake rakitrad and a fake terminal for the tests of the commands.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::thread::{self, JoinHandle};
+
+use rakitra_client::SessionToken;
+use rakitra_testkit::PrivateDir;
+use secrecy::SecretString;
+
+use crate::config::{self, Config};
+use crate::prompt::{Answer, Prompt};
+use crate::{Context, Io, run};
+
+pub(crate) const TOKEN: &str =
+    "rks1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// What a prompt that was never used asked.
+pub(crate) const NOT_ASKED: [(String, bool); 0] = [];
+pub(crate) const OLD: &str =
+    "rks1_ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+pub(crate) fn signed_in(username: &str, token: &str) -> String {
+    format!(
+        r#"{{"session":{{"id":"s1","user":{{"id":"u1","username":"{username}","role":"owner"}},"created_at_unix_ms":1,"last_seen_at_unix_ms":1,"expires_at_unix_ms":2,"sudo_until_unix_ms":null,"source":"socket:uid=1000","user_agent":null}},"token":{token},"csrf_token":null}}"#
+    )
+}
+
+pub(crate) fn good() -> String {
+    signed_in("ana", &format!("\"{TOKEN}\""))
+}
+
+pub(crate) fn error(code: &str) -> String {
+    format!(r#"{{"error":{{"code":"{code}","message":"{code} said"}}}}"#)
+}
+
+/// One request as the fake rakitrad saw it.
+#[derive(Debug)]
+pub(crate) struct Seen {
+    pub(crate) head: String,
+    pub(crate) body: String,
+}
+
+/// A fake rakitrad that answers each request with the next of its
+/// replies, on as many connections as the client opens, and returns what
+/// it was sent.
+pub(crate) struct Script {
+    pub(crate) dir: PrivateDir,
+    pub(crate) context: Context,
+    pub(crate) thread: JoinHandle<Vec<Seen>>,
+}
+
+impl Script {
+    pub(crate) fn new(replies: &[(&str, &str)]) -> Self {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let socket = dir.path().join("api.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let answers: Vec<String> = replies
+            .iter()
+            .map(|(status, body)| {
+                format!(
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            })
+            .collect();
+        let thread = thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut answers = answers.into_iter().peekable();
+            while answers.peek().is_some() {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream);
+                let mut served = false;
+                // The requests of one connection, until it closes.
+                while let Some(answer) = answers.peek() {
+                    let Some(request) = read_request(&mut reader) else {
+                        if !served {
+                            // The knock of `seen`: nothing more is coming.
+                            return seen;
+                        }
+                        break;
+                    };
+                    reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                    answers.next();
+                    served = true;
+                    seen.push(request);
+                }
+                if answers.peek().is_none() {
+                    let _ = reader.read_to_end(&mut Vec::new());
+                }
+            }
+            seen
+        });
+        let config = dir
+            .path()
+            .join("config")
+            .join("rakitra")
+            .join("config.json");
+        Self {
+            context: Context {
+                socket,
+                config: Some(config),
+                ssh: crate::Ssh::default(),
+                config_wait: crate::CONFIG_WAIT,
+            },
+            dir,
+            thread,
+        }
+    }
+
+    pub(crate) fn config(&self) -> &Path {
+        self.context.config.as_deref().unwrap()
+    }
+
+    /// The token kept for `local`, if any.
+    pub(crate) fn kept(&self) -> Option<String> {
+        config::load(self.config())
+            .unwrap()
+            .token(config::LOCAL)
+            .map(|token| token.expose().to_owned())
+    }
+
+    pub(crate) fn keep(&self, token: &str) {
+        let mut kept = Config::default();
+        kept.set_token(
+            config::LOCAL,
+            Some(SessionToken::new(SecretString::from(token)).unwrap()),
+        );
+        config::save(self.config(), &kept).unwrap();
+    }
+
+    /// What was sent. A run that made fewer requests than there are
+    /// replies is let go with an empty connection, rather than waited for.
+    pub(crate) fn seen(self) -> Vec<Seen> {
+        if !self.thread.is_finished() {
+            let _ = UnixStream::connect(&self.context.socket);
+        }
+        self.thread.join().unwrap()
+    }
+}
+
+/// A prompt that gives its answers in order and records its questions.
+#[derive(Default)]
+pub(crate) struct FakePrompt {
+    pub(crate) answers: VecDeque<io::Result<Answer>>,
+    pub(crate) asked: Vec<(String, bool)>,
+}
+
+impl FakePrompt {
+    pub(crate) fn lines(lines: &[&str]) -> Self {
+        Self {
+            answers: lines
+                .iter()
+                .map(|line| Ok(Answer::Line((*line).to_owned())))
+                .collect(),
+            asked: Vec::new(),
+        }
+    }
+}
+
+impl Prompt for FakePrompt {
+    fn ask(&mut self, label: &str, hidden: bool) -> io::Result<Answer> {
+        self.asked.push((label.to_owned(), hidden));
+        self.answers.pop_front().unwrap_or(Ok(Answer::End))
+    }
+}
+
+pub(crate) struct Outcome {
+    pub(crate) code: u8,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+pub(crate) fn rakitra(
+    args: &[&str],
+    context: &Context,
+    stdin: Option<&str>,
+    prompt: Option<&mut FakePrompt>,
+) -> Outcome {
+    let mut input = stdin.map(|text| Cursor::new(text.as_bytes().to_vec()));
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let io = Io {
+        stdin: input.as_mut().map(|input| -> &mut dyn BufRead { input }),
+        prompt: prompt.map(|prompt| -> &mut dyn Prompt { prompt }),
+        stdout: &mut stdout,
+        stderr: &mut stderr,
+    };
+    let code = run(args.iter().map(OsString::from), context, io);
+    Outcome {
+        code,
+        stdout: String::from_utf8(stdout).unwrap(),
+        stderr: String::from_utf8(stderr).unwrap(),
+    }
+}
+
+/// A context whose socket and config are both missing from a private dir.
+pub(crate) fn nowhere() -> (PrivateDir, Context) {
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let context = Context {
+        socket: dir.path().join("absent.sock"),
+        config: Some(dir.path().join("rakitra").join("config.json")),
+        ssh: crate::Ssh::default(),
+        config_wait: crate::CONFIG_WAIT,
+    };
+    (dir, context)
+}
+
+/// One request from `reader`, or `None` when the connection closed first.
+fn read_request(reader: &mut BufReader<UnixStream>) -> Option<Seen> {
+    let mut head = String::new();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap() == 0 {
+            return None;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+        head.push_str(&line);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    Some(Seen {
+        head: head.to_ascii_lowercase(),
+        body: String::from_utf8(body).unwrap(),
+    })
+}
