@@ -152,7 +152,7 @@ pub(crate) async fn app(client: &mut Client, name: &AppName) -> Result<AppListin
 }
 
 /// A `404` of the CLI's own: what a command names does not exist.
-fn missing(message: String) -> Error {
+pub(crate) fn missing(message: String) -> Error {
     Error::Api {
         status: 404,
         detail: ErrorDetail {

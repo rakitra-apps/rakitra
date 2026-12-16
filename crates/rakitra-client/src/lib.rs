@@ -56,7 +56,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long an upload may take, from sending it to the end of the answer.
-pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+pub const UPLOAD_TIMEOUT: Duration = Duration::from_mins(15);
 
 /// The bytes an upload gathers before it queues them.
 const CHUNK: usize = 64 * 1024;

@@ -686,8 +686,10 @@ fn unchunked(mut sent: &[u8]) -> Vec<u8> {
         if size == 0 {
             return body;
         }
-        body.extend_from_slice(&sent[end + 2..end + 2 + size]);
-        sent = &sent[end + 2 + size + 2..];
+        let rest = sent[end..].strip_prefix(b"\r\n").unwrap();
+        let (chunk, rest) = rest.split_at(size);
+        body.extend_from_slice(chunk);
+        sent = rest.strip_prefix(b"\r\n").unwrap();
     }
 }
 
@@ -697,7 +699,9 @@ const QUEUED: &[u8] = br#"{"id":"d"}"#;
 async fn an_upload_of_known_length_is_sent_as_gzip_with_its_length() {
     let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
     client.set_token(token());
-    let archive: Vec<u8> = (0..200_000_u32).map(|n| (n % 251) as u8).collect();
+    let archive: Vec<u8> = (0..200_000_u32)
+        .map(|n| u8::try_from(n % 251).unwrap())
+        .collect();
     let sent = archive.clone();
 
     let body = client
@@ -729,7 +733,9 @@ async fn an_upload_of_known_length_is_sent_as_gzip_with_its_length() {
 #[tokio::test]
 async fn an_upload_of_unknown_length_is_sent_in_chunks() {
     let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
-    let archive: Vec<u8> = (0..150_000_u32).map(|n| (n % 7) as u8).collect();
+    let archive: Vec<u8> = (0..150_000_u32)
+        .map(|n| u8::try_from(n % 7).unwrap())
+        .collect();
     let sent = archive.clone();
 
     let body = client
@@ -920,7 +926,7 @@ async fn an_upload_waits_for_its_answer_as_long_as_an_upload_may_take() {
 
     assert!(matches!(error, Error::Timeout), "{error:?}");
     assert_eq!(started.elapsed(), UPLOAD_TIMEOUT);
-    assert_eq!(UPLOAD_TIMEOUT, Duration::from_secs(15 * 60));
+    assert_eq!(UPLOAD_TIMEOUT, Duration::from_mins(15));
 }
 
 #[tokio::test]
@@ -942,7 +948,8 @@ async fn an_upload_stops_writing_once_the_connection_is_gone() {
     let error = client
         .upload_raw("/v1/apps/a/deployments", None, move |out| {
             // Far more than the pipe and the queue hold.
-            let outcome = (0..10_000).try_for_each(|_| out.write_all(&[0; 65_536]));
+            let block = vec![0; 65_536];
+            let outcome = (0..10_000).try_for_each(|_| out.write_all(&block));
             done.send(outcome.map_err(|error| error.to_string()))
                 .unwrap();
             Ok(())

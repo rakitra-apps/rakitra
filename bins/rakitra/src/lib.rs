@@ -24,6 +24,7 @@ mod app_config;
 mod bridge;
 mod call;
 pub mod config;
+mod deploys;
 pub mod prompt;
 pub mod remote;
 mod session;
@@ -238,6 +239,10 @@ where
         Some(("app", sub)) => workloads::app(context, &options, sub, &mut io),
         Some(("env", sub)) => app_config::env(context, &options, sub, &mut io),
         Some(("git", sub)) => app_config::git(context, &options, sub, &mut io),
+        Some(("deploy", sub)) => deploys::deploy(context, &options, sub, &mut io),
+        Some(("deployment", sub)) => deploys::deployment(context, &options, sub, &mut io),
+        Some(("release", sub)) => deploys::release(context, &options, sub, &mut io),
+        Some(("rollback", sub)) => deploys::rollback(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
         _ => version(context, &options),
     };
@@ -333,6 +338,7 @@ fn command() -> Command {
         )
         .subcommands(workloads::commands())
         .subcommands(app_config::commands())
+        .subcommands(deploys::commands())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
             Command::new("bridge")
