@@ -45,6 +45,7 @@ impl Server {
             context: Context {
                 socket,
                 config: None,
+                ssh: crate::Ssh::default(),
             },
             thread,
         }
@@ -92,6 +93,7 @@ fn missing_socket() -> (PrivateDir, Context) {
         Context {
             socket,
             config: None,
+            ssh: crate::Ssh::default(),
         },
     )
 }
@@ -262,6 +264,7 @@ fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
     let context = Context {
         socket,
         config: None,
+        ssh: crate::Ssh::default(),
     };
 
     let outcome = rakitra(&["bridge"], &context);
@@ -499,6 +502,7 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
     let context = Context {
         socket: dir.path().join("absent.sock"),
         config: Some(dir.path().join("config.json")),
+        ssh: crate::Ssh::default(),
     };
     // Not a terminal: a hidden question cannot be made quiet on it.
     let tty = std::fs::File::open(dir.path()).unwrap();

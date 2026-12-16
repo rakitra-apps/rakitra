@@ -1,4 +1,5 @@
-//! The CLI's config file: the session token of each remote ([ADR 0016]).
+//! The CLI's config file: the remotes, their session tokens, and the
+//! default remote ([ADR 0016]).
 //!
 //! It lives at `$XDG_CONFIG_HOME/rakitra/config.json`
 //! (`~/.config/rakitra/config.json` by default) and holds tokens in the
@@ -10,7 +11,7 @@
 //!   open to the group or others is refused with how to fix it, never
 //!   fixed silently;
 //! - it is at most [`MAX_CONFIG`] bytes, and a field it does not know is
-//!   refused.
+//!   refused, as is a remote name or address that is not valid.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#sesi-dan-file-config
 
@@ -26,17 +27,28 @@ use rakitra_client::SessionToken;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
+pub use crate::remote::LOCAL;
+use crate::remote::{Address, RemoteName, SshAddress};
+
 /// The largest config file read, in bytes.
 pub const MAX_CONFIG: usize = 64 * 1024;
-
-/// The remote that always exists: rakitrad's socket on this machine.
-pub const LOCAL: &str = "local";
 
 /// The CLI's config.
 #[derive(Debug, Default)]
 pub struct Config {
-    /// The token of each remote signed in to, by remote name.
-    tokens: BTreeMap<String, SessionToken>,
+    /// The remote used without `--remote`; `None` for `local`.
+    current: Option<RemoteName>,
+    /// Every remote but `local`, and `local` when signed in to it.
+    remotes: BTreeMap<RemoteName, Remote>,
+}
+
+/// One remote: where it is, and the token of its session.
+#[derive(Debug, Clone)]
+pub struct Remote {
+    /// Where the remote is.
+    pub address: Address,
+    /// The token of the session, when signed in.
+    pub token: Option<SessionToken>,
 }
 
 impl Config {
@@ -45,40 +57,90 @@ impl Config {
     /// # Errors
     ///
     /// [`ConfigError`] when they are not a config: not JSON, a field this
-    /// build does not know, a remote it does not know, or a token that is
-    /// not a session token.
+    /// build does not know, a remote name or address that is not valid,
+    /// `local` with an address, another remote without an `ssh://` one, a
+    /// token that is not a session token, or a default remote that is not
+    /// in the list.
     pub fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
         let file: FileFormat = serde_json::from_slice(bytes)
             .map_err(|error| ConfigError::new(format!("it is not a config: {error}")))?;
-        let mut tokens = BTreeMap::new();
+        let mut remotes = BTreeMap::new();
         for (name, remote) in file.remotes {
-            if name != LOCAL {
+            let name: RemoteName = name
+                .parse()
+                .map_err(|error| ConfigError::new(format!("it lists a remote whose {error}")))?;
+            let address = match (name.is_local(), remote.address) {
+                (true, None) => Address::Local,
+                (true, Some(_)) => {
+                    return Err(ConfigError::new(format!(
+                        "`{LOCAL}` has an address; it is always this machine's socket"
+                    )));
+                }
+                (false, Some(text)) => match text.parse() {
+                    Ok(Address::Ssh(ssh)) => Address::Ssh(ssh),
+                    Ok(Address::Local) => {
+                        return Err(ConfigError::new(format!(
+                            "`{name}` has the address of `{LOCAL}`; only `{LOCAL}` has it"
+                        )));
+                    }
+                    Err(error) => {
+                        return Err(ConfigError::new(format!(
+                            "the address of `{name}`: {error}"
+                        )));
+                    }
+                },
+                (false, None) => {
+                    return Err(ConfigError::new(format!("`{name}` has no address")));
+                }
+            };
+            let token = remote
+                .token
+                .map(|token| {
+                    SessionToken::new(SecretString::from(token)).map_err(|_| {
+                        ConfigError::new(format!("the token of `{name}` is not a session token"))
+                    })
+                })
+                .transpose()?;
+            remotes.insert(name, Remote { address, token });
+        }
+        let mut config = Self {
+            current: None,
+            remotes,
+        };
+        if let Some(current) = file.current {
+            let current: RemoteName = current
+                .parse()
+                .map_err(|error| ConfigError::new(format!("the default remote's {error}")))?;
+            if config.remote(current.as_str()).is_none() {
                 return Err(ConfigError::new(format!(
-                    "it names a remote other than `{LOCAL}`"
+                    "the default remote `{current}` is not in the list of remotes"
                 )));
             }
-            if let Some(token) = remote.token {
-                let token = SessionToken::new(SecretString::from(token)).map_err(|_| {
-                    ConfigError::new(format!("the token of `{LOCAL}` is not a session token"))
-                })?;
-                tokens.insert(name, token);
-            }
+            config.set_current(current);
         }
-        Ok(Self { tokens })
+        config
+            .remotes
+            .retain(|name, remote| !name.is_local() || remote.token.is_some());
+        Ok(config)
     }
 
     /// The config as the bytes of its file.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         let file = FileFormat {
+            current: self.current.as_ref().map(ToString::to_string),
             remotes: self
-                .tokens
+                .remotes
                 .iter()
-                .map(|(name, token)| {
+                .map(|(name, remote)| {
                     (
-                        name.clone(),
+                        name.to_string(),
                         RemoteFormat {
-                            token: Some(token.expose().to_owned()),
+                            address: match &remote.address {
+                                Address::Local => None,
+                                Address::Ssh(ssh) => Some(ssh.to_string()),
+                            },
+                            token: remote.token.as_ref().map(|token| token.expose().to_owned()),
                         },
                     )
                 })
@@ -90,18 +152,98 @@ impl Config {
         bytes
     }
 
+    /// The remote called `name`: `local` always exists.
+    #[must_use]
+    pub fn remote(&self, name: &str) -> Option<Remote> {
+        match self.remotes.get(name) {
+            Some(remote) => Some(remote.clone()),
+            None if name == LOCAL => Some(Remote {
+                address: Address::Local,
+                token: None,
+            }),
+            None => None,
+        }
+    }
+
+    /// Every remote, `local` first, then by name.
+    #[must_use]
+    pub fn remotes(&self) -> Vec<(RemoteName, Remote)> {
+        let mut all = Vec::with_capacity(self.remotes.len().saturating_add(1));
+        all.extend(
+            self.remote(LOCAL)
+                .map(|remote| (RemoteName::local(), remote)),
+        );
+        all.extend(
+            self.remotes
+                .iter()
+                .filter(|(name, _)| !name.is_local())
+                .map(|(name, remote)| (name.clone(), remote.clone())),
+        );
+        all
+    }
+
     /// The token of `remote`, when signed in to it.
     #[must_use]
     pub fn token(&self, remote: &str) -> Option<&SessionToken> {
-        self.tokens.get(remote)
+        self.remotes
+            .get(remote)
+            .and_then(|remote| remote.token.as_ref())
+    }
+
+    /// Keeps `remote` at `address`, without a token: a new remote, or one
+    /// whose address changed, starts signed out.
+    pub fn add(&mut self, name: RemoteName, address: SshAddress) {
+        self.remotes.insert(
+            name,
+            Remote {
+                address: Address::Ssh(address),
+                token: None,
+            },
+        );
     }
 
     /// Keeps `token` as the token of `remote`, or forgets it with `None`.
+    /// A remote that is not in the list is left out.
     pub fn set_token(&mut self, remote: &str, token: Option<SessionToken>) {
-        match token {
-            Some(token) => self.tokens.insert(remote.to_owned(), token),
-            None => self.tokens.remove(remote),
-        };
+        if remote == LOCAL {
+            match token {
+                Some(token) => {
+                    self.remotes.insert(
+                        RemoteName::local(),
+                        Remote {
+                            address: Address::Local,
+                            token: Some(token),
+                        },
+                    );
+                }
+                None => {
+                    self.remotes.remove(remote);
+                }
+            }
+        } else if let Some(entry) = self.remotes.get_mut(remote) {
+            entry.token = token;
+        }
+    }
+
+    /// Forgets `remote`, and makes `local` the default when it was. `local`
+    /// itself only loses its token.
+    pub fn remove(&mut self, remote: &str) -> Option<Remote> {
+        let removed = self.remotes.remove(remote);
+        if self.current.as_ref().map(RemoteName::as_str) == Some(remote) {
+            self.current = None;
+        }
+        removed
+    }
+
+    /// The remote used without `--remote`.
+    #[must_use]
+    pub fn current(&self) -> RemoteName {
+        self.current.clone().unwrap_or_else(RemoteName::local)
+    }
+
+    /// Makes `remote` the one used without `--remote`.
+    pub fn set_current(&mut self, remote: RemoteName) {
+        self.current = (!remote.is_local()).then_some(remote);
     }
 }
 
@@ -109,6 +251,8 @@ impl Config {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileFormat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    current: Option<String>,
     #[serde(default)]
     remotes: BTreeMap<String, RemoteFormat>,
 }
@@ -116,6 +260,8 @@ struct FileFormat {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RemoteFormat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,
 }

@@ -10,7 +10,9 @@
 //! - The exit code says what kind of failure it was ([`exit_code`]).
 //! - Secrets are asked without echo when stdin and stderr are terminals,
 //!   else read from stdin; never taken from an argument ([`prompt`]).
-//! - Session tokens are kept in a `0600` file ([`config`]).
+//! - Session tokens and remotes are kept in a `0600` file ([`config`]).
+//! - A remote is the local socket or an `ssh://` address ([`remote`]),
+//!   reached through `ssh <host> rakitra bridge`.
 //! - `rakitra bridge` joins stdin and stdout to the socket, for `ssh`.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
@@ -21,7 +23,9 @@
 mod bridge;
 pub mod config;
 pub mod prompt;
+pub mod remote;
 mod session;
+mod transport;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
@@ -31,10 +35,14 @@ use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, Command};
 use rakitra_api::{ErrorCode, VersionInfo};
-use rakitra_client::{Client, SOCKET_PATH, SessionToken};
+use rakitra_client::SOCKET_PATH;
 use serde::Serialize;
 
+use crate::config::{Config, Remote};
 use crate::prompt::{Prompt, Terminal};
+use crate::remote::RemoteName;
+pub use crate::transport::Ssh;
+use crate::transport::request;
 
 /// Exit code: the command did what it was asked.
 pub const EXIT_OK: u8 = 0;
@@ -52,7 +60,7 @@ pub const EXIT_NOT_FOUND: u8 = 5;
 /// shell reports it).
 pub const EXIT_INTERRUPTED: u8 = 130;
 
-/// Where a run reaches rakitrad and keeps its config. Tests point both at
+/// Where a run reaches rakitrad and keeps its config. Tests point each at
 /// their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
@@ -61,6 +69,8 @@ pub struct Context {
     /// The config file; `None` when neither `XDG_CONFIG_HOME` nor `HOME`
     /// says where it goes.
     pub config: Option<PathBuf>,
+    /// The `ssh` that reaches an `ssh://` remote.
+    pub ssh: Ssh,
 }
 
 impl Default for Context {
@@ -71,6 +81,7 @@ impl Default for Context {
                 std::env::var_os("XDG_CONFIG_HOME"),
                 std::env::var_os("HOME"),
             ),
+            ssh: Ssh::default(),
         }
     }
 }
@@ -158,8 +169,8 @@ where
 struct Options {
     json: bool,
     no_input: bool,
-    /// The remote's name.
-    remote: String,
+    /// `--remote`, as given.
+    remote: Option<String>,
 }
 
 /// Runs `rakitra` with `args` (without the program name) on `io`, and
@@ -179,27 +190,14 @@ where
     let options = Options {
         json,
         no_input: matches.get_flag("no-input"),
-        remote: matches
-            .get_one::<String>("remote")
-            .cloned()
-            .unwrap_or_else(|| config::LOCAL.to_owned()),
+        remote: matches.get_one::<String>("remote").cloned(),
     };
-    let outcome = if options.remote == config::LOCAL {
-        match matches.subcommand() {
-            Some(("login", sub)) => session::login(context, &options, sub, &mut io),
-            Some(("logout", _)) => session::logout(context, &options),
-            Some(("bridge", _)) => run_bridge(context, io.stdout),
-            _ => version(context, json),
-        }
-    } else {
-        Err(Failure {
-            exit: EXIT_USAGE,
-            code: "invalid_argument".to_owned(),
-            message: format!(
-                "--remote: there is no such remote; only `{}` is known",
-                config::LOCAL
-            ),
-        })
+    let outcome = match matches.subcommand() {
+        Some(("login", sub)) => session::login(context, &options, sub, &mut io),
+        Some(("logout", _)) => session::logout(context, &options),
+        Some(("remote", sub)) => session::remote(context, &options, sub),
+        Some(("bridge", _)) => run_bridge(context, io.stdout),
+        _ => version(context, &options),
     };
     match outcome {
         Ok(text) => match io.stdout.write_all(&text).and_then(|()| io.stdout.flush()) {
@@ -240,7 +238,9 @@ fn command() -> Command {
                 .long("remote")
                 .global(true)
                 .value_name("NAME")
-                .help("The server to speak to [default: local]"),
+                .help(
+                    "The remote to speak to [default: the one of `rakitra remote use`, else local]",
+                ),
         )
         .subcommand(
             Command::new("login")
@@ -249,7 +249,21 @@ fn command() -> Command {
                     "Sign in and keep the session for later commands.\n\n\
                      The password, and the TOTP or recovery code when the account has \
                      one, are asked without echo on a terminal; otherwise they are read \
-                     from stdin, one line each.",
+                     from stdin, one line each.\n\n\
+                     With an ssh:// address, the server is kept as a new remote, named \
+                     after its host or --as, once the sign-in succeeds.",
+                )
+                .arg(
+                    Arg::new("address")
+                        .value_name("ADDRESS")
+                        .help("A new remote: ssh://[user@]host[:port] [default: --remote]"),
+                )
+                .arg(
+                    Arg::new("as")
+                        .long("as")
+                        .value_name("NAME")
+                        .requires("address")
+                        .help("The name of the new remote [default: its host]"),
                 )
                 .arg(
                     Arg::new("username")
@@ -259,6 +273,22 @@ fn command() -> Command {
                 ),
         )
         .subcommand(Command::new("logout").about("End the session and forget its token"))
+        .subcommand(
+            Command::new("remote")
+                .about("List the remotes and choose the default one")
+                .subcommand_required(true)
+                .subcommand(Command::new("list").about("List the remotes"))
+                .subcommand(
+                    Command::new("use")
+                        .about("Make a remote the one used without --remote")
+                        .arg(Arg::new("name").value_name("NAME").required(true)),
+                )
+                .subcommand(
+                    Command::new("remove")
+                        .about("End the session of a remote and forget it")
+                        .arg(Arg::new("name").value_name("NAME").required(true)),
+                ),
+        )
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
             Command::new("bridge")
@@ -267,7 +297,7 @@ fn command() -> Command {
                 )
                 .long_about(
                     "Join stdin and stdout to rakitrad's socket on this machine.\n\n\
-                     `rakitra --remote ssh://host` runs this on the server through ssh; \
+                     A remote at ssh://host runs this on the server through ssh; \
                      it copies bytes both ways until rakitrad closes the connection, \
                      with no rights beyond those of the user ssh signed in.",
                 ),
@@ -321,11 +351,17 @@ fn usage_error(
 }
 
 /// `rakitra version`: rakitrad's version, API, IPC and schema.
-fn version(context: &Context, json: bool) -> Result<Vec<u8>, Failure> {
-    let raw = request(context, None, async |client| {
+fn version(context: &Context, options: &Options) -> Result<Vec<u8>, Failure> {
+    let config = match &context.config {
+        Some(path) => config::load(path).map_err(|error| config_failure(&error))?,
+        // No place for a config: only `local` is known.
+        None => Config::default(),
+    };
+    let target = target(&config, options.remote.as_deref())?;
+    let raw = request(context, &target.remote.address, None, async |client| {
         client.get_raw("/v1/version").await
     })?;
-    if json {
+    if options.json {
         return Ok(json_line(&raw));
     }
     let info: VersionInfo = serde_json::from_slice(&raw)
@@ -359,30 +395,48 @@ fn run_bridge(context: &Context, stdout: &mut dyn Write) -> Result<Vec<u8>, Fail
     Ok(Vec::new())
 }
 
-/// Connects to rakitrad, with `token` when given, and runs `call` on a
-/// runtime of its own.
-fn request<T>(
-    context: &Context,
-    token: Option<SessionToken>,
-    call: impl AsyncFnOnce(&mut Client) -> Result<T, rakitra_client::Error>,
-) -> Result<T, Failure> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| Failure {
-            exit: EXIT_FAILURE,
-            code: "transport_failed".to_owned(),
-            message: format!("cannot start the async runtime: {error}"),
-        })?;
-    runtime
-        .block_on(async {
-            let mut client = Client::connect(&context.socket).await?;
-            if let Some(token) = token {
-                client.set_token(token);
-            }
-            call(&mut client).await
-        })
-        .map_err(|error| Failure::from(&error))
+/// The remote a command speaks to, and its name.
+#[derive(Debug)]
+struct Target {
+    name: RemoteName,
+    remote: Remote,
+}
+
+/// The remote `asked` with `--remote`, else the default one of `config`.
+fn target(config: &Config, asked: Option<&str>) -> Result<Target, Failure> {
+    let current = config.current();
+    find(config, asked.unwrap_or(current.as_str()), "--remote: ")
+}
+
+/// The remote called `text` in `config`; a failure starts with `what`.
+fn find(config: &Config, text: &str, what: &str) -> Result<Target, Failure> {
+    let name = text
+        .parse::<RemoteName>()
+        .map_err(|error| usage(format!("{what}{error}")))?;
+    let remote = config.remote(name.as_str()).ok_or_else(|| {
+        usage(format!(
+            "{what}there is no remote `{name}`; see them with: rakitra remote list"
+        ))
+    })?;
+    Ok(Target { name, remote })
+}
+
+/// A failure of the arguments.
+fn usage(message: String) -> Failure {
+    Failure {
+        exit: EXIT_USAGE,
+        code: "invalid_argument".to_owned(),
+        message,
+    }
+}
+
+/// A config that cannot be used.
+fn config_failure(error: &config::ConfigError) -> Failure {
+    Failure {
+        exit: EXIT_FAILURE,
+        code: "config_invalid".to_owned(),
+        message: error.to_string(),
+    }
 }
 
 /// `raw` and a newline: one JSON document per line.
