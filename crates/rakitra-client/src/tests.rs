@@ -25,7 +25,7 @@ async fn read_head<T: AsyncRead + Unpin>(io: &mut T) -> String {
 
 /// A fake rakitrad on the other end of a pipe: it reads one request, writes
 /// `answer`, and returns the request head.
-async fn serve(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
+fn serve(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
     let (near, mut far) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
         let head = read_head(&mut far).await;
@@ -36,13 +36,13 @@ async fn serve(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
         let _ = far.read_to_end(&mut rest).await;
         head
     });
-    let client = Client::over(near).await.unwrap();
+    let client = Client::over(near);
     (client, server)
 }
 
 /// As [`serve`], but returns everything the client sent: the head and
 /// whatever followed it until the client was dropped.
-async fn serve_all(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
+fn serve_all(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
     let (near, mut far) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
         let mut sent = read_head(&mut far).await.into_bytes();
@@ -51,7 +51,7 @@ async fn serve_all(answer: Vec<u8>) -> (Client, JoinHandle<String>) {
         let _ = far.read_to_end(&mut sent).await;
         String::from_utf8(sent).unwrap()
     });
-    let client = Client::over(near).await.unwrap();
+    let client = Client::over(near);
     (client, server)
 }
 
@@ -71,7 +71,7 @@ fn token() -> SessionToken {
 
 #[tokio::test]
 async fn get_parses_the_answer_and_sends_host_and_accept() {
-    let (mut client, server) = serve(answer("200 OK", VERSION_BODY.as_bytes())).await;
+    let (mut client, server) = serve(answer("200 OK", VERSION_BODY.as_bytes()));
 
     let version: VersionInfo = client.get("/v1/version").await.unwrap();
     drop(client);
@@ -87,7 +87,7 @@ async fn get_parses_the_answer_and_sends_host_and_accept() {
 
 #[tokio::test]
 async fn a_set_token_goes_out_as_a_bearer_header() {
-    let (mut client, server) = serve(answer("200 OK", VERSION_BODY.as_bytes())).await;
+    let (mut client, server) = serve(answer("200 OK", VERSION_BODY.as_bytes()));
     client.set_token(token());
 
     let _: VersionInfo = client.get("/v1/version").await.unwrap();
@@ -103,7 +103,7 @@ async fn a_set_token_goes_out_as_a_bearer_header() {
 
 #[tokio::test]
 async fn post_raw_sends_the_body_as_json_and_keeps_the_answer() {
-    let (mut client, server) = serve_all(answer("200 OK", br#"{"b": 2}"#)).await;
+    let (mut client, server) = serve_all(answer("200 OK", br#"{"b": 2}"#));
     client.set_token(token());
 
     let body = client
@@ -128,13 +128,12 @@ async fn post_raw_sends_the_body_as_json_and_keeps_the_answer() {
 
 #[tokio::test]
 async fn post_raw_refuses_an_answer_that_is_not_json_and_reports_errors() {
-    let (mut client, _server) = serve(answer("200 OK", b"{")).await;
+    let (mut client, _server) = serve(answer("200 OK", b"{"));
     let not_json = client.post_raw("/v1/x", &1).await.unwrap_err();
     let (mut client, _server) = serve(answer(
         "401 Unauthorized",
         br#"{"error":{"code":"sign_in_failed","message":"no"}}"#,
-    ))
-    .await;
+    ));
     let refused = client.post_raw("/v1/x", &1).await.unwrap_err();
 
     assert!(matches!(not_json, Error::Decode(_)), "{not_json:?}");
@@ -155,7 +154,7 @@ impl Serialize for Unwritable {
 
 #[tokio::test]
 async fn a_body_that_cannot_be_json_is_refused_before_sending() {
-    let (mut client, server) = serve(answer("200 OK", b"{}")).await;
+    let (mut client, server) = serve(answer("200 OK", b"{}"));
 
     let error = client.post_raw("/v1/x", &Unwritable).await.unwrap_err();
     // Whatever goes out next is the first request the server sees.
@@ -168,7 +167,7 @@ async fn a_body_that_cannot_be_json_is_refused_before_sending() {
 
 #[tokio::test]
 async fn delete_sends_no_body_and_ignores_the_answer_body() {
-    let (mut client, server) = serve_all(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()).await;
+    let (mut client, server) = serve_all(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec());
 
     client.delete("/v1/session").await.unwrap();
     drop(client);
@@ -185,7 +184,7 @@ async fn delete_sends_no_body_and_ignores_the_answer_body() {
 
 #[tokio::test]
 async fn post_empty_raw_sends_no_body_and_keeps_the_answer() {
-    let (mut client, server) = serve_all(answer("201 Created", br#"{"s": 1}"#)).await;
+    let (mut client, server) = serve_all(answer("201 Created", br#"{"s": 1}"#));
 
     let body = client
         .post_empty_raw("/v1/apps/a/git/webhook")
@@ -206,13 +205,12 @@ async fn post_empty_raw_sends_no_body_and_keeps_the_answer() {
 
 #[tokio::test]
 async fn post_empty_raw_refuses_what_is_not_json_and_reports_errors() {
-    let (mut client, _server) = serve(answer("201 Created", b"")).await;
+    let (mut client, _server) = serve(answer("201 Created", b""));
     let not_json = client.post_empty_raw("/v1/x").await.unwrap_err();
     let (mut client, _server) = serve(answer(
         "404 Not Found",
         br#"{"error":{"code":"not_found","message":"no"}}"#,
-    ))
-    .await;
+    ));
     let refused = client.post_empty_raw("/v1/x").await.unwrap_err();
 
     assert!(matches!(not_json, Error::Decode(_)), "{not_json:?}");
@@ -224,7 +222,7 @@ async fn post_empty_raw_refuses_what_is_not_json_and_reports_errors() {
 
 #[tokio::test]
 async fn put_raw_sends_the_body_as_json_and_keeps_the_answer() {
-    let (mut client, server) = serve_all(answer("200 OK", br#"{"b": 2}"#)).await;
+    let (mut client, server) = serve_all(answer("200 OK", br#"{"b": 2}"#));
 
     let body = client
         .put_raw("/v1/apps/a/env/K", &serde_json::json!({"value": "v"}))
@@ -248,15 +246,14 @@ async fn put_raw_sends_the_body_as_json_and_keeps_the_answer() {
 
 #[tokio::test]
 async fn put_raw_refuses_an_unwritable_body_an_answer_that_is_not_json_and_errors() {
-    let (mut client, server) = serve(answer("200 OK", b"{")).await;
+    let (mut client, server) = serve(answer("200 OK", b"{"));
     let unwritable = client.put_raw("/v1/x", &Unwritable).await.unwrap_err();
     let not_json = client.put_raw("/v1/x", &1).await.unwrap_err();
     drop(client);
     let (mut client, _server) = serve(answer(
         "422 Unprocessable Entity",
         br#"{"error":{"code":"env_var_invalid","message":"no"}}"#,
-    ))
-    .await;
+    ));
     let refused = client.put_raw("/v1/x", &1).await.unwrap_err();
 
     assert!(matches!(unwritable, Error::Encode(_)), "{unwritable:?}");
@@ -271,7 +268,7 @@ async fn put_raw_refuses_an_unwritable_body_an_answer_that_is_not_json_and_error
 
 #[tokio::test]
 async fn put_sends_the_body_and_ignores_the_answer_body() {
-    let (mut client, server) = serve_all(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()).await;
+    let (mut client, server) = serve_all(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec());
 
     client
         .put("/v1/apps/a/git/token", &serde_json::json!({"t": 1}))
@@ -292,8 +289,7 @@ async fn put_refuses_an_unwritable_body_and_reports_errors() {
     let (mut client, server) = serve(answer(
         "409 Conflict",
         br#"{"error":{"code":"git_source_changed","message":"no"}}"#,
-    ))
-    .await;
+    ));
     let unwritable = client.put("/v1/x", &Unwritable).await.unwrap_err();
     let refused = client.put("/v1/x", &1).await.unwrap_err();
     drop(client);
@@ -311,8 +307,7 @@ async fn delete_reports_an_error_answer() {
     let (mut client, _server) = serve(answer(
         "401 Unauthorized",
         br#"{"error":{"code":"unauthorized","message":"no"}}"#,
-    ))
-    .await;
+    ));
 
     let error = client.delete("/v1/session").await.unwrap_err();
 
@@ -322,7 +317,7 @@ async fn delete_reports_an_error_answer() {
 #[tokio::test]
 async fn an_error_answer_keeps_the_code_and_message_of_rakitrad() {
     let body = br#"{"error":{"code":"not_found","message":"no app is called web"}}"#;
-    let (mut client, _server) = serve(answer("404 Not Found", body)).await;
+    let (mut client, _server) = serve(answer("404 Not Found", body));
 
     let error = client.get::<VersionInfo>("/v1/apps/web").await.unwrap_err();
 
@@ -336,7 +331,7 @@ async fn an_error_answer_keeps_the_code_and_message_of_rakitrad() {
 
 #[tokio::test]
 async fn an_error_answer_without_an_error_body_names_the_status() {
-    let (mut client, _server) = serve(answer("502 Bad Gateway", b"<html>down</html>")).await;
+    let (mut client, _server) = serve(answer("502 Bad Gateway", b"<html>down</html>"));
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
@@ -351,7 +346,7 @@ async fn an_error_answer_without_an_error_body_names_the_status() {
 #[tokio::test]
 async fn an_unknown_error_code_is_read_as_unknown() {
     let body = br#"{"error":{"code":"from_the_future","message":"later"}}"#;
-    let (mut client, _server) = serve(answer("409 Conflict", body)).await;
+    let (mut client, _server) = serve(answer("409 Conflict", body));
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
@@ -365,7 +360,7 @@ async fn an_unknown_error_code_is_read_as_unknown() {
 
 #[tokio::test]
 async fn a_success_that_is_not_the_expected_json_is_a_decode_error() {
-    let (mut client, _server) = serve(answer("200 OK", br#"{"version":1}"#)).await;
+    let (mut client, _server) = serve(answer("200 OK", br#"{"version":1}"#));
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
@@ -375,7 +370,7 @@ async fn a_success_that_is_not_the_expected_json_is_a_decode_error() {
 #[tokio::test]
 async fn get_raw_keeps_the_bytes_as_sent() {
     let body = br#"{"schema":7,"later":[1],"version":"0.1.0","api":1,"ipc":3}"#;
-    let (mut client, _server) = serve(answer("200 OK", body)).await;
+    let (mut client, _server) = serve(answer("200 OK", body));
 
     let raw = client.get_raw("/v1/version").await.unwrap();
 
@@ -385,7 +380,7 @@ async fn get_raw_keeps_the_bytes_as_sent() {
 #[tokio::test]
 async fn get_raw_refuses_what_is_not_one_json_document() {
     for body in [&b"{} {}"[..], b"{", b"", b"\x1b[31m"] {
-        let (mut client, _server) = serve(answer("200 OK", body)).await;
+        let (mut client, _server) = serve(answer("200 OK", body));
 
         let error = client.get_raw("/v1/version").await.unwrap_err();
 
@@ -395,7 +390,7 @@ async fn get_raw_refuses_what_is_not_one_json_document() {
 
 #[tokio::test]
 async fn get_raw_reports_an_error_answer() {
-    let (mut client, _server) = serve(answer("401 Unauthorized", b"")).await;
+    let (mut client, _server) = serve(answer("401 Unauthorized", b""));
 
     let error = client.get_raw("/v1/version").await.unwrap_err();
 
@@ -405,7 +400,7 @@ async fn get_raw_reports_an_error_answer() {
 #[tokio::test]
 async fn an_answer_over_the_cap_is_refused() {
     let body = vec![b'x'; MAX_ANSWER + 1];
-    let (mut client, _server) = serve(answer("200 OK", &body)).await;
+    let (mut client, _server) = serve(answer("200 OK", &body));
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
@@ -418,7 +413,7 @@ async fn a_peer_that_closes_without_answering_breaks_the_connection() {
     let server = tokio::spawn(async move {
         read_head(&mut far).await;
     });
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
@@ -435,7 +430,7 @@ async fn a_body_cut_short_breaks_the_connection() {
             .await
             .unwrap();
     });
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
@@ -455,7 +450,7 @@ fn silent_peer(mut far: DuplexStream) -> JoinHandle<usize> {
 async fn a_peer_that_never_answers_times_out_and_the_drop_closes_the_pipe() {
     let (near, far) = tokio::io::duplex(1024);
     let peer = silent_peer(far);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
     let started = tokio::time::Instant::now();
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
@@ -471,24 +466,182 @@ async fn a_peer_that_never_answers_times_out_and_the_drop_closes_the_pipe() {
 async fn dropping_the_client_stops_a_connection_stuck_on_a_peer_that_never_reads() {
     // A pipe too small for the request head, and a peer that never reads:
     // the connection task blocks on its write and would stay so forever.
-    let (near, _far) = tokio::io::duplex(8);
-    let mut client = Client::over(near).await.unwrap();
-    let connection = client.connection.abort_handle();
+    let (near, mut far) = tokio::io::duplex(8);
+    let mut client = Client::over(near);
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
     assert!(matches!(error, Error::Timeout), "{error:?}");
-    assert!(!connection.is_finished());
 
     drop(client);
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    assert!(connection.is_finished());
+    // Both the client and the connection task let go of the pipe.
+    let error = far.write_all(b"x").await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+}
+
+/// A fake rakitrad on the other end of a pipe that answers each request
+/// with the next of `answers` and closes its connection, as rakitrad does,
+/// while `rakitra bridge` keeps the pipe open for the next one. Returns
+/// the request heads.
+fn serve_each(answers: Vec<Vec<u8>>) -> (Client, JoinHandle<Vec<String>>) {
+    let (near, mut far) = tokio::io::duplex(64 * 1024);
+    let server = tokio::spawn(async move {
+        let mut heads = Vec::new();
+        for answer in answers {
+            heads.push(read_head(&mut far).await);
+            far.write_all(&answer).await.unwrap();
+        }
+        let _ = far.read_to_end(&mut Vec::new()).await;
+        heads
+    });
+    (Client::over(near), server)
+}
+
+/// `answer` as rakitrad sends it: the connection closes after it.
+fn closing(status: &str, body: &[u8]) -> Vec<u8> {
+    let mut answer = format!(
+        "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    answer.extend_from_slice(body);
+    answer
+}
+
+#[tokio::test]
+async fn requests_over_a_stream_take_turns_as_connections_of_their_own() {
+    let not_found = br#"{"error":{"code":"not_found","message":"no such thing"}}"#;
+    let (mut client, server) = serve_each(vec![
+        closing("200 OK", VERSION_BODY.as_bytes()),
+        // An error answer read whole leaves the stream clean.
+        closing("404 Not Found", not_found),
+        // As does an answer that does not say it closes.
+        answer("200 OK", VERSION_BODY.as_bytes()),
+    ]);
+
+    let first: VersionInfo = client.get("/v1/version").await.unwrap();
+    let error = client.get::<VersionInfo>("/v1/apps/x").await.unwrap_err();
+    let third: VersionInfo = client.get("/v1/health").await.unwrap();
+
+    assert_eq!(first.schema, 7);
+    assert!(matches!(error, Error::Api { status: 404, .. }), "{error:?}");
+    assert_eq!(third.schema, 7);
+    drop(client);
+    let heads = server.await.unwrap();
+    assert!(heads[0].starts_with("GET /v1/version "), "{heads:?}");
+    assert!(heads[1].starts_with("GET /v1/apps/x "), "{heads:?}");
+    assert!(heads[2].starts_with("GET /v1/health "), "{heads:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_left_in_the_middle_of_a_request_is_not_used_again() {
+    let (near, far) = tokio::io::duplex(1024);
+    let peer = silent_peer(far);
+    let mut client = Client::over(near);
+
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+    assert!(matches!(error, Error::Timeout), "{error:?}");
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+
+    assert!(matches!(error, Error::Unusable), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "the connection to rakitrad was left in the middle of a request"
+    );
+    drop(client);
+    // Nothing of the second request was sent.
+    assert_eq!(peer.await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn a_stream_whose_answer_was_not_read_whole_is_not_used_again() {
+    let big = closing("200 OK", &vec![b'x'; MAX_ANSWER + 1]);
+    let (mut client, _server) = serve_each(vec![big]);
+
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+    assert!(matches!(error, Error::TooLarge), "{error:?}");
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+
+    assert!(matches!(error, Error::Unusable), "{error:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_whose_request_was_not_sent_whole_is_not_used_again() {
+    let (near, mut far) = tokio::io::duplex(1024);
+    // Answers before reading the body, and never reads it.
+    let peer = tokio::spawn(async move {
+        read_head(&mut far).await;
+        far.write_all(&closing("200 OK", b"{}")).await.unwrap();
+        far
+    });
+    let mut client = Client::over(near);
+
+    client.put("/v1/x", &"y".repeat(8192)).await.unwrap();
+    let far = peer.await.unwrap();
+    let started = tokio::time::Instant::now();
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+
+    assert!(matches!(error, Error::Unusable), "{error:?}");
+    assert_eq!(started.elapsed(), FINISH_WAIT);
+    drop(far);
+}
+
+#[tokio::test]
+async fn every_request_to_the_socket_has_a_connection_of_its_own() {
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let path = dir.path().join("api.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let mut heads = Vec::new();
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            heads.push(read_head(&mut stream).await);
+            stream
+                .write_all(&closing("200 OK", VERSION_BODY.as_bytes()))
+                .await
+                .unwrap();
+            // rakitrad closes: a second request here would find it gone.
+        }
+        heads
+    });
+
+    let mut client = Client::connect(&path).await.unwrap();
+    for _ in 0..3 {
+        let version: VersionInfo = client.get("/v1/version").await.unwrap();
+        assert_eq!(version.schema, 7);
+    }
+
+    assert_eq!(server.await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn a_socket_that_is_gone_before_a_later_request_fails_to_connect() {
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let path = dir.path().join("api.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        read_head(&mut stream).await;
+        stream
+            .write_all(&closing("200 OK", VERSION_BODY.as_bytes()))
+            .await
+            .unwrap();
+    });
+    let mut client = Client::connect(&path).await.unwrap();
+    let _: VersionInfo = client.get("/v1/version").await.unwrap();
+    server.await.unwrap();
+    std::fs::remove_file(&path).unwrap();
+
+    let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
+
+    assert!(matches!(error, Error::Connect(_)), "{error:?}");
 }
 
 #[tokio::test]
 async fn an_answer_of_four_mebibytes_is_read() {
     let body = vec![b'x'; 4_194_304];
-    let (mut client, _server) = serve(answer("500 Internal Server Error", &body)).await;
+    let (mut client, _server) = serve(answer("500 Internal Server Error", &body));
 
     let error = client.get::<VersionInfo>("/v1/version").await.unwrap_err();
 
@@ -498,7 +651,7 @@ async fn an_answer_of_four_mebibytes_is_read() {
 #[tokio::test]
 async fn a_path_without_a_leading_slash_is_refused_before_sending() {
     let (near, far) = tokio::io::duplex(1024);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = client.get::<VersionInfo>("v1/version").await.unwrap_err();
 
@@ -509,7 +662,7 @@ async fn a_path_without_a_leading_slash_is_refused_before_sending() {
 #[tokio::test]
 async fn a_path_that_is_not_a_uri_is_refused_before_sending() {
     let (near, far) = tokio::io::duplex(1024);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = client.get::<VersionInfo>("/v1/a b").await.unwrap_err();
 
@@ -636,7 +789,7 @@ fn an_empty_error_body_names_the_status() {
 async fn the_client_and_its_requests_can_move_between_threads() {
     fn is_send<T: Send>(_: &T) {}
     let (near, _far) = tokio::io::duplex(8);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let request = client.get::<VersionInfo>("/v1/version");
     is_send(&request);
@@ -658,7 +811,7 @@ async fn bounded<T>(upload: impl Future<Output = T>) -> T {
 /// How long a fake rakitrad waits for the rest of an upload's body.
 const BODY_WAIT: Duration = Duration::from_secs(10);
 
-async fn serve_upload(answer: Vec<u8>) -> (Client, JoinHandle<(String, Vec<u8>)>) {
+fn serve_upload(answer: Vec<u8>) -> (Client, JoinHandle<(String, Vec<u8>)>) {
     let (near, mut far) = tokio::io::duplex(64 * 1024);
     let server = tokio::spawn(async move {
         let head = read_head(&mut far).await;
@@ -689,7 +842,7 @@ async fn serve_upload(answer: Vec<u8>) -> (Client, JoinHandle<(String, Vec<u8>)>
         let _ = far.read_to_end(&mut rest).await;
         (head, body)
     });
-    let client = Client::over(near).await.unwrap();
+    let client = Client::over(near);
     (client, server)
 }
 
@@ -713,7 +866,7 @@ const QUEUED: &[u8] = br#"{"id":"d"}"#;
 
 #[tokio::test]
 async fn an_upload_of_known_length_is_sent_as_gzip_with_its_length() {
-    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED));
     client.set_token(token());
     let archive: Vec<u8> = (0..200_000_u32)
         .map(|n| u8::try_from(n % 251).unwrap())
@@ -748,7 +901,7 @@ async fn an_upload_of_known_length_is_sent_as_gzip_with_its_length() {
 
 #[tokio::test]
 async fn an_upload_of_unknown_length_is_sent_in_chunks() {
-    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED));
     let archive: Vec<u8> = (0..150_000_u32)
         .map(|n| u8::try_from(n % 7).unwrap())
         .collect();
@@ -779,7 +932,7 @@ async fn an_upload_of_unknown_length_is_sent_in_chunks() {
 
 #[tokio::test]
 async fn an_empty_upload_of_unknown_length_still_ends() {
-    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED));
 
     client
         .upload_raw("/v1/apps/a/deployments", None, |_| Ok(()))
@@ -795,7 +948,7 @@ async fn an_empty_upload_of_unknown_length_still_ends() {
 async fn a_failed_write_stops_the_upload_with_its_own_error() {
     let (near, far) = tokio::io::duplex(64 * 1024);
     let _peer = silent_peer(far);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = bounded(client.upload_raw("/v1/apps/a/deployments", None, |out| {
         out.write_all(b"part of it")?;
@@ -816,7 +969,7 @@ async fn a_failed_write_stops_the_upload_with_its_own_error() {
 async fn an_upload_shorter_than_its_length_is_stopped() {
     let (near, far) = tokio::io::duplex(64 * 1024);
     let _peer = silent_peer(far);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = bounded(
         client.upload_raw("/v1/apps/a/deployments", Some(10), |out| {
@@ -837,7 +990,7 @@ async fn an_upload_shorter_than_its_length_is_stopped() {
 async fn an_upload_longer_than_its_length_is_stopped() {
     let (near, far) = tokio::io::duplex(64 * 1024);
     let _peer = silent_peer(far);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = bounded(
         client.upload_raw("/v1/apps/a/deployments", Some(10), |out| {
@@ -855,7 +1008,7 @@ async fn an_upload_longer_than_its_length_is_stopped() {
 
 #[tokio::test]
 async fn an_upload_may_reach_its_cap_but_not_pass_it() {
-    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED)).await;
+    let (mut client, server) = serve_upload(answer("202 Accepted", QUEUED));
     client
         .upload("/v1/apps/a/deployments", None, 5, |out| {
             out.write_all(b"12345")
@@ -868,7 +1021,7 @@ async fn an_upload_may_reach_its_cap_but_not_pass_it() {
 
     let (near, far) = tokio::io::duplex(64 * 1024);
     let _peer = silent_peer(far);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
     let error = bounded(client.upload("/v1/apps/a/deployments", None, 5, |out| {
         out.write_all(b"123")?;
         out.write_all(b"456")
@@ -890,7 +1043,7 @@ fn an_upload_without_a_length_is_capped_at_what_rakitrad_takes() {
 #[tokio::test]
 async fn an_error_answer_to_an_upload_is_an_api_error() {
     let refused = br#"{"error":{"code":"no_git_source","message":"no source"}}"#;
-    let (mut client, _server) = serve_upload(answer("409 Conflict", refused)).await;
+    let (mut client, _server) = serve_upload(answer("409 Conflict", refused));
 
     let error = client
         .upload_raw("/v1/apps/a/deployments", Some(3), |out| {
@@ -905,7 +1058,7 @@ async fn an_error_answer_to_an_upload_is_an_api_error() {
 
 #[tokio::test]
 async fn an_upload_answered_with_text_that_is_not_json_is_refused() {
-    let (mut client, _server) = serve_upload(answer("202 Accepted", b"queued")).await;
+    let (mut client, _server) = serve_upload(answer("202 Accepted", b"queued"));
 
     let error = client
         .upload_raw("/v1/apps/a/deployments", Some(1), |out| out.write_all(b"a"))
@@ -918,7 +1071,7 @@ async fn an_upload_answered_with_text_that_is_not_json_is_refused() {
 #[tokio::test]
 async fn an_upload_to_a_path_without_a_leading_slash_is_refused() {
     let (near, _far) = tokio::io::duplex(1024);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = client
         .upload_raw("v1/apps", None, |_| Ok(()))
@@ -932,7 +1085,7 @@ async fn an_upload_to_a_path_without_a_leading_slash_is_refused() {
 async fn an_upload_waits_for_its_answer_as_long_as_an_upload_may_take() {
     let (near, far) = tokio::io::duplex(64 * 1024);
     let _peer = silent_peer(far);
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
     let started = tokio::time::Instant::now();
 
     let error = client
@@ -953,7 +1106,7 @@ async fn an_upload_cut_off_by_rakitrad_fails_on_the_connection() {
         let mut far = far;
         read_head(&mut far).await;
     });
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
 
     let error = client
         .upload_raw("/v1/apps/a/deployments", None, move |out| {
@@ -980,7 +1133,7 @@ async fn an_upload_stops_writing_once_the_connection_is_gone() {
         // Kept open, unread: the body stays stuck until the client goes.
         far
     });
-    let mut client = Client::over(near).await.unwrap();
+    let mut client = Client::over(near);
     let (done, finished) = std::sync::mpsc::channel();
 
     let error = client
