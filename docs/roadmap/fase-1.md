@@ -130,6 +130,9 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - **4.3a-1**: formatter tabel, `project`, `environment`, `app` (list, show, create, delete), konfirmasi hapus, dan reauth (mode sudo) di CLI. (#90)
     - **4.3a-2**: `env`, `git`, dan `app create --git/--branch`. (#91)
   - **4.3b**: `deploy` (Git, `--archive`, `--dir`), `deployment`, `release`, `rollback`, `logs -f`, `domain`.
+    - **4.3b-1**: `deploy` (Git dan `--archive`, upload streaming di `rakitra-client`), `deployment`, `release`, `rollback`. (#92)
+    - **4.3b-2**: `deploy --dir` dan `domain`.
+    - **4.3b-3**: `logs -f`.
   - **4.3c**: jalur darurat root, `user`, `session`, `audit`.
 
 ## M5 · `rakitra-proxy` + ACME HTTP-01

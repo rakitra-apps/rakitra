@@ -12,6 +12,10 @@
 //!   writes. An error answer becomes [`Error::Api`] with the server's code,
 //!   or with `unknown` when its body is not an error body.
 //! - The session token is a [`SessionToken`], whose `Debug` hides it.
+//! - An upload ([`Client::upload_raw`]) is written on a blocking thread
+//!   and streamed through a bounded queue, so an archive of 512 MiB never
+//!   sits in memory whole. A write that fails ends the body with an
+//!   error, so rakitrad never takes a cut archive for a whole one.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
@@ -21,20 +25,25 @@
 use std::fmt;
 use std::io;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 pub use hyper::body::Bytes;
+use hyper::body::{Body, Frame, SizeHint};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
-use rakitra_api::{ErrorBody, ErrorCode, ErrorDetail};
+use rakitra_api::{ErrorBody, ErrorCode, ErrorDetail, GZIP, MAX_UPLOAD_BYTES};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 /// Where rakitrad serves its API on the server.
@@ -45,6 +54,19 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long one request may take, from sending it to the end of the answer.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long an upload may take, from sending it to the end of the answer.
+///
+/// rakitrad gives an upload 15 minutes, then up to 30 seconds more to
+/// record how it ended; this waits a little longer, so that its answer,
+/// a queued deployment or a refusal, always arrives.
+pub const UPLOAD_TIMEOUT: Duration = Duration::from_mins(16);
+
+/// The bytes an upload gathers before it queues them.
+const CHUNK: usize = 64 * 1024;
+
+/// How many chunks of an upload may wait to be sent.
+const CHUNKS_QUEUED: usize = 4;
 
 /// The largest answer body the client reads: far above any page the API
 /// serves (an audit page of 1000 events, a log page of 48 KiB).
@@ -82,6 +104,9 @@ pub enum Error {
     /// The request body could not be written as JSON: a bug in the caller.
     #[error("the request body cannot be written as JSON")]
     Encode(#[source] serde_json::Error),
+    /// What an upload sends could not be written in full.
+    #[error("cannot send the upload")]
+    Upload(#[source] io::Error),
     /// The path is not one this client can send: a bug in the caller.
     #[error("the request path is not valid")]
     InvalidPath,
@@ -152,7 +177,7 @@ pub struct InvalidToken;
 /// One HTTP/1.1 connection to rakitrad.
 #[derive(Debug)]
 pub struct Client {
-    sender: SendRequest<Full<Bytes>>,
+    sender: SendRequest<RequestBody>,
     /// Drives the connection; aborted when the client is dropped.
     connection: JoinHandle<()>,
     token: Option<SessionToken>,
@@ -296,6 +321,76 @@ impl Client {
         self.send(Method::DELETE, path, None).await.map(drop)
     }
 
+    /// `POST path` with an archive as [`GZIP`], with the answer kept as in
+    /// [`Client::get_raw`]. `write` writes the archive on a blocking
+    /// thread: `length` bytes, sent with that `Content-Length`, or when
+    /// the length is not known, in chunks up to [`MAX_UPLOAD_BYTES`]. The
+    /// answer may take [`UPLOAD_TIMEOUT`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Upload`] when `write` fails, or writes more or less than it
+    /// said, or more than [`MAX_UPLOAD_BYTES`], and the errors of
+    /// [`Client::get`].
+    pub async fn upload_raw<W>(
+        &mut self,
+        path: &str,
+        length: Option<u64>,
+        write: W,
+    ) -> Result<Bytes, Error>
+    where
+        W: FnOnce(&mut dyn io::Write) -> io::Result<()> + Send + 'static,
+    {
+        self.upload(path, length, MAX_UPLOAD_BYTES, write).await
+    }
+
+    /// [`Client::upload_raw`] with `cap` for an upload of unknown length.
+    async fn upload<W>(
+        &mut self,
+        path: &str,
+        length: Option<u64>,
+        cap: u64,
+        write: W,
+    ) -> Result<Bytes, Error>
+    where
+        W: FnOnce(&mut dyn io::Write) -> io::Result<()> + Send + 'static,
+    {
+        let (sender, chunks) = mpsc::channel(CHUNKS_QUEUED);
+        let request = self.request(
+            Method::POST,
+            path,
+            Some(GZIP),
+            RequestBody::Upload { chunks, length },
+        )?;
+        let failed = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&failed);
+        // Not awaited: it ends once the archive is written, or once the
+        // body it feeds is dropped.
+        drop(tokio::task::spawn_blocking(move || {
+            let mut out = Chunks {
+                sender,
+                buffer: Vec::with_capacity(CHUNK),
+                written: 0,
+                max: length.unwrap_or(cap),
+            };
+            let outcome = write(&mut out).and_then(|()| out.finish(length));
+            out.end(outcome, &slot);
+        }));
+        let outcome = tokio::time::timeout(UPLOAD_TIMEOUT, self.exchange(request))
+            .await
+            .map_err(|_| Error::Timeout)?;
+        match outcome {
+            Ok(answer) => json_document(answer),
+            // A failed write says more than the connection it broke.
+            Err(error @ Error::Connection(_)) => Err(failed
+                .lock()
+                .ok()
+                .and_then(|mut slot| slot.take())
+                .map_or(error, Error::Upload)),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Sends one request, with `body` as JSON when there is one, and reads
     /// the whole answer within the deadline.
     async fn send(
@@ -304,6 +399,23 @@ impl Client {
         path: &str,
         body: Option<Bytes>,
     ) -> Result<Bytes, Error> {
+        let kind = body.is_some().then_some("application/json");
+        let body = RequestBody::Whole(Full::new(body.unwrap_or_default()));
+        let request = self.request(method, path, kind, body)?;
+        tokio::time::timeout(ANSWER_TIMEOUT, self.exchange(request))
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
+    /// A request with the headers every request carries, and `kind` as its
+    /// `Content-Type` when there is one.
+    fn request(
+        &self,
+        method: Method,
+        path: &str,
+        kind: Option<&'static str>,
+        body: RequestBody,
+    ) -> Result<Request<RequestBody>, Error> {
         if !path.starts_with('/') {
             return Err(Error::InvalidPath);
         }
@@ -312,23 +424,19 @@ impl Client {
             .uri(path)
             .header(header::HOST, HOST)
             .header(header::ACCEPT, "application/json");
-        if body.is_some() {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
+        if let Some(kind) = kind {
+            builder = builder.header(header::CONTENT_TYPE, kind);
         }
-        let mut request = builder
-            .body(Full::new(body.unwrap_or_default()))
-            .map_err(|_| Error::InvalidPath)?;
+        let mut request = builder.body(body).map_err(|_| Error::InvalidPath)?;
         if let Some(token) = &self.token {
             request
                 .headers_mut()
                 .insert(header::AUTHORIZATION, token.header.clone());
         }
-        tokio::time::timeout(ANSWER_TIMEOUT, self.exchange(request))
-            .await
-            .map_err(|_| Error::Timeout)?
+        Ok(request)
     }
 
-    async fn exchange(&mut self, request: Request<Full<Bytes>>) -> Result<Bytes, Error> {
+    async fn exchange(&mut self, request: Request<RequestBody>) -> Result<Bytes, Error> {
         let answer = self
             .sender
             .send_request(request)
@@ -354,6 +462,136 @@ impl Client {
                 detail: error_detail(status, &body),
             })
         }
+    }
+}
+
+/// The body of a request: JSON held whole, or an upload streamed from the
+/// thread that writes it.
+#[derive(Debug)]
+enum RequestBody {
+    Whole(Full<Bytes>),
+    Upload {
+        chunks: mpsc::Receiver<io::Result<Bytes>>,
+        length: Option<u64>,
+    },
+}
+
+impl Body for RequestBody {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
+        match self.get_mut() {
+            Self::Whole(whole) => Pin::new(whole)
+                .poll_frame(context)
+                .map(|frame| frame.map(|frame| frame.map_err(|never| match never {}))),
+            Self::Upload { chunks, .. } => chunks
+                .poll_recv(context)
+                .map(|chunk| chunk.map(|chunk| chunk.map(Frame::data))),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Whole(whole) => whole.is_end_stream(),
+            Self::Upload { .. } => false,
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Whole(whole) => whole.size_hint(),
+            Self::Upload { length, .. } => {
+                length.map_or_else(SizeHint::default, SizeHint::with_exact)
+            }
+        }
+    }
+}
+
+/// Where an upload is written: it gathers [`CHUNK`] bytes at a time and
+/// queues them for the connection, blocking while the queue is full.
+struct Chunks {
+    sender: mpsc::Sender<io::Result<Bytes>>,
+    buffer: Vec<u8>,
+    written: u64,
+    /// The most bytes it takes.
+    max: u64,
+}
+
+/// The error a write gets once the body it feeds is dropped.
+#[derive(Debug, thiserror::Error)]
+#[error("rakitrad stopped reading the upload")]
+struct Dropped;
+
+impl Chunks {
+    /// Queues what is gathered.
+    fn queue(&mut self) -> io::Result<()> {
+        let chunk = std::mem::replace(&mut self.buffer, Vec::with_capacity(CHUNK));
+        self.sender
+            .blocking_send(Ok(Bytes::from(chunk)))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, Dropped))
+    }
+
+    /// Ends the upload with `outcome`. A failure is kept in `failed` for
+    /// the caller, and fails the body, so the connection fails on it
+    /// instead of ending the body as if it were whole.
+    fn end(self, outcome: io::Result<()>, failed: &Mutex<Option<io::Error>>) {
+        let Err(error) = outcome else {
+            return;
+        };
+        let kind = error.kind();
+        // A write that failed because the body was dropped says nothing
+        // the connection's own error does not.
+        let dropped = error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Dropped>);
+        if !dropped {
+            *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+        }
+        let _ = self
+            .sender
+            .blocking_send(Err(io::Error::new(kind, "the upload stopped")));
+    }
+
+    /// Queues the rest, after checking that `length` bytes were written
+    /// when the length was given.
+    fn finish(&mut self, length: Option<u64>) -> io::Result<()> {
+        if let Some(length) = length
+            && self.written < length
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("it ended after {} of its {length} bytes", self.written),
+            ));
+        }
+        if self.buffer.is_empty() {
+            Ok(())
+        } else {
+            self.queue()
+        }
+    }
+}
+
+impl io::Write for Chunks {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = u64::try_from(bytes.len())
+            .ok()
+            .and_then(|count| self.written.checked_add(count))
+            .filter(|&written| written <= self.max)
+            .ok_or_else(|| io::Error::other(format!("it is larger than {} bytes", self.max)))?;
+        self.written = written;
+        self.buffer.extend_from_slice(bytes);
+        if self.buffer.len() >= CHUNK {
+            self.queue()?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
