@@ -744,6 +744,7 @@ name = "rakitra-budget"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "rakitra",
  "rakitra-core",
  "rakitra-helper",
  "rakitra-ipc",

@@ -35,6 +35,7 @@ unicode-normalization = { version = "0.1", default-features = false }
 axum = { version = "0.8", default-features = false }
 # The builder API only: clap_derive needs syn 3 (see thiserror below).
 clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context"] }
+rakitra = { path = "bins/rakitra" }
 rakitra-api = { path = "crates/rakitra-api" }
 rakitra-auth = { path = "crates/rakitra-auth" }
 rakitra-build = { path = "crates/rakitra-build" }

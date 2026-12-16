@@ -11,12 +11,14 @@
 //! - Secrets are asked without echo when stdin and stderr are terminals,
 //!   else read from stdin; never taken from an argument ([`prompt`]).
 //! - Session tokens are kept in a `0600` file ([`config`]).
+//! - `rakitra bridge` joins stdin and stdout to the socket, for `ssh`.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod bridge;
 pub mod config;
 pub mod prompt;
 mod session;
@@ -186,6 +188,7 @@ where
         match matches.subcommand() {
             Some(("login", sub)) => session::login(context, &options, sub, &mut io),
             Some(("logout", _)) => session::logout(context, &options),
+            Some(("bridge", _)) => run_bridge(context, io.stdout),
             _ => version(context, json),
         }
     } else {
@@ -257,6 +260,18 @@ fn command() -> Command {
         )
         .subcommand(Command::new("logout").about("End the session and forget its token"))
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
+        .subcommand(
+            Command::new("bridge")
+                .about(
+                    "Join stdin and stdout to rakitrad's socket, for `ssh <host> rakitra bridge`",
+                )
+                .long_about(
+                    "Join stdin and stdout to rakitrad's socket on this machine.\n\n\
+                     `rakitra --remote ssh://host` runs this on the server through ssh; \
+                     it copies bytes both ways until rakitrad closes the connection, \
+                     with no rights beyond those of the user ssh signed in.",
+                ),
+        )
 }
 
 /// Whether `--json` is among `args` before `--`. Read before clap, so an
@@ -323,6 +338,25 @@ fn version(context: &Context, json: bool) -> Result<Vec<u8>, Failure> {
         info.schema
     )
     .into_bytes())
+}
+
+/// `rakitra bridge`: stdin and stdout joined to the socket.
+fn run_bridge(context: &Context, stdout: &mut dyn Write) -> Result<Vec<u8>, Failure> {
+    let failure = |error: &dyn std::error::Error| Failure {
+        exit: EXIT_FAILURE,
+        code: "transport_failed".to_owned(),
+        message: chain(error),
+    };
+    // A copy of fd 0, not `io::stdin()`: the caller may hold stdin's lock
+    // (the prompt's reader does), and the copying thread would wait on it
+    // for ever.
+    let input = io::stdin()
+        .as_fd()
+        .try_clone_to_owned()
+        .map(std::fs::File::from)
+        .map_err(|error| failure(&error))?;
+    bridge::bridge(&context.socket, input, stdout).map_err(|error| failure(&error))?;
+    Ok(Vec::new())
 }
 
 /// Connects to rakitrad, with `token` when given, and runs `call` on a

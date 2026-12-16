@@ -232,6 +232,57 @@ fn a_missing_socket_is_a_transport_failure() {
 }
 
 #[test]
+fn bridge_without_a_socket_fails_on_stderr_and_writes_nothing_to_stdout() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["bridge"], &context);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.stdout, "");
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: cannot connect to rakitrad: "),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
+    // Not an HTTP answer: `version` would fail on it, the bridge does not
+    // read it.
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let socket = dir.path().join("api.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"not http").unwrap();
+    });
+    let context = Context {
+        socket,
+        config: None,
+    };
+
+    let outcome = rakitra(&["bridge"], &context);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "not http");
+    assert_eq!(outcome.stderr, "");
+    server.join().unwrap();
+}
+
+#[test]
+fn bridge_takes_no_socket_path() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["bridge", "/tmp/elsewhere.sock"], &context);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
 fn a_missing_socket_with_json_has_the_cli_code() {
     let (_dir, context) = missing_socket();
 
