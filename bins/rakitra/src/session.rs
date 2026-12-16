@@ -608,11 +608,9 @@ pub(crate) fn read_all<R: Read + ?Sized>(
     Read::take(&mut *input, u64::try_from(room).unwrap_or(u64::MAX))
         .read_to_end(&mut bytes)
         .map_err(|error| usage(format!("cannot read {what}: {error}")))?;
+    // Input that fills the room is still over `max` once trimmed.
     let mut kept: &[u8] = &bytes;
-    if trim
-        && kept.len() < room
-        && let Some(line) = kept.strip_suffix(b"\n")
-    {
+    if trim && let Some(line) = kept.strip_suffix(b"\n") {
         kept = line.strip_suffix(b"\r").unwrap_or(line);
     }
     if kept.len() > max {

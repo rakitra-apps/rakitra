@@ -427,6 +427,21 @@ fn env_set_takes_the_longest_value_one_request_carries() {
 }
 
 #[test]
+fn env_set_of_the_longest_value_rakitrad_keeps_fails_on_the_request_limit() {
+    let (_dir, context) = nowhere();
+    let longest = "x".repeat(MAX_ENV_VALUE);
+
+    let outcome = rakitra(&["env", "set", "web", "K"], &context, Some(&longest), None);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(
+        outcome.stderr.contains("too long to send: 65548 bytes"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
 fn env_set_refuses_a_value_over_the_limit_rakitrad_keeps() {
     let (_dir, context) = nowhere();
     let over = "x".repeat(MAX_ENV_VALUE + 1);
