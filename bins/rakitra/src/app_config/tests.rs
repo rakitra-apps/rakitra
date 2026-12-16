@@ -5,7 +5,7 @@ use crate::session::read_all;
 use crate::testing::*;
 use crate::{EXIT_FAILURE, EXIT_FORBIDDEN, EXIT_INTERRUPTED, EXIT_NOT_FOUND, EXIT_OK, EXIT_USAGE};
 
-use super::MAX_ENV_VALUE;
+use super::{MAX_ENV_VALUE, MAX_REQUEST_BODY};
 
 const PROJECT: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e01";
 const ENVIRONMENT: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e02";
@@ -388,8 +388,9 @@ fn env_set_without_a_value_source_says_where_to_put_it() {
 }
 
 #[test]
-fn env_set_takes_the_longest_value_and_refuses_one_byte_more() {
-    let longest = "x".repeat(MAX_ENV_VALUE);
+fn env_set_takes_the_longest_value_one_request_carries() {
+    let wrapper = r#"{"value":""}"#.len();
+    let longest = "x".repeat(MAX_REQUEST_BODY - wrapper);
     let script = Script::new(&[("200 OK", &listings()), ("200 OK", &env_var("K"))]);
 
     let fits = rakitra(
@@ -399,20 +400,41 @@ fn env_set_takes_the_longest_value_and_refuses_one_byte_more() {
         None,
     );
     let (_dir, context) = nowhere();
-    let piped = rakitra(
+    let over = rakitra(
         &["env", "set", "web", "K"],
         &context,
         Some(&format!("{longest}x")),
         None,
     );
-    let argument = format!("K={longest}x");
-    let typed = rakitra(&["env", "set", "web", &argument], &context, None, None);
+    // Short, but each quote is sent as two bytes.
+    let quotes = format!("K={}", "\"".repeat(MAX_REQUEST_BODY / 2));
+    let escaped = rakitra(&["env", "set", "web", &quotes], &context, None, None);
 
     assert_eq!(fits.code, EXIT_OK, "{}", fits.stderr);
+    assert_eq!(script.seen()[1].body.len(), MAX_REQUEST_BODY);
+    assert_eq!(over.code, EXIT_USAGE);
     assert_eq!(
-        script.seen()[1].body.len(),
-        MAX_ENV_VALUE + r#"{"value":""}"#.len()
+        over.stderr,
+        "rakitra: the value is too long to send: 65537 bytes as JSON, and rakitrad reads \
+         at most 65536 bytes in a request\n"
     );
+    assert_eq!(escaped.code, EXIT_USAGE);
+    assert!(
+        escaped.stderr.contains("too long to send: 65548 bytes"),
+        "{}",
+        escaped.stderr
+    );
+}
+
+#[test]
+fn env_set_refuses_a_value_over_the_limit_rakitrad_keeps() {
+    let (_dir, context) = nowhere();
+    let over = "x".repeat(MAX_ENV_VALUE + 1);
+
+    let piped = rakitra(&["env", "set", "web", "K"], &context, Some(&over), None);
+    let argument = format!("K={over}");
+    let typed = rakitra(&["env", "set", "web", &argument], &context, None, None);
+
     for outcome in [piped, typed] {
         assert_eq!(outcome.code, EXIT_USAGE);
         assert!(
@@ -964,6 +986,29 @@ fn git_token_set_without_a_source_is_not_found_before_asking() {
     assert_eq!(outcome.code, EXIT_NOT_FOUND);
     assert_eq!(prompt.asked, NOT_ASKED);
     script.seen();
+}
+
+#[test]
+fn git_token_set_refuses_a_source_url_it_would_not_send() {
+    let odd = source("null", false).replace(URL, "http://github.com/shop/web.git");
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &odd)]);
+    let mut prompt = FakePrompt::default();
+
+    let outcome = rakitra(
+        &["git", "token", "set", "web"],
+        &script.context,
+        None,
+        Some(&mut prompt),
+    );
+
+    assert_eq!(outcome.code, EXIT_USAGE, "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.starts_with("rakitra: the source's URL"),
+        "{}",
+        outcome.stderr
+    );
+    assert_eq!(prompt.asked, NOT_ASKED);
+    assert_eq!(script.seen().len(), 2);
 }
 
 #[test]

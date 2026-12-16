@@ -340,8 +340,12 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
         }));
     };
     // A second request: the app exists now, whatever becomes of its source.
-    let created: AppInfo = decode(&raw)?;
-    run.call(&async |client| app_config::set_source(client, &created.id, &url, &branch).await)
+    decode::<AppInfo>(&raw)
+        .and_then(|created| {
+            run.call(&async |client| {
+                app_config::set_source(client, &created.id, &url, &branch).await
+            })
+        })
         .map_err(|failure| Failure {
             message: format!(
                 "created app {name}, but its Git source was not set: {}; set it with: \

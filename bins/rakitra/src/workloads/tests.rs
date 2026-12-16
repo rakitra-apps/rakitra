@@ -1106,6 +1106,13 @@ fn app_create_whose_answer_does_not_decode_sets_no_source() {
     );
 
     assert_eq!(outcome.code, EXIT_FAILURE);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: created app web, but its Git source was not set: "),
+        "{}",
+        outcome.stderr
+    );
     assert_eq!(script.seen().len(), 3);
 }
 

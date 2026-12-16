@@ -25,6 +25,7 @@ use rakitra_api::{
 use rakitra_core::{
     AppName, EnvVarName, GitBranch, GitToken, GitUrl, GitUsername, MAX_GIT_TOKEN_LEN,
 };
+use secrecy::zeroize::Zeroizing;
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::call::{self, parse, path};
@@ -35,6 +36,9 @@ use crate::{Context, Failure, Io, Options, json_line, sanitize, usage};
 
 /// The longest env var value rakitrad keeps, in bytes.
 pub(crate) const MAX_ENV_VALUE: usize = 65_536;
+
+/// The largest JSON body rakitrad reads from a request, in bytes.
+pub(crate) const MAX_REQUEST_BODY: usize = 64 * 1024;
 
 /// The branch a Git source follows when none is named.
 pub(crate) const DEFAULT_BRANCH: &str = "main";
@@ -227,20 +231,21 @@ pub(crate) fn env(
                 return Ok(json_line(&raw));
             }
             let shown: EnvValue = decode(&raw)?;
-            let value = shown.value.expose();
+            let value = Zeroizing::new(shown.value.expose());
             Ok(if run.io.stdout_terminal {
                 format!("{}\n", sanitize(&value)).into_bytes()
             } else {
-                value.into_bytes()
+                value.as_bytes().to_vec()
             })
         }
         "set" => {
             let (name, value) = assignment(&mut run, sub)?;
+            let body = EnvValueRequest {
+                value: Secret::new(value.expose_secret().to_owned()),
+            };
+            fits_one_request(&body)?;
             let raw = run.call(&async |client| {
                 let found = call::app(client, &app).await?;
-                let body = EnvValueRequest {
-                    value: Secret::new(value.expose_secret().to_owned()),
-                };
                 client.put_raw(&var_path(&found.id, &name)?, &body).await
             })?;
             Ok(run.done(&raw, || format!("Set {name} of app {app}.\n")))
@@ -313,6 +318,20 @@ fn assignment(
         return Err(usage("the value may not contain NUL".to_owned()));
     }
     Ok((name, value))
+}
+
+/// Whether `body` is small enough for rakitrad to read it: the JSON around
+/// a value, and the escapes of its quotes, backslashes and control
+/// characters, count too.
+fn fits_one_request(body: &EnvValueRequest) -> Result<(), Failure> {
+    let sent = serde_json::to_vec(body).map_or(usize::MAX, |json| Zeroizing::new(json).len());
+    if sent > MAX_REQUEST_BODY {
+        return Err(usage(format!(
+            "the value is too long to send: {sent} bytes as JSON, and rakitrad reads at most \
+             {MAX_REQUEST_BODY} bytes in a request"
+        )));
+    }
+    Ok(())
 }
 
 /// The file of `--from-file`, at most `max` bytes, less one final newline
@@ -436,7 +455,8 @@ fn token(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>, Fai
             let found = call::app(client, &app).await?;
             client.get_raw(&path(APP_GIT_PATH, &found.id)?).await
         })?;
-        decode::<GitSourceInfo>(&raw)?.url
+        let kept = decode::<GitSourceInfo>(&raw)?.url;
+        parse::<GitUrl>(&kept, "the source's URL")?.to_string()
     };
     let typed = match sub.get_one::<PathBuf>("from-file") {
         Some(file) => read_file(file, MAX_GIT_TOKEN_LEN, true)?,
