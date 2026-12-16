@@ -182,6 +182,26 @@ pub(crate) fn rakitra(
     stdin: Option<&str>,
     prompt: Option<&mut FakePrompt>,
 ) -> Outcome {
+    run_with(args, context, stdin, prompt, false)
+}
+
+/// As [`rakitra`], with stdout a terminal.
+pub(crate) fn rakitra_on_terminal(
+    args: &[&str],
+    context: &Context,
+    stdin: Option<&str>,
+    prompt: Option<&mut FakePrompt>,
+) -> Outcome {
+    run_with(args, context, stdin, prompt, true)
+}
+
+fn run_with(
+    args: &[&str],
+    context: &Context,
+    stdin: Option<&str>,
+    prompt: Option<&mut FakePrompt>,
+    stdout_terminal: bool,
+) -> Outcome {
     let mut input = stdin.map(|text| Cursor::new(text.as_bytes().to_vec()));
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
@@ -189,6 +209,7 @@ pub(crate) fn rakitra(
         stdin: input.as_mut().map(|input| -> &mut dyn BufRead { input }),
         prompt: prompt.map(|prompt| -> &mut dyn Prompt { prompt }),
         stdout: &mut stdout,
+        stdout_terminal,
         stderr: &mut stderr,
     };
     let code = run(args.iter().map(OsString::from), context, io);

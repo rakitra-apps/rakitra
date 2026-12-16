@@ -3,6 +3,7 @@
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#sesi-dan-file-config
 
 use std::fmt::Write as _;
+use std::io::Read;
 use std::path::PathBuf;
 
 use clap::ArgMatches;
@@ -561,6 +562,62 @@ impl Input<'_, '_> {
         };
         answer(line).map(SecretString::from)
     }
+
+    /// A secret that may span lines, such as an env var's value: from the
+    /// prompt without echo (one line), else the whole of stdin less one
+    /// final newline. More than `max` bytes is refused.
+    pub(crate) fn secret_text(
+        &mut self,
+        label: &str,
+        what: &str,
+        max: usize,
+    ) -> Result<SecretString, Failure> {
+        if !self.no_input
+            && let Some(prompt) = self.io.prompt.as_deref_mut()
+        {
+            return answer(prompt.ask(label, true)).map(SecretString::from);
+        }
+        match self.io.stdin.as_deref_mut() {
+            Some(stdin) => read_all(stdin, what, max, true),
+            None if self.no_input => Err(usage(format!(
+                "{what} is read from stdin with --no-input, and stdin is a terminal"
+            ))),
+            // stdin is a terminal but stderr is not: no place to ask.
+            None => Err(usage(format!(
+                "{what} cannot be asked without a terminal on stderr; pipe it to stdin"
+            ))),
+        }
+    }
+}
+
+/// All of `input` as UTF-8, less one final newline (`\n` or `\r\n`) when
+/// `trim` says so; more than `max` bytes is refused without reading the
+/// rest. A failure names `what` and never repeats what was read.
+pub(crate) fn read_all<R: Read + ?Sized>(
+    input: &mut R,
+    what: &str,
+    max: usize,
+    trim: bool,
+) -> Result<SecretString, Failure> {
+    let mut bytes = Vec::new();
+    // Two bytes more than `max`: room for the newline that may be trimmed,
+    // and one more to tell that there was too much.
+    let room = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(2);
+    Read::take(&mut *input, room)
+        .read_to_end(&mut bytes)
+        .map_err(|error| usage(format!("cannot read {what}: {error}")))?;
+    if trim && bytes.last() == Some(&b'\n') {
+        bytes.pop();
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+    }
+    if bytes.len() > max {
+        return Err(usage(format!("{what} is longer than {max} bytes")));
+    }
+    String::from_utf8(bytes)
+        .map(SecretString::from)
+        .map_err(|_| usage(format!("{what} is not UTF-8")))
 }
 
 /// The text of an answer, or why there is none.

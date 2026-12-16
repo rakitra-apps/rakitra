@@ -1009,6 +1009,136 @@ fn app_create_with_flags_sends_its_limits() {
     );
 }
 
+const GIT_URL: &str = "https://github.com/shop/web.git";
+
+fn git_source(branch: &str) -> String {
+    format!(
+        r#"{{"url":"{GIT_URL}","branch":"{branch}","has_token":false,"username":null,"has_webhook":false,"created_at_unix_ms":1,"updated_at_unix_ms":1}}"#
+    )
+}
+
+#[test]
+fn app_create_with_git_sets_its_source_after() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("201 Created", &app_info()),
+        ("200 OK", &git_source("main")),
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("201 Created", &app_info()),
+        ("200 OK", &git_source("dev")),
+    ]);
+    let base = [
+        "app", "create", "web", "-p", "shop", "-e", "prod", "--git", GIT_URL,
+    ];
+
+    let main = rakitra(&base, &script.context, None, None);
+    let named = rakitra(
+        &[&base[..], &["--branch", "dev", "--json"]].concat(),
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(main.code, EXIT_OK, "{}", main.stderr);
+    assert_eq!(
+        main.stdout,
+        format!("Created app web in shop/prod, deploying branch main of {GIT_URL}.\n")
+    );
+    assert_eq!(named.code, EXIT_OK, "{}", named.stderr);
+    assert_eq!(named.stdout, format!("{}\n", app_info()));
+    let seen = script.seen();
+    assert_eq!(lines(&seen)[3], format!("put /v1/apps/{APP}/git"));
+    assert_eq!(
+        seen[3].body,
+        format!(r#"{{"url":"{GIT_URL}","branch":"main"}}"#)
+    );
+    assert_eq!(
+        seen[7].body,
+        format!(r#"{{"url":"{GIT_URL}","branch":"dev"}}"#)
+    );
+}
+
+#[test]
+fn app_create_whose_source_fails_says_the_app_exists_and_what_to_run() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("201 Created", &app_info()),
+        ("503 Service Unavailable", &error("unavailable")),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "app", "create", "web", "-p", "shop", "-e", "prod", "--git", GIT_URL,
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(
+        outcome.stderr,
+        "rakitra: created app web, but its Git source was not set: unavailable said; \
+         set it with: rakitra git set web <URL>\n"
+    );
+    assert_eq!(script.seen().len(), 4);
+}
+
+#[test]
+fn app_create_whose_answer_does_not_decode_sets_no_source() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("201 Created", "{}"),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "app", "create", "web", "-p", "shop", "-e", "prod", "--git", GIT_URL,
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(script.seen().len(), 3);
+}
+
+#[test]
+fn app_create_refuses_a_bad_source_before_sending() {
+    let (_dir, context) = nowhere();
+
+    for args in [
+        &[
+            "app", "create", "web", "-p", "shop", "-e", "prod", "--branch", "dev",
+        ][..],
+        &[
+            "app",
+            "create",
+            "web",
+            "-p",
+            "shop",
+            "-e",
+            "prod",
+            "--git",
+            "git@github.com:a/b",
+        ],
+        &[
+            "app", "create", "web", "-p", "s", "-e", "p", "--git", GIT_URL, "-b", "a b",
+        ],
+    ] {
+        let outcome = rakitra(args, &context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{args:?}: {}", outcome.stderr);
+        assert!(!outcome.stderr.contains("connect"), "{}", outcome.stderr);
+    }
+}
+
 #[test]
 fn app_create_without_limits_sends_none() {
     let script = Script::new(&[
