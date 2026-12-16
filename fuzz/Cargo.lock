@@ -846,6 +846,7 @@ dependencies = [
  "rakitra-api",
  "rakitra-auth",
  "rakitra-build",
+ "rakitra-client",
  "rakitra-core",
  "rakitra-crypto",
  "rakitra-db",
