@@ -701,7 +701,9 @@ name = "rakitra"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "flate2",
  "rakitra-api",
+ "rakitra-build",
  "rakitra-client",
  "rakitra-core",
  "rakitra-testkit",
@@ -709,6 +711,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "tar",
  "tokio",
 ]
 

@@ -3,9 +3,11 @@
 //!
 //! - A deployment is queued and runs in the background. A command returns
 //!   once rakitrad has queued it, and says how to follow it.
-//! - `deploy` without `--archive` builds the app's Git source. With it,
-//!   the archive is streamed as it is read, so a large one never sits in
-//!   memory, and one over 512 MiB is refused before anything is sent.
+//! - `deploy` without `--archive` or `--dir` builds the app's Git source.
+//!   With `--archive`, the archive is streamed as it is read, so a large
+//!   one never sits in memory, and one over 512 MiB is refused before
+//!   anything is sent. With `--dir`, the directory is packed while it is
+//!   sent ([`crate::pack`]), and the upload stops once it passes 512 MiB.
 //! - `rollback` without a release goes back to the release that was live
 //!   last before the current one.
 //!
@@ -14,6 +16,7 @@
 use std::fs::File;
 use std::io::{self, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::{Arg, ArgMatches, Command, value_parser};
 use rakitra_api::{
@@ -28,7 +31,7 @@ use serde::Serialize;
 use crate::call::{self, parse, path};
 use crate::table::{Table, utc};
 use crate::workloads::{Run, decode, text};
-use crate::{Context, Failure, Io, Options, json_line, sanitize, usage};
+use crate::{Context, Failure, Io, Options, json_line, pack, sanitize, usage};
 
 /// The subcommands `deploy`, `deployment`, `release` and `rollback`.
 pub(crate) fn commands() -> [Command; 4] {
@@ -39,8 +42,11 @@ pub(crate) fn commands() -> [Command; 4] {
             .long_about(
                 "Deploy an app from its Git source, or from an archive.\n\n\
                  The deployment is queued and runs in the background; follow it with \
-                 `rakitra deployment show`. Without --archive, rakitrad fetches the \
-                 last commit of the source's branch.",
+                 `rakitra deployment show`. Without --archive or --dir, rakitrad \
+                 fetches the last commit of the source's branch.\n\n\
+                 --dir packs the directory as it is sent: regular files, directories \
+                 and symlinks, without .git. A FIFO, socket or device in it is refused \
+                 before anything is sent.",
             )
             .arg(app())
             .arg(
@@ -49,6 +55,14 @@ pub(crate) fn commands() -> [Command; 4] {
                     .value_name("FILE")
                     .value_parser(value_parser!(PathBuf))
                     .help("Deploy this .tar.gz instead, at most 512 MiB"),
+            )
+            .arg(
+                Arg::new("dir")
+                    .long("dir")
+                    .value_name("DIR")
+                    .value_parser(value_parser!(PathBuf))
+                    .conflicts_with("archive")
+                    .help("Deploy this directory instead, at most 512 MiB packed"),
             ),
         Command::new("deployment")
             .about("List and show the deployments of an app")
@@ -117,17 +131,29 @@ pub(crate) fn deploy(
         .get_one::<PathBuf>("archive")
         .map(|file| archive(file))
         .transpose()?;
+    let tree = matches
+        .get_one::<PathBuf>("dir")
+        .map(|dir| pack::scan(dir).map(Arc::new))
+        .transpose()
+        .map_err(|error| usage(format!("--dir: {error}")))?;
     let mut run = Run::new(context, options, io)?;
     let raw = run.call(&async |client| {
         let found = call::app(client, &app).await?;
         let deployments = path(APP_DEPLOYMENTS_PATH, &found.id)?;
-        match &archive {
-            None => {
+        match (&archive, &tree) {
+            (_, Some(tree)) => {
+                // A second attempt packs the directory again.
+                let tree = Arc::clone(tree);
+                client
+                    .upload_raw(&deployments, None, move |out| pack::write(&tree, out))
+                    .await
+            }
+            (None, None) => {
                 client
                     .post_raw(&deployments, &NewDeploymentRequest::Git {})
                     .await
             }
-            Some((file, length)) => {
+            (Some((file, length)), None) => {
                 // A second attempt, after the password was asked again,
                 // reads the file from its start.
                 let mut file = file.try_clone().map_err(Error::Upload)?;

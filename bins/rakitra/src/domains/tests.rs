@@ -1,0 +1,381 @@
+use crate::testing::*;
+use crate::{EXIT_FAILURE, EXIT_NOT_FOUND, EXIT_OK, EXIT_USAGE};
+
+const PROJECT: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e01";
+const ENVIRONMENT: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e02";
+const APP: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e03";
+const SHOP: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e04";
+const WILD: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e05";
+/// 2026-12-17 10:46:30 UTC.
+const AT: i64 = 1_797_504_390_000;
+
+fn listings() -> String {
+    format!(
+        r#"{{"apps":[{{"id":"{APP}","name":"web","project_id":"{PROJECT}","project_name":"shop","environment_id":"{ENVIRONMENT}","environment_name":"prod"}}]}}"#
+    )
+}
+
+fn domain(id: &str, host: &str) -> String {
+    format!(r#"{{"id":"{id}","app_id":"{APP}","host":"{host}","created_at_unix_ms":{AT}}}"#)
+}
+
+fn domains() -> String {
+    format!(
+        r#"{{"domains":[{},{}]}}"#,
+        domain(SHOP, "shop.example.com"),
+        domain(WILD, "*.example.com")
+    )
+}
+
+fn lines(seen: &[Seen]) -> Vec<String> {
+    seen.iter()
+        .map(|seen| {
+            let line = seen.head.lines().next().unwrap_or_default();
+            line.trim_end_matches(" http/1.1").to_owned()
+        })
+        .collect()
+}
+
+fn on_app(path: &str) -> String {
+    path.replace("{id}", APP)
+}
+
+// --- list ------------------------------------------------------------------
+
+#[test]
+fn domain_list_prints_a_table() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &domains())]);
+
+    let outcome = rakitra(&["domain", "list", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        format!(
+            "HOST              ID                                    ADDED (UTC)\n\
+             shop.example.com  {SHOP}  2026-12-17 10:46\n\
+             *.example.com     {WILD}  2026-12-17 10:46\n"
+        )
+    );
+    assert_eq!(
+        lines(&script.seen()),
+        [
+            "get /v1/apps?name=web".to_owned(),
+            on_app("get /v1/apps/{id}/domains")
+        ]
+    );
+}
+
+#[test]
+fn domain_list_with_json_prints_the_answer() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &domains())]);
+
+    let outcome = rakitra(
+        &["--json", "domain", "list", "web"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, format!("{}\n", domains()));
+    script.seen();
+}
+
+#[test]
+fn domain_list_cleans_what_the_server_sent() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        (
+            "200 OK",
+            &format!(r#"{{"domains":[{}]}}"#, domain(SHOP, r"a\u001b[2Jb")),
+        ),
+    ]);
+
+    let outcome = rakitra(&["domain", "list", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        outcome.stdout.contains("a\u{fffd}[2Jb"),
+        "{}",
+        outcome.stdout
+    );
+    assert!(!outcome.stdout.contains('\u{1b}'));
+    script.seen();
+}
+
+// --- add -------------------------------------------------------------------
+
+#[test]
+fn domain_add_sends_the_host_in_lowercase() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("201 Created", &domain(SHOP, "shop.example.com")),
+    ]);
+
+    let outcome = rakitra(
+        &["domain", "add", "web", "Shop.Example.COM"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "Added domain shop.example.com to app web.\n"
+    );
+    let seen = script.seen();
+    assert_eq!(lines(&seen)[1], on_app("post /v1/apps/{id}/domains"));
+    assert_eq!(seen[1].body, r#"{"host":"shop.example.com"}"#);
+}
+
+#[test]
+fn domain_add_takes_a_wildcard_and_prints_json() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("201 Created", &domain(WILD, "*.example.com")),
+    ]);
+
+    let outcome = rakitra(
+        &["--json", "domain", "add", "web", "*.example.com"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        format!("{}\n", domain(WILD, "*.example.com"))
+    );
+    assert_eq!(script.seen()[1].body, r#"{"host":"*.example.com"}"#);
+}
+
+#[test]
+fn domain_add_refuses_a_bad_host_without_asking_rakitrad() {
+    let (_dir, context) = nowhere();
+
+    for host in [
+        "exa mple.com",
+        "*.",
+        "*.*.example.com",
+        "bad-.example.com",
+        "ex\u{e4}mple.com",
+        "",
+    ] {
+        let outcome = rakitra(&["domain", "add", "web", host], &context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{host}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.starts_with("rakitra: HOST: "),
+            "{}",
+            outcome.stderr
+        );
+        assert!(!outcome.stderr.contains("connect"), "{}", outcome.stderr);
+    }
+}
+
+#[test]
+fn domain_add_of_a_host_already_taken_is_a_failure() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("409 Conflict", &error("conflict")),
+    ]);
+
+    let outcome = rakitra(
+        &["domain", "add", "web", "shop.example.com"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.stdout, "");
+    script.seen();
+}
+
+#[test]
+fn domain_add_answered_with_something_else_is_a_failure() {
+    let script = Script::new(&[("200 OK", &listings()), ("201 Created", "{}")]);
+
+    let outcome = rakitra(
+        &["domain", "add", "web", "shop.example.com"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.stdout, "");
+    script.seen();
+}
+
+// --- delete ----------------------------------------------------------------
+
+#[test]
+fn domain_delete_finds_the_domain_by_host_and_deletes_it() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &domains()),
+        ("204 No Content", ""),
+    ]);
+
+    let outcome = rakitra(
+        &["domain", "delete", "web", "*.EXAMPLE.com", "--yes"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Deleted domain *.example.com of app web.\n");
+    assert_eq!(
+        lines(&script.seen()),
+        [
+            "get /v1/apps?name=web".to_owned(),
+            on_app("get /v1/apps/{id}/domains"),
+            format!("delete /v1/domains/{WILD}"),
+        ]
+    );
+}
+
+#[test]
+fn domain_delete_asks_first() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &domains()),
+        ("204 No Content", ""),
+    ]);
+    let mut prompt = FakePrompt::lines(&["y"]);
+
+    let outcome = rakitra(
+        &["--json", "domain", "delete", "web", "shop.example.com"],
+        &script.context,
+        None,
+        Some(&mut prompt),
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "");
+    assert_eq!(
+        prompt.asked,
+        [(
+            "Delete domain shop.example.com of app web? [y/N] ".to_owned(),
+            false
+        )]
+    );
+    assert_eq!(
+        lines(&script.seen())[2],
+        format!("delete /v1/domains/{SHOP}")
+    );
+}
+
+#[test]
+fn domain_delete_keeps_the_domain_on_no() {
+    let (_dir, context) = nowhere();
+    let mut prompt = FakePrompt::lines(&["n"]);
+
+    let outcome = rakitra(
+        &["domain", "delete", "web", "shop.example.com"],
+        &context,
+        None,
+        Some(&mut prompt),
+    );
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.stderr, "rakitra: nothing was deleted\n");
+}
+
+#[test]
+fn domain_delete_of_a_host_the_app_lacks_is_not_found() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &domains())]);
+
+    let outcome = rakitra(
+        &["domain", "delete", "web", "example.com", "-y"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_NOT_FOUND);
+    assert_eq!(
+        outcome.stderr,
+        "rakitra: app web has no domain example.com; see them with: rakitra domain list web\n"
+    );
+    assert_eq!(lines(&script.seen()).len(), 2);
+}
+
+#[test]
+fn domain_delete_refuses_an_id_from_the_server_that_is_not_one() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        (
+            "200 OK",
+            &format!(
+                r#"{{"domains":[{}]}}"#,
+                domain("../../v1/apps", "shop.example.com")
+            ),
+        ),
+    ]);
+
+    let outcome = rakitra(
+        &["domain", "delete", "web", "shop.example.com", "-y"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(lines(&script.seen()).len(), 2);
+}
+
+#[test]
+fn domain_delete_refuses_a_bad_host_before_asking() {
+    let (_dir, context) = nowhere();
+    let mut prompt = FakePrompt::default();
+
+    let outcome = rakitra(
+        &["domain", "delete", "web", "not a host"],
+        &context,
+        None,
+        Some(&mut prompt),
+    );
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert_eq!(prompt.asked, NOT_ASKED);
+}
+
+// --- every command ---------------------------------------------------------
+
+const EVERY_COMMAND: [&[&str]; 3] = [
+    &["domain", "list", "web"],
+    &["domain", "add", "web", "shop.example.com"],
+    &["domain", "delete", "web", "shop.example.com", "--yes"],
+];
+
+#[test]
+fn every_domain_command_reports_an_app_that_is_not_there() {
+    for args in EVERY_COMMAND {
+        let script = Script::new(&[("200 OK", r#"{"apps":[]}"#)]);
+
+        let outcome = rakitra(args, &script.context, None, None);
+
+        assert_eq!(outcome.code, EXIT_NOT_FOUND, "{args:?}: {}", outcome.stderr);
+        script.seen();
+    }
+}
+
+#[test]
+fn every_domain_command_refuses_a_bad_app_name() {
+    let (_dir, context) = nowhere();
+    for args in EVERY_COMMAND {
+        let mut args = args.to_vec();
+        args[2] = "Web";
+
+        let outcome = rakitra(&args, &context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{args:?}: {}", outcome.stderr);
+        assert!(!outcome.stderr.contains("connect"), "{}", outcome.stderr);
+    }
+}

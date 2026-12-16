@@ -229,6 +229,141 @@ fn deploy_an_archive_that_cannot_be_used_sends_nothing() {
 }
 
 #[test]
+fn deploy_a_directory_streams_it_packed_as_rakitrad_unpacks_it() {
+    let queued = deployment(DEPLOYMENT, "upload", "queued", "null", "null");
+    let script = Script::new(&[("200 OK", &listings()), ("202 Accepted", &queued)]);
+    script.keep(TOKEN);
+    let site = script.dir.path().join("site");
+    std::fs::create_dir_all(site.join("public")).unwrap();
+    std::fs::write(site.join("public/index.html"), "<p>hi</p>").unwrap();
+    std::fs::create_dir_all(site.join(".git")).unwrap();
+    std::fs::write(site.join(".git/HEAD"), "ref").unwrap();
+
+    let outcome = rakitra(
+        &["deploy", "web", "--dir", site.to_str().unwrap()],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        format!("Deployment of app web is queued as deployment {DEPLOYMENT}.\n{FOLLOW}")
+    );
+    let seen = script.seen();
+    let head = &seen[1].head;
+    assert_eq!(
+        head.lines().next(),
+        Some(&*on_app("post /v1/apps/{id}/deployments http/1.1"))
+    );
+    assert!(
+        head.contains("content-type: application/gzip\r\n"),
+        "{head}"
+    );
+    assert!(head.contains("transfer-encoding: chunked\r\n"), "{head}");
+    assert!(!head.contains("content-length"), "{head}");
+    let dest = rakitra_testkit::private_dir().unwrap();
+    let options = rakitra_build::Extract {
+        max_bytes: 1 << 20,
+        max_entries: 10,
+        strip: 0,
+        symlinks: rakitra_build::Symlinks::Inside,
+    };
+    rakitra_build::extract_tar_gz(&seen[1].bytes[..], dest.path(), &options).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dest.path().join("public/index.html")).unwrap(),
+        "<p>hi</p>"
+    );
+    assert!(!dest.path().join(".git").exists());
+}
+
+#[test]
+fn deploy_a_directory_again_after_the_password_packs_it_again() {
+    let queued = deployment(DEPLOYMENT, "upload", "queued", "null", "null");
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("403 Forbidden", &error("reauth_required")),
+        ("200 OK", &good()),
+        ("200 OK", &listings()),
+        ("202 Accepted", &queued),
+    ]);
+    script.keep(OLD);
+    let site = script.dir.path().join("site");
+    std::fs::create_dir(&site).unwrap();
+    std::fs::write(site.join("app.js"), "console.log(1)").unwrap();
+    let mut prompt = FakePrompt::lines(&["pw"]);
+
+    let outcome = rakitra(
+        &["deploy", "web", "--dir", site.to_str().unwrap()],
+        &script.context,
+        None,
+        Some(&mut prompt),
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let seen = script.seen();
+    assert_eq!(seen.len(), 5);
+    assert_ne!(seen[1].bytes.len(), 0);
+    assert_eq!(seen[4].bytes, seen[1].bytes);
+}
+
+#[test]
+fn deploy_a_directory_that_cannot_be_packed_sends_nothing() {
+    let (dir, context) = nowhere();
+    let file = dir.path().join("app.tar.gz");
+    std::fs::write(&file, "").unwrap();
+    let with_fifo = dir.path().join("site");
+    std::fs::create_dir(&with_fifo).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(with_fifo.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+
+    for (path, said) in [
+        (&file, "rakitra: --dir: not a directory\n".to_owned()),
+        (
+            &with_fifo,
+            format!(
+                "rakitra: --dir: {}/pipe is a FIFO, which rakitrad does not take\n",
+                with_fifo.display()
+            ),
+        ),
+    ] {
+        let outcome = rakitra(
+            &["deploy", "web", "--dir", path.to_str().unwrap()],
+            &context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{}", outcome.stderr);
+        assert_eq!(outcome.stderr, said);
+    }
+}
+
+#[test]
+fn deploy_takes_an_archive_or_a_directory_not_both() {
+    let (dir, context) = nowhere();
+    let path = dir.path().to_str().unwrap();
+
+    let outcome = rakitra(
+        &["deploy", "web", "--archive", path, "--dir", path],
+        &context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_USAGE, "{}", outcome.stderr);
+    assert!(
+        outcome.stderr.contains("cannot be used with"),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
 fn deploy_an_archive_that_is_a_fifo_is_refused_without_waiting_for_a_writer() {
     let (dir, context) = nowhere();
     let fifo = dir.path().join("fifo.tar.gz");
