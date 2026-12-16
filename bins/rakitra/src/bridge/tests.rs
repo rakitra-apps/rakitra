@@ -28,6 +28,16 @@ fn socket(dir: &PrivateDir) -> std::path::PathBuf {
     dir.path().join("api.sock")
 }
 
+/// A reader that records how much each read asks for, then ends.
+struct Asks(Vec<usize>);
+
+impl Read for Asks {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.push(buffer.len());
+        Ok(0)
+    }
+}
+
 /// Every byte value, many times over: more than one read's worth.
 fn noise() -> Vec<u8> {
     (0..=u8::MAX).cycle().take(CHUNK * 5 + 7).collect()
@@ -43,8 +53,8 @@ fn bytes_go_both_ways_unchanged() {
     });
     let mut output = Vec::new();
     bridge(&socket(&dir), Cursor::new(noise()), &mut output).unwrap();
-    assert_eq!(server.join().unwrap(), noise());
     assert_eq!(output, noise());
+    assert_eq!(server.join().unwrap(), noise());
 }
 
 #[test]
@@ -58,8 +68,8 @@ fn the_end_of_stdin_ends_the_requests_but_not_the_answer() {
     });
     let mut output = Vec::new();
     bridge(&socket(&dir), Cursor::new(b"GET".to_vec()), &mut output).unwrap();
-    assert_eq!(server.join().unwrap(), b"GET");
     assert_eq!(output, b"answer");
+    assert_eq!(server.join().unwrap(), b"GET");
 }
 
 #[test]
@@ -72,8 +82,8 @@ fn empty_stdin_still_gets_the_answer() {
     });
     let mut output = Vec::new();
     bridge(&socket(&dir), io::empty(), &mut output).unwrap();
-    assert_eq!(server.join().unwrap(), b"");
     assert_eq!(output, b"bye");
+    assert_eq!(server.join().unwrap(), b"");
 }
 
 #[test]
@@ -88,8 +98,8 @@ fn rakitrad_closing_with_requests_unread_still_ends_cleanly() {
     });
     let mut output = Vec::new();
     bridge(&socket(&dir), Cursor::new(b"ab".to_vec()), &mut output).unwrap();
-    assert_eq!(server.join().unwrap(), *b"a");
     assert_eq!(output, b"HTTP/1.1 413");
+    assert_eq!(server.join().unwrap(), *b"a");
 }
 
 #[test]
@@ -99,8 +109,8 @@ fn rakitrad_closing_ends_the_bridge_while_stdin_stays_open() {
     let (input, _keep_open) = UnixStream::pair().unwrap();
     let mut output = Vec::new();
     bridge(&socket(&dir), input, &mut output).unwrap();
-    server.join().unwrap().unwrap();
     assert_eq!(output, b"closing");
+    server.join().unwrap().unwrap();
 }
 
 /// Sends a note each time it is flushed, with what it holds by then.
@@ -139,8 +149,8 @@ fn each_piece_of_an_answer_is_flushed_before_the_next_arrives() {
         notes,
     };
     bridge(&socket(&dir), input, &mut output).unwrap();
-    assert_eq!(server.join().unwrap(), b"event: log\n\n");
     assert_eq!(output.held, b"event: log\n\n: keep-alive\n");
+    assert_eq!(server.join().unwrap(), b"event: log\n\n");
 }
 
 #[test]
@@ -239,4 +249,13 @@ fn errors_name_their_cause_as_source() {
             .source()
             .is_some()
     );
+}
+
+#[test]
+fn each_read_from_rakitrad_asks_for_16_kib() {
+    // The bridge's one buffer: big enough for a log page, small for the
+    // 4 MiB bridge budget.
+    let mut asks = Asks(Vec::new());
+    pump(&mut asks, &mut Vec::new()).unwrap();
+    assert_eq!(asks.0, [16 * 1024]);
 }

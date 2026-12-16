@@ -249,6 +249,30 @@ fn bridge_without_a_socket_fails_on_stderr_and_writes_nothing_to_stdout() {
 }
 
 #[test]
+fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
+    // Not an HTTP answer: `version` would fail on it, the bridge does not
+    // read it.
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let socket = dir.path().join("api.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.write_all(b"not http").unwrap();
+    });
+    let context = Context {
+        socket,
+        config: None,
+    };
+
+    let outcome = rakitra(&["bridge"], &context);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "not http");
+    assert_eq!(outcome.stderr, "");
+    server.join().unwrap();
+}
+
+#[test]
 fn bridge_takes_no_socket_path() {
     let (_dir, context) = missing_socket();
 

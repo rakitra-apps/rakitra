@@ -350,3 +350,24 @@ fn bridge_that_never_echoes_is_not_ready() {
         result.stdout
     );
 }
+
+#[test]
+fn bridge_that_answers_the_probe_with_other_bytes_answers_none() {
+    // Five wrong bytes come back before the bridge connects; its own
+    // answers go nowhere, and fd 3 keeps the measured stdout open.
+    let result = measure(&[
+        "/bin/sh",
+        "-c",
+        r#"exec 3>&1; printf XXXXX; exec "$0" serve-rakitra "$1" >/dev/null"#,
+        TOOL,
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result
+            .stdout
+            .contains("the bridge answered none of the requests"),
+        "{}",
+        result.stdout
+    );
+}
