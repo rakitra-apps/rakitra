@@ -991,3 +991,73 @@ async fn an_upload_stops_writing_once_the_connection_is_gone() {
     assert_eq!(outcome.unwrap_err(), "rakitrad stopped reading the upload");
     drop(far);
 }
+
+fn chunks(sender: mpsc::Sender<io::Result<Bytes>>) -> Chunks {
+    Chunks {
+        sender,
+        buffer: Vec::new(),
+        written: 0,
+        max: 10,
+    }
+}
+
+#[test]
+fn an_upload_that_ends_well_keeps_nothing_and_sends_nothing() {
+    let (sender, mut chunks_sent) = mpsc::channel(1);
+    let failed = Mutex::new(None);
+
+    chunks(sender).end(Ok(()), &failed);
+
+    assert!(failed.lock().unwrap().is_none());
+    assert!(chunks_sent.try_recv().is_err());
+}
+
+#[test]
+fn an_upload_that_fails_keeps_why_and_fails_the_body() {
+    let (sender, mut chunks_sent) = mpsc::channel(1);
+    let failed = Mutex::new(None);
+
+    chunks(sender).end(
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "no")),
+        &failed,
+    );
+
+    let kept = failed.lock().unwrap().take().unwrap();
+    assert_eq!(kept.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(kept.to_string(), "no");
+    let sent = chunks_sent.try_recv().unwrap().unwrap_err();
+    assert_eq!(sent.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn an_upload_whose_body_was_dropped_keeps_nothing() {
+    let (sender, chunks_sent) = mpsc::channel(1);
+    drop(chunks_sent);
+    let failed = Mutex::new(None);
+
+    chunks(sender).end(
+        Err(io::Error::new(io::ErrorKind::BrokenPipe, Dropped)),
+        &failed,
+    );
+
+    assert!(failed.lock().unwrap().is_none());
+}
+
+#[test]
+fn a_poisoned_slot_still_keeps_why_an_upload_failed() {
+    let (sender, _chunks_sent) = mpsc::channel(1);
+    let failed = Mutex::new(None);
+    let _ = std::panic::catch_unwind(|| {
+        let _held = failed.lock().unwrap();
+        panic!("poison it");
+    });
+
+    chunks(sender).end(Err(io::Error::other("no")), &failed);
+
+    assert!(
+        failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    );
+}

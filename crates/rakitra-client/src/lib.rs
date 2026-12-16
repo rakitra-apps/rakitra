@@ -26,7 +26,7 @@ use std::fmt;
 use std::io;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -373,21 +373,8 @@ impl Client {
                 written: 0,
                 max: length.unwrap_or(cap),
             };
-            if let Err(error) = write(&mut out).and_then(|()| out.finish(length)) {
-                let kind = error.kind();
-                // A write that failed because the body was dropped says
-                // nothing the connection's own error does not.
-                let dropped = error
-                    .get_ref()
-                    .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Dropped>);
-                if !dropped && let Ok(mut slot) = slot.lock() {
-                    *slot = Some(error);
-                }
-                // The connection fails on it instead of ending the body.
-                let _ = out
-                    .sender
-                    .blocking_send(Err(io::Error::new(kind, "the upload stopped")));
-            }
+            let outcome = write(&mut out).and_then(|()| out.finish(length));
+            out.end(outcome, &slot);
         }));
         let outcome = tokio::time::timeout(UPLOAD_TIMEOUT, self.exchange(request))
             .await
@@ -546,6 +533,27 @@ impl Chunks {
         self.sender
             .blocking_send(Ok(Bytes::from(chunk)))
             .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, Dropped))
+    }
+
+    /// Ends the upload with `outcome`. A failure is kept in `failed` for
+    /// the caller, and fails the body, so the connection fails on it
+    /// instead of ending the body as if it were whole.
+    fn end(self, outcome: io::Result<()>, failed: &Mutex<Option<io::Error>>) {
+        let Err(error) = outcome else {
+            return;
+        };
+        let kind = error.kind();
+        // A write that failed because the body was dropped says nothing
+        // the connection's own error does not.
+        let dropped = error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Dropped>);
+        if !dropped {
+            *failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+        }
+        let _ = self
+            .sender
+            .blocking_send(Err(io::Error::new(kind, "the upload stopped")));
     }
 
     /// Queues the rest, after checking that `length` bytes were written
