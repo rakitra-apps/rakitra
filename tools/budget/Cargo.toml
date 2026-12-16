@@ -16,6 +16,7 @@ doctest = false
 
 [dependencies]
 clap.workspace = true
+rakitra.workspace = true
 rakitra-core.workspace = true
 rakitra-helper.workspace = true
 rakitra-ipc.workspace = true

@@ -460,3 +460,181 @@ fn http_status(stream: &mut UnixStream, path: &str) -> Option<u16> {
     let line = std::str::from_utf8(line).ok()?;
     line.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()
 }
+
+/// The path the bridge connects to, inside the namespace it runs in.
+const BRIDGE_SOCKET_DIR: &str = "/run/rakitra/rakitrad";
+
+/// Bytes sent through the bridge and echoed back, in pieces of
+/// [`BRIDGE_PIECE`]: enough to fill its buffers and the pipes many times.
+const BRIDGE_LOAD: usize = 32 * 1024 * 1024;
+
+/// One piece of the load: one write to the bridge's stdin.
+const BRIDGE_PIECE: usize = 64 * 1024;
+
+/// Runs `program args… bridge` in a user and mount namespace of its own
+/// (`unshare -Urm`), where [`BRIDGE_SOCKET_DIR`] is a private directory
+/// holding an echo socket, waits up to `patience` for it to connect, and
+/// measures it idle and while [`BRIDGE_LOAD`] bytes go through it. The
+/// bridge takes no socket path, so the namespace is how it finds the fake
+/// one; the binary measured is the one shipped.
+pub(crate) fn bridge(
+    program: &OsStr,
+    args: &[OsString],
+    socket_dir: Option<PathBuf>,
+    patience: Duration,
+) -> Result<Measurement, Fault> {
+    let size = fs::metadata(program)
+        .map_err(Fault::io(format!("reading {}", program.display())))?
+        .len();
+    let parent = private_parent()?;
+    let dir = socket_dir.unwrap_or_else(|| parent.path().join("rakitrad"));
+    fs::create_dir_all(&dir).map_err(Fault::io("creating the socket directory"))?;
+    let listener = std::os::unix::net::UnixListener::bind(dir.join("api.sock"))
+        .map_err(Fault::io("binding the echo socket"))?;
+    let me = std::env::current_exe().map_err(Fault::io("finding rakitra-budget itself"))?;
+    let mut child = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "--"])
+        .arg(me)
+        .arg(crate::ENTER_BRIDGE)
+        .arg(&dir)
+        .arg(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(Fault::io("starting unshare"))?;
+    let lines = forward(child.stderr.take());
+    let (input, output) = (child.stdin.take(), child.stdout.take());
+    let running = Running { child };
+
+    let (accepted, connection) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Nobody listens any more when the bridge never connected in time.
+        let _ = accepted.send(listener.accept().map(|(stream, _)| stream));
+    });
+    let Ok(accepted) = connection.recv_timeout(patience) else {
+        let log: String = lines.try_iter().map(|line| line + "\n").collect();
+        return Err(if log.is_empty() {
+            Fault::NotReady { after: patience }
+        } else {
+            Fault::ExitedEarly { log }
+        });
+    };
+    let stream = accepted.map_err(Fault::io("accepting the bridge"))?;
+    std::thread::spawn(move || {
+        // Echoes until the bridge shuts its side; it is measured, not this.
+        let _ = stream
+            .try_clone()
+            .and_then(|mut back| io::copy(&mut &stream, &mut back));
+    });
+
+    let idle_kib = memory(&running, "VmRSS")?;
+    let (echoed, peak_kib) = echo_load(&running, input, output, patience)?;
+    Ok(Measurement {
+        size_kib: size.div_ceil(1024),
+        idle_kib,
+        peak_kib,
+        load: Tally {
+            answered: echoed,
+            ..Tally::default()
+        },
+    })
+}
+
+/// Writes [`BRIDGE_LOAD`] bytes to `input` and reads them back from
+/// `output`, and returns how many pieces came back intact and the bridge's
+/// peak RSS. stdin stays open until the peak is read, so the bridge is
+/// still running then.
+fn echo_load(
+    bridge: &Running,
+    input: Option<impl Write + Send + 'static>,
+    output: Option<impl Read + Send + 'static>,
+    patience: Duration,
+) -> Result<(u64, u64), Fault> {
+    let piece: Vec<u8> = (0..=u8::MAX).cycle().take(BRIDGE_PIECE).collect();
+    let pieces = BRIDGE_LOAD.div_ceil(BRIDGE_PIECE);
+    let (Some(mut input), Some(mut output)) = (input, output) else {
+        return Err(Fault::NothingAnswered { who: "bridge" });
+    };
+    let sent = piece.clone();
+    let writer = std::thread::spawn(move || {
+        for _ in 0..pieces {
+            if input.write_all(&sent).is_err() {
+                break;
+            }
+        }
+        // Kept in `writer` until the peak is read: closing it ends the
+        // bridge.
+        input
+    });
+    let (done, result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut back = vec![0; BRIDGE_PIECE];
+        let mut intact = 0_u64;
+        for _ in 0..pieces {
+            if output.read_exact(&mut back).is_err() || back != piece {
+                break;
+            }
+            intact = intact.saturating_add(1);
+        }
+        let _ = done.send(intact);
+    });
+    let intact = result
+        .recv_timeout(patience.saturating_mul(10))
+        .map_err(|_| Fault::NotReady { after: patience })?;
+    if intact == 0 {
+        return Err(Fault::NothingAnswered { who: "bridge" });
+    }
+    let expected = u64::try_from(pieces).unwrap_or(u64::MAX);
+    if intact != expected {
+        return Err(Fault::WrongAnswer {
+            who: "bridge",
+            detail: format!("{intact} of {expected} pieces came back intact"),
+        });
+    }
+    let peak_kib = memory(bridge, "VmHWM")?;
+    drop(writer);
+    Ok((intact, peak_kib))
+}
+
+/// Inside the namespace `unshare -Urm` made: puts a fresh tmpfs on `/run`,
+/// binds `dir` at [`BRIDGE_SOCKET_DIR`], and becomes `program args… bridge`.
+/// Returns only when one of those steps fails.
+pub(crate) fn enter_bridge(dir: &OsStr, program: &OsStr, args: &[OsString]) -> Fault {
+    use std::os::unix::process::CommandExt;
+    let mount = |args: &[&OsStr], action: &str| -> Result<(), Fault> {
+        let status = Command::new("mount")
+            .args(args)
+            .status()
+            .map_err(Fault::io(format!("{action}: running mount")))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Fault::Io {
+                action: action.to_owned(),
+                source: io::Error::other(format!("mount ended with {status}")),
+            })
+        }
+    };
+    let steps = mount(
+        &["-t", "tmpfs", "tmpfs", "/run"].map(OsStr::new),
+        "mounting a tmpfs on /run",
+    )
+    .and_then(|()| {
+        fs::create_dir_all(BRIDGE_SOCKET_DIR)
+            .map_err(Fault::io(format!("creating {BRIDGE_SOCKET_DIR}")))
+    })
+    .and_then(|()| {
+        mount(
+            &[OsStr::new("--bind"), dir, OsStr::new(BRIDGE_SOCKET_DIR)],
+            "binding the socket directory",
+        )
+    });
+    match steps {
+        Err(fault) => fault,
+        Ok(()) => Fault::io(format!("running {}", program.display()))(
+            Command::new(program).args(args).arg("bridge").exec(),
+        ),
+    }
+}

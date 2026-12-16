@@ -5,8 +5,14 @@
 //! RSS once the process listens (idle), and the peak RSS after a burst of
 //! requests from many clients at once, including requests it must refuse.
 //!
-//! `rakitra-budget serve-helper <args>` and `serve-rakitrad <args>` run the
-//! binaries' own code. They exist so this crate's tests can measure real
+//! For `rakitra` it measures the binary's size and `rakitra bridge`: its RSS
+//! once it connected (idle), and its peak RSS after 32 MiB went through it
+//! and back. The bridge takes no socket path, so it runs in a user and
+//! mount namespace of its own (`unshare -Urm`, then the `enter-bridge`
+//! step), where its fixed path holds an echo socket.
+//!
+//! `rakitra-budget serve-helper <args>`, `serve-rakitrad <args>` and
+//! `serve-rakitra <args>` run the binaries' own code. They exist so this crate's tests can measure real
 //! processes; CI measures the release binaries themselves. `--socket-dir`
 //! lets the tests stand in for a socket, to check how a measurement fails.
 //!
@@ -39,6 +45,12 @@ const RAKITRAD_MAX_RSS_KIB: &str = "25600";
 /// from 6 MiB in step 3.5a, when uploads brought gzip and tar in).
 const RAKITRAD_MAX_SIZE_KIB: &str = "7168";
 
+/// `rakitra bridge`'s RSS budget in KiB, idle and under load: 4 MiB.
+const BRIDGE_MAX_RSS_KIB: &str = "4096";
+
+/// `rakitra`'s binary size budget in KiB: 6 MiB.
+const RAKITRA_MAX_SIZE_KIB: &str = "6144";
+
 /// How long the measured process may take to start or to answer.
 const DEFAULT_PATIENCE_MS: &str = "10000";
 
@@ -47,6 +59,13 @@ const SERVE_HELPER: &str = "serve-helper";
 
 /// The fixture subcommand that runs rakitrad's own code.
 const SERVE_RAKITRAD: &str = "serve-rakitrad";
+
+/// The fixture subcommand that runs rakitra's own code.
+const SERVE_RAKITRA: &str = "serve-rakitra";
+
+/// The step that runs inside the bridge's namespace: `enter-bridge <dir>
+/// <program> <args>…`.
+pub(crate) const ENTER_BRIDGE: &str = "enter-bridge";
 
 /// The limits one run is held to, in KiB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +79,7 @@ struct Budget {
 enum Target {
     Helper,
     Rakitrad,
+    Bridge,
 }
 
 impl Target {
@@ -67,6 +87,7 @@ impl Target {
         match self {
             Self::Helper => "rakitra-helper",
             Self::Rakitrad => "rakitrad",
+            Self::Bridge => "rakitra bridge",
         }
     }
 }
@@ -86,6 +107,12 @@ fn command() -> Command {
             "Measures rakitrad: binary size, idle RSS and peak RSS under load",
             RAKITRAD_MAX_RSS_KIB,
             RAKITRAD_MAX_SIZE_KIB,
+        ))
+        .subcommand(target(
+            "bridge",
+            "Measures rakitra: binary size, and the RSS of rakitra bridge idle and under load",
+            BRIDGE_MAX_RSS_KIB,
+            RAKITRA_MAX_SIZE_KIB,
         ))
 }
 
@@ -153,6 +180,20 @@ where
     if args.next_if(|first| first == SERVE_RAKITRAD).is_some() {
         return rakitrad::main_with_args(args);
     }
+    if args.next_if(|first| first == SERVE_RAKITRA).is_some() {
+        return rakitra::main_with_args(args);
+    }
+    if args.next_if(|first| first == ENTER_BRIDGE).is_some() {
+        let (dir, program) = (
+            args.next().unwrap_or_default(),
+            args.next().unwrap_or_default(),
+        );
+        let rest: Vec<OsString> = args.collect();
+        let fault = measure::enter_bridge(&dir, &program, &rest);
+        // stderr is the measurement's log: it reports this as the reason.
+        let _ = writeln!(std::io::stderr(), "{fault}");
+        return ExitCode::FAILURE;
+    }
 
     let matches = match command()
         .try_get_matches_from(std::iter::once(OsString::from("rakitra-budget")).chain(args))
@@ -172,10 +213,10 @@ where
     // clap guarantees a subcommand: it is required, and both are known.
     let none = ArgMatches::default();
     let (name, sub) = matches.subcommand().unwrap_or(("helper", &none));
-    let target = if name == "rakitrad" {
-        Target::Rakitrad
-    } else {
-        Target::Helper
+    let target = match name {
+        "rakitrad" => Target::Rakitrad,
+        "bridge" => Target::Bridge,
+        _ => Target::Helper,
     };
     let (budget, patience) = settings(sub);
     let program = sub
@@ -192,6 +233,7 @@ where
     let measured = match target {
         Target::Helper => measure::helper(&program, &extra, socket_dir, patience),
         Target::Rakitrad => measure::rakitrad(&program, &extra, socket_dir, patience),
+        Target::Bridge => measure::bridge(&program, &extra, socket_dir, patience),
     };
     match measured {
         Ok(measurement) => report(target, &measurement, budget, out),
@@ -243,12 +285,20 @@ fn report(
         format!("over budget: {}", over.join("; "))
     };
     let load = measurement.load;
+    let load = if target == Target::Bridge {
+        format!("{} pieces of 64 KiB echoed through it", load.answered)
+    } else {
+        format!(
+            "{} answered, {} refused with a reason, {} closed over the connection cap",
+            load.answered, load.rejected, load.refused
+        )
+    };
     let text = format!(
         "{:<20}used  budget (KiB)\n\
          \x20 binary size {:>8} {:>7}\n\
          \x20 idle RSS    {:>8} {:>7}\n\
          \x20 peak RSS    {:>8} {:>7}\n\
-         load: {} answered, {} refused with a reason, {} closed over the connection cap\n\
+         load: {load}\n\
          {verdict}\n",
         target.name(),
         measurement.size_kib,
@@ -257,9 +307,6 @@ fn report(
         budget.max_rss_kib,
         measurement.peak_kib,
         budget.max_rss_kib,
-        load.answered,
-        load.rejected,
-        load.refused,
     );
     // A report that cannot be written still ends in the right exit code.
     let _ = out.write_all(text.as_bytes());
