@@ -119,10 +119,12 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 - [ ] **4.1** Binary `rakitra`: struktur `rakitra <resource> <aksi>`, output tabel + `--json`, exit code sesuai [06-interfaces](../06-interfaces.md#cli), secret dari stdin/`--from-file`, prompt hanya di TTY ([ADR 0016](../adr/0016-cli.md)).
   - **4.1a**: 📝 ADR 0016: transport, bridge, file config, output, exit code, dan `GET /v1/apps`. (#84)
-  - **4.1b**: crate `rakitra-client` (klien API bertipe: satu koneksi HTTP/1.1, batas waktu 30 detik per request, jawaban paling besar 4 MiB) dan binary `rakitra` dengan perintah `version`: `--json` apa adanya, error sebagai `ErrorBody`, exit code, teks dari server dibersihkan dari karakter kontrol dan bidi. Prompt tanpa echo pindah ke 4.2a (dipakai pertama oleh `login`), formatter tabel ke 4.3a (dipakai pertama oleh daftar resource).
+  - **4.1b**: crate `rakitra-client` (klien API bertipe: satu koneksi HTTP/1.1, batas waktu 30 detik per request, jawaban paling besar 4 MiB) dan binary `rakitra` dengan perintah `version`: `--json` apa adanya, error sebagai `ErrorBody`, exit code, teks dari server dibersihkan dari karakter kontrol dan bidi. Prompt tanpa echo pindah ke 4.2a (dipakai pertama oleh `login`), formatter tabel ke 4.3a (dipakai pertama oleh daftar resource). (#85)
 - [ ] **4.2** Transport: socket lokal dan SSH tunnel (`ssh <host> rakitra bridge`, tanpa port forwarding TCP). Konfigurasi remote tersimpan dengan mode `0600`. Transport HTTPS ke panel public pindah ke 5.7 (keputusan owner 2026-12-16).
-  - **4.2a**: remote `local`, `login`/`logout` dengan prompt tanpa echo, `--no-input`, file config `0600`, endpoint `GET /v1/apps`.
+  - **4.2a**: remote `local`, `login`/`logout` dengan prompt tanpa echo, `--no-input`, file config `0600`, endpoint `GET /v1/apps`. (#86, #87)
   - **4.2b**: `rakitra bridge` dan remote `ssh://`.
+    - **4.2b-1**: `rakitra bridge` (thread `std`, tanpa runtime async) dan pengukuran ukuran binary `rakitra` serta RSS bridge di `just budget`. (#88)
+    - **4.2b-2**: remote `ssh://`, daftar remote di file config, `remote list|use|remove`, `login <alamat> [--as <nama>]`, fuzz target `cli_remote`.
 - [ ] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya.
   - **4.3a**: formatter tabel, `project`, `environment`, `app`, `env`, `git`.
   - **4.3b**: `deploy` (Git, `--archive`, `--dir`), `deployment`, `release`, `rollback`, `logs -f`, `domain`.

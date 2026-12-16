@@ -112,6 +112,8 @@ budget:
     cargo run --locked -p rakitra-budget -- helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper
     cargo build --locked --release -p rakitrad --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- rakitrad target/x86_64-unknown-linux-musl/release/rakitrad
+    cargo build --locked --release -p rakitra --target x86_64-unknown-linux-musl
+    cargo run --locked -p rakitra-budget -- bridge target/x86_64-unknown-linux-musl/release/rakitra
 
 # System tests (ADR 0006): boots `image`'s pinned cloud image in QEMU (1 vCPU,
 # 512 MiB, KVM) and runs the smoke scenario on the x86_64 release builds.
