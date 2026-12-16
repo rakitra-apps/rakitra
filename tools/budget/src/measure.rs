@@ -514,8 +514,7 @@ pub(crate) fn bridge(
 
     std::thread::spawn(move || {
         // Serves until the measurement ends; it is measured, not this.
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { return };
+        for stream in listener.incoming().flatten() {
             std::thread::spawn(move || {
                 let _ = echo_body(&stream);
             });
@@ -567,17 +566,13 @@ fn with_log(fault: Fault, lines: &Receiver<String>, patience: Duration) -> Fault
 fn echo_body(stream: &UnixStream) -> io::Result<u64> {
     let mut reader = BufReader::new(stream);
     let mut length = 0;
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line)? == 0 {
-            return Ok(0);
-        }
-        if line == "\r\n" {
-            break;
-        }
+    let mut line = String::new();
+    // Up to the empty line; a head that ends early has no body to echo.
+    while reader.read_line(&mut line).unwrap_or(0) > 2 {
         if let Some(value) = line.strip_prefix("content-length: ") {
-            length = value.trim_end().parse().map_err(io::Error::other)?;
+            length = value.trim_end().parse().unwrap_or(0);
         }
+        line.clear();
     }
     io::copy(&mut reader.take(length), &mut &*stream)
 }
