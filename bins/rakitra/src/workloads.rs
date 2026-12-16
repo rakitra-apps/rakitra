@@ -1,7 +1,7 @@
 //! `rakitra project`, `rakitra environment` and `rakitra app` ([ADR 0016]).
 //!
-//! Each names what it acts on; the ids the API needs are looked up on the
-//! same connection ([`crate::call`]). With `--json`, a list, `app show`
+//! Each names what it acts on; the ids the API needs are looked up first
+//! ([`crate::call`]). With `--json`, a list, `app show`
 //! and a create print rakitrad's answer as sent, and a delete prints
 //! nothing.
 //!
