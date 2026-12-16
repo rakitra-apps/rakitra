@@ -247,6 +247,45 @@ impl Client {
         json_document(answer)
     }
 
+    /// `POST path` without a body, with the answer kept as in
+    /// [`Client::get_raw`]: an action that needs nothing more than its
+    /// path, such as creating a webhook secret.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::get`].
+    pub async fn post_empty_raw(&mut self, path: &str) -> Result<Bytes, Error> {
+        let answer = self.send(Method::POST, path, None).await?;
+        json_document(answer)
+    }
+
+    /// `PUT path` with `body` as JSON, with the answer kept as in
+    /// [`Client::get_raw`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::post_raw`].
+    pub async fn put_raw<B: Serialize>(&mut self, path: &str, body: &B) -> Result<Bytes, Error> {
+        let body = serde_json::to_vec(body).map_err(Error::Encode)?;
+        let answer = self
+            .send(Method::PUT, path, Some(Bytes::from(body)))
+            .await?;
+        json_document(answer)
+    }
+
+    /// `PUT path` with `body` as JSON, for an answer without a body that
+    /// matters (`204`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::post_raw`].
+    pub async fn put<B: Serialize>(&mut self, path: &str, body: &B) -> Result<(), Error> {
+        let body = serde_json::to_vec(body).map_err(Error::Encode)?;
+        self.send(Method::PUT, path, Some(Bytes::from(body)))
+            .await
+            .map(drop)
+    }
+
     /// `DELETE path`, for an answer without a body that matters.
     ///
     /// # Errors

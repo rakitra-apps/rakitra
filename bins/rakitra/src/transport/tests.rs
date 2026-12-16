@@ -106,6 +106,7 @@ fn rakitra(args: &[&str], context: &Context, stdin: Option<&str>) -> Outcome {
         stdin: input.as_mut().map(|input| -> &mut dyn BufRead { input }),
         prompt: None,
         stdout: &mut stdout,
+        stdout_terminal: false,
         stderr: &mut stderr,
     };
     let code = run(args.iter().map(OsString::from), context, io);

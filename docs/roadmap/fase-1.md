@@ -127,8 +127,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - **4.2b-2**: remote `ssh://`, daftar remote di file config, `remote list|use|remove`, `login <alamat> [--as <nama>]`, fuzz target `cli_remote`. (#89)
 - [ ] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya.
   - **4.3a**: formatter tabel, `project`, `environment`, `app`, `env`, `git`.
-    - **4.3a-1**: formatter tabel, `project`, `environment`, `app` (list, show, create, delete), konfirmasi hapus, dan reauth (mode sudo) di CLI.
-    - **4.3a-2**: `env`, `git`, dan `app create --git/--branch`.
+    - **4.3a-1**: formatter tabel, `project`, `environment`, `app` (list, show, create, delete), konfirmasi hapus, dan reauth (mode sudo) di CLI. (#90)
+    - **4.3a-2**: `env`, `git`, dan `app create --git/--branch`. (#91)
   - **4.3b**: `deploy` (Git, `--archive`, `--dir`), `deployment`, `release`, `rollback`, `logs -f`, `domain`.
   - **4.3c**: jalur darurat root, `user`, `session`, `audit`.
 

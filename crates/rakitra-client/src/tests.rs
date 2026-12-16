@@ -184,6 +184,129 @@ async fn delete_sends_no_body_and_ignores_the_answer_body() {
 }
 
 #[tokio::test]
+async fn post_empty_raw_sends_no_body_and_keeps_the_answer() {
+    let (mut client, server) = serve_all(answer("201 Created", br#"{"s": 1}"#)).await;
+
+    let body = client
+        .post_empty_raw("/v1/apps/a/git/webhook")
+        .await
+        .unwrap();
+    drop(client);
+
+    assert_eq!(&body[..], br#"{"s": 1}"#);
+    let sent = server.await.unwrap();
+    let lower = sent.to_ascii_lowercase();
+    assert!(
+        lower.starts_with("post /v1/apps/a/git/webhook http/1.1\r\n"),
+        "{sent}"
+    );
+    assert!(!lower.contains("content-type"), "{sent}");
+    assert!(sent.ends_with("\r\n\r\n"), "{sent}");
+}
+
+#[tokio::test]
+async fn post_empty_raw_refuses_what_is_not_json_and_reports_errors() {
+    let (mut client, _server) = serve(answer("201 Created", b"")).await;
+    let not_json = client.post_empty_raw("/v1/x").await.unwrap_err();
+    let (mut client, _server) = serve(answer(
+        "404 Not Found",
+        br#"{"error":{"code":"not_found","message":"no"}}"#,
+    ))
+    .await;
+    let refused = client.post_empty_raw("/v1/x").await.unwrap_err();
+
+    assert!(matches!(not_json, Error::Decode(_)), "{not_json:?}");
+    assert!(
+        matches!(refused, Error::Api { status: 404, .. }),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn put_raw_sends_the_body_as_json_and_keeps_the_answer() {
+    let (mut client, server) = serve_all(answer("200 OK", br#"{"b": 2}"#)).await;
+
+    let body = client
+        .put_raw("/v1/apps/a/env/K", &serde_json::json!({"value": "v"}))
+        .await
+        .unwrap();
+    drop(client);
+
+    assert_eq!(&body[..], br#"{"b": 2}"#);
+    let sent = server.await.unwrap();
+    let lower = sent.to_ascii_lowercase();
+    assert!(
+        lower.starts_with("put /v1/apps/a/env/k http/1.1\r\n"),
+        "{sent}"
+    );
+    assert!(
+        lower.contains("\r\ncontent-type: application/json\r\n"),
+        "{sent}"
+    );
+    assert!(sent.ends_with("\r\n\r\n{\"value\":\"v\"}"), "{sent}");
+}
+
+#[tokio::test]
+async fn put_raw_refuses_an_unwritable_body_an_answer_that_is_not_json_and_errors() {
+    let (mut client, server) = serve(answer("200 OK", b"{")).await;
+    let unwritable = client.put_raw("/v1/x", &Unwritable).await.unwrap_err();
+    let not_json = client.put_raw("/v1/x", &1).await.unwrap_err();
+    drop(client);
+    let (mut client, _server) = serve(answer(
+        "422 Unprocessable Entity",
+        br#"{"error":{"code":"env_var_invalid","message":"no"}}"#,
+    ))
+    .await;
+    let refused = client.put_raw("/v1/x", &1).await.unwrap_err();
+
+    assert!(matches!(unwritable, Error::Encode(_)), "{unwritable:?}");
+    assert!(matches!(not_json, Error::Decode(_)), "{not_json:?}");
+    assert!(
+        matches!(refused, Error::Api { status: 422, .. }),
+        "{refused:?}"
+    );
+    // The unwritable body never went out: the first request is the second.
+    assert!(server.await.unwrap().starts_with("PUT /v1/x "));
+}
+
+#[tokio::test]
+async fn put_sends_the_body_and_ignores_the_answer_body() {
+    let (mut client, server) = serve_all(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()).await;
+
+    client
+        .put("/v1/apps/a/git/token", &serde_json::json!({"t": 1}))
+        .await
+        .unwrap();
+    drop(client);
+
+    let sent = server.await.unwrap();
+    assert!(
+        sent.starts_with("PUT /v1/apps/a/git/token HTTP/1.1\r\n"),
+        "{sent}"
+    );
+    assert!(sent.ends_with("\r\n\r\n{\"t\":1}"), "{sent}");
+}
+
+#[tokio::test]
+async fn put_refuses_an_unwritable_body_and_reports_errors() {
+    let (mut client, server) = serve(answer(
+        "409 Conflict",
+        br#"{"error":{"code":"git_source_changed","message":"no"}}"#,
+    ))
+    .await;
+    let unwritable = client.put("/v1/x", &Unwritable).await.unwrap_err();
+    let refused = client.put("/v1/x", &1).await.unwrap_err();
+    drop(client);
+
+    assert!(matches!(unwritable, Error::Encode(_)), "{unwritable:?}");
+    assert!(
+        matches!(refused, Error::Api { status: 409, .. }),
+        "{refused:?}"
+    );
+    assert!(server.await.unwrap().starts_with("PUT /v1/x "));
+}
+
+#[tokio::test]
 async fn delete_reports_an_error_answer() {
     let (mut client, _server) = serve(answer(
         "401 Unauthorized",

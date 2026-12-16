@@ -20,6 +20,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod app_config;
 mod bridge;
 mod call;
 pub mod config;
@@ -110,6 +111,9 @@ pub struct Io<'a> {
     pub prompt: Option<&'a mut dyn Prompt>,
     /// Where the output goes.
     pub stdout: &'a mut dyn Write,
+    /// Whether stdout is a terminal: a value asked for (`env get`) is
+    /// written exactly as kept only when it is not.
+    pub stdout_terminal: bool,
     /// Where errors go.
     pub stderr: &'a mut dyn Write,
 }
@@ -123,6 +127,7 @@ where
     let stdin = io::stdin();
     let ttys = Ttys {
         stdin: rustix::termios::isatty(&stdin),
+        stdout: rustix::termios::isatty(io::stdout()),
         stderr: rustix::termios::isatty(io::stderr()),
     };
     let mut terminal = Terminal::new(stdin.lock(), io::stdin(), io::stderr());
@@ -141,6 +146,7 @@ where
 #[derive(Clone, Copy, Debug)]
 struct Ttys {
     stdin: bool,
+    stdout: bool,
     stderr: bool,
 }
 
@@ -166,6 +172,7 @@ where
             stdin: None,
             prompt: ttys.stderr.then_some(prompt),
             stdout,
+            stdout_terminal: ttys.stdout,
             stderr,
         }
     } else {
@@ -173,6 +180,7 @@ where
             stdin: Some(terminal.input()),
             prompt: None,
             stdout,
+            stdout_terminal: ttys.stdout,
             stderr,
         }
     };
@@ -228,6 +236,8 @@ where
         Some(("project", sub)) => workloads::project(context, &options, sub, &mut io),
         Some(("environment", sub)) => workloads::environment(context, &options, sub, &mut io),
         Some(("app", sub)) => workloads::app(context, &options, sub, &mut io),
+        Some(("env", sub)) => app_config::env(context, &options, sub, &mut io),
+        Some(("git", sub)) => app_config::git(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
         _ => version(context, &options),
     };
@@ -322,6 +332,7 @@ fn command() -> Command {
                 ),
         )
         .subcommands(workloads::commands())
+        .subcommands(app_config::commands())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
             Command::new("bridge")

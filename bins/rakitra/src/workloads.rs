@@ -14,9 +14,10 @@ use rakitra_api::{
     PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, Projects,
 };
 use rakitra_client::Bytes;
-use rakitra_core::{AppName, CpuQuota, EnvironmentName, MemorySize, ProjectName};
+use rakitra_core::{AppName, CpuQuota, EnvironmentName, GitUrl, MemorySize, ProjectName};
 use serde::de::DeserializeOwned;
 
+use crate::app_config;
 use crate::call::{self, call, confirm, parse, path};
 use crate::session::Input;
 use crate::table::{Table, utc};
@@ -108,7 +109,14 @@ pub(crate) fn commands() -> [Command; 3] {
                             .long("cpu")
                             .value_name("PERCENT")
                             .help("Its CPU limit in percent of one core, such as 50% [default: none of its own]"),
-                    ),
+                    )
+                    .arg(
+                        Arg::new("git")
+                            .long("git")
+                            .value_name("URL")
+                            .help("The repository its deployments fetch [default: none, set it later with rakitra git set]"),
+                    )
+                    .arg(app_config::branch().requires("git")),
             )
             .subcommand(
                 Command::new("delete")
@@ -293,6 +301,13 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
         .get_one::<String>("cpu")
         .map(|text| parse::<CpuQuota>(text, "--cpu"))
         .transpose()?;
+    let git = matches
+        .get_one::<String>("git")
+        .map(|text| {
+            let url = parse::<GitUrl>(text, "--git")?;
+            Ok::<_, Failure>((url, app_config::branch_of(matches)?))
+        })
+        .transpose()?;
     let project: ProjectName = match matches.get_one::<String>("project") {
         Some(text) => parse(text, "--project")?,
         None => parse(&run.input().visible("Project: ", "--project")?, "project")?,
@@ -319,21 +334,43 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
             )
             .await
     })?;
+    let Some((url, branch)) = git else {
+        return Ok(run.done(&raw, || {
+            format!("Created app {name} in {project}/{environment}.\n")
+        }));
+    };
+    // A second request: the app exists now, whatever becomes of its source.
+    decode::<AppInfo>(&raw)
+        .and_then(|created| {
+            run.call(&async |client| {
+                app_config::set_source(client, &created.id, &url, &branch).await
+            })
+        })
+        .map_err(|failure| Failure {
+            message: format!(
+                "created app {name}, but its Git source was not set: {}; set it with: \
+                 rakitra git set {name} {url} --branch {branch}",
+                failure.message
+            ),
+            ..failure
+        })?;
     Ok(run.done(&raw, || {
-        format!("Created app {name} in {project}/{environment}.\n")
+        format!(
+            "Created app {name} in {project}/{environment}, deploying branch {branch} of {url}.\n"
+        )
     }))
 }
 
 /// One run of a resource command: its remote, options and terminal.
-struct Run<'r, 'a, 'io> {
+pub(crate) struct Run<'r, 'a, 'io> {
     context: &'r Context,
-    options: &'r Options,
-    io: &'a mut Io<'io>,
+    pub(crate) options: &'r Options,
+    pub(crate) io: &'a mut Io<'io>,
     target: crate::Target,
 }
 
 impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
-    fn new(
+    pub(crate) fn new(
         context: &'r Context,
         options: &'r Options,
         io: &'a mut Io<'io>,
@@ -347,14 +384,14 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
         })
     }
 
-    fn input(&mut self) -> Input<'_, 'io> {
+    pub(crate) fn input(&mut self) -> Input<'_, 'io> {
         Input {
             io: &mut *self.io,
             no_input: self.options.no_input,
         }
     }
 
-    fn call<T>(
+    pub(crate) fn call<T>(
         &mut self,
         send: &impl AsyncFn(&mut rakitra_client::Client) -> Result<T, rakitra_client::Error>,
     ) -> Result<T, Failure> {
@@ -365,13 +402,13 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
         call(self.context, &mut self.target, &mut input, send)
     }
 
-    fn confirm(&mut self, matches: &ArgMatches, question: &str) -> Result<(), Failure> {
+    pub(crate) fn confirm(&mut self, matches: &ArgMatches, question: &str) -> Result<(), Failure> {
         let yes = matches.get_flag("yes");
         confirm(&mut self.input(), yes, question)
     }
 
     /// A list: as sent with `--json`, else the table `show` makes of it.
-    fn list<T: DeserializeOwned>(
+    pub(crate) fn list<T: DeserializeOwned>(
         &self,
         raw: &Bytes,
         show: impl FnOnce(T) -> Table,
@@ -383,7 +420,7 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
     }
 
     /// What a create prints: the answer with `--json`, else `text`.
-    fn done(&self, raw: &[u8], text: impl FnOnce() -> String) -> Vec<u8> {
+    pub(crate) fn done(&self, raw: &[u8], text: impl FnOnce() -> String) -> Vec<u8> {
         if self.options.json {
             json_line(raw)
         } else {
@@ -392,7 +429,7 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
     }
 
     /// What a delete prints: nothing with `--json`.
-    fn deleted(&self, what: &str) -> Vec<u8> {
+    pub(crate) fn deleted(&self, what: &str) -> Vec<u8> {
         if self.options.json {
             Vec::new()
         } else {
@@ -402,12 +439,12 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
 }
 
 /// The value of the required argument `id`.
-fn text<'m>(matches: &'m ArgMatches, id: &str) -> &'m str {
+pub(crate) fn text<'m>(matches: &'m ArgMatches, id: &str) -> &'m str {
     matches.get_one::<String>(id).map_or("", String::as_str)
 }
 
 /// `raw` as a `T`.
-fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Failure> {
+pub(crate) fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Failure> {
     serde_json::from_slice(raw)
         .map_err(|error| Failure::from(&rakitra_client::Error::Decode(error)))
 }
