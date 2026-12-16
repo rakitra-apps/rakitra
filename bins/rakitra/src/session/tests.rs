@@ -6,13 +6,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use rakitra_testkit::PrivateDir;
 use secrecy::SecretString;
 
 use super::*;
 use crate::prompt::Prompt;
-use crate::{EXIT_OK, run};
+use crate::{EXIT_OK, EXIT_USAGE, run};
 
 const TOKEN: &str = "rks1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// What a prompt that was never used asked.
@@ -104,6 +105,8 @@ impl Script {
             context: Context {
                 socket,
                 config: Some(config),
+                ssh: crate::Ssh::default(),
+                config_wait: crate::CONFIG_WAIT,
             },
             dir,
             thread,
@@ -202,6 +205,8 @@ fn nowhere() -> (PrivateDir, Context) {
     let context = Context {
         socket: dir.path().join("absent.sock"),
         config: Some(dir.path().join("rakitra").join("config.json")),
+        ssh: crate::Ssh::default(),
+        config_wait: crate::CONFIG_WAIT,
     };
     (dir, context)
 }
@@ -693,21 +698,30 @@ fn without_a_config_path_nothing_is_asked() {
 }
 
 #[test]
-fn a_remote_other_than_local_is_a_usage_error() {
+fn a_remote_that_is_not_listed_is_a_usage_error() {
     let (_dir, context) = nowhere();
     for args in [
         &["--remote", "prod", "login"][..],
         &["logout", "--remote", "prod"][..],
-        &["--remote", "Local", "version"][..],
+        &["--remote", "prod", "version"][..],
     ] {
         let outcome = rakitra(args, &context, Some("pw\n"), None);
 
         assert_eq!(outcome.code, EXIT_USAGE, "{args:?}");
         assert_eq!(
             outcome.stderr,
-            "rakitra: --remote: there is no such remote; only `local` is known\n"
+            "rakitra: --remote: there is no remote `prod`; see them with: rakitra remote list\n"
         );
     }
+    let outcome = rakitra(&["--remote", "Local", "version"], &context, None, None);
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: --remote: a remote name has"),
+        "{}",
+        outcome.stderr
+    );
     let outcome = rakitra(&["--remote", "local", "logout"], &context, None, None);
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
 }
@@ -909,4 +923,408 @@ fn a_terminal_without_stderr_cannot_ask_for_a_password() {
         outcome.stderr,
         "rakitra: the password cannot be asked without a terminal on stderr; pipe it to stdin\n"
     );
+}
+
+/// An `ssh` that reads the head of a request and answers `reply` (a
+/// status line), or does `script` instead.
+fn fake_ssh(script: &str) -> crate::Ssh {
+    crate::Ssh {
+        program: OsString::from("/bin/sh"),
+        args: vec![OsString::from("-c"), OsString::from(script)],
+        grace: std::time::Duration::from_secs(30),
+        batch: false,
+    }
+}
+
+fn answering(status: &str, body: &str) -> crate::Ssh {
+    fake_ssh(&format!(
+        "while IFS= read -r l; do [ ${{#l}} -le 1 ] && break; done; \
+         printf 'HTTP/1.1 {status}\\r\\ncontent-type: application/json\\r\\ncontent-length: {}\\r\\n\\r\\n%s' '{body}'; \
+         exec cat >/dev/null",
+        body.len()
+    ))
+}
+
+/// Writes a config with `prod` (signed in) and `staging`, `prod` the
+/// default.
+fn two_remotes(context: &Context) {
+    let mut config = Config::default();
+    for (name, address) in [
+        ("prod", "ssh://prod.example"),
+        ("staging", "ssh://ana@staging.example:2222"),
+    ] {
+        let Ok(crate::remote::Address::Ssh(ssh)) = address.parse() else {
+            panic!("{address}");
+        };
+        config.add(name.parse().unwrap(), ssh);
+    }
+    config.set_token(
+        "prod",
+        Some(SessionToken::new(SecretString::from(TOKEN)).unwrap()),
+    );
+    config.set_current("prod".parse().unwrap());
+    config::save(context.config.as_deref().unwrap(), &config).unwrap();
+}
+
+fn load_config(context: &Context) -> Config {
+    config::load(context.config.as_deref().unwrap()).unwrap()
+}
+
+#[test]
+fn remote_list_shows_local_first_and_marks_the_default() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+
+    let outcome = rakitra(&["remote", "list"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "  NAME     ADDRESS                         SIGNED IN\n\
+         \x20 local    local                           no\n\
+         * prod     ssh://prod.example              yes\n\
+         \x20 staging  ssh://ana@staging.example:2222  no\n"
+    );
+}
+
+#[test]
+fn remote_list_with_json_names_the_default() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+
+    let outcome = rakitra(&["--json", "remote", "list"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        concat!(
+            r#"{"current":"prod","remotes":["#,
+            r#"{"name":"local","address":"local","signed_in":false},"#,
+            r#"{"name":"prod","address":"ssh://prod.example","signed_in":true},"#,
+            r#"{"name":"staging","address":"ssh://ana@staging.example:2222","signed_in":false}]}"#,
+            "\n"
+        )
+    );
+}
+
+#[test]
+fn remote_list_without_a_config_is_local_alone() {
+    let (_dir, context) = nowhere();
+    let homeless = Context {
+        config: None,
+        ..context.clone()
+    };
+
+    for context in [&context, &homeless] {
+        let outcome = rakitra(&["remote", "list"], context, None, None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert_eq!(
+            outcome.stdout,
+            "  NAME   ADDRESS  SIGNED IN\n* local  local    no\n"
+        );
+    }
+}
+
+#[test]
+fn remote_use_makes_a_remote_the_default() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+
+    let outcome = rakitra(&["remote", "use", "staging"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "The default remote is now staging.\n");
+    assert_eq!(load_config(&context).current().as_str(), "staging");
+
+    let outcome = rakitra(&["--json", "remote", "use", "local"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "");
+    assert!(load_config(&context).current().is_local());
+}
+
+#[test]
+fn remote_use_of_a_remote_that_is_not_listed_is_a_usage_error() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+
+    for (name, message) in [
+        (
+            "dev",
+            "rakitra: there is no remote `dev`; see them with: rakitra remote list\n",
+        ),
+        ("-x", ""),
+        ("Prod", "rakitra: a remote name has"),
+    ] {
+        let outcome = rakitra(&["remote", "use", "--", name], &context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{name}");
+        assert!(outcome.stderr.starts_with(message), "{}", outcome.stderr);
+        assert_eq!(load_config(&context).current().as_str(), "prod");
+    }
+}
+
+#[test]
+fn remote_remove_ends_the_session_then_forgets_the_remote() {
+    let (_dir, mut context) = nowhere();
+    two_remotes(&context);
+    context.ssh = answering("204 No Content", "");
+
+    let outcome = rakitra(&["remote", "remove", "prod"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Removed prod.\n");
+    let config = load_config(&context);
+    assert!(config.remote("prod").is_none());
+    assert!(config.current().is_local());
+    assert!(config.remote("staging").is_some());
+}
+
+#[test]
+fn remote_remove_of_a_remote_without_a_session_reaches_nothing() {
+    let (_dir, mut context) = nowhere();
+    two_remotes(&context);
+    context.ssh = fake_ssh("exit 255");
+
+    let outcome = rakitra(
+        &["--json", "remote", "remove", "staging"],
+        &context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "");
+    assert!(load_config(&context).remote("staging").is_none());
+}
+
+#[test]
+fn remote_remove_of_a_session_that_had_ended_is_no_failure() {
+    let (_dir, mut context) = nowhere();
+    two_remotes(&context);
+    context.ssh = answering("401 Unauthorized", &error("unauthenticated"));
+
+    let outcome = rakitra(&["remote", "remove", "prod"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(load_config(&context).remote("prod").is_none());
+}
+
+#[test]
+fn remote_remove_forgets_the_remote_even_when_its_session_was_not_ended() {
+    let (_dir, mut context) = nowhere();
+    two_remotes(&context);
+    context.ssh = fake_ssh("exit 255");
+
+    let outcome = rakitra(&["remote", "remove", "prod"], &context, None, None);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.stdout, "");
+    assert!(
+        outcome.stderr.starts_with(
+            "rakitra: removed prod here, but rakitrad did not end its session, which may still be alive: ssh failed (exit status: 255)"
+        ),
+        "{}",
+        outcome.stderr
+    );
+    assert!(load_config(&context).remote("prod").is_none());
+}
+
+#[test]
+fn remote_remove_keeps_local_and_what_is_not_listed() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+
+    for (name, message) in [
+        (
+            "local",
+            "rakitra: `local` cannot be removed; sign out of it with: rakitra logout --remote local\n",
+        ),
+        (
+            "dev",
+            "rakitra: there is no remote `dev`; see them with: rakitra remote list\n",
+        ),
+    ] {
+        let outcome = rakitra(&["remote", "remove", name], &context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{name}");
+        assert_eq!(outcome.stderr, message);
+    }
+    assert_eq!(load_config(&context).remotes().len(), 3);
+}
+
+#[test]
+fn remote_use_and_remove_need_a_place_for_the_config() {
+    let (_dir, context) = nowhere();
+    let homeless = Context {
+        config: None,
+        ..context
+    };
+
+    for args in [["remote", "use", "local"], ["remote", "remove", "prod"]] {
+        let outcome = rakitra(&args, &homeless, None, None);
+
+        assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}");
+        assert!(
+            outcome.stderr.starts_with("rakitra: "),
+            "{}",
+            outcome.stderr
+        );
+    }
+}
+
+#[test]
+fn login_at_an_address_that_cannot_be_a_remote_is_a_usage_error() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+
+    for (args, message) in [
+        (
+            &["--remote", "prod", "login", "ssh://prod.example"][..],
+            "rakitra: give an address or --remote, not both\n",
+        ),
+        (
+            &["login", "local", "--as", "home"][..],
+            "rakitra: --as names an ssh:// remote; `local` keeps its name\n",
+        ),
+        (
+            &["login", "ssh://10.0.0.1"][..],
+            "rakitra: this address needs a name for the remote: add --as <name>\n",
+        ),
+        (
+            &["login", "ssh://prod.example", "--as", "local"][..],
+            "rakitra: `local` is this machine's socket; give the remote another name with --as\n",
+        ),
+        (
+            &["login", "ssh://prod.example", "--as", "Prod"][..],
+            "rakitra: --as: a remote name has",
+        ),
+        (
+            &["login", "ssh://other.example", "--as", "prod"][..],
+            "rakitra: the remote `prod` is at ssh://prod.example; remove it first with `rakitra remote remove prod`, or give this one another name with --as\n",
+        ),
+        (&["login", "https://prod.example"][..], "rakitra: "),
+        (&["login", "--as", "prod"][..], ""),
+    ] {
+        let outcome = rakitra(args, &context, Some("pw\n"), None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{args:?}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.starts_with(message),
+            "{args:?}: {}",
+            outcome.stderr
+        );
+    }
+    assert_eq!(load_config(&context).remotes().len(), 3);
+}
+
+#[test]
+fn login_at_local_signs_in_to_the_socket() {
+    let script = Script::new(&[("200 OK", &good())]);
+
+    let outcome = rakitra(
+        &["login", "local", "--username", "ana"],
+        &script.context,
+        Some("pw\n"),
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Signed in to local as ana.\n");
+    assert_eq!(script.kept().as_deref(), Some(TOKEN));
+}
+
+#[test]
+fn login_again_at_the_same_address_replaces_the_token() {
+    let (_dir, mut context) = nowhere();
+    two_remotes(&context);
+    context.ssh = answering("200 OK", &good());
+
+    let outcome = rakitra(
+        &[
+            "login",
+            "ssh://prod.example",
+            "--as",
+            "prod",
+            "--username",
+            "ana",
+        ],
+        &context,
+        Some("pw\n"),
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Signed in to prod as ana.\n");
+    let config = load_config(&context);
+    assert_eq!(config.remotes().len(), 3);
+    assert!(config.token("prod").is_some());
+}
+
+#[test]
+fn version_at_local_does_not_need_the_config() {
+    let (_dir, context) = nowhere();
+    let path = context.config.as_deref().unwrap();
+    config::save(path, &Config::default()).unwrap();
+    fs::write(path, "not a config").unwrap();
+
+    let local = rakitra(&["--remote", "local", "version"], &context, None, None);
+    let default = rakitra(&["version"], &context, None, None);
+
+    assert_eq!(local.code, EXIT_FAILURE);
+    assert!(
+        local.stderr.starts_with("rakitra: cannot connect"),
+        "{}",
+        local.stderr
+    );
+    assert_eq!(default.code, EXIT_FAILURE);
+    assert!(
+        default.stderr.contains("it is not a config"),
+        "{}",
+        default.stderr
+    );
+}
+
+#[test]
+fn a_run_that_changes_the_config_gives_up_on_another() {
+    let (_dir, mut context) = nowhere();
+    two_remotes(&context);
+    context.ssh = fake_ssh("exit 255");
+    context.config_wait = Duration::ZERO;
+    let path = context.config.clone().unwrap();
+    let held = config::lock(&path, Duration::ZERO, true).unwrap().unwrap();
+
+    for args in [
+        &["login", "--username", "ana"][..],
+        &["logout"][..],
+        &["remote", "use", "local"][..],
+        &["remote", "remove", "staging"][..],
+    ] {
+        let outcome = rakitra(args, &context, Some("pw\n"), None);
+
+        assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}");
+        assert_eq!(
+            outcome.stderr,
+            format!(
+                "rakitra: another rakitra is changing {}; try again when it is done\n",
+                path.display()
+            ),
+            "{args:?}"
+        );
+    }
+    let outcome = rakitra(&["--json", "logout"], &context, None, None);
+    assert!(
+        outcome
+            .stderr
+            .starts_with(r#"{"error":{"code":"config_busy","#),
+        "{}",
+        outcome.stderr
+    );
+    assert_eq!(load_config(&context).remotes().len(), 3);
+
+    drop(held);
+    context.config_wait = crate::CONFIG_WAIT;
+    let outcome = rakitra(&["remote", "use", "local"], &context, None, None);
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
 }

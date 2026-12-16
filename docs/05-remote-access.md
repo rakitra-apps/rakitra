@@ -5,7 +5,7 @@ Tiga cara, dengan identitas & RBAC yang sama:
 | Mode | Cara kerja | Port publik yang dibutuhkan |
 |---|---|---|
 | **HTTPS** | CLI/TUI/Web bicara ke API lewat domain panel. CLI login via OAuth device flow (buka browser → SSO/passkey → token terikat device) | TCP 443 |
-| **SSH tunnel** | `rakitra remote add prod --ssh user@host`. CLI membuka SSH (key-based) dan meneruskan ke `api.sock`. API tidak perlu diekspos sama sekali | SSH (bisa via WG) |
+| **SSH tunnel** | `rakitra login ssh://user@host --as prod`. CLI membuka SSH (key-based) dan meneruskan ke `api.sock`. API tidak perlu diekspos sama sekali | SSH (bisa via WG) |
 | **WireGuard** | `rakitra-vpn up` → login di browser (SSO/passkey/MFA) → server membuat peer **ephemeral** (TTL mis. 12 jam) → panel & SSH bisa diakses lewat IP privat | UDP 443 |
 
 Mode HTTPS hanya tersedia bila panel dalam mode **public**. Di mode **private**, CLI memakai SSH tunnel atau WireGuard ([04-security](04-security.md#mode-panel-public--private)).
