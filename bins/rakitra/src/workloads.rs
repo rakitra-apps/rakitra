@@ -1,0 +1,417 @@
+//! `rakitra project`, `rakitra environment` and `rakitra app` ([ADR 0016]).
+//!
+//! Each names what it acts on; the ids the API needs are looked up on the
+//! same connection ([`crate::call`]). With `--json`, a list, `app show`
+//! and a create print rakitrad's answer as sent, and a delete prints
+//! nothing.
+//!
+//! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#struktur-perintah
+
+use clap::{Arg, ArgAction, ArgMatches, Command};
+use rakitra_api::{
+    APP_PATH, APPS_PATH, AppInfo, AppListings, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
+    Environments, NewAppRequest, NewEnvironmentRequest, NewProjectRequest,
+    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, Projects,
+};
+use rakitra_client::Bytes;
+use rakitra_core::{AppName, CpuQuota, EnvironmentName, MemorySize, ProjectName};
+use serde::de::DeserializeOwned;
+
+use crate::call::{self, call, confirm, parse, path};
+use crate::session::Input;
+use crate::table::{Table, utc};
+use crate::{Context, Failure, Io, Options, json_line};
+
+/// The subcommands of `rakitra project`, `environment` and `app`.
+pub(crate) fn commands() -> [Command; 3] {
+    let yes = || {
+        Arg::new("yes")
+            .long("yes")
+            .short('y')
+            .action(ArgAction::SetTrue)
+            .help("Delete without asking")
+    };
+    let project = || Arg::new("project").value_name("PROJECT").required(true);
+    let name = |what: &'static str| Arg::new("name").value_name(what).required(true);
+    [
+        Command::new("project")
+            .about("List, create and delete projects")
+            .subcommand_required(true)
+            .subcommand(Command::new("list").about("List the projects"))
+            .subcommand(
+                Command::new("create")
+                    .about("Create a project")
+                    .arg(name("NAME")),
+            )
+            .subcommand(
+                Command::new("delete")
+                    .about("Delete an empty project (asks for the password again)")
+                    .arg(name("NAME"))
+                    .arg(yes()),
+            ),
+        Command::new("environment")
+            .about("List, create and delete the environments of a project")
+            .subcommand_required(true)
+            .subcommand(
+                Command::new("list")
+                    .about("List the environments of a project")
+                    .arg(project()),
+            )
+            .subcommand(
+                Command::new("create")
+                    .about("Create an environment in a project")
+                    .arg(project())
+                    .arg(name("NAME")),
+            )
+            .subcommand(
+                Command::new("delete")
+                    .about("Delete an empty environment")
+                    .arg(project())
+                    .arg(name("NAME"))
+                    .arg(yes()),
+            ),
+        Command::new("app")
+            .about("List, show, create and delete apps")
+            .subcommand_required(true)
+            .subcommand(Command::new("list").about("List every app"))
+            .subcommand(
+                Command::new("show")
+                    .about("Show an app")
+                    .arg(name("APP")),
+            )
+            .subcommand(
+                Command::new("create")
+                    .about("Create an app in an environment")
+                    .arg(name("NAME"))
+                    .arg(
+                        Arg::new("project")
+                            .long("project")
+                            .short('p')
+                            .value_name("PROJECT")
+                            .help("Its project [default: asked]"),
+                    )
+                    .arg(
+                        Arg::new("environment")
+                            .long("environment")
+                            .short('e')
+                            .value_name("ENVIRONMENT")
+                            .help("Its environment in the project [default: asked]"),
+                    )
+                    .arg(
+                        Arg::new("memory")
+                            .long("memory")
+                            .value_name("SIZE")
+                            .help("Its memory limit, such as 512M [default: none of its own]"),
+                    )
+                    .arg(
+                        Arg::new("cpu")
+                            .long("cpu")
+                            .value_name("PERCENT")
+                            .help("Its CPU limit in percent of one core, such as 50% [default: none of its own]"),
+                    ),
+            )
+            .subcommand(
+                Command::new("delete")
+                    .about("Delete an app and stop it")
+                    .arg(name("APP"))
+                    .arg(yes()),
+            ),
+    ]
+}
+
+/// `rakitra project ...`.
+pub(crate) fn project(
+    context: &Context,
+    options: &Options,
+    matches: &ArgMatches,
+    io: &mut Io<'_>,
+) -> Result<Vec<u8>, Failure> {
+    let mut run = Run::new(context, options, io)?;
+    match matches.subcommand() {
+        Some(("create", sub)) => {
+            let name: ProjectName = parse(text(sub, "name"), "NAME")?;
+            let raw = run.call(&async |client| {
+                client
+                    .post_raw(
+                        PROJECTS_PATH,
+                        &NewProjectRequest {
+                            name: name.to_string(),
+                        },
+                    )
+                    .await
+            })?;
+            Ok(run.done(&raw, || format!("Created project {name}.\n")))
+        }
+        Some(("delete", sub)) => {
+            let name: ProjectName = parse(text(sub, "name"), "NAME")?;
+            run.confirm(sub, &format!("Delete project {name}?"))?;
+            run.call(&async |client| {
+                let found = call::project(client, &name).await?;
+                client.delete(&path(PROJECT_PATH, &found.id)?).await
+            })?;
+            Ok(run.deleted(&format!("project {name}")))
+        }
+        _ => {
+            let raw = run.call(&async |client| client.get_raw(PROJECTS_PATH).await)?;
+            run.list(&raw, |projects: Projects| {
+                let mut table = Table::new(&["NAME", "CREATED (UTC)"]);
+                for project in projects.projects {
+                    table.row([project.name, utc(project.created_at_unix_ms)]);
+                }
+                table
+            })
+        }
+    }
+}
+
+/// `rakitra environment ...`.
+pub(crate) fn environment(
+    context: &Context,
+    options: &Options,
+    matches: &ArgMatches,
+    io: &mut Io<'_>,
+) -> Result<Vec<u8>, Failure> {
+    let mut run = Run::new(context, options, io)?;
+    // clap requires a subcommand.
+    let (action, sub) = matches.subcommand().unwrap_or(("list", matches));
+    let project: ProjectName = parse(text(sub, "project"), "PROJECT")?;
+    match action {
+        "create" => {
+            let name: EnvironmentName = parse(text(sub, "name"), "NAME")?;
+            let raw = run.call(&async |client| {
+                let found = call::project(client, &project).await?;
+                client
+                    .post_raw(
+                        &path(PROJECT_ENVIRONMENTS_PATH, &found.id)?,
+                        &NewEnvironmentRequest {
+                            name: name.to_string(),
+                        },
+                    )
+                    .await
+            })?;
+            Ok(run.done(&raw, || {
+                format!("Created environment {name} in project {project}.\n")
+            }))
+        }
+        "delete" => {
+            let name: EnvironmentName = parse(text(sub, "name"), "NAME")?;
+            run.confirm(
+                sub,
+                &format!("Delete environment {name} of project {project}?"),
+            )?;
+            run.call(&async |client| {
+                let found = call::project(client, &project).await?;
+                let environment = call::environment(client, &found, &name).await?;
+                client
+                    .delete(&path(ENVIRONMENT_PATH, &environment.id)?)
+                    .await
+            })?;
+            Ok(run.deleted(&format!("environment {name} of project {project}")))
+        }
+        _ => {
+            let raw = run.call(&async |client| {
+                let found = call::project(client, &project).await?;
+                client
+                    .get_raw(&path(PROJECT_ENVIRONMENTS_PATH, &found.id)?)
+                    .await
+            })?;
+            run.list(&raw, |environments: Environments| {
+                let mut table = Table::new(&["NAME", "CREATED (UTC)"]);
+                for environment in environments.environments {
+                    table.row([environment.name, utc(environment.created_at_unix_ms)]);
+                }
+                table
+            })
+        }
+    }
+}
+
+/// `rakitra app ...`.
+pub(crate) fn app(
+    context: &Context,
+    options: &Options,
+    matches: &ArgMatches,
+    io: &mut Io<'_>,
+) -> Result<Vec<u8>, Failure> {
+    let mut run = Run::new(context, options, io)?;
+    match matches.subcommand() {
+        Some(("show", sub)) => {
+            let name: AppName = parse(text(sub, "name"), "APP")?;
+            let (listing, raw) = run.call(&async |client| {
+                let listing = call::app(client, &name).await?;
+                let raw = client.get_raw(&path(APP_PATH, &listing.id)?).await?;
+                Ok((listing, raw))
+            })?;
+            if run.options.json {
+                return Ok(json_line(&raw));
+            }
+            let app: AppInfo = decode(&raw)?;
+            let limit = |value: Option<String>| value.unwrap_or_else(|| "none".to_owned());
+            let mut table = Table::new(&["name", &app.name]);
+            table.row(["project", &listing.project_name]);
+            table.row(["environment", &listing.environment_name]);
+            table.row(["memory".to_owned(), limit(app.memory)]);
+            table.row(["cpu".to_owned(), limit(app.cpu)]);
+            table.row(["created (UTC)".to_owned(), utc(app.created_at_unix_ms)]);
+            table.row(["id", &app.id]);
+            Ok(table.render().into_bytes())
+        }
+        Some(("create", sub)) => app_create(&mut run, sub),
+        Some(("delete", sub)) => {
+            let name: AppName = parse(text(sub, "name"), "APP")?;
+            run.confirm(
+                sub,
+                &format!("Delete app {name}, its releases and its data?"),
+            )?;
+            run.call(&async |client| {
+                let found = call::app(client, &name).await?;
+                client.delete(&path(APP_PATH, &found.id)?).await
+            })?;
+            Ok(run.deleted(&format!("app {name}")))
+        }
+        _ => {
+            let raw = run.call(&async |client| client.get_raw(APPS_PATH).await)?;
+            run.list(&raw, |apps: AppListings| {
+                let mut table = Table::new(&["NAME", "PROJECT", "ENVIRONMENT"]);
+                for app in apps.apps {
+                    table.row([app.name, app.project_name, app.environment_name]);
+                }
+                table
+            })
+        }
+    }
+}
+
+/// `rakitra app create`.
+fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>, Failure> {
+    let name: AppName = parse(text(matches, "name"), "NAME")?;
+    let memory = matches
+        .get_one::<String>("memory")
+        .map(|text| parse::<MemorySize>(text, "--memory"))
+        .transpose()?;
+    let cpu = matches
+        .get_one::<String>("cpu")
+        .map(|text| parse::<CpuQuota>(text, "--cpu"))
+        .transpose()?;
+    let project: ProjectName = match matches.get_one::<String>("project") {
+        Some(text) => parse(text, "--project")?,
+        None => parse(&run.input().visible("Project: ", "--project")?, "project")?,
+    };
+    let environment: EnvironmentName = match matches.get_one::<String>("environment") {
+        Some(text) => parse(text, "--environment")?,
+        None => parse(
+            &run.input().visible("Environment: ", "--environment")?,
+            "environment",
+        )?,
+    };
+    let raw = run.call(&async |client| {
+        let found = call::project(client, &project).await?;
+        let found = call::environment(client, &found, &environment).await?;
+        client
+            .post_raw(
+                &path(ENVIRONMENT_APPS_PATH, &found.id)?,
+                &NewAppRequest {
+                    name: name.to_string(),
+                    server_id: None,
+                    memory: memory.map(|memory| memory.to_string()),
+                    cpu: cpu.map(|cpu| cpu.to_string()),
+                },
+            )
+            .await
+    })?;
+    Ok(run.done(&raw, || {
+        format!("Created app {name} in {project}/{environment}.\n")
+    }))
+}
+
+/// One run of a resource command: its remote, options and terminal.
+struct Run<'r, 'a, 'io> {
+    context: &'r Context,
+    options: &'r Options,
+    io: &'a mut Io<'io>,
+    target: crate::Target,
+}
+
+impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
+    fn new(
+        context: &'r Context,
+        options: &'r Options,
+        io: &'a mut Io<'io>,
+    ) -> Result<Self, Failure> {
+        let target = call::remote(context, options)?;
+        Ok(Self {
+            context,
+            options,
+            io,
+            target,
+        })
+    }
+
+    fn input(&mut self) -> Input<'_, 'io> {
+        Input {
+            io: &mut *self.io,
+            no_input: self.options.no_input,
+        }
+    }
+
+    fn call<T>(
+        &mut self,
+        send: &impl AsyncFn(&mut rakitra_client::Client) -> Result<T, rakitra_client::Error>,
+    ) -> Result<T, Failure> {
+        let mut input = Input {
+            io: &mut *self.io,
+            no_input: self.options.no_input,
+        };
+        call(self.context, &mut self.target, &mut input, send)
+    }
+
+    fn confirm(&mut self, matches: &ArgMatches, question: &str) -> Result<(), Failure> {
+        let yes = matches.get_flag("yes");
+        confirm(&mut self.input(), yes, question)
+    }
+
+    /// A list: as sent with `--json`, else the table `show` makes of it.
+    fn list<T: DeserializeOwned>(
+        &self,
+        raw: &Bytes,
+        show: impl FnOnce(T) -> Table,
+    ) -> Result<Vec<u8>, Failure> {
+        if self.options.json {
+            return Ok(json_line(raw));
+        }
+        Ok(show(decode(raw)?).render().into_bytes())
+    }
+
+    /// What a create prints: the answer with `--json`, else `text`.
+    fn done(&self, raw: &[u8], text: impl FnOnce() -> String) -> Vec<u8> {
+        if self.options.json {
+            json_line(raw)
+        } else {
+            text().into_bytes()
+        }
+    }
+
+    /// What a delete prints: nothing with `--json`.
+    fn deleted(&self, what: &str) -> Vec<u8> {
+        if self.options.json {
+            Vec::new()
+        } else {
+            format!("Deleted {what}.\n").into_bytes()
+        }
+    }
+}
+
+/// The value of the required argument `id`.
+fn text<'m>(matches: &'m ArgMatches, id: &str) -> &'m str {
+    matches.get_one::<String>(id).map_or("", String::as_str)
+}
+
+/// `raw` as a `T`.
+fn decode<T: DeserializeOwned>(raw: &[u8]) -> Result<T, Failure> {
+    serde_json::from_slice(raw)
+        .map_err(|error| Failure::from(&rakitra_client::Error::Decode(error)))
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests;
