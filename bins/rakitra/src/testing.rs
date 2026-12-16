@@ -88,6 +88,9 @@ impl Script {
                     seen.push(request);
                 }
                 if answers.peek().is_none() {
+                    // A request past the last answer finds the connection
+                    // closed at once, rather than waiting out the deadline.
+                    let _ = reader.get_ref().shutdown(std::net::Shutdown::Write);
                     let _ = reader.read_to_end(&mut Vec::new());
                 }
             }
