@@ -11,12 +11,14 @@
 //! - Secrets are asked without echo when stdin and stderr are terminals,
 //!   else read from stdin; never taken from an argument ([`prompt`]).
 //! - Session tokens are kept in a `0600` file ([`config`]).
+//! - `rakitra bridge` joins stdin and stdout to the socket, for `ssh`.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod bridge;
 pub mod config;
 pub mod prompt;
 mod session;
@@ -186,6 +188,13 @@ where
         match matches.subcommand() {
             Some(("login", sub)) => session::login(context, &options, sub, &mut io),
             Some(("logout", _)) => session::logout(context, &options),
+            Some(("bridge", _)) => bridge::bridge(&context.socket, io::stdin(), io.stdout)
+                .map(|()| Vec::new())
+                .map_err(|error| Failure {
+                    exit: EXIT_FAILURE,
+                    code: "transport_failed".to_owned(),
+                    message: chain(&error),
+                }),
             _ => version(context, json),
         }
     } else {
@@ -257,6 +266,18 @@ fn command() -> Command {
         )
         .subcommand(Command::new("logout").about("End the session and forget its token"))
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
+        .subcommand(
+            Command::new("bridge")
+                .about(
+                    "Join stdin and stdout to rakitrad's socket, for `ssh <host> rakitra bridge`",
+                )
+                .long_about(
+                    "Join stdin and stdout to rakitrad's socket on this machine.\n\n\
+                     `rakitra --remote ssh://host` runs this on the server through ssh; \
+                     it copies bytes both ways until rakitrad closes the connection, \
+                     with no rights beyond those of the user ssh signed in.",
+                ),
+        )
 }
 
 /// Whether `--json` is among `args` before `--`. Read before clap, so an

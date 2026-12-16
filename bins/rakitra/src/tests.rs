@@ -232,6 +232,33 @@ fn a_missing_socket_is_a_transport_failure() {
 }
 
 #[test]
+fn bridge_without_a_socket_fails_on_stderr_and_writes_nothing_to_stdout() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["bridge"], &context);
+
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.stdout, "");
+    assert!(
+        outcome
+            .stderr
+            .starts_with("rakitra: cannot connect to rakitrad: "),
+        "{}",
+        outcome.stderr
+    );
+}
+
+#[test]
+fn bridge_takes_no_socket_path() {
+    let (_dir, context) = missing_socket();
+
+    let outcome = rakitra(&["bridge", "/tmp/elsewhere.sock"], &context);
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert_eq!(outcome.stdout, "");
+}
+
+#[test]
 fn a_missing_socket_with_json_has_the_cli_code() {
     let (_dir, context) = missing_socket();
 
