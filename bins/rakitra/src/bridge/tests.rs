@@ -77,6 +77,22 @@ fn empty_stdin_still_gets_the_answer() {
 }
 
 #[test]
+fn rakitrad_closing_with_requests_unread_still_ends_cleanly() {
+    // rakitrad may answer early (401, 413) and close without reading the
+    // whole request; Linux then resets the bridge's reads after the answer.
+    let (dir, server) = server(|mut stream| {
+        let mut first = [0; 1];
+        stream.read_exact(&mut first).unwrap();
+        stream.write_all(b"HTTP/1.1 413").unwrap();
+        first
+    });
+    let mut output = Vec::new();
+    bridge(&socket(&dir), Cursor::new(b"ab".to_vec()), &mut output).unwrap();
+    assert_eq!(server.join().unwrap(), *b"a");
+    assert_eq!(output, b"HTTP/1.1 413");
+}
+
+#[test]
 fn rakitrad_closing_ends_the_bridge_while_stdin_stays_open() {
     let (dir, server) = server(|mut stream| stream.write_all(b"closing"));
     // The far end of `input` stays open, so stdin never ends.
@@ -195,14 +211,12 @@ fn a_failed_read_from_rakitrad_is_a_socket_error() {
     let error = pump(
         &mut Steps(vec![
             Ok(b"partial"),
-            Err(io::Error::from(ErrorKind::ConnectionReset)),
+            Err(io::Error::from(ErrorKind::TimedOut)),
         ]),
         &mut output,
     )
     .unwrap_err();
-    assert!(
-        matches!(&error, BridgeError::Socket(source) if source.kind() == ErrorKind::ConnectionReset)
-    );
+    assert!(matches!(&error, BridgeError::Socket(source) if source.kind() == ErrorKind::TimedOut));
     assert_eq!(error.to_string(), "the connection to rakitrad failed");
     assert_eq!(output, b"partial");
 }

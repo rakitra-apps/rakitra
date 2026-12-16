@@ -12,7 +12,8 @@
 //!   socket's write side is shut, so rakitrad sees the end of the requests.
 //! - The socket goes to stdout on the calling thread, flushed after every
 //!   read, so a stream of log events is not held back. When rakitrad closes
-//!   the connection, the bridge ends without waiting for stdin.
+//!   the connection, the bridge ends without waiting for stdin, also when
+//!   requests were left unread and the socket reports a reset.
 //! - It sets no deadline of its own: rakitrad closes idle and long-lived
 //!   connections ([ADR 0015]), and ssh ends the bridge with the session.
 //!
@@ -90,7 +91,11 @@ fn pump(from: &mut dyn Read, output: &mut dyn Write) -> Result<(), BridgeError> 
     let mut buffer = vec![0; CHUNK];
     loop {
         let read = match from.read(&mut buffer) {
+            // Linux resets the reads once rakitrad has closed with
+            // requests left unread, after its answer has been read:
+            // the connection ended as with a plain close.
             Ok(0) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return Ok(()),
             Ok(read) => read,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(BridgeError::Socket(error)),
