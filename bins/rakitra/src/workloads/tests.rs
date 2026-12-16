@@ -1,6 +1,11 @@
+use std::time::Duration;
+
+use crate::config;
+use crate::prompt::Answer;
 use crate::testing::*;
 use crate::{
-    EXIT_FAILURE, EXIT_FORBIDDEN, EXIT_NOT_FOUND, EXIT_OK, EXIT_UNAUTHENTICATED, EXIT_USAGE,
+    EXIT_FAILURE, EXIT_FORBIDDEN, EXIT_INTERRUPTED, EXIT_NOT_FOUND, EXIT_OK, EXIT_UNAUTHENTICATED,
+    EXIT_USAGE,
 };
 
 const PROJECT: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e01";
@@ -320,9 +325,34 @@ fn project_delete_keeps_the_project_on_anything_else() {
 }
 
 #[test]
-fn project_delete_keeps_the_project_when_the_prompt_ends() {
+fn project_delete_keeps_the_project_when_the_answer_ends_or_fails() {
+    for answer in [Ok(Answer::End), Err(std::io::Error::other("tty gone"))] {
+        let script = Script::new(&[("200 OK", &projects())]);
+        let mut prompt = FakePrompt::default();
+        prompt.answers.push_back(answer);
+
+        let outcome = rakitra(
+            &["--json", "project", "delete", "shop"],
+            &script.context,
+            None,
+            Some(&mut prompt),
+        );
+
+        assert_eq!(outcome.code, EXIT_FAILURE);
+        assert!(
+            outcome.stderr.contains("\"cancelled\""),
+            "{}",
+            outcome.stderr
+        );
+        assert!(script.seen().is_empty());
+    }
+}
+
+#[test]
+fn project_delete_stops_on_ctrl_c_at_the_question() {
     let script = Script::new(&[("200 OK", &projects())]);
     let mut prompt = FakePrompt::default();
+    prompt.answers.push_back(Ok(Answer::Interrupted));
 
     let outcome = rakitra(
         &["project", "delete", "shop"],
@@ -331,7 +361,7 @@ fn project_delete_keeps_the_project_when_the_prompt_ends() {
         Some(&mut prompt),
     );
 
-    assert_ne!(outcome.code, EXIT_OK);
+    assert_eq!(outcome.code, EXIT_INTERRUPTED);
     assert!(script.seen().is_empty());
 }
 
@@ -547,7 +577,9 @@ fn reauth_without_a_session_says_to_sign_in() {
 
     assert_eq!(outcome.code, EXIT_FORBIDDEN);
     assert!(
-        outcome.stderr.contains("rakitra login"),
+        outcome
+            .stderr
+            .contains("sign in with: rakitra login --remote local"),
         "{}",
         outcome.stderr
     );
@@ -577,6 +609,41 @@ fn reauth_is_tried_once() {
     assert_eq!(outcome.code, EXIT_FORBIDDEN);
     assert_eq!(prompt.asked.len(), 1);
     assert_eq!(script.seen().len(), 5);
+}
+
+#[test]
+fn reauth_waits_for_no_password_while_another_rakitra_changes_the_config() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("403 Forbidden", &error("reauth_required")),
+        ("200 OK", &good()),
+    ]);
+    script.keep(OLD);
+    let mut context = script.context.clone();
+    context.config_wait = Duration::ZERO;
+    let held = config::lock(script.config(), Duration::ZERO, false)
+        .unwrap()
+        .unwrap();
+    let mut prompt = FakePrompt::lines(&["pw"]);
+
+    let outcome = rakitra(
+        &["project", "delete", "shop", "--yes"],
+        &context,
+        None,
+        Some(&mut prompt),
+    );
+
+    drop(held);
+    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert!(
+        outcome.stderr.contains("another rakitra"),
+        "{}",
+        outcome.stderr
+    );
+    // The old session is not given up for a token that could not be kept.
+    assert_eq!(prompt.asked, NOT_ASKED);
+    assert_eq!(script.kept().as_deref(), Some(OLD));
+    assert_eq!(script.seen().len(), 2);
 }
 
 #[test]

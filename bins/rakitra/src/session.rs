@@ -125,9 +125,10 @@ pub(crate) fn reauth(
     };
     // Sudo mode belongs to a session: without a token there is none.
     let Some(old) = target.remote.token.clone() else {
-        return Err(refused(
-            "this needs a session in sudo mode; sign in with: rakitra login",
-        ));
+        return Err(refused(&format!(
+            "this needs a session in sudo mode; sign in with: rakitra login --remote {}",
+            target.name
+        )));
     };
     if !input.can_ask() {
         return Err(refused(
@@ -135,6 +136,11 @@ pub(crate) fn reauth(
              without --no-input",
         ));
     }
+    // Reauth replaces the token: the config is locked before it is sent,
+    // so the new one can always be kept.
+    let path = config_path(context)?;
+    let _lock = lock(&path, context, false)?;
+    let mut config = load(&path)?;
     // stderr is the terminal the prompt writes to: a failed write shows
     // in the prompt's own.
     let _ = writeln!(input.io.stderr, "This needs your password again.");
@@ -157,9 +163,6 @@ pub(crate) fn reauth(
         other => other?,
     };
     let (_, token) = session_of(&raw)?;
-    let path = config_path(context)?;
-    let _lock = lock(&path, context, false)?;
-    let mut config = load(&path)?;
     if keep_reauthed(&mut config, target, &token) {
         config::save(&path, &config).map_err(|error| config_failure(&error))?;
     }
@@ -167,7 +170,7 @@ pub(crate) fn reauth(
 }
 
 /// Keeps `token` for `target` in `config`, unless the remote was removed
-/// or pointed elsewhere meanwhile; says whether it did. The old token no
+/// or pointed elsewhere since the command read it; says whether it did. The old token no
 /// longer works, so the new one takes its place even after a `logout`
 /// meanwhile: dropped, it would be a session nobody can sign out of.
 fn keep_reauthed(config: &mut Config, target: &Target, token: &SessionToken) -> bool {

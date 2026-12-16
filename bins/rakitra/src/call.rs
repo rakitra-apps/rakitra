@@ -173,7 +173,15 @@ pub(crate) fn confirm(input: &mut Input<'_, '_>, yes: bool, question: &str) -> R
     if yes {
         return Ok(());
     }
-    let answer = input.visible(&format!("{question} [y/N] "), "--yes")?;
+    let answer = match input.visible(&format!("{question} [y/N] "), "--yes") {
+        Ok(answer) => answer,
+        // No terminal to ask at, or Ctrl-C: as for any other prompt.
+        Err(failure) if !input.can_ask() || failure.exit == crate::EXIT_INTERRUPTED => {
+            return Err(failure);
+        }
+        // The input ended or could not be read: nothing is deleted.
+        Err(_) => String::new(),
+    };
     if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         Ok(())
     } else {
