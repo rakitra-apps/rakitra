@@ -41,6 +41,8 @@ pub(crate) fn error(code: &str) -> String {
 pub(crate) struct Seen {
     pub(crate) head: String,
     pub(crate) body: String,
+    /// The body as it came, for one that is not text.
+    pub(crate) bytes: Vec<u8>,
 }
 
 /// A fake rakitrad that answers each request with the next of its
@@ -236,23 +238,53 @@ pub(crate) fn nowhere() -> (PrivateDir, Context) {
 fn read_request(reader: &mut BufReader<UnixStream>) -> Option<Seen> {
     let mut head = String::new();
     let mut length = 0;
+    let mut chunked = false;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap() == 0 {
             return None;
         }
-        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+        let lower = line.to_ascii_lowercase();
+        if let Some(value) = lower.strip_prefix("content-length:") {
             length = value.trim().parse().unwrap();
+        }
+        if lower.starts_with("transfer-encoding:") && lower.contains("chunked") {
+            chunked = true;
         }
         head.push_str(&line);
         if line == "\r\n" {
             break;
         }
     }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).unwrap();
-    Some(Seen {
-        head: head.to_ascii_lowercase(),
-        body: String::from_utf8(body).unwrap(),
-    })
+    let bytes = if chunked {
+        read_chunks(reader)
+    } else {
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        body
+    };
+    let head = head.to_ascii_lowercase();
+    // JSON must be UTF-8; only an upload may hold other bytes.
+    let body = if head.contains("content-type: application/gzip") {
+        String::from_utf8_lossy(&bytes).into_owned()
+    } else {
+        String::from_utf8(bytes.clone()).expect("a JSON body is UTF-8")
+    };
+    Some(Seen { head, body, bytes })
+}
+
+/// A body sent in chunks, to its last.
+fn read_chunks(reader: &mut BufReader<UnixStream>) -> Vec<u8> {
+    let mut body = Vec::new();
+    loop {
+        let mut size = String::new();
+        reader.read_line(&mut size).unwrap();
+        let size = usize::from_str_radix(size.trim_end(), 16).unwrap();
+        let mut chunk = vec![0; size.checked_add(2).unwrap()];
+        reader.read_exact(&mut chunk).unwrap();
+        if size == 0 {
+            return body;
+        }
+        body.extend_from_slice(&chunk[..size]);
+    }
 }

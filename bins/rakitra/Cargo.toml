@@ -10,6 +10,9 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+# `deploy --dir` (ADR 0016): the .tar.gz of a directory, as rakitra-build
+# reads it. Both already in the workspace.
+flate2.workspace = true
 rakitra-api.workspace = true
 rakitra-client.workspace = true
 rakitra-core.workspace = true
@@ -17,9 +20,12 @@ rustix.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tar.workspace = true
 tokio = { workspace = true, features = ["io-util", "process", "rt", "time"] }
 
 [dev-dependencies]
+# The extraction rakitrad runs, to check what `deploy --dir` sends.
+rakitra-build.workspace = true
 rakitra-testkit.workspace = true
 
 [lints]
