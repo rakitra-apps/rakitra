@@ -70,6 +70,7 @@ fn run_io(args: &[&str], context: &Context, stdout: &mut dyn Write, stderr: &mut
         stdin: None,
         prompt: None,
         stdout,
+        stdout_terminal: false,
         stderr,
     };
     run(args.iter().map(OsString::from), context, io)
@@ -508,6 +509,12 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
     };
+    attached_to(args, &context, ttys, input)
+}
+
+/// As [`attached`], reaching rakitrad at `context`.
+fn attached_to(args: &[&str], context: &Context, ttys: Ttys, input: &[u8]) -> (Outcome, String) {
+    let dir = rakitra_testkit::private_dir().unwrap();
     // Not a terminal: a hidden question cannot be made quiet on it.
     let tty = std::fs::File::open(dir.path()).unwrap();
     let mut asked = Vec::new();
@@ -516,7 +523,7 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
     let mut stderr = Vec::new();
     let code = run_attached(
         args.iter().map(OsString::from),
-        &context,
+        context,
         ttys,
         &mut terminal,
         &mut stdout,
@@ -535,6 +542,7 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
 fn a_terminal_on_stdin_and_stderr_asks_on_it() {
     let ttys = Ttys {
         stdin: true,
+        stdout: false,
         stderr: true,
     };
 
@@ -557,6 +565,7 @@ fn a_terminal_on_stdin_and_stderr_asks_on_it() {
 fn a_terminal_on_stdin_alone_asks_nothing_and_reads_nothing() {
     let ttys = Ttys {
         stdin: true,
+        stdout: false,
         stderr: false,
     };
 
@@ -575,6 +584,7 @@ fn a_piped_stdin_is_read_as_lines() {
     for stderr in [false, true] {
         let ttys = Ttys {
             stdin: false,
+            stdout: false,
             stderr,
         };
 
@@ -590,5 +600,30 @@ fn a_piped_stdin_is_read_as_lines() {
             "{}",
             outcome.stderr
         );
+    }
+}
+
+#[test]
+fn a_terminal_on_stdout_gets_a_value_cleaned_and_a_pipe_gets_it_exactly() {
+    let listings = r#"{"apps":[{"id":"01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e03","name":"web","project_id":"01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e01","project_name":"shop","environment_id":"01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e02","environment_name":"prod"}]}"#;
+    let value = r#"{"name":"KEY","value":"a\u001b"}"#;
+    for (stdin, stdout, printed) in [
+        (false, false, "a\u{1b}"),
+        (true, false, "a\u{1b}"),
+        (false, true, "a\u{fffd}\n"),
+        (true, true, "a\u{fffd}\n"),
+    ] {
+        let script = crate::testing::Script::new(&[("200 OK", listings), ("200 OK", value)]);
+        let ttys = Ttys {
+            stdin,
+            stdout,
+            stderr: false,
+        };
+
+        let (outcome, _) = attached_to(&["env", "get", "web", "KEY"], &script.context, ttys, b"");
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert_eq!(outcome.stdout, printed, "stdin {stdin}, stdout {stdout}");
+        script.seen();
     }
 }
