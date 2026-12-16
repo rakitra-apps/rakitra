@@ -173,3 +173,9 @@ name = "cli_config"
 path = "fuzz_targets/cli_config.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "cli_remote"
+path = "fuzz_targets/cli_remote.rs"
+test = false
+doc = false

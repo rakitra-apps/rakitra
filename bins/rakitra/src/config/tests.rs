@@ -18,16 +18,63 @@ fn a_config_keeps_the_token_of_local() {
 
     assert_eq!(config.token(LOCAL).map(SessionToken::expose), Some(TOKEN));
     assert!(config.token("other").is_none());
+    assert_eq!(config.current().as_str(), LOCAL);
 }
 
 #[test]
 fn an_empty_config_has_no_token() {
-    for text in [r"{}", r#"{"remotes":{}}"#, r#"{"remotes":{"local":{}}}"#] {
+    for text in [
+        r"{}",
+        r#"{"remotes":{}}"#,
+        r#"{"remotes":{"local":{}}}"#,
+        r#"{"current":"local"}"#,
+    ] {
         let config = Config::parse(text.as_bytes()).unwrap();
         assert!(config.token(LOCAL).is_none(), "{text}");
+        assert_eq!(config.to_bytes(), b"{\n  \"remotes\": {}\n}\n", "{text}");
     }
     let config = Config::parse(br#"{"remotes":{"local":{"token":null}}}"#).unwrap();
     assert!(config.token(LOCAL).is_none());
+}
+
+#[test]
+fn a_config_keeps_ssh_remotes_and_the_default() {
+    let text = format!(
+        r#"{{"current":"prod","remotes":{{
+            "prod":{{"address":"ssh://deploy@Prod.example.com:2222","token":"{TOKEN}"}},
+            "eu":{{"address":"ssh://eu"}}
+        }}}}"#
+    );
+
+    let config = Config::parse(text.as_bytes()).unwrap();
+
+    assert_eq!(config.current().as_str(), "prod");
+    let prod = config.remote("prod").unwrap();
+    assert_eq!(
+        prod.address.to_string(),
+        "ssh://deploy@prod.example.com:2222"
+    );
+    assert_eq!(prod.token.as_ref().map(SessionToken::expose), Some(TOKEN));
+    assert_eq!(config.token("prod").map(SessionToken::expose), Some(TOKEN));
+    assert!(config.token("eu").is_none());
+    assert_eq!(config.remote(LOCAL).unwrap().address, Address::Local);
+    assert!(config.remote("other").is_none());
+    let names: Vec<_> = config
+        .remotes()
+        .into_iter()
+        .map(|(name, remote)| format!("{name} {}", remote.address))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "local local",
+            "eu ssh://eu",
+            "prod ssh://deploy@prod.example.com:2222"
+        ]
+    );
+    let again = Config::parse(&config.to_bytes()).unwrap();
+    assert_eq!(again.to_bytes(), config.to_bytes());
+    assert_eq!(again.current().as_str(), "prod");
 }
 
 #[test]
@@ -35,20 +82,71 @@ fn anything_this_build_does_not_know_is_refused() {
     let short = &TOKEN[..TOKEN.len() - 1];
     let upper = TOKEN.to_ascii_uppercase();
     let cases = [
-        String::new(),
-        "{".to_owned(),
-        r#"{"remotes":[]}"#.to_owned(),
-        r#"{"current":"local"}"#.to_owned(),
-        r#"{"remotes":{"local":{"address":"local"}}}"#.to_owned(),
-        r#"{"remotes":{"prod":{}}}"#.to_owned(),
-        r#"{"remotes":{"Local":{}}}"#.to_owned(),
-        r#"{"remotes":{"local":{"token":7}}}"#.to_owned(),
-        format!(r#"{{"remotes":{{"local":{{"token":"{short}"}}}}}}"#),
-        format!(r#"{{"remotes":{{"local":{{"token":"{upper}"}}}}}}"#),
-        format!(r#"{{"remotes":{{"local":{{"token":"{TOKEN}"}}}}}}x"#),
+        (String::new(), "it is not a config"),
+        ("{".to_owned(), "it is not a config"),
+        (r#"{"remotes":[]}"#.to_owned(), "it is not a config"),
+        (r#"{"other":1}"#.to_owned(), "it is not a config"),
+        (r#"{"current":7}"#.to_owned(), "it is not a config"),
+        (
+            r#"{"remotes":{"local":{"address":"local"}}}"#.to_owned(),
+            "`local` has an address",
+        ),
+        (
+            r#"{"remotes":{"local":{"address":"ssh://x"}}}"#.to_owned(),
+            "`local` has an address",
+        ),
+        (
+            r#"{"remotes":{"prod":{}}}"#.to_owned(),
+            "`prod` has no address",
+        ),
+        (
+            r#"{"remotes":{"prod":{"address":"local"}}}"#.to_owned(),
+            "`prod` has the address of `local`",
+        ),
+        (
+            r#"{"remotes":{"prod":{"address":"https://x.example"}}}"#.to_owned(),
+            "the address of `prod`: https://",
+        ),
+        (
+            r#"{"remotes":{"prod":{"address":"ssh://-x"}}}"#.to_owned(),
+            "the address of `prod`: the host",
+        ),
+        (
+            r#"{"remotes":{"prod":{"address":"ssh://x","other":1}}}"#.to_owned(),
+            "it is not a config",
+        ),
+        (
+            r#"{"remotes":{"Local":{}}}"#.to_owned(),
+            "it lists a remote with a name that is not valid: a remote name",
+        ),
+        (
+            r#"{"current":"Prod","remotes":{}}"#.to_owned(),
+            "the default remote has a name that is not valid: a remote name",
+        ),
+        (
+            r#"{"current":"prod","remotes":{}}"#.to_owned(),
+            "the default remote `prod` is not in the list",
+        ),
+        (
+            r#"{"remotes":{"local":{"token":7}}}"#.to_owned(),
+            "it is not a config",
+        ),
+        (
+            format!(r#"{{"remotes":{{"local":{{"token":"{short}"}}}}}}"#),
+            "the token of `local`",
+        ),
+        (
+            format!(r#"{{"remotes":{{"prod":{{"address":"ssh://p","token":"{upper}"}}}}}}"#),
+            "the token of `prod`",
+        ),
+        (
+            format!(r#"{{"remotes":{{"local":{{"token":"{TOKEN}"}}}}}}x"#),
+            "it is not a config",
+        ),
     ];
-    for text in cases {
-        assert!(Config::parse(text.as_bytes()).is_err(), "{text}");
+    for (text, message) in cases {
+        let error = Config::parse(text.as_bytes()).unwrap_err().to_string();
+        assert!(error.starts_with(message), "{text}: {error}");
     }
 }
 
@@ -82,6 +180,89 @@ fn a_config_is_written_as_it_is_read() {
     config.set_token(LOCAL, None);
     assert!(config.token(LOCAL).is_none());
     assert_eq!(config.to_bytes(), b"{\n  \"remotes\": {}\n}\n");
+}
+
+fn prod() -> SshAddress {
+    match "ssh://ana@prod".parse() {
+        Ok(Address::Ssh(ssh)) => ssh,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_remote_is_added_signed_out_and_removed() {
+    let mut config = Config::default();
+    let name: RemoteName = "prod".parse().unwrap();
+
+    config.set_token("prod", Some(token()));
+    assert!(config.remote("prod").is_none(), "no token without a remote");
+
+    config.add(name.clone(), prod());
+    assert!(config.token("prod").is_none());
+    config.set_token("prod", Some(token()));
+    config.set_current(name.clone());
+    assert_eq!(
+        String::from_utf8(config.to_bytes()).unwrap(),
+        format!(
+            "{{\n  \"current\": \"prod\",\n  \"remotes\": {{\n    \"prod\": {{\n      \
+             \"address\": \"ssh://ana@prod\",\n      \"token\": \"{TOKEN}\"\n    }}\n  }}\n}}\n"
+        )
+    );
+
+    config.add(name, prod());
+    assert!(
+        config.token("prod").is_none(),
+        "a re-added remote starts signed out"
+    );
+    config.set_token("prod", Some(token()));
+    config.set_token("prod", None);
+    assert!(config.remote("prod").unwrap().token.is_none());
+
+    let removed = config.remove("prod").unwrap();
+    assert_eq!(removed.address.to_string(), "ssh://ana@prod");
+    assert!(config.remote("prod").is_none());
+    assert_eq!(config.current().as_str(), LOCAL);
+    assert!(config.remove("prod").is_none());
+}
+
+#[test]
+fn removing_another_remote_keeps_the_default() {
+    let mut config = Config::default();
+    config.add("prod".parse().unwrap(), prod());
+    config.add("eu".parse().unwrap(), prod());
+    config.set_current("prod".parse().unwrap());
+
+    config.remove("eu");
+
+    assert_eq!(config.current().as_str(), "prod");
+}
+
+#[test]
+fn local_as_the_default_is_not_written() {
+    let mut config = Config::default();
+    config.add("prod".parse().unwrap(), prod());
+    config.set_current("prod".parse().unwrap());
+
+    config.set_current(RemoteName::local());
+
+    assert_eq!(config.current().as_str(), LOCAL);
+    assert!(
+        !String::from_utf8(config.to_bytes())
+            .unwrap()
+            .contains("current")
+    );
+}
+
+#[test]
+fn removing_local_only_forgets_its_token() {
+    let mut config = Config::default();
+    config.set_token(LOCAL, Some(token()));
+
+    assert!(config.remove(LOCAL).is_some());
+
+    assert!(config.token(LOCAL).is_none());
+    assert_eq!(config.remote(LOCAL).unwrap().address, Address::Local);
+    assert_eq!(config.remotes().len(), 1);
 }
 
 pub(crate) fn token() -> SessionToken {
@@ -257,10 +438,7 @@ fn a_file_that_is_not_a_config_names_its_path() {
 
     let error = load(&path).unwrap_err().to_string();
 
-    assert_eq!(
-        error,
-        format!("{}: it names a remote other than `local`", path.display())
-    );
+    assert_eq!(error, format!("{}: `prod` has no address", path.display()));
 }
 
 #[test]
@@ -377,4 +555,117 @@ fn a_path_that_names_no_file_cannot_be_written() {
         .to_string();
 
     assert_eq!(error, "cannot write /: not a file path");
+}
+
+#[test]
+fn the_lock_is_held_by_one_run_at_a_time() {
+    let (dir, path) = place();
+
+    let first = lock(&path, Duration::ZERO, true).unwrap();
+    let second = lock(&path, Duration::ZERO, true).unwrap();
+
+    assert!(first.is_some());
+    assert!(second.is_none());
+    let made = fs::metadata(path.parent().unwrap()).unwrap();
+    assert_eq!(made.permissions().mode() & 0o777, 0o700);
+    drop(first);
+    assert!(lock(&path, Duration::ZERO, true).unwrap().is_some());
+    drop(dir);
+}
+
+#[test]
+fn a_busy_lock_is_waited_for_until_the_deadline() {
+    let (dir, path) = place();
+    let held = lock(&path, Duration::ZERO, true).unwrap();
+    let start = Instant::now();
+
+    let waited = lock(&path, Duration::from_millis(30), true).unwrap();
+
+    assert!(held.is_some());
+    assert!(waited.is_none());
+    assert!(start.elapsed() >= Duration::from_millis(30));
+    drop(dir);
+}
+
+#[test]
+fn a_retry_goes_on_until_the_attempt_gives_a_value() {
+    let mut calls = 0;
+
+    let taken = retry_until(Duration::from_secs(60), || {
+        calls += 1;
+        Ok((calls == 3).then_some(calls))
+    });
+
+    assert_eq!(taken.unwrap(), Some(3));
+    assert_eq!(calls, 3);
+}
+
+#[test]
+fn a_retry_past_its_deadline_tries_once() {
+    let mut calls = 0;
+
+    let taken = retry_until(Duration::ZERO, || {
+        calls += 1;
+        Ok(None::<()>)
+    });
+
+    assert_eq!(taken.unwrap(), None);
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_retry_stops_at_an_error() {
+    let mut calls = 0;
+
+    let taken = retry_until(Duration::from_secs(60), || {
+        calls += 1;
+        Err::<Option<()>, _>(io::Error::other("broken"))
+    });
+
+    assert_eq!(taken.unwrap_err().to_string(), "broken");
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn a_lock_that_may_not_create_skips_a_missing_directory() {
+    let (dir, path) = place();
+
+    let first = lock(&path, Duration::ZERO, false).unwrap();
+    let second = lock(&path, Duration::ZERO, false).unwrap();
+
+    assert!(first.is_some());
+    assert!(second.is_some());
+    assert!(!path.parent().unwrap().exists());
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let held = lock(&path, Duration::ZERO, false).unwrap();
+    assert!(held.is_some());
+    assert!(lock(&path, Duration::ZERO, false).unwrap().is_none());
+    drop(dir);
+}
+
+#[test]
+fn a_lock_needs_a_directory() {
+    let (dir, _) = place();
+    let file = dir.path().join("file");
+    fs::write(&file, b"").unwrap();
+    let path = file.join("config.json");
+
+    let under_a_file = lock(&path, Duration::ZERO, true).unwrap_err().to_string();
+    let deeper = file.join("rakitra").join("config.json");
+    let not_made = lock(&deeper, Duration::ZERO, false)
+        .unwrap_err()
+        .to_string();
+    let no_parent = lock(Path::new("/"), Duration::ZERO, true)
+        .unwrap_err()
+        .to_string();
+
+    assert!(
+        under_a_file.starts_with(&format!("cannot lock {}: ", path.display())),
+        "{under_a_file}"
+    );
+    assert!(
+        not_made.starts_with(&format!("cannot lock {}: ", deeper.display())),
+        "{not_made}"
+    );
+    assert_eq!(no_parent, "cannot lock /: not a file path");
 }
