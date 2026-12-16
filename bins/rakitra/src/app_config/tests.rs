@@ -1201,3 +1201,123 @@ fn counter_counts_what_is_written_and_has_nothing_to_flush() {
 
     assert_eq!(counter.0, 5);
 }
+
+/// Every command of an app, with what it needs to reach rakitrad.
+const EVERY_COMMAND: [(&[&str], Option<&str>); 13] = [
+    (&["env", "list", "web"], None),
+    (&["env", "get", "web", "K"], None),
+    (&["env", "set", "web", "K=v"], None),
+    (&["env", "delete", "web", "K", "-y"], None),
+    (&["git", "show", "web"], None),
+    (&["git", "set", "web", URL], None),
+    (&["git", "delete", "web", "-y"], None),
+    (&["git", "token", "set", "web"], Some("t")),
+    (&["git", "token", "set", "web", "--url", URL], Some("t")),
+    (&["git", "token", "delete", "web", "-y"], None),
+    (&["git", "webhook", "create", "web"], None),
+    (&["git", "webhook", "delete", "web", "-y"], None),
+    (&["env", "set", "web", "K"], Some("v")),
+];
+
+#[test]
+fn every_command_of_an_app_that_does_not_exist_is_not_found() {
+    for (args, stdin) in EVERY_COMMAND {
+        let script = Script::new(&[("200 OK", r#"{"apps":[]}"#)]);
+
+        let outcome = rakitra(args, &script.context, stdin, None);
+
+        assert_eq!(outcome.code, EXIT_NOT_FOUND, "{args:?}: {}", outcome.stderr);
+        assert_eq!(script.seen().len(), 1, "{args:?}");
+    }
+}
+
+#[test]
+fn every_command_refuses_an_app_id_that_is_not_one() {
+    let odd = listings().replace(APP, "../../v1/users");
+    for (args, stdin) in EVERY_COMMAND {
+        let script = Script::new(&[("200 OK", &odd)]);
+
+        let outcome = rakitra(args, &script.context, stdin, None);
+
+        assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}: {}", outcome.stderr);
+        assert_eq!(script.seen().len(), 1, "{args:?}");
+    }
+}
+
+#[test]
+fn every_command_refuses_a_bad_app_name_or_remote_before_sending() {
+    let (_dir, context) = nowhere();
+    for (args, stdin) in EVERY_COMMAND {
+        let named: Vec<&str> = args
+            .iter()
+            .map(|arg| if *arg == "web" { "Web" } else { arg })
+            .collect();
+        let remote: Vec<&str> = ["--remote", "No Such"]
+            .iter()
+            .chain(args)
+            .copied()
+            .collect();
+
+        for args in [named, remote] {
+            let outcome = rakitra(&args, &context, stdin, None);
+
+            assert_eq!(outcome.code, EXIT_USAGE, "{args:?}: {}", outcome.stderr);
+        }
+    }
+}
+
+#[test]
+fn git_deletes_without_yes_or_a_terminal_send_nothing() {
+    let (_dir, context) = nowhere();
+    for args in [
+        &["git", "delete", "web"][..],
+        &["git", "token", "delete", "web"],
+        &["git", "webhook", "delete", "web"],
+    ] {
+        let outcome = rakitra(args, &context, None, None);
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{args:?}: {}", outcome.stderr);
+    }
+}
+
+#[test]
+fn git_token_set_stops_on_a_source_it_cannot_read_or_a_token_it_cannot_get() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", r#"{"url":1}"#)]);
+    let (_dir, context) = nowhere();
+
+    let garbled = rakitra(
+        &["git", "token", "set", "web"],
+        &script.context,
+        Some("t"),
+        None,
+    );
+    let no_token = rakitra(
+        &["git", "token", "set", "web", "--url", URL],
+        &context,
+        None,
+        None,
+    );
+
+    assert_eq!(garbled.code, EXIT_FAILURE, "{}", garbled.stderr);
+    assert_eq!(script.seen().len(), 2);
+    assert_eq!(no_token.code, EXIT_USAGE, "{}", no_token.stderr);
+}
+
+#[test]
+fn git_webhook_delete_passes_a_failure_on() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("404 Not Found", &error("not_found")),
+    ]);
+
+    let outcome = rakitra(
+        &["git", "webhook", "delete", "web", "-y"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_NOT_FOUND);
+    assert_eq!(outcome.stdout, "");
+    script.seen();
+}
