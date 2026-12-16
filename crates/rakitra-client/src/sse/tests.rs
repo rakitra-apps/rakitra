@@ -124,6 +124,10 @@ fn a_line_at_the_limit_is_read_and_one_byte_more_is_refused() {
     let at = format!("data: {}\n\n", "x".repeat(MAX_LINE - 6));
     let (events, _) = read(at.as_bytes());
     assert_eq!(events.unwrap()[0].data.len(), MAX_LINE - 6);
+    // The CR of a CRLF does not count.
+    let crlf = format!("data: {}\r\n\r\n", "x".repeat(MAX_LINE - 6));
+    let (events, _) = read(crlf.as_bytes());
+    assert_eq!(events.unwrap()[0].data.len(), MAX_LINE - 6);
 
     let over = format!(": {}\n", "x".repeat(MAX_LINE - 1));
     assert_eq!(read(over.as_bytes()).0, Err(StreamError::LineTooLong));

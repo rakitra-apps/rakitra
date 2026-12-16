@@ -117,10 +117,12 @@ impl Parser {
         if self.line.last() == Some(&b'\r') && !piece.is_empty() {
             return Err(StreamError::BareCr);
         }
-        if piece.strip_suffix(b"\r").unwrap_or(piece).contains(&b'\r') {
+        // The CR of a CRLF is part of the end, not of the line.
+        let content = piece.strip_suffix(b"\r").unwrap_or(piece);
+        if content.contains(&b'\r') {
             return Err(StreamError::BareCr);
         }
-        if self.line.len().saturating_add(piece.len()) > MAX_LINE {
+        if self.line.len().saturating_add(content.len()) > MAX_LINE {
             return Err(StreamError::LineTooLong);
         }
         self.line.extend_from_slice(piece);
