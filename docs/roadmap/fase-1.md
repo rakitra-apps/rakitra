@@ -140,8 +140,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 ## M5 · `rakitra-proxy` + ACME HTTP-01
 
 - [ ] **5.1** 🔒 📦 Binary `rakitra-proxy`: hyper HTTP/1.1 + WebSocket, routing host + path prefix, config dari `rakitrad` lewat `/run/rakitra/proxy/proxy.sock`, *last known good config* di disk, reload atomik. Gate anggaran ≤ 15 MB RAM. HTTP/2 pindah ke 5.3 bersama TLS ALPN (keputusan owner 2026-12-17, [ADR 0017](../adr/0017-proxy-config.md)).
-  - **5.1a**: 📝 ADR 0017: route table, pesan `proxy.sock`, config terakhir di disk, pencocokan route, penerusan, dan batas dasar.
-  - **5.1b**: pesan `rakitra_ipc::proxy` dan `RouteTable` tervalidasi, kerangka binary `rakitra-proxy` (socket, cek UID, config di disk, status), target fuzz `proxy_routes`, dan RSS proxy di `just budget`.
+  - **5.1a**: 📝 ADR 0017: route table, pesan `proxy.sock`, config terakhir di disk, pencocokan route, penerusan, dan batas dasar. (#100)
+  - **5.1b**: pesan `rakitra_ipc::proxy` dan `RouteTable` tervalidasi, kerangka binary `rakitra-proxy` (socket, cek UID, config di disk, status), target fuzz `proxy_routes`, dan RSS proxy di `just budget`. (#100)
   - **5.1c**: penerusan HTTP/1.1: pencocokan route, header hop-by-hop dan `X-Forwarded-*`, WebSocket, batas waktu, dan halaman error sederhana.
   - **5.1d**: sisi `rakitrad`: table dibangun dari `domains` dan instance live lalu dikirim saat berubah, saat start, dan berkala; ditambah `just system`.
 - [ ] **5.2** 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser + test h2spec.

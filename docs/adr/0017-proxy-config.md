@@ -1,9 +1,9 @@
 # 0017 · `rakitra-proxy`: route table, `proxy.sock`, dan penerusan HTTP/1.1
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-17
 - **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-17 untuk tiga keputusan awal 5.1: HTTP/2 pindah ke 5.3 (bersama TLS ALPN), reload atomik memakai `std::sync::RwLock<Arc<…>>` tanpa `arc-swap`, dan route table dibatasi frame IPC 1 MiB. Sisa ADR ini menunggu persetujuan owner.
+- **Disetujui oleh**: owner, 2026-12-17 untuk tiga keputusan awal 5.1: HTTP/2 pindah ke 5.3 (bersama TLS ALPN), reload atomik memakai `std::sync::RwLock<Arc<…>>` tanpa `arc-swap`, dan route table dibatasi frame IPC 1 MiB. Sisa ADR ini, termasuk jawaban `"failed"` dan batas binary 3 MiB di `just budget`, disetujui owner pada 2026-12-18.
 - **Memperbarui**: [01-architecture](../01-architecture.md#komunikasi-antar-binary) (proxy config), [ADR 0002](0002-ipc-wire-format.md) (link `proxy.sock`)
 
 ## Konteks
