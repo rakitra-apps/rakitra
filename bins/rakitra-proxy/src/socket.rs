@@ -416,6 +416,15 @@ pub(crate) mod tests {
         own_uid().unwrap()
     }
 
+    /// The group lookup for a system without the `rakitra` group.
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "matches the lookup prepare_dir takes"
+    )]
+    fn no_group() -> Result<Option<u32>> {
+        Ok(None)
+    }
+
     /// A uid that owns none of the test's files. Tests run unprivileged
     /// (locally and in CI), so neither root nor the test's own uid.
     pub(crate) fn stranger() -> u32 {
@@ -461,7 +470,7 @@ pub(crate) mod tests {
     fn a_missing_socket_dir_is_created_private() {
         let (_parent, dir) = fixture();
 
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
 
         assert_eq!(mode(dir.as_path()), 0o700);
     }
@@ -473,8 +482,8 @@ pub(crate) mod tests {
         fs::set_permissions(dir.as_path(), Permissions::from_mode(0o700)).unwrap();
         fs::write(dir.as_path().join("keep"), "x").unwrap();
 
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
 
         assert!(dir.as_path().join("keep").exists());
     }
@@ -486,7 +495,7 @@ pub(crate) mod tests {
             fs::create_dir(dir.as_path()).unwrap();
             fs::set_permissions(dir.as_path(), Permissions::from_mode(open)).unwrap();
 
-            let text = message(prepare_dir(&dir, own(), || Ok(None)));
+            let text = message(prepare_dir(&dir, own(), no_group));
 
             assert!(
                 text.ends_with(&format!(
@@ -505,7 +514,7 @@ pub(crate) mod tests {
             fs::create_dir(dir.as_path()).unwrap();
             fs::set_permissions(dir.as_path(), Permissions::from_mode(open)).unwrap();
 
-            let text = message(prepare_dir(&dir, own(), || Ok(None)));
+            let text = message(prepare_dir(&dir, own(), no_group));
 
             assert!(
                 text.ends_with(&format!(
@@ -525,7 +534,7 @@ pub(crate) mod tests {
         let other = gid.wrapping_add(1);
 
         let wrong = message(prepare_dir(&dir, own(), || Ok(Some(other))));
-        let none = message(prepare_dir(&dir, own(), || Ok(None)));
+        let none = message(prepare_dir(&dir, own(), no_group));
         let unreadable = message(prepare_dir(&dir, own(), || bail!("no groups")));
         // A private directory needs no group at all, and does not look.
         fs::set_permissions(dir.as_path(), Permissions::from_mode(0o2700)).unwrap();
@@ -600,7 +609,7 @@ pub(crate) mod tests {
             dir.as_path(),
             &fs::symlink_metadata(dir.as_path()).unwrap(),
             stranger(),
-            || Ok(None),
+            no_group,
         );
 
         assert!(message(error).ends_with(&format!(
@@ -618,14 +627,14 @@ pub(crate) mod tests {
         fs::set_permissions(&real, Permissions::from_mode(0o700)).unwrap();
         symlink(&real, dir.as_path()).unwrap();
         assert!(
-            message(prepare_dir(&dir, own(), || Ok(None)))
+            message(prepare_dir(&dir, own(), no_group))
                 .ends_with("is not a directory; links are not followed")
         );
 
         let (_parent, dir) = fixture();
         fs::write(dir.as_path(), "").unwrap();
         assert!(
-            message(prepare_dir(&dir, own(), || Ok(None)))
+            message(prepare_dir(&dir, own(), no_group))
                 .ends_with("is not a directory; links are not followed")
         );
     }
@@ -639,7 +648,7 @@ pub(crate) mod tests {
         symlink(&real, &link).unwrap();
         let dir = CleanDir::new(&link.join("proxy")).unwrap();
 
-        let text = message(prepare_dir(&dir, own(), || Ok(None)));
+        let text = message(prepare_dir(&dir, own(), no_group));
 
         assert!(
             text.ends_with(
@@ -654,7 +663,7 @@ pub(crate) mod tests {
     fn an_ancestor_others_may_change_is_refused_unless_sticky() {
         let (parent, dir) = fixture();
         fs::set_permissions(parent.path(), Permissions::from_mode(0o777)).unwrap();
-        let text = message(prepare_dir(&dir, own(), || Ok(None)));
+        let text = message(prepare_dir(&dir, own(), no_group));
         assert!(
             text.ends_with("must be changeable by its owner only"),
             "{text}"
@@ -663,14 +672,11 @@ pub(crate) mod tests {
 
         for writable in [0o770, 0o702] {
             fs::set_permissions(parent.path(), Permissions::from_mode(writable)).unwrap();
-            assert!(
-                prepare_dir(&dir, own(), || Ok(None)).is_err(),
-                "{writable:o}"
-            );
+            assert!(prepare_dir(&dir, own(), no_group).is_err(), "{writable:o}");
         }
 
         fs::set_permissions(parent.path(), Permissions::from_mode(0o1777)).unwrap();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
     }
 
     #[test]
@@ -702,10 +708,10 @@ pub(crate) mod tests {
     fn unreadable_or_uncreatable_paths_are_errors() {
         let (parent, dir) = fixture();
         let missing = CleanDir::new(&parent.path().join("missing/proxy")).unwrap();
-        assert!(message(prepare_dir(&missing, own(), || Ok(None))).starts_with("reading "));
+        assert!(message(prepare_dir(&missing, own(), no_group)).starts_with("reading "));
 
         fs::set_permissions(parent.path(), Permissions::from_mode(0o500)).unwrap();
-        let text = message(prepare_dir(&dir, own(), || Ok(None)));
+        let text = message(prepare_dir(&dir, own(), no_group));
         fs::set_permissions(parent.path(), Permissions::from_mode(0o700)).unwrap();
         assert!(text.starts_with("creating "), "{text}");
     }
@@ -713,7 +719,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn bind_creates_a_private_socket_and_close_removes_it() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
 
         let bound = bind(&dir).unwrap();
 
@@ -730,7 +736,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_second_proxy_cannot_take_over_a_live_socket() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
         let first = bind(&dir).unwrap();
 
         let text = message(bind(&dir));
@@ -750,7 +756,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_socket_left_by_an_earlier_run_is_replaced() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
         let socket = dir.as_path().join(SOCKET_NAME);
         drop(StdListener::bind(&socket).unwrap());
         // Nobody listens on the stale socket.
@@ -765,7 +771,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn anything_but_a_socket_at_the_socket_path_is_left_alone() {
         let (parent, dir) = fixture();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
         let socket = dir.as_path().join(SOCKET_NAME);
         let target = parent.path().join("target");
         fs::write(&target, "keep").unwrap();
@@ -783,7 +789,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn close_leaves_a_replaced_or_missing_socket_alone() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
         let bound = bind(&dir).unwrap();
         let socket = bound.path().to_owned();
         fs::remove_file(&socket).unwrap();
@@ -808,7 +814,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn anything_but_a_regular_file_at_the_lock_path_is_left_alone() {
         let (parent, dir) = fixture();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
         let lock = dir.as_path().join(LOCK_NAME);
         let target = parent.path().join("target");
         fs::write(&target, "keep").unwrap();
@@ -828,7 +834,7 @@ pub(crate) mod tests {
     #[test]
     fn an_unopenable_lock_or_directory_is_an_error() {
         let (_parent, dir) = fixture();
-        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        prepare_dir(&dir, own(), no_group).unwrap();
         let lock = dir.as_path().join(LOCK_NAME);
         fs::write(&lock, "").unwrap();
         fs::set_permissions(&lock, Permissions::from_mode(0o400)).unwrap();
