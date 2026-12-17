@@ -265,6 +265,10 @@ fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
+        // A bridge that sends nothing fails the test instead of holding it.
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
         let mut head = [0; 18];
         stream.read_exact(&mut head).unwrap();
         stream.write_all(b"not http").unwrap();

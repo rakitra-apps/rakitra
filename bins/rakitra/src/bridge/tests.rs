@@ -1,6 +1,8 @@
 use std::io::{BufReader, Cursor, ErrorKind};
 use std::os::unix::net::UnixListener;
-use std::sync::mpsc;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -8,26 +10,94 @@ use rakitra_testkit::{PrivateDir, private_dir};
 
 use super::*;
 
-/// How long a test waits for the other side before it fails.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// How long a test waits for the other side before it fails: all of it
+/// is local, so a bridge that goes wrong fails well before cargo-mutants
+/// gives up on the tests.
+const PATIENCE: Duration = Duration::from_secs(5);
 
-/// A socket in a fresh directory whose first `count` connections are
-/// handed to `serve` in turn.
+/// Runs [`bridge`] on a thread of its own, so that a bridge that goes
+/// wrong fails the test instead of holding it: what it returned, and its
+/// output.
+fn bridged<R, W>(socket: PathBuf, input: R, mut output: W) -> (Result<(), BridgeError>, W)
+where
+    R: Read + Send + 'static,
+    W: Write + Send + 'static,
+{
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = bridge(&socket, input, &mut output);
+        let _ = done.send((result, output));
+    });
+    ended
+        .recv_timeout(PATIENCE)
+        .expect("the bridge ends in time")
+}
+
+/// A fake rakitrad: a socket in a fresh directory whose first `count`
+/// connections are handed to `serve` in turn.
+struct Server<T> {
+    dir: PrivateDir,
+    count: usize,
+    stop: Arc<AtomicBool>,
+    /// What each served connection gave, and how many more came.
+    handle: JoinHandle<(Vec<T>, usize)>,
+}
+
 fn server<T: Send + 'static>(
     count: usize,
     serve: impl Fn(UnixStream) -> T + Send + 'static,
-) -> (PrivateDir, JoinHandle<Vec<T>>) {
+) -> Server<T> {
     let dir = private_dir().unwrap();
-    let listener = UnixListener::bind(dir.path().join("api.sock")).unwrap();
+    let listener = UnixListener::bind(socket(&dir)).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
     let handle = std::thread::spawn(move || {
-        (0..count)
-            .map(|_| serve(listener.accept().unwrap().0))
-            .collect()
+        let mut served = Vec::new();
+        let mut more = 0;
+        for stream in listener.incoming() {
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
+            let stream = stream.unwrap();
+            // A bridge that goes wrong fails the test instead of holding it.
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
+            stream.set_write_timeout(Some(PATIENCE)).unwrap();
+            if served.len() < count {
+                served.push(serve(stream));
+            } else {
+                // Closed at once, as rakitrad does with what it will not
+                // serve.
+                more = usize::saturating_add(more, 1);
+            }
+        }
+        (served, more)
     });
-    (dir, handle)
+    Server {
+        dir,
+        count,
+        stop,
+        handle,
+    }
 }
 
-fn socket(dir: &PrivateDir) -> std::path::PathBuf {
+impl<T> Server<T> {
+    fn path(&self) -> PathBuf {
+        socket(&self.dir)
+    }
+
+    /// Stops serving and gives what each connection gave; fails unless the
+    /// bridge made exactly `count` connections.
+    fn join(self) -> Vec<T> {
+        self.stop.store(true, Ordering::Release);
+        // Wakes the server, which takes this connection as its sign to stop.
+        UnixStream::connect(self.path()).unwrap();
+        let (served, more) = self.handle.join().unwrap();
+        assert_eq!((served.len(), more), (self.count, 0), "connections made");
+        served
+    }
+}
+
+fn socket(dir: &PrivateDir) -> PathBuf {
     dir.path().join("api.sock")
 }
 
@@ -82,7 +152,7 @@ const CHUNKED: &[u8] =
 
 #[test]
 fn each_request_goes_over_a_connection_of_its_own() {
-    let (dir, server) = server(3, |mut stream| {
+    let server = server(3, |mut stream| {
         let request = read_request(&stream);
         let mut answer = b"answer to ".to_vec();
         answer.extend_from_slice(&request[..4]);
@@ -92,12 +162,11 @@ fn each_request_goes_over_a_connection_of_its_own() {
     let mut input = GET.to_vec();
     input.extend_from_slice(&put(&noise()));
     input.extend_from_slice(CHUNKED);
-    let mut output = Vec::new();
-
-    bridge(&socket(&dir), Cursor::new(input), &mut output).unwrap();
+    let (result, output) = bridged(server.path(), Cursor::new(input), Vec::new());
+    result.unwrap();
 
     assert_eq!(output, b"answer to GET answer to PUT answer to POST");
-    let seen = server.join().unwrap();
+    let seen = server.join();
     assert_eq!(seen[0], GET);
     assert_eq!(seen[1], put(&noise()));
     assert_eq!(seen[2], CHUNKED);
@@ -115,7 +184,7 @@ fn empty_stdin_ends_the_bridge_without_connecting() {
 fn the_rest_of_a_request_rakitrad_did_not_read_is_dropped() {
     // rakitrad may answer early (401, 413) and close without reading the
     // whole request; Linux then resets the bridge's reads after the answer.
-    let (dir, server) = server(2, |mut stream| {
+    let server = server(2, |mut stream| {
         let mut first = [0; 4];
         stream.read_exact(&mut first).unwrap();
         stream.write_all(b"HTTP/1.1 413").unwrap();
@@ -123,12 +192,11 @@ fn the_rest_of_a_request_rakitrad_did_not_read_is_dropped() {
     });
     let mut input = put(&noise());
     input.extend_from_slice(GET);
-    let mut output = Vec::new();
-
-    bridge(&socket(&dir), Cursor::new(input), &mut output).unwrap();
+    let (result, output) = bridged(server.path(), Cursor::new(input), Vec::new());
+    result.unwrap();
 
     assert_eq!(output, b"HTTP/1.1 413HTTP/1.1 413");
-    assert_eq!(server.join().unwrap(), [*b"PUT ", *b"GET "]);
+    assert_eq!(server.join(), [*b"PUT ", *b"GET "]);
 }
 
 #[test]
@@ -136,7 +204,7 @@ fn stdin_that_ends_in_a_request_rakitrad_answered_ends_the_bridge_quietly() {
     // The client read the early answer and went away, mid-upload: nothing
     // is wrong, and nobody is left to hear about it.
     let (notes, answered) = mpsc::channel();
-    let (dir, server) = server(1, |mut stream| {
+    let server = server(1, |mut stream| {
         let mut first = [0; 4];
         stream.read_exact(&mut first).unwrap();
         stream.write_all(b"HTTP/1.1 401").unwrap();
@@ -150,16 +218,17 @@ fn stdin_that_ends_in_a_request_rakitrad_answered_ends_the_bridge_quietly() {
         held: Vec::new(),
         notes,
     };
+    let path = server.path();
     let running = std::thread::spawn(move || {
-        let mut output = output;
-        bridge(&socket(&dir), input, &mut output).map(|()| output.held)
+        let (result, output) = bridged(path, input, output);
+        result.map(|()| output.held)
     });
 
     // The client goes once it has the answer.
     assert_eq!(answered.recv_timeout(PATIENCE).unwrap(), b"HTTP/1.1 401");
     drop(far);
     assert_eq!(running.join().unwrap().unwrap(), b"HTTP/1.1 401");
-    assert_eq!(server.join().unwrap(), [*b"PUT "]);
+    assert_eq!(server.join(), [*b"PUT "]);
 }
 
 #[test]
@@ -193,16 +262,15 @@ fn read_all(mut stream: UnixStream) -> Vec<u8> {
 #[test]
 fn a_body_that_cannot_be_read_ends_its_connection_and_the_bridge() {
     // rakitrad sees the request end, and its answer still comes through.
-    let (dir, server) = server(1, |stream| {
+    let server = server(1, |stream| {
         let request = read_all(stream.try_clone().unwrap());
         // With the read side shut, the answer may have nowhere to go.
         let _ = (&stream).write_all(b"HTTP/1.1 400");
         request
     });
     let input = b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n1\r\nxy\r\n".to_vec();
-    let mut output = Vec::new();
-
-    let error = bridge(&socket(&dir), Cursor::new(input.clone()), &mut output).unwrap_err();
+    let (result, output) = bridged(server.path(), Cursor::new(input.clone()), Vec::new());
+    let error = result.unwrap_err();
 
     let BridgeError::Request(error) = error else {
         panic!("{error:?}");
@@ -213,7 +281,7 @@ fn a_body_that_cannot_be_read_ends_its_connection_and_the_bridge() {
     );
     assert_eq!(output, b"HTTP/1.1 400");
     // What went on is the start of the request.
-    let seen = server.join().unwrap().remove(0);
+    let seen = server.join().remove(0);
     assert_eq!(seen, input[..seen.len()]);
 }
 
@@ -221,14 +289,13 @@ fn a_body_that_cannot_be_read_ends_its_connection_and_the_bridge() {
 fn stdin_that_ends_in_an_unanswered_request_ends_the_bridge_quietly() {
     // The client went away: its own deadline, or an upload it could not
     // finish. Its error is its own to tell, not the bridge's.
-    let (dir, server) = server(1, read_all);
+    let server = server(1, read_all);
     let input = b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n5\r\nab".to_vec();
-    let mut output = Vec::new();
-
-    bridge(&socket(&dir), Cursor::new(input.clone()), &mut output).unwrap();
+    let (result, output) = bridged(server.path(), Cursor::new(input.clone()), Vec::new());
+    result.unwrap();
 
     assert_eq!(output, b"");
-    assert_eq!(server.join().unwrap(), [input]);
+    assert_eq!(server.join(), [input]);
 }
 
 #[test]
@@ -247,7 +314,7 @@ fn a_connection_rakitrad_closes_without_an_answer_ends_the_bridge() {
     // rakitrad closes at once what it will not serve (too many
     // connections); the client must see its end, not wait for an answer.
     for body in [Vec::new(), noise()] {
-        let (dir, server) = server(1, |stream| {
+        let server = server(1, |stream| {
             let mut first = [0; 4];
             (&stream).read_exact(&mut first).unwrap();
             first
@@ -255,21 +322,23 @@ fn a_connection_rakitrad_closes_without_an_answer_ends_the_bridge() {
         let mut input = put(&body);
         input.extend_from_slice(GET);
 
-        let error = bridge(&socket(&dir), Cursor::new(input), &mut Vec::new()).unwrap_err();
+        let error = bridged(server.path(), Cursor::new(input), Vec::new())
+            .0
+            .unwrap_err();
 
         assert!(matches!(error, BridgeError::Unanswered), "{error:?}");
         assert_eq!(
             error.to_string(),
             "rakitrad closed the connection without an answer"
         );
-        assert_eq!(server.join().unwrap(), [*b"PUT "]);
+        assert_eq!(server.join(), [*b"PUT "]);
     }
 }
 
 #[test]
 fn stdin_that_stays_open_after_a_request_does_not_hold_back_its_answer() {
     let (notes, answered) = mpsc::channel();
-    let (dir, server) = server(1, answer_with(b"answer"));
+    let server = server(1, answer_with(b"answer"));
     // The far end of `input` stays open, so stdin does not end.
     let (input, mut far) = UnixStream::pair().unwrap();
     far.write_all(GET).unwrap();
@@ -277,15 +346,16 @@ fn stdin_that_stays_open_after_a_request_does_not_hold_back_its_answer() {
         held: Vec::new(),
         notes,
     };
+    let path = server.path();
     let running = std::thread::spawn(move || {
-        let mut output = output;
-        bridge(&socket(&dir), input, &mut output).map(|()| output.held)
+        let (result, output) = bridged(path, input, output);
+        result.map(|()| output.held)
     });
 
     assert_eq!(answered.recv_timeout(PATIENCE).unwrap(), b"answer");
     drop(far);
     assert_eq!(running.join().unwrap().unwrap(), b"answer");
-    assert_eq!(server.join().unwrap(), [GET]);
+    assert_eq!(server.join(), [GET]);
 }
 
 /// Sends a note each time it is flushed, with what it holds by then.
@@ -312,20 +382,21 @@ fn each_piece_of_an_answer_is_flushed_before_the_next_arrives() {
     let (notes, flushed) = mpsc::channel();
     // The second event is only sent once the first reached the output, as
     // a log stream sends its next event only after a poll.
-    let (dir, server) = server(1, move |mut stream| {
+    let server = server(1, move |mut stream| {
         read_request(&stream);
         stream.write_all(b"event: log\n\n").unwrap();
         let first = flushed.recv_timeout(PATIENCE).unwrap();
         stream.write_all(b": keep-alive\n").unwrap();
         first
     });
-    let mut output = Flushes {
+    let output = Flushes {
         held: Vec::new(),
         notes,
     };
-    bridge(&socket(&dir), Cursor::new(GET.to_vec()), &mut output).unwrap();
+    let (result, output) = bridged(server.path(), Cursor::new(GET.to_vec()), output);
+    result.unwrap();
     assert_eq!(output.held, b"event: log\n\n: keep-alive\n");
-    assert_eq!(server.join().unwrap(), [b"event: log\n\n"]);
+    assert_eq!(server.join(), [b"event: log\n\n"]);
 }
 
 #[test]
@@ -351,9 +422,11 @@ impl Write for Closed {
 
 #[test]
 fn an_output_that_cannot_be_written_ends_the_bridge() {
-    let (dir, server) = server(1, answer_with(b"lost"));
-    let error = bridge(&socket(&dir), Cursor::new(GET.to_vec()), &mut Closed).unwrap_err();
-    assert_eq!(server.join().unwrap(), [GET]);
+    let server = server(1, answer_with(b"lost"));
+    let error = bridged(server.path(), Cursor::new(GET.to_vec()), Closed)
+        .0
+        .unwrap_err();
+    assert_eq!(server.join(), [GET]);
     assert!(
         matches!(&error, BridgeError::Output(source) if source.kind() == ErrorKind::BrokenPipe)
     );

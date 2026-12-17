@@ -1,4 +1,6 @@
 use std::io::{BufReader, Cursor, ErrorKind, Read};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use super::*;
 
@@ -16,6 +18,8 @@ fn requests(input: &mut dyn BufRead) -> Requests {
             Ok(None) => return (seen, Ok(())),
             Err(error) => return (seen, Err(error)),
         };
+        // A reader that goes wrong fails the test instead of filling memory.
+        assert!(seen.len() < 64, "more requests than any test has");
         let mut body = Vec::new();
         let outcome = copy_body(input, head.body, &mut body);
         seen.push((head, body));
@@ -26,10 +30,21 @@ fn requests(input: &mut dyn BufRead) -> Requests {
 }
 
 /// [`requests`] of `bytes`, read whole and one byte at a time, which must
-/// agree.
+/// agree. Each is read on a thread of its own, so that a reader that goes
+/// wrong fails the test instead of holding it.
 fn parse(bytes: &[u8]) -> Requests {
-    let whole = requests(&mut Cursor::new(bytes));
-    let byte_by_byte = requests(&mut BufReader::with_capacity(1, Cursor::new(bytes)));
+    let within = |reader: fn(Vec<u8>) -> Requests| {
+        let (done, read) = mpsc::channel();
+        let bytes = bytes.to_vec();
+        std::thread::spawn(move || {
+            let _ = done.send(reader(bytes));
+        });
+        read.recv_timeout(Duration::from_secs(5))
+            .expect("the requests are read in time")
+    };
+    let whole = within(|bytes| requests(&mut Cursor::new(bytes)));
+    let byte_by_byte =
+        within(|bytes| requests(&mut BufReader::with_capacity(1, Cursor::new(bytes))));
     assert_eq!(whole.0, byte_by_byte.0);
     assert_eq!(
         whole.1.as_ref().map_err(ToString::to_string),
@@ -127,15 +142,18 @@ fn a_head_of_16_kib_is_read_and_one_byte_more_is_too_long() {
         head.extend_from_slice(b"\r\n\r\n");
         head
     };
-    let (seen, outcome) = parse(&head(MAX_HEAD));
+    // rakitrad's own limit (ADR 0004), written out so the constant is
+    // checked against it.
+    let limit = 16 * 1024;
+    let (seen, outcome) = parse(&head(limit));
     outcome.unwrap();
-    assert_eq!(seen[0].0.bytes.len(), MAX_HEAD);
+    assert_eq!(seen[0].0.bytes.len(), limit);
     assert_eq!(
-        error_of(&head(MAX_HEAD + 1)),
+        error_of(&head(limit + 1)),
         "a line of the request is too long"
     );
     // A request line alone longer than the limit.
-    let mut long = vec![b'G'; MAX_HEAD + 1];
+    let mut long = vec![b'G'; limit + 1];
     long.extend_from_slice(b"\r\n\r\n");
     assert_eq!(error_of(&long), "a line of the request is too long");
 }
@@ -148,9 +166,9 @@ fn a_chunk_line_of_1_kib_is_read_and_one_byte_more_is_too_long() {
         input.extend_from_slice(b"\r\n\r\n");
         input
     };
-    parse(&chunked(MAX_CHUNK_LINE)).1.unwrap();
+    parse(&chunked(1024)).1.unwrap();
     assert_eq!(
-        error_of(&chunked(MAX_CHUNK_LINE + 1)),
+        error_of(&chunked(1024 + 1)),
         "a line of the request is too long"
     );
 }
@@ -164,9 +182,10 @@ fn trailers_of_16_kib_are_read_and_one_byte_more_is_too_long() {
         input.extend_from_slice(b"\r\n\r\n");
         input
     };
-    parse(&chunked(MAX_TRAILERS - 2)).1.unwrap();
+    let limit = 16 * 1024;
+    parse(&chunked(limit - 2)).1.unwrap();
     assert_eq!(
-        error_of(&chunked(MAX_TRAILERS - 1)),
+        error_of(&chunked(limit - 1)),
         "a line of the request is too long"
     );
 }
@@ -276,8 +295,10 @@ fn malformed_chunks_are_refused() {
         input.extend_from_slice(body);
         input
     };
-    let cases: [(&[u8], &str); 6] = [
+    let cases: [(&[u8], &str); 7] = [
         (b"g\r\n", "a chunk size is not hex digits"),
+        // More than 16 digits, even when the size fits a `u64`.
+        (b"00000000000000001\r\n", "a chunk size is not hex digits"),
         (b"\r\n", "a chunk size is not hex digits"),
         (b";x\r\n", "a chunk size is not hex digits"),
         (b" 1\r\nx\r\n0\r\n\r\n", "a chunk size is not hex digits"),
