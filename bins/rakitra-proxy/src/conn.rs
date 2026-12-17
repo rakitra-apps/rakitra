@@ -33,6 +33,10 @@ use crate::upstream::IDLE_TIME;
 /// example, out of file descriptors), so the loop does not spin.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
+/// How often a listener may warn that the connection limit is reached, so
+/// a flood of connections does not become a flood of log lines.
+const LIMIT_WARNING_EVERY: Duration = Duration::from_secs(60);
+
 /// The most a connection buffers while reading a request head: enough for
 /// long cookies, small enough that 1024 connections stay within the RAM
 /// budget.
@@ -307,13 +311,17 @@ async fn accept(
     mut stopping: watch::Receiver<bool>,
 ) {
     let mut connections = JoinSet::new();
+    let mut warned: Option<Instant> = None;
     loop {
         // Connection tasks return nothing and the release build aborts on
         // panic, so a finished task carries nothing worth looking at.
         while connections.try_join_next().is_some() {}
         // At the limit, new connections wait in the listen backlog until
         // one closes (ADR 0017).
-        if permits.available_permits() == 0 {
+        if permits.available_permits() == 0
+            && warned.is_none_or(|at| at.elapsed() >= LIMIT_WARNING_EVERY)
+        {
+            warned = Some(Instant::now());
             warn!(
                 max_connections = limits.connections,
                 "connection limit reached; new connections wait"
@@ -637,7 +645,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_connection_over_the_limit_waits_until_one_closes() {
+    async fn a_connection_over_the_limit_waits_until_one_closes_with_one_warning() {
         let log = rakitra_testkit::log::capture();
         let limits = Limits {
             connections: 1,
@@ -667,6 +675,8 @@ mod tests {
 
         drop(first);
         assert_eq!(read_answer(&mut second).await.status, 503);
+        // Full again with the second, but it warned a moment ago.
+        assert_eq!(log.text().matches("connection limit reached").count(), 1);
         drop(second);
         proxy.stop().await;
     }

@@ -23,8 +23,9 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). 
 - Pemetaan error: upstream yang menolak sambungan atau memutus pertukaran dijawab 502, upstream yang tidak tersambung dalam 5 detik atau tidak mengirim header jawaban dalam 60 detik dijawab 504. Halamannya teks pendek (`text/plain`, `nosniff`) yang sama untuk semua host.
 - Buffer baca header request dibatasi 32 KiB, dan head yang melewatinya dijawab 431 oleh hyper. Karena hyper membaca per blok, head sedikit di atas 32 KiB (sampai sekitar 48 KiB) masih bisa lolos. Batas ukuran header yang tepat ada di 5.2.
 - Waktu baca header (10 detik) dihitung dari awal koneksi dan dari byte pertama setelah koneksi idle. Waktu idle (60 detik) dihitung setelah jawaban terakhir selesai dikirim. Request yang sedang dilayani tidak terkena keduanya.
-- Saat koneksi sudah 1.024, proxy berhenti menerima koneksi baru, sehingga koneksi berikutnya menunggu di backlog kernel, dan peringatan dicatat di log.
+- Saat koneksi sudah 1.024, proxy berhenti menerima koneksi baru, sehingga koneksi berikutnya menunggu di backlog kernel. Peringatannya dicatat paling sering sekali per menit per alamat listen, supaya banjir koneksi tidak menjadi banjir log.
 - Saat berhenti, proxy menutup listener, menutup koneksi yang idle, lalu menunggu request yang sedang berjalan paling lama 10 detik.
+- Belum dibatasi waktunya: client yang mengirim body request atau membaca jawaban dengan sangat lambat. Batas waktu body ada di 5.2.
 
 ## ACME & sertifikat
 
