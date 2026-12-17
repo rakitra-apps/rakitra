@@ -117,7 +117,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M4 · CLI
 
-- [ ] **4.1** Binary `rakitra`: struktur `rakitra <resource> <aksi>`, output tabel + `--json`, exit code sesuai [06-interfaces](../06-interfaces.md#cli), secret dari stdin/`--from-file`, prompt hanya di TTY ([ADR 0016](../adr/0016-cli.md)).
+- [x] **4.1** Binary `rakitra`: struktur `rakitra <resource> <aksi>`, output tabel + `--json`, exit code sesuai [06-interfaces](../06-interfaces.md#cli), secret dari stdin/`--from-file`, prompt hanya di TTY ([ADR 0016](../adr/0016-cli.md)).
   - **4.1a**: 📝 ADR 0016: transport, bridge, file config, output, exit code, dan `GET /v1/apps`. (#84)
   - **4.1b**: crate `rakitra-client` (klien API bertipe: satu koneksi HTTP/1.1, batas waktu 30 detik per request, jawaban paling besar 4 MiB) dan binary `rakitra` dengan perintah `version`: `--json` apa adanya, error sebagai `ErrorBody`, exit code, teks dari server dibersihkan dari karakter kontrol dan bidi. Prompt tanpa echo pindah ke 4.2a (dipakai pertama oleh `login`), formatter tabel ke 4.3a (dipakai pertama oleh daftar resource). (#85)
 - [x] **4.2** Transport: socket lokal dan SSH tunnel (`ssh <host> rakitra bridge`, tanpa port forwarding TCP). Konfigurasi remote tersimpan dengan mode `0600`. Transport HTTPS ke panel public pindah ke 5.7 (keputusan owner 2026-12-16).
