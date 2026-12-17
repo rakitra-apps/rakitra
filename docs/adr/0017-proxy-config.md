@@ -92,12 +92,13 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 - Pesan (`rakitra_ipc::proxy`):
   - `{"apply_routes": <route table>}` → `{"applied": {"revision": …, "changed": true|false}}`. `changed: false` berarti isinya sama dengan table aktif, jadi tidak ada yang ditukar atau ditulis.
   - `"status"` → `{"status": {"revision": … | null, "routes": …}}`. Untuk `just system`, test, dan diagnosa. `null` berarti proxy belum punya table.
+  - `"failed"` menjawab `apply_routes` yang table-nya valid tetapi tidak bisa ditulis ke disk. Table aktif tidak berubah, dan `rakitrad` mengulangnya seperti gagal kirim. Alasannya hanya ada di log proxy, supaya path dan error sistem file tidak keluar lewat socket.
 - Table yang tidak valid ditolak dengan penolakan `invalid_message` dari ADR 0002. Table aktif tidak berubah.
 
 ### Config terakhir di disk
 
 - File `routes.json` di `--state-dir` (default `/var/lib/rakitra-proxy`, milik `rakitra-proxy`, mode `0700`, dibuat unit service di 6.1; proxy membuatnya sendiri bila belum ada). Proxy menolak start kalau direktori itu bukan miliknya, dicapai lewat symlink, atau terbuka untuk grup atau user lain, dengan cek jalur yang sama seperti direktori socket. Isinya route table persis seperti di IPC, dengan mode `0600`.
-- Ditulis sebelum table baru dipakai: file sementara di direktori yang sama, `fsync`, `rename`, lalu `fsync` direktori. Kalau penulisan gagal, table baru tetap tidak dipakai dan `rakitrad` mendapat error. Disk dan memori tidak pernah berbeda.
+- Ditulis sebelum table baru dipakai: file sementara di direktori yang sama, `fsync`, `rename`, lalu `fsync` direktori. Kalau penulisan gagal, table baru tetap tidak dipakai dan `rakitrad` mendapat `"failed"`. Disk dan memori tidak pernah berbeda.
 - Saat start, proxy membaca file itu tanpa mengikuti symlink, menolak yang bukan file biasa milik proxy atau lebih besar dari 1 MiB, lalu memvalidasinya dengan parser yang sama.
 - File yang tidak ada berarti proxy belum punya table. File yang rusak dicatat sebagai error dan juga diperlakukan sebagai belum punya table, tanpa dihapus (supaya bisa diperiksa). Proxy tetap start, karena menolak start justru mematikan semua situs.
 - Selama belum punya table, setiap request dijawab 503.
