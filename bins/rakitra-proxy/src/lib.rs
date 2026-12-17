@@ -419,6 +419,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_shared_socket_dir_must_belong_to_the_rakitra_group() {
+        let (_parent, config) = private_parent();
+        let dir = config.socket_dir.as_path();
+        fs::create_dir(dir).unwrap();
+        // The test user's own group, which is never the rakitra group.
+        fs::set_permissions(dir, Permissions::from_mode(0o2750)).unwrap();
+
+        let error = run_until(&config, std::future::pending())
+            .await
+            .unwrap_err()
+            .to_string();
+
+        assert!(error.contains("only the group rakitra"), "{error}");
+        assert!(!dir.join("proxy.sock").exists());
+    }
+
+    #[tokio::test]
     async fn a_corrupt_kept_table_is_kept_and_the_proxy_starts_without_a_table() {
         let (_parent, config) = private_parent();
         let state =

@@ -435,6 +435,41 @@ mod tests {
             .map(Envelope::into_body)
     }
 
+    /// Hands `handle` one frame from a client that has already hung up, and
+    /// returns what it logged.
+    async fn handle_after_hang_up(payload: &[u8]) -> String {
+        let proxy = start(own(), None);
+        let log = rakitra_testkit::log::capture();
+        let (mut client, server) = UnixStream::pair().unwrap();
+        write_frame(&mut client, payload, proxy_limits())
+            .await
+            .unwrap();
+        drop(client);
+
+        handle(server, &proxy.control).await;
+
+        log.text()
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_client_that_hung_up_is_logged() {
+        let id = RequestId::generate();
+        let payload = format!(r#"{{"v":5,"id":"{id}","body":"status"}}"#);
+
+        let log = handle_after_hang_up(payload.as_bytes()).await;
+
+        assert!(log.contains("sending the response failed"), "{log}");
+        assert!(log.contains(&id.to_string()), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_refusal_to_a_client_that_hung_up_is_logged() {
+        let log = handle_after_hang_up(b"not json").await;
+
+        assert!(log.contains("receiving a request failed"), "{log}");
+        assert!(log.contains("sending the refusal failed"), "{log}");
+    }
+
     #[tokio::test]
     async fn an_invalid_table_is_refused_and_the_table_in_use_stays() {
         let old = table(1, &["example.com"]);

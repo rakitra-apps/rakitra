@@ -669,6 +669,17 @@ fn serve_rakitrad_runs_the_rakitrad_code() {
 }
 
 #[test]
+fn serve_proxy_runs_the_proxy_code() {
+    let result = run(&["serve-proxy", "--version"]);
+
+    assert_eq!(result.code, Some(0));
+    assert_eq!(
+        result.stdout,
+        format!("rakitra-proxy {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
 fn real_proxy_within_a_roomy_budget_passes() {
     let result = run(&[
         "proxy",
