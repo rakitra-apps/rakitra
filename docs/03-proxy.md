@@ -14,6 +14,18 @@ Bukan pengganti Traefik secara umum. Cakupannya hanya yang dipakai platform seke
 - Halaman maintenance & error
 - Access log terstruktur (JSON) yang bisa dibaca dari UI
 
+### Yang sudah berjalan (5.1c)
+
+Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). Beberapa detail yang dipilih saat implementasi:
+
+- Proxy mendengarkan pengunjung di setiap `--listen` (boleh diulang, default `0.0.0.0:80`). Alamat yang gagal di-bind menghentikan start sebelum `proxy.sock` dibuat.
+- Pemilihan host terjadi sebelum pemilihan prefix. Kalau host persis punya route, wildcard tidak dipakai lagi untuk host itu, juga saat tidak ada prefix yang cocok: `a.example.com` dengan route `/api` saja menjawab 404 untuk `/`, walau `*.example.com` punya route `/`.
+- Pemetaan error: upstream yang menolak sambungan atau memutus pertukaran dijawab 502, upstream yang tidak tersambung dalam 5 detik atau tidak mengirim header jawaban dalam 60 detik dijawab 504. Halamannya teks pendek (`text/plain`, `nosniff`) yang sama untuk semua host.
+- Buffer baca header request dibatasi 32 KiB, dan head yang melewatinya dijawab 431 oleh hyper. Karena hyper membaca per blok, head sedikit di atas 32 KiB (sampai sekitar 48 KiB) masih bisa lolos. Batas ukuran header yang tepat ada di 5.2.
+- Waktu baca header (10 detik) dihitung dari awal koneksi dan dari byte pertama setelah koneksi idle. Waktu idle (60 detik) dihitung setelah jawaban terakhir selesai dikirim. Request yang sedang dilayani tidak terkena keduanya.
+- Saat koneksi sudah 1.024, proxy berhenti menerima koneksi baru, sehingga koneksi berikutnya menunggu di backlog kernel, dan peringatan dicatat di log.
+- Saat berhenti, proxy menutup listener, menutup koneksi yang idle, lalu menunggu request yang sedang berjalan paling lama 10 detik.
+
 ## ACME & sertifikat
 
 - HTTPS otomatis via ACME (Let's Encrypt/ZeroSSL): HTTP-01, TLS-ALPN-01, dan **DNS-01** (wildcard & domain yang belum mengarah ke server)
