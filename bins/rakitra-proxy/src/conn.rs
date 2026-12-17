@@ -423,6 +423,30 @@ mod tests {
         task.await.unwrap();
     }
 
+    /// hyper caps its read buffer, not the head itself: it reads in
+    /// blocks, so a head somewhat over `MAX_HEAD` can still pass. 5.2 sets
+    /// an exact limit; this pins the order of magnitude.
+    #[tokio::test(start_paused = true)]
+    async fn a_head_far_over_the_buffer_limit_is_refused() {
+        for (size, status) in [(MAX_HEAD - 1024, 503), (MAX_HEAD * 2, 431)] {
+            let (_stop, stopping) = watch::channel(false);
+            let (client, _task) = open(stopping).await;
+            let (reading, mut writing) = tokio::io::split(client.into_inner());
+            let head = format!(
+                "GET / HTTP/1.1\r\nHost: example.com\r\nX-Pad: {}\r\n\r\n",
+                "a".repeat(size)
+            );
+            // The proxy may answer before it has read everything.
+            let _writer = tokio::spawn(async move {
+                let _ = writing.write_all(head.as_bytes()).await;
+            });
+
+            let answer = read_answer(&mut BufReader::new(reading)).await;
+
+            assert_eq!(answer.status, status, "{size}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_head_sent_slowly_is_cut_off_at_the_header_time() {
         let (_stop, stopping) = watch::channel(false);
