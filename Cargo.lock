@@ -870,6 +870,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-proxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rakitra-core",
+ "rakitra-ipc",
+ "rakitra-testkit",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rakitra-runtime"
 version = "0.1.0"
 dependencies = [

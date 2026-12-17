@@ -1,0 +1,484 @@
+//! `rakitra-proxy`: Rakitra's reverse proxy (ADR 0017).
+//!
+//! It runs as its own unprivileged user. rakitrad sends it the whole route
+//! table over `proxy.sock`; the proxy keeps the last table on disk, so it
+//! serves the same routes after a restart even while rakitrad is down.
+//! Forwarding visitors' requests comes in step 5.1c.
+
+// Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
+use std::ffi::OsString;
+use std::future::Future;
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Arg, ArgMatches, Command, value_parser};
+use rakitra_core::failpoint;
+use tokio::signal::unix::{SignalKind, signal};
+use tracing::{error, info};
+
+mod control;
+mod socket;
+mod state;
+mod table;
+
+use socket::{CleanDir, ROOT_UID, SOCKET_GROUP};
+use state::StateDir;
+use table::Routes;
+
+/// Where the socket directory lives unless `--socket-dir` says otherwise.
+const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/proxy";
+
+/// Where the last route table is kept unless `--state-dir` says otherwise.
+const DEFAULT_STATE_DIR: &str = "/var/lib/rakitra-proxy";
+
+/// Where local groups are listed.
+const GROUP_FILE: &str = "/etc/group";
+
+/// The smallest uid accepted. 0 is root: a rakitrad running as root would
+/// make the privilege split pointless.
+const MIN_ID: i64 = 1;
+
+/// The largest uid accepted: `u32::MAX` is `-1`, which no process runs as.
+const MAX_ID: i64 = 4_294_967_294;
+
+/// The proxy's command-line settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Config {
+    /// The directory that holds `proxy.sock`.
+    socket_dir: CleanDir,
+    /// The directory that holds `routes.json`.
+    state_dir: CleanDir,
+    /// The uid of rakitrad, the only peer accepted.
+    allowed_uid: u32,
+}
+
+fn dir_arg(name: &'static str, help: &'static str, default: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .value_name("DIR")
+        .help(help)
+        .default_value(default)
+        .value_parser(|text: &str| CleanDir::new(Path::new(text)))
+}
+
+fn command() -> Command {
+    Command::new("rakitra-proxy")
+        .version(env!("CARGO_PKG_VERSION"))
+        .about("Routes visitors' requests to Rakitra's apps, as rakitrad tells it")
+        .arg(
+            Arg::new("allowed-uid")
+                .long("allowed-uid")
+                .value_name("UID")
+                .help("uid of rakitrad, the only process allowed to connect (not 0)")
+                .required(true)
+                .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
+        )
+        .arg(dir_arg(
+            "socket-dir",
+            "directory for proxy.sock: absolute, without . or ..",
+            DEFAULT_SOCKET_DIR,
+        ))
+        .arg(dir_arg(
+            "state-dir",
+            "directory for the last route table: absolute, without . or ..",
+            DEFAULT_STATE_DIR,
+        ))
+}
+
+/// Reads the settings from command-line arguments (without the program name).
+///
+/// # Errors
+///
+/// clap's error for missing, unknown or malformed arguments, and for
+/// `--help` and `--version`, which clap reports as errors that print and
+/// exit successfully.
+fn parse_args<I>(args: I) -> Result<Config, clap::Error>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let matches = command()
+        .try_get_matches_from(std::iter::once(OsString::from("rakitra-proxy")).chain(args))?;
+    Ok(config_from(&matches))
+}
+
+fn config_from(matches: &ArgMatches) -> Config {
+    // clap guarantees all three: one is required, two have a default.
+    let dir = |name: &str| {
+        matches
+            .get_one::<CleanDir>(name)
+            .cloned()
+            .unwrap_or_else(|| unreachable!("clap gives --{name} a default"))
+    };
+    Config {
+        socket_dir: dir("socket-dir"),
+        state_dir: dir("state-dir"),
+        allowed_uid: matches
+            .get_one::<u32>("allowed-uid")
+            .copied()
+            .unwrap_or(u32::MAX),
+    }
+}
+
+/// Runs the proxy until SIGTERM or SIGINT.
+///
+/// # Errors
+///
+/// When the signal handlers cannot be installed, or the errors of
+/// [`run_until`].
+async fn run(config: &Config) -> Result<()> {
+    let shutdown = shutdown_signal()?;
+    run_until(config, shutdown).await
+}
+
+/// A future that completes on SIGTERM or SIGINT.
+fn shutdown_signal() -> Result<impl Future<Output = ()>> {
+    let injected = || std::io::Error::other("injected failure");
+    let mut terminate =
+        failpoint::inject("proxy.sigterm", signal(SignalKind::terminate()), injected)
+            .context("installing the SIGTERM handler")?;
+    let mut interrupt =
+        failpoint::inject("proxy.sigint", signal(SignalKind::interrupt()), injected)
+            .context("installing the SIGINT handler")?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => info!("SIGTERM received"),
+            _ = interrupt.recv() => info!("SIGINT received"),
+        }
+    })
+}
+
+/// The proxy faces the internet: as root, a flaw in it would own the server.
+fn refuse_root(uid: u32) -> Result<()> {
+    ensure!(
+        uid != ROOT_UID,
+        "rakitra-proxy must not run as root; start it as its own user"
+    );
+    Ok(())
+}
+
+/// The table kept on disk, or none: a file that cannot be used is logged
+/// and left for a person to look at, and the proxy starts without a table
+/// rather than not at all (ADR 0017).
+fn kept_table(state: &StateDir) -> Option<rakitra_ipc::proxy::RouteTable> {
+    state
+        .load()
+        .inspect_err(|failure| {
+            error!(
+                error = format!("{failure:#}"),
+                "the kept route table cannot be used; starting without one"
+            );
+        })
+        .ok()
+        .flatten()
+}
+
+/// Sets up the state directory and the socket, serves until `shutdown`
+/// completes, then removes the socket again.
+///
+/// # Errors
+///
+/// When the proxy runs as root, or the state directory, the socket
+/// directory or the socket cannot be set up or removed. Connection problems
+/// are logged, not returned.
+async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Result<()> {
+    let own = socket::own_uid()?;
+    refuse_root(own)?;
+    let state = StateDir::prepare(&config.state_dir, own)?;
+    let routes = Arc::new(Routes::new(kept_table(&state)));
+    socket::prepare_dir(&config.socket_dir, own, || {
+        socket::group_id(SOCKET_GROUP, Path::new(GROUP_FILE))
+    })?;
+    let bound = socket::bind(&config.socket_dir)?;
+    let kept = routes.current();
+    info!(
+        socket = %bound.path().display(),
+        allowed_uid = config.allowed_uid,
+        revision = kept.as_ref().map(|table| table.revision()),
+        routes = kept.map(|table| table.routes().len()),
+        "rakitra-proxy listening"
+    );
+    let control = control::Control {
+        allowed_uid: config.allowed_uid,
+        routes,
+        state,
+    };
+    control::serve(bound.listener(), &control, shutdown).await;
+    bound.close()?;
+    info!("rakitra-proxy stopped");
+    Ok(())
+}
+
+/// The whole program: parse arguments, set up logging, run.
+pub fn main_with_args<I>(args: I) -> ExitCode
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let config = match parse_args(args) {
+        Ok(config) => config,
+        Err(error) => {
+            // Prints usage errors to stderr and --help/--version to stdout.
+            // If even that write fails there is nowhere left to report it;
+            // the exit code still tells.
+            let _ = error.print();
+            return if error.use_stderr() {
+                ExitCode::from(2)
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
+    // Fails only when a subscriber is already installed (a test calling
+    // this twice); events then go to that one. A log that cannot be written
+    // (its reader is gone) is dropped silently: reporting that on stderr
+    // would panic, and the release build aborts on panic.
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_target(false)
+        .log_internal_errors(false)
+        .try_init();
+    let outcome = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("starting the async runtime")
+        .and_then(|runtime| runtime.block_on(run(&config)));
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            error!(error = format!("{error:#}"), "rakitra-proxy failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse, proxy_limits};
+
+    use super::*;
+    use crate::state::tests::table;
+
+    fn args(list: &[&str]) -> Vec<OsString> {
+        list.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn the_uid_is_required_and_the_dirs_have_defaults() {
+        let config = parse_args(args(&["--allowed-uid", "998"])).unwrap();
+
+        assert_eq!(
+            config,
+            Config {
+                socket_dir: CleanDir::new(Path::new("/run/rakitra/proxy")).unwrap(),
+                state_dir: CleanDir::new(Path::new("/var/lib/rakitra-proxy")).unwrap(),
+                allowed_uid: 998,
+            }
+        );
+        assert_eq!(
+            parse_args(args(&[])).unwrap_err().kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+    }
+
+    #[test]
+    fn the_dirs_can_be_changed_and_are_cleaned() {
+        let config = parse_args(args(&[
+            "--allowed-uid",
+            "1",
+            "--socket-dir",
+            "/tmp//sock/",
+            "--state-dir",
+            "/srv/state",
+        ]))
+        .unwrap();
+
+        assert_eq!(config.socket_dir.as_path(), Path::new("/tmp/sock"));
+        assert_eq!(config.state_dir.as_path(), Path::new("/srv/state"));
+    }
+
+    #[test]
+    fn the_dirs_must_be_absolute_and_clean() {
+        for name in ["socket-dir", "state-dir"] {
+            for value in ["relative", "/etc/ssl/..", "/", ""] {
+                let error = parse_args(args(&["--allowed-uid", "1", &format!("--{name}={value}")]))
+                    .unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::ValueValidation,
+                    "{name} {value:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_uid_must_not_be_root_minus_one_or_malformed() {
+        for value in ["-1", "0", "4294967295", "4294967296", "root", "", " 1"] {
+            let error = parse_args(args(&[&format!("--allowed-uid={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
+        for value in ["1", "4294967294"] {
+            let config = parse_args(args(&["--allowed-uid", value])).unwrap();
+            assert_eq!(config.allowed_uid.to_string(), value);
+        }
+    }
+
+    #[test]
+    fn unknown_arguments_are_refused_and_help_is_not_an_error() {
+        let error = parse_args(args(&["--allowed-uid", "1", "--allowed-gid", "1"])).unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+        for flag in ["--help", "--version"] {
+            assert!(
+                !parse_args(args(&[flag])).unwrap_err().use_stderr(),
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn root_is_refused() {
+        let text = refuse_root(0).unwrap_err().to_string();
+
+        assert_eq!(
+            text,
+            "rakitra-proxy must not run as root; start it as its own user"
+        );
+        refuse_root(1).unwrap();
+    }
+
+    fn private_parent() -> (rakitra_testkit::PrivateDir, Config) {
+        rakitra_testkit::log::init();
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let config = Config {
+            socket_dir: CleanDir::new(&parent.path().join("proxy")).unwrap(),
+            state_dir: CleanDir::new(&parent.path().join("state")).unwrap(),
+            allowed_uid: parent.uid(),
+        };
+        (parent, config)
+    }
+
+    async fn status(socket: &Path) -> ProxyResponse {
+        let mut stream = tokio::net::UnixStream::connect(socket).await.unwrap();
+        let request =
+            rakitra_ipc::Envelope::new(rakitra_core::RequestId::generate(), ProxyRequest::Status);
+        rakitra_ipc::send(&mut stream, &request, proxy_limits())
+            .await
+            .unwrap();
+        rakitra_ipc::receive::<_, ProxyResponse>(&mut stream, proxy_limits())
+            .await
+            .unwrap()
+            .into_body()
+    }
+
+    /// Runs the proxy, asks for its status, stops it.
+    async fn status_of_a_run(config: &Config) -> ProxyResponse {
+        let socket = config.socket_dir.as_path().join("proxy.sock");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(&config, async {
+                    // A dropped sender also means stop.
+                    let _ = stopped.await;
+                })
+                .await
+            }
+        });
+        // On this single-threaded runtime the task runs at the first yield,
+        // and it binds the socket before its first await.
+        tokio::task::yield_now().await;
+        let answer = status(&socket).await;
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+        assert!(!socket.exists());
+        answer
+    }
+
+    #[tokio::test]
+    async fn run_until_serves_the_kept_table_and_cleans_up() {
+        let (_parent, config) = private_parent();
+        let state =
+            StateDir::prepare(&config.state_dir, rakitra_testkit::own_uid().unwrap()).unwrap();
+        state.save(&table(4, &["example.com"])).unwrap();
+
+        assert_eq!(
+            status_of_a_run(&config).await,
+            ProxyResponse::Status {
+                revision: Some(4),
+                routes: 1
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_kept_table_is_kept_and_the_proxy_starts_without_a_table() {
+        let (_parent, config) = private_parent();
+        let state =
+            StateDir::prepare(&config.state_dir, rakitra_testkit::own_uid().unwrap()).unwrap();
+        fs::write(state.routes_file(), "not json").unwrap();
+        let log = rakitra_testkit::log::capture();
+
+        assert_eq!(
+            status_of_a_run(&config).await,
+            ProxyResponse::Status {
+                revision: None,
+                routes: 0
+            }
+        );
+        assert_eq!(fs::read_to_string(state.routes_file()).unwrap(), "not json");
+        assert!(
+            log.text()
+                .contains("the kept route table cannot be used; starting without one"),
+            "{}",
+            log.text()
+        );
+    }
+
+    #[tokio::test]
+    async fn run_until_refuses_an_unsafe_parent_before_making_anything() {
+        let (parent, config) = private_parent();
+        fs::set_permissions(parent.path(), Permissions::from_mode(0o777)).unwrap();
+
+        let error = run_until(&config, std::future::ready(()))
+            .await
+            .unwrap_err();
+        fs::set_permissions(parent.path(), Permissions::from_mode(0o700)).unwrap();
+
+        assert!(
+            error.to_string().contains("writable by group or others"),
+            "{error}"
+        );
+        assert!(!config.state_dir.as_path().exists());
+        assert!(!config.socket_dir.as_path().exists());
+    }
+
+    #[tokio::test]
+    async fn an_unusable_socket_dir_stops_the_start() {
+        let (_parent, config) = private_parent();
+        fs::write(config.socket_dir.as_path(), "").unwrap();
+
+        let error = run_until(&config, std::future::ready(()))
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("is not a directory"), "{error}");
+    }
+
+    #[test]
+    fn bad_arguments_exit_with_status_2() {
+        assert_eq!(main_with_args(args(&["--bogus"])), ExitCode::from(2));
+        assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
+    }
+}
