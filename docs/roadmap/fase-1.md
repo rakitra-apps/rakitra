@@ -22,7 +22,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
 | M2 | Autentikasi & API | 5 | ✅ 5/5 |
 | M3 | Runtime native systemd (single-server) | 7 | ✅ 7/7 |
-| M4 | CLI | 3 | ⬜ |
+| M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
 | M7 | Web UI dasar | 4 | ⬜ |
@@ -125,7 +125,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **4.2b**: `rakitra bridge` dan remote `ssh://`.
     - **4.2b-1**: `rakitra bridge` (thread `std`, tanpa runtime async) dan pengukuran ukuran binary `rakitra` serta RSS bridge di `just budget`. (#88)
     - **4.2b-2**: remote `ssh://`, daftar remote di file config, `remote list|use|remove`, `login <alamat> [--as <nama>]`, fuzz target `cli_remote`. (#89)
-- [ ] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya.
+- [x] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya: `panel` di 5.7, `server` di 8.1, `dns` di 10.4.
   - **4.3a**: formatter tabel, `project`, `environment`, `app`, `env`, `git`.
     - **4.3a-1**: formatter tabel, `project`, `environment`, `app` (list, show, create, delete), konfirmasi hapus, dan reauth (mode sudo) di CLI. (#90)
     - **4.3a-2**: `env`, `git`, dan `app create --git/--branch`. (#91)
