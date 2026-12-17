@@ -74,6 +74,7 @@ Target fuzz ada di `fuzz/`, sebuah workspace terpisah dengan nightly bertanggal 
 |---|---|
 | `ipc_envelope`, `ipc_frame` | payload dan aliran frame IPC |
 | `helper_request` | request ke `rakitra-helper` (hanya allowlist yang lolos) |
+| `proxy_routes` | byte apa pun sebagai request ke `rakitra-proxy` dan sebagai tabel rute yang disimpan proxy di disk: tabel yang lolos punya paling banyak 10.000 rute tanpa host dan path prefix kembar, paling banyak 16 upstream per rute tanpa duplikat, path prefix yang terbaca kembali sama dan cocok dengan dirinya sendiri, dan ditulis kembali menjadi tabel yang sama ([ADR 0017](../adr/0017-proxy-config.md)) |
 | `helper_build` | byte apa pun sebagai spec build: setiap baris `systemd-run` yang disusun helper berjalan sebagai user app di unit build app itu, tanpa `$` atau `%` di luar kuota CPU yang tetap, dan programnya hanya `rm`, `cp`, atau program dari toolchain yang disebut ([ADR 0012](../adr/0012-builds-and-toolchains.md)) |
 | `helper_fetch` | byte apa pun sebagai spec fetch Git: baris `systemd-run` yang disusun helper menjalankan `git clone` sebagai user app di unit build app itu, tanpa `$` atau `%`, dengan URL `https` dan branch yang tidak pernah terbaca sebagai opsi ([ADR 0011](../adr/0011-deployments-and-releases.md#amandemen-35b)) |
 | `helper_unit` | byte apa pun sebagai spec unit: unit yang ditulis helper hanya berisi baris miliknya sendiri, dan `ExecStart=` terbaca kembali per kata persis sebagai program dan argumen yang diminta ([ADR 0010](../adr/0010-native-runtime-systemd.md)) |

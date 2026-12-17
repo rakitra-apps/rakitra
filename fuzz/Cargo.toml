@@ -193,3 +193,9 @@ name = "cli_request_framing"
 path = "fuzz_targets/cli_request_framing.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "proxy_routes"
+path = "fuzz_targets/proxy_routes.rs"
+test = false
+doc = false
