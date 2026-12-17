@@ -1,5 +1,5 @@
-//! Runs `rakitra-helper` or `rakitrad`, measures it idle and under load,
-//! and stops it.
+//! Runs `rakitra-helper`, `rakitrad`, `rakitra-proxy` or `rakitra bridge`,
+//! measures it idle and under load, and stops it.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions, Permissions};
@@ -8,13 +8,15 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use rakitra_core::RequestId;
 use rakitra_ipc::PROTOCOL_VERSION;
 use rakitra_ipc::helper::{HelperResponse, helper_limits};
-use rakitra_ipc::{Envelope, IpcError, payload_len, prefix_for};
+use rakitra_ipc::proxy::{MAX_ROUTES, PROXY_MAX_FRAME_LEN, ProxyResponse, proxy_limits};
+use rakitra_ipc::{Envelope, IpcError, Limits, payload_len, prefix_for};
 use thiserror::Error;
 
 use crate::status;
@@ -45,6 +47,24 @@ const REQUESTS: u32 = 1000;
 
 /// Requests per client that the helper must refuse.
 const BAD_REQUESTS: u32 = 10;
+
+/// What the proxy logs once its control socket is ready.
+const PROXY_READY: &str = "rakitra-proxy listening";
+
+/// Clients that push tables to the proxy at once: it serves them one by
+/// one, so the rest wait in the listen queue.
+const PROXY_CLIENTS: usize = 4;
+
+/// Requests per proxy client: every other one a table that fills a whole
+/// frame and differs from the last, so the proxy decodes it, writes it to
+/// disk and swaps it in while the old one is still held.
+const PROXY_REQUESTS: u32 = 24;
+
+/// Every this many proxy requests, one the proxy must refuse.
+const PROXY_BAD_EVERY: u32 = 8;
+
+/// Gives every table pushed a revision, and its routes ports, of its own.
+static PROXY_REVISION: AtomicU64 = AtomicU64::new(1);
 
 /// Why a measurement could not be made.
 #[derive(Debug, Error)]
@@ -88,8 +108,10 @@ pub(crate) struct Measurement {
 /// How the requests of the load ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
-    /// Pings answered with a pong.
+    /// Pings answered with a pong, health checks, or proxy status requests.
     pub(crate) answered: u64,
+    /// Route tables the proxy wrote and swapped in.
+    pub(crate) applied: u64,
     /// Bad requests refused with a reason.
     pub(crate) rejected: u64,
     /// Connections closed without an answer: over the connection cap.
@@ -100,6 +122,7 @@ impl Tally {
     const fn add(self, other: Self) -> Self {
         Self {
             answered: self.answered.saturating_add(other.answered),
+            applied: self.applied.saturating_add(other.applied),
             rejected: self.rejected.saturating_add(other.rejected),
             refused: self.refused.saturating_add(other.refused),
         }
@@ -270,6 +293,145 @@ pub(crate) fn rakitrad(
     })
 }
 
+/// Runs `program args… --allowed-uid … --socket-dir … --state-dir …` with an
+/// empty state directory, waits up to `patience` for it to listen, and
+/// measures it. The socket directory is `socket_dir`, or a new one in a
+/// private temporary directory.
+pub(crate) fn proxy(
+    program: &OsStr,
+    args: &[OsString],
+    socket_dir: Option<PathBuf>,
+    patience: Duration,
+) -> Result<Measurement, Fault> {
+    let parent = private_parent()?;
+    let owner = fs::metadata(parent.path()).map_err(Fault::io("reading the socket directory"))?;
+    let dir = socket_dir.unwrap_or_else(|| parent.path().join("proxy"));
+    let (running, size) = start(
+        program,
+        Command::new(program)
+            .args(args)
+            .arg("--allowed-uid")
+            .arg(owner.uid().to_string())
+            .arg("--socket-dir")
+            .arg(&dir)
+            .arg("--state-dir")
+            .arg(parent.path().join("state")),
+        PROXY_READY,
+        patience,
+    )?;
+
+    let idle_kib = memory(&running, "VmRSS")?;
+    let load = load(
+        &dir.join("proxy.sock"),
+        patience,
+        Load {
+            clients: PROXY_CLIENTS,
+            client: proxy_client,
+            who: "proxy",
+        },
+    )?;
+    let peak_kib = memory(&running, "VmHWM")?;
+    Ok(Measurement {
+        size_kib: size.div_ceil(1024),
+        idle_kib,
+        peak_kib,
+        load,
+    })
+}
+
+/// Sends [`PROXY_REQUESTS`] requests to the proxy, one per connection:
+/// whole tables and status requests in turn, and every
+/// [`PROXY_BAD_EVERY`]th one it must refuse. Each table differs from every
+/// other, so the proxy must answer that it changed.
+fn proxy_client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
+    let mut tally = Tally::default();
+    for n in 0..PROXY_REQUESTS {
+        let mut stream = UnixStream::connect(socket)
+            .map_err(Fault::io(format!("connecting to {}", socket.display())))?;
+        stream
+            .set_read_timeout(Some(patience))
+            .and_then(|()| stream.set_write_timeout(Some(patience)))
+            .map_err(Fault::io("setting socket timeouts"))?;
+        let table = n % 2 == 0;
+        let message = if n % PROXY_BAD_EVERY == 0 {
+            proxy_message(r#""reload""#)
+        } else if table {
+            proxy_table(PROXY_REVISION.fetch_add(1, Ordering::Relaxed))
+        } else {
+            proxy_message(r#""status""#)
+        };
+        let decode = Envelope::<ProxyResponse>::from_payload;
+        match exchange(&mut stream, &message, proxy_limits(), decode) {
+            Ok(answer) => match (table, answer.body()) {
+                (true, ProxyResponse::Applied { changed: true, .. }) => {
+                    tally.applied = tally.applied.saturating_add(1);
+                }
+                (false, ProxyResponse::Status { .. }) => {
+                    tally.answered = tally.answered.saturating_add(1);
+                }
+                (_, other) => {
+                    return Err(Fault::WrongAnswer {
+                        who: "proxy",
+                        detail: format!("{other:?}"),
+                    });
+                }
+            },
+            Err(Exchange::Ipc(IpcError::Rejected { .. })) => {
+                tally.rejected = tally.rejected.saturating_add(1);
+            }
+            // The proxy has no connection cap; a close is counted all the
+            // same, and a load that only closes fails as unanswered.
+            Err(Exchange::Closed) => tally.refused = tally.refused.saturating_add(1),
+            Err(Exchange::Ipc(error)) => {
+                return Err(Fault::WrongAnswer {
+                    who: "proxy",
+                    detail: error.to_string(),
+                });
+            }
+        }
+    }
+    Ok(tally)
+}
+
+/// A request to the proxy with `body`, a JSON value.
+fn proxy_message(body: &str) -> String {
+    let id = RequestId::generate();
+    format!(r#"{{"v":{PROTOCOL_VERSION},"id":"{id}","body":{body}}}"#)
+}
+
+/// A table push that fills a frame as far as whole routes go: as many
+/// routes as fit, at most [`MAX_ROUTES`], each with its own host and a port
+/// that depends on `revision`, so two revisions never have the same routes.
+fn proxy_table(revision: u64) -> String {
+    proxy_table_within(revision, PROXY_MAX_FRAME_LEN)
+}
+
+/// A request for a table of as many routes as fit in `limit` bytes.
+fn proxy_table_within(revision: u64, limit: usize) -> String {
+    let id = RequestId::generate();
+    let mut message = format!(
+        r#"{{"v":{PROTOCOL_VERSION},"id":"{id}","body":{{"apply_routes":{{"revision":{revision},"routes":["#
+    );
+    let tail = "]}}}";
+    for at in (0_u64..).take(MAX_ROUTES) {
+        let port = 20_000_u64.saturating_add(revision.wrapping_add(at) % 10_000);
+        let comma = if at == 0 { "" } else { "," };
+        let route = format!(
+            r#"{comma}{{"app_id":"01890a5d-ac96-774b-bcce-b302099a{at:04x}","host":"h{at}.example","path_prefix":"/","strip_prefix":false,"upstreams":[{{"loopback":{port}}}]}}"#,
+        );
+        let len = message
+            .len()
+            .saturating_add(route.len())
+            .saturating_add(tail.len());
+        if len > limit {
+            break;
+        }
+        message.push_str(&route);
+    }
+    message.push_str(tail);
+    message
+}
+
 /// Forwards the process's log line by line, so waiting for one can time out.
 fn forward(stderr: Option<impl Read + Send + 'static>) -> Receiver<String> {
     let (send, lines) = mpsc::channel();
@@ -361,6 +523,8 @@ fn client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
         match exchange(
             &mut stream,
             &format!(r#"{{"v":{PROTOCOL_VERSION},"id":"{id}","body":"{body}"}}"#),
+            helper_limits(),
+            Envelope::<HelperResponse>::from_payload,
         ) {
             Ok(_) => tally.answered = tally.answered.saturating_add(1),
             Err(Exchange::Ipc(IpcError::Rejected { .. })) => {
@@ -382,7 +546,7 @@ fn client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
 /// How one exchange ended when it did not return an answer.
 #[derive(Debug)]
 enum Exchange {
-    /// The helper closed the connection.
+    /// The process closed the connection.
     Closed,
     /// The answer was not a valid frame or message.
     Ipc(IpcError),
@@ -400,16 +564,23 @@ impl From<IpcError> for Exchange {
     }
 }
 
+/// How an answer frame's payload is decoded.
+type Decode<T> = fn(&[u8]) -> Result<Envelope<T>, IpcError>;
+
 /// Sends one frame and reads one back, with blocking I/O.
-fn exchange(stream: &mut UnixStream, message: &str) -> Result<Envelope<HelperResponse>, Exchange> {
-    let limits = helper_limits();
+fn exchange<T>(
+    stream: &mut UnixStream,
+    message: &str,
+    limits: Limits,
+    decode: Decode<T>,
+) -> Result<Envelope<T>, Exchange> {
     stream.write_all(&prefix_for(message.len(), limits)?)?;
     stream.write_all(message.as_bytes())?;
     let mut prefix = [0; 4];
     stream.read_exact(&mut prefix)?;
     let mut payload = vec![0; payload_len(prefix, limits)?];
     stream.read_exact(&mut payload)?;
-    Ok(Envelope::from_payload(&payload)?)
+    Ok(decode(&payload)?)
 }
 
 /// Sends [`HTTP_REQUESTS`] requests to rakitrad, one per connection: health
@@ -721,5 +892,29 @@ pub(crate) fn enter_bridge(dir: &OsStr, program: &OsStr, args: &[OsString]) -> F
         Ok(()) => Fault::io(format!("running {}", program.display()))(
             Command::new(program).args(args).arg("bridge").exec(),
         ),
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn routes(message: &str) -> usize {
+        message.matches("\"app_id\"").count()
+    }
+
+    #[test]
+    fn a_table_that_fills_the_limit_exactly_keeps_its_last_route() {
+        let empty = proxy_table_within(7, 0);
+        // One route is longer than half of this room, so only one fits.
+        let one = proxy_table_within(7, empty.len().saturating_add(200));
+        assert_eq!((routes(&empty), routes(&one)), (0, 1));
+
+        let exact = proxy_table_within(7, one.len());
+        let short = proxy_table_within(7, one.len().saturating_sub(1));
+
+        assert_eq!((routes(&exact), exact.len()), (1, one.len()));
+        assert_eq!(routes(&short), 0);
     }
 }
