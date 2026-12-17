@@ -6,8 +6,9 @@
 //! requests from many clients at once, including requests it must refuse.
 //!
 //! For `rakitra` it measures the binary's size and `rakitra bridge`: its RSS
-//! once it connected (idle), and its peak RSS after 32 MiB went through it
-//! and back. The bridge takes no socket path, so it runs in a user and
+//! once a probe request went through it (idle), and its peak RSS after a
+//! request with 32 MiB of body went through it and back, each over a
+//! connection of its own. The bridge takes no socket path, so it runs in a user and
 //! mount namespace of its own (`unshare -Urm`, then the `enter-bridge`
 //! step), where its fixed path holds an echo socket.
 //!

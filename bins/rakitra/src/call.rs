@@ -7,7 +7,7 @@
 //!   then sends the request once more ([`session::reauth`]).
 //! - The API knows ids only; a command names things. Names are checked
 //!   with the types of `rakitra-core` before anything is sent, then looked
-//!   up on the same connection as the request that uses them.
+//!   up with requests of their own before the request that uses them.
 //! - Ids from the server are checked as ids before they go into a path.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md

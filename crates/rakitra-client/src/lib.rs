@@ -1,9 +1,16 @@
 //! Typed client for rakitrad's HTTP API ([ADR 0016]).
 //!
-//! A [`Client`] speaks HTTP/1.1 over one connection: the local socket, or
-//! any byte stream that reaches it, such as the pipes of `ssh host rakitra
-//! bridge`. It knows nothing of terminals: the CLI and the TUI decide what
-//! to show.
+//! A [`Client`] speaks HTTP/1.1 to the local socket, or over any byte
+//! stream that reaches it, such as the pipes of `ssh host rakitra bridge`.
+//! It knows nothing of terminals: the CLI and the TUI decide what to show.
+//!
+//! - rakitrad answers one request per connection ([ADR 0004]), so every
+//!   request has a connection of its own: a new one to the socket, or the
+//!   next turn of the byte stream, which `rakitra bridge` joins to a new
+//!   socket connection. A turn that did not end cleanly (a deadline, an
+//!   answer not read to its end) may leave bytes in the stream, so the
+//!   stream is not used again: later requests fail with
+//!   [`Error::Unusable`].
 //!
 //! - Every request has a deadline ([`ANSWER_TIMEOUT`]) and every answer a
 //!   size cap ([`MAX_ANSWER`]), so a stuck or hostile peer cannot hold the
@@ -17,6 +24,7 @@
 //!   sits in memory whole. A write that fails ends the body with an
 //!   error, so rakitrad never takes a cut archive for a whole one.
 //!
+//! [ADR 0004]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0004-local-api.md
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
@@ -24,7 +32,7 @@
 
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
@@ -43,7 +51,7 @@ use serde::Serialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
 
 /// Where rakitrad serves its API on the server.
@@ -61,6 +69,15 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// record how it ended; this waits a little longer, so that its answer,
 /// a queued deployment or a refusal, always arrives.
 pub const UPLOAD_TIMEOUT: Duration = Duration::from_mins(16);
+
+/// How long the next request over a byte stream waits for the connection
+/// before it to end.
+///
+/// rakitrad closes its end right after the answer. Past this, that
+/// connection is dropped and the stream is not used again, since the rest
+/// of its request may still be in it (an upload refused before it was read
+/// whole).
+const FINISH_WAIT: Duration = Duration::from_secs(5);
 
 /// The bytes an upload gathers before it queues them.
 const CHUNK: usize = 64 * 1024;
@@ -110,6 +127,10 @@ pub enum Error {
     /// The path is not one this client can send: a bug in the caller.
     #[error("the request path is not valid")]
     InvalidPath,
+    /// An earlier request over the same byte stream did not end cleanly,
+    /// so what comes next on it may be the rest of that one.
+    #[error("the connection to rakitrad was left in the middle of a request")]
+    Unusable,
     /// rakitrad answered with an error.
     #[error("{}", detail.message)]
     Api {
@@ -174,18 +195,107 @@ impl fmt::Debug for SessionToken {
 #[error("a session token is rks1_ and 64 lowercase hex digits")]
 pub struct InvalidToken;
 
-/// One HTTP/1.1 connection to rakitrad.
+/// A client of rakitrad, with a connection of its own for every request.
 #[derive(Debug)]
 pub struct Client {
-    sender: SendRequest<RequestBody>,
-    /// Drives the connection; aborted when the client is dropped.
-    connection: JoinHandle<()>,
+    peer: Peer,
     token: Option<SessionToken>,
 }
 
-impl Drop for Client {
+/// A byte stream a connection can go over.
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// Where the connection of each request goes.
+enum Peer {
+    /// The socket at `path`. `first` is the connection made by
+    /// [`Client::connect`], for the first request.
+    Socket {
+        path: PathBuf,
+        first: Option<UnixStream>,
+    },
+    /// One byte stream, lent to one request at a time.
+    Stream {
+        io: Arc<tokio::sync::Mutex<Box<dyn Io>>>,
+        /// How the last turn left the stream.
+        last: Turn,
+    },
+}
+
+/// How the last turn over [`Peer::Stream`] left the stream.
+#[derive(Debug)]
+enum Turn {
+    /// No request went over it yet.
+    Fresh,
+    /// Its answer was read whole; its connection may still be ending.
+    Answered(Driver),
+    /// It stopped before its answer was read whole.
+    Broken,
+}
+
+impl fmt::Debug for Peer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Socket { path, .. } => f.debug_tuple("Socket").field(path).finish(),
+            Self::Stream { last, .. } => f.debug_tuple("Stream").field(last).finish(),
+        }
+    }
+}
+
+/// The byte stream of [`Peer::Stream`], lent to one connection. Its
+/// shutdown leaves the stream open for the next request.
+struct Lent(OwnedMutexGuard<Box<dyn Io>>);
+
+impl AsyncRead for Lent {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut **self.get_mut().0).poll_read(context, buffer)
+    }
+}
+
+impl AsyncWrite for Lent {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut **self.get_mut().0).poll_write(context, bytes)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut **self.get_mut().0).poll_flush(context)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_flush(context)
+    }
+}
+
+/// The task that drives one connection, and says whether it ended well;
+/// aborted when dropped.
+#[derive(Debug)]
+struct Driver {
+    task: JoinHandle<bool>,
+}
+
+impl Driver {
+    /// Waits up to [`FINISH_WAIT`] for the connection to end, and says
+    /// whether it ended well; past that it is aborted.
+    async fn finish(mut self) -> bool {
+        matches!(
+            tokio::time::timeout(FINISH_WAIT, &mut self.task).await,
+            Ok(Ok(true))
+        )
+    }
+}
+
+impl Drop for Driver {
     fn drop(&mut self) {
-        self.connection.abort();
+        self.task.abort();
     }
 }
 
@@ -194,39 +304,68 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// [`Error::Connect`] when the socket cannot be reached,
-    /// [`Error::Timeout`] after [`CONNECT_TIMEOUT`], and
-    /// [`Error::Connection`] when the HTTP handshake fails.
+    /// [`Error::Connect`] when the socket cannot be reached, and
+    /// [`Error::Timeout`] after [`CONNECT_TIMEOUT`].
     pub async fn connect(path: &Path) -> Result<Self, Error> {
-        let stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path))
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(Error::Connect)?;
-        Self::over(stream).await
+        let first = dial(path).await?;
+        Ok(Self {
+            peer: Peer::Socket {
+                path: path.to_owned(),
+                first: Some(first),
+            },
+            token: None,
+        })
     }
 
-    /// Speaks HTTP/1.1 over `io`, a byte stream that reaches rakitrad.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Connection`] when the HTTP handshake fails.
-    pub async fn over<T>(io: T) -> Result<Self, Error>
+    /// Speaks HTTP/1.1 over `io`, a byte stream that reaches rakitrad,
+    /// one request after the other.
+    pub fn over<T>(io: T) -> Self
     where
         T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        Self {
+            peer: Peer::Stream {
+                io: Arc::new(tokio::sync::Mutex::new(Box::new(io))),
+                last: Turn::Fresh,
+            },
+            token: None,
+        }
+    }
+
+    /// A connection for one request, and the task that drives it.
+    async fn open(&mut self) -> Result<(SendRequest<RequestBody>, Driver), Error> {
+        let io: Box<dyn Io> = match &mut self.peer {
+            Peer::Socket { path, first } => {
+                let stream = match first.take() {
+                    Some(stream) => stream,
+                    None => dial(path).await?,
+                };
+                Box::new(stream)
+            }
+            Peer::Stream { io, last } => {
+                // Broken until this turn's answer is read whole.
+                let clean = match std::mem::replace(last, Turn::Broken) {
+                    Turn::Fresh => true,
+                    // A connection that ended well, whose answer was read
+                    // whole, wrote all of its request and left nothing of
+                    // it in the stream.
+                    Turn::Answered(driver) => driver.finish().await,
+                    Turn::Broken => false,
+                };
+                if !clean {
+                    return Err(Error::Unusable);
+                }
+                // Free once the connection of the last request is gone.
+                Box::new(Lent(Arc::clone(io).lock_owned().await))
+            }
+        };
         let (sender, connection) = http1::handshake(TokioIo::new(io))
             .await
             .map_err(Error::Connection)?;
-        // A broken connection shows up in the next request's result, so
-        // the driver's own error has nothing more to say.
-        let connection = tokio::spawn(async move {
-            let _ = connection.await;
-        });
-        Ok(Self {
-            sender,
-            connection,
-            token: None,
-        })
+        // A broken connection shows up in the request's result, so the
+        // driver's own error has nothing more to say.
+        let task = tokio::spawn(async move { connection.await.is_ok() });
+        Ok((sender, Driver { task }))
     }
 
     /// Sends `token` with every later request.
@@ -437,11 +576,14 @@ impl Client {
     }
 
     async fn exchange(&mut self, request: Request<RequestBody>) -> Result<Bytes, Error> {
-        let answer = self
-            .sender
+        let (mut sender, driver) = self.open().await?;
+        let answer = sender
             .send_request(request)
             .await
             .map_err(Error::Connection)?;
+        // No other request goes over this connection: it ends once the
+        // answer is read.
+        drop(sender);
         let status = answer.status();
         let body = Limited::new(answer.into_body(), MAX_ANSWER)
             .collect()
@@ -454,6 +596,10 @@ impl Client {
                 }
             })?
             .to_bytes();
+        if let Peer::Stream { last, .. } = &mut self.peer {
+            // Ends once rakitrad closes; the next request waits for it.
+            *last = Turn::Answered(driver);
+        }
         if status.is_success() {
             Ok(body)
         } else {
@@ -593,6 +739,14 @@ impl io::Write for Chunks {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// A new connection to the socket at `path`.
+async fn dial(path: &Path) -> Result<UnixStream, Error> {
+    tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path))
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(Error::Connect)
 }
 
 /// `body`, after checking that it is one JSON document.
