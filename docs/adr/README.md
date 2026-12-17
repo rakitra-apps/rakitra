@@ -40,3 +40,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0014](0014-webhooks.md) | Webhook GitHub dan GitLab | Diterima |
 | [0015](0015-env-file-and-app-logs.md) | Env file saat deploy dan log app | Diterima |
 | [0016](0016-cli.md) | CLI `rakitra`: transport, sesi, dan output | Diterima |
+| [0017](0017-proxy-config.md) | `rakitra-proxy`: route table, `proxy.sock`, dan penerusan HTTP/1.1 | Diusulkan |
