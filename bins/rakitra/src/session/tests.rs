@@ -1168,3 +1168,55 @@ fn a_reauthed_token_is_kept_only_for_the_same_remote() {
     assert!(!keep_reauthed(&mut moved, &prod, &new));
     assert!(moved.token("prod").is_none());
 }
+
+#[test]
+fn a_session_is_forgotten_only_for_the_same_remote() {
+    let (_dir, context) = nowhere();
+    two_remotes(&context);
+    let prod = crate::target(&load_config(&context), Some("prod")).unwrap();
+    let path = context.config.clone().unwrap();
+
+    // Pointed elsewhere meanwhile: the token there is not the one ended.
+    let mut moved = load_config(&context);
+    moved.remove("prod");
+    let Ok(crate::remote::Address::Ssh(elsewhere)) = "ssh://other.example".parse() else {
+        panic!("address");
+    };
+    moved.add("prod".parse().unwrap(), elsewhere);
+    moved.set_token(
+        "prod",
+        Some(SessionToken::new(SecretString::from(OLD)).unwrap()),
+    );
+    config::save(&path, &moved).unwrap();
+    forget(&context, &prod).unwrap();
+    assert_eq!(
+        load_config(&context)
+            .token("prod")
+            .map(SessionToken::expose),
+        Some(OLD)
+    );
+
+    // Signed in again meanwhile: that session is still alive.
+    two_remotes(&context);
+    let mut again = load_config(&context);
+    again.set_token(
+        "prod",
+        Some(SessionToken::new(SecretString::from(OLD)).unwrap()),
+    );
+    config::save(&path, &again).unwrap();
+    forget(&context, &prod).unwrap();
+    assert_eq!(
+        load_config(&context)
+            .token("prod")
+            .map(SessionToken::expose),
+        Some(OLD)
+    );
+
+    // Unchanged: forgotten, and the other remote is left alone.
+    two_remotes(&context);
+    forget(&context, &prod).unwrap();
+    let config = load_config(&context);
+    assert!(config.token("prod").is_none());
+    assert!(config.remote("staging").is_some());
+    assert_eq!(config.current().as_str(), "prod");
+}

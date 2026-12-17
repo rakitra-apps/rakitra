@@ -37,6 +37,7 @@ mod table;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod testing;
 mod transport;
+mod users;
 mod workloads;
 
 use std::ffi::OsString;
@@ -291,6 +292,7 @@ where
         Some(("rollback", sub)) => deploys::rollback(context, &options, sub, &mut io),
         Some(("domain", sub)) => domains::domain(context, &options, sub, &mut io),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
+        Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
         _ => version(context, &options),
     };
@@ -389,6 +391,7 @@ fn command() -> Command {
         .subcommands(deploys::commands())
         .subcommand(logs::command())
         .subcommand(domains::command())
+        .subcommand(users::command())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
             Command::new("bridge")

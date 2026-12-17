@@ -405,6 +405,29 @@ fn a_file_of_another_user_is_refused() {
 }
 
 #[test]
+fn root_reading_the_file_of_another_user_is_told_to_use_its_own_home() {
+    // sudo that keeps HOME points root at the config of the user who ran
+    // it: root must not take that user's session, nor be told to delete
+    // the file.
+    let (_dir, path) = place();
+    put(&path, with_token().as_bytes(), 0o600);
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert_ne!(meta.uid(), 0, "the tests run as a user");
+
+    let error = vet(&meta, 0, &path).unwrap_err().to_string();
+
+    assert_eq!(
+        error,
+        format!(
+            "{} belongs to user {}, not to root; run rakitra as root with root's own \
+             home, such as with sudo -i",
+            path.display(),
+            meta.uid()
+        )
+    );
+}
+
+#[test]
 fn the_current_user_owns_what_it_creates() {
     let (_dir, path) = place();
     put(&path, b"{}", 0o600);
@@ -668,4 +691,86 @@ fn a_lock_needs_a_directory() {
         "{not_made}"
     );
     assert_eq!(no_parent, "cannot lock /: not a file path");
+}
+
+#[test]
+fn root_writes_nowhere_in_the_home_of_another_user() {
+    // sudo that keeps HOME, with no config yet: root's directory would
+    // land in that user's home, owned by root.
+    let (dir, path) = place();
+    let config_dir = path.parent().unwrap();
+    let owner = fs::metadata(dir.path()).unwrap().uid();
+    assert_ne!(owner, 0, "the tests run as a user");
+    let refusal = |shown: &Path| {
+        format!(
+            "{} belongs to user {owner}, not to root; run rakitra as root with root's own \
+             home, such as with sudo -i",
+            shown.display()
+        )
+    };
+
+    let missing = owned_by_root(config_dir, 0).unwrap_err().to_string();
+    fs::create_dir(config_dir).unwrap();
+    let present = owned_by_root(config_dir, 0).unwrap_err().to_string();
+
+    assert_eq!(missing, refusal(dir.path()));
+    assert_eq!(present, refusal(config_dir));
+}
+
+#[test]
+fn root_writes_where_root_owns_the_nearest_directory() {
+    let missing = Path::new("/rakitra-test-missing/rakitra");
+    assert!(!missing.parent().unwrap().exists());
+
+    owned_by_root(missing, 0).unwrap();
+    // Without any part that exists, nothing belongs to another user.
+    owned_by_root(Path::new("rakitra-test-missing/rakitra"), 0).unwrap();
+}
+
+#[test]
+fn only_root_is_kept_out_of_the_home_of_another_user() {
+    let (dir, _path) = place();
+
+    owned_by_root(Path::new("/"), 1000).unwrap();
+    owned_by_root(dir.path(), fs::metadata(dir.path()).unwrap().uid()).unwrap();
+}
+
+#[test]
+fn root_is_told_when_a_directory_cannot_be_read() {
+    let (dir, _path) = place();
+    let closed = dir.path().join("closed");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+    let inside = closed.join("rakitra");
+
+    let error = owned_by_root(&inside, 0).unwrap_err().to_string();
+
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        error.starts_with(&format!("cannot read {}: ", inside.display())),
+        "{error}"
+    );
+}
+
+#[test]
+fn root_judges_a_link_by_its_own_owner() {
+    // A link of the user's to a directory of root's: the user could point
+    // it elsewhere once root wrote through it.
+    let (dir, _path) = place();
+    let link = dir.path().join("config");
+    symlink("/", &link).unwrap();
+    let owner = fs::symlink_metadata(&link).unwrap().uid();
+
+    let error = owned_by_root(&link.join("rakitra"), 0)
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        error,
+        format!(
+            "{} belongs to user {owner}, not to root; run rakitra as root with root's own \
+             home, such as with sudo -i",
+            link.display()
+        )
+    );
 }

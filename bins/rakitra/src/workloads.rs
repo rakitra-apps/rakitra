@@ -402,6 +402,23 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
         call(self.context, &mut self.target, &mut input, send)
     }
 
+    /// Whether a session token is kept for the remote.
+    pub(crate) const fn signed_in(&self) -> bool {
+        self.target.remote.token.is_some()
+    }
+
+    /// The name of the remote.
+    pub(crate) fn remote_name(&self) -> &str {
+        self.target.name.as_str()
+    }
+
+    /// Forgets the session token of the remote, which rakitrad ended.
+    pub(crate) fn forget_session(&mut self) -> Result<(), Failure> {
+        crate::session::forget(self.context, &self.target)?;
+        self.target.remote.token = None;
+        Ok(())
+    }
+
     pub(crate) fn confirm(&mut self, matches: &ArgMatches, question: &str) -> Result<(), Failure> {
         let yes = matches.get_flag("yes");
         confirm(&mut self.input(), yes, question)
