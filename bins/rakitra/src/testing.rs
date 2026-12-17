@@ -115,6 +115,7 @@ impl Script {
                 config_wait: crate::CONFIG_WAIT,
                 bridge_input: None,
                 log_reopen: std::time::Duration::ZERO,
+                stdout_check: crate::STDOUT_CHECK,
             },
             dir,
             thread,
@@ -219,6 +220,7 @@ fn run_with(
         stdout: &mut stdout,
         stdout_terminal,
         stderr: &mut stderr,
+        stdout_gone: &|| false,
     };
     let code = run(args.iter().map(OsString::from), context, io);
     Outcome {
@@ -238,6 +240,7 @@ pub(crate) fn nowhere() -> (PrivateDir, Context) {
         config_wait: crate::CONFIG_WAIT,
         bridge_input: None,
         log_reopen: std::time::Duration::ZERO,
+        stdout_check: crate::STDOUT_CHECK,
     };
     (dir, context)
 }

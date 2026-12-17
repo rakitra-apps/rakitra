@@ -10,7 +10,10 @@
 //!   later ([`LOG_REOPEN`](crate::LOG_REOPEN)), from the last cursor
 //!   and for the same app id, so a new app that takes the name of a
 //!   deleted one is never followed. A stream that breaks ends the
-//!   command.
+//!   command, and so does a reader of stdout that went away: while the
+//!   stream is quiet, stdout is checked every
+//!   [`STDOUT_CHECK`](crate::STDOUT_CHECK), so `logs -f | head` on a quiet
+//!   app does not hold one of rakitrad's log streams.
 //! - A line for people is the UTC time to the second, the port of the
 //!   instance that wrote it, and the message with controls replaced.
 //!   `--json` prints the API answer as is; with `-f`, one entry per line
@@ -20,12 +23,15 @@
 //! [ADR 0015]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0015-env-file-and-app-logs.md
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
+use std::future::poll_fn;
 use std::io::Write;
+use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use rakitra_api::{APP_LOG_STREAM_PATH, APP_LOGS_PATH, LogEntryInfo, Logs, MAX_LOG_LINES};
-use rakitra_client::{Client, Error};
+use rakitra_client::{Client, Error, Event, EventStream};
 use rakitra_core::AppName;
 
 use crate::call::{self, parse, path};
@@ -100,13 +106,18 @@ fn follow(
     io: &mut Io<'_>,
 ) -> Result<Vec<u8>, Failure> {
     let target = call::remote(context, options)?;
-    let json = options.json;
+    let follow = Follow {
+        json: options.json,
+        reopen: context.log_reopen,
+        check: context.stdout_check,
+        gone: io.stdout_gone,
+    };
     let stdout = &mut *io.stdout;
     request(
         context,
         &target.remote.address,
         target.remote.token.clone(),
-        async |client| stream(client, app, json, context.log_reopen, stdout).await,
+        async |client| stream(client, app, &follow, stdout).await,
     )
     .map_err(|failure| call::signed_out(failure, &target))?;
     // stdout was closed (`rakitra logs -f web | head`): as when any command
@@ -118,13 +129,53 @@ fn follow(
     })
 }
 
+/// How `logs -f` follows a log.
+struct Follow<'a> {
+    json: bool,
+    /// How long it waits before it opens an ended stream again.
+    reopen: Duration,
+    /// How often it asks [`Follow::gone`] while the stream is quiet.
+    check: Duration,
+    /// Whether the reader of stdout went away.
+    gone: &'a dyn Fn() -> bool,
+}
+
+/// What came first while following a stream.
+enum Next {
+    Event(Event),
+    /// rakitrad ended the stream.
+    End,
+    /// The reader of stdout went away.
+    Gone,
+}
+
+/// The next event of `events`, unless the reader of stdout goes away
+/// first, which only a write would tell otherwise.
+async fn next(events: &mut EventStream<'_>, follow: &Follow<'_>) -> Result<Next, Error> {
+    let mut event = pin!(events.next());
+    let mut watch = pin!(async {
+        loop {
+            tokio::time::sleep(follow.check).await;
+            if (follow.gone)() {
+                break;
+            }
+        }
+    });
+    poll_fn(|context| {
+        if let Poll::Ready(event) = event.as_mut().poll(context) {
+            return Poll::Ready(event.map(|event| event.map_or(Next::End, Next::Event)));
+        }
+        watch.as_mut().poll(context).map(|()| Ok(Next::Gone))
+    })
+    .await
+}
+
 /// Follows the log of `app` into `stdout`. It ends well only when stdout
 /// is closed; otherwise it goes on until the stream breaks.
 async fn stream(
     client: &mut Client,
     app: &AppName,
-    json: bool,
-    reopen: Duration,
+    follow: &Follow<'_>,
     stdout: &mut dyn Write,
 ) -> Result<(), Error> {
     let found = call::app(client, app).await?;
@@ -132,12 +183,17 @@ async fn stream(
     let mut last: Option<String> = None;
     loop {
         let mut events = client.event_stream(&path, last.as_deref()).await?;
-        while let Some(event) = events.next().await? {
+        loop {
+            let event = match next(&mut events, follow).await? {
+                Next::Event(event) => event,
+                Next::End => break,
+                Next::Gone => return Ok(()),
+            };
             // Events of other kinds may come in a later version.
             if event.name != LOG_EVENT {
                 continue;
             }
-            let text = if json {
+            let text = if follow.json {
                 json_entry(&event.data)?
             } else {
                 let entry: LogEntryInfo =
@@ -157,7 +213,7 @@ async fn stream(
             last = Some(id.to_owned());
         }
         drop(events);
-        tokio::time::sleep(reopen).await;
+        tokio::time::sleep(follow.reopen).await;
     }
 }
 

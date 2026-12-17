@@ -114,7 +114,7 @@ rakitra tui                                     # dashboard interaktif
 - `rakitra logs <app> [--lines N]` menampilkan entri log terakhir app, dari yang terlama (`--lines` 1 sampai 200, default 100). Satu baris per entri: waktu UTC sampai detik, port instance yang menulisnya, lalu pesannya dengan karakter kontrol diganti. `--json` mencetak jawaban API apa adanya.
 - `rakitra logs <app> -f` menampilkan 100 entri terakhir, lalu setiap entri baru begitu app menulisnya, sampai `Ctrl-C`. `-f` tidak bisa digabung dengan `--lines`. Dengan `--json`, setiap entri dicetak satu baris JSON seperti dikirim server (JSON Lines).
 - Stream tidak punya batas waktu total; 45 detik tanpa satu byte pun (keep-alive datang setiap 15 detik) berarti koneksi putus, dan perintah keluar dengan kode 1. Stream yang diakhiri server (setelah 1 jam) dibuka lagi sedetik kemudian, dari cursor terakhir dan untuk id app yang sama, jadi app baru yang memakai nama app yang sudah dihapus tidak ikut terbaca. App yang dihapus di tengah jalan keluar dengan kode 5, dan sesi yang berakhir dengan kode 3.
-- Bila pembaca output berhenti (`rakitra logs web -f | head`), perintah berhenti diam-diam dengan kode 1.
+- Bila pembaca output berhenti (`rakitra logs web -f | head`), perintah berhenti diam-diam dengan kode 1, juga saat app sedang sepi: stdout diperiksa tiap detik, sehingga slot stream di rakitrad tidak tertahan.
 - Dengan `--json`, `list` dan `add` mencetak jawaban API apa adanya.
 
 **Bridge** ([ADR 0016](adr/0016-cli.md#transport))

@@ -1,9 +1,18 @@
 use std::ffi::OsString;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
+use rakitra_api::APP_LOG_STREAM_PATH;
+
 use crate::testing::*;
-use crate::{EXIT_FAILURE, EXIT_NOT_FOUND, EXIT_OK, EXIT_UNAUTHENTICATED, EXIT_USAGE, Io, run};
+use crate::{
+    Context, EXIT_FAILURE, EXIT_NOT_FOUND, EXIT_OK, EXIT_UNAUTHENTICATED, EXIT_USAGE, Io, run,
+};
 
 const PROJECT: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e01";
 const ENVIRONMENT: &str = "01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9e02";
@@ -423,6 +432,7 @@ fn logs_follow_stops_quietly_once_stdout_is_closed() {
             stdout: &mut stdout,
             stdout_terminal: false,
             stderr: &mut stderr,
+            stdout_gone: &|| false,
         };
         let args = if json {
             vec!["--json", "logs", "-f", "web"]
@@ -440,4 +450,110 @@ fn logs_follow_stops_quietly_once_stdout_is_closed() {
         // It stopped at once: the second stream was never asked for.
         assert_eq!(script.seen().len(), 2, "{json}");
     }
+}
+
+/// A stdout that notes once anything was written to it.
+struct Noting {
+    taken: Vec<u8>,
+    wrote: Arc<AtomicBool>,
+}
+
+impl Write for Noting {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.taken.extend_from_slice(bytes);
+        self.wrote.store(true, Ordering::SeqCst);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads one request head from `reader`.
+fn head(reader: &mut BufReader<UnixStream>) -> String {
+    let mut head = String::new();
+    while !head.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut head).unwrap(), 0, "{head}");
+    }
+    head
+}
+
+#[test]
+fn logs_follow_stops_on_a_quiet_stream_once_the_reader_of_stdout_is_gone() {
+    let script = Script::raw(Vec::new());
+    let socket = script.dir.path().join("quiet.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (report, seen) = mpsc::channel();
+    thread::spawn(move || {
+        let (app, _) = listener.accept().unwrap();
+        let mut app = BufReader::new(app);
+        head(&mut app);
+        app.get_mut()
+            .write_all(json_answer("200 OK", &listings()).as_bytes())
+            .unwrap();
+        drop(app);
+        let (log, _) = listener.accept().unwrap();
+        let mut log = BufReader::new(log);
+        let head = head(&mut log);
+        let entry = event(&entry(0, "one"), Some("c=1"));
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{entry}\r\n",
+            entry.len()
+        );
+        log.get_mut().write_all(answer.as_bytes()).unwrap();
+        // Quiet from here: only the client going away ends it.
+        log.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut rest = Vec::new();
+        let _ = report.send((head, log.read_to_end(&mut rest).is_ok()));
+    });
+    let context = Context {
+        socket,
+        stdout_check: Duration::from_millis(10),
+        ..script.context.clone()
+    };
+    let wrote = Arc::new(AtomicBool::new(false));
+    let (done, outcome) = mpsc::channel();
+    let runner = {
+        let wrote = Arc::clone(&wrote);
+        thread::spawn(move || {
+            let mut stdout = Noting {
+                taken: Vec::new(),
+                wrote: Arc::clone(&wrote),
+            };
+            let mut stderr = Vec::new();
+            // Gone once it has taken the entry.
+            let gone = move || wrote.load(Ordering::SeqCst);
+            let io = Io {
+                stdin: None,
+                prompt: None,
+                stdout: &mut stdout,
+                stdout_terminal: false,
+                stderr: &mut stderr,
+                stdout_gone: &gone,
+            };
+            let code = run(["logs", "-f", "web"].map(OsString::from), &context, io);
+            done.send((code, stdout.taken, stderr)).unwrap();
+        })
+    };
+
+    let (code, taken, stderr) = outcome
+        .recv_timeout(Duration::from_secs(10))
+        .expect("logs -f stops once the reader is gone");
+    runner.join().unwrap();
+    let (head, closed) = seen
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the fake rakitrad sees the stream go");
+
+    assert_eq!(code, EXIT_FAILURE);
+    assert_eq!(String::from_utf8(stderr).unwrap(), "");
+    assert!(String::from_utf8(taken).unwrap().contains("one"));
+    assert!(
+        head.starts_with(&format!("GET {} ", on_app(APP_LOG_STREAM_PATH))),
+        "{head}"
+    );
+    assert!(closed, "the stream was left open");
+    assert!(wrote.load(Ordering::SeqCst));
 }

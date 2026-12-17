@@ -62,6 +62,7 @@ cat "$d/answer"
             config_wait: crate::CONFIG_WAIT,
             bridge_input: None,
             log_reopen: crate::LOG_REOPEN,
+            stdout_check: crate::STDOUT_CHECK,
         };
         Self { dir, context }
     }
@@ -110,6 +111,7 @@ fn rakitra(args: &[&str], context: &Context, stdin: Option<&str>) -> Outcome {
         stdout: &mut stdout,
         stdout_terminal: false,
         stderr: &mut stderr,
+        stdout_gone: &|| false,
     };
     let code = run(args.iter().map(OsString::from), context, io);
     Outcome {

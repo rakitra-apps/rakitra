@@ -92,7 +92,13 @@ pub struct Context {
     /// How long `logs -f` waits before it opens again a log stream that
     /// rakitrad ended.
     pub log_reopen: Duration,
+    /// How often `logs -f` looks whether the reader of stdout went away
+    /// while the stream is quiet.
+    pub stdout_check: Duration,
 }
+
+/// [`Context::stdout_check`] by default.
+pub const STDOUT_CHECK: Duration = Duration::from_secs(1);
 
 /// [`Context::log_reopen`] by default: a stream that ends at once is not
 /// opened again and again.
@@ -114,6 +120,7 @@ impl Default for Context {
             config_wait: CONFIG_WAIT,
             bridge_input: None,
             log_reopen: LOG_REOPEN,
+            stdout_check: STDOUT_CHECK,
         }
     }
 }
@@ -132,6 +139,26 @@ pub struct Io<'a> {
     pub stdout_terminal: bool,
     /// Where errors go.
     pub stderr: &'a mut dyn Write,
+    /// Whether the reader of stdout went away: `logs -f` asks while its
+    /// stream is quiet, since only a write would tell otherwise.
+    pub stdout_gone: &'a dyn Fn() -> bool,
+}
+
+/// Whether the reader of `fd` went away: a pipe whose reading end is
+/// closed, or a terminal that hung up. A file, or an error asking, says
+/// no.
+fn reader_gone(fd: impl AsFd) -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec};
+    // Asking for no events, only ERR, HUP or NVAL can come back: each
+    // means nothing reads `fd` any more.
+    let mut fds = [PollFd::new(&fd, PollFlags::empty())];
+    let now = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // An error leaves no events, and so says no.
+    let _ = rustix::event::poll(&mut fds, Some(&now));
+    !fds[0].revents().is_empty()
 }
 
 /// Runs `rakitra` with `args` (without the program name) against the real
@@ -154,6 +181,7 @@ where
         &mut terminal,
         &mut io::stdout().lock(),
         &mut io::stderr(),
+        &|| reader_gone(io::stdout()),
     );
     ExitCode::from(code)
 }
@@ -175,6 +203,7 @@ fn run_attached<A, R, T, O>(
     terminal: &mut Terminal<R, T, O>,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
+    stdout_gone: &dyn Fn() -> bool,
 ) -> u8
 where
     A: IntoIterator<Item = OsString>,
@@ -190,6 +219,7 @@ where
             stdout,
             stdout_terminal: ttys.stdout,
             stderr,
+            stdout_gone,
         }
     } else {
         Io {
@@ -198,6 +228,7 @@ where
             stdout,
             stdout_terminal: ttys.stdout,
             stderr,
+            stdout_gone,
         }
     };
     run(args, context, io)
