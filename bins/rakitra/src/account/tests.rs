@@ -308,9 +308,24 @@ fn audit_list_says_how_to_read_on_after_a_full_page() {
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
     assert_eq!(
         outcome.stderr,
-        "There may be more: rakitra audit list --after 9\n"
+        "There may be more: rakitra audit list --remote local --after 9 --limit 2\n"
     );
     assert_eq!(lines(&script.seen()), ["get /v1/audit?limit=2&after=5"]);
+}
+
+#[test]
+fn audit_list_names_no_limit_it_was_not_given() {
+    let page: Vec<String> = (1..=100).map(|seq| event(seq, "root", "null")).collect();
+    let script = Script::new(&[("200 OK", &events(&page))]);
+
+    let outcome = rakitra(&["audit", "list"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stderr,
+        "There may be more: rakitra audit list --remote local --after 100\n"
+    );
+    script.seen();
 }
 
 #[test]

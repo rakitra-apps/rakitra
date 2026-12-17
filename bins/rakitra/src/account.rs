@@ -172,9 +172,8 @@ pub(crate) fn audit(
 ) -> Result<Vec<u8>, Failure> {
     // clap requires a subcommand, and `list` is the only one.
     let sub = matches.subcommand().map_or(matches, |(_, sub)| sub);
-    let limit = sub
-        .get_one::<u16>("limit")
-        .map_or(DEFAULT_AUDIT_LIMIT, |limit| u32::from(*limit));
+    let asked = sub.get_one::<u16>("limit").copied();
+    let limit = asked.map_or(DEFAULT_AUDIT_LIMIT, u32::from);
     let mut query = vec![format!("limit={limit}")];
     if let Some(after) = sub.get_one::<u64>("after") {
         query.push(format!("after={after}"));
@@ -203,9 +202,12 @@ pub(crate) fn audit(
     if let Some(seq) = next {
         // stderr is for people: stdout stays the table. A failed write
         // loses only the hint.
+        // The next page is of the same remote, in pages of the same size.
+        let remote = run.remote_name().to_owned();
+        let size = asked.map_or_else(String::new, |limit| format!(" --limit {limit}"));
         let _ = writeln!(
             run.io.stderr,
-            "There may be more: rakitra audit list --after {seq}"
+            "There may be more: rakitra audit list --remote {remote} --after {seq}{size}",
         );
     }
     Ok(table.render().into_bytes())
