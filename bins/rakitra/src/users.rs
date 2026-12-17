@@ -218,36 +218,13 @@ fn change(
 }
 
 /// `text`, after forgetting the session token when the change was to the
-/// account signed in (`own`): rakitrad ended that session. The change is
-/// made either way: a token that cannot be forgotten is only a warning.
+/// account signed in (`own`): rakitrad ended that session.
 fn signed_out_if(run: &mut Run<'_, '_, '_>, own: bool, text: Vec<u8>) -> Vec<u8> {
-    if !own {
-        return text;
+    if own {
+        run.signed_out("That was your own account", text)
+    } else {
+        text
     }
-    if let Err(failure) = run.forget_session() {
-        let warning = Failure {
-            message: format!(
-                "warning: the change was made and ended your session, but its token is still \
-                 kept here: {}; drop it with: rakitra logout --remote {}",
-                failure.message,
-                run.remote_name()
-            ),
-            ..failure
-        };
-        crate::report(&warning, run.options.json, run.io.stderr);
-        return text;
-    }
-    let mut text = text;
-    if !run.options.json {
-        text.extend_from_slice(
-            format!(
-                "That was your own account: you are signed out of {}.\n",
-                run.remote_name()
-            )
-            .as_bytes(),
-        );
-    }
-    text
 }
 
 /// `failure`, with root's way out when rakitrad refused a session kept

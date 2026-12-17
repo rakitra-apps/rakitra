@@ -412,11 +412,30 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
         self.target.name.as_str()
     }
 
-    /// Forgets the session token of the remote, which rakitrad ended.
-    pub(crate) fn forget_session(&mut self) -> Result<(), Failure> {
-        crate::session::forget(self.context, &self.target)?;
+    /// `text`, after forgetting the session token of the remote, which a
+    /// change rakitrad made just ended; without `--json`, `why` and that
+    /// the caller is signed out follow it. The change is made either way:
+    /// a token that cannot be forgotten is only a warning.
+    pub(crate) fn signed_out(&mut self, why: &str, text: Vec<u8>) -> Vec<u8> {
+        let name = self.target.name.as_str();
+        if let Err(failure) = crate::session::forget(self.context, &self.target) {
+            let warning = Failure {
+                message: format!(
+                    "warning: the change was made and ended your session, but its token is \
+                     still kept here: {}; drop it with: rakitra logout --remote {name}",
+                    failure.message
+                ),
+                ..failure
+            };
+            crate::report(&warning, self.options.json, self.io.stderr);
+            return text;
+        }
         self.target.remote.token = None;
-        Ok(())
+        let mut text = text;
+        if !self.options.json {
+            text.extend_from_slice(format!("{why}: you are signed out of {name}.\n").as_bytes());
+        }
+        text
     }
 
     pub(crate) fn confirm(&mut self, matches: &ArgMatches, question: &str) -> Result<(), Failure> {
