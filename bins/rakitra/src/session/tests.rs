@@ -1196,6 +1196,22 @@ fn a_session_is_forgotten_only_for_the_same_remote() {
         Some(OLD)
     );
 
+    // Signed in again meanwhile: that session is still alive.
+    two_remotes(&context);
+    let mut again = load_config(&context);
+    again.set_token(
+        "prod",
+        Some(SessionToken::new(SecretString::from(OLD)).unwrap()),
+    );
+    config::save(&path, &again).unwrap();
+    forget(&context, &prod).unwrap();
+    assert_eq!(
+        load_config(&context)
+            .token("prod")
+            .map(SessionToken::expose),
+        Some(OLD)
+    );
+
     // Unchanged: forgotten, and the other remote is left alone.
     two_remotes(&context);
     forget(&context, &prod).unwrap();

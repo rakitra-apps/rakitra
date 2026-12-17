@@ -151,7 +151,7 @@ pub(crate) fn user(
                 client.delete(&path(USER_PATH, id)?).await
             })?;
             let text = run.deleted(&format!("user {username}"));
-            signed_out_if(&mut run, own, text)
+            Ok(signed_out_if(&mut run, own, text))
         }
         "reset-password" => {
             let password = new_password(&mut run.input(), &username)?;
@@ -165,7 +165,7 @@ pub(crate) fn user(
                 &run,
                 &format!("Set a new password for {username}; every session of theirs ended.\n"),
             );
-            signed_out_if(&mut run, own, text)
+            Ok(signed_out_if(&mut run, own, text))
         }
         "reset-second-factor" => {
             run.confirm(
@@ -182,14 +182,14 @@ pub(crate) fn user(
                      They can set it up again once signed in.\n"
                 ),
             );
-            signed_out_if(&mut run, own, text)
+            Ok(signed_out_if(&mut run, own, text))
         }
         _ => {
             let own = change(&mut run, &username, &async |client, id| {
                 client.delete(&path(USER_SESSIONS_PATH, id)?).await
             })?;
             let text = said(&run, &format!("Ended every session of {username}.\n"));
-            signed_out_if(&mut run, own, text)
+            Ok(signed_out_if(&mut run, own, text))
         }
     }
 }
@@ -218,12 +218,25 @@ fn change(
 }
 
 /// `text`, after forgetting the session token when the change was to the
-/// account signed in (`own`): rakitrad ended that session.
-fn signed_out_if(run: &mut Run<'_, '_, '_>, own: bool, text: Vec<u8>) -> Result<Vec<u8>, Failure> {
+/// account signed in (`own`): rakitrad ended that session. The change is
+/// made either way: a token that cannot be forgotten is only a warning.
+fn signed_out_if(run: &mut Run<'_, '_, '_>, own: bool, text: Vec<u8>) -> Vec<u8> {
     if !own {
-        return Ok(text);
+        return text;
     }
-    run.forget_session()?;
+    if let Err(failure) = run.forget_session() {
+        let warning = Failure {
+            message: format!(
+                "warning: the change was made and ended your session, but its token is still \
+                 kept here: {}; drop it with: rakitra logout --remote {}",
+                failure.message,
+                run.remote_name()
+            ),
+            ..failure
+        };
+        crate::report(&warning, run.options.json, run.io.stderr);
+        return text;
+    }
     let mut text = text;
     if !run.options.json {
         text.extend_from_slice(
@@ -234,7 +247,7 @@ fn signed_out_if(run: &mut Run<'_, '_, '_>, own: bool, text: Vec<u8>) -> Result<
             .as_bytes(),
         );
     }
-    Ok(text)
+    text
 }
 
 /// `failure`, with root's way out when rakitrad refused a session kept

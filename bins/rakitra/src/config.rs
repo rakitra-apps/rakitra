@@ -388,6 +388,8 @@ pub fn vet(meta: &Metadata, uid: u32, path: &Path) -> Result<(), ConfigError> {
 /// Refuses, for root (`uid` 0), to write in `dir` when the nearest part
 /// of it that exists belongs to another user: sudo that keeps `HOME` would
 /// leave root's files in that user's home, which they could not change.
+/// A symbolic link there is judged by its own owner, who can point it
+/// elsewhere.
 ///
 /// # Errors
 ///
@@ -398,7 +400,7 @@ pub fn owned_by_root(dir: &Path, uid: u32) -> Result<(), ConfigError> {
     }
     let mut part = Some(dir);
     while let Some(here) = part {
-        match fs::metadata(here) {
+        match fs::symlink_metadata(here) {
             Ok(meta) if meta.uid() == 0 => return Ok(()),
             Ok(meta) => {
                 return Err(ConfigError::new(format!(

@@ -784,3 +784,44 @@ fn a_change_to_your_own_account_signs_you_out_here() {
     );
     own(&["--json", "user", "revoke-sessions", "ana"], "");
 }
+
+#[test]
+fn a_token_that_cannot_be_forgotten_is_only_a_warning() {
+    // The change is made on rakitrad: a busy config must not report it
+    // as failed, or it would be tried again with a dead session.
+    let script = Script::new(&[
+        ("200 OK", &session_of(ANA, "ana")),
+        ("200 OK", &users()),
+        ("204 No Content", ""),
+    ]);
+    script.keep(OLD);
+    let mut context = script.context.clone();
+    context.config_wait = std::time::Duration::ZERO;
+    let path = context.config.clone().unwrap();
+    let held = crate::config::lock(&path, std::time::Duration::ZERO, false)
+        .unwrap()
+        .unwrap();
+
+    let outcome = rakitra(&["user", "revoke-sessions", "ana"], &context, None, None);
+
+    drop(held);
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Ended every session of ana.\n");
+    assert!(
+        outcome.stderr.contains(
+            "warning: the change was made and ended your session, but its token is still \
+             kept here: another rakitra is changing"
+        ),
+        "{}",
+        outcome.stderr
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("; drop it with: rakitra logout --remote local"),
+        "{}",
+        outcome.stderr
+    );
+    assert_eq!(script.kept().as_deref(), Some(OLD));
+    script.seen();
+}

@@ -751,3 +751,26 @@ fn root_is_told_when_a_directory_cannot_be_read() {
         "{error}"
     );
 }
+
+#[test]
+fn root_judges_a_link_by_its_own_owner() {
+    // A link of the user's to a directory of root's: the user could point
+    // it elsewhere once root wrote through it.
+    let (dir, _path) = place();
+    let link = dir.path().join("config");
+    symlink("/", &link).unwrap();
+    let owner = fs::symlink_metadata(&link).unwrap().uid();
+
+    let error = owned_by_root(&link.join("rakitra"), 0)
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        error,
+        format!(
+            "{} belongs to user {owner}, not to root; run rakitra as root with root's own \
+             home, such as with sudo -i",
+            link.display()
+        )
+    );
+}
