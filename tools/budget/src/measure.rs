@@ -403,6 +403,11 @@ fn proxy_message(body: &str) -> String {
 /// routes as fit, at most [`MAX_ROUTES`], each with its own host and a port
 /// that depends on `revision`, so two revisions never have the same routes.
 fn proxy_table(revision: u64) -> String {
+    proxy_table_within(revision, PROXY_MAX_FRAME_LEN)
+}
+
+/// A request for a table of as many routes as fit in `limit` bytes.
+fn proxy_table_within(revision: u64, limit: usize) -> String {
     let id = RequestId::generate();
     let mut message = format!(
         r#"{{"v":{PROTOCOL_VERSION},"id":"{id}","body":{{"apply_routes":{{"revision":{revision},"routes":["#
@@ -418,7 +423,7 @@ fn proxy_table(revision: u64) -> String {
             .len()
             .saturating_add(route.len())
             .saturating_add(tail.len());
-        if len > PROXY_MAX_FRAME_LEN {
+        if len > limit {
             break;
         }
         message.push_str(&route);
@@ -887,5 +892,29 @@ pub(crate) fn enter_bridge(dir: &OsStr, program: &OsStr, args: &[OsString]) -> F
         Ok(()) => Fault::io(format!("running {}", program.display()))(
             Command::new(program).args(args).arg("bridge").exec(),
         ),
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn routes(message: &str) -> usize {
+        message.matches("\"app_id\"").count()
+    }
+
+    #[test]
+    fn a_table_that_fills_the_limit_exactly_keeps_its_last_route() {
+        let empty = proxy_table_within(7, 0);
+        // One route is longer than half of this room, so only one fits.
+        let one = proxy_table_within(7, empty.len().saturating_add(200));
+        assert_eq!((routes(&empty), routes(&one)), (0, 1));
+
+        let exact = proxy_table_within(7, one.len());
+        let short = proxy_table_within(7, one.len().saturating_sub(1));
+
+        assert_eq!((routes(&exact), exact.len()), (1, one.len()));
+        assert_eq!(routes(&short), 0);
     }
 }

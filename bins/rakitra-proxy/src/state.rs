@@ -364,6 +364,17 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_directory_that_cannot_be_opened_cannot_be_synced() {
+        let (_parent, dir) = fixture();
+
+        let text = message(sync_dir(dir.as_path()));
+
+        assert!(text.starts_with("syncing "), "{text}");
+        fs::create_dir(dir.as_path()).unwrap();
+        sync_dir(dir.as_path()).unwrap();
+    }
+
+    #[test]
     fn a_corrupt_or_oversized_file_is_an_error_and_is_kept() {
         let (_parent, state) = prepared();
         let oversized = vec![b' '; MAX_FILE_LEN + 1];

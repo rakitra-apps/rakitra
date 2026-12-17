@@ -426,10 +426,8 @@ mod tests {
         // The test user's own group, which is never the rakitra group.
         fs::set_permissions(dir, Permissions::from_mode(0o2750)).unwrap();
 
-        let error = run_until(&config, std::future::pending())
-            .await
-            .unwrap_err()
-            .to_string();
+        // Stops at once: a check that wrongly passed ends the run, not the test.
+        let error = run_until(&config, async {}).await.unwrap_err().to_string();
 
         assert!(error.contains("only the group rakitra"), "{error}");
         assert!(!dir.join("proxy.sock").exists());

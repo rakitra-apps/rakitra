@@ -25,6 +25,8 @@
 //!
 //! [docs/02-runtime.md]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/02-runtime.md
 
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
