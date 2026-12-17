@@ -20,6 +20,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+mod account;
 mod app_config;
 mod bridge;
 mod call;
@@ -293,6 +294,8 @@ where
         Some(("domain", sub)) => domains::domain(context, &options, sub, &mut io),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
+        Some(("session", sub)) => account::session(context, &options, sub, &mut io),
+        Some(("audit", sub)) => account::audit(context, &options, sub, &mut io),
         Some(("bridge", _)) => run_bridge(context, io.stdout),
         _ => version(context, &options),
     };
@@ -392,6 +395,8 @@ fn command() -> Command {
         .subcommand(logs::command())
         .subcommand(domains::command())
         .subcommand(users::command())
+        .subcommand(account::session_command())
+        .subcommand(account::audit_command())
         .subcommand(Command::new("version").about("Show the version of rakitrad"))
         .subcommand(
             Command::new("bridge")

@@ -132,10 +132,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **4.3b**: `deploy` (Git, `--archive`, `--dir`), `deployment`, `release`, `rollback`, `logs -f`, `domain`.
     - **4.3b-1**: `deploy` (Git dan `--archive`, upload streaming di `rakitra-client`), `deployment`, `release`, `rollback`. (#92)
     - **4.3b-2**: `deploy --dir` (dikemas sambil dikirim) dan `domain` (list, add, delete). (#93)
-    - **4.3b-3**: `logs` dan `logs -f` (stream SSE dibaca bertahap di `rakitra-client`, dibuka lagi dari cursor terakhir). (#94)
+    - **4.3b-3**: `logs` dan `logs -f` (stream SSE dibaca bertahap di `rakitra-client`, dibuka lagi dari cursor terakhir). (#94, #95)
   - **4.3c**: jalur darurat root, `user`, `session`, `audit`.
-    - **4.3c-1**: `user` (list, create, delete, reset-password, reset-second-factor, revoke-sessions) dan jalur darurat root lewat CLI.
-    - **4.3c-2**: `session` (show, list, revoke) dan `audit`.
+    - **4.3c-1**: `user` (list, create, delete, reset-password, reset-second-factor, revoke-sessions) dan jalur darurat root lewat CLI. (#96)
+    - **4.3c-2**: `session` (show, list, revoke) dan `audit list`. (#97)
 
 ## M5 · `rakitra-proxy` + ACME HTTP-01
 
