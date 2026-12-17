@@ -752,6 +752,7 @@ dependencies = [
  "rakitra-core",
  "rakitra-helper",
  "rakitra-ipc",
+ "rakitra-proxy",
  "rakitrad",
  "tempfile",
  "thiserror",
@@ -867,6 +868,22 @@ dependencies = [
  "thiserror",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "rakitra-proxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "rakitra-core",
+ "rakitra-ipc",
+ "rakitra-testkit",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

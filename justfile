@@ -96,7 +96,8 @@ mutants:
 build arch=`uname -m`:
     cargo build --locked --release -p rakitrad --target {{arch}}-unknown-linux-musl
     cargo build --locked --profile release-helper -p rakitra-helper --target {{arch}}-unknown-linux-musl
-    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper; do \
+    cargo build --locked --release -p rakitra-proxy --target {{arch}}-unknown-linux-musl
+    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper target/{{arch}}-unknown-linux-musl/release/rakitra-proxy; do \
         if readelf --program-headers --wide "$bin" | grep -q INTERP; then \
             echo "$bin is not static: it needs a program interpreter"; exit 1; \
         fi; \
@@ -112,6 +113,8 @@ budget:
     cargo run --locked -p rakitra-budget -- helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper
     cargo build --locked --release -p rakitrad --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- rakitrad target/x86_64-unknown-linux-musl/release/rakitrad
+    cargo build --locked --release -p rakitra-proxy --target x86_64-unknown-linux-musl
+    cargo run --locked -p rakitra-budget -- proxy target/x86_64-unknown-linux-musl/release/rakitra-proxy
     cargo build --locked --release -p rakitra --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- bridge target/x86_64-unknown-linux-musl/release/rakitra
 
