@@ -1,0 +1,6 @@
+: keep-alive
+
+event: log
+data: {"time_unix_us":1,"port":8080,"priority":6,"message":"hi"}
+id: s=1;i=2
+

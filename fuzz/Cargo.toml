@@ -20,6 +20,7 @@ rakitra = { path = "../bins/rakitra" }
 rakitra-api = { path = "../crates/rakitra-api" }
 rakitra-auth = { path = "../crates/rakitra-auth" }
 rakitra-build = { path = "../crates/rakitra-build" }
+rakitra-client = { path = "../crates/rakitra-client" }
 rakitra-core = { path = "../crates/rakitra-core" }
 rakitra-crypto = { path = "../crates/rakitra-crypto" }
 rakitra-db = { path = "../crates/rakitra-db" }
@@ -173,6 +174,13 @@ name = "cli_config"
 path = "fuzz_targets/cli_config.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "client_sse"
+path = "fuzz_targets/client_sse.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "cli_remote"
