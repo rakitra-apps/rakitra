@@ -26,6 +26,7 @@ mod call;
 pub mod config;
 mod deploys;
 mod domains;
+pub mod framing;
 mod pack;
 pub mod prompt;
 pub mod remote;
@@ -85,6 +86,8 @@ pub struct Context {
     /// How long a run that changes the config waits for another one to
     /// let it go.
     pub config_wait: Duration,
+    /// What `rakitra bridge` reads in place of stdin; `None` for stdin.
+    pub bridge_input: Option<Vec<u8>>,
 }
 
 /// [`Context::config_wait`] by default: long enough for a run that has
@@ -101,6 +104,7 @@ impl Default for Context {
             ),
             ssh: Ssh::default(),
             config_wait: CONFIG_WAIT,
+            bridge_input: None,
         }
     }
 }
@@ -439,8 +443,13 @@ fn run_bridge(context: &Context, stdout: &mut dyn Write) -> Result<Vec<u8>, Fail
         code: "transport_failed".to_owned(),
         message: chain(error),
     };
+    if let Some(input) = &context.bridge_input {
+        bridge::bridge(&context.socket, io::Cursor::new(input.clone()), stdout)
+            .map_err(|error| failure(&error))?;
+        return Ok(Vec::new());
+    }
     // A copy of fd 0, not `io::stdin()`: the caller may hold stdin's lock
-    // (the prompt's reader does), and the copying thread would wait on it
+    // (the prompt's reader does), and the reading thread would wait on it
     // for ever.
     let input = io::stdin()
         .as_fd()

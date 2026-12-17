@@ -473,8 +473,9 @@ const BRIDGE_PIECE: usize = 64 * 1024;
 
 /// Runs `program args… bridge` in a user and mount namespace of its own
 /// (`unshare -Urm`), where [`BRIDGE_SOCKET_DIR`] is a private directory
-/// holding an echo socket, waits up to `patience` for it to connect, and
-/// measures it idle and while [`BRIDGE_LOAD`] bytes go through it. The
+/// holding an echo socket, waits up to `patience` for a probe request to
+/// come back through it, and measures it idle and while a request with
+/// [`BRIDGE_LOAD`] bytes of body goes through it. The
 /// bridge takes no socket path, so the namespace is how it finds the fake
 /// one; the binary measured is the one shipped.
 pub(crate) fn bridge(
@@ -511,25 +512,13 @@ pub(crate) fn bridge(
         return Err(Fault::NothingAnswered { who: "bridge" });
     };
 
-    let (accepted, connection) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        // Nobody listens any more when the bridge never connected in time.
-        let _ = accepted.send(listener.accept().map(|(stream, _)| stream));
-    });
-    let Ok(accepted) = connection.recv_timeout(patience) else {
-        let log: String = lines.try_iter().map(|line| line + "\n").collect();
-        return Err(if log.is_empty() {
-            Fault::NotReady { after: patience }
-        } else {
-            Fault::ExitedEarly { log }
-        });
-    };
-    let stream = accepted.map_err(Fault::io("accepting the bridge"))?;
-    std::thread::spawn(move || {
-        // Echoes until the bridge shuts its side; it is measured, not this.
-        let _ = stream
-            .try_clone()
-            .and_then(|mut back| io::copy(&mut &stream, &mut back));
+        // Serves until the measurement ends; it is measured, not this.
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = echo_body(&stream);
+            });
+        }
     });
 
     let (input, output) =
@@ -571,8 +560,31 @@ fn with_log(fault: Fault, lines: &Receiver<String>, patience: Duration) -> Fault
     }
 }
 
-/// Echoes one small probe through the bridge, so its stdin thread is
-/// running before its idle RSS is read, and hands the pipes back.
+/// Answers one request, as rakitrad does one per connection: sends its
+/// body back as it comes, then closes. The requests are this tool's own,
+/// framed by `content-length`.
+fn echo_body(stream: &UnixStream) -> io::Result<u64> {
+    let mut reader = BufReader::new(stream);
+    let mut length = 0;
+    let mut line = String::new();
+    // Up to the empty line; a head that ends early has no body to echo.
+    while reader.read_line(&mut line).unwrap_or(0) > 2 {
+        if let Some(value) = line.strip_prefix("content-length: ") {
+            length = value.trim_end().parse().unwrap_or(0);
+        }
+        line.clear();
+    }
+    io::copy(&mut reader.take(length), &mut &*stream)
+}
+
+/// The head of a request whose body is `length` bytes.
+fn request_head(length: usize) -> Vec<u8> {
+    format!("POST /echo HTTP/1.1\r\ncontent-length: {length}\r\n\r\n").into_bytes()
+}
+
+/// Echoes one small probe request through the bridge, so it has made its
+/// first connection and its stdin thread runs before its idle RSS is read,
+/// and hands the pipes back.
 fn settle(
     mut input: ChildStdin,
     mut output: ChildStdout,
@@ -583,7 +595,8 @@ fn settle(
     std::thread::spawn(move || {
         let mut back = [0; PROBE.len()];
         let echoed = input
-            .write_all(PROBE)
+            .write_all(&request_head(PROBE.len()))
+            .and_then(|()| input.write_all(PROBE))
             .and_then(|()| output.read_exact(&mut back))
             .is_ok()
             && back == *PROBE;
@@ -596,8 +609,8 @@ fn settle(
     }
 }
 
-/// Writes [`BRIDGE_LOAD`] bytes to `input` and reads them back from
-/// `output`, and returns how many pieces came back intact and the bridge's
+/// Writes a request with [`BRIDGE_LOAD`] bytes of body to `input` and
+/// reads the body back from `output`, and returns how many pieces came back intact and the bridge's
 /// peak RSS. stdin stays open until the peak is read, so the bridge is
 /// still running then.
 fn echo_load(
@@ -610,11 +623,12 @@ fn echo_load(
     let pieces = BRIDGE_LOAD.div_ceil(BRIDGE_PIECE);
     let sent = piece.clone();
     let writer = std::thread::spawn(move || {
-        for _ in 0..pieces {
-            if input.write_all(&sent).is_err() {
-                break;
-            }
-        }
+        let head = request_head(BRIDGE_LOAD);
+        let load = std::iter::repeat_n(sent.as_slice(), pieces);
+        // Stops at the first write that fails: the bridge is gone.
+        let _ = std::iter::once(head.as_slice())
+            .chain(load)
+            .try_for_each(|part| input.write_all(part));
         // Kept in `writer` until the peak is read: closing it ends the
         // bridge.
         input

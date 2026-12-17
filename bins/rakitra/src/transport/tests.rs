@@ -60,6 +60,7 @@ cat "$d/answer"
                 batch: false,
             },
             config_wait: crate::CONFIG_WAIT,
+            bridge_input: None,
         };
         Self { dir, context }
     }

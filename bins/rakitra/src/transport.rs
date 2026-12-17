@@ -114,7 +114,7 @@ async fn over_ssh<T>(
     let outcome = match pipes {
         Some((stdin, stdout)) => {
             async {
-                let mut client = Client::over(tokio::io::join(stdout, stdin)).await?;
+                let mut client = Client::over(tokio::io::join(stdout, stdin));
                 if let Some(token) = token {
                     client.set_token(token);
                 }

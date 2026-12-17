@@ -46,7 +46,7 @@ pub(crate) struct Seen {
 }
 
 /// A fake rakitrad that answers each request with the next of its
-/// replies, on as many connections as the client opens, and returns what
+/// replies, one request per connection as rakitrad does, and returns what
 /// it was sent.
 pub(crate) struct Script {
     pub(crate) dir: PrivateDir,
@@ -63,39 +63,26 @@ impl Script {
             .iter()
             .map(|(status, body)| {
                 format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                    "HTTP/1.1 {status}\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
                     body.len()
                 )
             })
             .collect();
         let thread = thread::spawn(move || {
             let mut seen = Vec::new();
-            let mut answers = answers.into_iter().peekable();
-            while answers.peek().is_some() {
+            for answer in answers {
                 let (stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream);
-                let mut served = false;
-                // The requests of one connection, until it closes.
-                while let Some(answer) = answers.peek() {
-                    let Some(request) = read_request(&mut reader) else {
-                        if !served {
-                            // The knock of `seen`: nothing more is coming.
-                            return seen;
-                        }
-                        break;
-                    };
-                    reader.get_mut().write_all(answer.as_bytes()).unwrap();
-                    answers.next();
-                    served = true;
-                    seen.push(request);
-                }
-                if answers.peek().is_none() {
-                    // A request past the last answer finds the connection
-                    // closed at once, rather than waiting out the deadline.
-                    let _ = reader.get_ref().shutdown(std::net::Shutdown::Write);
-                    let _ = reader.read_to_end(&mut Vec::new());
-                }
+                let Some(request) = read_request(&mut reader) else {
+                    // The knock of `seen`: nothing more is coming.
+                    return seen;
+                };
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                seen.push(request);
+                // As rakitrad, one answer per connection, then it closes.
             }
+            // A connection past the last answer is refused at once, rather
+            // than left waiting out the deadline.
             seen
         });
         let config = dir
@@ -109,6 +96,7 @@ impl Script {
                 config: Some(config),
                 ssh: crate::Ssh::default(),
                 config_wait: crate::CONFIG_WAIT,
+                bridge_input: None,
             },
             dir,
             thread,
@@ -230,6 +218,7 @@ pub(crate) fn nowhere() -> (PrivateDir, Context) {
         config: Some(dir.path().join("rakitra").join("config.json")),
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
+        bridge_input: None,
     };
     (dir, context)
 }

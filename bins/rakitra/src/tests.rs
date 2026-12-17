@@ -47,6 +47,7 @@ impl Server {
                 config: None,
                 ssh: crate::Ssh::default(),
                 config_wait: crate::CONFIG_WAIT,
+                bridge_input: None,
             },
             thread,
         }
@@ -97,6 +98,7 @@ fn missing_socket() -> (PrivateDir, Context) {
             config: None,
             ssh: crate::Ssh::default(),
             config_wait: crate::CONFIG_WAIT,
+            bridge_input: None,
         },
     )
 }
@@ -238,7 +240,8 @@ fn a_missing_socket_is_a_transport_failure() {
 
 #[test]
 fn bridge_without_a_socket_fails_on_stderr_and_writes_nothing_to_stdout() {
-    let (_dir, context) = missing_socket();
+    let (_dir, mut context) = missing_socket();
+    context.bridge_input = Some(b"GET / HTTP/1.1\r\n\r\n".to_vec());
 
     let outcome = rakitra(&["bridge"], &context);
 
@@ -262,13 +265,21 @@ fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
+        // A bridge that sends nothing fails the test instead of holding it.
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut head = [0; 18];
+        stream.read_exact(&mut head).unwrap();
         stream.write_all(b"not http").unwrap();
+        head
     });
     let context = Context {
         socket,
         config: None,
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
+        bridge_input: Some(b"GET / HTTP/1.1\r\n\r\n".to_vec()),
     };
 
     let outcome = rakitra(&["bridge"], &context);
@@ -276,7 +287,7 @@ fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
     assert_eq!(outcome.stdout, "not http");
     assert_eq!(outcome.stderr, "");
-    server.join().unwrap();
+    assert_eq!(&server.join().unwrap(), b"GET / HTTP/1.1\r\n\r\n");
 }
 
 #[test]
@@ -508,6 +519,7 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
         config: Some(dir.path().join("config.json")),
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
+        bridge_input: None,
     };
     attached_to(args, &context, ttys, input)
 }
