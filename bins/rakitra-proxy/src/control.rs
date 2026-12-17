@@ -142,6 +142,9 @@ async fn apply(table: RouteTable, control: &Control) -> ProxyResponse {
         .store(written.is_err(), Ordering::Release);
     match written {
         Ok(()) if same => {
+            // The same routes, so nothing a request sees changes; the
+            // revision follows the file.
+            control.routes.replace(table);
             info!(revision, "route table unchanged and written again");
             ProxyResponse::Applied {
                 revision,
@@ -376,8 +379,7 @@ mod tests {
     async fn after_a_failed_write_the_table_in_use_is_written_again() {
         // A failed write may leave another table on disk than the one in
         // use; the next table, even one with the same routes, is written.
-        let old = table(1, &["example.com"]);
-        let proxy = start(own(), Some(old.clone()));
+        let proxy = start(own(), Some(table(1, &["example.com"])));
         let routes_file = proxy.control.state.routes_file();
         let dir = routes_file.parent().unwrap();
         fs::set_permissions(dir, Permissions::from_mode(0o500)).unwrap();
@@ -402,11 +404,9 @@ mod tests {
                 changed: false
             }
         );
-        assert_eq!(proxy.control.routes.current().as_deref(), Some(&old));
-        assert_eq!(
-            proxy.control.state.load().unwrap(),
-            Some(table(3, &["example.com"]))
-        );
+        let written = table(3, &["example.com"]);
+        assert_eq!(proxy.control.routes.current().as_deref(), Some(&written));
+        assert_eq!(proxy.control.state.load().unwrap(), Some(written));
 
         // Written once, the shortcut is back: nothing is written.
         fs::remove_file(&routes_file).unwrap();
