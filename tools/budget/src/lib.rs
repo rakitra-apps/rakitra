@@ -5,6 +5,11 @@
 //! RSS once the process listens (idle), and the peak RSS after a burst of
 //! requests from many clients at once, including requests it must refuse.
 //!
+//! For `rakitra-proxy` it does the same on its control socket: the load is
+//! route tables that each fill a whole frame, pushed and written to disk
+//! one after another, with status requests and requests it must refuse in
+//! between.
+//!
 //! For `rakitra` it measures the binary's size and `rakitra bridge`: its RSS
 //! once a probe request went through it (idle), and its peak RSS after a
 //! request with 32 MiB of body went through it and back, each over a
@@ -12,8 +17,9 @@
 //! mount namespace of its own (`unshare -Urm`, then the `enter-bridge`
 //! step), where its fixed path holds an echo socket.
 //!
-//! `rakitra-budget serve-helper <args>`, `serve-rakitrad <args>` and
-//! `serve-rakitra <args>` run the binaries' own code. They exist so this crate's tests can measure real
+//! `rakitra-budget serve-helper <args>`, `serve-rakitrad <args>`,
+//! `serve-proxy <args>` and `serve-rakitra <args>` run the binaries' own
+//! code. They exist so this crate's tests can measure real
 //! processes; CI measures the release binaries themselves. `--socket-dir`
 //! lets the tests stand in for a socket, to check how a measurement fails.
 //!
@@ -46,6 +52,13 @@ const RAKITRAD_MAX_RSS_KIB: &str = "25600";
 /// from 6 MiB in step 3.5a, when uploads brought gzip and tar in).
 const RAKITRAD_MAX_SIZE_KIB: &str = "7168";
 
+/// `rakitra-proxy`'s RSS budget in KiB, idle and under load: 15 MiB.
+const PROXY_MAX_RSS_KIB: &str = "15360";
+
+/// `rakitra-proxy`'s binary size budget in KiB: 3 MiB, set in step 5.1b
+/// with room for the forwarding of step 5.1c.
+const PROXY_MAX_SIZE_KIB: &str = "3072";
+
 /// `rakitra bridge`'s RSS budget in KiB, idle and under load: 4 MiB.
 const BRIDGE_MAX_RSS_KIB: &str = "4096";
 
@@ -60,6 +73,9 @@ const SERVE_HELPER: &str = "serve-helper";
 
 /// The fixture subcommand that runs rakitrad's own code.
 const SERVE_RAKITRAD: &str = "serve-rakitrad";
+
+/// The fixture subcommand that runs rakitra-proxy's own code.
+const SERVE_PROXY: &str = "serve-proxy";
 
 /// The fixture subcommand that runs rakitra's own code.
 const SERVE_RAKITRA: &str = "serve-rakitra";
@@ -80,6 +96,7 @@ struct Budget {
 enum Target {
     Helper,
     Rakitrad,
+    Proxy,
     Bridge,
 }
 
@@ -88,6 +105,7 @@ impl Target {
         match self {
             Self::Helper => "rakitra-helper",
             Self::Rakitrad => "rakitrad",
+            Self::Proxy => "rakitra-proxy",
             Self::Bridge => "rakitra bridge",
         }
     }
@@ -108,6 +126,12 @@ fn command() -> Command {
             "Measures rakitrad: binary size, idle RSS and peak RSS under load",
             RAKITRAD_MAX_RSS_KIB,
             RAKITRAD_MAX_SIZE_KIB,
+        ))
+        .subcommand(target(
+            "proxy",
+            "Measures rakitra-proxy: binary size, idle RSS and peak RSS under load",
+            PROXY_MAX_RSS_KIB,
+            PROXY_MAX_SIZE_KIB,
         ))
         .subcommand(target(
             "bridge",
@@ -181,6 +205,9 @@ where
     if args.next_if(|first| first == SERVE_RAKITRAD).is_some() {
         return rakitrad::main_with_args(args);
     }
+    if args.next_if(|first| first == SERVE_PROXY).is_some() {
+        return rakitra_proxy::main_with_args(args);
+    }
     if args.next_if(|first| first == SERVE_RAKITRA).is_some() {
         return rakitra::main_with_args(args);
     }
@@ -211,11 +238,12 @@ where
             };
         }
     };
-    // clap guarantees a subcommand: it is required, and both are known.
+    // clap guarantees a subcommand: it is required, and each is known.
     let none = ArgMatches::default();
     let (name, sub) = matches.subcommand().unwrap_or(("helper", &none));
     let target = match name {
         "rakitrad" => Target::Rakitrad,
+        "proxy" => Target::Proxy,
         "bridge" => Target::Bridge,
         _ => Target::Helper,
     };
@@ -234,6 +262,7 @@ where
     let measured = match target {
         Target::Helper => measure::helper(&program, &extra, socket_dir, patience),
         Target::Rakitrad => measure::rakitrad(&program, &extra, socket_dir, patience),
+        Target::Proxy => measure::proxy(&program, &extra, socket_dir, patience),
         Target::Bridge => measure::bridge(&program, &extra, socket_dir, patience),
     };
     match measured {
@@ -286,13 +315,19 @@ fn report(
         format!("over budget: {}", over.join("; "))
     };
     let load = measurement.load;
-    let load = if target == Target::Bridge {
-        format!("{} pieces of 64 KiB echoed through it", load.answered)
-    } else {
-        format!(
-            "{} answered, {} refused with a reason, {} closed over the connection cap",
-            load.answered, load.rejected, load.refused
-        )
+    let load = match target {
+        Target::Bridge => format!("{} pieces of 64 KiB echoed through it", load.answered),
+        Target::Proxy => format!(
+            "{} full route tables written and applied, {} status requests answered, \
+             {} refused with a reason, {} closed",
+            load.applied, load.answered, load.rejected, load.refused
+        ),
+        Target::Helper | Target::Rakitrad => {
+            format!(
+                "{} answered, {} refused with a reason, {} closed over the connection cap",
+                load.answered, load.rejected, load.refused
+            )
+        }
     };
     let text = format!(
         "{:<20}used  budget (KiB)\n\

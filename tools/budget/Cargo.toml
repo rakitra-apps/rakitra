@@ -20,6 +20,7 @@ rakitra.workspace = true
 rakitra-core.workspace = true
 rakitra-helper.workspace = true
 rakitra-ipc.workspace = true
+rakitra-proxy.workspace = true
 rakitrad.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

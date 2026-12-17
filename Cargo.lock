@@ -752,6 +752,7 @@ dependencies = [
  "rakitra-core",
  "rakitra-helper",
  "rakitra-ipc",
+ "rakitra-proxy",
  "rakitrad",
  "tempfile",
  "thiserror",
