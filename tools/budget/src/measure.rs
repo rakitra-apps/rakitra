@@ -625,11 +625,10 @@ fn echo_load(
     let writer = std::thread::spawn(move || {
         let head = request_head(BRIDGE_LOAD);
         let load = std::iter::repeat_n(sent.as_slice(), pieces);
-        for part in std::iter::once(head.as_slice()).chain(load) {
-            if input.write_all(part).is_err() {
-                break;
-            }
-        }
+        // Stops at the first write that fails: the bridge is gone.
+        let _ = std::iter::once(head.as_slice())
+            .chain(load)
+            .try_for_each(|part| input.write_all(part));
         // Kept in `writer` until the peak is read: closing it ends the
         // bridge.
         input
