@@ -194,8 +194,7 @@ pub(crate) mod tests {
             .enumerate()
             .map(|(at, host)| {
                 format!(
-                    r#"{{"app_id":"01890a5d-ac96-774b-bcce-b302099a{at:04x}","host":"{host}","path_prefix":"/","strip_prefix":false,"upstreams":[{{"loopback":{}}}]}}"#,
-                    20_000 + at
+                    r#"{{"app_id":"01890a5d-ac96-774b-bcce-b302099a{at:04x}","host":"{host}","path_prefix":"/","strip_prefix":false,"upstreams":[{{"loopback":2{at:04}}}]}}"#,
                 )
             })
             .collect();
@@ -367,6 +366,7 @@ pub(crate) mod tests {
     #[test]
     fn a_corrupt_or_oversized_file_is_an_error_and_is_kept() {
         let (_parent, state) = prepared();
+        let oversized = vec![b' '; MAX_FILE_LEN + 1];
         let cases: [(&[u8], &str); 4] = [
             (b"", "is not a valid route table"),
             (b"{\"revision\":1}", "is not a valid route table"),
@@ -374,7 +374,7 @@ pub(crate) mod tests {
                 b"{\"revision\":1,\"routes\":[],\"extra\":0}",
                 "is not a valid route table",
             ),
-            (&[b' '; MAX_FILE_LEN + 1], "is larger than 1048576 bytes"),
+            (&oversized, "is larger than 1048576 bytes"),
         ];
         for (bytes, expected) in cases {
             fs::write(state.routes_file(), bytes).unwrap();
