@@ -48,6 +48,8 @@ impl Server {
                 ssh: crate::Ssh::default(),
                 config_wait: crate::CONFIG_WAIT,
                 bridge_input: None,
+                log_reopen: crate::LOG_REOPEN,
+                stdout_check: crate::STDOUT_CHECK,
             },
             thread,
         }
@@ -73,6 +75,7 @@ fn run_io(args: &[&str], context: &Context, stdout: &mut dyn Write, stderr: &mut
         stdout,
         stdout_terminal: false,
         stderr,
+        stdout_gone: &|| false,
     };
     run(args.iter().map(OsString::from), context, io)
 }
@@ -99,6 +102,8 @@ fn missing_socket() -> (PrivateDir, Context) {
             ssh: crate::Ssh::default(),
             config_wait: crate::CONFIG_WAIT,
             bridge_input: None,
+            log_reopen: crate::LOG_REOPEN,
+            stdout_check: crate::STDOUT_CHECK,
         },
     )
 }
@@ -280,6 +285,8 @@ fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
         bridge_input: Some(b"GET / HTTP/1.1\r\n\r\n".to_vec()),
+        log_reopen: crate::LOG_REOPEN,
+        stdout_check: crate::STDOUT_CHECK,
     };
 
     let outcome = rakitra(&["bridge"], &context);
@@ -520,6 +527,8 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
         ssh: crate::Ssh::default(),
         config_wait: crate::CONFIG_WAIT,
         bridge_input: None,
+        log_reopen: crate::LOG_REOPEN,
+        stdout_check: crate::STDOUT_CHECK,
     };
     attached_to(args, &context, ttys, input)
 }
@@ -540,6 +549,7 @@ fn attached_to(args: &[&str], context: &Context, ttys: Ttys, input: &[u8]) -> (O
         &mut terminal,
         &mut stdout,
         &mut stderr,
+        &|| false,
     );
     drop(terminal);
     let outcome = Outcome {
@@ -638,4 +648,54 @@ fn a_terminal_on_stdout_gets_a_value_cleaned_and_a_pipe_gets_it_exactly() {
         assert_eq!(outcome.stdout, printed, "stdin {stdin}, stdout {stdout}");
         script.seen();
     }
+}
+
+#[test]
+fn a_failure_without_a_message_is_still_reported() {
+    let failure = Failure {
+        exit: EXIT_FAILURE,
+        code: "internal".to_owned(),
+        message: String::new(),
+    };
+    let mut human = Vec::new();
+    report(&failure, false, &mut human);
+    let mut json = Vec::new();
+    report(&failure, true, &mut json);
+
+    assert_eq!(String::from_utf8(human).unwrap(), "rakitra: \n");
+    assert_eq!(
+        String::from_utf8(json).unwrap(),
+        "{\"error\":{\"code\":\"internal\",\"message\":\"\"}}\n"
+    );
+}
+
+#[test]
+fn a_command_whose_stdout_was_closed_says_nothing() {
+    let failure = Failure {
+        exit: EXIT_FAILURE,
+        code: STDOUT_CLOSED.to_owned(),
+        message: "stdout was closed".to_owned(),
+    };
+    for json in [false, true] {
+        let mut stderr = Vec::new();
+        report(&failure, json, &mut stderr);
+        assert_eq!(String::from_utf8(stderr).unwrap(), "");
+    }
+}
+
+#[test]
+fn a_pipe_whose_reader_is_closed_is_gone_and_one_still_read_is_not() {
+    let (reader, writer) = std::io::pipe().unwrap();
+
+    assert!(!reader_gone(&writer));
+    drop(reader);
+    assert!(reader_gone(&writer));
+}
+
+#[test]
+fn a_file_is_never_gone() {
+    let dir = rakitra_testkit::private_dir().unwrap();
+    let file = std::fs::File::create(dir.path().join("out")).unwrap();
+
+    assert!(!reader_gone(&file));
 }

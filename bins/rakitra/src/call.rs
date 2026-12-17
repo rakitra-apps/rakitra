@@ -66,19 +66,23 @@ pub(crate) fn call<T>(
         }
         other => other,
     };
-    outcome.map_err(|failure| {
-        if failure.exit == EXIT_UNAUTHENTICATED {
-            Failure {
-                message: format!(
-                    "{}; sign in with: rakitra login --remote {}",
-                    failure.message, target.name
-                ),
-                ..failure
-            }
-        } else {
-            failure
+    outcome.map_err(|failure| signed_out(failure, target))
+}
+
+/// `failure`, with how to sign in to `target` when it says the request
+/// was not signed in.
+pub(crate) fn signed_out(failure: Failure, target: &Target) -> Failure {
+    if failure.exit == EXIT_UNAUTHENTICATED {
+        Failure {
+            message: format!(
+                "{}; sign in with: rakitra login --remote {}",
+                failure.message, target.name
+            ),
+            ..failure
         }
-    })
+    } else {
+        failure
+    }
 }
 
 /// `text`, checked as a `T` (a name); a failure starts with `what`.

@@ -88,6 +88,12 @@ pub(crate) fn utc(unix_ms: i64) -> String {
     )
 }
 
+/// `unix_ms` as a UTC time to the second, such as `2026-12-16 10:46:30`.
+pub(crate) fn utc_seconds(unix_ms: i64) -> String {
+    let seconds = unix_ms.rem_euclid(DAY_MS) / 1000 % 60;
+    format!("{}:{seconds:02}", utc(unix_ms))
+}
+
 /// The proleptic Gregorian date `days` after 1970-01-01 (Howard Hinnant's
 /// `civil_from_days`). `days` is at most `i64::MAX / DAY_MS` either way,
 /// so none of the arithmetic comes near wrapping.
@@ -215,5 +221,22 @@ mod tests {
             utc(i64::MAX)
         );
         assert!(utc(i64::MIN).ends_with("-05-16 16:47"), "{}", utc(i64::MIN));
+    }
+
+    #[test]
+    fn times_to_the_second_add_the_seconds_to_the_minute() {
+        assert_eq!(utc_seconds(0), "1970-01-01 00:00:00");
+        assert_eq!(utc_seconds(999), "1970-01-01 00:00:00");
+        assert_eq!(utc_seconds(1_000), "1970-01-01 00:00:01");
+        assert_eq!(utc_seconds(59_999), "1970-01-01 00:00:59");
+        assert_eq!(utc_seconds(60_000), "1970-01-01 00:01:00");
+        assert_eq!(utc_seconds(1_797_504_390_000), "2026-12-17 10:46:30");
+        assert_eq!(utc_seconds(-1), "1969-12-31 23:59:59");
+        assert_eq!(utc_seconds(-1_001), "1969-12-31 23:59:58");
+        assert!(
+            utc_seconds(i64::MAX).ends_with(":55"),
+            "{}",
+            utc_seconds(i64::MAX)
+        );
     }
 }
