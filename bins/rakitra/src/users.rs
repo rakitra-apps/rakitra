@@ -12,14 +12,18 @@
 //!   a session reaches rakitrad, which knows the caller's uid.
 //! - A signed-in user needs sudo mode for everything but `list`; the
 //!   password is asked again when rakitrad says so ([`crate::call`]).
+//! - A change to the caller's own account ends its session too: the
+//!   token kept here is then forgotten. A refused token may be stale, so
+//!   root is told how to drop it and take the emergency path.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 //! [ADR 0009]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0009-api-authentication.md
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rakitra_api::{
-    NewPasswordRequest, NewUserRequest, Role, Secret, USER_PASSWORD_PATH, USER_PATH,
-    USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, UserInfo, Users,
+    CurrentSession, NewPasswordRequest, NewUserRequest, Role, SESSION_PATH, Secret,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    UserInfo, Users,
 };
 use rakitra_client::{Client, Error};
 use rakitra_core::Username;
@@ -29,7 +33,7 @@ use crate::call::{self, parse, path};
 use crate::session::Input;
 use crate::table::Table;
 use crate::workloads::{Run, decode, text};
-use crate::{Context, Failure, Io, Options, sanitize, usage};
+use crate::{Context, EXIT_UNAUTHENTICATED, Failure, Io, Options, sanitize, usage};
 
 /// What the help says about root's emergency path.
 const EMERGENCY: &str = "Root on the server may, without signing in, list users, create the \
@@ -104,7 +108,9 @@ pub(crate) fn user(
     let (action, sub) = matches.subcommand().unwrap_or(("list", matches));
     if action == "list" {
         let mut run = Run::new(context, options, io)?;
-        let raw = run.call(&async |client| client.get_raw(USERS_PATH).await)?;
+        let raw = run
+            .call(&async |client| client.get_raw(USERS_PATH).await)
+            .map_err(|failure| stale(failure, &run))?;
         return run.list(&raw, |users: Users| {
             let mut table = Table::new(&["USERNAME", "ROLE", "ID"]);
             for user in users.users {
@@ -122,7 +128,9 @@ pub(crate) fn user(
                 username: username.to_string(),
                 password: Secret::new(password.expose_secret().to_owned()),
             };
-            let raw = run.call(&async |client| client.post_raw(USERS_PATH, &body).await)?;
+            let raw = run
+                .call(&async |client| client.post_raw(USERS_PATH, &body).await)
+                .map_err(|failure| stale(failure, &run))?;
             if run.options.json {
                 return Ok(crate::json_line(&raw));
             }
@@ -139,50 +147,110 @@ pub(crate) fn user(
                 sub,
                 &format!("Delete user {username}, with their sessions?"),
             )?;
-            run.call(&async |client| {
-                let id = id_of(client, &username).await?;
-                client.delete(&path(USER_PATH, &id)?).await
+            let own = change(&mut run, &username, &async |client, id| {
+                client.delete(&path(USER_PATH, id)?).await
             })?;
-            Ok(run.deleted(&format!("user {username}")))
+            let text = run.deleted(&format!("user {username}"));
+            signed_out_if(&mut run, own, text)
         }
         "reset-password" => {
             let password = new_password(&mut run.input(), &username)?;
             let body = NewPasswordRequest {
                 password: Secret::new(password.expose_secret().to_owned()),
             };
-            run.call(&async |client| {
-                let id = id_of(client, &username).await?;
-                client.put(&path(USER_PASSWORD_PATH, &id)?, &body).await
+            let own = change(&mut run, &username, &async |client, id| {
+                client.put(&path(USER_PASSWORD_PATH, id)?, &body).await
             })?;
-            Ok(said(
+            let text = said(
                 &run,
                 &format!("Set a new password for {username}; every session of theirs ended.\n"),
-            ))
+            );
+            signed_out_if(&mut run, own, text)
         }
         "reset-second-factor" => {
             run.confirm(
                 sub,
                 &format!("Remove the TOTP and recovery codes of {username}?"),
             )?;
-            run.call(&async |client| {
-                let id = id_of(client, &username).await?;
-                client.delete(&path(USER_SECOND_FACTOR_PATH, &id)?).await
+            let own = change(&mut run, &username, &async |client, id| {
+                client.delete(&path(USER_SECOND_FACTOR_PATH, id)?).await
             })?;
-            Ok(said(
+            let text = said(
                 &run,
                 &format!(
                     "Removed the second factor of {username}; every session of theirs ended. \
                      They can set it up again once signed in.\n"
                 ),
-            ))
+            );
+            signed_out_if(&mut run, own, text)
         }
         _ => {
-            run.call(&async |client| {
-                let id = id_of(client, &username).await?;
-                client.delete(&path(USER_SESSIONS_PATH, &id)?).await
+            let own = change(&mut run, &username, &async |client, id| {
+                client.delete(&path(USER_SESSIONS_PATH, id)?).await
             })?;
-            Ok(said(&run, &format!("Ended every session of {username}.\n")))
+            let text = said(&run, &format!("Ended every session of {username}.\n"));
+            signed_out_if(&mut run, own, text)
         }
+    }
+}
+
+/// Sends `send` with the id of the user called `username`; says whether
+/// that user is the one signed in, whose session rakitrad then ended.
+fn change(
+    run: &mut Run<'_, '_, '_>,
+    username: &Username,
+    send: &impl AsyncFn(&mut Client, &str) -> Result<(), Error>,
+) -> Result<bool, Failure> {
+    let signed_in = run.signed_in();
+    let outcome = run.call(&async |client| {
+        // Root on the emergency path has no session to lose.
+        let me = if signed_in {
+            let current: CurrentSession = client.get(SESSION_PATH).await?;
+            Some(current.session.user.id)
+        } else {
+            None
+        };
+        let id = id_of(client, username).await?;
+        send(client, &id).await?;
+        Ok(me.is_some_and(|me| me == id))
+    });
+    outcome.map_err(|failure| stale(failure, run))
+}
+
+/// `text`, after forgetting the session token when the change was to the
+/// account signed in (`own`): rakitrad ended that session.
+fn signed_out_if(run: &mut Run<'_, '_, '_>, own: bool, text: Vec<u8>) -> Result<Vec<u8>, Failure> {
+    if !own {
+        return Ok(text);
+    }
+    run.forget_session()?;
+    let mut text = text;
+    if !run.options.json {
+        text.extend_from_slice(
+            format!(
+                "That was your own account: you are signed out of {}.\n",
+                run.remote_name()
+            )
+            .as_bytes(),
+        );
+    }
+    Ok(text)
+}
+
+/// `failure`, with root's way out when rakitrad refused a session kept
+/// here, which may be stale: root on the server acts without one.
+fn stale(failure: Failure, run: &Run<'_, '_, '_>) -> Failure {
+    if failure.exit != EXIT_UNAUTHENTICATED || !run.signed_in() {
+        return failure;
+    }
+    Failure {
+        message: format!(
+            "{}; or, as root on the server, sign out with rakitra logout --remote {} to \
+             act without a session",
+            failure.message,
+            run.remote_name()
+        ),
+        ..failure
     }
 }
 

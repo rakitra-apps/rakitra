@@ -185,6 +185,23 @@ fn keep_reauthed(config: &mut Config, target: &Target, token: &SessionToken) -> 
     same
 }
 
+/// Forgets the token kept for `target`, whose session rakitrad ended,
+/// unless the remote was removed or pointed elsewhere since the command
+/// read it.
+pub(crate) fn forget(context: &Context, target: &Target) -> Result<(), Failure> {
+    let path = config_path(context)?;
+    let _lock = lock(&path, context, false)?;
+    let mut config = load(&path)?;
+    let same = config
+        .remote(target.name.as_str())
+        .is_some_and(|remote| remote.address == target.remote.address);
+    if same {
+        config.set_token(target.name.as_str(), None);
+        config::save(&path, &config).map_err(|error| config_failure(&error))?;
+    }
+    Ok(())
+}
+
 /// The remote `login` signs in to.
 fn login_target(
     config: &Config,

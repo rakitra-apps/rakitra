@@ -33,6 +33,14 @@ fn signed_in_with(seen: &Seen) -> bool {
     seen.head.contains("authorization:")
 }
 
+/// `GET /v1/session` for a session of the user `id`.
+fn session_of(id: &str, username: &str) -> String {
+    format!(
+        r#"{{"session":{{"id":"01936f3e-1a2b-7c3d-8e4f-5a6b7c8d9eff","user":{},"created_at_unix_ms":1,"last_seen_at_unix_ms":2,"expires_at_unix_ms":3,"sudo_until_unix_ms":4,"source":"cli","user_agent":null}},"csrf_token":null}}"#,
+        user(id, username, "owner")
+    )
+}
+
 // --- list ------------------------------------------------------------------
 
 #[test]
@@ -663,4 +671,116 @@ fn every_user_command_refuses_an_id_from_the_server_that_is_not_one() {
         );
         assert_eq!(lines(&script.seen()), ["get /v1/users"], "{args:?}");
     }
+}
+
+// --- a session kept here ---------------------------------------------------
+
+#[test]
+fn a_stale_session_tells_root_how_to_take_the_emergency_path() {
+    // Root with an expired token of its own: signing in again may be
+    // impossible, so the way without a session is named too.
+    for args in [
+        &["user", "list"][..],
+        &["user", "create", "ana"],
+        &["user", "revoke-sessions", "ana"],
+    ] {
+        let script = Script::new(&[("401 Unauthorized", &error("unauthenticated"))]);
+        script.keep(OLD);
+
+        let outcome = rakitra(args, &script.context, Some("a brand new one\n"), None);
+
+        assert_eq!(outcome.code, EXIT_UNAUTHENTICATED, "{args:?}");
+        assert!(
+            outcome.stderr.ends_with(
+                "; sign in with: rakitra login --remote local; or, as root on the server, \
+                 sign out with rakitra logout --remote local to act without a session\n"
+            ),
+            "{args:?}: {}",
+            outcome.stderr
+        );
+        script.seen();
+    }
+}
+
+#[test]
+fn without_a_session_a_refusal_names_no_logout() {
+    let script = Script::new(&[("401 Unauthorized", &error("unauthenticated"))]);
+
+    let outcome = rakitra(&["user", "list"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_UNAUTHENTICATED);
+    assert!(!outcome.stderr.contains("logout"), "{}", outcome.stderr);
+    script.seen();
+}
+
+#[test]
+fn a_change_to_another_user_keeps_the_session() {
+    let script = Script::new(&[
+        ("200 OK", &session_of(BUDI, "budi")),
+        ("200 OK", &users()),
+        ("204 No Content", ""),
+    ]);
+    script.keep(OLD);
+
+    let outcome = rakitra(
+        &["user", "revoke-sessions", "ana"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(outcome.stdout, "Ended every session of ana.\n");
+    assert_eq!(script.kept().as_deref(), Some(OLD));
+    let seen = script.seen();
+    assert_eq!(
+        lines(&seen),
+        [
+            "get /v1/session".to_owned(),
+            "get /v1/users".to_owned(),
+            format!("delete /v1/users/{ANA}/sessions")
+        ]
+    );
+    assert!(seen.iter().all(signed_in_with));
+}
+
+#[test]
+fn a_change_to_your_own_account_signs_you_out_here() {
+    // rakitrad ends every session of the user, the one kept here too.
+    let own = |args: &[&str], stdout: &str| {
+        let script = Script::new(&[
+            ("200 OK", &session_of(ANA, "ana")),
+            ("200 OK", &users()),
+            ("204 No Content", ""),
+        ]);
+        script.keep(OLD);
+        let outcome = rakitra(args, &script.context, Some("a brand new one\n"), None);
+
+        assert_eq!(outcome.code, EXIT_OK, "{args:?}: {}", outcome.stderr);
+        assert_eq!(outcome.stdout, stdout, "{args:?}");
+        assert_eq!(script.kept(), None, "{args:?}");
+        script.seen();
+    };
+    let out = "That was your own account: you are signed out of local.\n";
+
+    own(
+        &["user", "delete", "ana", "--yes"],
+        &format!("Deleted user ana.\n{out}"),
+    );
+    own(
+        &["user", "reset-password", "ana"],
+        &format!("Set a new password for ana; every session of theirs ended.\n{out}"),
+    );
+    own(
+        &["user", "reset-second-factor", "ana", "--yes"],
+        &format!(
+            "Removed the second factor of ana; every session of theirs ended. They can set \
+             it up again once signed in.\n{out}"
+        ),
+    );
+    own(
+        &["user", "revoke-sessions", "ana"],
+        &format!("Ended every session of ana.\n{out}"),
+    );
+    own(&["--json", "user", "revoke-sessions", "ana"], "");
 }

@@ -385,6 +385,41 @@ pub fn vet(meta: &Metadata, uid: u32, path: &Path) -> Result<(), ConfigError> {
     Ok(())
 }
 
+/// Refuses, for root (`uid` 0), to write in `dir` when the nearest part
+/// of it that exists belongs to another user: sudo that keeps `HOME` would
+/// leave root's files in that user's home, which they could not change.
+///
+/// # Errors
+///
+/// [`ConfigError`] when it belongs to another user, or cannot be read.
+pub fn owned_by_root(dir: &Path, uid: u32) -> Result<(), ConfigError> {
+    if uid != 0 {
+        return Ok(());
+    }
+    let mut part = Some(dir);
+    while let Some(here) = part {
+        match fs::metadata(here) {
+            Ok(meta) if meta.uid() == 0 => return Ok(()),
+            Ok(meta) => {
+                return Err(ConfigError::new(format!(
+                    "{} belongs to user {}, not to root; run rakitra as root with root's own \
+                     home, such as with sudo -i",
+                    here.display(),
+                    meta.uid()
+                )));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => part = here.parent(),
+            Err(error) => {
+                return Err(ConfigError::new(format!(
+                    "cannot read {}: {error}",
+                    here.display()
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The user this process runs as: the owner of `/proc/self`.
 fn current_uid() -> Result<u32, ConfigError> {
     fs::metadata("/proc/self")
@@ -408,6 +443,7 @@ pub fn save(path: &Path, config: &Config) -> Result<(), ConfigError> {
             "cannot write {shown}: not a file path"
         )));
     };
+    owned_by_root(dir, current_uid()?)?;
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -460,6 +496,7 @@ pub fn lock(path: &Path, wait: Duration, create: bool) -> Result<Option<ConfigLo
         )));
     };
     if create {
+        owned_by_root(dir, current_uid()?)?;
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
