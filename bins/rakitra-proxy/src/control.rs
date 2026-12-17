@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse, RouteTable, proxy_limits};
@@ -27,6 +28,22 @@ pub(crate) struct Control {
     pub(crate) allowed_uid: u32,
     pub(crate) routes: Arc<Routes>,
     pub(crate) state: StateDir,
+    /// Set when a write failed: the file may then hold another table than
+    /// the one in use (a rename that went through before the directory
+    /// sync failed), so the next table is written even when its routes are
+    /// the ones in use.
+    disk_unsure: Arc<AtomicBool>,
+}
+
+impl Control {
+    pub(crate) fn new(allowed_uid: u32, routes: Arc<Routes>, state: StateDir) -> Self {
+        Self {
+            allowed_uid,
+            routes,
+            state,
+            disk_unsure: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 /// Serves connections until `shutdown` completes.
@@ -97,14 +114,15 @@ async fn answer(request: ProxyRequest, control: &Control) -> ProxyResponse {
 }
 
 /// Keeps `table` on disk, then puts it in use; a table with the same
-/// routes as the one in use changes nothing.
+/// routes as the one in use changes nothing, unless the last write failed:
+/// then it is written again, so the file holds the table in use.
 async fn apply(table: RouteTable, control: &Control) -> ProxyResponse {
     let revision = table.revision();
-    if control
+    let same = control
         .routes
         .current()
-        .is_some_and(|current| current.same_routes(&table))
-    {
+        .is_some_and(|current| current.same_routes(&table));
+    if same && !control.disk_unsure.load(Ordering::Acquire) {
         info!(revision, "route table unchanged");
         return ProxyResponse::Applied {
             revision,
@@ -119,7 +137,17 @@ async fn apply(table: RouteTable, control: &Control) -> ProxyResponse {
         .await
         .map_err(anyhow::Error::from)
         .and_then(|saved| saved);
+    control
+        .disk_unsure
+        .store(written.is_err(), Ordering::Release);
     match written {
+        Ok(()) if same => {
+            info!(revision, "route table unchanged and written again");
+            ProxyResponse::Applied {
+                revision,
+                changed: false,
+            }
+        }
         Ok(()) => {
             let routes = count(&table);
             control.routes.replace(table);
@@ -189,11 +217,7 @@ mod tests {
         let state = StateDir::prepare(&state_dir, own()).unwrap();
         let path = dir.path().join("proxy.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        let control = Control {
-            allowed_uid,
-            routes: Arc::new(Routes::new(on_disk)),
-            state,
-        };
+        let control = Control::new(allowed_uid, Arc::new(Routes::new(on_disk)), state);
         let (stop, stopped) = oneshot::channel();
         let serving = control.clone();
         tokio::spawn(async move {
@@ -348,6 +372,60 @@ mod tests {
         assert_eq!(proxy.control.state.load().unwrap(), None);
     }
 
+    #[tokio::test]
+    async fn after_a_failed_write_the_table_in_use_is_written_again() {
+        // A failed write may leave another table on disk than the one in
+        // use; the next table, even one with the same routes, is written.
+        let old = table(1, &["example.com"]);
+        let proxy = start(own(), Some(old.clone()));
+        let routes_file = proxy.control.state.routes_file();
+        let dir = routes_file.parent().unwrap();
+        fs::set_permissions(dir, Permissions::from_mode(0o500)).unwrap();
+        let failed = ask(
+            &proxy.path,
+            ProxyRequest::ApplyRoutes(table(2, &["other.example"])),
+        )
+        .await;
+        fs::set_permissions(dir, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(failed.unwrap(), ProxyResponse::Failed);
+
+        let again = ask(
+            &proxy.path,
+            ProxyRequest::ApplyRoutes(table(3, &["example.com"])),
+        )
+        .await;
+
+        assert_eq!(
+            again.unwrap(),
+            ProxyResponse::Applied {
+                revision: 3,
+                changed: false
+            }
+        );
+        assert_eq!(proxy.control.routes.current().as_deref(), Some(&old));
+        assert_eq!(
+            proxy.control.state.load().unwrap(),
+            Some(table(3, &["example.com"]))
+        );
+
+        // Written once, the shortcut is back: nothing is written.
+        fs::remove_file(&routes_file).unwrap();
+        let once_more = ask(
+            &proxy.path,
+            ProxyRequest::ApplyRoutes(table(4, &["example.com"])),
+        )
+        .await;
+
+        assert_eq!(
+            once_more.unwrap(),
+            ProxyResponse::Applied {
+                revision: 4,
+                changed: false
+            }
+        );
+        assert_eq!(proxy.control.state.load().unwrap(), None);
+    }
+
     async fn send_raw(path: &Path, payload: &[u8]) -> Result<ProxyResponse, IpcError> {
         let mut stream = UnixStream::connect(path).await.unwrap();
         let roomy = Limits::new(rakitra_ipc::MAX_FRAME_LEN, Duration::from_secs(5)).unwrap();
@@ -427,11 +505,7 @@ mod tests {
         let (dir, state_dir) = fixture();
         let state = StateDir::prepare(&state_dir, own()).unwrap();
         let listener = UnixListener::bind(dir.path().join("proxy.sock")).unwrap();
-        let control = Control {
-            allowed_uid: own(),
-            routes: Arc::new(Routes::new(None)),
-            state,
-        };
+        let control = Control::new(own(), Arc::new(Routes::new(None)), state);
 
         serve(&listener, &control, std::future::ready(())).await;
     }

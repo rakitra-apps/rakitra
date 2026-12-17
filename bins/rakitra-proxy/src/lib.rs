@@ -201,11 +201,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         routes = kept.map(|table| table.routes().len()),
         "rakitra-proxy listening"
     );
-    let control = control::Control {
-        allowed_uid: config.allowed_uid,
-        routes,
-        state,
-    };
+    let control = control::Control::new(config.allowed_uid, routes, state);
     control::serve(bound.listener(), &control, shutdown).await;
     bound.close()?;
     info!("rakitra-proxy stopped");
