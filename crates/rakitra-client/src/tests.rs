@@ -26,7 +26,7 @@ async fn read_head<T: AsyncRead + Unpin>(io: &mut T) -> String {
 /// How long a test waits for the client or a fake rakitrad: one that broke
 /// leaves the other waiting, for bytes that never come or for an answer
 /// for as long as an answer may take.
-const PATIENCE: Duration = Duration::from_secs(5);
+const PATIENCE: Duration = Duration::from_secs(2);
 
 /// Waits for the fake rakitrad `task`, failing the test if it hangs.
 async fn finished<T>(task: JoinHandle<T>) -> T {
