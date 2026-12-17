@@ -405,6 +405,29 @@ fn a_file_of_another_user_is_refused() {
 }
 
 #[test]
+fn root_reading_the_file_of_another_user_is_told_to_use_its_own_home() {
+    // sudo that keeps HOME points root at the config of the user who ran
+    // it: root must not take that user's session, nor be told to delete
+    // the file.
+    let (_dir, path) = place();
+    put(&path, with_token().as_bytes(), 0o600);
+    let meta = fs::symlink_metadata(&path).unwrap();
+    assert_ne!(meta.uid(), 0, "the tests run as a user");
+
+    let error = vet(&meta, 0, &path).unwrap_err().to_string();
+
+    assert_eq!(
+        error,
+        format!(
+            "{} belongs to user {}, not to root; run rakitra as root with root's own \
+             home, such as with sudo -i",
+            path.display(),
+            meta.uid()
+        )
+    );
+}
+
+#[test]
 fn the_current_user_owns_what_it_creates() {
     let (_dir, path) = place();
     put(&path, b"{}", 0o600);

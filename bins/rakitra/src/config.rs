@@ -362,6 +362,15 @@ pub fn vet(meta: &Metadata, uid: u32, path: &Path) -> Result<(), ConfigError> {
     if !kind.is_file() {
         return Err(ConfigError::new(format!("{shown} is not a regular file")));
     }
+    if meta.uid() != uid && uid == 0 {
+        // sudo that keeps HOME: the file is the config of whoever ran
+        // sudo, not root's.
+        return Err(ConfigError::new(format!(
+            "{shown} belongs to user {}, not to root; run rakitra as root with root's own \
+             home, such as with sudo -i",
+            meta.uid()
+        )));
+    }
     if meta.uid() != uid {
         return Err(ConfigError::new(format!(
             "{shown} belongs to user {}, not to you ({uid}); remove it or change its owner",
