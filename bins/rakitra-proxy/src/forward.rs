@@ -1,0 +1,844 @@
+//! Forwarding a visitor's request to the app it is routed to (ADR 0017,
+//! "Penerusan").
+
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use http_body_util::Full;
+use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::http::uri::PathAndQuery;
+use hyper::{Request, Response, StatusCode, Uri, Version};
+use rakitra_ipc::proxy::{Route, Upstream};
+use tracing::warn;
+
+use crate::conn::{Limits, Working};
+use crate::route::request_host;
+use crate::table::Routes;
+use crate::upstream::{Failure, Lease, Pool};
+
+/// Headers that describe one hop, never passed on (RFC 9110, 7.6.1), plus
+/// the old `Keep-Alive` and `Proxy-Connection`.
+const HOP_BY_HOP: [HeaderName; 7] = [
+    header::CONNECTION,
+    HeaderName::from_static("keep-alive"),
+    HeaderName::from_static("proxy-connection"),
+    header::TE,
+    header::TRAILER,
+    header::TRANSFER_ENCODING,
+    header::UPGRADE,
+];
+
+/// The forwarding headers a client could forge; the proxy writes its own.
+const FORWARDED: [HeaderName; 5] = [
+    HeaderName::from_static("x-forwarded-for"),
+    HeaderName::from_static("x-forwarded-host"),
+    HeaderName::from_static("x-forwarded-proto"),
+    HeaderName::from_static("x-real-ip"),
+    header::FORWARDED,
+];
+
+/// Answers visitors' requests from the route table in use.
+#[derive(Debug)]
+pub(crate) struct Forwarder {
+    routes: Arc<Routes>,
+    pool: Pool,
+}
+
+impl Forwarder {
+    pub(crate) fn new(routes: Arc<Routes>, limits: Limits) -> Self {
+        Self {
+            routes,
+            pool: Pool::new(limits.connect, limits.response),
+        }
+    }
+
+    /// The upstream connections kept for reuse.
+    pub(crate) const fn pool(&self) -> &Pool {
+        &self.pool
+    }
+
+    /// Answers `request` from a client at `peer`. `working` keeps the
+    /// client's connection busy until the response body is done.
+    pub(crate) async fn handle(
+        &self,
+        request: Request<Incoming>,
+        peer: IpAddr,
+        working: Working,
+    ) -> Response<Reply> {
+        match self.forward(request, peer).await {
+            Ok((response, lease)) => {
+                let (parts, body) = response.into_parts();
+                let mut response =
+                    Response::from_parts(parts, Reply::upstream(body, lease, working));
+                strip_hop_by_hop(response.headers_mut());
+                response
+            }
+            Err(status) => page(status, working),
+        }
+    }
+
+    async fn forward(
+        &self,
+        request: Request<Incoming>,
+        peer: IpAddr,
+    ) -> Result<(Response<Incoming>, Lease), StatusCode> {
+        let host = host_of(&request)?;
+        let router = self
+            .routes
+            .router()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let target = request
+            .uri()
+            .path_and_query()
+            .map(PathAndQuery::as_str)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let hostname = host
+            .to_str()
+            .ok()
+            .and_then(request_host)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let found = router
+            .find(&hostname, target)
+            .ok_or(StatusCode::NOT_FOUND)?;
+        let Upstream::Loopback(port) = found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let outgoing = outgoing(request, found.route, &host, peer)?;
+        self.pool
+            .send(port.get(), outgoing)
+            .await
+            .map_err(|failure| {
+                warn!(app = %found.route.app_id, port = port.get(), error = %failure, "the app did not answer");
+                match failure {
+                    Failure::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
+                    Failure::Connect(_) | Failure::Exchange(_) => StatusCode::BAD_GATEWAY,
+                }
+            })
+    }
+}
+
+/// The one `Host` header of `request`: 400 when there is none, more than
+/// one, or an absolute target names another authority.
+fn host_of(request: &Request<Incoming>) -> Result<HeaderValue, StatusCode> {
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    if let Some(authority) = request.uri().authority()
+        && !authority
+            .as_str()
+            .as_bytes()
+            .eq_ignore_ascii_case(host.as_bytes())
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(host.clone())
+}
+
+/// `request` as it goes to the app: origin-form target, the prefix cut when
+/// the route says so, hop-by-hop and forged forwarding headers replaced by
+/// the proxy's own.
+fn outgoing(
+    request: Request<Incoming>,
+    route: &Route,
+    host: &HeaderValue,
+    peer: IpAddr,
+) -> Result<Request<Incoming>, StatusCode> {
+    let (mut parts, body) = request.into_parts();
+    let target = parts.uri.path_and_query().map_or("/", PathAndQuery::as_str);
+    let target = if route.strip_prefix {
+        route
+            .path_prefix
+            .strip(target)
+            .unwrap_or_else(|| target.to_owned())
+    } else {
+        target.to_owned()
+    };
+    parts.uri = Uri::try_from(target).map_err(|_| StatusCode::BAD_REQUEST)?;
+    parts.version = Version::HTTP_11;
+    let headers = &mut parts.headers;
+    strip_hop_by_hop(headers);
+    for name in FORWARDED {
+        headers.remove(name);
+    }
+    let peer = peer_text(peer);
+    headers.insert(FORWARDED[0].clone(), peer.clone());
+    headers.insert(FORWARDED[3].clone(), peer);
+    headers.insert(FORWARDED[1].clone(), host.clone());
+    headers.insert(FORWARDED[2].clone(), HeaderValue::from_static("http"));
+    // `Connection` may have named it; the app always gets the client's.
+    headers.insert(header::HOST, host.clone());
+    Ok(Request::from_parts(parts, body))
+}
+
+/// An IP address as header text.
+fn peer_text(peer: IpAddr) -> HeaderValue {
+    // An IP address is ASCII digits, dots, colons and hex letters.
+    HeaderValue::try_from(peer.to_string()).unwrap_or_else(|_| HeaderValue::from_static("unknown"))
+}
+
+/// Removes the hop-by-hop headers, and those `Connection` names.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
+        .collect();
+    for name in named.into_iter().chain(HOP_BY_HOP) {
+        headers.remove(name);
+    }
+}
+
+/// The short page the proxy answers with itself: the same for every host,
+/// naming no route and no upstream.
+fn page(status: StatusCode, working: Working) -> Response<Reply> {
+    let text = match status {
+        StatusCode::BAD_REQUEST => "400 Bad Request\n",
+        StatusCode::NOT_FOUND => "404 Not Found\n",
+        StatusCode::BAD_GATEWAY => "502 Bad Gateway\n",
+        StatusCode::GATEWAY_TIMEOUT => "504 Gateway Timeout\n",
+        _ => "503 Service Unavailable\n",
+    };
+    let mut response = Response::new(Reply::page(text, working));
+    *response.status_mut() = status;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    response
+}
+
+/// A response body: a page of the proxy's or the app's body. It holds the
+/// client connection busy, and the upstream connection until the body
+/// ends, when that goes back to the pool.
+#[derive(Debug)]
+pub(crate) struct Reply {
+    inner: Inner,
+    _working: Working,
+}
+
+#[derive(Debug)]
+enum Inner {
+    Page(Full<Bytes>),
+    Upstream(Incoming, Lease),
+}
+
+impl Reply {
+    fn page(text: &'static str, working: Working) -> Self {
+        Self {
+            inner: Inner::Page(Full::new(Bytes::from_static(text.as_bytes()))),
+            _working: working,
+        }
+    }
+
+    fn upstream(body: Incoming, mut lease: Lease, working: Working) -> Self {
+        // An empty body (HEAD, 204, 304) is never polled.
+        if body.is_end_stream() {
+            lease.done();
+        }
+        Self {
+            inner: Inner::Upstream(body, lease),
+            _working: working,
+        }
+    }
+}
+
+impl Body for Reply {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        match &mut self.inner {
+            Inner::Page(page) => Pin::new(page)
+                .poll_frame(cx)
+                .map(|frame| frame.map(|result| result.map_err(|never| match never {}))),
+            Inner::Upstream(body, lease) => {
+                let frame = Pin::new(&mut *body).poll_frame(cx);
+                // hyper stops polling once the body says it has ended, so
+                // the end is noticed there as well as at `None`.
+                if matches!(frame, Poll::Ready(None)) || body.is_end_stream() {
+                    lease.done();
+                }
+                frame
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match &self.inner {
+            Inner::Page(page) => page.is_end_stream(),
+            Inner::Upstream(body, _) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match &self.inner {
+            Inner::Page(page) => page.size_hint(),
+            Inner::Upstream(body, _) => body.size_hint(),
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+pub(crate) mod tests {
+    use std::net::SocketAddr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use rakitra_ipc::proxy::RouteTable;
+    use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::task::JoinHandle;
+
+    use super::*;
+    use crate::conn;
+    use crate::route::tests::{Spec, table_of};
+
+    /// A plain answer with a body.
+    pub(crate) const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+    /// A fake app on loopback: it hands every request it gets (head and
+    /// body, as received) to the test, and answers each with the same
+    /// bytes, or never when they are empty.
+    pub(crate) struct App {
+        pub(crate) port: u16,
+        requests: mpsc::Receiver<String>,
+        connections: Arc<AtomicUsize>,
+    }
+
+    impl App {
+        /// The next request the app got.
+        pub(crate) async fn request(&mut self) -> String {
+            self.requests.recv().await.unwrap()
+        }
+
+        /// How many connections the app has accepted.
+        pub(crate) fn connections(&self) -> usize {
+            self.connections.load(Ordering::SeqCst)
+        }
+    }
+
+    /// A listener on a free port of the app range. Each call starts from
+    /// the next port, so a port handed out once, even one closed again, is
+    /// not handed out twice by this process.
+    pub(crate) async fn app_listener() -> (TcpListener, u16) {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let start = usize::try_from(std::process::id()).unwrap();
+        loop {
+            let step = NEXT.fetch_add(1, Ordering::SeqCst);
+            assert!(step < 10_000, "no free port left in the app range");
+            let offset = start.wrapping_add(step.wrapping_mul(7919)) % 10_000;
+            let port = u16::try_from(offset).unwrap().wrapping_add(20_000);
+            if let Ok(listener) = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await {
+                return (listener, port);
+            }
+        }
+    }
+
+    /// A port of the app range that nothing listens on.
+    pub(crate) async fn closed_port() -> u16 {
+        app_listener().await.1
+    }
+
+    pub(crate) async fn app(reply: &'static str) -> App {
+        let (listener, port) = app_listener().await;
+        let (sender, requests) = mpsc::channel(64);
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&connections);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(app_connection(stream, reply, sender.clone()));
+            }
+        });
+        App {
+            port,
+            requests,
+            connections,
+        }
+    }
+
+    async fn app_connection(
+        stream: TcpStream,
+        reply: &'static str,
+        requests: mpsc::Sender<String>,
+    ) {
+        let mut stream = BufReader::new(stream);
+        while let Some(mut request) = read_head(&mut stream).await {
+            let mut body = vec![0; content_length(&request)];
+            if stream.read_exact(&mut body).await.is_err() {
+                return;
+            }
+            request.push_str(&String::from_utf8_lossy(&body));
+            let _ = requests.send(request).await;
+            if reply.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            if stream.get_mut().write_all(reply.as_bytes()).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// A head up to its blank line, or `None` at the end of the stream.
+    async fn read_head<R: AsyncRead + Unpin>(stream: &mut BufReader<R>) -> Option<String> {
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return None;
+            }
+            head.push_str(&line);
+            if line == "\r\n" {
+                return Some(head);
+            }
+        }
+    }
+
+    fn content_length(head: &str) -> usize {
+        headers(head)
+            .into_iter()
+            .find(|(name, _)| name == "content-length")
+            .map_or(0, |(_, value)| value.parse().unwrap())
+    }
+
+    /// The header lines of a head, names lowercased, in order.
+    pub(crate) fn headers(head: &str) -> Vec<(String, String)> {
+        head.split("\r\n")
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .map(|line| {
+                let (name, value) = line.split_once(':').unwrap();
+                (name.to_ascii_lowercase(), value.trim().to_owned())
+            })
+            .collect()
+    }
+
+    /// Every value of `name` in `head`.
+    pub(crate) fn values(head: &str, name: &str) -> Vec<String> {
+        headers(head)
+            .into_iter()
+            .filter(|(header, _)| header == name)
+            .map(|(_, value)| value)
+            .collect()
+    }
+
+    /// An answer as the client read it.
+    #[derive(Debug)]
+    pub(crate) struct Answer {
+        pub(crate) status: u16,
+        pub(crate) head: String,
+        pub(crate) body: String,
+    }
+
+    /// Reads one answer, whose body has a `Content-Length` or none.
+    pub(crate) async fn read_answer<R: AsyncRead + Unpin>(stream: &mut BufReader<R>) -> Answer {
+        let head = read_head(stream).await.expect("an answer");
+        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+        let mut body = vec![0; content_length(&head)];
+        stream.read_exact(&mut body).await.unwrap();
+        Answer {
+            status,
+            head,
+            body: String::from_utf8(body).unwrap(),
+        }
+    }
+
+    /// The proxy serving on a loopback port of its own.
+    pub(crate) struct Proxy {
+        pub(crate) address: SocketAddr,
+        pub(crate) forwarder: Arc<Forwarder>,
+        stop: oneshot::Sender<()>,
+        served: JoinHandle<()>,
+    }
+
+    impl Proxy {
+        pub(crate) async fn stop(self) {
+            let _ = self.stop.send(());
+            self.served.await.unwrap();
+        }
+
+        /// Sends `raw` on a new connection and reads one answer.
+        pub(crate) async fn ask(&self, raw: &[u8]) -> Answer {
+            let mut stream = BufReader::new(TcpStream::connect(self.address).await.unwrap());
+            stream.get_mut().write_all(raw).await.unwrap();
+            read_answer(&mut stream).await
+        }
+
+        pub(crate) async fn get(&self, host: &str, target: &str) -> Answer {
+            self.ask(format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes())
+                .await
+        }
+    }
+
+    pub(crate) async fn proxy_with(table: Option<RouteTable>, limits: Limits) -> Proxy {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let forwarder = Arc::new(Forwarder::new(Arc::new(Routes::new(table)), limits));
+        let (stop, stopped) = oneshot::channel::<()>();
+        let served = tokio::spawn(conn::serve(
+            vec![listener],
+            Arc::clone(&forwarder),
+            limits,
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        Proxy {
+            address,
+            forwarder,
+            stop,
+            served,
+        }
+    }
+
+    pub(crate) async fn proxy(specs: &[Spec<'_>]) -> Proxy {
+        proxy_with(Some(table_of(specs)), Limits::STANDARD).await
+    }
+
+    #[tokio::test]
+    async fn a_request_reaches_its_app_with_the_proxys_own_forwarding_headers() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        let answer = proxy
+            .ask(
+                b"GET /a/b?c=1 HTTP/1.1\r\nHost: Example.com:8080\r\n\
+                  X-Forwarded-For: 6.6.6.6\r\nX-Real-IP: 6.6.6.6\r\n\
+                  X-Forwarded-Host: evil.example\r\nX-Forwarded-Proto: https\r\n\
+                  Forwarded: for=6.6.6.6\r\nAccept: text/plain\r\n\r\n",
+            )
+            .await;
+
+        assert_eq!((answer.status, answer.body.as_str()), (200, "ok"));
+        let request = app.request().await;
+        assert!(
+            request.starts_with("GET /a/b?c=1 HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert_eq!(values(&request, "host"), ["Example.com:8080"]);
+        assert_eq!(values(&request, "x-forwarded-for"), ["127.0.0.1"]);
+        assert_eq!(values(&request, "x-real-ip"), ["127.0.0.1"]);
+        assert_eq!(values(&request, "x-forwarded-host"), ["Example.com:8080"]);
+        assert_eq!(values(&request, "x-forwarded-proto"), ["http"]);
+        assert_eq!(values(&request, "forwarded"), Vec::<String>::new());
+        assert_eq!(values(&request, "accept"), ["text/plain"]);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn hop_by_hop_headers_stop_at_the_proxy_both_ways() {
+        let mut app = app(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: X-Internal\r\n\
+             X-Internal: 1\r\nKeep-Alive: timeout=5\r\nProxy-Connection: keep-alive\r\n\
+             Upgrade: h2c\r\nTrailer: X-T\r\nX-Kept: 1\r\n\r\nok",
+        )
+        .await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        let answer = proxy
+            .ask(
+                b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, X-Secret, Host\r\n\
+                  X-Secret: s\r\nKeep-Alive: 5\r\nProxy-Connection: keep-alive\r\nTE: trailers\r\n\
+                  Trailer: X-T\r\nUpgrade: websocket\r\nX-Kept: 1\r\n\r\n",
+            )
+            .await;
+
+        let request = app.request().await;
+        for name in [
+            "connection",
+            "x-secret",
+            "keep-alive",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "upgrade",
+        ] {
+            assert_eq!(values(&request, name), Vec::<String>::new(), "{name}");
+        }
+        assert_eq!(values(&request, "host"), ["example.com"]);
+        assert_eq!(values(&request, "x-kept"), ["1"]);
+        for name in [
+            "x-internal",
+            "keep-alive",
+            "proxy-connection",
+            "upgrade",
+            "trailer",
+        ] {
+            assert_eq!(values(&answer.head, name), Vec::<String>::new(), "{name}");
+        }
+        assert_eq!(values(&answer.head, "x-kept"), ["1"]);
+        assert_eq!(answer.body, "ok");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_stripped_prefix_is_cut_from_the_path_and_a_kept_one_is_not() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[
+            ("example.com", "/api", true, &[app.port]),
+            ("example.com", "/web", false, &[app.port]),
+        ])
+        .await;
+
+        for (target, sent) in [
+            ("/api/x?q=1", "/x?q=1"),
+            ("/api?q", "/?q"),
+            ("/api", "/"),
+            ("/api/", "/"),
+            ("/web/x", "/web/x"),
+        ] {
+            assert_eq!(proxy.get("example.com", target).await.status, 200);
+            let request = app.request().await;
+            assert!(
+                request.starts_with(&format!("GET {sent} HTTP/1.1\r\n")),
+                "{target}: {request}"
+            );
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_absolute_target_goes_on_in_origin_form_when_it_names_the_host() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        let answer = proxy
+            .ask(b"GET http://EXAMPLE.com/x?y HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            .await;
+
+        assert_eq!(answer.status, 200);
+        assert!(app.request().await.starts_with("GET /x?y HTTP/1.1\r\n"));
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_request_without_exactly_one_matching_host_is_refused() {
+        let app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        for raw in [
+            &b"GET / HTTP/1.0\r\n\r\n"[..],
+            b"GET / HTTP/1.1\r\nHost: example.com\r\nHost: example.com\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: example.com\r\nHost: other.example\r\n\r\n",
+            b"GET http://other.example/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            b"GET http://example.com:8080/ HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        ] {
+            let answer = proxy.ask(raw).await;
+            assert_eq!(answer.status, 400, "{}", String::from_utf8_lossy(raw));
+            assert_eq!(answer.body, "400 Bad Request\n");
+        }
+        assert_eq!(app.connections(), 0);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_route_gets_404() {
+        let app = app(OK).await;
+        let proxy = proxy(&[
+            ("example.com", "/api", false, &[app.port]),
+            ("*.example.com", "/", false, &[app.port]),
+        ])
+        .await;
+
+        for raw in [
+            &b"GET / HTTP/1.1\r\nHost: other.example\r\n\r\n"[..],
+            b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            b"GET /apix HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: a.b.example.com\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: ex\xffample.com\r\n\r\n",
+            b"OPTIONS * HTTP/1.1\r\nHost: a.example.com\r\n\r\n",
+            b"CONNECT a.example.com:80 HTTP/1.1\r\nHost: a.example.com:80\r\n\r\n",
+        ] {
+            let answer = proxy.ask(raw).await;
+            assert_eq!(answer.status, 404, "{}", String::from_utf8_lossy(raw));
+            assert_eq!(answer.body, "404 Not Found\n");
+        }
+        assert_eq!(app.connections(), 0);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_proxys_pages_are_short_plain_text_and_name_nothing() {
+        let proxy = proxy(&[("example.com", "/", false, &[])]).await;
+
+        for (host, status, text) in [
+            ("example.com", 503, "503 Service Unavailable\n"),
+            ("other.example", 404, "404 Not Found\n"),
+        ] {
+            let answer = proxy.get(host, "/").await;
+            assert_eq!(answer.status, status);
+            assert_eq!(answer.body, text);
+            assert_eq!(
+                values(&answer.head, "content-type"),
+                ["text/plain; charset=utf-8"]
+            );
+            assert_eq!(values(&answer.head, "x-content-type-options"), ["nosniff"]);
+            assert_eq!(
+                values(&answer.head, "content-length"),
+                [text.len().to_string()]
+            );
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_table_every_request_gets_503() {
+        let proxy = proxy_with(None, Limits::STANDARD).await;
+
+        let answer = proxy.get("example.com", "/").await;
+
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (503, "503 Service Unavailable\n")
+        );
+        // A malformed request is still told so first.
+        assert_eq!(proxy.ask(b"GET / HTTP/1.0\r\n\r\n").await.status, 400);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_app_that_is_not_listening_gets_502() {
+        let log = rakitra_testkit::log::capture();
+        let port = closed_port().await;
+        let proxy = proxy(&[("example.com", "/", false, &[port])]).await;
+
+        let answer = proxy.get("example.com", "/").await;
+
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (502, "502 Bad Gateway\n")
+        );
+        let text = log.text();
+        assert!(text.contains("the app did not answer"), "{text}");
+        assert!(text.contains("connecting failed"), "{text}");
+        assert!(text.contains(&format!("port={port}")), "{text}");
+        assert!(
+            text.contains("app=01890a5d-ac96-774b-bcce-b302099a0000"),
+            "{text}"
+        );
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_app_that_does_not_speak_http_gets_502() {
+        let log = rakitra_testkit::log::capture();
+        let app = app("this is not HTTP\r\n\r\n").await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        let answer = proxy.get("example.com", "/").await;
+
+        assert_eq!(answer.status, 502);
+        assert!(log.text().contains("the exchange failed"), "{}", log.text());
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_app_that_does_not_answer_in_time_gets_504() {
+        let log = rakitra_testkit::log::capture();
+        let mut app = app("").await;
+        let limits = Limits {
+            response: Duration::from_millis(50),
+            ..Limits::STANDARD
+        };
+        let proxy = proxy_with(
+            Some(table_of(&[("example.com", "/", false, &[app.port])])),
+            limits,
+        )
+        .await;
+
+        let answer = proxy.get("example.com", "/").await;
+
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (504, "504 Gateway Timeout\n")
+        );
+        assert!(app.request().await.starts_with("GET / HTTP/1.1"));
+        assert!(
+            log.text().contains("the response head took too long"),
+            "{}",
+            log.text()
+        );
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_request_body_goes_on_to_the_app() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        let answer = proxy
+            .ask(b"POST /form HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\nhello")
+            .await;
+
+        assert_eq!(answer.status, 200);
+        let request = app.request().await;
+        assert_eq!(values(&request, "content-length"), ["5"]);
+        assert!(request.ends_with("\r\n\r\nhello"), "{request}");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn upstreams_take_turns() {
+        let mut first = app(OK).await;
+        let mut second = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[first.port, second.port])]).await;
+
+        for _ in 0..2 {
+            assert_eq!(proxy.get("example.com", "/").await.status, 200);
+            assert_eq!(proxy.get("example.com", "/").await.status, 200);
+            first.request().await;
+            second.request().await;
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_finished_upstream_connection_serves_the_next_request() {
+        for reply in [OK, "HTTP/1.1 204 No Content\r\n\r\n"] {
+            let app = app(reply).await;
+            let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+            for _ in 0..3 {
+                proxy.get("example.com", "/").await;
+            }
+
+            assert_eq!(app.connections(), 1, "{reply}");
+            assert_eq!(proxy.forwarder.pool().idle(), 1, "{reply}");
+            proxy.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_keep_alive_client_sends_several_requests_on_one_connection() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+        let mut stream = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
+
+        for target in ["/one", "/two"] {
+            stream
+                .get_mut()
+                .write_all(format!("GET {target} HTTP/1.1\r\nHost: example.com\r\n\r\n").as_bytes())
+                .await
+                .unwrap();
+            assert_eq!(read_answer(&mut stream).await.body, "ok");
+            assert!(app.request().await.starts_with(&format!("GET {target} ")));
+        }
+        proxy.stop().await;
+    }
+}

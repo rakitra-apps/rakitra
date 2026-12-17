@@ -10,21 +10,30 @@
 
 use std::ffi::OsString;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
-use clap::{Arg, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use rakitra_core::failpoint;
+use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
 use tracing::{error, info};
 
+mod conn;
 mod control;
+mod forward;
+mod route;
 mod socket;
 mod state;
 mod table;
+mod upstream;
 
+use conn::Limits;
+use forward::Forwarder;
 use socket::{CleanDir, ROOT_UID, SOCKET_GROUP};
 use state::StateDir;
 use table::Routes;
@@ -34,6 +43,9 @@ const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/proxy";
 
 /// Where the last route table is kept unless `--state-dir` says otherwise.
 const DEFAULT_STATE_DIR: &str = "/var/lib/rakitra-proxy";
+
+/// Where visitors are served unless `--listen` says otherwise.
+const DEFAULT_LISTEN: &str = "0.0.0.0:80";
 
 /// Where local groups are listed.
 const GROUP_FILE: &str = "/etc/group";
@@ -54,6 +66,8 @@ struct Config {
     state_dir: CleanDir,
     /// The uid of rakitrad, the only peer accepted.
     allowed_uid: u32,
+    /// The addresses visitors are served on.
+    listen: Vec<SocketAddr>,
 }
 
 fn dir_arg(name: &'static str, help: &'static str, default: &'static str) -> Arg {
@@ -76,6 +90,15 @@ fn command() -> Command {
                 .help("uid of rakitrad, the only process allowed to connect (not 0)")
                 .required(true)
                 .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
+        )
+        .arg(
+            Arg::new("listen")
+                .long("listen")
+                .value_name("ADDR")
+                .help("address:port to serve visitors on; may be given more than once")
+                .action(ArgAction::Append)
+                .default_value(DEFAULT_LISTEN)
+                .value_parser(value_parser!(SocketAddr)),
         )
         .arg(dir_arg(
             "socket-dir",
@@ -106,7 +129,7 @@ where
 }
 
 fn config_from(matches: &ArgMatches) -> Config {
-    // clap guarantees all three: one is required, two have a default.
+    // clap guarantees all four: one is required, three have a default.
     let dir = |name: &str| {
         matches
             .get_one::<CleanDir>(name)
@@ -120,6 +143,9 @@ fn config_from(matches: &ArgMatches) -> Config {
             .get_one::<u32>("allowed-uid")
             .copied()
             .unwrap_or(u32::MAX),
+        listen: matches
+            .get_many::<SocketAddr>("listen")
+            .map_or_else(Vec::new, |addresses| addresses.copied().collect()),
     }
 }
 
@@ -189,6 +215,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     refuse_root(own)?;
     let state = StateDir::prepare(&config.state_dir, own)?;
     let routes = Arc::new(Routes::new(kept_table(&state)));
+    let visitors = bind_all(&config.listen).await?;
     socket::prepare_dir(&config.socket_dir, own, || {
         socket::group_id(SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;
@@ -201,11 +228,45 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         routes = kept.map(|table| table.routes().len()),
         "rakitra-proxy listening"
     );
+    let limits = Limits::STANDARD;
+    let forwarder = Arc::new(Forwarder::new(Arc::clone(&routes), limits));
     let control = control::Control::new(config.allowed_uid, routes, state);
-    control::serve(bound.listener(), &control, shutdown).await;
+    let (stop, stopping) = watch::channel(false);
+    let stopped = |mut stopping: watch::Receiver<bool>| async move {
+        // Fails only once `stop` is gone, which outlives both servers.
+        let _ = stopping.wait_for(|stop| *stop).await;
+    };
+    tokio::join!(
+        async {
+            shutdown.await;
+            let _ = stop.send(true);
+        },
+        control::serve(bound.listener(), &control, stopped(stopping.clone())),
+        conn::serve(visitors, forwarder, limits, stopped(stopping)),
+    );
     bound.close()?;
     info!("rakitra-proxy stopped");
     Ok(())
+}
+
+/// Binds every visitors' address, logging each as bound (a port of 0
+/// shows the one the kernel picked).
+///
+/// # Errors
+///
+/// When an address cannot be bound: it is in use, or the proxy may not
+/// bind a port below 1024.
+async fn bind_all(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>> {
+    let mut listeners = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        let listener = TcpListener::bind(address)
+            .await
+            .with_context(|| format!("binding {address} for visitors"))?;
+        let local = listener.local_addr().unwrap_or(*address);
+        info!(address = %local, "serving visitors");
+        listeners.push(listener);
+    }
+    Ok(listeners)
 }
 
 /// The whole program: parse arguments, set up logging, run.
@@ -259,6 +320,8 @@ mod tests {
 
     use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse, proxy_limits};
 
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
     use super::*;
     use crate::state::tests::table;
 
@@ -276,6 +339,7 @@ mod tests {
                 socket_dir: CleanDir::new(Path::new("/run/rakitra/proxy")).unwrap(),
                 state_dir: CleanDir::new(Path::new("/var/lib/rakitra-proxy")).unwrap(),
                 allowed_uid: 998,
+                listen: vec!["0.0.0.0:80".parse().unwrap()],
             }
         );
         assert_eq!(
@@ -298,6 +362,38 @@ mod tests {
 
         assert_eq!(config.socket_dir.as_path(), Path::new("/tmp/sock"));
         assert_eq!(config.state_dir.as_path(), Path::new("/srv/state"));
+    }
+
+    #[test]
+    fn listen_takes_several_addresses() {
+        let config = parse_args(args(&[
+            "--allowed-uid=1",
+            "--listen=127.0.0.1:8080",
+            "--listen",
+            "[::1]:0",
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            config.listen,
+            [
+                "127.0.0.1:8080".parse().unwrap(),
+                "[::1]:0".parse().unwrap()
+            ]
+        );
+    }
+
+    #[test]
+    fn listen_needs_an_address_and_a_port() {
+        for value in ["127.0.0.1", "localhost:80", ":80", "", "127.0.0.1:65536"] {
+            let error =
+                parse_args(args(&["--allowed-uid=1", &format!("--listen={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
@@ -361,6 +457,7 @@ mod tests {
             socket_dir: CleanDir::new(&parent.path().join("proxy")).unwrap(),
             state_dir: CleanDir::new(&parent.path().join("state")).unwrap(),
             allowed_uid: parent.uid(),
+            listen: vec!["127.0.0.1:0".parse().unwrap()],
         };
         (parent, config)
     }
@@ -416,6 +513,61 @@ mod tests {
                 routes: 1
             }
         );
+    }
+
+    #[tokio::test]
+    async fn run_until_serves_visitors_on_every_listen_address() {
+        let (_parent, mut config) = private_parent();
+        let ports = [
+            crate::forward::tests::closed_port().await,
+            crate::forward::tests::closed_port().await,
+        ];
+        config.listen = ports
+            .iter()
+            .map(|port| SocketAddr::from(([127, 0, 0, 1], *port)))
+            .collect();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(&config, async {
+                    let _ = stopped.await;
+                })
+                .await
+            }
+        });
+        tokio::task::yield_now().await;
+
+        for port in ports {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            // No table was ever sent.
+            assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+        }
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_listen_address_in_use_stops_the_start_before_the_socket() {
+        let (_parent, mut config) = private_parent();
+        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = taken.local_addr().unwrap();
+        config.listen = vec![address];
+
+        let error = run_until(&config, std::future::ready(()))
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.to_string(), format!("binding {address} for visitors"));
+        assert!(!config.socket_dir.as_path().exists());
     }
 
     #[tokio::test]

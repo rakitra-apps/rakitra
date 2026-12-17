@@ -293,7 +293,8 @@ pub(crate) fn rakitrad(
     })
 }
 
-/// Runs `program args… --allowed-uid … --socket-dir … --state-dir …` with an
+/// Runs `program args… --allowed-uid … --socket-dir … --state-dir …
+/// --listen 127.0.0.1:0` with an
 /// empty state directory, waits up to `patience` for it to listen, and
 /// measures it. The socket directory is `socket_dir`, or a new one in a
 /// private temporary directory.
@@ -315,7 +316,9 @@ pub(crate) fn proxy(
             .arg("--socket-dir")
             .arg(&dir)
             .arg("--state-dir")
-            .arg(parent.path().join("state")),
+            .arg(parent.path().join("state"))
+            .arg("--listen")
+            .arg("127.0.0.1:0"),
         PROXY_READY,
         patience,
     )?;
