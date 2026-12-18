@@ -144,7 +144,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.1b**: pesan `rakitra_ipc::proxy` dan `RouteTable` tervalidasi, kerangka binary `rakitra-proxy` (socket, cek UID, config di disk, status), target fuzz `proxy_routes`, dan RSS proxy di `just budget`. (#100)
   - **5.1c**: penerusan HTTP/1.1: pencocokan route, header hop-by-hop dan `X-Forwarded-*`, WebSocket, batas waktu, dan halaman error sederhana.
     - **5.1c-1**: pencocokan route, penerusan HTTP/1.1 dengan pool koneksi, header, batas waktu dan batas koneksi, halaman error, `--listen`. (#101)
-    - **5.1c-2**: WebSocket, dan beban penerusan di `just budget`.
+    - **5.1c-2**: WebSocket, dan beban penerusan di `just budget`. (#102)
   - **5.1d**: sisi `rakitrad`: table dibangun dari `domains` dan instance live lalu dikirim saat berubah, saat start, dan berkala; ditambah `just system`.
 - [ ] **5.2** 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser + test h2spec.
 - [ ] **5.3** 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default. Termasuk migrasi tabel `certificates`.
