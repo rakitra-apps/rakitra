@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
 use rakitra_core::{AppId, AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId};
@@ -298,6 +299,8 @@ pub(crate) struct Deployer {
     retry: Duration,
     /// The upload slots every handle shares.
     uploads: Arc<Semaphore>,
+    /// Told whenever an instance goes live, so the proxy follows.
+    routes: RoutesChanged,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -334,7 +337,13 @@ impl Deployer {
             poll: POLL,
             retry: CLEANUP_RETRY,
             uploads: upload::upload_slots(),
+            routes: RoutesChanged::default(),
         })
+    }
+
+    /// The same engine, telling `routes` whenever an instance goes live.
+    pub(crate) fn with_routes(self, routes: RoutesChanged) -> Self {
+        Self { routes, ..self }
     }
 
     /// The handle the API holds.
@@ -468,6 +477,7 @@ impl Deployer {
         match outcome {
             Ok((app, went)) => {
                 info!(deployment = %deployment.id, port = went.live.port.get(), "live");
+                self.routes.notify();
                 self.after_live(&app.name, &went).await;
             }
             Err(failure) => self.fail(deployment, failure).await,

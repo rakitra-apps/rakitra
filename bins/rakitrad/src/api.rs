@@ -98,6 +98,7 @@ use tracing::{error, warn};
 
 use crate::access::{Caller, Denied, Peer};
 use crate::account::Enrollments;
+use crate::proxy_routes::RoutesChanged;
 use crate::server::{Lease, Leases};
 use crate::session::AuthError;
 use crate::throttle::Throttle;
@@ -146,6 +147,8 @@ pub(crate) struct App {
     enrollments: Arc<Enrollments>,
     receivers: Arc<hooks::Receivers>,
     log_streams: Arc<logs::LogStreams>,
+    /// Told when a domain is added or removed, so the proxy follows.
+    routes: RoutesChanged,
     clock: Clock,
 }
 
@@ -161,6 +164,7 @@ impl App {
             enrollments: Arc::default(),
             receivers: Arc::default(),
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
+            routes: RoutesChanged::default(),
             clock,
         }
     }
@@ -187,6 +191,11 @@ impl App {
     /// The same state, talking to the deploy engine through `deploys`.
     pub(crate) fn with_deploys(self, deploys: crate::deploy::Deploys) -> Self {
         Self { deploys, ..self }
+    }
+
+    /// The same state, telling `routes` when a domain changes.
+    pub(crate) fn with_routes(self, routes: RoutesChanged) -> Self {
+        Self { routes, ..self }
     }
 
     /// The same state, with log streams at `timing`'s pace.

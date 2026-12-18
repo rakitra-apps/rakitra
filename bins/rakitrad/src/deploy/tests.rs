@@ -426,6 +426,23 @@ async fn a_rollback_goes_live_and_replaces_the_old_instance() {
 }
 
 #[tokio::test]
+async fn going_live_tells_the_route_table_and_failing_does_not() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let routes = f.deployer.routes.subscribe();
+    f.driver().failing.lock().unwrap().push("start");
+    f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+    let failed = routes.has_changed().unwrap();
+    f.rollback(release.id).await;
+    f.deployer.drain().await;
+
+    assert!(!failed);
+    assert!(routes.has_changed().unwrap());
+}
+
+#[tokio::test]
 async fn the_unit_carries_the_apps_limits() {
     let f = fixture().await;
     let release = f.live_release(f.app.id).await;
