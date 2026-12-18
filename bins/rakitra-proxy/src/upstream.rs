@@ -385,6 +385,7 @@ pub(crate) mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream, duplex};
 
     use super::*;
+    use crate::forward::tests::{eventually, soon};
 
     const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
 
@@ -463,9 +464,12 @@ pub(crate) mod tests {
     /// Reads a head up to its blank line.
     async fn read_head(stream: &mut DuplexStream) -> String {
         let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            head.push(stream.read_u8().await.unwrap());
-        }
+        soon(async {
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+        })
+        .await;
         String::from_utf8(head).unwrap()
     }
 
@@ -634,7 +638,7 @@ pub(crate) mod tests {
         assert!(!sending.is_finished());
         app.write_all(ANSWER).await.unwrap();
 
-        let (response, _lease) = sending.await.unwrap().unwrap();
+        let (response, _lease) = eventually(sending).await.unwrap().unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(&data, b"data");
         assert!(!working.is_waiting());
@@ -651,7 +655,7 @@ pub(crate) mod tests {
         let sending = send(Arc::clone(&pool), request, working.clone());
         read_head(&mut app).await;
 
-        let failure = sending.await.unwrap().unwrap_err();
+        let failure = eventually(sending).await.unwrap().unwrap_err();
         assert!(matches!(failure, Failure::Timeout("the response head")));
         assert_eq!(start.elapsed(), Duration::from_secs(60));
         assert!(!working.is_waiting());
@@ -668,7 +672,7 @@ pub(crate) mod tests {
         visitor.write_all(b"abc").await.unwrap();
         drop(visitor);
 
-        let failure = sending.await.unwrap().unwrap_err();
+        let failure = eventually(sending).await.unwrap().unwrap_err();
         assert!(matches!(failure, Failure::Visitor(_)), "{failure}");
         assert_eq!(pool.idle(), 0);
     }
@@ -683,7 +687,7 @@ pub(crate) mod tests {
         let sending = send(Arc::clone(&pool), request, working.clone());
         read_head(&mut app).await;
         app.write_all(ANSWER).await.unwrap();
-        let (response, mut lease) = sending.await.unwrap().unwrap();
+        let (response, mut lease) = eventually(sending).await.unwrap().unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         // The answer came early: no response time was waited for.
         assert!(!working.is_waiting());
@@ -751,7 +755,7 @@ pub(crate) mod tests {
         let mut data = [0; 4];
         app.read_exact(&mut data).await.unwrap();
         app.write_all(ANSWER).await.unwrap();
-        let (_response, mut lease) = sending.await.unwrap().unwrap();
+        let (_response, mut lease) = eventually(sending).await.unwrap().unwrap();
         lease.done();
         drop(lease);
 

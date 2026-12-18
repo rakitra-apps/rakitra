@@ -454,7 +454,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::forward::tests::{App, OK, Proxy, app, proxy_with, read_answer};
+    use crate::forward::tests::{App, OK, Proxy, app, eventually, proxy_with, read_answer, soon};
     use crate::route::tests::table_of;
     use crate::table::Routes;
 
@@ -488,7 +488,7 @@ mod tests {
     async fn closed_after(client: &mut BufReader<DuplexStream>) -> Duration {
         let start = Instant::now();
         let mut rest = Vec::new();
-        client.read_to_end(&mut rest).await.unwrap();
+        eventually(client.read_to_end(&mut rest)).await.unwrap();
         start.elapsed()
     }
 
@@ -498,7 +498,7 @@ mod tests {
         let (mut client, task) = open(stopping).await;
 
         assert_eq!(closed_after(&mut client).await, Limits::STANDARD.header);
-        task.await.unwrap();
+        eventually(task).await.unwrap();
     }
 
     /// hyper caps its read buffer, not the head itself: it reads in
@@ -633,7 +633,7 @@ mod tests {
         let start = Instant::now();
 
         let mut answer = Vec::new();
-        let _ = client.read_to_end(&mut answer).await;
+        let _ = soon(client.read_to_end(&mut answer)).await;
 
         // Long before the header, idle and response times.
         assert!(start.elapsed() < Duration::from_secs(5));
@@ -657,7 +657,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
 
         let mut answer = Vec::new();
-        let _ = client.read_to_end(&mut answer).await;
+        let _ = soon(client.read_to_end(&mut answer)).await;
 
         assert!(answer.len() < SIZE, "{}", answer.len());
         proxy.stop().await;
@@ -673,9 +673,12 @@ mod tests {
         .await;
         app.request().await;
         let mut head = Vec::new();
-        while !head.ends_with(b"short") {
-            head.push(client.read_u8().await.unwrap());
-        }
+        soon(async {
+            while !head.ends_with(b"short") {
+                head.push(client.read_u8().await.unwrap());
+            }
+        })
+        .await;
 
         let more = tokio::time::timeout(Duration::from_millis(500), client.read_u8()).await;
 
@@ -694,7 +697,7 @@ mod tests {
         stop.send(true).unwrap();
 
         assert_eq!(closed_after(&mut client).await, Duration::ZERO);
-        task.await.unwrap();
+        eventually(task).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -704,7 +707,7 @@ mod tests {
 
         drop(client);
 
-        task.await.unwrap();
+        eventually(task).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -719,9 +722,9 @@ mod tests {
             .await
             .unwrap();
         let mut rest = Vec::new();
-        client.read_to_end(&mut rest).await.unwrap();
+        eventually(client.read_to_end(&mut rest)).await.unwrap();
 
-        task.await.unwrap();
+        eventually(task).await.unwrap();
         assert!(String::from_utf8_lossy(&rest).starts_with("HTTP/1.1 400"));
         assert!(
             log.text().contains("a connection ended with an error"),
@@ -834,7 +837,7 @@ mod tests {
         watched.shutdown().await.unwrap();
 
         let mut got = Vec::new();
-        theirs.read_to_end(&mut got).await.unwrap();
+        eventually(theirs.read_to_end(&mut got)).await.unwrap();
         assert_eq!(got, b"abcd");
         // Writing does not start a head.
         assert_eq!(*clock.phase.borrow(), idle);
@@ -1024,7 +1027,7 @@ mod tests {
         app.request().await;
 
         stop.send(()).unwrap();
-        served.await.unwrap();
+        soon(served).await.unwrap();
 
         assert!(!log.text().contains("drain time"), "{}", log.text());
         assert!(TcpStream::connect(address).await.is_err());
@@ -1050,7 +1053,7 @@ mod tests {
             assert_eq!(read_answer(&mut client).await.status, 503);
         }
         stop.send(()).unwrap();
-        served.await.unwrap();
+        soon(served).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -1074,6 +1077,6 @@ mod tests {
 
         assert_eq!(forwarder.pool().idle(), 0);
         stop.send(()).unwrap();
-        served.await.unwrap();
+        eventually(served).await.unwrap();
     }
 }

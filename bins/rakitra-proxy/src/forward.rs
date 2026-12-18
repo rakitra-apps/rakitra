@@ -353,6 +353,27 @@ pub(crate) mod tests {
     /// A plain answer with a body.
     pub(crate) const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
 
+    /// How long a test waits, in real time, for what takes milliseconds.
+    /// A wait that hangs then fails its test, so a mutant that stops an
+    /// answer fails the run in seconds instead of outlasting its timeout.
+    const PATIENCE: Duration = Duration::from_secs(2);
+
+    /// Waits for `work`, failing the test if it hangs. In paused time, only
+    /// for what needs no time to pass.
+    pub(crate) async fn soon<F: Future>(work: F) -> F::Output {
+        tokio::time::timeout(PATIENCE, work)
+            .await
+            .expect("done in time")
+    }
+
+    /// Waits for `work` in paused time, where any of the proxy's limits
+    /// passes at once, failing the test if it hangs.
+    pub(crate) async fn eventually<F: Future>(work: F) -> F::Output {
+        tokio::time::timeout(Duration::from_secs(3600), work)
+            .await
+            .expect("done within the hour")
+    }
+
     /// A fake app on loopback: it hands every request it gets (head and
     /// body, as received) to the test, and answers each with the same
     /// bytes, or never when they are empty.
@@ -365,7 +386,7 @@ pub(crate) mod tests {
     impl App {
         /// The next request the app got.
         pub(crate) async fn request(&mut self) -> String {
-            self.requests.recv().await.unwrap()
+            soon(self.requests.recv()).await.unwrap()
         }
 
         /// How many connections the app has accepted.
@@ -489,15 +510,18 @@ pub(crate) mod tests {
 
     /// Reads one answer, whose body has a `Content-Length` or none.
     pub(crate) async fn read_answer<R: AsyncRead + Unpin>(stream: &mut BufReader<R>) -> Answer {
-        let head = read_head(stream).await.expect("an answer");
-        let status = head.split(' ').nth(1).unwrap().parse().unwrap();
-        let mut body = vec![0; content_length(&head)];
-        stream.read_exact(&mut body).await.unwrap();
-        Answer {
-            status,
-            head,
-            body: String::from_utf8(body).unwrap(),
-        }
+        soon(async {
+            let head = read_head(stream).await.expect("an answer");
+            let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+            let mut body = vec![0; content_length(&head)];
+            stream.read_exact(&mut body).await.unwrap();
+            Answer {
+                status,
+                head,
+                body: String::from_utf8(body).unwrap(),
+            }
+        })
+        .await
     }
 
     /// The proxy serving on a loopback port of its own.
@@ -511,7 +535,7 @@ pub(crate) mod tests {
     impl Proxy {
         pub(crate) async fn stop(self) {
             let _ = self.stop.send(());
-            self.served.await.unwrap();
+            soon(self.served).await.unwrap();
         }
 
         /// Sends `raw` on a new connection and reads one answer.
