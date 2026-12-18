@@ -41,7 +41,7 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad). Det
 - Table dikirim saat start, sesaat setelah domain ditambah atau dihapus, sesaat setelah instance go live (deploy atau rollback), dan setiap 30 detik. Menghapus app tidak perlu memicu pengiriman: app yang masih punya domain tidak bisa dihapus, jadi route table tidak berubah karenanya.
 - Revisi mulai dari 1 di setiap start `rakitrad` dan hanya naik bila isi table berubah. Pengiriman berkala dengan isi yang sama membawa revisi yang sama, dan proxy menjawabnya `changed: false`.
 - Gagal kirim, termasuk proxy yang menjawab `failed`, proxy ber-UID lain, atau database yang gagal dibaca, dicatat sebagai peringatan sekali per rangkaian kegagalan; kegagalan berikutnya masuk log debug, dan pulihnya dicatat sekali. Jeda percobaan ulang 1, 2, 4, 8, 16, lalu 30 detik. Perubahan domain atau deploy di tengah jeda langsung memicu percobaan baru.
-- Table yang melewati 10.000 route atau batas frame 1 MiB tidak dikirim dan dicatat sebagai kegagalan; proxy tetap memakai table terakhirnya.
+- Satu server menampung paling banyak 2.000 domain ([amandemen 5.1d-1](adr/0017-proxy-config.md#amandemen-51d-1)), sehingga table dengan host terpanjang pun hanya sekitar 752 KiB, di bawah batas frame 1 MiB. Kalau table tetap tidak bisa dikirim (misalnya domain ditambahkan langsung ke database), kegagalannya dicatat seperti kegagalan lain dan proxy tetap memakai table terakhirnya.
 
 ## ACME & sertifikat
 
