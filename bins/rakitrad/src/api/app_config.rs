@@ -345,6 +345,7 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::NoGitSource => ErrorCode::NoGitSource,
         ConfigError::GitSourceChanged => ErrorCode::GitSourceChanged,
         ConfigError::DomainTaken => ErrorCode::DomainTaken,
+        ConfigError::TooManyDomains => ErrorCode::DomainLimitReached,
         ConfigError::TooManyEnvVars => ErrorCode::TooManyEnvVars,
         ConfigError::EnvTooLarge => ErrorCode::EnvTooLarge,
         ConfigError::SudoEnded => ErrorCode::ReauthRequired,
@@ -539,6 +540,35 @@ mod tests {
         assert!(after_add);
         assert!(!after_refusals);
         assert!(after_remove);
+    }
+
+    #[tokio::test]
+    async fn a_domain_past_the_server_s_limit_is_refused_and_not_routed() {
+        let f = fixture().await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let db = &f.app.database;
+        let actor = Actor::new("owner", "socket").unwrap();
+        let app: AppId = web.parse().unwrap();
+        for n in 0..rakitra_db::MAX_DOMAINS {
+            let host = format!("h{n}.test").parse().unwrap();
+            db.add_domain(&actor, app, &host).await.unwrap();
+        }
+        let mut routes = f.app.routes.subscribe();
+        routes.mark_unchanged();
+
+        let over = f
+            .send(
+                "POST",
+                &at(APP_DOMAINS_PATH, &web),
+                &auth,
+                Some(&json!({"host": "over.test"})),
+            )
+            .await;
+
+        assert_error(&over, ErrorCode::DomainLimitReached);
+        assert!(!routes.has_changed().unwrap());
     }
 
     #[tokio::test]

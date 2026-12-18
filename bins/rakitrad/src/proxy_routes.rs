@@ -479,6 +479,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_most_domains_with_the_longest_hosts_fit_one_frame() {
+        let label = "a".repeat(63);
+        let routes = (0..rakitra_db::MAX_DOMAINS)
+            .map(|n| {
+                // 253 bytes with the `*.`, the longest a wildcard may be.
+                let host = format!("*.{n:0>63}.{label}.{label}.{}", "a".repeat(59));
+                route_to(&host, Some(29_999))
+            })
+            .collect();
+        let table = RouteTable::new(u64::MAX, routes).unwrap();
+        let request = Envelope::new(RequestId::generate(), ProxyRequest::ApplyRoutes(table));
+        let mut frame = Vec::new();
+
+        send(&mut frame, &request, proxy_limits()).await.unwrap();
+
+        assert!(frame.len() > 512 * 1024, "{}", frame.len());
+    }
+
+    #[tokio::test]
     async fn the_table_is_sent_at_start_with_each_domain_and_its_live_port() {
         let f = fixture().await;
         f.add_domain("shop.test").await;

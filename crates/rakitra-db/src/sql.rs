@@ -146,6 +146,8 @@ pub(crate) const DOMAIN_TAKEN: &str =
 
 pub(crate) const DELETE_DOMAIN: &str = "DELETE FROM domains WHERE id = ?1";
 
+pub(crate) const DOMAIN_COUNT: &str = "SELECT COUNT(*) FROM domains";
+
 pub(crate) const APP_HAS_ENV_VARS: &str =
     "SELECT EXISTS (SELECT 1 FROM env_vars WHERE app_id = ?1)";
 
@@ -711,6 +713,7 @@ pub(crate) const WRITES: &[&str] = &[
     DOMAIN,
     DOMAIN_TAKEN,
     DELETE_DOMAIN,
+    DOMAIN_COUNT,
     APP_HAS_ENV_VARS,
     ENV_VAR,
     APP_ENV_VARS_FULL,
