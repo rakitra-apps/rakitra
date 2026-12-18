@@ -14,6 +14,7 @@ use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::PathAndQuery;
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use rakitra_ipc::proxy::{Route, Upstream};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
@@ -50,6 +51,12 @@ pub(crate) struct Forwarder {
     routes: Arc<Routes>,
     pool: Pool,
     warnings: Warnings,
+    /// The places for tunnels: one is held for as long as a tunnel runs.
+    tunnels: Arc<Semaphore>,
+    /// When the WebSocket limit was last warned about.
+    full_since: Mutex<Option<Instant>>,
+    /// How many tunnels may be open at once.
+    tunnels_max: usize,
 }
 
 impl Forwarder {
@@ -58,6 +65,9 @@ impl Forwarder {
             routes,
             pool: Pool::new(limits.connect, limits.response),
             warnings: Warnings::default(),
+            tunnels: Arc::new(Semaphore::new(limits.tunnels)),
+            full_since: Mutex::new(None),
+            tunnels_max: limits.tunnels,
         }
     }
 
@@ -75,13 +85,22 @@ impl Forwarder {
         peer: IpAddr,
         working: Working,
     ) -> Response<Reply> {
-        let upgrade = websocket::requested(&request).then(|| hyper::upgrade::on(&mut request));
+        let upgrade = if websocket::requested(&request) {
+            let Ok(place) = Arc::clone(&self.tunnels).try_acquire_owned() else {
+                self.warn_full();
+                return page(StatusCode::SERVICE_UNAVAILABLE, working);
+            };
+            Some((hyper::upgrade::on(&mut request), place))
+        } else {
+            None
+        };
         match self
             .forward(request, peer, upgrade.is_some(), &working)
             .await
         {
             Ok((mut response, lease)) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
-                let Some(visitor) = upgrade.filter(|_| websocket::accepted(response.headers()))
+                let Some((visitor, place)) =
+                    upgrade.filter(|_| websocket::accepted(response.headers()))
                 else {
                     debug!("an app switched protocols without a WebSocket asked for");
                     return page(StatusCode::BAD_GATEWAY, working);
@@ -90,7 +109,7 @@ impl Forwarder {
                 let (mut parts, _) = response.into_parts();
                 strip_hop_by_hop(&mut parts.headers);
                 websocket::mark(&mut parts.headers);
-                working.tunnel(websocket::tunnel(visitor, app, lease));
+                working.tunnel(websocket::tunnel(visitor, app, lease, place));
                 Response::from_parts(parts, Reply::empty(working))
             }
             Ok((response, lease)) => {
@@ -101,6 +120,24 @@ impl Forwarder {
                 response
             }
             Err(status) => page(status, working),
+        }
+    }
+
+    /// Warns that the WebSocket limit is reached, at most once a minute,
+    /// so a flood of upgrades does not become a flood of log lines.
+    fn warn_full(&self) {
+        let mut since = self
+            .full_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if since.is_none_or(|at| at.elapsed() >= FULL_WARNING_EVERY) {
+            *since = Some(Instant::now());
+            warn!(
+                max_websockets = self.tunnels_max,
+                "WebSocket limit reached; new WebSockets are refused"
+            );
+        } else {
+            debug!("WebSocket limit reached; a WebSocket was refused");
         }
     }
 
@@ -153,6 +190,9 @@ impl Forwarder {
             })
     }
 }
+
+/// How often the WebSocket limit may be warned about.
+const FULL_WARNING_EVERY: Duration = Duration::from_secs(60);
 
 /// How often an app's failures may be logged as warnings; the others go
 /// to the debug log, so visitors cannot flood the journal.

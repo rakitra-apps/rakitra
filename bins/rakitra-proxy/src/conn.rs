@@ -66,6 +66,9 @@ pub(crate) struct Limits {
     pub(crate) tunnel: Duration,
     /// How many visitors' connections may be open at once.
     pub(crate) connections: usize,
+    /// How many of those connections may be tunnels at once, so plain
+    /// requests always keep the rest.
+    pub(crate) tunnels: usize,
     /// How long open connections may still run once shutdown starts.
     pub(crate) drain: Duration,
 }
@@ -80,6 +83,7 @@ impl Limits {
         stall: Duration::from_secs(60),
         tunnel: Duration::from_secs(3600),
         connections: 1024,
+        tunnels: 512,
         drain: Duration::from_secs(10),
     };
 }

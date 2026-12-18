@@ -7,6 +7,7 @@ use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Version};
 use hyper_util::rt::TokioIo;
+use tokio::sync::OwnedSemaphorePermit;
 use tracing::debug;
 
 use crate::upstream::Lease;
@@ -50,8 +51,14 @@ const BUFFER: usize = 2048;
 
 /// Copies bytes between the visitor and the app once both connections
 /// switched, until both sides are done. The lease is never marked done,
-/// so the app's connection is closed, never kept.
-pub(crate) async fn tunnel(visitor: OnUpgrade, app: OnUpgrade, lease: Lease) {
+/// so the app's connection is closed, never kept. `place` counts the
+/// tunnel against the WebSocket limit until it ends.
+pub(crate) async fn tunnel(
+    visitor: OnUpgrade,
+    app: OnUpgrade,
+    lease: Lease,
+    place: OwnedSemaphorePermit,
+) {
     let (visitor, app) = match tokio::try_join!(visitor, app) {
         Ok(both) => both,
         Err(error) => {
@@ -65,6 +72,7 @@ pub(crate) async fn tunnel(visitor: OnUpgrade, app: OnUpgrade, lease: Lease) {
     {
         debug!(%error, "a WebSocket ended with an error");
     }
+    drop(place);
     drop(lease);
 }
 
@@ -461,6 +469,73 @@ mod tests {
         visitor.get_mut().shutdown().await.unwrap();
         closed(&mut visitor).await;
         assert_eq!(read_answer(&mut second).await.status, 200);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_websocket_over_the_limit_is_refused_and_plain_requests_still_pass() {
+        let log = rakitra_testkit::log::capture();
+        let mut app = websocket_app(SWITCH).await;
+        let limits = Limits {
+            tunnels: 1,
+            ..Limits::STANDARD
+        };
+        let proxy = proxy_to(&app, limits).await;
+        let (mut first, answer) = visit(&proxy, UPGRADE).await;
+        assert_eq!(answer.status, 101);
+        app.request().await;
+
+        let (_, refused) = visit(&proxy, UPGRADE).await;
+        let (_, again) = visit(&proxy, UPGRADE).await;
+        let (_, plain) = visit(&proxy, "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n").await;
+
+        assert_eq!(refused.status, 503);
+        assert_eq!(again.status, 503);
+        assert_eq!(plain.status, 200);
+        // Full twice, but it warned a moment ago.
+        assert_eq!(log.text().matches("WebSocket limit reached;").count(), 2);
+        assert_eq!(log.text().matches("new WebSockets are refused").count(), 1);
+        assert!(
+            !app.request().await.contains("pgrade"),
+            "a refused WebSocket reached the app"
+        );
+        assert_eq!(echoed(&mut first, b"still").await, b"still");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_websocket_gives_its_place_back_when_it_ends() {
+        let app = websocket_app(SWITCH).await;
+        let limits = Limits {
+            tunnels: 1,
+            ..Limits::STANDARD
+        };
+        let proxy = proxy_to(&app, limits).await;
+        let (mut first, _) = visit(&proxy, UPGRADE).await;
+        assert_eq!(echoed(&mut first, b"one").await, b"one");
+        first.get_mut().shutdown().await.unwrap();
+        closed(&mut first).await;
+
+        let (mut second, answer) = visit(&proxy, UPGRADE).await;
+
+        assert_eq!(answer.status, 101);
+        assert_eq!(echoed(&mut second, b"two").await, b"two");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_websocket_the_app_refuses_gives_its_place_back() {
+        let app = websocket_app(OK).await;
+        let limits = Limits {
+            tunnels: 1,
+            ..Limits::STANDARD
+        };
+        let proxy = proxy_to(&app, limits).await;
+
+        let (_, first) = visit(&proxy, UPGRADE).await;
+        let (_, second) = visit(&proxy, UPGRADE).await;
+
+        assert_eq!((first.status, second.status), (200, 200));
         proxy.stop().await;
     }
 
