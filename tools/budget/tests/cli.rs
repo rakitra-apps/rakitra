@@ -710,11 +710,13 @@ fn real_proxy_within_a_roomy_budget_passes() {
     );
     // 4 clients send 24 requests each, one at a time: of each 8, one the
     // proxy refuses, 3 tables and 4 status requests. The proxy has no
-    // connection cap, so none is closed.
-    let [applied, answered, rejected, closed] = load(&result.stdout);
+    // connection cap, so none is closed. Then one more table routes to the
+    // fake app, and 32 visitors send 64 requests and 16 WebSocket messages
+    // each.
+    let [applied, answered, rejected, closed, forwarded, tunneled] = load(&result.stdout);
     assert_eq!(
-        [applied, answered, rejected, closed],
-        [4 * 9, 4 * 12, 4 * 3, 0],
+        [applied, answered, rejected, closed, forwarded, tunneled],
+        [4 * 9 + 1, 4 * 12, 4 * 3, 0, 32 * 64, 32 * 16],
         "{}",
         result.stdout
     );
