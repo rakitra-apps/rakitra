@@ -623,6 +623,10 @@ pub(crate) const FREE_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
 pub(crate) const INSTANCES: &str =
     "SELECT port, app_id, release_id, role, created_at FROM instances ORDER BY port";
 
+pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, d.created_at, i.port FROM domains d \
+     LEFT JOIN instances i ON i.app_id = d.app_id AND i.role = 'live' \
+     ORDER BY d.host, d.wildcard";
+
 pub(crate) const APP_INSTANCE: &str = "SELECT port, app_id, release_id, role, created_at \
      FROM instances WHERE app_id = ?1 AND role = ?2";
 
