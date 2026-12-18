@@ -2,6 +2,7 @@
 //! switches protocols, a tunnel copies bytes both ways (ADR 0017,
 //! "Penerusan"). Any other upgrade, `h2c` included, is a plain request.
 
+use hyper::body::Body;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::upgrade::OnUpgrade;
 use hyper::{Method, Request, Version};
@@ -10,11 +11,13 @@ use tracing::debug;
 
 use crate::upstream::Lease;
 
-/// Whether `request` asks for a WebSocket: a `GET` over HTTP/1.1 with
-/// `Connection: upgrade` and `Upgrade: websocket`.
-pub(crate) fn requested<B>(request: &Request<B>) -> bool {
+/// Whether `request` asks for a WebSocket: a `GET` over HTTP/1.1 without
+/// a body, with `Connection: upgrade` and `Upgrade: websocket`. A body
+/// would leave unclear which bytes belong to the tunnel.
+pub(crate) fn requested<B: Body>(request: &Request<B>) -> bool {
     request.method() == Method::GET
         && request.version() == Version::HTTP_11
+        && request.body().is_end_stream()
         && has_token(request.headers(), &header::CONNECTION, "upgrade")
         && has_token(request.headers(), &header::UPGRADE, "websocket")
 }
@@ -41,6 +44,10 @@ fn has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
         .any(|listed| listed.trim().eq_ignore_ascii_case(token))
 }
 
+/// The copy buffer each way of a tunnel: small, since up to every
+/// connection may be a quiet WebSocket, and WebSocket messages are short.
+const BUFFER: usize = 2048;
+
 /// Copies bytes between the visitor and the app once both connections
 /// switched, until both sides are done. The lease is never marked done,
 /// so the app's connection is closed, never kept.
@@ -53,7 +60,9 @@ pub(crate) async fn tunnel(visitor: OnUpgrade, app: OnUpgrade, lease: Lease) {
         }
     };
     let (mut visitor, mut app) = (TokioIo::new(visitor), TokioIo::new(app));
-    if let Err(error) = tokio::io::copy_bidirectional(&mut visitor, &mut app).await {
+    if let Err(error) =
+        tokio::io::copy_bidirectional_with_sizes(&mut visitor, &mut app, BUFFER, BUFFER).await
+    {
         debug!(%error, "a WebSocket ended with an error");
     }
     drop(lease);
@@ -64,6 +73,8 @@ pub(crate) async fn tunnel(visitor: OnUpgrade, app: OnUpgrade, lease: Lease) {
 mod tests {
     use std::time::Duration;
 
+    use http_body_util::{Empty, Full};
+    use hyper::body::Bytes;
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
     use tokio::net::TcpStream;
     use tokio::sync::mpsc;
@@ -144,12 +155,16 @@ mod tests {
         rest
     }
 
-    fn request(method: Method, version: Version, headers: &[(&str, &str)]) -> Request<()> {
+    fn request(
+        method: Method,
+        version: Version,
+        headers: &[(&str, &str)],
+    ) -> Request<Empty<Bytes>> {
         let mut request = Request::builder().method(method).version(version);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        request.body(()).unwrap()
+        request.body(Empty::new()).unwrap()
     }
 
     #[test]
@@ -221,6 +236,45 @@ mod tests {
                 "{method} {version:?} {headers:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_websocket_request_with_a_body_is_a_plain_request() {
+        let (parts, _) = request(
+            Method::GET,
+            Version::HTTP_11,
+            &[("connection", "upgrade"), ("upgrade", "websocket")],
+        )
+        .into_parts();
+        assert!(requested(&Request::from_parts(
+            parts.clone(),
+            Empty::<Bytes>::new()
+        )));
+        assert!(!requested(&Request::from_parts(
+            parts,
+            Full::new(Bytes::from_static(b"x"))
+        )));
+    }
+
+    #[tokio::test]
+    async fn a_websocket_handshake_with_a_body_reaches_the_app_as_a_plain_request() {
+        let mut app = websocket_app(SWITCH).await;
+        let proxy = proxy_to(&app, Limits::STANDARD).await;
+
+        let answer = proxy
+            .ask(
+                b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: upgrade\r\n\
+                Upgrade: websocket\r\nContent-Length: 5\r\n\r\nhello",
+            )
+            .await;
+
+        assert_eq!((answer.status, answer.body.as_str()), (200, "ok"));
+        let request = app.request().await;
+        for name in ["connection", "upgrade"] {
+            assert!(values(&request, name).is_empty(), "{request}");
+        }
+        assert_eq!(values(&request, "content-length"), ["5"]);
+        proxy.stop().await;
     }
 
     #[test]
