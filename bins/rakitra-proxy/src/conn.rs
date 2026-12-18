@@ -273,14 +273,6 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     }
 }
 
-/// Completes at `until`, or never.
-async fn sleep_until(until: Option<Instant>) {
-    match until {
-        Some(until) => tokio::time::sleep_until(until).await,
-        None => std::future::pending().await,
-    }
-}
-
 /// Serves one visitor's connection until it ends, stalls past its
 /// deadline, or shutdown lets its request finish.
 pub(crate) async fn connection<S>(
@@ -326,7 +318,9 @@ pub(crate) async fn connection<S>(
                 }
                 return;
             }
-            () = sleep_until(deadline) => {
+            // Without a deadline the timer stays out: nothing to wait for.
+            () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
+                if deadline.is_some() => {
                 // A busy connection's deadline moves with its progress.
                 if clock.deadline().is_some_and(|due| due <= Instant::now()) {
                     debug!("closing a connection that went quiet");
