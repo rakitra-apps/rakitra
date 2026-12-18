@@ -56,9 +56,9 @@ Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (Ope
    - membuat owner pertama (jalur darurat root), lalu login;
    - membuat project `demo`, environment `prod`, dan app `web`;
    - menambah domain `web.test`.
-4. Sebelum deploy, lewat proxy, `other.test` harus menjawab `404` (proxy sudah menerima table dari `rakitrad`) dan `web.test` harus menjawab `503` (route ada, instance live belum ada).
+4. Sebelum deploy, lewat proxy, `other.test` harus menjawab `404` (proxy sudah menerima table dari `rakitrad`) dan `web.test` harus menjawab `503` (route ada, instance live belum ada). `rakitrad` mengirim table di latar belakang, jadi setiap cek diulang dengan batas yang sama seperti langkah 6.
 5. Men-deploy `/root/web` dengan `rakitra deploy --dir`. Isinya app uji `rakitra-vm-app` dan `rakitra.toml` dengan `build = "binary"`.
-6. Request `GET /` dengan `Host: web.test` ke `127.0.0.1:8080` diulang sampai menjawab `200` dengan isi dari app, paling banyak 60 kali dengan jeda 2 detik.
+6. Request `GET /` dengan `Host: web.test` ke `127.0.0.1:8080` diulang sampai menjawab `200` dengan isi dari app, paling banyak 60 kali dengan jeda 2 detik (600 kali dengan `--tcg`). Batas yang sama berlaku saat menunggu socket setiap daemon.
 
 App uji `rakitra-vm-app` ([`src/app.rs`](src/app.rs)) hanya memakai std:
 

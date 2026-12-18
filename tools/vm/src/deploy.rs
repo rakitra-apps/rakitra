@@ -48,10 +48,6 @@ const PASSWORD: &str = "rakitra-vm owner password\n";
 /// The `rakitra.toml` of the deployed directory.
 const RAKITRA_TOML: &str = "[app]\nbuild = \"binary\"\nstart = [\"rakitra-vm-app\", \"serve\"]\n";
 
-/// How often a daemon's socket, or the app, is looked for before giving
-/// up, with [`Vm::pause`] between: about two minutes with KVM.
-pub const ATTEMPTS: usize = 60;
-
 /// The users, the group and the directories, as the installer makes them.
 const SETUP: &[&[&str]] = &[
     &["groupadd", "--system", "rakitra"],
@@ -286,7 +282,7 @@ fn start(vm: &mut Vm<'_>, daemon: &Daemon, args: &[&str]) -> Result<(), DeployEr
     line.push(&binary);
     line.extend_from_slice(args);
     vm.check(&line)?;
-    for _ in 0..ATTEMPTS {
+    for _ in 0..vm.wait_attempts() {
         if vm.probe(&["test", "-S", daemon.socket])? {
             return Ok(());
         }
@@ -310,11 +306,16 @@ fn visit(vm: &mut Vm<'_>, host: &str) -> Result<String, DeployError> {
     Ok(output.stdout_text())
 }
 
-/// Checks that the proxy answers `host` with `status` (and any body).
+/// Waits until the proxy answers `host` with `status` (and any body).
 fn expect_status(vm: &mut Vm<'_>, host: &'static str, status: &str) -> Result<(), DeployError> {
-    let found = visit(vm, host)?;
-    if found.split_once('\n').map(|(code, _)| code) == Some(status) {
-        return Ok(());
+    // rakitrad sends the table in the background, after the CLI returns.
+    let mut found = String::new();
+    for _ in 0..vm.wait_attempts() {
+        found = visit(vm, host)?;
+        if found.split_once('\n').map(|(code, _)| code) == Some(status) {
+            return Ok(());
+        }
+        vm.pause();
     }
     Err(DeployError::Answer {
         host,
@@ -430,7 +431,7 @@ pub fn run(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<Vec<String>, Deplo
 
     let expected = format!("200\n{BODY}");
     let mut found = String::new();
-    for _ in 0..ATTEMPTS {
+    for _ in 0..vm.wait_attempts() {
         found = visit(vm, DOMAIN)?;
         if found == expected {
             report.push(format!("{DOMAIN} through rakitra-proxy: 200 from the app"));
@@ -464,6 +465,9 @@ pub fn run(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<Vec<String>, Deplo
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    /// [`Vm::wait_attempts`] with KVM, which the scenario boots with.
+    const ATTEMPTS: usize = 60;
     use crate::exec::{Cmd, Output};
     use crate::fake::{FakeRunner, failed, fake_tools, ok};
     use crate::guest::{Accel, Boot, Spec, Timeouts};
@@ -716,9 +720,40 @@ mod tests {
                     ),
                     "{domain} {before:?}"
                 );
+                let visits = run.lines.iter().filter(|found| *found == line).count();
+                assert_eq!(visits, ATTEMPTS, "{domain} {before:?}");
                 assert!(!run.lines.iter().any(|line| line.contains("'deploy'")));
             }
         }
+    }
+
+    #[test]
+    fn run_waits_for_the_route_table_before_the_deploy() {
+        // The proxy has no table yet, then the one without web.test.
+        let mut host = healthy();
+        host.set(
+            GET_UNKNOWN,
+            vec![
+                ok("503\n503 Service Unavailable\n"),
+                ok("404\n404 Not Found\n"),
+            ],
+        );
+        let mut answers = host.answers[GET].clone();
+        answers.insert(0, ok("404\n404 Not Found\n"));
+        host.set(GET, answers);
+        let run = scenario(host);
+        assert!(run.result.is_ok(), "{:?}", run.result);
+        let unknown = run.lines.iter().filter(|line| *line == GET_UNKNOWN).count();
+        assert_eq!(unknown, 2);
+        let deploy = position(
+            &run.lines,
+            "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deploy' 'web' '--dir' '/root/web'",
+        );
+        let before = run.lines[..deploy]
+            .iter()
+            .filter(|line| *line == GET)
+            .count();
+        assert_eq!(before, 2);
     }
 
     #[test]

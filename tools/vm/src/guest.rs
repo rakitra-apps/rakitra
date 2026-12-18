@@ -60,6 +60,9 @@ pub struct Timeouts {
     pub boot_attempts: u32,
     /// The pause between two of those attempts.
     pub retry: Duration,
+    /// How often a scenario looks for something it waits on, with
+    /// [`Vm::pause`] between: about two minutes with KVM.
+    pub wait_attempts: u32,
     /// One login attempt.
     pub probe: Duration,
     /// Waiting for cloud-init to finish.
@@ -74,12 +77,13 @@ impl Timeouts {
     /// The timeouts for `accel`: emulation gets ten times as long.
     #[must_use]
     pub const fn for_accel(accel: Accel) -> Self {
-        let (boot_attempts, ready, command, shutdown) = match accel {
-            Accel::Kvm => (90, 5, 2, 1),
-            Accel::Tcg => (900, 50, 20, 10),
+        let (boot_attempts, wait_attempts, ready, command, shutdown) = match accel {
+            Accel::Kvm => (90, 60, 5, 2, 1),
+            Accel::Tcg => (900, 600, 50, 20, 10),
         };
         Self {
             boot_attempts,
+            wait_attempts,
             retry: Duration::from_secs(2),
             probe: Duration::from_secs(20),
             ready: Duration::from_mins(ready),
@@ -620,6 +624,13 @@ impl<'r> Vm<'r> {
         self.runner.pause(self.timeouts.retry);
     }
 
+    /// How often a scenario looks for something before giving up, with
+    /// [`Vm::pause`] between.
+    #[must_use]
+    pub const fn wait_attempts(&self) -> u32 {
+        self.timeouts.wait_attempts
+    }
+
     /// Powers the VM off, and kills QEMU if it does not exit in time.
     ///
     /// # Errors
@@ -863,6 +874,8 @@ mod tests {
         let tcg = Timeouts::for_accel(Accel::Tcg);
         assert_eq!(kvm.boot_attempts, 90);
         assert_eq!(tcg.boot_attempts, 900);
+        assert_eq!(kvm.wait_attempts, 60);
+        assert_eq!(tcg.wait_attempts, 600);
         assert_eq!(kvm.ready, Duration::from_mins(5));
         assert_eq!(tcg.ready, Duration::from_mins(50));
         assert_eq!(kvm.command, Duration::from_mins(2));
