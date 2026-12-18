@@ -757,6 +757,19 @@ mod tests {
     }
 
     #[test]
+    fn write_reports_the_file_it_could_not_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing").join("password");
+        let error = write(path.clone(), PASSWORD).unwrap_err();
+        assert!(
+            matches!(error, DeployError::File { path: ref p, .. } if *p == path),
+            "{error:?}"
+        );
+        let written = write(dir.path().join("password"), PASSWORD).unwrap();
+        assert_eq!(fs::read_to_string(written).unwrap(), PASSWORD);
+    }
+
+    #[test]
     fn run_fails_when_a_daemon_never_creates_its_socket() {
         for (socket, daemon) in [
             ("/run/rakitra/helper/helper.sock", "rakitra-helper"),
