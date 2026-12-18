@@ -828,11 +828,13 @@ mod tests {
                         ok(&format!("{name} {VERSION}\n"))
                     } else if line.starts_with("'id' ") {
                         ok("990\n")
+                    } else if line.ends_with("'get' '127.0.0.1:8080' 'other.test'") {
+                        ok("404\n")
                     } else if line.ends_with("'get' '127.0.0.1:8080' 'web.test'") {
                         ok(if deployed {
                             "200\nhello from the deployed app\n"
                         } else {
-                            "404\n"
+                            "503\n"
                         })
                     } else {
                         deployed |= line.contains("'deploy' 'web'");

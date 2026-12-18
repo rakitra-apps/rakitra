@@ -30,6 +30,9 @@ pub const PROXY_LISTEN: &str = "127.0.0.1:8080";
 /// The domain the app is reached at.
 pub const DOMAIN: &str = "web.test";
 
+/// A domain no app has: the proxy answers it `404` once it has a table.
+pub const UNKNOWN: &str = "other.test";
+
 /// The app's name.
 pub const APP: &str = "web";
 
@@ -199,9 +202,11 @@ pub enum DeployError {
         /// The socket looked for.
         socket: &'static str,
     },
-    /// The domain did not answer as expected in time.
-    #[error("{DOMAIN} through rakitra-proxy answered {found:?}, not {expected:?}")]
+    /// A domain did not answer as expected in time.
+    #[error("{host} through rakitra-proxy answered {found:?}, not {expected:?}")]
     Answer {
+        /// The domain asked for.
+        host: &'static str,
         /// The answer expected: status code, then body.
         expected: String,
         /// The last answer, or why there was none.
@@ -295,14 +300,27 @@ fn start(vm: &mut Vm<'_>, daemon: &Daemon, args: &[&str]) -> Result<(), DeployEr
     })
 }
 
-/// What the proxy answers for [`DOMAIN`]: status code, then body, or why
+/// What the proxy answers for `host`: status code, then body, or why
 /// there is no answer.
-fn visit(vm: &mut Vm<'_>) -> Result<String, DeployError> {
+fn visit(vm: &mut Vm<'_>, host: &str) -> Result<String, DeployError> {
     let output = vm.exec(
-        &[&installed("rakitra-vm-app"), "get", PROXY_LISTEN, DOMAIN],
+        &[&installed("rakitra-vm-app"), "get", PROXY_LISTEN, host],
         None,
     )?;
     Ok(output.stdout_text())
+}
+
+/// Checks that the proxy answers `host` with `status` (and any body).
+fn expect_status(vm: &mut Vm<'_>, host: &'static str, status: &str) -> Result<(), DeployError> {
+    let found = visit(vm, host)?;
+    if found.split_once('\n').map(|(code, _)| code) == Some(status) {
+        return Ok(());
+    }
+    Err(DeployError::Answer {
+        host,
+        expected: format!("{status} before the app is deployed"),
+        found,
+    })
 }
 
 /// Uploads the binaries and makes the users, the directories and the
@@ -399,14 +417,11 @@ pub fn run(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<Vec<String>, Deplo
         "owner, project, environment, app {APP}, domain {DOMAIN}: created"
     ));
 
-    let before = visit(vm)?;
-    if !before.starts_with("404\n") {
-        return Err(DeployError::Answer {
-            expected: "404 before the app is deployed".to_owned(),
-            found: before,
-        });
-    }
-    report.push(format!("{DOMAIN} before deploying: 404"));
+    // The proxy has rakitrad's table: a domain nobody has is not found,
+    // and the app's domain is there without an instance (ADR 0017).
+    expect_status(vm, UNKNOWN, "404")?;
+    expect_status(vm, DOMAIN, "503")?;
+    report.push(format!("before deploying: {UNKNOWN} 404, {DOMAIN} 503"));
 
     vm.check(&["install", "-d", "-m", "0755", SOURCE_DIR])?;
     vm.upload(binaries.app, &format!("{SOURCE_DIR}/rakitra-vm-app"))?;
@@ -416,16 +431,33 @@ pub fn run(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<Vec<String>, Deplo
     let expected = format!("200\n{BODY}");
     let mut found = String::new();
     for _ in 0..ATTEMPTS {
-        found = visit(vm)?;
+        found = visit(vm, DOMAIN)?;
         if found == expected {
             report.push(format!("{DOMAIN} through rakitra-proxy: 200 from the app"));
             return Ok(report);
         }
         vm.pause();
     }
-    // Shows how the deployment went in the session log.
+    // Shows how the deployment went, and why, in the session log.
     let _ = vm.exec(&[&cli, "--no-input", "deployment", "list", APP], None);
-    Err(DeployError::Answer { expected, found })
+    let _ = vm.exec(
+        &[
+            "journalctl",
+            "--no-pager",
+            "-u",
+            RAKITRAD.unit,
+            "-u",
+            HELPER.unit,
+            "-u",
+            "rakitra-web*",
+        ],
+        None,
+    );
+    Err(DeployError::Answer {
+        host: DOMAIN,
+        expected,
+        found,
+    })
 }
 
 #[cfg(test)]
@@ -441,6 +473,8 @@ mod tests {
 
     const GET: &str =
         "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'get' '127.0.0.1:8080' 'web.test'";
+    const GET_UNKNOWN: &str =
+        "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'get' '127.0.0.1:8080' 'other.test'";
 
     /// How the fake VM answers, by command line: each line's answers in
     /// turn, the last one repeating; any other line succeeds silently.
@@ -464,7 +498,7 @@ mod tests {
         host.set(
             GET,
             vec![
-                ok("404\nno app at this address\n"),
+                ok("503\n503 Service Unavailable\n"),
                 failed(
                     1,
                     "error: GET http://web.test/ through 127.0.0.1:8080: refused\n",
@@ -473,6 +507,7 @@ mod tests {
                 ok(&format!("200\n{BODY}")),
             ],
         );
+        host.set(GET_UNKNOWN, vec![ok("404\n404 Not Found\n")]);
         host
     }
 
@@ -568,7 +603,7 @@ mod tests {
                 "users, directories and master key: created",
                 "rakitra-helper, rakitra-proxy, rakitrad: started",
                 "owner, project, environment, app web, domain web.test: created",
-                "web.test before deploying: 404",
+                "before deploying: other.test 404, web.test 503",
                 "web.test through rakitra-proxy: 200 from the app",
             ]
         );
@@ -590,6 +625,7 @@ mod tests {
             "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'login' '--username' 'owner'",
             "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'app' 'create' 'web' '-p' 'demo' '-e' 'prod'",
             "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'domain' 'add' 'web' 'web.test'",
+            GET_UNKNOWN,
             GET,
             "'dd' 'of=/root/web/rakitra-vm-app' 'bs=65536'",
             "'dd' 'of=/root/web/rakitra.toml' 'bs=65536'",
@@ -611,10 +647,14 @@ mod tests {
             .map(|(line, _)| line.as_str())
             .collect::<Vec<_>>();
         assert_eq!(password, [order[13], order[14]]);
+        assert_eq!(
+            run.lines.iter().filter(|line| *line == GET_UNKNOWN).count(),
+            1
+        );
         assert!(
             run.stdins
                 .iter()
-                .any(|(line, text)| line == order[19] && text == RAKITRA_TOML)
+                .any(|(line, text)| line == order[20] && text == RAKITRA_TOML)
         );
     }
 
@@ -634,39 +674,50 @@ mod tests {
         let run = scenario(host);
         assert!(matches!(
             run.result,
-            Err(DeployError::Answer { ref expected, ref found })
+            Err(DeployError::Answer { host: DOMAIN, ref expected, ref found })
                 if *expected == format!("200\n{BODY}") && found == "502\n"
         ));
         // One visit before deploying, then every attempt.
         let visits = run.lines.iter().filter(|line| *line == GET).count();
         assert_eq!(visits, 1 + ATTEMPTS);
         assert_eq!(run.pauses, ATTEMPTS);
+        let tail = &run.lines[run.lines.len() - 2..];
         assert_eq!(
-            run.lines.last().unwrap(),
-            "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deployment' 'list' 'web'"
+            tail,
+            [
+                "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deployment' 'list' 'web'",
+                "'journalctl' '--no-pager' '-u' 'rakitra-test-rakitrad' '-u' 'rakitra-test-helper' '-u' 'rakitra-web*'",
+            ]
         );
     }
 
     #[test]
-    fn run_fails_when_the_domain_answers_before_the_deploy() {
-        for before in [
+    fn run_fails_when_a_domain_answers_otherwise_before_the_deploy() {
+        let answers = [
             ok(&format!("200\n{BODY}")),
             failed(1, "refused\n"),
             ok("502\n"),
-        ] {
-            let mut host = healthy();
-            host.set(GET, vec![before.clone()]);
-            let run = scenario(host);
-            assert!(
-                matches!(
-                    run.result,
-                    Err(DeployError::Answer { ref expected, ref found })
-                        if expected == "404 before the app is deployed"
-                            && *found == before.stdout_text()
-                ),
-                "{before:?}"
-            );
-            assert!(!run.lines.iter().any(|line| line.contains("'deploy'")));
+            ok("5030\n"),
+            ok("404"),
+            ok(""),
+        ];
+        for (line, domain, status) in [(GET_UNKNOWN, UNKNOWN, "404"), (GET, DOMAIN, "503")] {
+            for before in &answers {
+                let mut host = healthy();
+                host.set(line, vec![before.clone()]);
+                let run = scenario(host);
+                assert!(
+                    matches!(
+                        run.result,
+                        Err(DeployError::Answer { host, ref expected, ref found })
+                            if host == domain
+                                && *expected == format!("{status} before the app is deployed")
+                                && *found == before.stdout_text()
+                    ),
+                    "{domain} {before:?}"
+                );
+                assert!(!run.lines.iter().any(|line| line.contains("'deploy'")));
+            }
         }
     }
 
