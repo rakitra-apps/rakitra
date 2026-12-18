@@ -20,12 +20,14 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). 
 
 - Proxy mendengarkan pengunjung di setiap `--listen` (boleh diulang, default `0.0.0.0:80`). Alamat yang gagal di-bind menghentikan start sebelum `proxy.sock` dibuat.
 - Pemilihan host terjadi sebelum pemilihan prefix. Kalau host persis punya route, wildcard tidak dipakai lagi untuk host itu, juga saat tidak ada prefix yang cocok: `a.example.com` dengan route `/api` saja menjawab 404 untuk `/`, walau `*.example.com` punya route `/`.
-- Pemetaan error: upstream yang menolak sambungan atau memutus pertukaran dijawab 502, upstream yang tidak tersambung dalam 5 detik atau tidak mengirim header jawaban dalam 60 detik dijawab 504. Halamannya teks pendek (`text/plain`, `nosniff`) yang sama untuk semua host.
+- Pemetaan error: upstream yang menolak sambungan atau memutus pertukaran dijawab 502, upstream yang tidak tersambung dalam 5 detik atau tidak mengirim header jawaban dalam 60 detik dijawab 504. Waktu jawaban 60 detik itu baru dihitung setelah body request selesai dikirim, jadi upload yang lama tidak terhitung. Body request yang terputus dari sisi pengunjung dijawab 400 dan tidak dianggap kegagalan app. Halamannya teks pendek (`text/plain`, `nosniff`) yang sama untuk semua host.
+- Kegagalan app dicatat sebagai peringatan paling sering sekali per 10 detik per port, sisanya masuk log debug, supaya pengunjung tidak bisa membanjiri journal.
+- Koneksi ke app dipakai ulang hanya setelah body request dan body jawaban sama-sama selesai. Kalau app menutup koneksi simpanan tepat saat request akan dikirim, request yang belum terkirim dicoba sekali lagi di koneksi lain, jadi pengunjung tidak mendapat 502 karena koneksi basi.
 - Buffer baca header request dibatasi 32 KiB, dan head yang melewatinya dijawab 431 oleh hyper. Karena hyper membaca per blok, head sedikit di atas 32 KiB (sampai sekitar 48 KiB) masih bisa lolos. Batas ukuran header yang tepat ada di 5.2.
-- Waktu baca header (10 detik) dihitung dari awal koneksi dan dari byte pertama setelah koneksi idle. Waktu idle (60 detik) dihitung setelah jawaban terakhir selesai dikirim. Request yang sedang dilayani tidak terkena keduanya.
+- Waktu baca header (10 detik) dihitung dari awal koneksi dan dari byte pertama setelah koneksi idle. Waktu idle (60 detik) dihitung sejak body jawaban terakhir selesai diserahkan ke koneksi. Request yang sedang dilayani tidak terkena keduanya.
 - Saat koneksi sudah 1.024, proxy berhenti menerima koneksi baru, sehingga koneksi berikutnya menunggu di backlog kernel. Peringatannya dicatat paling sering sekali per menit per alamat listen, supaya banjir koneksi tidak menjadi banjir log.
 - Saat berhenti, proxy menutup listener, menutup koneksi yang idle, lalu menunggu request yang sedang berjalan paling lama 10 detik.
-- Belum dibatasi waktunya: client yang mengirim body request atau membaca jawaban dengan sangat lambat. Batas waktu body ada di 5.2.
+- Request yang sedang dilayani ditutup kalau tidak ada satu byte pun yang lewat (dibaca dari atau ditulis ke pengunjung) selama 60 detik, misalnya client yang berhenti mengirim body atau berhenti membaca jawaban. Saat menunggu header jawaban app, batas ini tidak berlaku, karena waktu jawaban di atas yang mengaturnya. Batas laju minimum body yang lebih ketat ada di 5.2.
 
 ## ACME & sertifikat
 
