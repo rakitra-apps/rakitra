@@ -27,7 +27,7 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). 
 - Waktu baca header (10 detik) dihitung dari awal koneksi dan dari byte pertama setelah koneksi idle. Waktu idle (60 detik) dihitung sejak body jawaban terakhir selesai diserahkan ke koneksi. Request yang sedang dilayani tidak terkena keduanya.
 - Saat koneksi sudah 1.024, proxy berhenti menerima koneksi baru, sehingga koneksi berikutnya menunggu di backlog kernel. Peringatannya dicatat paling sering sekali per menit per alamat listen, supaya banjir koneksi tidak menjadi banjir log.
 - Saat berhenti, proxy menutup listener, menutup koneksi yang idle, lalu menunggu request yang sedang berjalan paling lama 10 detik.
-- Request yang sedang dilayani ditutup kalau tidak ada satu byte pun yang lewat (dibaca dari atau ditulis ke pengunjung) selama 60 detik, misalnya client yang berhenti mengirim body atau berhenti membaca jawaban. Saat menunggu header jawaban app, batas ini tidak berlaku, karena waktu jawaban di atas yang mengaturnya. Batas laju minimum body yang lebih ketat ada di 5.2.
+- Request yang sedang dilayani ditutup kalau tidak ada satu byte pun yang lewat (dibaca dari atau ditulis ke pengunjung) selama 60 detik, misalnya client yang berhenti mengirim body atau berhenti membaca jawaban. Batas ini tidak berlaku saat proxy menunggu app: menunggu header jawaban (diatur waktu jawaban di atas) atau menunggu potongan body jawaban berikutnya, supaya stream seperti Server-Sent Events yang lama diam tidak terputus. App yang membaca body request sangat lambat tetap bisa memicu batas ini. Batas laju minimum body yang lebih ketat ada di 5.2.
 
 ## ACME & sertifikat
 

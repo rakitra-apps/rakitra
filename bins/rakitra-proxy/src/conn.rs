@@ -165,16 +165,25 @@ impl Clock {
 pub(crate) struct Working(Arc<Guard>);
 
 impl Working {
-    /// The request is sent; the app's response head is awaited.
+    /// The app is awaited: for the response head once the request is
+    /// sent, or for more of the response body.
     pub(crate) fn waiting(&self) {
-        self.0.0.phase.send_replace(Phase::Waiting);
+        self.0.0.phase.send_if_modified(|phase| {
+            let changed = *phase != Phase::Waiting;
+            *phase = Phase::Waiting;
+            changed
+        });
     }
 
     /// The app answered, or failed to: the request is busy again.
     pub(crate) fn answered(&self) {
         let clock = &self.0.0;
         clock.progressed();
-        clock.phase.send_replace(Phase::Busy);
+        clock.phase.send_if_modified(|phase| {
+            let changed = *phase != Phase::Busy;
+            *phase = Phase::Busy;
+            changed
+        });
     }
 }
 
@@ -450,7 +459,7 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::forward::tests::{OK, app, proxy_with, read_answer};
+    use crate::forward::tests::{App, OK, Proxy, app, proxy_with, read_answer};
     use crate::route::tests::table_of;
     use crate::table::Routes;
 
@@ -601,10 +610,10 @@ mod tests {
         proxy.stop().await;
     }
 
-    #[tokio::test]
-    async fn a_busy_connection_that_stops_making_progress_is_closed() {
-        // The app sends part of a body, then nothing more.
-        let mut app = app("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort").await;
+    /// A proxy with a short stall limit in front of an app that answers
+    /// `reply`; a connection to it on which `request` was sent.
+    async fn stalling(reply: &'static str, request: &[u8]) -> (Proxy, App, BufReader<TcpStream>) {
+        let app = app(reply).await;
         let limits = Limits {
             stall: Duration::from_millis(100),
             ..Limits::STANDARD
@@ -615,16 +624,68 @@ mod tests {
         )
         .await;
         let mut client = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
-        client.get_mut().write_all(REQUEST).await.unwrap();
+        client.get_mut().write_all(request).await.unwrap();
+        (proxy, app, client)
+    }
+
+    #[tokio::test]
+    async fn a_visitor_that_stops_sending_its_body_is_cut_off() {
+        let (proxy, _app, mut client) = stalling(
+            OK,
+            b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nabc",
+        )
+        .await;
         let start = Instant::now();
 
         let mut answer = Vec::new();
-        client.read_to_end(&mut answer).await.unwrap();
+        let _ = client.read_to_end(&mut answer).await;
 
         // Long before the header, idle and response times.
         assert!(start.elapsed() < Duration::from_secs(5));
-        assert!(String::from_utf8_lossy(&answer).ends_with("short"));
+        assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_visitor_that_stops_reading_the_answer_is_cut_off() {
+        // More than the socket buffers on both sides take in.
+        const SIZE: usize = 64 * 1024 * 1024;
+        let reply: &'static str = Box::leak(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\n\r\n{}",
+                "a".repeat(SIZE)
+            )
+            .into_boxed_str(),
+        );
+        let (proxy, mut app, mut client) = stalling(reply, REQUEST).await;
         app.request().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+
+        let mut answer = Vec::new();
+        let _ = client.read_to_end(&mut answer).await;
+
+        assert!(answer.len() < SIZE, "{}", answer.len());
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_app_that_goes_quiet_mid_answer_keeps_the_connection_open() {
+        // Like a stream of events between two of them.
+        let (proxy, mut app, mut client) = stalling(
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort",
+            REQUEST,
+        )
+        .await;
+        app.request().await;
+        let mut head = Vec::new();
+        while !head.ends_with(b"short") {
+            head.push(client.read_u8().await.unwrap());
+        }
+
+        let more = tokio::time::timeout(Duration::from_millis(500), client.read_u8()).await;
+
+        assert!(more.is_err(), "{more:?}");
+        drop(client);
         proxy.stop().await;
     }
 

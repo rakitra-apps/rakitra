@@ -260,11 +260,13 @@ fn page(status: StatusCode, working: Working) -> Response<Reply> {
 
 /// A response body: a page of the proxy's or the app's body. It holds the
 /// client connection busy, and the upstream connection until the body
-/// ends, when that goes back to the pool.
+/// ends, when that goes back to the pool. While the app sends nothing, the
+/// connection waits for it rather than stalls: a stream of events may be
+/// quiet for long.
 #[derive(Debug)]
 pub(crate) struct Reply {
     inner: Inner,
-    _working: Working,
+    working: Working,
 }
 
 #[derive(Debug)]
@@ -277,7 +279,7 @@ impl Reply {
     fn page(text: &'static str, working: Working) -> Self {
         Self {
             inner: Inner::Page(Full::new(Bytes::from_static(text.as_bytes()))),
-            _working: working,
+            working,
         }
     }
 
@@ -288,7 +290,7 @@ impl Reply {
         }
         Self {
             inner: Inner::Upstream(body, lease),
-            _working: working,
+            working,
         }
     }
 }
@@ -298,10 +300,11 @@ impl Body for Reply {
     type Error = hyper::Error;
 
     fn poll_frame(
-        mut self: Pin<&mut Self>,
+        self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        match &mut self.inner {
+        let this = self.get_mut();
+        match &mut this.inner {
             Inner::Page(page) => Pin::new(page)
                 .poll_frame(cx)
                 .map(|frame| frame.map(|result| result.map_err(|never| match never {}))),
@@ -311,6 +314,11 @@ impl Body for Reply {
                 // the end is noticed there as well as at `None`.
                 if matches!(frame, Poll::Ready(None)) || body.is_end_stream() {
                     lease.done();
+                }
+                if frame.is_pending() {
+                    this.working.waiting();
+                } else {
+                    this.working.answered();
                 }
                 frame
             }
