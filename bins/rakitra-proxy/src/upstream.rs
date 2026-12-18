@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
@@ -140,10 +140,6 @@ impl Body for Outgoing {
 
     fn is_end_stream(&self) -> bool {
         self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.body.size_hint()
     }
 }
 
@@ -473,6 +469,17 @@ pub(crate) mod tests {
         String::from_utf8(head).unwrap()
     }
 
+    #[tokio::test]
+    async fn a_body_hyper_drops_unread_ends_the_wait_for_the_upload() {
+        let (incoming, _visitor) = body(4).await;
+        let (outgoing, upload) = Outgoing::new(incoming, Working::alone());
+        drop(outgoing);
+        tokio::time::timeout(Duration::from_secs(1), upload.finished())
+            .await
+            .unwrap();
+        assert!(!upload.ended());
+    }
+
     /// Sends `request` to the connection kept for port 20 000 in a task of
     /// its own.
     fn send(
@@ -710,6 +717,48 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_wait_for_the_upload_ends_when_the_upload_does() {
+        let upload = Arc::new(Upload::default());
+        let waiting = tokio::spawn({
+            let upload = Arc::clone(&upload);
+            async move { upload.finished().await }
+        });
+        settle().await;
+        assert!(!waiting.is_finished());
+
+        upload.end();
+
+        tokio::time::timeout(Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(upload.ended());
+        // Once over, a new wait ends at once.
+        tokio::time::timeout(Duration::ZERO, upload.finished())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_that_carried_a_body_both_ways_is_kept() {
+        let pool = Arc::new(pool());
+        let mut app = keep_one(&pool, 20_000).await;
+        let (request, mut visitor) = request(4).await;
+
+        let sending = send(Arc::clone(&pool), request, Working::alone());
+        read_head(&mut app).await;
+        visitor.write_all(b"data").await.unwrap();
+        let mut data = [0; 4];
+        app.read_exact(&mut data).await.unwrap();
+        app.write_all(ANSWER).await.unwrap();
+        let (_response, mut lease) = sending.await.unwrap().unwrap();
+        lease.done();
+        drop(lease);
+
+        assert_eq!(pool.idle(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn pruning_drops_old_and_closed_connections_and_empty_upstreams() {
         let pool = pool();
         let _old = keep_one(&pool, 20_000).await;
@@ -723,7 +772,7 @@ pub(crate) mod tests {
 
         assert_eq!(pool.idle(), 1);
         assert_eq!(pool.kept.lock().len(), 1);
-        assert!(pool.kept.take(20_001).is_some());
+        assert!(!pool.kept.take(20_001).unwrap().sender.is_closed());
     }
 
     #[test]

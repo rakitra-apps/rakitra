@@ -168,10 +168,11 @@ impl Working {
     /// The app is awaited: for the response head once the request is
     /// sent, or for more of the response body.
     pub(crate) fn waiting(&self) {
+        // No deadline comes sooner, so the task that closes the connection
+        // need not wake: it finds out when its current deadline passes.
         self.0.0.phase.send_if_modified(|phase| {
-            let changed = *phase != Phase::Waiting;
             *phase = Phase::Waiting;
-            changed
+            false
         });
     }
 
@@ -735,6 +736,27 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn only_an_answer_after_waiting_wakes_the_watcher() {
+        let clock = Clock::new(Limits::STANDARD);
+        let working = clock.working();
+        let mut watcher = clock.phase.subscribe();
+        watcher.borrow_and_update();
+
+        // Waiting moves no deadline sooner: nobody needs waking.
+        working.waiting();
+        assert!(!watcher.has_changed().unwrap());
+
+        // The answer brings the stall deadline back.
+        working.answered();
+        assert!(watcher.has_changed().unwrap());
+        watcher.borrow_and_update();
+
+        // Already busy: nothing new to see.
+        working.answered();
+        assert!(!watcher.has_changed().unwrap());
+    }
+
     #[test]
     fn a_clock_moves_from_head_to_busy_to_idle_and_back() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -822,6 +844,93 @@ mod tests {
         assert_eq!(got, b"abcd");
         // Writing does not start a head.
         assert_eq!(*clock.phase.borrow(), idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reading_nothing_is_no_progress() {
+        let (ours, theirs) = duplex(64);
+        let clock = Clock::new(Limits::STANDARD);
+        drop(clock.working());
+        let idle = *clock.phase.borrow();
+        let mut watched = Watched {
+            stream: ours,
+            clock: clock.clone(),
+        };
+        let mut buffer = [0; 8];
+
+        // Nothing to read yet, then the end of the stream.
+        assert!(
+            tokio::time::timeout(Duration::ZERO, watched.read(&mut buffer))
+                .await
+                .is_err()
+        );
+        assert_eq!(*clock.phase.borrow(), idle);
+        drop(theirs);
+        assert_eq!(watched.read(&mut buffer).await.unwrap(), 0);
+
+        assert_eq!(*clock.phase.borrow(), idle);
+    }
+
+    /// A writer that keeps the default: no vectored writes.
+    struct Plain;
+
+    impl AsyncWrite for Plain {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn flushing_and_vectored_writes_follow_the_stream() {
+        let (ours, mut theirs) = duplex(64);
+        let clock = Clock::new(Limits::STANDARD);
+        let mut buffered = Watched {
+            stream: tokio::io::BufWriter::new(ours),
+            clock: clock.clone(),
+        };
+        let plain = Watched {
+            stream: Plain,
+            clock,
+        };
+        assert!(buffered.is_write_vectored());
+        assert!(!plain.is_write_vectored());
+
+        buffered.write_all(b"ab").await.unwrap();
+        buffered.flush().await.unwrap();
+
+        let mut got = [0; 2];
+        tokio::time::timeout(Duration::from_secs(1), theirs.read_exact(&mut got))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got, b"ab");
+    }
+
+    #[tokio::test]
+    async fn a_connection_under_the_limit_brings_no_limit_warning() {
+        let log = rakitra_testkit::log::capture();
+        let proxy = proxy_with(None, Limits::STANDARD).await;
+
+        assert_eq!(proxy.ask(REQUEST).await.status, 503);
+        proxy.stop().await;
+
+        assert!(
+            !log.text().contains("connection limit reached"),
+            "{}",
+            log.text()
+        );
     }
 
     #[tokio::test(start_paused = true)]

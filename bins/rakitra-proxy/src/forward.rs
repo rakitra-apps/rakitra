@@ -325,13 +325,6 @@ impl Body for Reply {
         }
     }
 
-    fn is_end_stream(&self) -> bool {
-        match &self.inner {
-            Inner::Page(page) => page.is_end_stream(),
-            Inner::Upstream(body, _) => body.is_end_stream(),
-        }
-    }
-
     fn size_hint(&self) -> SizeHint {
         match &self.inner {
             Inner::Page(page) => page.size_hint(),
@@ -908,6 +901,46 @@ pub(crate) mod tests {
         assert_eq!(values(&request, "content-length"), ["5"]);
         assert!(request.ends_with("\r\n\r\nhello"), "{request}");
         proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_body_reaches_the_app_without_one() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        // hyper never sends a GET chunked; a DELETE it would, unless told
+        // the body is already over.
+        for method in ["GET", "DELETE"] {
+            let raw = format!("{method} / HTTP/1.1\r\nHost: example.com\r\n\r\n");
+            assert_eq!(proxy.ask(raw.as_bytes()).await.status, 200, "{method}");
+
+            let request = app.request().await;
+            assert!(request.starts_with(method), "{request}");
+            assert_eq!(values(&request, "content-length"), Vec::<String>::new());
+            assert_eq!(values(&request, "transfer-encoding"), Vec::<String>::new());
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_reaches_the_visitor_empty_and_frees_the_connection() {
+        for reply in [
+            "HTTP/1.1 204 No Content\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
+        ] {
+            let app = app(reply).await;
+            let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+            let answer = proxy.get("example.com", "/").await;
+
+            assert!(answer.body.is_empty(), "{reply}");
+            assert_eq!(
+                values(&answer.head, "transfer-encoding"),
+                Vec::<String>::new()
+            );
+            assert_eq!(proxy.forwarder.pool().idle(), 1, "{reply}");
+            proxy.stop().await;
+        }
     }
 
     #[tokio::test]
