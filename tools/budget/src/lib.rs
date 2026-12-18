@@ -8,7 +8,9 @@
 //! For `rakitra-proxy` it does the same on its control socket: the load is
 //! route tables that each fill a whole frame, pushed and written to disk
 //! one after another, with status requests and requests it must refuse in
-//! between.
+//! between. Then it routes a host to a fake app on loopback, and visitors
+//! send requests through the proxy while each holds a WebSocket open, whose
+//! messages the app echoes.
 //!
 //! For `rakitra` it measures the binary's size and `rakitra bridge`: its RSS
 //! once a probe request went through it (idle), and its peak RSS after a
@@ -321,8 +323,9 @@ fn report(
         Target::Bridge => format!("{} pieces of 64 KiB echoed through it", load.answered),
         Target::Proxy => format!(
             "{} full route tables written and applied, {} status requests answered, \
-             {} refused with a reason, {} closed",
-            load.applied, load.answered, load.rejected, load.refused
+             {} refused with a reason, {} closed; {} requests forwarded to an app, \
+             {} WebSocket messages echoed",
+            load.applied, load.answered, load.rejected, load.refused, load.forwarded, load.tunneled
         ),
         Target::Helper | Target::Rakitrad => {
             format!(

@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,29 @@ const PROXY_REQUESTS: u32 = 24;
 /// Every this many proxy requests, one the proxy must refuse.
 const PROXY_BAD_EVERY: u32 = 8;
 
+/// What the proxy logs for each address it serves visitors on.
+const PROXY_SERVING: &str = "serving visitors";
+
+/// The host the fake app is routed at.
+const APP_HOST: &str = "app.example";
+
+/// Visitors of the fake app at once, each on two connections: one for
+/// plain requests, one for a WebSocket open meanwhile.
+const PROXY_VISITORS: usize = 32;
+
+/// Requests per visitor, one after another on a keep-alive connection.
+const PROXY_VISITS: u32 = 64;
+
+/// Messages per visitor through its WebSocket, each echoed by the app.
+const PROXY_MESSAGES: u32 = 16;
+
+/// The bytes of each answer of the fake app, and of each message.
+const APP_BODY: usize = 16 * 1024;
+
+/// The fake app's switch to WebSocket.
+const APP_SWITCH: &str = "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\n\
+    Upgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n";
+
 /// Gives every table pushed a revision, and its routes ports, of its own.
 static PROXY_REVISION: AtomicU64 = AtomicU64::new(1);
 
@@ -116,6 +140,10 @@ pub(crate) struct Tally {
     pub(crate) rejected: u64,
     /// Connections closed without an answer: over the connection cap.
     pub(crate) refused: u64,
+    /// Requests the proxy forwarded to an app and answered from it.
+    pub(crate) forwarded: u64,
+    /// Messages the app echoed through a WebSocket the proxy tunnels.
+    pub(crate) tunneled: u64,
 }
 
 impl Tally {
@@ -125,6 +153,8 @@ impl Tally {
             applied: self.applied.saturating_add(other.applied),
             rejected: self.rejected.saturating_add(other.rejected),
             refused: self.refused.saturating_add(other.refused),
+            forwarded: self.forwarded.saturating_add(other.forwarded),
+            tunneled: self.tunneled.saturating_add(other.tunneled),
         }
     }
 }
@@ -137,6 +167,8 @@ impl Tally {
 /// that they do.
 struct Running {
     child: Child,
+    /// What the process logged before it was ready.
+    log: String,
 }
 
 impl Drop for Running {
@@ -174,12 +206,12 @@ fn start(
         .spawn()
         .map_err(Fault::io(format!("starting {}", program.display())))?;
     let lines = forward(child.stderr.take());
-    wait_ready(&lines, ready, patience).inspect_err(|_| {
+    let log = wait_ready(&lines, ready, patience).inspect_err(|_| {
         // Fails only when the process has exited already, which is fine.
         let _ = child.kill();
         let _ = child.wait();
     })?;
-    Ok((Running { child }, size))
+    Ok((Running { child, log }, size))
 }
 
 /// Runs `program args… --allowed-uid … --allowed-gid … --socket-dir …`,
@@ -332,7 +364,12 @@ pub(crate) fn proxy(
             client: proxy_client,
             who: "proxy",
         },
-    )?;
+    )?
+    .add(forwarding(
+        &dir.join("proxy.sock"),
+        visitor_address(&running.log)?,
+        patience,
+    )?);
     let peak_kib = memory(&running, "VmHWM")?;
     Ok(Measurement {
         size_kib: size.div_ceil(1024),
@@ -406,21 +443,28 @@ fn proxy_message(body: &str) -> String {
 /// routes as fit, at most [`MAX_ROUTES`], each with its own host and a port
 /// that depends on `revision`, so two revisions never have the same routes.
 fn proxy_table(revision: u64) -> String {
-    proxy_table_within(revision, PROXY_MAX_FRAME_LEN)
+    proxy_table_within(revision, PROXY_MAX_FRAME_LEN, None)
 }
 
-/// A request for a table of as many routes as fit in `limit` bytes.
-fn proxy_table_within(revision: u64, limit: usize) -> String {
+/// A request for a table of as many routes as fit in `limit` bytes. With
+/// `app`, the first route sends [`APP_HOST`] to that port.
+fn proxy_table_within(revision: u64, limit: usize, app: Option<u16>) -> String {
     let id = RequestId::generate();
     let mut message = format!(
         r#"{{"v":{PROTOCOL_VERSION},"id":"{id}","body":{{"apply_routes":{{"revision":{revision},"routes":["#
     );
     let tail = "]}}}";
     for at in (0_u64..).take(MAX_ROUTES) {
-        let port = 20_000_u64.saturating_add(revision.wrapping_add(at) % 10_000);
+        let (host, port) = match app {
+            Some(port) if at == 0 => (APP_HOST.to_owned(), u64::from(port)),
+            _ => (
+                format!("h{at}.example"),
+                20_000_u64.saturating_add(revision.wrapping_add(at) % 10_000),
+            ),
+        };
         let comma = if at == 0 { "" } else { "," };
         let route = format!(
-            r#"{comma}{{"app_id":"01890a5d-ac96-774b-bcce-b302099a{at:04x}","host":"h{at}.example","path_prefix":"/","strip_prefix":false,"upstreams":[{{"loopback":{port}}}]}}"#,
+            r#"{comma}{{"app_id":"01890a5d-ac96-774b-bcce-b302099a{at:04x}","host":"{host}","path_prefix":"/","strip_prefix":false,"upstreams":[{{"loopback":{port}}}]}}"#,
         );
         let len = message
             .len()
@@ -450,11 +494,12 @@ fn forward(stderr: Option<impl Read + Send + 'static>) -> Receiver<String> {
     lines
 }
 
-fn wait_ready(lines: &Receiver<String>, ready: &str, patience: Duration) -> Result<(), Fault> {
+/// Waits up to `patience` for `ready` in the log; what came before it.
+fn wait_ready(lines: &Receiver<String>, ready: &str, patience: Duration) -> Result<String, Fault> {
     let mut log = String::new();
     loop {
         match lines.recv_timeout(patience) {
-            Ok(line) if line.contains(ready) => return Ok(()),
+            Ok(line) if line.contains(ready) => return Ok(log),
             Ok(line) => {
                 log.push_str(&line);
                 log.push('\n');
@@ -490,26 +535,31 @@ fn load(socket: &Path, patience: Duration, load: Load) -> Result<Tally, Fault> {
         client,
         who,
     } = load;
-    let (send, results) = mpsc::channel();
-    std::thread::scope(|scope| {
-        for _ in 0..clients {
-            let send = send.clone();
-            scope.spawn(move || {
-                // The receiver outlives the scope, so this cannot fail.
-                let _ = send.send(client(socket, patience));
-            });
-        }
-    });
-    drop(send);
-    let total = results
-        .into_iter()
-        .try_fold(Tally::default(), |total, result| {
-            result.map(|t| total.add(t))
-        })?;
+    let total = together(clients, || client(socket, patience))?;
     if total.answered == 0 {
         return Err(Fault::NothingAnswered { who });
     }
     Ok(total)
+}
+
+/// Runs `work` on `count` threads at once; the sum of what they counted.
+fn together(count: usize, work: impl Fn() -> Result<Tally, Fault> + Sync) -> Result<Tally, Fault> {
+    let (send, results) = mpsc::channel();
+    std::thread::scope(|scope| {
+        for _ in 0..count {
+            let (send, work) = (send.clone(), &work);
+            scope.spawn(move || {
+                // The receiver outlives the scope, so this cannot fail.
+                let _ = send.send(work());
+            });
+        }
+    });
+    drop(send);
+    results
+        .into_iter()
+        .try_fold(Tally::default(), |total, result| {
+            result.map(|t| total.add(t))
+        })
 }
 
 fn client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
@@ -544,6 +594,186 @@ fn client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
         }
     }
     Ok(tally)
+}
+
+/// The address the proxy serves visitors on, from what it logged.
+fn visitor_address(log: &str) -> Result<SocketAddr, Fault> {
+    log.lines()
+        .filter(|line| line.contains(PROXY_SERVING))
+        .flat_map(str::split_whitespace)
+        .find_map(|word| word.strip_prefix("address=")?.parse().ok())
+        .ok_or_else(|| Fault::WrongAnswer {
+            who: "proxy",
+            detail: format!("no visitors' address in its log:\n{log}"),
+        })
+}
+
+/// Forwards through the proxy at `visitors` to a fake app, routed there by
+/// a full table pushed on `socket`: [`PROXY_VISITORS`] visitors at once,
+/// each with a WebSocket open while it sends its requests.
+fn forwarding(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
+    let port = fake_app().map_err(Fault::io("starting the fake app"))?;
+    let mut stream = UnixStream::connect(socket)
+        .map_err(Fault::io(format!("connecting to {}", socket.display())))?;
+    stream
+        .set_read_timeout(Some(patience))
+        .and_then(|()| stream.set_write_timeout(Some(patience)))
+        .map_err(Fault::io("setting socket timeouts"))?;
+    let revision = PROXY_REVISION.fetch_add(1, Ordering::Relaxed);
+    let table = proxy_table_within(revision, PROXY_MAX_FRAME_LEN, Some(port));
+    match exchange(
+        &mut stream,
+        &table,
+        proxy_limits(),
+        Envelope::<ProxyResponse>::from_payload,
+    ) {
+        Ok(answer) if matches!(answer.body(), ProxyResponse::Applied { changed: true, .. }) => {}
+        answer => {
+            return Err(Fault::WrongAnswer {
+                who: "proxy",
+                detail: format!("{answer:?}"),
+            });
+        }
+    }
+    let applied = Tally {
+        applied: 1,
+        ..Tally::default()
+    };
+    Ok(applied.add(together(PROXY_VISITORS, || visit(visitors, patience))?))
+}
+
+/// Starts a fake app on a free port of the app range: it answers every
+/// request with [`APP_BODY`] bytes, and a WebSocket handshake with a
+/// switch, after which it echoes. It serves until the measurement ends.
+fn fake_app() -> io::Result<u16> {
+    let start = u16::try_from(std::process::id() % 10_000).unwrap_or_default();
+    let (listener, port) = (0..10_000_u16)
+        .map(|step| 20_000_u16.saturating_add(start.wrapping_add(step) % 10_000))
+        .find_map(|port| {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                .ok()
+                .map(|listener| (listener, port))
+        })
+        .ok_or(io::ErrorKind::AddrInUse)?;
+    std::thread::spawn(move || {
+        // Serves until the measurement ends; it is measured, not this.
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || app_connection(&stream));
+        }
+    });
+    Ok(port)
+}
+
+/// One of the fake app's connections, until the proxy closes it or an
+/// error ends it.
+fn app_connection(stream: &TcpStream) {
+    let mut reading = BufReader::new(stream);
+    let mut writing = stream;
+    let answer = app_answer();
+    while let Ok(Some(head)) = read_head(&mut reading) {
+        if head.to_ascii_lowercase().contains("upgrade: websocket") {
+            let _ = writing
+                .write_all(APP_SWITCH.as_bytes())
+                .and_then(|()| io::copy(&mut reading, &mut writing));
+            return;
+        }
+        // A failed write ends the connection at the next read.
+        let _ = writing.write_all(&answer);
+    }
+}
+
+/// The fake app's answer to a plain request, head and body in one piece:
+/// written apart, the body would wait for the head's ack.
+fn app_answer() -> Vec<u8> {
+    let mut answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {APP_BODY}\r\n\r\n").into_bytes();
+    answer.resize(answer.len().saturating_add(APP_BODY), b'a');
+    answer
+}
+
+/// The most lines a head read by the budget may have.
+const HEAD_LINES: usize = 64;
+
+/// A head up to its blank line, or `None` when the stream ends first.
+fn read_head(reading: &mut impl BufRead) -> io::Result<Option<String>> {
+    let mut head = String::new();
+    for _ in 0..HEAD_LINES {
+        if reading.read_line(&mut head)? == 0 {
+            return Ok(None);
+        }
+        if head.ends_with("\r\n\r\n") {
+            return Ok(Some(head));
+        }
+    }
+    Err(io::ErrorKind::InvalidData.into())
+}
+
+/// One visitor: opens a WebSocket, sends [`PROXY_VISITS`] requests on
+/// another connection meanwhile, then [`PROXY_MESSAGES`] messages through
+/// the WebSocket.
+fn visit(visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
+    let mut tally = Tally::default();
+    let connect = || {
+        TcpStream::connect(visitors).and_then(|stream| {
+            stream
+                .set_read_timeout(Some(patience))
+                .and(stream.set_write_timeout(Some(patience)))
+                .and(stream.try_clone())
+                .map(|reading| (BufReader::new(reading), stream))
+        })
+    };
+    let ((mut socket_in, mut socket_out), (mut http_in, mut http_out)) = connect()
+        .and_then(|socket| connect().map(|http| (socket, http)))
+        .map_err(Fault::io("connecting to the proxy"))?;
+    let handshake = format!(
+        "GET /socket HTTP/1.1\r\nHost: {APP_HOST}\r\nConnection: Upgrade\r\n\
+         Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    answer(&mut socket_out, &mut socket_in, &handshake, "101")?;
+    let request = format!("GET / HTTP/1.1\r\nHost: {APP_HOST}\r\n\r\n");
+    let mut body = vec![0; APP_BODY];
+    for _ in 0..PROXY_VISITS {
+        answer(&mut http_out, &mut http_in, &request, "200")?;
+        http_in
+            .read_exact(&mut body)
+            .map_err(Fault::io("reading an answer through the proxy"))?;
+        tally.forwarded = tally.forwarded.saturating_add(1);
+    }
+    let message = vec![b'w'; APP_BODY];
+    for _ in 0..PROXY_MESSAGES {
+        socket_out
+            .write_all(&message)
+            .and_then(|()| socket_in.read_exact(&mut body))
+            .map_err(Fault::io("echoing through a WebSocket"))?;
+        if body != message {
+            return Err(Fault::WrongAnswer {
+                who: "proxy",
+                detail: "a WebSocket message came back changed".to_owned(),
+            });
+        }
+        tally.tunneled = tally.tunneled.saturating_add(1);
+    }
+    Ok(tally)
+}
+
+/// Sends `request` and reads the answer's head, which must have `status`.
+fn answer(
+    writing: &mut TcpStream,
+    reading: &mut BufReader<TcpStream>,
+    request: &str,
+    status: &str,
+) -> Result<(), Fault> {
+    writing
+        .write_all(request.as_bytes())
+        .map_err(Fault::io("sending through the proxy"))?;
+    let head = read_head(reading).map_err(Fault::io("reading an answer through the proxy"))?;
+    match head {
+        Some(head) if head.split(' ').nth(1) == Some(status) => Ok(()),
+        head => Err(Fault::WrongAnswer {
+            who: "proxy",
+            detail: format!("expected {status}, got {head:?}"),
+        }),
+    }
 }
 
 /// How one exchange ended when it did not return an answer.
@@ -681,7 +911,10 @@ pub(crate) fn bridge(
         .map_err(Fault::io("starting unshare"))?;
     let lines = forward(child.stderr.take());
     let pipes = (child.stdin.take(), child.stdout.take());
-    let running = Running { child };
+    let running = Running {
+        child,
+        log: String::new(),
+    };
     let (Some(input), Some(output)) = pipes else {
         return Err(Fault::NothingAnswered { who: "bridge" });
     };
@@ -909,15 +1142,258 @@ mod tests {
 
     #[test]
     fn a_table_that_fills_the_limit_exactly_keeps_its_last_route() {
-        let empty = proxy_table_within(7, 0);
+        let empty = proxy_table_within(7, 0, None);
         // One route is longer than half of this room, so only one fits.
-        let one = proxy_table_within(7, empty.len().saturating_add(200));
+        let one = proxy_table_within(7, empty.len().saturating_add(200), None);
         assert_eq!((routes(&empty), routes(&one)), (0, 1));
 
-        let exact = proxy_table_within(7, one.len());
-        let short = proxy_table_within(7, one.len().saturating_sub(1));
+        let exact = proxy_table_within(7, one.len(), None);
+        let short = proxy_table_within(7, one.len().saturating_sub(1), None);
 
         assert_eq!((routes(&exact), exact.len()), (1, one.len()));
         assert_eq!(routes(&short), 0);
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(2);
+
+    /// How a fake app behind a visitor misbehaves.
+    #[derive(Clone, Copy)]
+    enum Script {
+        /// Answers every request with an empty 200, a handshake too.
+        NotSwitched,
+        /// Switches, but cuts a plain answer's body short.
+        CutShort,
+        /// Switches, then sends back other bytes than it got.
+        Altered,
+        /// Switches, then hangs up.
+        HangUp,
+        /// Never answers.
+        Silent,
+    }
+
+    /// A fake app at the returned address that follows `script`.
+    fn serve(script: Script) -> SocketAddr {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || scripted(&stream, script));
+            }
+        });
+        address
+    }
+
+    /// Follows `script` on one connection; errors only end it.
+    fn scripted(stream: &TcpStream, script: Script) {
+        let mut reading = BufReader::new(stream);
+        let mut writing = stream;
+        while let Ok(Some(head)) = read_head(&mut reading) {
+            let websocket = head.contains("Upgrade: websocket");
+            match script {
+                Script::NotSwitched => {
+                    let _ = writing.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                }
+                Script::CutShort if !websocket => {
+                    let _ = writing.write_all(b"HTTP/1.1 200 OK\r\n\r\nshort");
+                    return;
+                }
+                Script::Altered if websocket => {
+                    let _ = writing.write_all(APP_SWITCH.as_bytes());
+                    let mut buffer = [0; 1024];
+                    while let Ok(read @ 1..) = reading.read(&mut buffer) {
+                        let _ = writing.write_all(&vec![b'x'; read]);
+                    }
+                    return;
+                }
+                Script::HangUp if websocket => {
+                    let _ = writing.write_all(APP_SWITCH.as_bytes());
+                    return;
+                }
+                Script::Silent => {
+                    let _ = reading.read_to_end(&mut Vec::new());
+                    return;
+                }
+                _ if websocket => {
+                    let _ = writing
+                        .write_all(APP_SWITCH.as_bytes())
+                        .and_then(|()| io::copy(&mut reading, &mut writing));
+                    return;
+                }
+                _ => {
+                    let _ = writing.write_all(&app_answer());
+                }
+            }
+        }
+    }
+
+    fn wrong_answer(result: Result<Tally, Fault>) -> String {
+        match result {
+            Err(Fault::WrongAnswer {
+                who: "proxy",
+                detail,
+            }) => detail,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn failed_io(result: Result<Tally, Fault>) -> String {
+        match result {
+            Err(Fault::Io { action, .. }) => action,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_visit_through_a_working_app_counts_every_request_and_message() {
+        let port = fake_app().unwrap();
+        let tally = visit(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), PATIENCE).unwrap();
+        assert_eq!(
+            (tally.forwarded, tally.tunneled),
+            (u64::from(PROXY_VISITS), u64::from(PROXY_MESSAGES))
+        );
+    }
+
+    #[test]
+    fn a_visit_with_nothing_listening_fails_to_connect() {
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .unwrap();
+        assert_eq!(
+            failed_io(visit(closed, PATIENCE)),
+            "connecting to the proxy"
+        );
+    }
+
+    #[test]
+    fn a_websocket_that_is_not_switched_is_a_wrong_answer() {
+        let detail = wrong_answer(visit(serve(Script::NotSwitched), PATIENCE));
+        assert!(
+            detail.starts_with("expected 101, got Some(\"HTTP/1.1 200"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn an_answer_cut_short_fails_to_read() {
+        assert_eq!(
+            failed_io(visit(serve(Script::CutShort), PATIENCE)),
+            "reading an answer through the proxy"
+        );
+    }
+
+    #[test]
+    fn a_websocket_message_that_comes_back_changed_is_a_wrong_answer() {
+        assert_eq!(
+            wrong_answer(visit(serve(Script::Altered), PATIENCE)),
+            "a WebSocket message came back changed"
+        );
+    }
+
+    #[test]
+    fn a_websocket_that_hangs_up_fails_to_echo() {
+        assert_eq!(
+            failed_io(visit(serve(Script::HangUp), PATIENCE)),
+            "echoing through a WebSocket"
+        );
+    }
+
+    #[test]
+    fn a_silent_app_fails_to_answer_in_time() {
+        assert_eq!(
+            failed_io(visit(serve(Script::Silent), Duration::from_millis(50))),
+            "reading an answer through the proxy"
+        );
+    }
+
+    #[test]
+    fn the_visitors_address_comes_from_the_proxys_log() {
+        let log = format!("x\nINFO {PROXY_SERVING} address=127.0.0.1:8080\n");
+        assert_eq!(
+            visitor_address(&log).unwrap(),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 8080))
+        );
+        for log in [
+            String::new(),
+            format!("INFO {PROXY_SERVING} address=nowhere\n"),
+            "INFO elsewhere address=127.0.0.1:8080\n".to_owned(),
+        ] {
+            match visitor_address(&log) {
+                Err(Fault::WrongAnswer {
+                    who: "proxy",
+                    detail,
+                }) => {
+                    assert!(detail.ends_with(&log), "{detail}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn forwarding_needs_the_proxy_to_apply_the_table() {
+        let dir = private_parent().unwrap();
+        let visitors = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+        let missing = dir.path().join("missing.sock");
+        assert_eq!(
+            failed_io(forwarding(&missing, visitors, PATIENCE)),
+            format!("connecting to {}", missing.display())
+        );
+
+        // A proxy that answers with a frame longer than any it may send.
+        let detail = wrong_answer(forwarding(
+            &answering(dir.path(), vec![0xff; 4]),
+            visitors,
+            PATIENCE,
+        ));
+        assert!(detail.starts_with("Err(Ipc("), "{detail}");
+
+        // A proxy that kept the table it had.
+        let kept = proxy_message(r#"{"applied":{"revision":1,"changed":false}}"#);
+        let mut frame = prefix_for(kept.len(), proxy_limits()).unwrap().to_vec();
+        frame.extend_from_slice(kept.as_bytes());
+        let detail = wrong_answer(forwarding(
+            &answering(dir.path(), frame),
+            visitors,
+            PATIENCE,
+        ));
+        assert!(detail.contains("changed: false"), "{detail}");
+    }
+
+    /// A fake proxy's control socket in `dir` that sends `answer` to the
+    /// first connection.
+    fn answering(dir: &Path, answer: Vec<u8>) -> PathBuf {
+        let socket = dir.join(format!("proxy-{}.sock", answer.len()));
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(&answer);
+                let _ = stream.read_to_end(&mut Vec::new());
+            }
+        });
+        socket
+    }
+
+    #[test]
+    fn a_head_is_read_up_to_its_blank_line_within_its_lines() {
+        let read = |bytes: &[u8]| read_head(&mut &bytes[..]).map_err(|error| error.kind());
+        assert_eq!(
+            read(b"A\r\nB: c\r\n\r\nrest"),
+            Ok(Some("A\r\nB: c\r\n\r\n".to_owned()))
+        );
+        assert_eq!(read(b""), Ok(None));
+        assert_eq!(read(b"A\r\nB: c\r\n"), Ok(None));
+
+        let longest = format!("{}\r\n", "A\r\n".repeat(HEAD_LINES - 1));
+        assert_eq!(read(longest.as_bytes()), Ok(Some(longest.clone())));
+        let longer = format!("A\r\n{longest}");
+        assert_eq!(read(longer.as_bytes()), Err(io::ErrorKind::InvalidData));
+    }
+
+    #[test]
+    fn the_fake_app_answers_with_a_16_kib_body() {
+        let answer = app_answer();
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 16384\r\n\r\n";
+        assert_eq!(&answer[..head.len()], head);
+        assert_eq!(answer[head.len()..], [b'a'; 16 * 1024]);
     }
 }
