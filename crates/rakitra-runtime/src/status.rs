@@ -161,28 +161,40 @@ pub(crate) async fn capture(
     String::from_utf8(output).map_err(|_| StatusError::Malformed("output is not UTF-8"))
 }
 
-/// Reads the five `key=value` lines asked for, in order.
+/// Reads the five `key=value` lines asked for, each exactly once.
+///
+/// Their order is systemd's: newer versions print them as asked, older
+/// ones (252, in Debian 12) in D-Bus order.
 pub(crate) fn parse(text: &str) -> Result<InstanceStatus, StatusError> {
-    let mut lines = text.lines();
-    let mut value = |key: &'static str| {
-        lines
-            .next()
-            .and_then(|line| line.strip_prefix(key))
-            .and_then(|rest| rest.strip_prefix('='))
-            .ok_or(StatusError::Malformed(key))
-    };
-    let load = value("LoadState")?;
-    let active = value("ActiveState")?;
-    let sub_state = value("SubState")?.to_owned();
-    let main_pid: u32 = value("MainPID")?
+    let mut slots: [(&'static str, Option<&str>); 5] = [
+        ("LoadState", None),
+        ("ActiveState", None),
+        ("SubState", None),
+        ("MainPID", None),
+        ("NRestarts", None),
+    ];
+    for line in text.lines() {
+        let (key, rest) = line
+            .split_once('=')
+            .ok_or(StatusError::Malformed("a line without '='"))?;
+        let slot = slots
+            .iter_mut()
+            .find(|(name, _)| *name == key)
+            .ok_or(StatusError::Malformed("a property not asked for"))?;
+        if slot.1.replace(rest).is_some() {
+            return Err(StatusError::Malformed("a property twice"));
+        }
+    }
+    let [load, active, sub_state, main_pid, restarts] =
+        slots.map(|(name, value)| value.ok_or(StatusError::Malformed(name)));
+    let (load, active) = (load?, active?);
+    let sub_state = sub_state?.to_owned();
+    let main_pid: u32 = main_pid?
         .parse()
         .map_err(|_| StatusError::Malformed("MainPID"))?;
-    let restarts: u32 = value("NRestarts")?
+    let restarts: u32 = restarts?
         .parse()
         .map_err(|_| StatusError::Malformed("NRestarts"))?;
-    if lines.next().is_some() {
-        return Err(StatusError::Malformed("more lines than asked for"));
-    }
     let state = match load {
         "not-found" => InstanceState::NotFound,
         "loaded" => match active {
@@ -263,6 +275,23 @@ mod tests {
     }
 
     #[test]
+    fn the_properties_are_read_in_any_order() {
+        // systemd 252 (Debian 12) prints them in D-Bus order, not as asked.
+        let text =
+            "MainPID=812\nNRestarts=2\nLoadState=loaded\nActiveState=active\nSubState=running\n";
+
+        assert_eq!(
+            parse(text).unwrap(),
+            InstanceStatus {
+                state: InstanceState::Active,
+                sub_state: "running".to_owned(),
+                main_pid: Some(812),
+                restarts: 2,
+            }
+        );
+    }
+
+    #[test]
     fn output_other_than_the_five_properties_is_refused() {
         let good = show("loaded", "active", "1", "0");
         let cases = [
@@ -274,10 +303,10 @@ mod tests {
             good.replace("NRestarts=0", "NRestarts=x"),
             good.replace("SubState=running\n", ""),
             format!("{good}Extra=1\n"),
-            good.replace(
-                "LoadState=loaded\nActiveState=active",
-                "ActiveState=active\nLoadState=loaded",
-            ),
+            format!("{good}MainPID=2\n"),
+            good.replace("SubState=running", "LoadState=loaded"),
+            good.replace("NRestarts=0\n", "NRestarts=0\n\n"),
+            good.replace("SubState=running", "SubState"),
         ];
         for text in cases {
             let result = parse(&text);
@@ -346,7 +375,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(error, StatusError::Malformed("LoadState")),
+            matches!(error, StatusError::Malformed("a property not asked for")),
             "{error:?}"
         );
         assert_eq!(
