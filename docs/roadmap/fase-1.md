@@ -146,6 +146,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - **5.1c-1**: pencocokan route, penerusan HTTP/1.1 dengan pool koneksi, header, batas waktu dan batas koneksi, halaman error, `--listen`. (#101)
     - **5.1c-2**: WebSocket, dan beban penerusan di `just budget`. (#102)
   - **5.1d**: sisi `rakitrad`: table dibangun dari `domains` dan instance live lalu dikirim saat berubah, saat start, dan berkala; ditambah `just system`.
+    - **5.1d-1**: pengirim route table di `rakitrad`, `--proxy-uid` dan `--proxy-socket`, pemicu dari domain dan go live. (#103)
+    - **5.1d-2**: skenario `just system`: deploy app, tambah domain, lalu request lewat proxy sampai ke app.
 - [ ] **5.2** 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser + test h2spec.
 - [ ] **5.3** 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default. Termasuk migrasi tabel `certificates`.
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.

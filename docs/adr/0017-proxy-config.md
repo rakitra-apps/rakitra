@@ -179,3 +179,12 @@ Keputusan owner (2026-12-18), setelah review menemukan bahwa WebSocket yang diam
 - Paling banyak 512 WebSocket terbuka bersamaan. Slot dipegang sejak upgrade diminta sampai tunnel selesai, dan dilepas segera bila app tidak menjawab `101`.
 - Request upgrade saat batas penuh dijawab `503` tanpa menghubungi app. Request biasa tetap dilayani, jadi paling sedikit 512 slot koneksi selalu tersisa untuknya.
 - Proxy menulis peringatan paling banyak sekali per menit saat batas ini tercapai; penolakan lainnya masuk log debug.
+
+## Amandemen 5.1d-1
+
+Keputusan owner (2026-12-19), setelah review menemukan bahwa user yang boleh mengubah satu app bisa menambah domain sampai route table melewati frame 1 MiB. Setelah itu tidak ada table yang terkirim lagi, sehingga deploy app mana pun membuat proxy tetap menunjuk port lama:
+
+- Satu server menampung paling banyak 2.000 domain (`rakitra_db::MAX_DOMAINS`). Domain berikutnya ditolak dengan kode error baru `409 domain_limit_reached`, dan route table tidak berubah.
+- Dengan host terpanjang (253 byte) dan wildcard di semua domain, table 2.000 route sekitar 752 KiB, jadi selalu muat dalam satu frame. Test di `rakitrad` memeriksa batas ini.
+- Batas ini dicek sekali, di transaksi yang menambah domain, satu-satunya jalur `INSERT` ke `domains`. Berbeda dengan batas env var ([ADR 0015](0015-env-file-and-app-logs.md#env-file)), tidak ada trigger migrasi: trigger tidak menolong database yang sudah diedit di luar Rakitra hingga melewati batas, dan untuk kasus itu `rakitrad` tetap mencatat kegagalan kirim sebagai peringatan sementara proxy memakai table terakhirnya. Kalau kelak ada jalur lain yang menambah domain (impor, restore per app), jalur itu wajib memakai cek yang sama atau menambahkan trigger.
+- Menghapus app tidak memicu pengiriman table, karena app yang masih punya domain tidak bisa dihapus.

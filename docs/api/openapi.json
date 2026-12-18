@@ -1133,7 +1133,7 @@
             }
           },
           "409": {
-            "description": "domain_taken",
+            "description": "domain_taken or domain_limit_reached",
             "content": {
               "application/json": {
                 "schema": {
@@ -5265,6 +5265,7 @@
           "name_taken",
           "in_use",
           "domain_taken",
+          "domain_limit_reached",
           "too_many_env_vars",
           "env_too_large",
           "deploy_queue_full",

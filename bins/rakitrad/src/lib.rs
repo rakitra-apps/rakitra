@@ -39,6 +39,7 @@ pub mod fuzzing;
 mod hooks;
 mod keys;
 pub mod login;
+mod proxy_routes;
 mod retention;
 mod server;
 pub mod session;
@@ -80,6 +81,13 @@ const GROUP_FILE: &str = "/etc/group";
 /// How long open connections may still run once shutdown starts.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The smallest uid accepted for `--proxy-uid`: 0 is root, which the
+/// proxy must never run as.
+const MIN_ID: i64 = 1;
+
+/// The largest uid accepted: `u32::MAX` is `-1`, which no process runs as.
+const MAX_ID: i64 = 4_294_967_294;
+
 /// Threads for blocking work (database reads, file I/O). The database has
 /// four readers, so more would only wait.
 const BLOCKING_THREADS: usize = 8;
@@ -103,6 +111,8 @@ struct Config {
     key_dir: KeyDir,
     /// Where releases, units and staged env files are.
     layout: deploy::Layout,
+    /// The proxy to keep the route table of, if any (ADR 0017).
+    proxy: Option<proxy_routes::ProxyLink>,
 }
 
 fn command() -> Command {
@@ -142,6 +152,26 @@ fn command() -> Command {
                      defaults to $CREDENTIALS_DIRECTORY, set by systemd's LoadCredentialEncrypted=",
                 )
                 .value_parser(|text: &str| KeyDir::given(Path::new(text))),
+        )
+        .arg(
+            Arg::new("proxy-uid")
+                .long("proxy-uid")
+                .value_name("UID")
+                .help(
+                    "uid of rakitra-proxy, the only process given the route table (not 0); \
+                     without it no table is sent",
+                )
+                .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
+        )
+        .arg(
+            Arg::new("proxy-socket")
+                .long("proxy-socket")
+                .value_name("PATH")
+                .help("rakitra-proxy's socket: absolute, without . or ..")
+                .default_value(proxy_routes::DEFAULT_PROXY_SOCKET)
+                .value_parser(|text: &str| {
+                    SocketDir::new(Path::new(text)).map(|path| path.as_path().to_path_buf())
+                }),
         )
 }
 
@@ -190,12 +220,22 @@ fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
         .get_one::<AuditRetention>("audit-retention-days")
         .copied();
     let data_dir = data_dir.unwrap_or_default();
+    let proxy = matches
+        .get_one::<u32>("proxy-uid")
+        .map(|&uid| proxy_routes::ProxyLink {
+            socket: matches
+                .get_one::<PathBuf>("proxy-socket")
+                .cloned()
+                .unwrap_or_default(),
+            uid,
+        });
     Config {
         layout: deploy::Layout::installed(&data_dir),
         data_dir,
         socket_dir: socket_dir.unwrap_or_default(),
         audit_retention: audit_retention.unwrap_or_default(),
         key_dir,
+        proxy,
     }
 }
 
@@ -332,12 +372,16 @@ async fn serve(
     workloads::register_main(&database)
         .await
         .context("registering the main server")?;
-    let deployer = Arc::new(deploy::Deployer::new(
-        database.clone(),
-        Arc::clone(&keys.keyring),
-        deploy::Driver::Native(NativeDriver::default()),
-        config.layout.clone(),
-    )?);
+    let routes = proxy_routes::RoutesChanged::default();
+    let deployer = Arc::new(
+        deploy::Deployer::new(
+            database.clone(),
+            Arc::clone(&keys.keyring),
+            deploy::Driver::Native(NativeDriver::default()),
+            config.layout.clone(),
+        )?
+        .with_routes(routes.clone()),
+    );
     // Before the API opens: no upload of this run is under way yet.
     deployer
         .fail_unreceived()
@@ -352,6 +396,7 @@ async fn serve(
     retention::purge(&database, config.audit_retention).await;
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
+    let routing = route_proxy(config.proxy.as_ref(), &database, &routes);
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -384,7 +429,9 @@ async fn serve(
     server::serve(
         bound.listener(),
         api::router(
-            api::App::new(database, keys.keyring, Arc::new(now_unix_ms)).with_deploys(deploys),
+            api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
+                .with_deploys(deploys)
+                .with_routes(routes),
             REQUEST_TIMEOUT,
         ),
         settings,
@@ -399,6 +446,12 @@ async fn serve(
     // A deployment cut short here is failed and cleaned up by the next
     // start's recovery.
     deploying.abort();
+    // The route table goes again at the next start; the proxy keeps the
+    // last one it stored meanwhile.
+    if let Some(routing) = routing {
+        routing.abort();
+        let _ = routing.await;
+    }
     // Retention and the deploy engine only end when cancelled. A panic in
     // either task aborts the whole process in a release build
     // (panic = "abort").
@@ -406,6 +459,27 @@ async fn serve(
     let _ = deploying.await;
     stop_resealing(resealing).await;
     bound.close()
+}
+
+/// Starts keeping `proxy`'s route table in step, or says why it is not.
+fn route_proxy(
+    proxy: Option<&proxy_routes::ProxyLink>,
+    database: &Database,
+    routes: &proxy_routes::RoutesChanged,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let Some(proxy) = proxy else {
+        info!(
+            "no --proxy-uid: no route table is sent, so no app is reachable through rakitra-proxy"
+        );
+        return None;
+    };
+    info!(socket = %proxy.socket.display(), uid = proxy.uid, "sending the route table to rakitra-proxy");
+    Some(tokio::spawn(proxy_routes::keep_in_step(
+        database.clone(),
+        proxy.clone(),
+        routes.subscribe(),
+        proxy_routes::PACE,
+    )))
 }
 
 /// Stops the rotation started at start, if any. One cancelled before it
@@ -518,6 +592,7 @@ mod tests {
                 toolchains: parent.path().join("toolchains"),
                 build_cache: parent.path().join("cache"),
             },
+            proxy: None,
         };
         (parent, config)
     }
@@ -534,6 +609,7 @@ mod tests {
                 audit_retention: AuditRetention::default(),
                 key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
                 layout: deploy::Layout::installed(Path::new("/var/lib/rakitra")),
+                proxy: None,
             }
         );
         assert_eq!(config.audit_retention.days(), 365);
@@ -583,6 +659,69 @@ mod tests {
     fn socket_dir_must_be_absolute_and_clean() {
         for value in ["relative", "/run/../etc", "/", ""] {
             let error = parse(args(&[&format!("--socket-dir={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_proxy_uid_turns_the_route_table_on_at_the_installed_socket() {
+        let installed = parse(args(&["--proxy-uid", "997"])).unwrap();
+        let moved = parse(args(&[
+            "--proxy-uid=1",
+            "--proxy-socket",
+            "/srv/proxy//proxy.sock",
+        ]))
+        .unwrap();
+        let highest = parse(args(&["--proxy-uid=4294967294"])).unwrap();
+
+        assert_eq!(
+            installed.proxy,
+            Some(proxy_routes::ProxyLink {
+                socket: PathBuf::from("/run/rakitra/proxy/proxy.sock"),
+                uid: 997,
+            })
+        );
+        assert_eq!(
+            moved.proxy,
+            Some(proxy_routes::ProxyLink {
+                socket: PathBuf::from("/srv/proxy/proxy.sock"),
+                uid: 1,
+            })
+        );
+        assert_eq!(highest.proxy.map(|link| link.uid), Some(4_294_967_294));
+    }
+
+    #[test]
+    fn a_proxy_socket_alone_sends_no_table() {
+        let config = parse(args(&["--proxy-socket", "/srv/proxy.sock"])).unwrap();
+
+        assert_eq!(config.proxy, None);
+    }
+
+    #[test]
+    fn a_proxy_uid_of_root_or_out_of_range_is_refused() {
+        for value in ["0", "-1", "4294967295", "", "rakitra-proxy", "1.5", "+997 "] {
+            let error = parse(args(&[&format!("--proxy-uid={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_proxy_socket_must_be_absolute_and_clean() {
+        for value in ["proxy.sock", "/run/../proxy.sock", "./proxy.sock", "/", ""] {
+            let error = parse(args(&[
+                "--proxy-uid=997",
+                &format!("--proxy-socket={value}"),
+            ]))
+            .unwrap_err();
             assert_eq!(
                 error.kind(),
                 clap::error::ErrorKind::ValueValidation,
@@ -756,6 +895,60 @@ mod tests {
             .close()
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_until_sends_the_route_table_to_the_proxy_it_is_given() {
+        use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse, proxy_limits};
+        use rakitra_ipc::{Envelope, receive, send};
+
+        let (parent, mut config) = fixture();
+        let socket = parent.path().join("proxy.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        config.proxy = Some(proxy_routes::ProxyLink {
+            socket,
+            uid: own_uid(),
+        });
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(
+                    &config,
+                    own_uid(),
+                    nothing(),
+                    Box::pin(async {
+                        let _ = stopped.await;
+                    }),
+                )
+                .await
+            }
+        });
+
+        let (mut stream, _) = tokio::time::timeout(PATIENCE, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let request: Envelope<ProxyRequest> = receive(&mut stream, proxy_limits()).await.unwrap();
+        let ProxyRequest::ApplyRoutes(table) = request.body().clone() else {
+            panic!("rakitrad sends tables");
+        };
+        let applied = ProxyResponse::Applied {
+            revision: table.revision(),
+            changed: true,
+        };
+        send(
+            &mut stream,
+            &Envelope::new(request.id(), applied),
+            proxy_limits(),
+        )
+        .await
+        .unwrap();
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+
+        assert_eq!(table.revision(), 1);
+        assert_eq!(table.routes(), []);
     }
 
     #[tokio::test]

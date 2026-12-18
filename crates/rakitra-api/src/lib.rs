@@ -508,6 +508,8 @@ pub enum ErrorCode {
     InUse,
     /// An app, this one or another, already has the domain (409).
     DomainTaken,
+    /// The server already holds as many domains as it may (409).
+    DomainLimitReached,
     /// The app already has as many env vars as it may (409).
     TooManyEnvVars,
     /// The app's env vars would take more than 1 MiB (409).
@@ -569,7 +571,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -587,6 +589,7 @@ impl ErrorCode {
         Self::NameTaken,
         Self::InUse,
         Self::DomainTaken,
+        Self::DomainLimitReached,
         Self::TooManyEnvVars,
         Self::EnvTooLarge,
         Self::DeployQueueFull,
@@ -628,6 +631,7 @@ impl ErrorCode {
             | Self::NameTaken
             | Self::InUse
             | Self::DomainTaken
+            | Self::DomainLimitReached
             | Self::TooManyEnvVars
             | Self::EnvTooLarge
             | Self::DeployQueueFull
@@ -675,6 +679,7 @@ impl ErrorCode {
             Self::NameTaken => "name_taken",
             Self::InUse => "in_use",
             Self::DomainTaken => "domain_taken",
+            Self::DomainLimitReached => "domain_limit_reached",
             Self::TooManyEnvVars => "too_many_env_vars",
             Self::EnvTooLarge => "env_too_large",
             Self::DeployQueueFull => "deploy_queue_full",
@@ -724,6 +729,7 @@ impl ErrorCode {
             Self::NameTaken => "that name is taken",
             Self::InUse => "something still belongs to it; delete that first",
             Self::DomainTaken => "an app already has that domain",
+            Self::DomainLimitReached => "a server holds at most 2000 domains; remove one first",
             Self::TooManyEnvVars => "an app holds at most 256 env vars",
             Self::EnvTooLarge => {
                 "an app's env vars hold at most 1 MiB, counting each name, value and 2 bytes"
@@ -1530,7 +1536,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..22],
+            error_table()[..23],
             [
                 (
                     400,
@@ -1591,6 +1597,11 @@ mod tests {
                 (409, "domain_taken", "an app already has that domain"),
                 (
                     409,
+                    "domain_limit_reached",
+                    "a server holds at most 2000 domains; remove one first"
+                ),
+                (
+                    409,
                     "too_many_env_vars",
                     "an app holds at most 256 env vars"
                 ),
@@ -1621,7 +1632,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[22..],
+            error_table()[23..],
             [
                 (
                     413,

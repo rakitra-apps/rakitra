@@ -146,6 +146,8 @@ pub(crate) const DOMAIN_TAKEN: &str =
 
 pub(crate) const DELETE_DOMAIN: &str = "DELETE FROM domains WHERE id = ?1";
 
+pub(crate) const DOMAIN_COUNT: &str = "SELECT COUNT(*) FROM domains";
+
 pub(crate) const APP_HAS_ENV_VARS: &str =
     "SELECT EXISTS (SELECT 1 FROM env_vars WHERE app_id = ?1)";
 
@@ -623,6 +625,10 @@ pub(crate) const FREE_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
 pub(crate) const INSTANCES: &str =
     "SELECT port, app_id, release_id, role, created_at FROM instances ORDER BY port";
 
+pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, d.created_at, i.port FROM domains d \
+     LEFT JOIN instances i ON i.app_id = d.app_id AND i.role = 'live' \
+     ORDER BY d.host, d.wildcard";
+
 pub(crate) const APP_INSTANCE: &str = "SELECT port, app_id, release_id, role, created_at \
      FROM instances WHERE app_id = ?1 AND role = ?2";
 
@@ -707,6 +713,7 @@ pub(crate) const WRITES: &[&str] = &[
     DOMAIN,
     DOMAIN_TAKEN,
     DELETE_DOMAIN,
+    DOMAIN_COUNT,
     APP_HAS_ENV_VARS,
     ENV_VAR,
     APP_ENV_VARS_FULL,

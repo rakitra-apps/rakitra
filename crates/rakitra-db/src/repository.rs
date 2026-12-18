@@ -22,6 +22,11 @@ use crate::workload::{
 };
 use crate::{Database, DbError, sql};
 
+/// The most domains a server holds. Every domain is a route sent to
+/// `rakitra-proxy` in one frame of at most 1 MiB; 2,000 routes with the
+/// longest hosts still fit (ADR 0017, "Amandemen 5.1d-1").
+pub const MAX_DOMAINS: usize = 2000;
+
 /// Every row `sql` finds, read as the columns `R` and decoded.
 pub(crate) fn rows<R, T>(
     conn: &Connection,
@@ -567,7 +572,8 @@ impl Database {
     /// # Errors
     ///
     /// [`DbError::NotFound`] for an unknown app, [`DbError::Duplicate`]
-    /// when any app already has the domain, and the errors of writing.
+    /// when any app already has the domain, [`DbError::Full`] when the
+    /// server already holds [`MAX_DOMAINS`], and the errors of writing.
     pub async fn add_domain(
         &self,
         actor: &Actor,
@@ -590,6 +596,14 @@ impl Database {
                 let wildcard = domain.host.is_wildcard();
                 let taken = DbError::Duplicate { what: "domain" };
                 refuse_if(tx, sql::DOMAIN_TAKEN, params![hostname, wildcard], taken)?;
+                let count: i64 = tx.query_row(sql::DOMAIN_COUNT, [], |row| row.get(0))?;
+                if usize::try_from(count).map_or(true, |count| count >= MAX_DOMAINS) {
+                    return Err(DbError::Full {
+                        what: "server",
+                        of: "domains",
+                        max: MAX_DOMAINS,
+                    });
+                }
                 let id = domain.id.to_string();
                 let row = params![id, app, hostname, wildcard, now];
                 tx.execute(sql::INSERT_DOMAIN, row)?;

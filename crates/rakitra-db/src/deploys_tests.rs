@@ -1108,3 +1108,77 @@ async fn a_deleted_apps_ports_stay_reserved_until_its_cleanup() {
     let (_, _, freed) = starting(&f.db, f.other.id).await;
     assert_eq!(freed.port.get(), 20000);
 }
+
+#[tokio::test]
+async fn served_domains_name_the_live_port_of_their_app_by_host() {
+    let f = fixture().await;
+    let wildcard: rakitra_core::DomainHost = "*.shop.test".parse().unwrap();
+    let exact: rakitra_core::DomainHost = "shop.test".parse().unwrap();
+    let other: rakitra_core::DomainHost = "api.test".parse().unwrap();
+    for (app, host) in [
+        (f.app.id, &wildcard),
+        (f.app.id, &exact),
+        (f.other.id, &other),
+    ] {
+        f.db.add_domain(&owner(), app, host).await.unwrap();
+    }
+    assert!(
+        f.db.served_domains()
+            .await
+            .unwrap()
+            .iter()
+            .all(|served| served.live.is_none()),
+        "no app has a live instance yet"
+    );
+    live_release(&f.db, f.app.id).await;
+    // A starting instance is not live, so it is not served.
+    starting(&f.db, f.other.id).await;
+    let live = f.db.instances().await.unwrap();
+    let live = live
+        .iter()
+        .find(|instance| instance.app_id == f.app.id)
+        .unwrap();
+
+    let served = f.db.served_domains().await.unwrap();
+
+    let seen: Vec<_> = served
+        .iter()
+        .map(|served| {
+            (
+                served.domain.host.clone(),
+                served.domain.app_id,
+                served.live,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (other, f.other.id, None),
+            (exact, f.app.id, Some(live.port)),
+            (wildcard, f.app.id, Some(live.port)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn served_domains_report_a_live_port_changed_outside_rakitra() {
+    let f = fixture().await;
+    f.db.add_domain(&owner(), f.app.id, &"shop.test".parse().unwrap())
+        .await
+        .unwrap();
+    live_release(&f.db, f.app.id).await;
+    tamper(&f.db, "UPDATE domains SET host = 'Shop.test'".to_owned()).await;
+
+    let error = f.db.served_domains().await.unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            DbError::Corrupt {
+                what: "domain host"
+            }
+        ),
+        "{error:?}"
+    );
+}
