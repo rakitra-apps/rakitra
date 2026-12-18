@@ -709,12 +709,13 @@ fn read_head(reading: &mut impl BufRead) -> io::Result<Option<String>> {
 fn visit(visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
     let mut tally = Tally::default();
     let connect = || {
-        let stream = TcpStream::connect(visitors)?;
-        let reading = stream
-            .set_read_timeout(Some(patience))
-            .and(stream.set_write_timeout(Some(patience)))
-            .and(stream.try_clone())?;
-        Ok((BufReader::new(reading), stream))
+        TcpStream::connect(visitors).and_then(|stream| {
+            stream
+                .set_read_timeout(Some(patience))
+                .and(stream.set_write_timeout(Some(patience)))
+                .and(stream.try_clone())
+                .map(|reading| (BufReader::new(reading), stream))
+        })
     };
     let ((mut socket_in, mut socket_out), (mut http_in, mut http_out)) = connect()
         .and_then(|socket| connect().map(|http| (socket, http)))
