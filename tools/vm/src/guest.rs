@@ -592,6 +592,15 @@ impl<'r> Vm<'r> {
     ///
     /// [`VmError`] when the copy or the `chmod` fails.
     pub fn upload(&mut self, local: &Path, remote: &str) -> Result<(), VmError> {
+        self.put(local, remote, "0755")
+    }
+
+    /// Copies the local file `local` to `remote` in the VM, with `mode`.
+    ///
+    /// # Errors
+    ///
+    /// [`VmError`] when the copy or the `chmod` fails.
+    pub fn put(&mut self, local: &Path, remote: &str, mode: &str) -> Result<(), VmError> {
         let target = format!("of={remote}");
         let output = self.exec(&["dd", &target, "bs=65536"], Some(local))?;
         if !output.success() {
@@ -601,8 +610,14 @@ impl<'r> Vm<'r> {
                 stderr: output.stderr_text().trim().to_owned(),
             });
         }
-        self.check(&["chmod", "0755", remote])?;
+        self.check(&["chmod", mode, remote])?;
         Ok(())
+    }
+
+    /// Waits as long as between two login attempts while booting, before a
+    /// scenario tries again.
+    pub fn pause(&mut self) {
+        self.runner.pause(self.timeouts.retry);
     }
 
     /// Powers the VM off, and kills QEMU if it does not exit in time.

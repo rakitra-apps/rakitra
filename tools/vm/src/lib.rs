@@ -3,8 +3,10 @@
 //!
 //! - `rakitra-vm list`: the pinned images.
 //! - `rakitra-vm fetch [IMAGE]...`: downloads and verifies images.
-//! - `rakitra-vm smoke IMAGE --rakitrad PATH --helper PATH`: boots the
-//!   image (1 vCPU, 512 MiB by default) and runs the `smoke` scenario.
+//! - `rakitra-vm smoke IMAGE --rakitrad PATH --helper PATH --proxy PATH
+//!   --cli PATH --app PATH`: boots the image (1 vCPU, 512 MiB by default)
+//!   and runs the `smoke` scenario, then on systemd images the `deploy`
+//!   scenario.
 //!
 //! Everything goes under the work directory (`target/vm` by default):
 //! `images/` (the verified images), `runs/` (one private directory per
@@ -16,6 +18,8 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+pub mod app;
+pub mod deploy;
 pub mod exec;
 pub mod guest;
 pub mod image;
@@ -36,6 +40,7 @@ use clap::builder::PossibleValuesParser;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use thiserror::Error;
 
+use deploy::DeployError;
 use exec::{Runner, System};
 use guest::{Accel, Boot, Spec, Timeouts, Vm, VmError};
 use image::{IMAGES, Image, ImageError};
@@ -84,9 +89,12 @@ pub enum Error {
     /// The VM cannot be booted or shut down.
     #[error(transparent)]
     Vm(#[from] VmError),
-    /// The scenario failed.
+    /// The `smoke` scenario failed.
     #[error(transparent)]
     Smoke(#[from] SmokeError),
+    /// The `deploy` scenario failed.
+    #[error(transparent)]
+    Deploy(#[from] DeployError),
 }
 
 /// What `smoke` was asked to do.
@@ -100,6 +108,12 @@ pub struct SmokeRequest {
     pub rakitrad: PathBuf,
     /// The `rakitra-helper` build.
     pub helper: PathBuf,
+    /// The `rakitra-proxy` build.
+    pub proxy: PathBuf,
+    /// The CLI build, `rakitra`.
+    pub cli: PathBuf,
+    /// The test app build, `rakitra-vm-app`.
+    pub app: PathBuf,
     /// The VM's size and acceleration.
     pub spec: Spec,
     /// The KVM device to check, unless emulating.
@@ -140,10 +154,13 @@ fn command() -> Command {
         )
         .subcommand(
             Command::new("smoke")
-                .about("Boots an image and runs the smoke scenario in it")
+                .about("Boots an image and runs the smoke scenario in it, then deploy on systemd")
                 .arg(image().required(true).help("the image to boot"))
                 .arg(file("rakitrad", "the rakitrad release build"))
                 .arg(file("helper", "the rakitra-helper release build"))
+                .arg(file("proxy", "the rakitra-proxy release build"))
+                .arg(file("cli", "the rakitra (CLI) release build"))
+                .arg(file("app", "the rakitra-vm-app release build"))
                 .arg(work_dir)
                 .arg(
                     Arg::new("tcg")
@@ -278,6 +295,9 @@ fn smoke_request(sub: &ArgMatches) -> Option<SmokeRequest> {
         work_dir: work_dir(sub),
         rakitrad: path("rakitrad"),
         helper: path("helper"),
+        proxy: path("proxy"),
+        cli: path("cli"),
+        app: path("app"),
         spec: Spec {
             cpus: sub.get_one::<u8>("cpus").copied().unwrap_or(1),
             memory_mib: sub.get_one::<u32>("memory-mib").copied().unwrap_or(512),
@@ -353,7 +373,13 @@ pub fn smoke(
     request: &SmokeRequest,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    for path in [&request.rakitrad, &request.helper] {
+    for path in [
+        &request.rakitrad,
+        &request.helper,
+        &request.proxy,
+        &request.cli,
+        &request.app,
+    ] {
         if !path.is_file() {
             return Err(Error::Binary { path: path.clone() });
         }
@@ -401,8 +427,24 @@ pub fn smoke(
     for line in report {
         let _ = writeln!(out, "{name}: {line}");
     }
-    vm.shutdown()?;
     let _ = writeln!(out, "{name}: smoke passed");
+    if request.image.init == image::Init::Systemd {
+        let binaries = deploy::Binaries {
+            proxy: &request.proxy,
+            cli: &request.cli,
+            app: &request.app,
+        };
+        for line in deploy::run(&mut vm, binaries)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: deploy passed");
+    } else {
+        let _ = writeln!(
+            out,
+            "{name}: deploy skipped: the native runtime is not available for OpenRC yet (M9)"
+        );
+    }
+    vm.shutdown()?;
     Ok(())
 }
 
@@ -457,6 +499,12 @@ mod tests {
             bin.to_str().unwrap(),
             "--helper",
             bin.to_str().unwrap(),
+            "--proxy",
+            bin.to_str().unwrap(),
+            "--cli",
+            bin.to_str().unwrap(),
+            "--app",
+            bin.to_str().unwrap(),
             "--work-dir",
             dir.path().to_str().unwrap(),
             "--tcg",
@@ -503,6 +551,12 @@ mod tests {
                 "/a",
                 "--helper",
                 "/b",
+                "--proxy",
+                "/b",
+                "--cli",
+                "/b",
+                "--app",
+                "/b",
                 "--cpus",
                 "0"
             ])
@@ -516,6 +570,12 @@ mod tests {
                 "--rakitrad",
                 "/a",
                 "--helper",
+                "/b",
+                "--proxy",
+                "/b",
+                "--cli",
+                "/b",
+                "--app",
                 "/b",
                 "--memory-mib",
                 "255"
@@ -536,6 +596,12 @@ mod tests {
             "--rakitrad",
             "/nonexistent/rakitrad",
             "--helper",
+            "/nonexistent/helper",
+            "--proxy",
+            "/nonexistent/helper",
+            "--cli",
+            "/nonexistent/helper",
+            "--app",
             "/nonexistent/helper",
             "--work-dir",
             work.to_str().unwrap(),
@@ -559,6 +625,12 @@ mod tests {
             "--rakitrad",
             bin.to_str().unwrap(),
             "--helper",
+            bin.to_str().unwrap(),
+            "--proxy",
+            bin.to_str().unwrap(),
+            "--cli",
+            bin.to_str().unwrap(),
+            "--app",
             bin.to_str().unwrap(),
             "--work-dir",
             dir.path().to_str().unwrap(),
@@ -650,6 +722,12 @@ mod tests {
                 "/r",
                 "--helper",
                 "/h",
+                "--proxy",
+                "/p",
+                "--cli",
+                "/c",
+                "--app",
+                "/a",
                 "--work-dir",
                 "/w",
                 "--tcg",
@@ -668,6 +746,9 @@ mod tests {
                 work_dir: "/w".into(),
                 rakitrad: "/r".into(),
                 helper: "/h".into(),
+                proxy: "/p".into(),
+                cli: "/c".into(),
+                app: "/a".into(),
                 spec: Spec {
                     cpus: 2,
                     memory_mib: 1024,
@@ -684,6 +765,12 @@ mod tests {
                 "--rakitrad",
                 "/r",
                 "--helper",
+                "/h",
+                "--proxy",
+                "/h",
+                "--cli",
+                "/h",
+                "--app",
                 "/h",
             ])
             .unwrap();
@@ -711,6 +798,7 @@ mod tests {
         image: &'static Image,
         mut ssh: impl FnMut(&str) -> Option<Output> + 'static,
     ) -> FakeRunner {
+        let mut deployed = false;
         FakeRunner::new(move |cmd: &Cmd| {
             let program = cmd
                 .program()
@@ -738,7 +826,16 @@ mod tests {
                     } else if let Some(binary) = line.strip_suffix("' '--version'") {
                         let name = binary.rsplit('/').next().unwrap();
                         ok(&format!("{name} {VERSION}\n"))
+                    } else if line.starts_with("'id' ") {
+                        ok("990\n")
+                    } else if line.ends_with("'get' '127.0.0.1:8080' 'web.test'") {
+                        ok(if deployed {
+                            "200\nhello from the deployed app\n"
+                        } else {
+                            "404\n"
+                        })
                     } else {
+                        deployed |= line.contains("'deploy' 'web'");
                         ok("")
                     }
                 }
@@ -765,7 +862,10 @@ mod tests {
             image,
             work_dir: dir.path().to_owned(),
             rakitrad: bin.clone(),
-            helper: bin,
+            helper: bin.clone(),
+            proxy: bin.clone(),
+            cli: bin.clone(),
+            app: bin,
             spec: Spec {
                 accel: Accel::Tcg,
                 ..Spec::default()
@@ -794,7 +894,13 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.ends_with("debian-12: fact: nft installed\ndebian-12: smoke passed\n"),
+            out.contains("debian-12: fact: nft installed\ndebian-12: smoke passed\n"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with(
+                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: deploy passed\n"
+            ),
             "{out}"
         );
         assert!(s.dir.path().join("logs/debian-12/session.log").exists());
@@ -848,6 +954,41 @@ mod tests {
         let mut out = Vec::new();
         let error = smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap_err();
         assert!(matches!(error, Error::Vm(VmError::Shutdown)));
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.ends_with(
+                "alpine-3.25: smoke passed\nalpine-3.25: deploy skipped: the native runtime is not available for OpenRC yet (M9)\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            !runner.calls.iter().any(|cmd| cmd
+                .argv()
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("systemd-run"))),
+            "deploy does not run on OpenRC"
+        );
+    }
+
+    #[test]
+    fn smoke_reports_a_deploy_failure() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        let mut runner = healthy(image, |line| {
+            (line == "'groupadd' '--system' 'rakitra'").then(|| failed(9, "exists"))
+        });
+        let mut out = Vec::new();
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Deploy(DeployError::Vm(VmError::Remote { code: Some(9), .. }))
+        ));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.ends_with("debian-12: smoke passed\n"), "{out}");
+        assert!(
+            runner.process.borrow().dropped,
+            "QEMU does not outlive a failed run"
+        );
     }
 
     #[test]
