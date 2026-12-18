@@ -612,7 +612,7 @@ fn visitor_address(log: &str) -> Result<SocketAddr, Fault> {
 /// a full table pushed on `socket`: [`PROXY_VISITORS`] visitors at once,
 /// each with a WebSocket open while it sends its requests.
 fn forwarding(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
-    let port = fake_app()?;
+    let port = fake_app().map_err(Fault::io("starting the fake app"))?;
     let mut stream = UnixStream::connect(socket)
         .map_err(Fault::io(format!("connecting to {}", socket.display())))?;
     stream
@@ -645,43 +645,49 @@ fn forwarding(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result
 /// Starts a fake app on a free port of the app range: it answers every
 /// request with [`APP_BODY`] bytes, and a WebSocket handshake with a
 /// switch, after which it echoes. It serves until the measurement ends.
-fn fake_app() -> Result<u16, Fault> {
+fn fake_app() -> io::Result<u16> {
     let start = u16::try_from(std::process::id() % 10_000).unwrap_or_default();
-    let listener = (0..10_000_u16)
+    let (listener, port) = (0..10_000_u16)
         .map(|step| 20_000_u16.saturating_add(start.wrapping_add(step) % 10_000))
-        .find_map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok())
-        .ok_or_else(|| Fault::io("binding the fake app")(io::ErrorKind::AddrInUse.into()))?;
-    let port = listener
-        .local_addr()
-        .map_err(Fault::io("reading the fake app's port"))?
-        .port();
+        .find_map(|port| {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                .ok()
+                .map(|listener| (listener, port))
+        })
+        .ok_or(io::ErrorKind::AddrInUse)?;
     std::thread::spawn(move || {
         // Serves until the measurement ends; it is measured, not this.
         for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || {
-                let _ = app_connection(&stream);
-            });
+            std::thread::spawn(move || app_connection(&stream));
         }
     });
     Ok(port)
 }
 
-/// One of the fake app's connections, until the proxy closes it.
-fn app_connection(stream: &TcpStream) -> io::Result<()> {
+/// One of the fake app's connections, until the proxy closes it or an
+/// error ends it.
+fn app_connection(stream: &TcpStream) {
     let mut reading = BufReader::new(stream);
     let mut writing = stream;
-    let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {APP_BODY}\r\n\r\n");
-    let body = vec![b'a'; APP_BODY];
-    while let Some(head) = read_head(&mut reading)? {
+    let answer = app_answer();
+    while let Ok(Some(head)) = read_head(&mut reading) {
         if head.to_ascii_lowercase().contains("upgrade: websocket") {
-            writing.write_all(APP_SWITCH.as_bytes())?;
-            io::copy(&mut reading, &mut writing)?;
-            return Ok(());
+            let _ = writing
+                .write_all(APP_SWITCH.as_bytes())
+                .and_then(|()| io::copy(&mut reading, &mut writing));
+            return;
         }
-        writing.write_all(answer.as_bytes())?;
-        writing.write_all(&body)?;
+        // A failed write ends the connection at the next read.
+        let _ = writing.write_all(&answer);
     }
-    Ok(())
+}
+
+/// The fake app's answer to a plain request, head and body in one piece:
+/// written apart, the body would wait for the head's ack.
+fn app_answer() -> Vec<u8> {
+    let mut answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {APP_BODY}\r\n\r\n").into_bytes();
+    answer.resize(answer.len().saturating_add(APP_BODY), b'a');
+    answer
 }
 
 /// A head up to its blank line, or `None` when the stream ends first.
@@ -704,13 +710,15 @@ fn visit(visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
     let mut tally = Tally::default();
     let connect = || {
         let stream = TcpStream::connect(visitors)?;
-        stream.set_read_timeout(Some(patience))?;
-        stream.set_write_timeout(Some(patience))?;
-        Ok((BufReader::new(stream.try_clone()?), stream))
+        let reading = stream
+            .set_read_timeout(Some(patience))
+            .and(stream.set_write_timeout(Some(patience)))
+            .and(stream.try_clone())?;
+        Ok((BufReader::new(reading), stream))
     };
-    let (mut socket_in, mut socket_out) =
-        connect().map_err(Fault::io("connecting to the proxy"))?;
-    let (mut http_in, mut http_out) = connect().map_err(Fault::io("connecting to the proxy"))?;
+    let ((mut socket_in, mut socket_out), (mut http_in, mut http_out)) = connect()
+        .and_then(|socket| connect().map(|http| (socket, http)))
+        .map_err(Fault::io("connecting to the proxy"))?;
     let handshake = format!(
         "GET /socket HTTP/1.1\r\nHost: {APP_HOST}\r\nConnection: Upgrade\r\n\
          Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
@@ -1139,5 +1147,203 @@ mod tests {
 
         assert_eq!((routes(&exact), exact.len()), (1, one.len()));
         assert_eq!(routes(&short), 0);
+    }
+
+    const PATIENCE: Duration = Duration::from_secs(2);
+
+    /// How a fake app behind a visitor misbehaves.
+    #[derive(Clone, Copy)]
+    enum Script {
+        /// Answers every request with an empty 200, a handshake too.
+        NotSwitched,
+        /// Switches, but cuts a plain answer's body short.
+        CutShort,
+        /// Switches, then sends back other bytes than it got.
+        Altered,
+        /// Switches, then hangs up.
+        HangUp,
+        /// Never answers.
+        Silent,
+    }
+
+    /// A fake app at the returned address that follows `script`.
+    fn serve(script: Script) -> SocketAddr {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || scripted(&stream, script));
+            }
+        });
+        address
+    }
+
+    /// Follows `script` on one connection; errors only end it.
+    fn scripted(stream: &TcpStream, script: Script) {
+        let mut reading = BufReader::new(stream);
+        let mut writing = stream;
+        while let Ok(Some(head)) = read_head(&mut reading) {
+            let websocket = head.contains("Upgrade: websocket");
+            match script {
+                Script::NotSwitched => {
+                    let _ = writing.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                }
+                Script::CutShort if !websocket => {
+                    let _ = writing.write_all(b"HTTP/1.1 200 OK\r\n\r\nshort");
+                    return;
+                }
+                Script::Altered if websocket => {
+                    let _ = writing.write_all(APP_SWITCH.as_bytes());
+                    let mut buffer = [0; 1024];
+                    while let Ok(read @ 1..) = reading.read(&mut buffer) {
+                        let _ = writing.write_all(&vec![b'x'; read]);
+                    }
+                    return;
+                }
+                Script::HangUp if websocket => {
+                    let _ = writing.write_all(APP_SWITCH.as_bytes());
+                    return;
+                }
+                Script::Silent => {
+                    let _ = reading.read_to_end(&mut Vec::new());
+                    return;
+                }
+                _ if websocket => {
+                    let _ = writing
+                        .write_all(APP_SWITCH.as_bytes())
+                        .and_then(|()| io::copy(&mut reading, &mut writing));
+                    return;
+                }
+                _ => {
+                    let _ = writing.write_all(&app_answer());
+                }
+            }
+        }
+    }
+
+    fn wrong_answer(result: Result<Tally, Fault>) -> String {
+        match result {
+            Err(Fault::WrongAnswer {
+                who: "proxy",
+                detail,
+            }) => detail,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn failed_io(result: Result<Tally, Fault>) -> String {
+        match result {
+            Err(Fault::Io { action, .. }) => action,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_visit_through_a_working_app_counts_every_request_and_message() {
+        let port = fake_app().unwrap();
+        let tally = visit(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), PATIENCE).unwrap();
+        assert_eq!(
+            (tally.forwarded, tally.tunneled),
+            (u64::from(PROXY_VISITS), u64::from(PROXY_MESSAGES))
+        );
+    }
+
+    #[test]
+    fn a_visit_with_nothing_listening_fails_to_connect() {
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .unwrap();
+        assert_eq!(
+            failed_io(visit(closed, PATIENCE)),
+            "connecting to the proxy"
+        );
+    }
+
+    #[test]
+    fn a_websocket_that_is_not_switched_is_a_wrong_answer() {
+        let detail = wrong_answer(visit(serve(Script::NotSwitched), PATIENCE));
+        assert!(
+            detail.starts_with("expected 101, got Some(\"HTTP/1.1 200"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn an_answer_cut_short_fails_to_read() {
+        assert_eq!(
+            failed_io(visit(serve(Script::CutShort), PATIENCE)),
+            "reading an answer through the proxy"
+        );
+    }
+
+    #[test]
+    fn a_websocket_message_that_comes_back_changed_is_a_wrong_answer() {
+        assert_eq!(
+            wrong_answer(visit(serve(Script::Altered), PATIENCE)),
+            "a WebSocket message came back changed"
+        );
+    }
+
+    #[test]
+    fn a_websocket_that_hangs_up_fails_to_echo() {
+        assert_eq!(
+            failed_io(visit(serve(Script::HangUp), PATIENCE)),
+            "echoing through a WebSocket"
+        );
+    }
+
+    #[test]
+    fn a_silent_app_fails_to_answer_in_time() {
+        assert_eq!(
+            failed_io(visit(serve(Script::Silent), Duration::from_millis(50))),
+            "reading an answer through the proxy"
+        );
+    }
+
+    #[test]
+    fn the_visitors_address_comes_from_the_proxys_log() {
+        let log = format!("x\nINFO {PROXY_SERVING} address=127.0.0.1:8080\n");
+        assert_eq!(
+            visitor_address(&log).unwrap(),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 8080))
+        );
+        for log in [
+            String::new(),
+            format!("INFO {PROXY_SERVING} address=nowhere\n"),
+            "INFO elsewhere address=127.0.0.1:8080\n".to_owned(),
+        ] {
+            match visitor_address(&log) {
+                Err(Fault::WrongAnswer {
+                    who: "proxy",
+                    detail,
+                }) => {
+                    assert!(detail.ends_with(&log), "{detail}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn forwarding_needs_the_proxy_to_apply_the_table() {
+        let dir = private_parent().unwrap();
+        let visitors = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+        let missing = dir.path().join("missing.sock");
+        assert_eq!(
+            failed_io(forwarding(&missing, visitors, PATIENCE)),
+            format!("connecting to {}", missing.display())
+        );
+
+        // A proxy that answers with a frame longer than any it may send.
+        let socket = dir.path().join("proxy.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(&[0xff; 4]);
+                let _ = stream.read_to_end(&mut Vec::new());
+            }
+        });
+        let detail = wrong_answer(forwarding(&socket, visitors, PATIENCE));
+        assert!(detail.starts_with("Err(Ipc("), "{detail}");
     }
 }
