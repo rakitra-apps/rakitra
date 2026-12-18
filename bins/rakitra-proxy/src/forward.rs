@@ -1,10 +1,12 @@
 //! Forwarding a visitor's request to the app it is routed to (ADR 0017,
 //! "Penerusan").
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use http_body_util::Full;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -12,7 +14,8 @@ use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::PathAndQuery;
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use rakitra_ipc::proxy::{Route, Upstream};
-use tracing::warn;
+use tokio::time::Instant;
+use tracing::{debug, warn};
 
 use crate::conn::{Limits, Working};
 use crate::route::request_host;
@@ -45,6 +48,7 @@ const FORWARDED: [HeaderName; 5] = [
 pub(crate) struct Forwarder {
     routes: Arc<Routes>,
     pool: Pool,
+    warnings: Warnings,
 }
 
 impl Forwarder {
@@ -52,6 +56,7 @@ impl Forwarder {
         Self {
             routes,
             pool: Pool::new(limits.connect, limits.response),
+            warnings: Warnings::default(),
         }
     }
 
@@ -68,7 +73,7 @@ impl Forwarder {
         peer: IpAddr,
         working: Working,
     ) -> Response<Reply> {
-        match self.forward(request, peer).await {
+        match self.forward(request, peer, &working).await {
             Ok((response, lease)) => {
                 let (parts, body) = response.into_parts();
                 let mut response =
@@ -84,6 +89,7 @@ impl Forwarder {
         &self,
         request: Request<Incoming>,
         peer: IpAddr,
+        working: &Working,
     ) -> Result<(Response<Incoming>, Lease), StatusCode> {
         let host = host_of(&request)?;
         let router = self
@@ -106,15 +112,51 @@ impl Forwarder {
         let Upstream::Loopback(port) = found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let outgoing = outgoing(request, found.route, &host, peer)?;
         self.pool
-            .send(port.get(), outgoing)
+            .send(port.get(), outgoing, working)
             .await
             .map_err(|failure| {
-                warn!(app = %found.route.app_id, port = port.get(), error = %failure, "the app did not answer");
-                match failure {
+                let port = port.get();
+                let status = match failure {
+                    Failure::Visitor(_) => {
+                        debug!(app = %found.route.app_id, port, error = %failure, "a visitor broke off a request");
+                        return StatusCode::BAD_REQUEST;
+                    }
                     Failure::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
                     Failure::Connect(_) | Failure::Exchange(_) => StatusCode::BAD_GATEWAY,
+                };
+                if self.warnings.allow(port) {
+                    warn!(app = %found.route.app_id, port, error = %failure, "the app did not answer");
+                } else {
+                    debug!(app = %found.route.app_id, port, error = %failure, "the app did not answer");
                 }
+                status
             })
+    }
+}
+
+/// How often an app's failures may be logged as warnings; the others go
+/// to the debug log, so visitors cannot flood the journal.
+const WARNING_EVERY: Duration = Duration::from_secs(10);
+
+/// The ports whose failure was last warned about, and when.
+#[derive(Debug, Default)]
+struct Warnings {
+    last: Mutex<HashMap<u16, Instant>>,
+}
+
+impl Warnings {
+    /// Whether a failure of the app on `port` may be warned about now.
+    fn allow(&self, port: u16) -> bool {
+        // A panic aborts the release build, so the lock is never poisoned
+        // there; in tests the map inside is still whole.
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only ports warned about within the window are kept.
+        last.retain(|_, at| at.elapsed() < WARNING_EVERY);
+        if last.contains_key(&port) {
+            return false;
+        }
+        last.insert(port, Instant::now());
+        true
     }
 }
 
@@ -731,6 +773,73 @@ pub(crate) mod tests {
         assert!(
             text.contains("app=01890a5d-ac96-774b-bcce-b302099a0000"),
             "{text}"
+        );
+        proxy.stop().await;
+    }
+
+    /// The log lines about failed apps at `level`.
+    fn failures_at(text: &str, level: &str) -> usize {
+        text.lines()
+            .filter(|line| line.contains(level) && line.contains("the app did not answer"))
+            .count()
+    }
+
+    #[tokio::test]
+    async fn an_apps_repeated_failures_are_warned_about_once() {
+        let log = rakitra_testkit::log::capture();
+        let (port, other) = (closed_port().await, closed_port().await);
+        let proxy = proxy(&[
+            ("example.com", "/", false, &[port]),
+            ("other.example.com", "/", false, &[other]),
+        ])
+        .await;
+
+        for _ in 0..3 {
+            assert_eq!(proxy.get("example.com", "/").await.status, 502);
+        }
+        assert_eq!(proxy.get("other.example.com", "/").await.status, 502);
+
+        assert_eq!(failures_at(&log.text(), "WARN"), 2, "{}", log.text());
+        assert_eq!(failures_at(&log.text(), "DEBUG"), 2, "{}", log.text());
+        proxy.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_may_be_warned_about_again_after_ten_seconds() {
+        let warnings = Warnings::default();
+        assert!(warnings.allow(20_000));
+        assert!(warnings.allow(20_001));
+
+        tokio::time::advance(WARNING_EVERY.checked_sub(Duration::from_millis(1)).unwrap()).await;
+        assert!(!warnings.allow(20_000));
+        tokio::time::advance(Duration::from_millis(1)).await;
+
+        assert!(warnings.allow(20_000));
+        // Ports out of the window are forgotten.
+        assert_eq!(warnings.last.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_request_body_the_visitor_breaks_off_gets_400_and_no_warning() {
+        let log = rakitra_testkit::log::capture();
+        let app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+        let mut stream = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
+
+        stream
+            .get_mut()
+            .write_all(b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nabc")
+            .await
+            .unwrap();
+        stream.get_mut().shutdown().await.unwrap();
+        let answer = read_answer(&mut stream).await;
+
+        assert_eq!(answer.status, 400);
+        assert_eq!(failures_at(&log.text(), "WARN"), 0, "{}", log.text());
+        assert!(
+            log.text().contains("a visitor broke off a request"),
+            "{}",
+            log.text()
         );
         proxy.stop().await;
     }
