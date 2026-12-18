@@ -13,9 +13,13 @@ mod support {
     /// A budget no debug build of the fixture can exceed.
     pub(crate) const ROOMY: &str = "1000000";
 
-    /// The fixture starts in milliseconds; a short patience makes a broken
-    /// readiness check fail fast instead of hanging the test.
-    pub(crate) const PATIENCE_MS: &str = "3000";
+    /// How long the tool waits for the fixture to be ready, and for each
+    /// exchange of the load. The fixture starts in milliseconds, but under
+    /// `just check` coverage instruments it while every other test runs:
+    /// 3 seconds was too short for rakitrad to start and for the proxy to
+    /// apply 1 MiB route tables. Still bounded, so a hang fails; the tests
+    /// of a fixture that is never ready set their own short patience.
+    pub(crate) const PATIENCE_MS: &str = "30000";
 
     /// What one run printed and how it exited.
     pub(crate) struct Run {
