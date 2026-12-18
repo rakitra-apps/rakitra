@@ -316,7 +316,8 @@ impl Pool {
             .await
             .map_err(Failure::Exchange)?;
         tokio::spawn(async move {
-            if let Err(error) = connection.await {
+            // A WebSocket takes the connection over once the app switches.
+            if let Err(error) = connection.with_upgrades().await {
                 debug!(%error, "an upstream connection ended with an error");
             }
         });

@@ -131,6 +131,7 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 | Menunggu header jawaban upstream | 60 detik |
 | WebSocket tanpa trafik ke dua arah | 1 jam |
 | Koneksi client bersamaan | 1.024; koneksi berikutnya menunggu di backlog |
+| WebSocket bersamaan | 512, di dalam 1.024 di atas; upgrade berikutnya dijawab `503` ([amandemen 5.1c-2](#amandemen-51c-2)) |
 | Koneksi idle per upstream | 8, dibuang setelah 30 detik |
 
 ### Proses
@@ -170,3 +171,11 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
   - Penerusan, diuji dengan upstream palsu di loopback: header hop-by-hop dan `X-Forwarded-*` palsu dibuang, WebSocket, `h2c` tidak di-upgrade, upstream mati (502), lambat (504), dan route kosong (503).
   - `just budget` mengukur RSS `rakitra-proxy` setelah menerima table dan meneruskan request (≤ 15 MB).
   - `just system` di VM (5.1d): deploy app, tambah domain, lalu request lewat proxy sampai ke app.
+
+## Amandemen 5.1c-2
+
+Keputusan owner (2026-12-18), setelah review menemukan bahwa WebSocket yang diam bisa memakai seluruh 1.024 slot koneksi selama satu jam dan membuat request biasa menunggu di backlog:
+
+- Paling banyak 512 WebSocket terbuka bersamaan. Slot dipegang sejak upgrade diminta sampai tunnel selesai, dan dilepas segera bila app tidak menjawab `101`.
+- Request upgrade saat batas penuh dijawab `503` tanpa menghubungi app. Request biasa tetap dilayani, jadi paling sedikit 512 slot koneksi selalu tersisa untuknya.
+- Proxy menulis peringatan paling banyak sekali per menit saat batas ini tercapai; penolakan lainnya masuk log debug.

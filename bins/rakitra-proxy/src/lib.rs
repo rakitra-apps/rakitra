@@ -31,6 +31,7 @@ mod socket;
 mod state;
 mod table;
 mod upstream;
+mod websocket;
 
 use conn::Limits;
 use forward::Forwarder;

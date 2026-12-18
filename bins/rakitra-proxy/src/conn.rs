@@ -7,6 +7,10 @@
 //! connection is reading a head, busy with a request, waiting for the
 //! app's response head, or idle. Each phase but waiting has a deadline;
 //! the pool times the wait for the app.
+//!
+//! A connection whose request switched to WebSocket ends its HTTP part
+//! and becomes a tunnel, which closes once no byte passed either way for
+//! the tunnel time.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -58,8 +62,13 @@ pub(crate) struct Limits {
     /// How long a request in progress may go without a byte read from or
     /// written to the visitor, outside the wait for the response head.
     pub(crate) stall: Duration,
+    /// How long a WebSocket may go without a byte passing either way.
+    pub(crate) tunnel: Duration,
     /// How many visitors' connections may be open at once.
     pub(crate) connections: usize,
+    /// How many of those connections may be tunnels at once, so plain
+    /// requests always keep the rest.
+    pub(crate) tunnels: usize,
     /// How long open connections may still run once shutdown starts.
     pub(crate) drain: Duration,
 }
@@ -72,7 +81,9 @@ impl Limits {
         connect: Duration::from_secs(5),
         response: Duration::from_secs(60),
         stall: Duration::from_secs(60),
+        tunnel: Duration::from_secs(3600),
         connections: 1024,
+        tunnels: 512,
         drain: Duration::from_secs(10),
     };
 }
@@ -106,6 +117,9 @@ pub(crate) struct Clock {
     /// When a byte last passed: a busy connection's deadline follows it
     /// without waking the task that watches the phase.
     progress: Arc<Mutex<Instant>>,
+    /// The tunnel of a request that switched to WebSocket, which runs once
+    /// the connection hands itself over.
+    tunnels: Arc<Mutex<JoinSet<()>>>,
     limits: Limits,
 }
 
@@ -115,6 +129,7 @@ impl Clock {
         Self {
             phase: Arc::new(watch::Sender::new(Phase::Head(deadline_in(limits.header)))),
             progress: Arc::new(Mutex::new(Instant::now())),
+            tunnels: Arc::default(),
             limits,
         }
     }
@@ -125,15 +140,18 @@ impl Clock {
         *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
     }
 
+    /// The moment `lasting` after a byte last passed.
+    fn quiet_for(&self, lasting: Duration) -> Instant {
+        let progress = *self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        progress.checked_add(lasting).unwrap_or(progress)
+    }
+
     /// When the connection is due to close, if it is.
     fn deadline(&self) -> Option<Instant> {
         match *self.phase.borrow() {
             Phase::Head(until) | Phase::Idle(until) => Some(until),
             Phase::Waiting => None,
-            Phase::Busy => {
-                let progress = *self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-                Some(progress.checked_add(self.limits.stall).unwrap_or(progress))
-            }
+            Phase::Busy => Some(self.quiet_for(self.limits.stall)),
         }
     }
 
@@ -185,6 +203,20 @@ impl Working {
             *phase = Phase::Busy;
             changed
         });
+    }
+
+    /// The request switched to WebSocket: `tunnel` starts now and carries
+    /// the connection once hyper hands it over.
+    pub(crate) fn tunnel<F>(&self, tunnel: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let clock = &self.0.0;
+        clock
+            .tunnels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .spawn(tunnel);
     }
 }
 
@@ -305,7 +337,8 @@ pub(crate) async fn connection<S>(
                 clock: clock.clone(),
             }),
             service,
-        );
+        )
+        .with_upgrades();
     tokio::pin!(served);
     let mut draining = false;
     loop {
@@ -315,8 +348,9 @@ pub(crate) async fn connection<S>(
             result = served.as_mut() => {
                 if let Err(error) = result {
                     debug!(%error, "a connection ended with an error");
+                    return;
                 }
-                return;
+                break;
             }
             // Without a deadline the timer stays out: nothing to wait for.
             () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
@@ -334,6 +368,32 @@ pub(crate) async fn connection<S>(
                 draining = true;
                 served.as_mut().graceful_shutdown();
             }
+        }
+    }
+    tunnel(&clock, stopping).await;
+}
+
+/// Runs the tunnel of a connection that switched to WebSocket, if it did,
+/// until both sides are done, no byte passed either way for the tunnel
+/// time, or shutdown starts.
+async fn tunnel(clock: &Clock, mut stopping: watch::Receiver<bool>) {
+    // Dropping the set aborts a tunnel still running.
+    let mut tunnels =
+        std::mem::take(&mut *clock.tunnels.lock().unwrap_or_else(PoisonError::into_inner));
+    let limit = clock.limits.tunnel;
+    loop {
+        let due = clock.quiet_for(limit);
+        tokio::select! {
+            // Without a tunnel, the connection simply ended.
+            _ = tunnels.join_next() => return,
+            () = tokio::time::sleep_until(due) => {
+                if clock.quiet_for(limit) <= Instant::now() {
+                    debug!("closing a WebSocket that went quiet");
+                    return;
+                }
+            }
+            // A tunnel has no request to finish: shutdown closes it.
+            _ = stopping.wait_for(|stop| *stop) => return,
         }
     }
 }
@@ -1078,5 +1138,115 @@ mod tests {
         assert_eq!(forwarder.pool().idle(), 0);
         stop.send(()).unwrap();
         eventually(served).await.unwrap();
+    }
+
+    /// A connection that switched to WebSocket: its clock, and the
+    /// visitor's and the app's ends of a tunnel that copies between them.
+    fn switched() -> (Clock, DuplexStream, DuplexStream) {
+        let clock = Clock::new(Limits::STANDARD);
+        let (visitor, visitor_side) = duplex(1024);
+        let (app, mut app_side) = duplex(1024);
+        let watched = clock.clone();
+        clock.working().tunnel(async move {
+            let mut visitor_side = Watched {
+                stream: visitor_side,
+                clock: watched,
+            };
+            let _ = tokio::io::copy_bidirectional(&mut visitor_side, &mut app_side).await;
+        });
+        (clock, visitor, app)
+    }
+
+    /// Waits for a tunnel in paused time, failing the test if it hangs:
+    /// the tunnel time is longer than `eventually` waits.
+    async fn within_a_day<F: Future>(work: F) -> F::Output {
+        tokio::time::timeout(Duration::from_hours(24), work)
+            .await
+            .expect("done within a day")
+    }
+
+    /// Runs the tunnel of `clock`; how long it ran.
+    fn run_tunnel(clock: Clock, stopping: watch::Receiver<bool>) -> JoinHandle<Duration> {
+        tokio::spawn(async move {
+            let start = Instant::now();
+            tunnel(&clock, stopping).await;
+            start.elapsed()
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_websocket_is_closed_after_the_tunnel_time() {
+        let (_stop, stopping) = watch::channel(false);
+        let (clock, _visitor, mut app) = switched();
+
+        let ran = within_a_day(run_tunnel(clock, stopping)).await.unwrap();
+
+        assert_eq!(ran, Limits::STANDARD.tunnel);
+        // The tunnel itself was stopped: the app sees the end.
+        let mut rest = Vec::new();
+        soon(app.read_to_end(&mut rest)).await.unwrap();
+        assert_eq!(rest, b"");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_either_way_keep_a_websocket_open() {
+        let (_stop, stopping) = watch::channel(false);
+        let (clock, mut visitor, mut app) = switched();
+        let task = run_tunnel(clock, stopping);
+        // The tunnel's time starts now, before the clock moves.
+        tokio::task::yield_now().await;
+        let while_open = Duration::from_mins(40);
+        let mut byte = [0; 1];
+
+        tokio::time::advance(while_open).await;
+        app.write_all(b"x").await.unwrap();
+        soon(visitor.read_exact(&mut byte)).await.unwrap();
+        tokio::time::advance(while_open).await;
+        visitor.write_all(b"y").await.unwrap();
+        soon(app.read_exact(&mut byte)).await.unwrap();
+
+        assert_eq!(&byte, b"y");
+        assert_eq!(
+            within_a_day(task).await.unwrap(),
+            while_open * 2 + Limits::STANDARD.tunnel
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_websocket_both_sides_closed_ends_at_once() {
+        let (_stop, stopping) = watch::channel(false);
+        let (clock, visitor, app) = switched();
+        let task = run_tunnel(clock, stopping);
+
+        drop((visitor, app));
+
+        assert_eq!(soon(task).await.unwrap(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_closes_a_websocket_at_once() {
+        for already in [true, false] {
+            let (stop, stopping) = watch::channel(already);
+            let (clock, _visitor, mut app) = switched();
+            let task = run_tunnel(clock, stopping);
+            tokio::task::yield_now().await;
+
+            stop.send_replace(true);
+
+            assert_eq!(soon(task).await.unwrap(), Duration::ZERO, "{already}");
+            let mut rest = Vec::new();
+            soon(app.read_to_end(&mut rest)).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_without_a_websocket_has_no_tunnel_to_run() {
+        let (_stop, stopping) = watch::channel(false);
+        let clock = Clock::new(Limits::STANDARD);
+
+        assert_eq!(
+            soon(run_tunnel(clock, stopping)).await.unwrap(),
+            Duration::ZERO
+        );
     }
 }

@@ -14,6 +14,7 @@ use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::PathAndQuery;
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use rakitra_ipc::proxy::{Route, Upstream};
+use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
@@ -21,6 +22,7 @@ use crate::conn::{Limits, Working};
 use crate::route::request_host;
 use crate::table::Routes;
 use crate::upstream::{Failure, Lease, Pool};
+use crate::websocket;
 
 /// Headers that describe one hop, never passed on (RFC 9110, 7.6.1), plus
 /// the old `Keep-Alive` and `Proxy-Connection`.
@@ -49,6 +51,12 @@ pub(crate) struct Forwarder {
     routes: Arc<Routes>,
     pool: Pool,
     warnings: Warnings,
+    /// The places for tunnels: one is held for as long as a tunnel runs.
+    tunnels: Arc<Semaphore>,
+    /// When the WebSocket limit was last warned about.
+    full_since: Mutex<Option<Instant>>,
+    /// How many tunnels may be open at once.
+    tunnels_max: usize,
 }
 
 impl Forwarder {
@@ -57,6 +65,9 @@ impl Forwarder {
             routes,
             pool: Pool::new(limits.connect, limits.response),
             warnings: Warnings::default(),
+            tunnels: Arc::new(Semaphore::new(limits.tunnels)),
+            full_since: Mutex::new(None),
+            tunnels_max: limits.tunnels,
         }
     }
 
@@ -66,14 +77,41 @@ impl Forwarder {
     }
 
     /// Answers `request` from a client at `peer`. `working` keeps the
-    /// client's connection busy until the response body is done.
+    /// client's connection busy until the response body is done. A
+    /// WebSocket the app accepts becomes a tunnel on the connection.
     pub(crate) async fn handle(
         &self,
-        request: Request<Incoming>,
+        mut request: Request<Incoming>,
         peer: IpAddr,
         working: Working,
     ) -> Response<Reply> {
-        match self.forward(request, peer, &working).await {
+        let upgrade = if websocket::requested(&request) {
+            let Ok(place) = Arc::clone(&self.tunnels).try_acquire_owned() else {
+                self.warn_full();
+                return page(StatusCode::SERVICE_UNAVAILABLE, working);
+            };
+            Some((hyper::upgrade::on(&mut request), place))
+        } else {
+            None
+        };
+        match self
+            .forward(request, peer, upgrade.is_some(), &working)
+            .await
+        {
+            Ok((mut response, lease)) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
+                let Some((visitor, place)) =
+                    upgrade.filter(|_| websocket::accepted(response.headers()))
+                else {
+                    debug!("an app switched protocols without a WebSocket asked for");
+                    return page(StatusCode::BAD_GATEWAY, working);
+                };
+                let app = hyper::upgrade::on(&mut response);
+                let (mut parts, _) = response.into_parts();
+                strip_hop_by_hop(&mut parts.headers);
+                websocket::mark(&mut parts.headers);
+                working.tunnel(websocket::tunnel(visitor, app, lease, place));
+                Response::from_parts(parts, Reply::empty(working))
+            }
             Ok((response, lease)) => {
                 let (parts, body) = response.into_parts();
                 let mut response =
@@ -85,10 +123,29 @@ impl Forwarder {
         }
     }
 
+    /// Warns that the WebSocket limit is reached, at most once a minute,
+    /// so a flood of upgrades does not become a flood of log lines.
+    fn warn_full(&self) {
+        let mut since = self
+            .full_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if since.is_none_or(|at| at.elapsed() >= FULL_WARNING_EVERY) {
+            *since = Some(Instant::now());
+            warn!(
+                max_websockets = self.tunnels_max,
+                "WebSocket limit reached; new WebSockets are refused"
+            );
+        } else {
+            debug!("WebSocket limit reached; a WebSocket was refused");
+        }
+    }
+
     async fn forward(
         &self,
         request: Request<Incoming>,
         peer: IpAddr,
+        websocket: bool,
         working: &Working,
     ) -> Result<(Response<Incoming>, Lease), StatusCode> {
         let host = host_of(&request)?;
@@ -110,7 +167,7 @@ impl Forwarder {
             .find(&hostname, target)
             .ok_or(StatusCode::NOT_FOUND)?;
         let Upstream::Loopback(port) = found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let outgoing = outgoing(request, found.route, &host, peer)?;
+        let outgoing = outgoing(request, found.route, &host, peer, websocket)?;
         self.pool
             .send(port.get(), outgoing, working)
             .await
@@ -133,6 +190,9 @@ impl Forwarder {
             })
     }
 }
+
+/// How often the WebSocket limit may be warned about.
+const FULL_WARNING_EVERY: Duration = Duration::from_secs(60);
 
 /// How often an app's failures may be logged as warnings; the others go
 /// to the debug log, so visitors cannot flood the journal.
@@ -180,12 +240,13 @@ fn host_of(request: &Request<Incoming>) -> Result<HeaderValue, StatusCode> {
 
 /// `request` as it goes to the app: origin-form target, the prefix cut when
 /// the route says so, hop-by-hop and forged forwarding headers replaced by
-/// the proxy's own.
+/// the proxy's own. Only a WebSocket keeps asking for an upgrade.
 fn outgoing(
     request: Request<Incoming>,
     route: &Route,
     host: &HeaderValue,
     peer: IpAddr,
+    websocket: bool,
 ) -> Result<Request<Incoming>, StatusCode> {
     let (mut parts, body) = request.into_parts();
     let target = parts.uri.path_and_query().map_or("/", PathAndQuery::as_str);
@@ -201,6 +262,9 @@ fn outgoing(
     parts.version = Version::HTTP_11;
     let headers = &mut parts.headers;
     strip_hop_by_hop(headers);
+    if websocket {
+        websocket::mark(headers);
+    }
     for name in FORWARDED {
         headers.remove(name);
     }
@@ -279,6 +343,14 @@ impl Reply {
     fn page(text: &'static str, working: Working) -> Self {
         Self {
             inner: Inner::Page(Full::new(Bytes::from_static(text.as_bytes()))),
+            working,
+        }
+    }
+
+    /// No body: the switch to WebSocket.
+    fn empty(working: Working) -> Self {
+        Self {
+            inner: Inner::Page(Full::new(Bytes::new())),
             working,
         }
     }
@@ -418,6 +490,16 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn app(reply: &'static str) -> App {
+        serve_app(move |stream, requests| app_connection(stream, reply, requests)).await
+    }
+
+    /// A fake app whose connections `handle` serves, handing the requests
+    /// it reads to the test.
+    pub(crate) async fn serve_app<F, R>(handle: F) -> App
+    where
+        F: Fn(TcpStream, mpsc::Sender<String>) -> R + Send + 'static,
+        R: Future<Output = ()> + Send + 'static,
+    {
         let (listener, port) = app_listener().await;
         let (sender, requests) = mpsc::channel(64);
         let connections = Arc::new(AtomicUsize::new(0));
@@ -425,7 +507,7 @@ pub(crate) mod tests {
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 counted.fetch_add(1, Ordering::SeqCst);
-                tokio::spawn(app_connection(stream, reply, sender.clone()));
+                tokio::spawn(handle(stream, sender.clone()));
             }
         });
         App {
@@ -458,7 +540,9 @@ pub(crate) mod tests {
     }
 
     /// A head up to its blank line, or `None` at the end of the stream.
-    async fn read_head<R: AsyncRead + Unpin>(stream: &mut BufReader<R>) -> Option<String> {
+    pub(crate) async fn read_head<R: AsyncRead + Unpin>(
+        stream: &mut BufReader<R>,
+    ) -> Option<String> {
         let mut head = String::new();
         loop {
             let mut line = String::new();
