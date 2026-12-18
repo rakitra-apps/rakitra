@@ -42,6 +42,8 @@ pub enum ConfigError {
     GitSourceChanged,
     /// Another app has the domain.
     DomainTaken,
+    /// The server holds as many domains as it may.
+    TooManyDomains,
     /// The app has as many env vars as it may.
     TooManyEnvVars,
     /// The app's env vars would take more than 1 MiB.
@@ -64,6 +66,7 @@ impl std::fmt::Display for ConfigError {
             Self::NoGitSource => "the app has no Git source",
             Self::GitSourceChanged => "the Git source now points to another server",
             Self::DomainTaken => "another app has the domain",
+            Self::TooManyDomains => "the server holds as many domains as it may",
             Self::TooManyEnvVars => "the app has as many env vars as it may",
             Self::EnvTooLarge => "the app's env vars would take more than 1 MiB",
             Self::SudoEnded => "sudo mode ended before the change was written",
@@ -139,8 +142,10 @@ pub async fn domain(
 /// # Errors
 ///
 /// [`ConfigError::DomainInvalid`], [`ConfigError::NotFound`] for an
-/// unknown app, [`ConfigError::DomainTaken`], and
-/// [`ConfigError::Internal`] when the database fails.
+/// unknown app, [`ConfigError::DomainTaken`],
+/// [`ConfigError::TooManyDomains`] when the server holds
+/// [`rakitra_db::MAX_DOMAINS`], and [`ConfigError::Internal`] when the
+/// database fails.
 pub async fn add_domain(
     database: &Database,
     permit: Authorized<'_, ops::Change>,
@@ -148,7 +153,13 @@ pub async fn add_domain(
     typed: &str,
 ) -> Result<Domain, ConfigError> {
     let host: DomainHost = typed.parse().map_err(|_| ConfigError::DomainInvalid)?;
-    Ok(database.add_domain(permit.actor(), app, &host).await?)
+    database
+        .add_domain(permit.actor(), app, &host)
+        .await
+        .map_err(|error| match error {
+            DbError::Full { .. } => ConfigError::TooManyDomains,
+            other => other.into(),
+        })
 }
 
 /// Removes the domain `id`.
@@ -421,6 +432,10 @@ mod tests {
                 "the Git source now points to another server",
             ),
             (ConfigError::DomainTaken, "another app has the domain"),
+            (
+                ConfigError::TooManyDomains,
+                "the server holds as many domains as it may",
+            ),
             (
                 ConfigError::TooManyEnvVars,
                 "the app has as many env vars as it may",

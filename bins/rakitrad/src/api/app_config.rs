@@ -59,6 +59,9 @@ pub(super) async fn add_domain(
     let id = id!(request.uri());
     let new = body!(request, NewDomainRequest);
     let added = app_config::add_domain(&app.database, permit, id, &new.host).await;
+    if added.is_ok() {
+        app.routes.notify();
+    }
     respond(StatusCode::CREATED, added.map(|added| domain_info(&added)))
 }
 
@@ -88,7 +91,11 @@ pub(super) async fn remove_domain(
     let caller = caller!(app, peer, &method, &headers);
     let permit = permit!(caller, app, ops::Change);
     let id = id!(&uri);
-    gone(app_config::remove_domain(&app.database, permit, id).await)
+    let removed = app_config::remove_domain(&app.database, permit, id).await;
+    if removed.is_ok() {
+        app.routes.notify();
+    }
+    gone(removed)
 }
 
 /// `GET /v1/apps/{id}/env`.
@@ -338,6 +345,7 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::NoGitSource => ErrorCode::NoGitSource,
         ConfigError::GitSourceChanged => ErrorCode::GitSourceChanged,
         ConfigError::DomainTaken => ErrorCode::DomainTaken,
+        ConfigError::TooManyDomains => ErrorCode::DomainLimitReached,
         ConfigError::TooManyEnvVars => ErrorCode::TooManyEnvVars,
         ConfigError::EnvTooLarge => ErrorCode::EnvTooLarge,
         ConfigError::SudoEnded => ErrorCode::ReauthRequired,
@@ -501,6 +509,66 @@ mod tests {
                 ErrorCode::NotFound,
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_domain_added_or_removed_tells_the_route_table_and_a_refusal_does_not() {
+        let f = fixture().await;
+        let (web, api) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let mut routes = f.app.routes.subscribe();
+        let add = |app: &str, host: &str| {
+            let (path, auth) = (at(APP_DOMAINS_PATH, app), auth.clone());
+            let body = json!({"host": host});
+            let f = &f;
+            async move { f.send("POST", &path, &auth, Some(&body)).await }
+        };
+
+        let added = add(&web, "shop.example.com").await;
+        let after_add = routes.has_changed().unwrap();
+        routes.mark_unchanged();
+        add(&api, "shop.example.com").await;
+        add(&web, "not a host").await;
+        let id = added.json()["id"].as_str().unwrap().to_owned();
+        let unknown = at(DOMAIN_PATH, &DomainId::generate().to_string());
+        f.send("DELETE", &unknown, &auth, None).await;
+        let after_refusals = routes.has_changed().unwrap();
+        f.send("DELETE", &at(DOMAIN_PATH, &id), &auth, None).await;
+        let after_remove = routes.has_changed().unwrap();
+
+        assert!(after_add);
+        assert!(!after_refusals);
+        assert!(after_remove);
+    }
+
+    #[tokio::test]
+    async fn a_domain_past_the_server_s_limit_is_refused_and_not_routed() {
+        let f = fixture().await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let db = &f.app.database;
+        let actor = Actor::new("owner", "socket").unwrap();
+        let app: AppId = web.parse().unwrap();
+        for n in 0..rakitra_db::MAX_DOMAINS {
+            let host = format!("h{n}.test").parse().unwrap();
+            db.add_domain(&actor, app, &host).await.unwrap();
+        }
+        let mut routes = f.app.routes.subscribe();
+        routes.mark_unchanged();
+
+        let over = f
+            .send(
+                "POST",
+                &at(APP_DOMAINS_PATH, &web),
+                &auth,
+                Some(&json!({"host": "over.test"})),
+            )
+            .await;
+
+        assert_error(&over, ErrorCode::DomainLimitReached);
+        assert!(!routes.has_changed().unwrap());
     }
 
     #[tokio::test]

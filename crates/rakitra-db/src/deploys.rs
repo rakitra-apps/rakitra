@@ -20,7 +20,7 @@ use crate::git::find_git_source;
 use crate::model::Actor;
 use crate::repository::{change, find, one, rows};
 use crate::workload::{self, parse, target};
-use crate::{Database, DbError, sql};
+use crate::{Database, DbError, Domain, sql};
 
 /// The most deployments that may wait in one app's queue.
 pub const MAX_QUEUED_DEPLOYMENTS: usize = 10;
@@ -247,6 +247,27 @@ type DeploymentRow = (
 
 type InstanceRow = (i64, String, String, String, i64);
 
+/// The columns of a domain, then the port of its app's live instance.
+type ServedRow = (String, String, String, i64, i64, Option<i64>);
+
+/// A domain, and where its app's live instance listens: what the proxy
+/// needs for one route (ADR 0017).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServedDomain {
+    /// The domain.
+    pub domain: Domain,
+    /// The port of the app's live instance, if it has one.
+    pub live: Option<AppPort>,
+}
+
+fn served((id, app_id, host, wildcard, created, port): ServedRow) -> Result<ServedDomain, DbError> {
+    Ok(ServedDomain {
+        domain: workload::domain((id, app_id, host, wildcard, created))?,
+        live: port.map(instance_port).transpose()?,
+    })
+}
+
 fn corrupt(what: &'static str) -> DbError {
     DbError::Corrupt { what }
 }
@@ -322,11 +343,16 @@ pub(crate) fn deployment(row: DeploymentRow) -> Result<Deployment, DbError> {
     })
 }
 
-fn instance((port, app_id, release_id, role, created): InstanceRow) -> Result<Instance, DbError> {
-    let port = u16::try_from(port)
+/// An instance's port as stored.
+fn instance_port(port: i64) -> Result<AppPort, DbError> {
+    u16::try_from(port)
         .ok()
         .and_then(|port| AppPort::try_from(port).ok())
-        .ok_or(corrupt("instance port"))?;
+        .ok_or(corrupt("instance port"))
+}
+
+fn instance((port, app_id, release_id, role, created): InstanceRow) -> Result<Instance, DbError> {
+    let port = instance_port(port)?;
     let role = match role.as_str() {
         "live" => InstanceRole::Live,
         "next" => InstanceRole::Next,
@@ -1003,6 +1029,19 @@ impl Database {
     /// of reading.
     pub async fn instances(&self) -> Result<Vec<Instance>, DbError> {
         self.read(|conn| rows(conn, sql::INSTANCES, [], instance))
+            .await
+    }
+
+    /// Every domain with the port of its app's live instance, by host,
+    /// each hostname before the wildcard over it. An app's `next` instance
+    /// is not served yet.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn served_domains(&self) -> Result<Vec<ServedDomain>, DbError> {
+        self.read(|conn| rows(conn, sql::SERVED_DOMAINS, [], served))
             .await
     }
 }

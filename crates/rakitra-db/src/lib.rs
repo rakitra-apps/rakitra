@@ -84,8 +84,8 @@ pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use deploys::{
     Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance, InstanceRole,
-    KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, StartCommand,
-    StartProgram, WentLive,
+    KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ServedDomain,
+    StartCommand, StartProgram, WentLive,
 };
 pub use env::{EnvVar, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, Rekeyed, env_bytes};
 pub use error::DbError;
@@ -95,6 +95,7 @@ pub use model::{
     Actor, AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN,
     NewAuditEvent, SettingKey,
 };
+pub use repository::MAX_DOMAINS;
 pub use retention::{AuditRetention, ParseAuditRetentionError};
 pub use sessions::{
     Clock, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Session, SessionTime,

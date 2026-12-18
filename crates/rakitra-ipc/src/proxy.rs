@@ -245,6 +245,13 @@ impl Upstreams {
     }
 }
 
+impl From<Upstream> for Upstreams {
+    /// A route with a single upstream, such as an app's live instance.
+    fn from(upstream: Upstream) -> Self {
+        Self(vec![upstream])
+    }
+}
+
 impl TryFrom<Vec<Upstream>> for Upstreams {
     type Error = BadUpstreams;
 
@@ -537,6 +544,7 @@ mod tests {
             Err(BadUpstreams)
         );
         assert_eq!(Upstreams::try_from(Vec::new()).unwrap().as_slice(), &[]);
+        assert_eq!(Upstreams::from(port(20000)).as_slice(), &[port(20000)]);
     }
 
     #[test]

@@ -11,8 +11,8 @@ use rakitra_core::{
 };
 
 use crate::{
-    Actor, App, AppListing, AuditEvent, Database, DbError, Domain, Environment, NewApp, Project,
-    Server, ServerRole,
+    Actor, App, AppListing, AuditEvent, Database, DbError, Domain, Environment, MAX_DOMAINS,
+    NewApp, Project, Server, ServerRole,
 };
 
 struct Fixture {
@@ -715,6 +715,49 @@ async fn domains_need_their_app_and_belong_to_one_app() {
     ));
     assert_eq!(f.db.domains(api.id).await.unwrap(), Vec::<Domain>::new());
     assert_eq!(audit(&f.db).await.len(), events);
+}
+
+#[tokio::test]
+async fn a_server_holds_at_most_max_domains() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let app = t.app.id;
+    // All but one, straight in the table: adding them one by one is slow.
+    tamper(
+        &f.db,
+        format!(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {}) \
+             INSERT INTO domains (id, app_id, host, wildcard, created_at) \
+             SELECT 'filler-' || i, '{app}', 'h' || i || '.test', 0, 0 FROM n",
+            MAX_DOMAINS - 1
+        ),
+    )
+    .await;
+
+    let last = f.db.add_domain(&owner(), app, &host("last.test")).await;
+    let events = audit(&f.db).await.len();
+    let over = f.db.add_domain(&owner(), app, &host("over.test")).await;
+    let after_over = audit(&f.db).await.len();
+    f.db.remove_domain(&owner(), last.as_ref().unwrap().id)
+        .await
+        .unwrap();
+    let again = f.db.add_domain(&owner(), app, &host("again.test")).await;
+
+    assert_eq!(MAX_DOMAINS, 2000);
+    assert!(last.is_ok(), "{last:?}");
+    assert!(
+        matches!(
+            over,
+            Err(DbError::Full {
+                what: "server",
+                of: "domains",
+                max: MAX_DOMAINS
+            })
+        ),
+        "{over:?}"
+    );
+    assert_eq!(after_over, events);
+    assert!(again.is_ok(), "{again:?}");
 }
 
 /// Makes every change fail at the statements `refusals` creates, and

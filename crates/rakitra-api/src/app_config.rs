@@ -185,7 +185,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 Body {
                     schema: "NewDomainRequest",
                     invalid: "domain_invalid",
-                    taken: "domain_taken",
+                    taken: "domain_taken or domain_limit_reached",
                 },
                 Some(Parent {
                     id: APP_ID,
@@ -668,7 +668,10 @@ mod tests {
             responses(APP_DOMAINS_PATH, "post"),
             ["201", "400", "401", "403", "404", "409", "422", "default"]
         );
-        assert_eq!(description(APP_DOMAINS_PATH, "post", "409"), "domain_taken");
+        assert_eq!(
+            description(APP_DOMAINS_PATH, "post", "409"),
+            "domain_taken or domain_limit_reached"
+        );
         assert_eq!(
             description(APP_DOMAINS_PATH, "post", "422"),
             "domain_invalid"

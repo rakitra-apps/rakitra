@@ -32,6 +32,17 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). 
 - Setelah `101`, byte disalin ke dua arah tanpa diperiksa, dengan buffer 2 KiB per arah supaya WebSocket yang diam tetap murah. Koneksi WebSocket ke app tidak pernah dipakai ulang, dan tetap dihitung dalam batas 1.024 koneksi sampai tunnel selesai. Paling banyak 512 WebSocket terbuka bersamaan; upgrade berikutnya dijawab `503` tanpa menghubungi app, sehingga request biasa selalu punya sisa slot.
 - Tunnel ditutup setelah 1 jam tanpa byte ke arah mana pun, atau segera setelah kedua sisi menutup. Saat proxy berhenti, tunnel ditutup segera tanpa menunggu 10 detik, karena WebSocket bisa hidup berjam-jam; client WebSocket diharapkan menyambung ulang.
 
+### Sisi `rakitrad` (5.1d)
+
+Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad). Detail yang dipilih saat implementasi:
+
+- `rakitrad` hanya mengirim route table kalau diberi `--proxy-uid <UID>`, yaitu UID user `rakitra-proxy` (nilai `0` ditolak). Tanpa opsi itu, start mencatat bahwa tidak ada table yang dikirim, sehingga belum ada app yang terjangkau lewat proxy. Installer (6.1) yang akan mengisinya. Socket proxy default-nya `/run/rakitra/proxy/proxy.sock`, dan bisa dipindah dengan `--proxy-socket <PATH>` (absolut, tanpa `.` atau `..`).
+- Setiap domain menjadi satu route untuk seluruh host (prefix `/`, tanpa strip) ke port instance live app-nya. Domain dari app yang belum punya instance live tetap dikirim tanpa upstream, sehingga pengunjungnya mendapat 503, bukan 404.
+- Table dikirim saat start, sesaat setelah domain ditambah atau dihapus, sesaat setelah instance go live (deploy atau rollback), dan setiap 30 detik. Menghapus app tidak perlu memicu pengiriman: app yang masih punya domain tidak bisa dihapus, jadi route table tidak berubah karenanya.
+- Revisi mulai dari 1 di setiap start `rakitrad` dan hanya naik bila isi table berubah. Pengiriman berkala dengan isi yang sama membawa revisi yang sama, dan proxy menjawabnya `changed: false`.
+- Gagal kirim, termasuk proxy yang menjawab `failed`, proxy ber-UID lain, atau database yang gagal dibaca, dicatat sebagai peringatan sekali per rangkaian kegagalan; kegagalan berikutnya masuk log debug, dan pulihnya dicatat sekali. Jeda percobaan ulang 1, 2, 4, 8, 16, lalu 30 detik. Perubahan domain atau deploy di tengah jeda langsung memicu percobaan baru.
+- Satu server menampung paling banyak 2.000 domain ([amandemen 5.1d-1](adr/0017-proxy-config.md#amandemen-51d-1)), sehingga table dengan host terpanjang pun hanya sekitar 752 KiB, di bawah batas frame 1 MiB. Kalau table tetap tidak bisa dikirim (misalnya domain ditambahkan langsung ke database), kegagalannya dicatat seperti kegagalan lain dan proxy tetap memakai table terakhirnya.
+
 ## ACME & sertifikat
 
 - HTTPS otomatis via ACME (Let's Encrypt/ZeroSSL): HTTP-01, TLS-ALPN-01, dan **DNS-01** (wildcard & domain yang belum mengarah ke server)
