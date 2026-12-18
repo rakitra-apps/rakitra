@@ -8,7 +8,8 @@ mod support {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     use std::os::unix::net::UnixStream;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::{Command, Output, Stdio};
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
     use rakitra_core::{AppId, EnvVarName};
     use rakitra_crypto::{KeyId, Keyring, MasterKey};
@@ -19,6 +20,41 @@ mod support {
 
     /// The connections rakitrad serves at once.
     const MAX_CONNECTIONS: usize = 64;
+
+    /// Held while this process spawns a child, and while a test holds open
+    /// a database that a rakitrad it starts next will open. A child forked
+    /// meanwhile would hold the database's lock file until it runs `exec`,
+    /// and that rakitrad could find the data directory locked.
+    static FORKS: Mutex<()> = Mutex::new(());
+
+    /// Takes [`FORKS`]; a test that panicked holding it leaves it usable.
+    fn no_forks() -> MutexGuard<'static, ()> {
+        FORKS.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Spawns a command as [`FORKS`] allows: use these, never
+    /// [`Command::output`] or [`Command::spawn`].
+    pub(crate) trait Run {
+        /// Spawns the command, then waits for it and its output.
+        fn run(&mut self) -> std::io::Result<Output>;
+        /// Spawns the command as a [`Process`].
+        fn launch(&mut self) -> std::io::Result<Process>;
+    }
+
+    impl Run for Command {
+        fn run(&mut self) -> std::io::Result<Output> {
+            let child = {
+                let _forks = no_forks();
+                self.spawn()?
+            };
+            child.wait_with_output()
+        }
+
+        fn launch(&mut self) -> std::io::Result<Process> {
+            let _forks = no_forks();
+            Process::spawn(self)
+        }
+    }
 
     /// A running rakitrad. Dropping it kills the process first, then
     /// removes its private parent directory, if it has one.
@@ -117,7 +153,7 @@ mod support {
 
     /// Starts rakitrad with these directories and returns once it listens.
     pub(crate) fn start_in(data: &Path, socket_dir: &Path, parent: Option<PrivateDir>) -> Rakitrad {
-        let process = Process::spawn(&mut command(&dirs(data, socket_dir))).unwrap();
+        let process = command(&dirs(data, socket_dir)).launch().unwrap();
         process.wait_for("rakitrad listening", PATIENCE).unwrap();
         Rakitrad {
             process,
@@ -139,13 +175,31 @@ mod support {
 
     /// Makes the database in `data` with one app holding env var `TOKEN`,
     /// value `v`, sealed with key `key`; closes it and returns the app.
-    pub(crate) async fn seal_an_env_var(data: &Path, key: u8) -> AppId {
-        seal_secrets(data, key, false).await
+    pub(crate) fn seal_an_env_var(data: &Path, key: u8) -> AppId {
+        seal_secrets(data, key, false)
     }
 
     /// Gives a new app `web` an env var sealed with key `key`, and, with
     /// `git_token`, a private Git source whose token is sealed with it too.
-    pub(crate) async fn seal_secrets(data: &Path, key: u8, git_token: bool) -> AppId {
+    /// The database is open only while no child is being spawned.
+    pub(crate) fn seal_secrets(data: &Path, key: u8, git_token: bool) -> AppId {
+        let _forks = no_forks();
+        // A runtime of its own, on a thread of its own: the caller's may be
+        // running already, and no lock is held across an await.
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    tokio::runtime::Builder::new_current_thread()
+                        .build()
+                        .unwrap()
+                        .block_on(open_and_seal(data, key, git_token))
+                })
+                .join()
+                .unwrap()
+        })
+    }
+
+    async fn open_and_seal(data: &Path, key: u8, git_token: bool) -> AppId {
         let database = Database::open(data).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
         let server = database
@@ -230,8 +284,8 @@ use rakitra_db::Database;
 use rakitra_testkit::{PATIENCE, private_dir};
 use secrecy::ExposeSecret;
 use support::{
-    command, dirs, get, key_dir, keyring, seal_an_env_var, seal_secrets, start, start_in, token,
-    write_key,
+    Run, command, dirs, get, key_dir, keyring, seal_an_env_var, seal_secrets, start, start_in,
+    token, write_key,
 };
 
 #[test]
@@ -295,7 +349,7 @@ fn an_open_socket_directory_fails_with_status_1() {
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let output = command(&dirs(&parent.path().join("data"), &socket))
-        .output()
+        .run()
         .unwrap();
 
     assert_eq!(output.status.code(), Some(1));
@@ -315,14 +369,14 @@ fn a_second_rakitrad_fails_and_leaves_the_first_alone() {
 
     // The same database: refused by the data directory's lock.
     let same_data = command(&dirs(&first.data, &other.path().join("rakitrad")))
-        .output()
+        .run()
         .unwrap();
     // The same socket: refused by the socket directory's lock.
     let same_socket = command(&dirs(
         &other.path().join("data"),
         first.socket.parent().unwrap(),
     ))
-    .output()
+    .run()
     .unwrap();
 
     for (output, expected) in [
@@ -354,9 +408,7 @@ fn a_restart_reuses_the_database_and_the_directories() {
 
 #[test]
 fn bad_arguments_fail_with_status_2_and_say_why() {
-    let output = command(&["--listen=0.0.0.0:80".to_owned()])
-        .output()
-        .unwrap();
+    let output = command(&["--listen=0.0.0.0:80".to_owned()]).run().unwrap();
 
     assert_eq!(output.status.code(), Some(2));
     assert!(
@@ -368,7 +420,7 @@ fn bad_arguments_fail_with_status_2_and_say_why() {
 
 #[test]
 fn version_prints_the_package_version() {
-    let output = command(&["--version".to_owned()]).output().unwrap();
+    let output = command(&["--version".to_owned()]).run().unwrap();
 
     assert!(output.status.success());
     assert_eq!(
@@ -385,7 +437,7 @@ fn rakitrad_refuses_to_start_without_a_key_and_touches_nothing() {
     std::fs::set_permissions(&keys, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
 
-    let output = command(&dirs(&data, &socket)).output().unwrap();
+    let output = command(&dirs(&data, &socket)).run().unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     let log = String::from_utf8(output.stderr).unwrap();
@@ -400,9 +452,9 @@ fn rakitrad_refuses_to_start_without_a_key_and_touches_nothing() {
 async fn rakitrad_refuses_env_vars_sealed_with_a_key_it_lacks() {
     let parent = private_dir().unwrap();
     let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
-    seal_an_env_var(&data, 2).await;
+    seal_an_env_var(&data, 2);
 
-    let output = command(&dirs(&data, &socket)).output().unwrap();
+    let output = command(&dirs(&data, &socket)).run().unwrap();
 
     assert_eq!(output.status.code(), Some(1));
     let log = String::from_utf8(output.stderr).unwrap();
@@ -417,7 +469,7 @@ async fn rakitrad_refuses_env_vars_sealed_with_a_key_it_lacks() {
 async fn a_start_reseals_env_vars_and_git_secrets_with_the_newest_key() {
     let parent = private_dir().unwrap();
     let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
-    let app = seal_secrets(&data, 1, true).await;
+    let app = seal_secrets(&data, 1, true);
     write_key(&key_dir(&data), 2);
 
     let mut rakitrad = start_in(&data, &socket, None);
