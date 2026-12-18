@@ -9,4 +9,7 @@ exclude_re = [
     # Each `|` in base64 joins bits shifted apart, so `^` gives the same
     # sextet; the RFC 4648 vectors catch every other change.
     'bins/rakitra-helper/src/git_auth\.rs:.*replace \| with \^ in encode_base64',
+    # The start only spreads budget runs over the app ports; every start is
+    # wrapped into the range and reaches every port.
+    'tools/budget/src/measure\.rs:.*replace % with (/|\+) in fake_app',
 ]

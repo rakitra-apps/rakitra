@@ -690,10 +690,13 @@ fn app_answer() -> Vec<u8> {
     answer
 }
 
+/// The most lines a head read by the budget may have.
+const HEAD_LINES: usize = 64;
+
 /// A head up to its blank line, or `None` when the stream ends first.
 fn read_head(reading: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut head = String::new();
-    loop {
+    for _ in 0..HEAD_LINES {
         if reading.read_line(&mut head)? == 0 {
             return Ok(None);
         }
@@ -701,6 +704,7 @@ fn read_head(reading: &mut impl BufRead) -> io::Result<Option<String>> {
             return Ok(Some(head));
         }
     }
+    Err(io::ErrorKind::InvalidData.into())
 }
 
 /// One visitor: opens a WebSocket, sends [`PROXY_VISITS`] requests on
@@ -1336,15 +1340,60 @@ mod tests {
         );
 
         // A proxy that answers with a frame longer than any it may send.
-        let socket = dir.path().join("proxy.sock");
+        let detail = wrong_answer(forwarding(
+            &answering(dir.path(), vec![0xff; 4]),
+            visitors,
+            PATIENCE,
+        ));
+        assert!(detail.starts_with("Err(Ipc("), "{detail}");
+
+        // A proxy that kept the table it had.
+        let kept = proxy_message(r#"{"applied":{"revision":1,"changed":false}}"#);
+        let mut frame = prefix_for(kept.len(), proxy_limits()).unwrap().to_vec();
+        frame.extend_from_slice(kept.as_bytes());
+        let detail = wrong_answer(forwarding(
+            &answering(dir.path(), frame),
+            visitors,
+            PATIENCE,
+        ));
+        assert!(detail.contains("changed: false"), "{detail}");
+    }
+
+    /// A fake proxy's control socket in `dir` that sends `answer` to the
+    /// first connection.
+    fn answering(dir: &Path, answer: Vec<u8>) -> PathBuf {
+        let socket = dir.join(format!("proxy-{}.sock", answer.len()));
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         std::thread::spawn(move || {
             if let Ok((mut stream, _)) = listener.accept() {
-                let _ = stream.write_all(&[0xff; 4]);
+                let _ = stream.write_all(&answer);
                 let _ = stream.read_to_end(&mut Vec::new());
             }
         });
-        let detail = wrong_answer(forwarding(&socket, visitors, PATIENCE));
-        assert!(detail.starts_with("Err(Ipc("), "{detail}");
+        socket
+    }
+
+    #[test]
+    fn a_head_is_read_up_to_its_blank_line_within_its_lines() {
+        let read = |bytes: &[u8]| read_head(&mut &bytes[..]).map_err(|error| error.kind());
+        assert_eq!(
+            read(b"A\r\nB: c\r\n\r\nrest"),
+            Ok(Some("A\r\nB: c\r\n\r\n".to_owned()))
+        );
+        assert_eq!(read(b""), Ok(None));
+        assert_eq!(read(b"A\r\nB: c\r\n"), Ok(None));
+
+        let longest = format!("{}\r\n", "A\r\n".repeat(HEAD_LINES - 1));
+        assert_eq!(read(longest.as_bytes()), Ok(Some(longest.clone())));
+        let longer = format!("A\r\n{longest}");
+        assert_eq!(read(longer.as_bytes()), Err(io::ErrorKind::InvalidData));
+    }
+
+    #[test]
+    fn the_fake_app_answers_with_a_16_kib_body() {
+        let answer = app_answer();
+        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 16384\r\n\r\n";
+        assert_eq!(&answer[..head.len()], head);
+        assert_eq!(answer[head.len()..], [b'a'; 16 * 1024]);
     }
 }
