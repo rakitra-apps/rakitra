@@ -11,6 +11,9 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client"] }
+hyper-util.workspace = true
 rakitra-core.workspace = true
 rakitra-ipc.workspace = true
 serde_json.workspace = true
@@ -23,8 +26,10 @@ tracing-subscriber.workspace = true
 failpoints = ["rakitra-core/failpoints"]
 
 [dev-dependencies]
+proptest.workspace = true
 rakitra-testkit.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 
 [lints]
 workspace = true
