@@ -586,6 +586,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_routes_given_are_the_ones_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        let routes = RoutesChanged::default();
+        let told = routes.subscribe();
+        let app = App::with_test_key(database.clone())
+            .unwrap()
+            .with_routes(routes);
+
+        app.routes.notify();
+
+        assert!(told.has_changed().unwrap());
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn health_is_ok_while_the_database_reads() {
         let running = start(settings(), TIMEOUT);
 

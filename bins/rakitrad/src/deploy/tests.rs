@@ -426,6 +426,20 @@ async fn a_rollback_goes_live_and_replaces_the_old_instance() {
 }
 
 #[tokio::test]
+async fn the_routes_given_are_the_ones_told_on_going_live() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let routes = crate::proxy_routes::RoutesChanged::default();
+    let told = routes.subscribe();
+    let deployer = fake_engine(f.db().clone(), f.dir.path()).with_routes(routes);
+    f.rollback(release.id).await;
+
+    deployer.drain().await;
+
+    assert!(told.has_changed().unwrap());
+}
+
+#[tokio::test]
 async fn going_live_tells_the_route_table_and_failing_does_not() {
     let f = fixture().await;
     let release = f.live_release(f.app.id).await;
