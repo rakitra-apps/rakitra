@@ -393,6 +393,12 @@ mod tests {
     }
 
     #[test]
+    fn the_limits_are_8_kib_of_head_and_64_kib_of_response() {
+        assert_eq!(MAX_HEAD, 8192);
+        assert_eq!(MAX_RESPONSE, 65_536);
+    }
+
+    #[test]
     fn main_reports_a_port_it_cannot_listen_on() {
         let taken = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = taken.local_addr().unwrap().port().to_string();

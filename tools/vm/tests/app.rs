@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 mod app {
-    use std::net::{Ipv4Addr, TcpListener};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
     use std::process::Command;
     use std::thread;
 
@@ -17,7 +17,7 @@ mod app {
         let addr = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            answer(&mut stream).unwrap();
+            answer(&mut stream)
         });
 
         let output = Command::new(APP)
@@ -26,8 +26,11 @@ mod app {
             .output()
             .unwrap();
 
-        server.join().unwrap();
+        // A binary that never connected must not leave the server waiting.
+        let _ = TcpStream::connect(addr);
+        let answered = server.join().unwrap();
         assert_eq!(output.status.code(), Some(0));
+        answered.unwrap();
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             format!("200\n{BODY}")
