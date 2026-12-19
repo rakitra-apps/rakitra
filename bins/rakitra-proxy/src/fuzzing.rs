@@ -374,15 +374,13 @@ mod tests {
     /// Found by the fuzz target: hyper wrote its own 400 or 100 before the
     /// body of the answer still on its way out.
     #[tokio::test]
-    async fn an_answer_is_whole_before_the_next_one_starts() {
-        // Answered before its body has arrived.
+    async fn nothing_follows_an_answer_that_overtook_the_requests_body() {
         let unknown = format!(
             "POST / HTTP/1.1\r\nHost: other.example\r\nContent-Length: 60\r\n\r\n{:60}",
             ""
         );
         let expect = post("Expect: 100-continue\r\nContent-Length: 5", "hello");
         for next in ["BROKEN\r\n\r\n", &format!("{expect}{NEXT}")] {
-            let mut followed = 0;
             for window in 1..=200 {
                 let (listener, _) = app_listener().await;
                 let input = format!("{unknown}{next}");
@@ -395,17 +393,12 @@ mod tests {
                     head.starts_with("HTTP/1.1 404 "),
                     "window {window}: {answer}"
                 );
-                let length = head.split("content-length: ").nth(1).unwrap();
-                let length = length.lines().next().unwrap().parse().unwrap();
-                let (page, rest) = rest.split_at(length);
-                assert!(!page.contains("HTTP/1."), "window {window}: {answer}");
-                // hyper closes when too much of the body is still missing.
-                if !rest.is_empty() {
-                    assert!(rest.starts_with("HTTP/1.1 "), "window {window}: {answer}");
-                    followed += 1;
-                }
+                assert_eq!(rest, "404 Not Found\n", "window {window}: {answer}");
+                assert!(
+                    head.contains("connection: close"),
+                    "window {window}: {answer}"
+                );
             }
-            assert!(followed > 0, "no answer was followed by another: {next:?}");
         }
     }
 

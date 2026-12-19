@@ -3,7 +3,7 @@
 //! and forgives nothing: a byte that another HTTP parser might read
 //! differently is an error.
 
-/// The characters of a header name besides letters and digits (RFC 9110,
+/// The characters of a method or header name besides letters and digits (RFC 9110,
 /// 5.6.2), without the underscore: the proxy drops those names.
 const NAME_MARKS: &[u8] = b"!#$%&'*+-.^`|~";
 
@@ -51,7 +51,9 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<(Received, &[u8])>, String> {
     let mut lines = head.split("\r\n");
     let line = lines.next().unwrap_or_default();
     let parts: Vec<&str> = line.split(' ').collect();
-    if !matches!(parts.as_slice(), [_, target, "HTTP/1.1"] if target.starts_with('/')) {
+    if !matches!(parts.as_slice(), [method, target, "HTTP/1.1"]
+        if is_token(method) && target.starts_with('/') && !has_control(target))
+    {
         return Err(format!("the request line is {line:?}"));
     }
     let headers = lines.map(header).collect::<Result<_, _>>()?;
@@ -88,18 +90,24 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<(Received, &[u8])>, String> {
     }))
 }
 
+/// Whether `text` can be a method or a header's name.
+fn is_token(text: &str) -> bool {
+    let sound = |byte: u8| byte.is_ascii_alphanumeric() || NAME_MARKS.contains(&byte);
+    !text.is_empty() && text.bytes().all(sound)
+}
+
+/// Whether `text` holds a control character other than a tab.
+fn has_control(text: &str) -> bool {
+    text.bytes().any(|byte| byte < b' ' && byte != b'\t')
+}
+
 /// A header line's name, in lowercase, and value.
 fn header(line: &str) -> Result<(String, String), String> {
-    let sound = |name: &str| {
-        !name.is_empty()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || NAME_MARKS.contains(&byte))
-    };
     match line.split_once(':') {
-        Some((name, value)) if sound(name) && !value.contains(['\r', '\n', '\0']) => {
-            Ok((name.to_ascii_lowercase(), value.trim().to_owned()))
-        }
+        Some((name, value)) if is_token(name) && !has_control(value) => Ok((
+            name.to_ascii_lowercase(),
+            value.trim_matches([' ', '\t']).to_owned(),
+        )),
         _ => Err(format!("a header line is {line:?}")),
     }
 }
@@ -231,6 +239,7 @@ mod tests {
             "Content-Length: +1",
             "Content-Length:",
             "Content-Length: 1, 1",
+            "Content-Length: \u{a0}1",
         ] {
             assert!(
                 body(&format!("{framing}\r\n\r\n1\r\nx\r\n0\r\n\r\n")).is_err(),
@@ -247,11 +256,17 @@ mod tests {
             "GET http://a/ HTTP/1.1",
             "GET /",
             "GET / x HTTP/1.1",
+            " / HTTP/1.1",
+            "G\tT / HTTP/1.1",
+            "GET /\nA:1 HTTP/1.1",
+            "GET /\rA HTTP/1.1",
+            "GET /\0 HTTP/1.1",
         ] {
             assert!(read(sent(line, "\r\n").as_bytes()).is_err(), "{line}");
         }
         for header in [
-            "A_B: 1", "A : 1", " A: 1", ": 1", "A", "A: 1\n", "A: 1\r", "A: \0", "\nA: 1",
+            "A_B: 1", "A : 1", " A: 1", ": 1", "A", "A: 1\n", "A: 1\r", "A: \0", "A: \x0b1",
+            "\nA: 1",
         ] {
             assert!(body(&format!("{header}\r\n\r\n")).is_err(), "{header:?}");
         }
