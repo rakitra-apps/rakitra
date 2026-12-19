@@ -42,9 +42,9 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// a flood of connections does not become a flood of log lines.
 const LIMIT_WARNING_EVERY: Duration = Duration::from_secs(60);
 
-/// The most hyper buffers on one connection, to a visitor or to an app:
-/// enough for a head with long cookies. hyper reads in blocks, so a head
-/// somewhat over this can still pass; 5.2 sets an exact head limit.
+/// The longest head (first line and headers) of a request or of an app's
+/// answer, and the most hyper buffers on one connection: enough for long
+/// cookies. A longer request head is a 431, a longer answer head a 502.
 pub(crate) const MAX_HEAD: usize = 32 * 1024;
 
 /// The limits on visitors' connections and on the calls to upstreams.
@@ -331,6 +331,8 @@ pub(crate) async fn connection<S>(
         .header_read_timeout(None)
         .keep_alive(true)
         .max_buf_size(MAX_HEAD)
+        // The buffer alone is no exact limit: hyper reads in blocks.
+        .max_header_size(MAX_HEAD)
         .serve_connection(
             TokioIo::new(Watched {
                 stream,
@@ -561,27 +563,39 @@ mod tests {
         eventually(task).await.unwrap();
     }
 
-    /// hyper caps its read buffer, not the head itself: it reads in
-    /// blocks, so a head somewhat over `MAX_HEAD` can still pass. 5.2 sets
-    /// an exact limit; this pins the order of magnitude.
+    /// A request head of exactly `size` bytes.
+    fn head_of(size: usize) -> String {
+        let (start, end) = ("GET / HTTP/1.1\r\nHost: example.com\r\nX-Pad: ", "\r\n\r\n");
+        let pad = size.checked_sub(start.len().strict_add(end.len())).unwrap();
+        format!("{start}{}{end}", "a".repeat(pad))
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_head_far_over_the_buffer_limit_is_refused() {
-        for (size, status) in [(MAX_HEAD - 1024, 503), (MAX_HEAD * 2, 431)] {
-            let (_stop, stopping) = watch::channel(false);
-            let (client, _task) = open(stopping).await;
-            let (reading, mut writing) = tokio::io::split(client.into_inner());
-            let head = format!(
-                "GET / HTTP/1.1\r\nHost: example.com\r\nX-Pad: {}\r\n\r\n",
-                "a".repeat(size)
-            );
-            // The proxy may answer before it has read everything.
-            let _writer = tokio::spawn(async move {
-                let _ = writing.write_all(head.as_bytes()).await;
-            });
+    async fn a_head_up_to_the_limit_passes_and_one_byte_more_is_refused() {
+        // In one piece, in pieces smaller than hyper's reads, and cut
+        // right at the limit.
+        for piece in [MAX_HEAD * 2, 1000, MAX_HEAD] {
+            for (size, status) in [
+                (MAX_HEAD - 1, 503),
+                (MAX_HEAD, 503),
+                (MAX_HEAD + 1, 431),
+                (MAX_HEAD * 2, 431),
+            ] {
+                let (_stop, stopping) = watch::channel(false);
+                let (client, _task) = open(stopping).await;
+                let (reading, mut writing) = tokio::io::split(client.into_inner());
+                let head = head_of(size);
+                // The proxy may answer before it has read everything.
+                let _writer = tokio::spawn(async move {
+                    for piece in head.as_bytes().chunks(piece) {
+                        let _ = writing.write_all(piece).await;
+                    }
+                });
 
-            let answer = read_answer(&mut BufReader::new(reading)).await;
+                let answer = read_answer(&mut BufReader::new(reading)).await;
 
-            assert_eq!(answer.status, status, "{size}");
+                assert_eq!(answer.status, status, "{size} in pieces of {piece}");
+            }
         }
     }
 

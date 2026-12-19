@@ -20,6 +20,7 @@ use tracing::{debug, warn};
 
 use crate::conn::{Limits, Working};
 use crate::route::request_host;
+use crate::screen;
 use crate::table::Routes;
 use crate::upstream::{Failure, Lease, Pool};
 use crate::websocket;
@@ -85,6 +86,10 @@ impl Forwarder {
         peer: IpAddr,
         working: Working,
     ) -> Response<Reply> {
+        if let Err(refusal) = screen::check(request.method(), request.headers()) {
+            debug!(reason = refusal.reason, "refused a request");
+            return page(refusal.status, working);
+        }
         let upgrade = if websocket::requested(&request) {
             let Ok(place) = Arc::clone(&self.tunnels).try_acquire_owned() else {
                 self.warn_full();
@@ -239,8 +244,8 @@ fn host_of(request: &Request<Incoming>) -> Result<HeaderValue, StatusCode> {
 }
 
 /// `request` as it goes to the app: origin-form target, the prefix cut when
-/// the route says so, hop-by-hop and forged forwarding headers replaced by
-/// the proxy's own. Only a WebSocket keeps asking for an upgrade.
+/// the route says so, hop-by-hop, underscored and forged forwarding headers
+/// replaced by the proxy's own. Only a WebSocket keeps asking for an upgrade.
 fn outgoing(
     request: Request<Incoming>,
     route: &Route,
@@ -262,6 +267,7 @@ fn outgoing(
     parts.version = Version::HTTP_11;
     let headers = &mut parts.headers;
     strip_hop_by_hop(headers);
+    screen::drop_underscored(headers);
     if websocket {
         websocket::mark(headers);
     }
@@ -273,8 +279,6 @@ fn outgoing(
     headers.insert(FORWARDED[3].clone(), peer);
     headers.insert(FORWARDED[1].clone(), host.clone());
     headers.insert(FORWARDED[2].clone(), HeaderValue::from_static("http"));
-    // `Connection` may have named it; the app always gets the client's.
-    headers.insert(header::HOST, host.clone());
     Ok(Request::from_parts(parts, body))
 }
 
@@ -286,13 +290,7 @@ fn peer_text(peer: IpAddr) -> HeaderValue {
 
 /// Removes the hop-by-hop headers, and those `Connection` names.
 fn strip_hop_by_hop(headers: &mut HeaderMap) {
-    let named: Vec<HeaderName> = headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
-        .collect();
+    let named: Vec<HeaderName> = screen::connection_names(headers).collect();
     for name in named.into_iter().chain(HOP_BY_HOP) {
         headers.remove(name);
     }
@@ -304,6 +302,7 @@ fn page(status: StatusCode, working: Working) -> Response<Reply> {
     let text = match status {
         StatusCode::BAD_REQUEST => "400 Bad Request\n",
         StatusCode::NOT_FOUND => "404 Not Found\n",
+        StatusCode::NOT_IMPLEMENTED => "501 Not Implemented\n",
         StatusCode::BAD_GATEWAY => "502 Bad Gateway\n",
         StatusCode::GATEWAY_TIMEOUT => "504 Gateway Timeout\n",
         _ => "503 Service Unavailable\n",
@@ -419,7 +418,7 @@ pub(crate) mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-    use crate::conn;
+    use crate::conn::{self, MAX_HEAD};
     use crate::route::tests::{Spec, table_of};
 
     /// A plain answer with a body.
@@ -702,7 +701,7 @@ pub(crate) mod tests {
 
         let answer = proxy
             .ask(
-                b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, X-Secret, Host\r\n\
+                b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: keep-alive, X-Secret\r\n\
                   X-Secret: s\r\nKeep-Alive: 5\r\nProxy-Connection: keep-alive\r\nTE: trailers\r\n\
                   Trailer: X-T\r\nUpgrade: websocket\r\nX-Kept: 1\r\n\r\n",
             )
@@ -734,6 +733,102 @@ pub(crate) mod tests {
         assert_eq!(values(&answer.head, "x-kept"), ["1"]);
         assert_eq!(answer.body, "ok");
         proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn ambiguous_requests_are_refused_before_the_app_sees_them() {
+        let app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        for (request, status, page) in [
+            ("TRACE / HTTP/1.1\r\n", 501, "501 Not Implemented\n"),
+            (
+                "POST / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n",
+                400,
+                "400 Bad Request\n",
+            ),
+            (
+                "GET / HTTP/1.1\r\nAuthorization: Basic a\r\nAuthorization: Basic b\r\n",
+                400,
+                "400 Bad Request\n",
+            ),
+            (
+                "GET / HTTP/1.1\r\nConnection: close, Host\r\n",
+                400,
+                "400 Bad Request\n",
+            ),
+        ] {
+            let answer = proxy
+                .ask(format!("{request}Host: example.com\r\n\r\n").as_bytes())
+                .await;
+
+            assert_eq!(
+                (answer.status, answer.body.as_str()),
+                (status, page),
+                "{request}"
+            );
+        }
+        let connect = b"CONNECT example.com:80 HTTP/1.1\r\nHost: example.com:80\r\n\r\n";
+        assert_eq!(proxy.ask(connect).await.status, 501);
+        assert_eq!(app.connections(), 0);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_websocket_takes_no_place() {
+        let app = app(OK).await;
+        let limits = Limits {
+            tunnels: 0,
+            ..Limits::STANDARD
+        };
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let proxy = proxy_with(Some(table), limits).await;
+
+        let answer = proxy
+            .ask(
+                b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: upgrade, host\r\n\
+                  Upgrade: websocket\r\n\r\n",
+            )
+            .await;
+
+        // With no place left, a WebSocket that is asked for gets a 503.
+        assert_eq!(answer.status, 400);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn headers_with_an_underscore_do_not_reach_the_app() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        let answer = proxy
+            .ask(
+                b"GET / HTTP/1.1\r\nHost: example.com\r\nX_Forwarded_For: 6.6.6.6\r\n\
+                  X_Real-IP: 6.6.6.6\r\nX-Kept: a_b\r\n\r\n",
+            )
+            .await;
+
+        assert_eq!(answer.status, 200);
+        let request = app.request().await;
+        assert!(!request.contains("6.6.6.6"), "{request}");
+        assert_eq!(values(&request, "x-kept"), ["a_b"]);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_head_up_to_the_limit_passes_and_one_byte_more_is_a_502() {
+        for (size, status) in [(MAX_HEAD, 200), (MAX_HEAD + 1, 502)] {
+            let (start, end) = (
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Pad: ",
+                "\r\n\r\n",
+            );
+            let pad = "a".repeat(size - start.len() - end.len());
+            let app = app(format!("{start}{pad}{end}ok").leak()).await;
+            let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+            assert_eq!(proxy.get("example.com", "/").await.status, status, "{size}");
+            proxy.stop().await;
+        }
     }
 
     #[tokio::test]
@@ -814,7 +909,7 @@ pub(crate) mod tests {
             b"GET / HTTP/1.1\r\nHost: [::1]:80\r\n\r\n",
             b"GET / HTTP/1.1\r\nHost: ex\xffample.com\r\n\r\n",
             b"OPTIONS * HTTP/1.1\r\nHost: a.example.com\r\n\r\n",
-            b"CONNECT a.example.com:80 HTTP/1.1\r\nHost: a.example.com:80\r\n\r\n",
+            b"GET a.example.com:80 HTTP/1.1\r\nHost: a.example.com:80\r\n\r\n",
         ] {
             let answer = proxy.ask(raw).await;
             assert_eq!(answer.status, 404, "{}", String::from_utf8_lossy(raw));

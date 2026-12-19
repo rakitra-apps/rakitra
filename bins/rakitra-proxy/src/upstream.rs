@@ -312,6 +312,7 @@ impl Pool {
         // The HTTP/1.1 handshake sends nothing, so it cannot stall.
         let (sender, connection) = http1::Builder::new()
             .max_buf_size(MAX_HEAD)
+            .max_header_size(MAX_HEAD)
             .handshake(TokioIo::new(stream))
             .await
             .map_err(Failure::Exchange)?;
