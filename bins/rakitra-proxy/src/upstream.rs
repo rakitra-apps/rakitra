@@ -84,9 +84,9 @@ struct Upload {
     ended: AtomicBool,
     /// Why it stopped before that, if it did.
     cut: OnceLock<Cut>,
-    /// The app has answered: from then on the visitor may take its time,
-    /// as in a stream that goes both ways.
-    answered: AtomicBool,
+    /// The app's answer is on its way: meanwhile the visitor may pause, as
+    /// in a stream that goes both ways.
+    answering: AtomicBool,
     /// It will not be read any more: ended, failed, or dropped.
     over: AtomicBool,
     over_now: Notify,
@@ -133,6 +133,8 @@ pub(crate) struct Outgoing {
     /// How many more bytes it may have.
     room: u64,
     pace: Pace,
+    /// How long the visitor may be silent while the app answers.
+    silence: Duration,
     _working: Working,
 }
 
@@ -148,6 +150,7 @@ impl Outgoing {
             upload: Arc::clone(&upload),
             room: limits.body,
             pace: Pace::new(limits.upload),
+            silence: limits.tunnel,
             _working: working,
         };
         (outgoing, upload)
@@ -158,11 +161,13 @@ impl Outgoing {
         // While the app does not take what was sent so far, hyper does not
         // ask for more: pending here means the visitor sent nothing.
         let Poll::Ready(frame) = Pin::new(&mut self.body).poll_frame(cx) else {
-            if self.upload.answered.load(Ordering::Acquire) {
-                return Poll::Pending;
+            loop {
+                let silent = ready!(self.pace.poll_late(cx));
+                if silent >= self.silence || !self.upload.answering.load(Ordering::Acquire) {
+                    return Poll::Ready(Some(Err(Cut::TooSlow)));
+                }
+                self.pace.again();
             }
-            ready!(self.pace.poll_late(cx));
-            return Poll::Ready(Some(Err(Cut::TooSlow)));
         };
         Poll::Ready(match frame {
             Some(Ok(frame)) => {
@@ -307,7 +312,7 @@ impl Pool {
                 Err(Unsent::Failed(failure)) => return Err(failure),
             }
         };
-        upload.answered.store(true, Ordering::Release);
+        upload.answering.store(true, Ordering::Release);
         Ok((
             answer,
             Lease {
@@ -449,6 +454,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        // Whatever is left of the request has to come at the pace again.
+        self.upload.answering.store(false, Ordering::Release);
         if self.reusable
             && self.done
             && self.upload.ended()
@@ -606,6 +613,29 @@ pub(crate) mod tests {
                 assert_eq!((read, cut), (piece, Some(Cut::TooSlow)));
             }
             assert_eq!(upload.ended(), whole);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_visitor_is_cut_an_hour_into_the_answer_or_soon_after_it() {
+        // The answer lasts on, or ends at 45 s: in the second round.
+        for (lasts, cut_after) in [(7200, 3600), (45, 60)] {
+            let pool = pool();
+            let (sender, _app) = sender().await;
+            let (incoming, _visitor) = body(4).await;
+            let (outgoing, upload) = Outgoing::new(incoming, Limits::STANDARD, Working::alone());
+            upload.answering.store(true, Ordering::Release);
+            let lease = lease(&pool, 20_000, sender, upload);
+            let _answer = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(lasts)).await;
+                drop(lease);
+            });
+            let start = Instant::now();
+
+            let (_, cut) = drain(outgoing).await;
+
+            assert_eq!(cut, Some(Cut::TooSlow));
+            assert_eq!(start.elapsed(), Duration::from_secs(cut_after));
         }
     }
 

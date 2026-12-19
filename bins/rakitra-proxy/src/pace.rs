@@ -24,6 +24,10 @@ pub(crate) struct Pace {
     received: u64,
     /// Since when the proxy waits, if it does.
     waiting: Option<Instant>,
+    /// Since when nothing at all has arrived, over every [`Self::again`].
+    silent: Option<Instant>,
+    /// The time is up, and whoever polls was told to look once more.
+    warned: bool,
     /// Fires when the time is up; made at the first wait, since most
     /// requests have no body to wait for.
     alarm: Option<Pin<Box<Sleep>>>,
@@ -36,6 +40,8 @@ impl Pace {
             left: time,
             received: 0,
             waiting: None,
+            silent: None,
+            warned: false,
             alarm: None,
         }
     }
@@ -45,6 +51,8 @@ impl Pace {
         if let Some(since) = self.waiting.take() {
             self.left = self.left.saturating_sub(since.elapsed());
         }
+        self.silent = None;
+        self.warned = false;
         self.received = self.received.saturating_add(bytes);
         if self.received >= MIN_UPLOAD {
             self.received = 0;
@@ -52,18 +60,36 @@ impl Pace {
         }
     }
 
-    /// Nothing has arrived: ready once the visitor is too slow.
-    pub(crate) fn poll_late(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    /// Gives the visitor the whole time again, although it was too slow.
+    pub(crate) const fn again(&mut self) {
+        self.left = self.time;
+        self.received = 0;
+        self.waiting = None;
+        self.warned = false;
+    }
+
+    /// Nothing has arrived: ready once the visitor is too slow, with how
+    /// long it has been silent.
+    ///
+    /// When the time is up, every task that is ready runs once more before
+    /// this says so, so an answer that has just come in is not overlooked.
+    pub(crate) fn poll_late(&mut self, cx: &mut Context<'_>) -> Poll<Duration> {
         let left = self.left;
         let alarm = self.alarm.get_or_insert_with(|| Box::pin(sleep(left)));
         if self.waiting.is_none() {
             let now = Instant::now();
             self.waiting = Some(now);
+            self.silent.get_or_insert(now);
             // A time too far off for the clock is up now, as elsewhere.
             alarm.as_mut().reset(now.checked_add(left).unwrap_or(now));
         }
         ready!(alarm.as_mut().poll(cx));
-        Poll::Ready(())
+        if !self.warned {
+            self.warned = true;
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        Poll::Ready(self.silent.map_or(Duration::ZERO, |since| since.elapsed()))
     }
 }
 
@@ -136,6 +162,51 @@ mod tests {
         poll_fn(|cx| pace.poll_late(cx)).await;
 
         assert_eq!(start.elapsed(), Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_round_gives_the_whole_time_and_remembers_the_silence() {
+        let mut pace = Pace::new(TIME);
+        pace.received(MIN_UPLOAD - 1);
+        let start = Instant::now();
+        assert_eq!(poll_fn(|cx| pace.poll_late(cx)).await, TIME);
+
+        pace.again();
+
+        assert_eq!(poll_fn(|cx| pace.poll_late(cx)).await, TIME * 2);
+        assert_eq!(start.elapsed(), TIME * 2);
+
+        // Bytes end the silence; those before the new round do not count.
+        pace.again();
+        pace.received(1);
+        assert_eq!(poll_fn(|cx| pace.poll_late(cx)).await, TIME);
+        assert_eq!(start.elapsed(), TIME * 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_visitor_is_late_only_after_everyone_else_had_a_turn() {
+        for renew in [
+            |_: &mut Pace| {},
+            Pace::again,
+            |pace: &mut Pace| {
+                pace.received(MIN_UPLOAD);
+            },
+        ] {
+            let mut pace = Pace::new(TIME);
+            assert!(!late_after(&mut pace, Duration::from_secs(1)).await);
+            renew(&mut pace);
+            assert!(!late_after(&mut pace, Duration::ZERO).await);
+            tokio::time::advance(TIME).await;
+
+            let mut polls = Vec::new();
+            for _ in 0..2 {
+                polls.push(poll_fn(|cx| Poll::Ready(pace.poll_late(cx).is_ready())).await);
+            }
+
+            assert_eq!(polls, [false, true]);
+            // And again after each new start.
+            renew(&mut pace);
+        }
     }
 
     #[tokio::test(start_paused = true)]
