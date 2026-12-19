@@ -1396,6 +1396,35 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_before_the_whole_body_closes_the_connection_once_that_went_on() {
+        // Answers the head, then reads on.
+        let mut app = reading_app(b"\r\n\r\n").await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+        let mut stream = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
+        stream
+            .get_mut()
+            .write_all(b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 5\r\n\r\n")
+            .await
+            .unwrap();
+        let answer = read_answer(&mut stream).await;
+        assert_eq!((answer.status, answer.body.as_str()), (200, "ok"));
+        assert_eq!(values(&answer.head, "connection"), ["close"]);
+
+        stream
+            .get_mut()
+            .write_all(b"helloGET /next HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            .await
+            .unwrap();
+
+        // Closed without another answer; a reset is fine too.
+        let mut rest = Vec::new();
+        let _ = soon(stream.read_to_end(&mut rest)).await;
+        assert!(rest.is_empty(), "{rest:?}");
+        assert!(app.request().await.ends_with("\r\n\r\nhello"));
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_body_sent_too_slowly_gets_408() {
         let log = rakitra_testkit::log::capture();
         let app = app(OK).await;
