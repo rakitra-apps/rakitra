@@ -175,6 +175,7 @@ impl Outgoing {
                 let length = frame.data_ref().map_or(0, Bytes::len);
                 let length = u64::try_from(length).unwrap_or(u64::MAX);
                 self.pace.received(length);
+                self.working.received();
                 Some(match self.room.checked_sub(length) {
                     Some(room) => {
                         self.room = room;

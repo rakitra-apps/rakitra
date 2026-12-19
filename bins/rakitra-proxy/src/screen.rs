@@ -79,6 +79,16 @@ pub(crate) fn check<'a>(
     host(target, headers)
 }
 
+/// Gives an HTTP/2 request the `Host` it names in `:authority`, unless it
+/// has a `Host` of its own: [`check`] then compares the two.
+pub(crate) fn name_host(target: &Uri, headers: &mut HeaderMap) {
+    if let Some(authority) = target.authority()
+        && let Ok(host) = HeaderValue::from_str(authority.as_str())
+    {
+        headers.entry(header::HOST).or_insert(host);
+    }
+}
+
 /// The one `Host` header, which an absolute target must agree with.
 fn host<'a>(target: &Uri, headers: &'a HeaderMap) -> Result<&'a HeaderValue, Refusal> {
     let mut hosts = headers.get_all(header::HOST).iter();

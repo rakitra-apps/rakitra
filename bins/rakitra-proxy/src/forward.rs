@@ -15,10 +15,11 @@ use hyper::http::uri::PathAndQuery;
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use rakitra_core::{DomainHost, Hostname};
 use rakitra_ipc::proxy::{Route, Upstream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use crate::address::{Addresses, Place};
 use crate::certs;
 use crate::conn::{Limits, Working};
 use crate::route::request_host;
@@ -80,8 +81,9 @@ pub(crate) struct Forwarder {
     warnings: Warnings,
     /// The places for tunnels: one is held for as long as a tunnel runs.
     tunnels: Arc<Semaphore>,
-    /// When the WebSocket limit was last warned about.
-    full_since: Mutex<Option<Instant>>,
+    /// Warns that the places for tunnels are taken.
+    tunnels_full: Sparingly,
+    requests: Requests,
     /// How many tunnels may be open at once.
     tunnels_max: usize,
     /// How many bytes a request body may have.
@@ -95,7 +97,8 @@ impl Forwarder {
             pool: Pool::new(limits),
             warnings: Warnings::default(),
             tunnels: Arc::new(Semaphore::new(limits.tunnels)),
-            full_since: Mutex::new(None),
+            tunnels_full: Sparingly::default(),
+            requests: Requests::new(limits),
             tunnels_max: limits.tunnels,
             body_max: limits.body,
         }
@@ -115,6 +118,10 @@ impl Forwarder {
         visitor: &Visitor,
         working: Working,
     ) -> Response<Reply> {
+        let Some(slot) = self.requests.enter(visitor.peer) else {
+            return page(StatusCode::SERVICE_UNAVAILABLE, working);
+        };
+        working.hold(slot);
         let host = match screen::check(request.method(), request.uri(), request.headers()) {
             Ok(host) => host.clone(),
             Err(refusal) => {
@@ -175,12 +182,7 @@ impl Forwarder {
     /// Warns that the WebSocket limit is reached, at most once a minute,
     /// so a flood of upgrades does not become a flood of log lines.
     fn warn_full(&self) {
-        let mut since = self
-            .full_since
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if since.is_none_or(|at| at.elapsed() >= FULL_WARNING_EVERY) {
-            *since = Some(Instant::now());
+        if self.tunnels_full.may() {
             warn!(
                 max_websockets = self.tunnels_max,
                 "WebSocket limit reached; new WebSockets are refused"
@@ -244,8 +246,70 @@ impl Forwarder {
     }
 }
 
-/// How often the WebSocket limit may be warned about.
+/// How often each limit may be warned about.
 const FULL_WARNING_EVERY: Duration = Duration::from_secs(60);
+
+/// When a limit was last warned about.
+#[derive(Debug, Default)]
+struct Sparingly(Mutex<Option<Instant>>);
+
+impl Sparingly {
+    /// Whether the limit may be warned about now; if so, it is.
+    fn may(&self) -> bool {
+        let mut since = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let may = since.is_none_or(|at| at.elapsed() >= FULL_WARNING_EVERY);
+        if may {
+            *since = Some(Instant::now());
+        }
+        may
+    }
+}
+
+/// The places for requests that run at once. HTTP/2 puts many on one
+/// connection, so the limit on connections does not bound them (ADR 0018).
+#[derive(Debug)]
+struct Requests {
+    places: Arc<Semaphore>,
+    addresses: Arc<Addresses>,
+    full: Sparingly,
+}
+
+/// A running request's place: one of all, and one of its address.
+#[derive(Debug)]
+pub(crate) struct Slot {
+    _one: OwnedSemaphorePermit,
+    _place: Place,
+}
+
+impl Requests {
+    fn new(limits: Limits) -> Self {
+        Self {
+            places: Arc::new(Semaphore::new(limits.requests)),
+            addresses: Arc::new(Addresses::new(limits.per_address)),
+            full: Sparingly::default(),
+        }
+    }
+
+    /// A place for a request from `peer`, if one is left.
+    fn enter(&self, peer: IpAddr) -> Option<Slot> {
+        let slot = Arc::clone(&self.places)
+            .try_acquire_owned()
+            .ok()
+            .zip(self.addresses.enter(peer))
+            .map(|(one, place)| Slot {
+                _one: one,
+                _place: place,
+            });
+        if slot.is_none() {
+            if self.full.may() {
+                warn!("too many requests at once; new ones are refused");
+            } else {
+                debug!("too many requests at once; one was refused");
+            }
+        }
+        slot
+    }
+}
 
 /// How often an app's failures may be logged as warnings; the others go
 /// to the debug log, so visitors cannot flood the journal.
@@ -294,8 +358,11 @@ fn outgoing(
         target.to_owned()
     };
     parts.uri = Uri::try_from(target).map_err(|_| StatusCode::BAD_REQUEST)?;
-    parts.version = Version::HTTP_11;
     let headers = &mut parts.headers;
+    if parts.version == Version::HTTP_2 {
+        join_cookies(headers);
+    }
+    parts.version = Version::HTTP_11;
     strip_hop_by_hop(headers);
     screen::drop_forgeable(headers);
     if websocket {
@@ -314,6 +381,22 @@ fn outgoing(
     headers.insert(X_FORWARDED_HOST, host.clone());
     headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(visitor.proto()));
     Ok(Request::from_parts(parts, body))
+}
+
+/// One `Cookie` header out of the several HTTP/2 may split it into (RFC
+/// 9113, 8.2.3).
+fn join_cookies(headers: &mut HeaderMap) {
+    let cookies: Vec<&[u8]> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect();
+    if cookies.len() > 1
+        // Header values joined by one are a header value.
+        && let Ok(cookie) = HeaderValue::from_bytes(&cookies.join(b"; ".as_slice()))
+    {
+        headers.insert(header::COOKIE, cookie);
+    }
 }
 
 /// An IP address as header text.
@@ -441,6 +524,13 @@ impl Body for Reply {
                 }
                 frame
             }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match &self.inner {
+            Inner::Page(page) => page.is_end_stream(),
+            Inner::Upstream(body, _) => body.is_end_stream(),
         }
     }
 

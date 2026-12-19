@@ -451,7 +451,7 @@ fn base_config(provider: &Arc<CryptoProvider>) -> Result<ServerConfig> {
         // Knows no name, so it refuses them all.
         .with_cert_resolver(Arc::new(ResolvesServerCertUsingSni::new()));
     config.session_storage = ServerSessionMemoryCache::new(MAX_SESSIONS);
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
 }
 
