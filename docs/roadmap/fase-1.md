@@ -139,15 +139,15 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M5 · `rakitra-proxy` + ACME HTTP-01
 
-- [ ] **5.1** 🔒 📦 Binary `rakitra-proxy`: hyper HTTP/1.1 + WebSocket, routing host + path prefix, config dari `rakitrad` lewat `/run/rakitra/proxy/proxy.sock`, *last known good config* di disk, reload atomik. Gate anggaran ≤ 15 MB RAM. HTTP/2 pindah ke 5.3 bersama TLS ALPN (keputusan owner 2026-12-17, [ADR 0017](../adr/0017-proxy-config.md)).
+- [x] **5.1** ✅ 🔒 📦 Binary `rakitra-proxy`: hyper HTTP/1.1 + WebSocket, routing host + path prefix, config dari `rakitrad` lewat `/run/rakitra/proxy/proxy.sock`, *last known good config* di disk, reload atomik. Gate anggaran ≤ 15 MB RAM. HTTP/2 pindah ke 5.3 bersama TLS ALPN (keputusan owner 2026-12-17, [ADR 0017](../adr/0017-proxy-config.md)).
   - **5.1a**: 📝 ADR 0017: route table, pesan `proxy.sock`, config terakhir di disk, pencocokan route, penerusan, dan batas dasar. (#100)
   - **5.1b**: pesan `rakitra_ipc::proxy` dan `RouteTable` tervalidasi, kerangka binary `rakitra-proxy` (socket, cek UID, config di disk, status), target fuzz `proxy_routes`, dan RSS proxy di `just budget`. (#100)
-  - **5.1c**: penerusan HTTP/1.1: pencocokan route, header hop-by-hop dan `X-Forwarded-*`, WebSocket, batas waktu, dan halaman error sederhana.
+  - **5.1c**: penerusan HTTP/1.1: pencocokan route, header hop-by-hop dan `X-Forwarded-*`, WebSocket, batas waktu, dan halaman error sederhana. (#101, #102)
     - **5.1c-1**: pencocokan route, penerusan HTTP/1.1 dengan pool koneksi, header, batas waktu dan batas koneksi, halaman error, `--listen`. (#101)
     - **5.1c-2**: WebSocket, dan beban penerusan di `just budget`. (#102)
-  - **5.1d**: sisi `rakitrad`: table dibangun dari `domains` dan instance live lalu dikirim saat berubah, saat start, dan berkala; ditambah `just system`.
+  - **5.1d**: sisi `rakitrad`: table dibangun dari `domains` dan instance live lalu dikirim saat berubah, saat start, dan berkala; ditambah `just system`. (#103, #105)
     - **5.1d-1**: pengirim route table di `rakitrad`, `--proxy-uid` dan `--proxy-socket`, pemicu dari domain dan go live. (#103)
-    - **5.1d-2**: skenario `just system`: deploy app, tambah domain, lalu request lewat proxy sampai ke app.
+    - **5.1d-2**: skenario `just system`: deploy app, tambah domain, lalu request lewat proxy sampai ke app. Skenario ini menemukan bug pembacaan status di systemd 252 (Debian 12), diperbaiki di #104. (#105)
 - [ ] **5.2** 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser + test h2spec.
 - [ ] **5.3** 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default. Termasuk migrasi tabel `certificates`.
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.

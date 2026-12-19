@@ -20,7 +20,7 @@ use crate::image::{Image, Init};
 pub const MIN_KERNEL: (u32, u32) = (5, 15);
 
 /// Where the binaries under test are installed in the VM.
-const INSTALL_DIR: &str = "/usr/local/libexec/rakitra-test";
+pub const INSTALL_DIR: &str = "/usr/local/libexec/rakitra-test";
 
 /// The binaries under test.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
