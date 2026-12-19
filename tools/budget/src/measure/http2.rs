@@ -27,7 +27,8 @@ const WINDOW_UPDATE: u8 = 8;
 
 const ACK: u8 = 1;
 const END_STREAM: u8 = 1;
-const END_HEADERS: u8 = 4;
+/// `END_STREAM` and `END_HEADERS` (4): a request that is its head alone.
+const WHOLE: u8 = 5;
 
 /// `:status: 200` in HPACK's static table, which an answer starts with.
 const STATUS_200: u8 = 0x88;
@@ -75,7 +76,7 @@ fn converse(stream: &mut (impl Read + Write + ?Sized)) -> Result<Tally, Fault> {
     for _ in 0..ROUNDS {
         let mut requests = Vec::new();
         for id in ids.by_ref().take(usize::try_from(STREAMS).unwrap_or(1)) {
-            requests.extend(frame(HEADERS, END_STREAM | END_HEADERS, id, &request()));
+            requests.extend(frame(HEADERS, WHOLE, id, &request()));
         }
         send(stream, &requests).map_err(sending())?;
         read_round(stream)?;
@@ -179,6 +180,8 @@ fn wrong(frame: &Frame) -> Fault {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    const END_HEADERS: u8 = 4;
 
     /// A proxy that has said all of `says` from the start, and keeps what it
     /// is told.
