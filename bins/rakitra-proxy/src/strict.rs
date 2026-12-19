@@ -52,7 +52,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<(Received, &[u8])>, String> {
     let line = lines.next().unwrap_or_default();
     let parts: Vec<&str> = line.split(' ').collect();
     if !matches!(parts.as_slice(), [method, target, "HTTP/1.1"]
-        if is_token(method) && target.starts_with('/') && !has_control(target))
+        if is_token(method) && is_target(target))
     {
         return Err(format!("the request line is {line:?}"));
     }
@@ -96,9 +96,14 @@ fn is_token(text: &str) -> bool {
     !text.is_empty() && text.bytes().all(sound)
 }
 
-/// Whether `text` holds a control character other than a tab.
-fn has_control(text: &str) -> bool {
-    text.bytes().any(|byte| byte < b' ' && byte != b'\t')
+/// Whether `text` can be a target, which is always a path here.
+fn is_target(text: &str) -> bool {
+    text.starts_with('/') && !text.contains(|char: char| char.is_ascii_control())
+}
+
+/// Whether a header's value holds a control character other than a tab.
+fn has_control(value: &str) -> bool {
+    value.contains(|char: char| char.is_ascii_control() && char != '\t')
 }
 
 /// A header line's name, in lowercase, and value. The proxy drops names with
@@ -269,12 +274,14 @@ mod tests {
             "GET /\nA:1 HTTP/1.1",
             "GET /\rA HTTP/1.1",
             "GET /\0 HTTP/1.1",
+            "GET /a\tb HTTP/1.1",
+            "GET /\x7f HTTP/1.1",
         ] {
             assert!(read(sent(line, "\r\n").as_bytes()).is_err(), "{line}");
         }
         for header in [
             "A_B: 1", "A : 1", " A: 1", ": 1", "A", "A: 1\n", "A: 1\r", "A: \0", "A: \x0b1",
-            "\nA: 1",
+            "A: \x7f", "\nA: 1",
         ] {
             assert!(body(&format!("{header}\r\n\r\n")).is_err(), "{header:?}");
         }
