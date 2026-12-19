@@ -7,8 +7,8 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use hyper::body::{Body, Bytes, Frame, Incoming};
@@ -20,7 +20,8 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, timeout};
 use tracing::debug;
 
-use crate::conn::{MAX_HEAD, Working};
+use crate::conn::{Limits, MAX_HEAD, Working};
+use crate::pace::Pace;
 
 /// The idle connections kept per upstream.
 const IDLE_PER_UPSTREAM: usize = 8;
@@ -37,9 +38,33 @@ pub(crate) enum Failure {
     Timeout(&'static str),
     /// The connection broke, or the app did not speak HTTP/1.1.
     Exchange(hyper::Error),
-    /// The visitor's request body broke off: not the app's doing.
-    Visitor(hyper::Error),
+    /// The visitor's request body stopped before its end: not the app's
+    /// doing.
+    Visitor(Cut),
 }
+
+/// Why a request body stopped before its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cut {
+    /// The visitor broke it off, or framed it wrong.
+    BrokenOff,
+    /// It went past the size limit.
+    TooLarge,
+    /// The visitor sent it too slowly.
+    TooSlow,
+}
+
+impl fmt::Display for Cut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::BrokenOff => "the request body broke off",
+            Self::TooLarge => "the request body is too large",
+            Self::TooSlow => "the request body came too slowly",
+        })
+    }
+}
+
+impl std::error::Error for Cut {}
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -47,7 +72,7 @@ impl fmt::Display for Failure {
             Self::Connect(error) => write!(f, "connecting failed: {error}"),
             Self::Timeout(what) => write!(f, "{what} took too long"),
             Self::Exchange(error) => write!(f, "the exchange failed: {error}"),
-            Self::Visitor(error) => write!(f, "the request body broke off: {error}"),
+            Self::Visitor(cut) => cut.fmt(f),
         }
     }
 }
@@ -57,8 +82,11 @@ impl fmt::Display for Failure {
 struct Upload {
     /// Every byte of it was sent.
     ended: AtomicBool,
-    /// The visitor's side of it failed.
-    failed: AtomicBool,
+    /// Why it stopped before that, if it did.
+    cut: OnceLock<Cut>,
+    /// The app's answer is on its way: meanwhile the visitor may pause, as
+    /// in a stream that goes both ways.
+    answering: AtomicBool,
     /// It will not be read any more: ended, failed, or dropped.
     over: AtomicBool,
     over_now: Notify,
@@ -74,6 +102,12 @@ impl Upload {
 
     fn end(&self) {
         self.ended.store(true, Ordering::Release);
+        self.finish();
+    }
+
+    fn cut(&self, cut: Cut) {
+        // Only the first reason counts; nothing is read after it.
+        let _ = self.cut.set(cut);
         self.finish();
     }
 
@@ -96,11 +130,16 @@ impl Upload {
 pub(crate) struct Outgoing {
     body: Incoming,
     upload: Arc<Upload>,
+    /// How many more bytes it may have.
+    room: u64,
+    pace: Pace,
+    /// How long the visitor may be silent while the app answers.
+    silence: Duration,
     _working: Working,
 }
 
 impl Outgoing {
-    fn new(body: Incoming, working: Working) -> (Self, Arc<Upload>) {
+    fn new(body: Incoming, limits: Limits, working: Working) -> (Self, Arc<Upload>) {
         let upload = Arc::new(Upload::default());
         // An empty body (GET) may never be polled.
         if body.is_end_stream() {
@@ -109,26 +148,56 @@ impl Outgoing {
         let outgoing = Self {
             body,
             upload: Arc::clone(&upload),
+            room: limits.body,
+            pace: Pace::new(limits.upload),
+            silence: limits.tunnel,
             _working: working,
         };
         (outgoing, upload)
+    }
+
+    /// The next frame, held to the size limit and the pace.
+    fn poll_within(&mut self, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Cut>>> {
+        // While the app does not take what was sent so far, hyper does not
+        // ask for more: pending here means the visitor sent nothing.
+        let Poll::Ready(frame) = Pin::new(&mut self.body).poll_frame(cx) else {
+            let answering = self.upload.answering.load(Ordering::Acquire);
+            ready!(self.pace.poll_late(cx, answering.then_some(self.silence)));
+            return Poll::Ready(Some(Err(Cut::TooSlow)));
+        };
+        Poll::Ready(match frame {
+            Some(Ok(frame)) => {
+                let length = frame.data_ref().map_or(0, Bytes::len);
+                let length = u64::try_from(length).unwrap_or(u64::MAX);
+                self.pace.received(length);
+                Some(match self.room.checked_sub(length) {
+                    Some(room) => {
+                        self.room = room;
+                        Ok(frame)
+                    }
+                    None => Err(Cut::TooLarge),
+                })
+            }
+            Some(Err(error)) => {
+                debug!(%error, "reading a request body failed");
+                Some(Err(Cut::BrokenOff))
+            }
+            None => None,
+        })
     }
 }
 
 impl Body for Outgoing {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = Cut;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
-        let frame = Pin::new(&mut self.body).poll_frame(cx);
+    ) -> Poll<Option<Result<Frame<Bytes>, Cut>>> {
+        let frame = self.poll_within(cx);
         match &frame {
-            Poll::Ready(Some(Err(_))) => {
-                self.upload.failed.store(true, Ordering::Release);
-                self.upload.finish();
-            }
+            Poll::Ready(Some(Err(cut))) => self.upload.cut(*cut),
             // hyper stops polling once the body says it has ended, so the end
             // is noticed there as well as at `None`.
             Poll::Ready(None) => self.upload.end(),
@@ -191,16 +260,14 @@ impl Kept {
 #[derive(Debug)]
 pub(crate) struct Pool {
     kept: Arc<Kept>,
-    connect: Duration,
-    response: Duration,
+    limits: Limits,
 }
 
 impl Pool {
-    pub(crate) fn new(connect: Duration, response: Duration) -> Self {
+    pub(crate) fn new(limits: Limits) -> Self {
         Self {
             kept: Arc::default(),
-            connect,
-            response,
+            limits,
         }
     }
 
@@ -213,7 +280,8 @@ impl Pool {
     /// # Errors
     ///
     /// When connecting fails, the app does not answer in time, the
-    /// exchange breaks, or the visitor's body breaks off.
+    /// exchange breaks, or the visitor's body breaks off, is too large, or
+    /// comes too slowly.
     pub(crate) async fn send(
         &self,
         port: u16,
@@ -222,7 +290,7 @@ impl Pool {
     ) -> Result<(Response<Incoming>, Lease), Failure> {
         let (parts, body) = request.into_parts();
         let reusable = body.is_end_stream() || expects_body(&parts.method);
-        let (body, upload) = Outgoing::new(body, working.clone());
+        let (body, upload) = Outgoing::new(body, self.limits, working.clone());
         let mut request = Request::from_parts(parts, body);
         let (sender, answer) = loop {
             let (mut sender, kept) = match self.reuse(port).await {
@@ -240,6 +308,7 @@ impl Pool {
                 Err(Unsent::Failed(failure)) => return Err(failure),
             }
         };
+        upload.answering.store(true, Ordering::Release);
         Ok((
             answer,
             Lease {
@@ -275,16 +344,14 @@ impl Pool {
             answer
         } else {
             working.waiting();
-            let answer = timeout(self.response, answer).await;
+            let answer = timeout(self.limits.response, answer).await;
             working.answered();
             answer.map_err(|_| Unsent::Failed(Failure::Timeout("the response head")))?
         };
-        answer.map_err(|mut error| match error.take_message() {
-            Some(request) if retry => Unsent::Again(Box::new(request)),
-            _ if upload.failed.load(Ordering::Acquire) => {
-                Unsent::Failed(Failure::Visitor(error.into_error()))
-            }
-            _ => Unsent::Failed(Failure::Exchange(error.into_error())),
+        answer.map_err(|mut error| match (error.take_message(), upload.cut.get()) {
+            (Some(request), _) if retry => Unsent::Again(Box::new(request)),
+            (_, Some(cut)) => Unsent::Failed(Failure::Visitor(*cut)),
+            (_, None) => Unsent::Failed(Failure::Exchange(error.into_error())),
         })
     }
 
@@ -295,7 +362,10 @@ impl Pool {
             if since.elapsed() >= IDLE_TIME || sender.is_closed() {
                 continue;
             }
-            if matches!(timeout(self.connect, sender.ready()).await, Ok(Ok(()))) {
+            if matches!(
+                timeout(self.limits.connect, sender.ready()).await,
+                Ok(Ok(()))
+            ) {
                 return Some(sender);
             }
         }
@@ -303,7 +373,7 @@ impl Pool {
 
     async fn connect(&self, port: u16) -> Result<SendRequest<Outgoing>, Failure> {
         let stream = timeout(
-            self.connect,
+            self.limits.connect,
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
         )
         .await
@@ -380,6 +450,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
+        // Whatever is left of the request has to come at the pace again.
+        self.upload.answering.store(false, Ordering::Release);
         if self.reusable
             && self.done
             && self.upload.ended()
@@ -420,7 +492,7 @@ pub(crate) mod tests {
     }
 
     fn pool() -> Pool {
-        Pool::new(Duration::from_secs(5), Duration::from_secs(60))
+        Pool::new(Limits::STANDARD)
     }
 
     fn ended() -> Arc<Upload> {
@@ -491,11 +563,93 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_body_hyper_drops_unread_ends_the_wait_for_the_upload() {
         let (incoming, _visitor) = body(4).await;
-        let (outgoing, upload) = Outgoing::new(incoming, Working::alone());
+        let (outgoing, upload) = Outgoing::new(incoming, Limits::STANDARD, Working::alone());
         drop(outgoing);
         tokio::time::timeout(Duration::from_secs(1), upload.finished())
             .await
             .unwrap();
+        assert!(!upload.ended());
+    }
+
+    /// The bytes of `outgoing` up to its end, or to where it was cut.
+    async fn drain(mut outgoing: Outgoing) -> (usize, Option<Cut>) {
+        let mut length: usize = 0;
+        loop {
+            match std::future::poll_fn(|cx| Pin::new(&mut outgoing).poll_frame(cx)).await {
+                Some(Ok(frame)) => length = length.strict_add(frame.into_data().unwrap().len()),
+                Some(Err(cut)) => return (length, Some(cut)),
+                None => return (length, None),
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_slower_than_the_pace_is_cut_and_one_at_the_pace_is_not() {
+        // 8 KiB a piece: one byte short of it, the same pauses are too long.
+        for (piece, whole) in [(8 * 1024, true), (8 * 1024 - 1, false)] {
+            let length = usize::strict_mul(piece, 4);
+            let (incoming, mut visitor) = body(length).await;
+            let (outgoing, upload) = Outgoing::new(incoming, Limits::STANDARD, Working::alone());
+            let _writer = tokio::spawn(async move {
+                for _ in 0..4 {
+                    tokio::time::sleep(Duration::from_secs(29)).await;
+                    if visitor.write_all(&vec![b'a'; piece]).await.is_err() {
+                        break;
+                    }
+                }
+                // Open until the proxy is done with it.
+                std::future::pending::<()>().await;
+            });
+
+            let (read, cut) = eventually(drain(outgoing)).await;
+
+            if whole {
+                assert_eq!((read, cut), (length, None));
+            } else {
+                assert_eq!((read, cut), (piece, Some(Cut::TooSlow)));
+            }
+            assert_eq!(upload.ended(), whole);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_visitor_is_cut_an_hour_into_the_answer_or_soon_after_it() {
+        // The answer lasts on, or ends at 45 s: in the second round.
+        for (lasts, cut_after) in [(7200, 3600), (45, 60)] {
+            let pool = pool();
+            let (sender, _app) = sender().await;
+            let (incoming, _visitor) = body(4).await;
+            let (outgoing, upload) = Outgoing::new(incoming, Limits::STANDARD, Working::alone());
+            upload.answering.store(true, Ordering::Release);
+            let lease = lease(&pool, 20_000, sender, upload);
+            let _answer = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(lasts)).await;
+                drop(lease);
+            });
+            let start = Instant::now();
+
+            let (_, cut) = drain(outgoing).await;
+
+            assert_eq!(cut, Some(Cut::TooSlow));
+            assert_eq!(start.elapsed(), Duration::from_secs(cut_after));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cut_upload_is_over_and_says_why() {
+        let (incoming, mut visitor) = body(4).await;
+        visitor.write_all(b"data").await.unwrap();
+        let limits = Limits {
+            body: 3,
+            ..Limits::STANDARD
+        };
+        let (mut outgoing, upload) = Outgoing::new(incoming, limits, Working::alone());
+
+        let frame = std::future::poll_fn(|cx| Pin::new(&mut outgoing).poll_frame(cx)).await;
+
+        assert_eq!(frame.unwrap().unwrap_err(), Cut::TooLarge);
+        assert_eq!(upload.cut.get(), Some(&Cut::TooLarge));
+        soon(upload.finished()).await;
         assert!(!upload.ended());
     }
 
@@ -603,7 +757,7 @@ pub(crate) mod tests {
         let (mut sender, _theirs) = sender().await;
         let (body, _visitor) = body(0).await;
         // The app never answers this one, so the connection stays busy.
-        let (outgoing, _upload) = Outgoing::new(body, Working::alone());
+        let (outgoing, _upload) = Outgoing::new(body, Limits::STANDARD, Working::alone());
         let _in_flight = sender.send_request(Request::new(outgoing));
         settle().await;
         pool.kept.put(20_000, sender);
@@ -635,7 +789,10 @@ pub(crate) mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_slow_upload_does_not_count_toward_the_response_time() {
-        let pool = Arc::new(pool());
+        let pool = Arc::new(Pool::new(Limits {
+            upload: Duration::from_secs(200),
+            ..Limits::STANDARD
+        }));
         let mut app = keep_one(&pool, 20_000).await;
         let (request, mut visitor) = request(4).await;
         let working = Working::alone();
@@ -688,7 +845,10 @@ pub(crate) mod tests {
         drop(visitor);
 
         let failure = eventually(sending).await.unwrap().unwrap_err();
-        assert!(matches!(failure, Failure::Visitor(_)), "{failure}");
+        assert!(
+            matches!(failure, Failure::Visitor(Cut::BrokenOff)),
+            "{failure}"
+        );
         assert_eq!(pool.idle(), 0);
     }
 
@@ -719,7 +879,7 @@ pub(crate) mod tests {
         let (mut sender, theirs) = sender().await;
         let (request, _visitor) = request(0).await;
         let (parts, body) = request.into_parts();
-        let (body, upload) = Outgoing::new(body, Working::alone());
+        let (body, upload) = Outgoing::new(body, Limits::STANDARD, Working::alone());
         drop(theirs);
 
         let failure = pool
@@ -804,5 +964,12 @@ pub(crate) mod tests {
             Failure::Timeout("connecting").to_string(),
             "connecting took too long"
         );
+        for (cut, text) in [
+            (Cut::BrokenOff, "the request body broke off"),
+            (Cut::TooLarge, "the request body is too large"),
+            (Cut::TooSlow, "the request body came too slowly"),
+        ] {
+            assert_eq!(Failure::Visitor(cut).to_string(), text);
+        }
     }
 }

@@ -17,6 +17,7 @@ use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -31,6 +32,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
+use crate::address::Addresses;
 use crate::forward::Forwarder;
 use crate::upstream::IDLE_TIME;
 
@@ -38,7 +40,7 @@ use crate::upstream::IDLE_TIME;
 /// example, out of file descriptors), so the loop does not spin.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
-/// How often a listener may warn that the connection limit is reached, so
+/// How often a listener may warn that a connection limit is reached, so
 /// a flood of connections does not become a flood of log lines.
 const LIMIT_WARNING_EVERY: Duration = Duration::from_secs(60);
 
@@ -62,10 +64,19 @@ pub(crate) struct Limits {
     /// How long a request in progress may go without a byte read from or
     /// written to the visitor, outside the wait for the response head.
     pub(crate) stall: Duration,
+    /// How many bytes a request body may have.
+    pub(crate) body: u64,
+    /// How long the proxy waits for each next [`MIN_UPLOAD`] bytes of a
+    /// request body.
+    ///
+    /// [`MIN_UPLOAD`]: crate::pace::MIN_UPLOAD
+    pub(crate) upload: Duration,
     /// How long a WebSocket may go without a byte passing either way.
     pub(crate) tunnel: Duration,
     /// How many visitors' connections may be open at once.
     pub(crate) connections: usize,
+    /// How many of those connections may come from one address.
+    pub(crate) per_address: usize,
     /// How many of those connections may be tunnels at once, so plain
     /// requests always keep the rest.
     pub(crate) tunnels: usize,
@@ -81,8 +92,11 @@ impl Limits {
         connect: Duration::from_secs(5),
         response: Duration::from_secs(60),
         stall: Duration::from_secs(60),
+        body: 1024 * 1024 * 1024,
+        upload: Duration::from_secs(30),
         tunnel: Duration::from_secs(3600),
         connections: 1024,
+        per_address: 256,
         tunnels: 512,
         drain: Duration::from_secs(10),
     };
@@ -120,6 +134,8 @@ pub(crate) struct Clock {
     /// The tunnel of a request that switched to WebSocket, which runs once
     /// the connection hands itself over.
     tunnels: Arc<Mutex<JoinSet<()>>>,
+    /// The number of the newest request on the connection.
+    newest: Arc<AtomicU64>,
     limits: Limits,
 }
 
@@ -130,6 +146,7 @@ impl Clock {
             phase: Arc::new(watch::Sender::new(Phase::Head(deadline_in(limits.header)))),
             progress: Arc::new(Mutex::new(Instant::now())),
             tunnels: Arc::default(),
+            newest: Arc::default(),
             limits,
         }
     }
@@ -171,10 +188,17 @@ impl Clock {
     /// A request is being served; the connection idles again once every
     /// clone of the returned guard is dropped: with the response body, and
     /// with the request body should the app answer before reading it all.
+    /// A later request may start before that body is dropped: from then on
+    /// only the later one counts.
     pub(crate) fn working(&self) -> Working {
         self.progressed();
         self.phase.send_replace(Phase::Busy);
-        Working(Arc::new(Guard(self.clone())))
+        // All on one task at a time: only the counting must be atomic.
+        let number = self.newest.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        Working(Arc::new(Guard {
+            clock: self.clone(),
+            number,
+        }))
     }
 }
 
@@ -188,7 +212,7 @@ impl Working {
     pub(crate) fn waiting(&self) {
         // No deadline comes sooner, so the task that closes the connection
         // need not wake: it finds out when its current deadline passes.
-        self.0.0.phase.send_if_modified(|phase| {
+        self.0.clock.phase.send_if_modified(|phase| {
             *phase = Phase::Waiting;
             false
         });
@@ -196,7 +220,7 @@ impl Working {
 
     /// The app answered, or failed to: the request is busy again.
     pub(crate) fn answered(&self) {
-        let clock = &self.0.0;
+        let clock = &self.0.clock;
         clock.progressed();
         clock.phase.send_if_modified(|phase| {
             let changed = *phase != Phase::Busy;
@@ -211,7 +235,7 @@ impl Working {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let clock = &self.0.0;
+        let clock = &self.0.clock;
         clock
             .tunnels
             .lock()
@@ -230,18 +254,24 @@ impl Working {
 
     /// Whether the connection waits for the app's answer.
     pub(crate) fn is_waiting(&self) -> bool {
-        *self.0.0.phase.borrow() == Phase::Waiting
+        *self.0.clock.phase.borrow() == Phase::Waiting
     }
 }
 
 #[derive(Debug)]
-struct Guard(Clock);
+struct Guard {
+    clock: Clock,
+    number: u64,
+}
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.0
-            .phase
-            .send_replace(Phase::Idle(deadline_in(self.0.limits.idle)));
+        let clock = &self.clock;
+        if clock.newest.load(Ordering::Relaxed) == self.number {
+            clock
+                .phase
+                .send_replace(Phase::Idle(deadline_in(clock.limits.idle)));
+        }
     }
 }
 
@@ -410,15 +440,19 @@ pub(crate) async fn serve(
     shutdown: impl Future<Output = ()>,
 ) {
     let permits = Arc::new(Semaphore::new(limits.connections));
+    let addresses = Arc::new(Addresses::new(limits.per_address));
     let (stop, stopping) = watch::channel(false);
     let mut accepting = JoinSet::new();
     for listener in listeners {
-        let (forwarder, permits, stopping) = (
+        let (forwarder, permits, addresses, stopping) = (
             Arc::clone(&forwarder),
             Arc::clone(&permits),
+            Arc::clone(&addresses),
             stopping.clone(),
         );
-        accepting.spawn(accept(listener, forwarder, limits, permits, stopping));
+        accepting.spawn(accept(
+            listener, forwarder, limits, permits, addresses, stopping,
+        ));
     }
     let mut prune = tokio::time::interval(IDLE_TIME);
     tokio::pin!(shutdown);
@@ -433,6 +467,16 @@ pub(crate) async fn serve(
     while accepting.join_next().await.is_some() {}
 }
 
+/// Whether a listener that last warned at `warned` may warn again; if so,
+/// it does so now.
+fn may_warn(warned: &mut Option<Instant>) -> bool {
+    let may = warned.is_none_or(|at| at.elapsed() >= LIMIT_WARNING_EVERY);
+    if may {
+        *warned = Some(Instant::now());
+    }
+    may
+}
+
 /// One listener's loop: accepts until told to stop, then drains its own
 /// connections.
 async fn accept(
@@ -440,20 +484,18 @@ async fn accept(
     forwarder: Arc<Forwarder>,
     limits: Limits,
     permits: Arc<Semaphore>,
+    addresses: Arc<Addresses>,
     mut stopping: watch::Receiver<bool>,
 ) {
     let mut connections = JoinSet::new();
-    let mut warned: Option<Instant> = None;
+    let (mut warned_full, mut warned_address) = (None, None);
     loop {
         // Connection tasks return nothing and the release build aborts on
         // panic, so a finished task carries nothing worth looking at.
         while connections.try_join_next().is_some() {}
         // At the limit, new connections wait in the listen backlog until
         // one closes (ADR 0017).
-        if permits.available_permits() == 0
-            && warned.is_none_or(|at| at.elapsed() >= LIMIT_WARNING_EVERY)
-        {
-            warned = Some(Instant::now());
+        if permits.available_permits() == 0 && may_warn(&mut warned_full) {
             warn!(
                 max_connections = limits.connections,
                 "connection limit reached; new connections wait"
@@ -469,13 +511,25 @@ async fn accept(
             _ = stopping.changed() => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, peer)) => {
+                    let peer = peer.ip().to_canonical();
+                    // Closed rather than left waiting: the backlog is
+                    // shared with every other visitor.
+                    let Some(place) = addresses.enter(peer) else {
+                        if may_warn(&mut warned_address) {
+                            warn!(
+                                max_connections = limits.per_address,
+                                "too many connections from one address; closing new ones"
+                            );
+                        }
+                        continue;
+                    };
                     // Small writes (heads, WebSocket frames) go out at once.
                     // Failing only costs latency.
                     let _ = stream.set_nodelay(true);
                     let (forwarder, stopping) = (Arc::clone(&forwarder), stopping.clone());
                     connections.spawn(async move {
-                        connection(stream, peer.ip().to_canonical(), forwarder, limits, stopping).await;
-                        drop(permit);
+                        connection(stream, peer, forwarder, limits, stopping).await;
+                        drop((place, permit));
                     });
                 }
                 Err(error) => {
@@ -1002,6 +1056,90 @@ mod tests {
             "{}",
             log.text()
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_newest_request_makes_the_connection_idle() {
+        let clock = Clock::new(Limits::STANDARD);
+        // Its body may outlive its answer, and the next request follow.
+        let first = clock.working();
+        let second = clock.working();
+
+        drop(first);
+        assert_eq!(*clock.phase.borrow(), Phase::Busy);
+
+        drop(second);
+        assert_eq!(
+            *clock.phase.borrow(),
+            Phase::Idle(Instant::now() + Duration::from_secs(60))
+        );
+    }
+
+    /// A connection to `address` from the loopback address `from`.
+    async fn from_address(from: Ipv4Addr, address: std::net::SocketAddr) -> BufReader<TcpStream> {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind((from, 0).into()).unwrap();
+        BufReader::new(socket.connect(address).await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn one_address_has_so_many_connections_at_once_over_all_listeners() {
+        const OTHER: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
+        let log = rakitra_testkit::log::capture();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut listeners = Vec::new();
+        for _ in 0..2 {
+            listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
+        }
+        let first = listeners[0].local_addr().unwrap();
+        let second = listeners[1].local_addr().unwrap();
+        let limits = Limits {
+            per_address: 2,
+            ..Limits::STANDARD
+        };
+        let served = tokio::spawn(serve(listeners, forwarder(None), limits, async {
+            let _ = stopped.await;
+        }));
+        let mut open = Vec::new();
+        for address in [first, second] {
+            let mut client = from_address(Ipv4Addr::LOCALHOST, address).await;
+            client.get_mut().write_all(REQUEST).await.unwrap();
+            assert_eq!(read_answer(&mut client).await.status, 503);
+            open.push(client);
+        }
+
+        // Closed unanswered, on either listener.
+        for address in [first, first, second] {
+            let mut third = from_address(Ipv4Addr::LOCALHOST, address).await;
+            let mut answer = Vec::new();
+            let _ = soon(third.read_to_end(&mut answer)).await;
+            assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+        }
+        // Once per listener, however many are closed.
+        let warning = "too many connections from one address";
+        assert_eq!(log.text().matches(warning).count(), 2, "{}", log.text());
+
+        // Another address has places of its own.
+        let mut other = from_address(OTHER, first).await;
+        other.get_mut().write_all(REQUEST).await.unwrap();
+        assert_eq!(read_answer(&mut other).await.status, 503);
+
+        // A closed connection gives its place back.
+        open.clear();
+        soon(async {
+            loop {
+                let mut again = from_address(Ipv4Addr::LOCALHOST, first).await;
+                // Fails while the closed ones are still being noticed.
+                let _ = again.get_mut().write_all(REQUEST).await;
+                if again.read_u8().await.is_ok() {
+                    break;
+                }
+            }
+        })
+        .await;
+        drop(other);
+        stop.send(()).unwrap();
+        soon(served).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
