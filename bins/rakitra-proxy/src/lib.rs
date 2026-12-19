@@ -3,7 +3,8 @@
 //! It runs as its own unprivileged user. rakitrad sends it the whole route
 //! table over `proxy.sock`; the proxy keeps the last table on disk, so it
 //! serves the same routes after a restart even while rakitrad is down.
-//! Forwarding visitors' requests comes in step 5.1c.
+//! Visitors' requests go to the apps in that table; what could be read two
+//! ways is refused.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
@@ -27,14 +28,24 @@ mod address;
 mod conn;
 mod control;
 mod forward;
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzzing;
 mod pace;
 mod route;
 mod screen;
 mod socket;
 mod state;
+#[cfg(any(test, feature = "fuzzing"))]
+mod strict;
 mod table;
 mod upstream;
 mod websocket;
+
+// The fuzzing entry point never ships. Fuzz builds keep debug assertions
+// on; a release build has them off and stops here.
+#[cfg(all(feature = "fuzzing", not(debug_assertions)))]
+compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
 
 use conn::Limits;
 use forward::Forwarder;

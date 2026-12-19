@@ -363,6 +363,10 @@ pub(crate) async fn connection<S>(
         .max_buf_size(MAX_HEAD)
         // The buffer alone is no exact limit: hyper reads in blocks.
         .max_header_size(MAX_HEAD)
+        // One buffer for heads and bodies keeps them in order. With two,
+        // hyper (1.13.1 too) puts its own 400 before the body of an answer
+        // that is still on its way out.
+        .writev(false)
         .serve_connection(
             TokioIo::new(Watched {
                 stream,

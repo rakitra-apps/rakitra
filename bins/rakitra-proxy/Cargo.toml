@@ -24,6 +24,9 @@ tracing-subscriber.workspace = true
 [features]
 # Failpoints for tests/failpoints.rs (docs/dev/testing.md); never released.
 failpoints = ["rakitra-core/failpoints"]
+# The hidden entry point for the fuzz target in fuzz/. Never in a release
+# build: lib.rs refuses to compile it without debug assertions.
+fuzzing = []
 
 [dev-dependencies]
 proptest.workspace = true
