@@ -22,7 +22,7 @@ use crate::conn::{Limits, Working};
 use crate::route::request_host;
 use crate::screen;
 use crate::table::Routes;
-use crate::upstream::{Failure, Lease, Pool};
+use crate::upstream::{Cut, Failure, Lease, Pool};
 use crate::websocket;
 
 /// Headers that describe one hop, never passed on (RFC 9110, 7.6.1), plus
@@ -54,17 +54,20 @@ pub(crate) struct Forwarder {
     full_since: Mutex<Option<Instant>>,
     /// How many tunnels may be open at once.
     tunnels_max: usize,
+    /// How many bytes a request body may have.
+    body_max: u64,
 }
 
 impl Forwarder {
     pub(crate) fn new(routes: Arc<Routes>, limits: Limits) -> Self {
         Self {
             routes,
-            pool: Pool::new(limits.connect, limits.response),
+            pool: Pool::new(limits),
             warnings: Warnings::default(),
             tunnels: Arc::new(Semaphore::new(limits.tunnels)),
             full_since: Mutex::new(None),
             tunnels_max: limits.tunnels,
+            body_max: limits.body,
         }
     }
 
@@ -86,15 +89,15 @@ impl Forwarder {
             Ok(host) => host.clone(),
             Err(refusal) => {
                 debug!(reason = refusal.reason, "refused a request");
-                let mut response = page(refusal.status, working);
-                // A proxy in front may see the request end elsewhere: what
-                // follows on the connection is not to be read as a request.
-                response
-                    .headers_mut()
-                    .insert(header::CONNECTION, HeaderValue::from_static("close"));
-                return response;
+                return refuse(refusal.status, working);
             }
         };
+        // The length the visitor announced; a chunked body has none, and
+        // is counted on its way to the app.
+        if request.body().size_hint().lower() > self.body_max {
+            debug!("refused a request whose body is too large");
+            return refuse(StatusCode::PAYLOAD_TOO_LARGE, working);
+        }
         let upgrade = if websocket::requested(&request) {
             let Ok(place) = Arc::clone(&self.tunnels).try_acquire_owned() else {
                 self.warn_full();
@@ -129,6 +132,12 @@ impl Forwarder {
                 strip_hop_by_hop(response.headers_mut());
                 response
             }
+            // The rest of the body is still on the way.
+            Err(
+                status @ (StatusCode::BAD_REQUEST
+                | StatusCode::REQUEST_TIMEOUT
+                | StatusCode::PAYLOAD_TOO_LARGE),
+            ) => refuse(status, working),
             Err(status) => page(status, working),
         }
     }
@@ -184,9 +193,13 @@ impl Forwarder {
             .map_err(|failure| {
                 let port = port.get();
                 let status = match failure {
-                    Failure::Visitor(_) => {
-                        debug!(app = %found.route.app_id, port, error = %failure, "a visitor broke off a request");
-                        return StatusCode::BAD_REQUEST;
+                    Failure::Visitor(cut) => {
+                        debug!(app = %found.route.app_id, port, error = %failure, "a request body did not arrive whole");
+                        return match cut {
+                            Cut::BrokenOff => StatusCode::BAD_REQUEST,
+                            Cut::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+                            Cut::TooSlow => StatusCode::REQUEST_TIMEOUT,
+                        };
                     }
                     Failure::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
                     Failure::Connect(_) | Failure::Exchange(_) => StatusCode::BAD_GATEWAY,
@@ -287,12 +300,25 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// A page that ends the connection: what follows on it is not to be read as
+/// a request, since the visitor, or a proxy in front, may see this one end
+/// elsewhere.
+fn refuse(status: StatusCode, working: Working) -> Response<Reply> {
+    let mut response = page(status, working);
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
 /// The short page the proxy answers with itself: the same for every host,
 /// naming no route and no upstream.
 fn page(status: StatusCode, working: Working) -> Response<Reply> {
     let text = match status {
         StatusCode::BAD_REQUEST => "400 Bad Request\n",
         StatusCode::NOT_FOUND => "404 Not Found\n",
+        StatusCode::REQUEST_TIMEOUT => "408 Request Timeout\n",
+        StatusCode::PAYLOAD_TOO_LARGE => "413 Content Too Large\n",
         StatusCode::NOT_IMPLEMENTED => "501 Not Implemented\n",
         StatusCode::BAD_GATEWAY => "502 Bad Gateway\n",
         StatusCode::GATEWAY_TIMEOUT => "504 Gateway Timeout\n",
@@ -1142,9 +1168,10 @@ pub(crate) mod tests {
         let answer = read_answer(&mut stream).await;
 
         assert_eq!(answer.status, 400);
+        assert_eq!(values(&answer.head, "connection"), ["close"]);
         assert_eq!(failures_at(&log.text(), "WARN"), 0, "{}", log.text());
         assert!(
-            log.text().contains("a visitor broke off a request"),
+            log.text().contains("the request body broke off"),
             "{}",
             log.text()
         );
@@ -1206,6 +1233,118 @@ pub(crate) mod tests {
         let request = app.request().await;
         assert_eq!(values(&request, "content-length"), ["5"]);
         assert!(request.ends_with("\r\n\r\nhello"), "{request}");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_body_up_to_the_limit_passes_and_one_byte_more_gets_413() {
+        let mut app = app(OK).await;
+        let limits = Limits {
+            body: 5,
+            ..Limits::STANDARD
+        };
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let proxy = proxy_with(Some(table), limits).await;
+        let length = |host: &str, length: &str, body: &str| {
+            format!("POST / HTTP/1.1\r\nHost: {host}\r\nContent-Length: {length}\r\n\r\n{body}")
+        };
+
+        let answer = proxy
+            .ask(length("example.com", "5", "hello").as_bytes())
+            .await;
+        assert_eq!(answer.status, 200);
+        assert!(app.request().await.ends_with("\r\n\r\nhello"));
+        assert_eq!(app.connections(), 1);
+
+        // Refused on its length alone, whatever the host.
+        for refused in [
+            length("example.com", "6", ""),
+            length("example.com", "18446744073709551000", ""),
+            length("elsewhere.example", "6", ""),
+        ] {
+            let answer = proxy.ask(refused.as_bytes()).await;
+
+            assert_eq!(
+                (answer.status, answer.body.as_str()),
+                (413, "413 Content Too Large\n"),
+                "{refused}"
+            );
+            assert_eq!(values(&answer.head, "connection"), ["close"]);
+        }
+        assert_eq!(app.connections(), 1);
+        proxy.stop().await;
+    }
+
+    /// A fake app that answers once it got `last`, and hands over what it
+    /// got when its connection ends.
+    async fn reading_app(last: &'static [u8]) -> App {
+        serve_app(move |mut stream, requests| async move {
+            let mut request = Vec::new();
+            while let Ok(1..) = stream.read_buf(&mut request).await {
+                if request.ends_with(last) {
+                    let _ = stream.write_all(OK.as_bytes()).await;
+                }
+            }
+            let _ = requests.send(String::from_utf8(request).unwrap()).await;
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_is_cut_off_past_the_limit_with_413() {
+        const HEAD: &str =
+            "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let log = rakitra_testkit::log::capture();
+        let limits = Limits {
+            body: 5,
+            ..Limits::STANDARD
+        };
+        for (chunks, status) in [
+            ("3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n", 200),
+            ("3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n", 413),
+        ] {
+            let mut app = reading_app(b"0\r\n\r\n").await;
+            let table = table_of(&[("example.com", "/", false, &[app.port])]);
+            let proxy = proxy_with(Some(table), limits).await;
+
+            let answer = proxy.ask(format!("{HEAD}{chunks}").as_bytes()).await;
+
+            assert_eq!(answer.status, status, "{chunks}");
+            if status == 413 {
+                assert_eq!(answer.body, "413 Content Too Large\n");
+                assert_eq!(values(&answer.head, "connection"), ["close"]);
+                // The app sees a body that never ended, and nothing of the
+                // chunk that went past the limit.
+                let request = app.request().await;
+                assert!(!request.contains("def"), "{request}");
+                assert!(!request.ends_with("0\r\n\r\n"), "{request}");
+            }
+            proxy.stop().await;
+        }
+        assert!(!log.text().contains("WARN"), "{}", log.text());
+    }
+
+    #[tokio::test]
+    async fn a_body_sent_too_slowly_gets_408() {
+        let log = rakitra_testkit::log::capture();
+        let app = app(OK).await;
+        let limits = Limits {
+            upload: Duration::from_millis(50),
+            ..Limits::STANDARD
+        };
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let proxy = proxy_with(Some(table), limits).await;
+
+        let answer = proxy
+            .ask(b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\nabc")
+            .await;
+
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (408, "408 Request Timeout\n")
+        );
+        assert_eq!(values(&answer.head, "connection"), ["close"]);
+        assert!(!log.text().contains("WARN"), "{}", log.text());
         proxy.stop().await;
     }
 

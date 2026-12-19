@@ -121,7 +121,7 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 - `Host` diteruskan apa adanya.
 - WebSocket: hanya request `GET` dengan `Connection: upgrade` dan `Upgrade: websocket` yang di-upgrade. Upgrade lain (termasuk `h2c`) diteruskan sebagai request biasa tanpa header upgrade. Setelah app menjawab `101`, byte disalin ke dua arah.
 
-### Batas dasar (5.2 menambah sisanya)
+### Batas dasar
 
 | Batas | Nilai |
 |---|---|
@@ -131,6 +131,10 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 | Menunggu header jawaban upstream | 60 detik |
 | WebSocket tanpa trafik ke dua arah | 1 jam |
 | Koneksi client bersamaan | 1.024; koneksi berikutnya menunggu di backlog |
+| Koneksi client bersamaan per IP (IPv6: per /64) | 256; kelebihannya ditutup ([amandemen 5.2b](#amandemen-52b)) |
+| Head request dan head jawaban app | 32 KiB ([amandemen 5.2a](#amandemen-52a)) |
+| Body request | 1 GiB ([amandemen 5.2b](#amandemen-52b)) |
+| Laju upload minimum | 8 KiB per 30 detik ([amandemen 5.2b](#amandemen-52b)) |
 | WebSocket bersamaan | 512, di dalam 1.024 di atas; upgrade berikutnya dijawab `503` ([amandemen 5.1c-2](#amandemen-51c-2)) |
 | Koneksi idle per upstream | 8, dibuang setelah 30 detik |
 
@@ -209,3 +213,22 @@ Ditambahkan saat implementasi, dari temuan review:
 - Header `Proxy` dibuang, karena CGI meneruskannya sebagai variabel `HTTP_PROXY` (*httpoxy*).
 - Body `chunked` diteruskan untuk semua method. Sebelumnya hyper mengirim `GET` atau `HEAD` seperti itu ke app tanpa body.
 - Koneksi ke app tidak dipakai ulang setelah request ber-body dengan method selain `POST`, `PUT`, atau `PATCH`. App yang menjawab tanpa membaca body itu akan membaca sisanya sebagai request berikutnya di koneksi yang sama, yang bisa milik pengunjung lain.
+
+## Amandemen 5.2b
+
+Keputusan owner (2026-12-19):
+
+- **Ukuran body request: 1 GiB**, sama untuk semua app. Pengaturan per app menyusul. Body tidak pernah ditampung utuh di memori, jadi batas ini melindungi app dan disk-nya, bukan RAM proxy.
+- **Laju upload minimum: 8 KiB per 30 detik**. Waktunya hanya berjalan selama proxy menunggu pengunjung. Aturan 60 detik tanpa satu byte pun (5.1) bisa diakali dengan mengirim satu byte per menit; aturan ini menutupnya.
+- **256 koneksi per IP**, dihitung bersama untuk semua alamat listen, termasuk WebSocket. IPv6 dihitung per /64, karena satu pelanggan biasanya mendapat seluruh /64.
+
+Pilihan saat implementasi:
+
+- `Content-Length` di atas batas dijawab 413 sebelum route dicari, sehingga jawabannya sama untuk semua host dan app tidak dihubungi. Body `chunked` tidak punya panjang di awal, jadi app sudah menerima sebagian sebelum diputus. Potongan yang melewati batas tidak diteruskan, dan app melihat body yang tidak pernah selesai.
+- Body yang terlalu lambat dijawab 408. Jawaban 400, 408, dan 413 menutup koneksi, karena sisa body mungkin masih dikirim.
+- Keterbatasan: pengunjung yang masih mengirim body besar saat koneksi ditutup bisa melihat koneksi terputus (RST) alih-alih halaman 413. Membaca sisanya sampai habis berarti menerima trafik yang justru ditolak.
+- Kalau app sudah mulai menjawab saat body diputus, status jawabannya tidak bisa diubah lagi.
+- Koneksi di atas jatah IP ditutup tanpa jawaban, bukan dibiarkan menunggu, karena backlog dipakai bersama semua pengunjung. Peringatannya paling sering sekali per menit per alamat listen, dan tidak menyebut IP-nya.
+- Keterbatasan: pengunjung di belakang satu NAT berbagi satu jatah. Load balancer di depan server juga terhitung satu IP.
+
+Perbaikan yang menyertai, dari review 5.2a: body request yang dilepas setelah request berikutnya dimulai tidak lagi membuat koneksi dianggap idle selagi request itu dilayani.

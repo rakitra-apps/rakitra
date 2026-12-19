@@ -23,9 +23,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tracing::{error, info};
 
+mod address;
 mod conn;
 mod control;
 mod forward;
+mod pace;
 mod route;
 mod screen;
 mod socket;
