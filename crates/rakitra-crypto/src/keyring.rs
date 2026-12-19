@@ -247,8 +247,8 @@ impl fmt::Debug for MasterKey {
 
 /// The keys `rakitrad` holds: per master key, one cipher for each purpose
 /// (env vars, TOTP secrets, Git tokens, webhook secrets, private keys of
-/// certificates). The newest key (highest id) is the active one: every new value is sealed with it. Not
-/// `Clone`, and `Debug` shows only ids.
+/// certificates). The newest key (highest id) is the active one: every new
+/// value is sealed with it. Not `Clone`, and `Debug` shows only ids.
 pub struct Keyring {
     /// The newest key, kept apart so a keyring always has one.
     active: (KeyId, Ciphers),
