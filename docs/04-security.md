@@ -41,7 +41,7 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
   - Hanya password yang benar yang mendapat jawaban lain: akun ber-TOTP butuh faktor kedua (`SecondFactorNeeded`), berupa kode TOTP atau recovery code.
   - Kalau secret TOTP tidak bisa dibuka atau barisnya rusak, hanya recovery code yang bisa dipakai.
   - Login dengan password saja diperiksa ulang di transaksi pencatatannya. Kalau TOTP dinyalakan selagi login itu menunggu Argon2id, login tersebut gagal.
-  - Password yang diganti selagi sebuah login menunggu Argon2id tidak menghentikan login itu. Jendelanya paling lama sebanyak antrean Argon2id.
+  - Password juga diperiksa ulang di transaksi itu: hash yang tersimpan harus masih sama dengan hash yang dicocokkan. Kalau password diganti selagi login atau autentikasi ulang menunggu Argon2id, login itu gagal, juga dengan kode TOTP atau recovery code yang benar, dan kodenya tidak terpakai.
   - Paling banyak 4 login boleh berjalan atau menunggu Argon2id sekaligus. Selebihnya langsung dijawab sibuk (`Busy`) sebelum memakai thread blocking yang juga dibutuhkan database. Slot baru lepas setelah Argon2id-nya selesai, jadi klien yang memutus koneksi di tengah login tidak bisa menambah antrean. Batas ini berlaku untuk semua klien sekaligus. Batas login di bawah menjaga agar satu klien tidak bisa terus memenuhinya.
   - Langkah TOTP atau recovery code dipakai dalam transaksi yang sama dengan pencatatan login, jadi kode tidak pernah habis untuk login yang akhirnya gagal.
   - Login yang berhasil dicatat di audit (`user.sign_in`). Login yang gagal hanya dicatat di log, tanpa username, karena field itu bisa berisi password yang salah ketik.

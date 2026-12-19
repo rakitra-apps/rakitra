@@ -404,6 +404,10 @@ pub(crate) const INSERT_RECOVERY: &str = "INSERT INTO credentials \
 pub(crate) const CREDENTIAL: &str = "SELECT value, serial, last_step FROM credentials \
      WHERE user_id = ?1 AND kind = ?2 AND slot = 0";
 
+// Whether ?2 is still user ?1's password hash.
+pub(crate) const PASSWORD_IS: &str = "SELECT EXISTS (SELECT 1 FROM credentials \
+     WHERE user_id = ?1 AND kind = 'password' AND slot = 0 AND value = ?2)";
+
 pub(crate) const DELETE_KIND: &str = "DELETE FROM credentials WHERE user_id = ?1 AND kind = ?2";
 
 pub(crate) const RECOVERY_CODES: &str = "SELECT slot, value FROM credentials \

@@ -381,7 +381,13 @@ mod tests {
                 user_agent: None,
             };
             f.database
-                .sign_in_with(&actor, user.id, SignInProof::Password, session)
+                .sign_in_with(
+                    &actor,
+                    user.id,
+                    &PasswordHash::dummy(),
+                    SignInProof::Password,
+                    session,
+                )
                 .await
                 .unwrap()
                 .unwrap();

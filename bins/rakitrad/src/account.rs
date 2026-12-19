@@ -626,7 +626,7 @@ pub(crate) mod tests {
             sudo_until_unix_ms: Some(NOW + SUDO_WINDOW_MS),
             user_agent: None,
         };
-        db.sign_in_with(&actor, user.id, SignInProof::Password, new)
+        db.sign_in_with(&actor, user.id, &hash(), SignInProof::Password, new)
             .await
             .unwrap()
             .unwrap();

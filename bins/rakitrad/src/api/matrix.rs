@@ -205,7 +205,7 @@ async fn session(
     let actor = Actor::new("ops", "socket").unwrap();
     let opened = running
         .database
-        .sign_in_with(&actor, user.id, SignInProof::Password, new)
+        .sign_in_with(&actor, user.id, &hash(), SignInProof::Password, new)
         .await
         .unwrap()
         .unwrap();
