@@ -271,6 +271,7 @@ impl Sender {
         };
         // The proxy names them in the order of the list.
         let mut rest = stored.iter();
+        let mut failed = 0_usize;
         for host in missing {
             let certificate = rest
                 .find(|certificate| certificate.host == host)
@@ -278,23 +279,31 @@ impl Sender {
             if self.unusable.contains(&certificate.id) {
                 continue;
             }
-            self.put(database, certificate).await?;
+            if !self.put(database, certificate).await? {
+                failed = failed.saturating_add(1);
+            }
             if changed.has_changed().unwrap_or(false) {
                 break;
             }
         }
+        ensure!(
+            failed == 0,
+            "rakitra-proxy could not store {failed} of them; its log says why"
+        );
         Ok(())
     }
 
     /// Opens `certificate` and sends it. One that does not open, or that
-    /// the proxy refuses, is warned about and does not hold up the others.
-    async fn put(&mut self, database: &Database, certificate: &StoredCertificate) -> Result<()> {
+    /// the proxy refuses, is warned about. `false` when the proxy could not
+    /// store it, which the next round tries again; an error when there is
+    /// no point in sending the others now.
+    async fn put(&mut self, database: &Database, certificate: &StoredCertificate) -> Result<bool> {
         let StoredCertificate { host, id, .. } = certificate;
         let opened = match database.certificate_key(&self.keyring, certificate).await {
             Ok(Some(opened)) => opened,
             // Replaced or removed since the list was read: the next one
             // has what took its place.
-            Ok(None) => return Ok(()),
+            Ok(None) => return Ok(true),
             Err(error @ (DbError::Crypto(_) | DbError::Corrupt { .. })) => {
                 self.unusable.insert(*id);
                 warn!(
@@ -303,7 +312,7 @@ impl Sender {
                     error = crate::retention::chain(&error),
                     "the private key of this certificate does not open, so rakitra-proxy does not get it; the domain needs a new certificate"
                 );
-                return Ok(());
+                return Ok(true);
             }
             Err(error) => return Err(error).context("reading a certificate"),
         };
@@ -316,7 +325,7 @@ impl Sender {
         match self.link.ask(ProxyRequest::PutCertificate(put)).await? {
             ProxyResponse::Stored => {
                 info!(%host, certificate = %id, "rakitra-proxy has a new certificate");
-                Ok(())
+                Ok(true)
             }
             ProxyResponse::Refused => {
                 self.unusable.insert(*id);
@@ -325,9 +334,9 @@ impl Sender {
                     certificate = %id,
                     "rakitra-proxy refused this certificate; its log says why, and the domain needs a new one"
                 );
-                Ok(())
+                Ok(true)
             }
-            ProxyResponse::Failed => bail!("rakitra-proxy could not store one; its log says why"),
+            ProxyResponse::Failed => Ok(false),
             _ => bail!("rakitra-proxy answered about something else"),
         }
     }
@@ -1070,6 +1079,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_certificate_the_proxy_cannot_store_holds_up_no_other() {
+        let log = rakitra_testkit::log::capture();
+        let (f, _, mut proxy, mut sender) = two_certificates().await;
+        let failed = [ProxyResponse::Failed, ProxyResponse::Stored];
+        proxy.certificates().put_answers.extend(failed);
+        let changed = RoutesChanged::default().subscribe();
+
+        let failing = proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts(), ["a.test", "b.test"]);
+        let stored = proxy.round(&mut sender, &f.database, &changed).await;
+
+        // Only the one that failed is sent again.
+        assert_eq!(proxy.puts(), ["a.test", "b.test", "a.test"]);
+        assert_eq!((failing, stored), (TOLD.first_retry, TOLD.period));
+        let text = log.text();
+        assert!(text.contains("could not store 1 of them"), "{text}");
+    }
+
+    #[tokio::test]
     async fn a_failure_about_certificates_is_tried_again_and_warned_about_once() {
         let log = rakitra_testkit::log::capture();
         let (f, _, mut proxy, mut sender) = two_certificates().await;
@@ -1078,11 +1106,12 @@ mod tests {
             missing: vec!["other.test".parse().unwrap()],
         };
         let both = [ProxyResponse::Failed, ProxyResponse::Stored];
+        let both_puts = both.clone();
         {
             let mut certificates = proxy.certificates();
             certificates.list_answers.extend(both);
             certificates.list_answers.push_back(unknown);
-            certificates.put_answers.push_back(ProxyResponse::Failed);
+            certificates.put_answers.extend(both_puts);
             certificates.put_answers.push_back(ProxyResponse::Status {
                 revision: None,
                 routes: 0,
@@ -1103,7 +1132,7 @@ mod tests {
             ("could not check them", 1),
             ("answered about something else", 2),
             ("it was not told about", 1),
-            ("could not store one", 1),
+            ("could not store 1 of them", 1),
             ("rakitra-proxy has the certificates again", 1),
         ] {
             assert_eq!(text.matches(reason).count(), times, "{reason}: {text}");
