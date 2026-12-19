@@ -14,12 +14,13 @@ Program dicari hanya di `/usr/local/bin`, `/usr/bin`, dan `/bin`, tidak lewat `P
 ## Pemakaian
 
 ```sh
-just system debian-12        # build musl x86_64, lalu skenario smoke di Debian 12
+just system debian-12        # build musl x86_64, lalu skenario smoke dan deploy di Debian 12
 just system-all              # semua image tier 1, berhenti di kegagalan pertama
 
 cargo run -p rakitra-vm -- list            # image yang dipin
 cargo run -p rakitra-vm -- fetch           # unduh & verifikasi semua image
-cargo run -p rakitra-vm -- smoke alpine-3.25 --rakitrad <path> --helper <path> [--cpus N] [--memory-mib N] [--tcg]
+cargo run -p rakitra-vm -- smoke alpine-3.25 --rakitrad <path> --helper <path> \
+    --proxy <path> --cli <path> --app <path> [--cpus N] [--memory-mib N] [--tcg]
 ```
 
 Semua file ada di `target/vm/`:
@@ -40,6 +41,31 @@ Memastikan image memenuhi [kebutuhan minimum](../../docs/09-platform-support.md#
 - `rakitrad` dan `rakitra-helper` build musl statis berjalan dan melaporkan versi build ini.
 
 Fakta yang dibutuhkan langkah berikutnya juga dicatat tanpa menggagalkan run: apakah cgroup v2 sudah menjadi hierarki di `/sys/fs/cgroup`, LSM yang aktif (Landlock), dan ada tidaknya `nft`. Cgroup v2 tidak diwajibkan ter-mount karena OpenRC di Alpine memasang hierarki hybrid secara default. `rakitra setup` yang akan mengubahnya menjadi `unified` (langkah 9.4).
+
+## Skenario `deploy`
+
+Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (OpenRC) skenario ini dilewati dengan catatan, karena runtime native untuk OpenRC baru ada di M9. Skenario ini memastikan app yang di-deploy lewat CLI bisa dijangkau pengunjung lewat `rakitra-proxy` ([ADR 0017](../../docs/adr/0017-proxy-config.md)):
+
+1. Memasang secara manual, meniru installer (M9):
+   - user `rakitrad` dan `rakitra-proxy`, serta grup CLI `rakitra`;
+   - direktori socket `/run/rakitra/rakitrad` (`rakitrad:rakitra`, `2750`) dan `/run/rakitra/proxy` (`rakitra-proxy:rakitrad`, `2750`);
+   - direktori data, `/srv/rakitra/apps`, `/srv/rakitra/toolchains`, dan `/etc/rakitra/env`;
+   - master key acak 32 byte di `/etc/rakitra-test/keys`.
+2. Menjalankan `rakitra-helper`, `rakitra-proxy` (`--listen 127.0.0.1:8080`), lalu `rakitrad` (`--key-dir`, `--proxy-uid`) sebagai unit sementara `systemd-run`, masing-masing ditunggu sampai socket-nya ada.
+3. Lewat CLI `rakitra`:
+   - membuat owner pertama (jalur darurat root), lalu login;
+   - membuat project `demo`, environment `prod`, dan app `web`;
+   - menambah domain `web.test`.
+4. Sebelum deploy, lewat proxy, `other.test` harus menjawab `404` (proxy sudah menerima table dari `rakitrad`) dan `web.test` harus menjawab `503` (route ada, instance live belum ada). `rakitrad` mengirim table di latar belakang, jadi setiap cek diulang dengan batas yang sama seperti langkah 6.
+5. Men-deploy `/root/web` dengan `rakitra deploy --dir`. Isinya app uji `rakitra-vm-app` dan `rakitra.toml` dengan `build = "binary"`.
+6. Request `GET /` dengan `Host: web.test` ke `127.0.0.1:8080` diulang sampai menjawab `200` dengan isi dari app, paling banyak 60 kali dengan jeda 2 detik (600 kali dengan `--tcg`). Batas yang sama berlaku saat menunggu socket setiap daemon.
+
+App uji `rakitra-vm-app` ([`src/app.rs`](src/app.rs)) hanya memakai std:
+
+- `serve` mendengarkan di `127.0.0.1:$PORT` dan menjawab setiap request dengan `200`;
+- `get ADDR HOST` adalah client yang dipakai langkah 4 dan 6, sehingga image tidak butuh `curl`.
+
+Kalau sebuah daemon tidak membuat socket-nya, atau app tidak pernah menjawab, journal unit dan `rakitra deployment list` ditulis ke `session.log`.
 
 ## Isolasi
 

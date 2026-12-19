@@ -113,7 +113,11 @@ Kode yang butuh sistem sungguhan (init system, nftables, cgroup, user Linux, roo
 
 - `just system <image>` mem-build binary musl x86_64, menyalakan image yang dipin (1 vCPU / 512 MB, KVM), lalu menjalankan skenario. Image yang tersedia: `cargo run -p rakitra-vm -- list` (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25).
 - `just system-all` menjalankan semua image tier 1, sebelum setiap rilis.
-- Saat ini skenarionya `smoke`: kebutuhan minimum platform (kernel ≥ 5.15, init system, cgroup v2) dan binary rilis berjalan. Skenario baru ditambahkan bersama fitur yang mengujinya (helper, runtime, proxy, installer).
+- Skenarionya saat ini ada dua:
+  - `smoke`: kebutuhan minimum platform (kernel ≥ 5.15, init system, cgroup v2) dan binary rilis berjalan;
+  - `deploy` (image systemd): daemon dipasang seperti installer, app di-deploy lewat CLI, lalu dijangkau lewat `rakitra-proxy` dengan domainnya.
+
+  Skenario baru ditambahkan bersama fitur yang mengujinya (helper, runtime, proxy, installer).
 - Kebutuhan mesin: QEMU, `qemu-img`, OpenSSH client, `curl`, dan akses ke `/dev/kvm` (grup `kvm`). Detailnya di [README harness](../../tools/vm/README.md#kebutuhan).
 - Logika harness diuji dengan `cargo test` dan ikut gate coverage dan mutation seperti crate lain. Yang menjalankan QEMU dan SSH diganti runner palsu di dalam proses; eksekusi proses sungguhan diuji dengan program sistem kecil (`true`, `false`, `cat`, `tail`).
 - Gagal berarti gagal: log run terakhir ada di `target/vm/logs/<image>/` (`console.log`, `qemu.log`, `session.log`) dan disebut di laporan PR.

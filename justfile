@@ -11,6 +11,10 @@ export RUSTDOCFLAGS := "-D warnings"
 # Branch that pull requests target; diffs and commit ranges start here.
 base := "develop"
 
+# The x86_64 musl builds `rakitra-vm smoke` runs in the VM.
+musl := "target/x86_64-unknown-linux-musl"
+system_bins := "--rakitrad " + musl + "/release/rakitrad --helper " + musl + "/release-helper/rakitra-helper --proxy " + musl + "/release/rakitra-proxy --cli " + musl + "/release/rakitra --app " + musl + "/release/rakitra-vm-app"
+
 # Run every gate.
 check: fmt clippy test doc coverage shipped-coverage mutants build budget fuzz-build deny audit commits changelog links tokens
 
@@ -97,7 +101,8 @@ build arch=`uname -m`:
     cargo build --locked --release -p rakitrad --target {{arch}}-unknown-linux-musl
     cargo build --locked --profile release-helper -p rakitra-helper --target {{arch}}-unknown-linux-musl
     cargo build --locked --release -p rakitra-proxy --target {{arch}}-unknown-linux-musl
-    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper target/{{arch}}-unknown-linux-musl/release/rakitra-proxy; do \
+    cargo build --locked --release -p rakitra --target {{arch}}-unknown-linux-musl
+    for bin in target/{{arch}}-unknown-linux-musl/release/rakitrad target/{{arch}}-unknown-linux-musl/release-helper/rakitra-helper target/{{arch}}-unknown-linux-musl/release/rakitra-proxy target/{{arch}}-unknown-linux-musl/release/rakitra; do \
         if readelf --program-headers --wide "$bin" | grep -q INTERP; then \
             echo "$bin is not static: it needs a program interpreter"; exit 1; \
         fi; \
@@ -118,25 +123,31 @@ budget:
     cargo build --locked --release -p rakitra --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- bridge target/x86_64-unknown-linux-musl/release/rakitra
 
+# The binaries the system tests run in the VM: those that ship, and the
+# test app the deploy scenario deploys, also static.
+system-build: (build "x86_64")
+    cargo build --locked --release -p rakitra-vm --bin rakitra-vm-app --target x86_64-unknown-linux-musl
+    if readelf --program-headers --wide target/x86_64-unknown-linux-musl/release/rakitra-vm-app | grep -q INTERP; then \
+        echo "rakitra-vm-app is not static: it needs a program interpreter"; exit 1; \
+    fi
+
 # System tests (ADR 0006): boots `image`'s pinned cloud image in QEMU (1 vCPU,
-# 512 MiB, KVM) and runs the smoke scenario on the x86_64 release builds.
+# 512 MiB, KVM) and runs the smoke scenario on the x86_64 release builds,
+# then, on systemd images, the deploy scenario: an app deployed with the CLI
+# answers through rakitra-proxy.
 # Before merging a pull request that touches rakitra-helper, the runtime, the
 # proxy, the installer or rakitra-run, for the distros it affects. Downloads
 # and verifies the image on first use; logs go to target/vm/logs/<image>/.
 # Needs QEMU, qemu-img, OpenSSH, curl and /dev/kvm (tools/vm/README.md).
-system image: (build "x86_64")
-    cargo run --locked --quiet -p rakitra-vm -- smoke {{image}} \
-        --rakitrad target/x86_64-unknown-linux-musl/release/rakitrad \
-        --helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper
+system image: system-build
+    cargo run --locked --quiet -p rakitra-vm -- smoke {{image}} {{system_bins}}
 
 # System tests on every tier 1 image (before a release), stopping at the
 # first that fails.
-system-all: (build "x86_64")
+system-all: system-build
     images="$(cargo run --locked --quiet -p rakitra-vm -- list | cut -d' ' -f1)"; \
     for image in $images; do \
-        cargo run --locked --quiet -p rakitra-vm -- smoke "$image" \
-            --rakitrad target/x86_64-unknown-linux-musl/release/rakitrad \
-            --helper target/x86_64-unknown-linux-musl/release-helper/rakitra-helper; \
+        cargo run --locked --quiet -p rakitra-vm -- smoke "$image" {{system_bins}}; \
     done
 
 # Mutation testing over the whole workspace (before a release).
