@@ -152,6 +152,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.2a**: head tepat 32 KiB di dua arah, penolakan request yang ambigu, dan header bergaris bawah dibuang ([amandemen](../adr/0017-proxy-config.md#amandemen-52a)). (#106)
   - **5.2b**: batas ukuran body, laju minimum upload, dan batas koneksi per IP ([amandemen](../adr/0017-proxy-config.md#amandemen-52b)). (#107)
   - **5.2c**: kumpulan test smuggling dengan byte mentah, dan target fuzz `proxy_request`, yang menemukan jawaban bercampur di hyper ([amandemen](../adr/0017-proxy-config.md#amandemen-52c)). (#108)
+  - **5.2d**: laju minimum mengambil jawaban ([amandemen](../adr/0017-proxy-config.md#amandemen-52d)). (#110)
 - [ ] **5.3** 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default; test h2spec. Termasuk migrasi tabel `certificates`.
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.

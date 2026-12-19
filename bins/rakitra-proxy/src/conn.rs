@@ -6,7 +6,8 @@
 //! "idle between requests". The proxy keeps its own clock instead: a
 //! connection is reading a head, busy with a request, waiting for the
 //! app's response head, or idle. Each phase but waiting has a deadline;
-//! the pool times the wait for the app.
+//! the pool times the wait for the app. Whatever the app does, a visitor
+//! that takes the answer in too slowly has one too.
 //!
 //! A connection whose request switched to WebSocket ends its HTTP part
 //! and becomes a tunnel, which closes once no byte passed either way for
@@ -18,7 +19,7 @@ use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -37,6 +38,7 @@ use tracing::{debug, info, warn};
 
 use crate::address::Addresses;
 use crate::forward::Forwarder;
+use crate::pace::{Allowance, MIN_DOWNLOAD};
 use crate::upstream::IDLE_TIME;
 
 /// How long to wait before accepting again after `accept` failed (for
@@ -74,6 +76,11 @@ pub(crate) struct Limits {
     ///
     /// [`MIN_UPLOAD`]: crate::pace::MIN_UPLOAD
     pub(crate) upload: Duration,
+    /// How long the proxy waits for the visitor to take each next
+    /// [`MIN_DOWNLOAD`] bytes of the answers.
+    ///
+    /// [`MIN_DOWNLOAD`]: crate::pace::MIN_DOWNLOAD
+    pub(crate) download: Duration,
     /// How long a WebSocket may go without a byte passing either way.
     pub(crate) tunnel: Duration,
     /// How many visitors' connections may be open at once.
@@ -97,6 +104,7 @@ impl Limits {
         stall: Duration::from_secs(60),
         body: 1024 * 1024 * 1024,
         upload: Duration::from_secs(30),
+        download: Duration::from_secs(60),
         tunnel: Duration::from_secs(3600),
         connections: 1024,
         per_address: 256,
@@ -126,14 +134,23 @@ fn deadline_in(lasting: Duration) -> Instant {
     now.checked_add(lasting).unwrap_or(now)
 }
 
+/// What passed over a connection so far.
+#[derive(Debug)]
+struct Traffic {
+    /// When a byte last passed.
+    last: Instant,
+    /// The time the visitor has to take in what the proxy writes.
+    download: Allowance,
+}
+
 /// A connection's phase, shared by the stream that sees bytes pass, the
 /// requests that make it busy, and the task that closes it on time.
 #[derive(Debug, Clone)]
 pub(crate) struct Clock {
     phase: Arc<watch::Sender<Phase>>,
-    /// When a byte last passed: a busy connection's deadline follows it
-    /// without waking the task that watches the phase.
-    progress: Arc<Mutex<Instant>>,
+    /// A busy connection's deadline follows it without waking the task
+    /// that watches the phase.
+    traffic: Arc<Mutex<Traffic>>,
     /// The tunnel of a request that switched to WebSocket, which runs once
     /// the connection hands itself over.
     tunnels: Arc<Mutex<JoinSet<()>>>,
@@ -147,31 +164,65 @@ impl Clock {
     fn new(limits: Limits) -> Self {
         Self {
             phase: Arc::new(watch::Sender::new(Phase::Head(deadline_in(limits.header)))),
-            progress: Arc::new(Mutex::new(Instant::now())),
+            traffic: Arc::new(Mutex::new(Traffic {
+                last: Instant::now(),
+                download: Allowance::new(MIN_DOWNLOAD, limits.download),
+            })),
             tunnels: Arc::default(),
             newest: Arc::default(),
             limits,
         }
     }
 
-    fn progressed(&self) {
+    fn traffic(&self) -> MutexGuard<'_, Traffic> {
         // A panic aborts the release build, so the lock is never poisoned
-        // there; in tests the instant inside is still whole.
-        *self.progress.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        // there; in tests what is inside is still whole.
+        self.traffic.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn progressed(&self) {
+        self.traffic().last = Instant::now();
     }
 
     /// The moment `lasting` after a byte last passed.
     fn quiet_for(&self, lasting: Duration) -> Instant {
-        let progress = *self.progress.lock().unwrap_or_else(PoisonError::into_inner);
-        progress.checked_add(lasting).unwrap_or(progress)
+        let last = self.traffic().last;
+        last.checked_add(lasting).unwrap_or(last)
     }
 
     /// When the connection is due to close, if it is.
     fn deadline(&self) -> Option<Instant> {
         match *self.phase.borrow() {
             Phase::Head(until) | Phase::Idle(until) => Some(until),
-            Phase::Waiting => None,
-            Phase::Busy => Some(self.quiet_for(self.limits.stall)),
+            Phase::Waiting => self.download_due(),
+            Phase::Busy => {
+                let stalled = self.quiet_for(self.limits.stall);
+                Some(self.download_due().map_or(stalled, |due| due.min(stalled)))
+            }
+        }
+    }
+
+    /// When the visitor is too slow in taking in what the proxy writes,
+    /// should it take nothing more.
+    fn download_due(&self) -> Option<Instant> {
+        self.traffic().download.due()
+    }
+
+    /// A write to the visitor did this.
+    fn wrote(&self, written: &Poll<io::Result<usize>>) {
+        match *written {
+            Poll::Ready(Ok(bytes @ 1..)) => {
+                self.progressed();
+                let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+                self.traffic().download.passed(bytes);
+            }
+            Poll::Pending => {
+                let begins = self.traffic().download.wait();
+                // This deadline may come sooner than the one the task that
+                // closes the connection waits for: wake it.
+                self.phase.send_if_modified(|_| begins);
+            }
+            Poll::Ready(_) => {}
         }
     }
 
@@ -319,9 +370,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let written = Pin::new(&mut self.stream).poll_write(cx, buf);
-        if matches!(written, Poll::Ready(Ok(1..))) {
-            self.clock.progressed();
-        }
+        self.clock.wrote(&written);
         written
     }
 
@@ -339,9 +388,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let written = Pin::new(&mut self.stream).poll_write_vectored(cx, bufs);
-        if matches!(written, Poll::Ready(Ok(1..))) {
-            self.clock.progressed();
-        }
+        self.clock.wrote(&written);
         written
     }
 
@@ -417,7 +464,7 @@ pub(crate) async fn connection<S>(
                 if deadline.is_some() => {
                 // A busy connection's deadline moves with its progress.
                 if clock.deadline().is_some_and(|due| due <= Instant::now()) {
-                    debug!("closing a connection that went quiet");
+                    debug!("closing a connection that went quiet or took its answer in too slowly");
                     return;
                 }
             }
@@ -764,11 +811,21 @@ mod tests {
     /// A proxy with a short stall limit in front of an app that answers
     /// `reply`; a connection to it on which `request` was sent.
     async fn stalling(reply: &'static str, request: &[u8]) -> (Proxy, App, BufReader<TcpStream>) {
-        let app = app(reply).await;
         let limits = Limits {
             stall: Duration::from_millis(100),
             ..Limits::STANDARD
         };
+        asked(reply, request, limits).await
+    }
+
+    /// A proxy in front of an app that answers `reply`; a connection to it
+    /// on which `request` was sent.
+    async fn asked(
+        reply: &'static str,
+        request: &[u8],
+        limits: Limits,
+    ) -> (Proxy, App, BufReader<TcpStream>) {
+        let app = app(reply).await;
         let proxy = proxy_with(
             Some(table_of(&[("example.com", "/", false, &[app.port])])),
             limits,
@@ -808,15 +865,23 @@ mod tests {
             )
             .into_boxed_str(),
         );
-        let (proxy, mut app, mut client) = stalling(reply, REQUEST).await;
-        app.request().await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        // Each limit does so by itself.
+        for (stall, download) in [(100, 60_000), (60_000, 100)] {
+            let limits = Limits {
+                stall: Duration::from_millis(stall),
+                download: Duration::from_millis(download),
+                ..Limits::STANDARD
+            };
+            let (proxy, mut app, mut client) = asked(reply, REQUEST, limits).await;
+            app.request().await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
 
-        let mut answer = Vec::new();
-        let _ = soon(client.read_to_end(&mut answer)).await;
+            let mut answer = Vec::new();
+            let _ = soon(client.read_to_end(&mut answer)).await;
 
-        assert!(answer.len() < SIZE, "{}", answer.len());
-        proxy.stop().await;
+            assert!(answer.len() < SIZE, "{}", answer.len());
+            proxy.stop().await;
+        }
     }
 
     #[tokio::test]
@@ -997,6 +1062,92 @@ mod tests {
         assert_eq!(got, b"abcd");
         // Writing does not start a head.
         assert_eq!(*clock.phase.borrow(), idle);
+    }
+
+    /// A busy connection whose visitor takes in `room` bytes at most before
+    /// it reads them.
+    fn writing(room: usize) -> (Watched<DuplexStream>, DuplexStream, Working) {
+        let (ours, theirs) = duplex(room);
+        let clock = Clock::new(Limits::STANDARD);
+        let working = clock.working();
+        let watched = Watched {
+            stream: ours,
+            clock,
+        };
+        (watched, theirs, working)
+    }
+
+    /// Writes until the visitor takes no more.
+    async fn fill(watched: &mut Watched<DuplexStream>) {
+        let full = tokio::time::timeout(Duration::ZERO, async {
+            loop {
+                watched.write_all(&[0; 1024]).await.unwrap();
+            }
+        });
+        assert!(full.await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn taking_the_answer_in_drops_holds_the_connection_for_the_download_time() {
+        let (mut watched, mut theirs, _working) = writing(4096);
+        fill(&mut watched).await;
+        let blocked = Instant::now();
+
+        for _ in 0..5 {
+            tokio::time::advance(Duration::from_secs(10)).await;
+            theirs.read_exact(&mut [0; 2048]).await.unwrap();
+            // Sending something does not help either.
+            theirs.write_all(b"a").await.unwrap();
+            watched.read_exact(&mut [0]).await.unwrap();
+            fill(&mut watched).await;
+        }
+
+        let due = blocked + Duration::from_secs(60);
+        assert_eq!(watched.clock.deadline(), Some(due));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn taking_the_answer_at_the_minimum_starts_the_download_time_again() {
+        let (mut watched, mut theirs, _working) = writing(16 * 1024);
+        fill(&mut watched).await;
+
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_secs(59)).await;
+            theirs.read_exact(&mut [0; 16 * 1024]).await.unwrap();
+            fill(&mut watched).await;
+            let due = Instant::now() + Duration::from_secs(60);
+            assert_eq!(watched.clock.deadline(), Some(due));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_that_goes_quiet_does_not_excuse_a_visitor_that_stopped_reading() {
+        let (mut watched, mut theirs, working) = writing(4096);
+        fill(&mut watched).await;
+        let due = Instant::now() + Duration::from_secs(60);
+        working.waiting();
+        assert_eq!(watched.clock.deadline(), Some(due));
+
+        // Once the visitor took it all, only the app is awaited.
+        theirs.read_exact(&mut [0; 4096]).await.unwrap();
+        watched.write_all(b"a").await.unwrap();
+        assert_eq!(watched.clock.deadline(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_visitor_that_stops_reading_wakes_the_watcher_once() {
+        let (mut watched, _theirs, working) = writing(4096);
+        // No deadline so far: the watcher would sleep on.
+        working.waiting();
+        let mut phases = watched.clock.phase.subscribe();
+        phases.borrow_and_update();
+
+        fill(&mut watched).await;
+        assert!(phases.has_changed().unwrap());
+        assert_eq!(*phases.borrow_and_update(), Phase::Waiting);
+
+        fill(&mut watched).await;
+        assert!(!phases.has_changed().unwrap());
     }
 
     #[tokio::test(start_paused = true)]
