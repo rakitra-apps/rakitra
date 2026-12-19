@@ -169,6 +169,9 @@ impl Sender {
             }
             ProxyResponse::Failed => bail!("rakitra-proxy could not store it; its log says why"),
             ProxyResponse::Status { .. } => bail!("rakitra-proxy answered with its status"),
+            ProxyResponse::Certificates { .. } | ProxyResponse::Stored | ProxyResponse::Refused => {
+                bail!("rakitra-proxy answered about certificates")
+            }
         }
     }
 
@@ -260,6 +263,9 @@ mod tests {
         Applied,
         Failed,
         Status,
+        Certificates,
+        Stored,
+        Refused,
         OtherId,
         Rejected,
     }
@@ -299,6 +305,11 @@ mod tests {
                             revision: None,
                             routes: 0,
                         },
+                        Answer::Certificates => ProxyResponse::Certificates {
+                            missing: Vec::new(),
+                        },
+                        Answer::Stored => ProxyResponse::Stored,
+                        Answer::Refused => ProxyResponse::Refused,
                         Answer::Rejected => {
                             rakitra_ipc::send_rejection(
                                 &mut stream,
@@ -586,6 +597,9 @@ mod tests {
         let mut proxy = FakeProxy::start(vec![
             Answer::Failed,
             Answer::Status,
+            Answer::Certificates,
+            Answer::Stored,
+            Answer::Refused,
             Answer::OtherId,
             Answer::Rejected,
         ]);
@@ -597,7 +611,7 @@ mod tests {
             TOLD,
         ));
 
-        for _ in 0..5 {
+        for _ in 0..8 {
             proxy.table().await;
         }
         soon(async {
@@ -609,10 +623,11 @@ mod tests {
 
         let text = log.text();
         assert_eq!(text.matches("failed; trying again").count(), 1, "{text}");
-        assert_eq!(text.matches("failed again").count(), 3, "{text}");
+        assert_eq!(text.matches("failed again").count(), 6, "{text}");
         for reason in [
             "could not store it",
             "answered with its status",
+            "answered about certificates",
             "another request",
         ] {
             assert!(text.contains(reason), "{reason} missing from {text}");

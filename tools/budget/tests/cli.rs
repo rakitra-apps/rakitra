@@ -128,7 +128,7 @@ mod support {
     /// as the fake needs.
     pub(crate) fn proxy_answer(body: &str) -> &'static [u8] {
         let payload =
-            format!(r#"{{"v":5,"id":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8c","body":{body}}}"#);
+            format!(r#"{{"v":6,"id":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8c","body":{body}}}"#);
         let mut frame = u32::try_from(payload.len()).unwrap().to_be_bytes().to_vec();
         frame.extend_from_slice(payload.as_bytes());
         frame.leak()
@@ -716,11 +716,21 @@ fn real_proxy_within_a_roomy_budget_passes() {
     // proxy refuses, 3 tables and 4 status requests. The proxy has no
     // connection cap, so none is closed. Then one more table routes to the
     // fake app, and 32 visitors send 64 requests and 16 WebSocket messages
-    // each.
-    let [applied, answered, rejected, closed, forwarded, tunneled] = load(&result.stdout);
+    // each, once plain and once over TLS. There are 4 certificates for each
+    // visitor and one for the app, and a visitor opens a connection for
+    // each of its 4 and two to the app.
     assert_eq!(
-        [applied, answered, rejected, closed, forwarded, tunneled],
-        [4 * 9 + 1, 4 * 12, 4 * 3, 0, 32 * 64, 32 * 16],
+        load::<8>(&result.stdout),
+        [
+            4 * 9 + 1,
+            4 * 12,
+            4 * 3,
+            0,
+            2 * 32 * 64,
+            2 * 32 * 16,
+            32 * 4 + 1,
+            32 * 6
+        ],
         "{}",
         result.stdout
     );
@@ -732,7 +742,7 @@ fn real_proxy_within_a_roomy_budget_passes() {
 }
 
 #[test]
-fn proxy_default_budgets_are_15_and_3_mib() {
+fn proxy_default_budgets_are_15_and_4_mib() {
     let result = run(&["proxy", "--help"]);
 
     assert_eq!(result.code, Some(0));
@@ -742,12 +752,12 @@ fn proxy_default_budgets_are_15_and_3_mib() {
         result.stdout
     );
     assert!(
-        result.stdout.contains("[default: 3072]"),
+        result.stdout.contains("[default: 4096]"),
         "{}",
         result.stdout
     );
 
-    // A debug build of the fixture is far larger than 3 MiB.
+    // A debug build of the fixture is far larger than 4 MiB.
     let result = run(&[
         "proxy",
         "--patience-ms",
@@ -761,7 +771,7 @@ fn proxy_default_budgets_are_15_and_3_mib() {
     assert_eq!(result.code, Some(1), "{}", result.stdout);
     assert!(
         result.stdout.ends_with(&format!(
-            "over budget: binary size {} KiB > 3072 KiB\n",
+            "over budget: binary size {} KiB > 4096 KiB\n",
             fixture_kib()
         )),
         "{}",
@@ -799,7 +809,7 @@ fn proxy_that_refuses_or_closes_fails_as_unanswered() {
     for reply in [
         &b""[..],
         &b"\0\0\0\x05ab"[..],
-        &b"\0\0\0\x24{\"v\":5,\"rejected\":\"invalid_message\"}"[..],
+        &b"\0\0\0\x24{\"v\":6,\"rejected\":\"invalid_message\"}"[..],
     ] {
         let fake = fake_proxy(reply);
 

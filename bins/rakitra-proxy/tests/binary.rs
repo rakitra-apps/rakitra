@@ -36,6 +36,7 @@ mod support {
             format!("--socket-dir={}", parent.join("proxy").display()),
             format!("--state-dir={}", parent.join("state").display()),
             "--listen=127.0.0.1:0".to_owned(),
+            "--listen-tls=127.0.0.1:0".to_owned(),
         ]
     }
 

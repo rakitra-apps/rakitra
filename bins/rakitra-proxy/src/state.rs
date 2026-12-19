@@ -6,27 +6,19 @@
 //! directory is the proxy's alone (`0700`), so nobody else can put a link
 //! or another file in the way.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use rakitra_ipc::proxy::{PROXY_MAX_FRAME_LEN, RouteTable};
 
-use crate::socket::{CleanDir, check_ancestors, create_private, failed};
+use crate::files;
+use crate::socket::{CleanDir, check_ancestors};
 
 /// The table's file name inside the state directory.
 pub(crate) const ROUTES_FILE: &str = "routes.json";
 
 /// Where a new table is written before it replaces the old one.
 const TEMP_FILE: &str = "routes.json.tmp";
-
-/// The file's mode: the proxy only.
-const FILE_MODE: u32 = 0o600;
-
-/// Any permission for group or others.
-const SHARED: u32 = 0o077;
 
 /// The largest file read or written: a table that fits in one IPC frame.
 const MAX_FILE_LEN: usize = PROXY_MAX_FRAME_LEN;
@@ -51,29 +43,21 @@ impl StateDir {
     pub(crate) fn prepare(dir: &CleanDir, owner: u32) -> Result<Self> {
         let path = dir.as_path();
         check_ancestors(path, owner, "state directory")?;
-        create_private(path)?;
-        let meta = fs::symlink_metadata(path).with_context(failed("reading", path))?;
-        ensure!(
-            meta.file_type().is_dir(),
-            "{} is not a directory; links are not followed",
-            path.display()
-        );
-        ensure!(
-            meta.uid() == owner,
-            "{} belongs to uid {}, not to rakitra-proxy (uid {owner})",
-            path.display(),
-            meta.uid()
-        );
-        let mode = meta.mode() & 0o7777;
-        ensure!(
-            mode & SHARED == 0,
-            "{} has mode {mode:o}; the state directory must be private to rakitra-proxy (0700)",
-            path.display()
-        );
+        files::private_dir(path, owner, "state directory")?;
         Ok(Self {
             path: path.to_owned(),
             owner,
         })
+    }
+
+    /// The directory itself.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The uid everything in the directory belongs to: the proxy's.
+    pub(crate) const fn owner(&self) -> u32 {
+        self.owner
     }
 
     /// Where the table is kept.
@@ -90,42 +74,9 @@ impl StateDir {
     /// left as it is, to be looked at.
     pub(crate) fn load(&self) -> Result<Option<RouteTable>> {
         let path = self.routes_file();
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error).with_context(failed("reading", &path)),
+        let Some(bytes) = files::read(&path, self.owner, MAX_FILE_LEN)? else {
+            return Ok(None);
         };
-        ensure!(
-            meta.file_type().is_file(),
-            "{} is not a regular file; links are not followed",
-            path.display()
-        );
-        ensure!(
-            meta.uid() == self.owner,
-            "{} belongs to uid {}, not to rakitra-proxy (uid {})",
-            path.display(),
-            meta.uid(),
-            self.owner
-        );
-        // The directory is the proxy's alone, so the entry checked above is
-        // the one opened here. The read stops one byte past the limit, so a
-        // file that grew meanwhile is still caught.
-        let mut bytes = Vec::new();
-        File::open(&path)
-            .and_then(|file| {
-                file.take(
-                    u64::try_from(MAX_FILE_LEN)
-                        .unwrap_or(u64::MAX)
-                        .saturating_add(1),
-                )
-                .read_to_end(&mut bytes)
-            })
-            .with_context(failed("reading", &path))?;
-        ensure!(
-            bytes.len() <= MAX_FILE_LEN,
-            "{} is larger than {MAX_FILE_LEN} bytes",
-            path.display()
-        );
         let table = serde_json::from_slice(&bytes)
             .with_context(|| format!("{} is not a valid route table", path.display()))?;
         Ok(Some(table))
@@ -146,42 +97,14 @@ impl StateDir {
             "the route table takes {} bytes, more than the {MAX_FILE_LEN} the proxy keeps",
             bytes.len()
         );
-        let temp = self.path.join(TEMP_FILE);
-        // Left over from a write that was cut short. Removing a link removes
-        // the link itself, never what it points to.
-        match fs::remove_file(&temp) {
-            Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
-            Err(error) => return Err(error).with_context(failed("removing", &temp)),
-        }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(FILE_MODE)
-            .open(&temp)
-            .with_context(failed("creating", &temp))?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .with_context(failed("writing", &temp))?;
-        drop(file);
-        let target = self.routes_file();
-        fs::rename(&temp, &target)
-            .with_context(|| format!("renaming {} to {}", temp.display(), target.display()))?;
-        sync_dir(&self.path)
+        files::replace(&self.path, TEMP_FILE, ROUTES_FILE, &bytes)
     }
-}
-
-/// Makes a rename in `dir` durable.
-fn sync_dir(dir: &Path) -> Result<()> {
-    File::open(dir)
-        .and_then(|dir| dir.sync_all())
-        .with_context(failed("syncing", dir))
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
-    use std::fs::Permissions;
+    use std::fs::{self, Permissions};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     use super::*;
@@ -361,17 +284,6 @@ pub(crate) mod tests {
                 .file_type()
                 .is_symlink()
         );
-    }
-
-    #[test]
-    fn a_directory_that_cannot_be_opened_cannot_be_synced() {
-        let (_parent, dir) = fixture();
-
-        let text = message(sync_dir(dir.as_path()));
-
-        assert!(text.starts_with("syncing "), "{text}");
-        fs::create_dir(dir.as_path()).unwrap();
-        sync_dir(dir.as_path()).unwrap();
     }
 
     #[test]

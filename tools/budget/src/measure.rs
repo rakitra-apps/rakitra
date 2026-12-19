@@ -9,15 +9,19 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use rakitra_core::RequestId;
+use rakitra_core::{CertificateId, RequestId};
 use rakitra_ipc::PROTOCOL_VERSION;
 use rakitra_ipc::helper::{HelperResponse, helper_limits};
 use rakitra_ipc::proxy::{MAX_ROUTES, PROXY_MAX_FRAME_LEN, ProxyResponse, proxy_limits};
 use rakitra_ipc::{Envelope, IpcError, Limits, payload_len, prefix_for};
+use rustls::crypto::CryptoProvider;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use thiserror::Error;
 
 use crate::status;
@@ -73,6 +77,10 @@ const APP_HOST: &str = "app.example";
 /// Visitors of the fake app at once, each on two connections: one for
 /// plain requests, one for a WebSocket open meanwhile.
 const PROXY_VISITORS: usize = 32;
+
+/// Certificates each visitor over TLS has the proxy read from disk: all
+/// visitors together fill the proxy's cache of 128.
+const CERTIFICATES_EACH: usize = 4;
 
 /// Requests per visitor, one after another on a keep-alive connection.
 const PROXY_VISITS: u32 = 64;
@@ -144,6 +152,10 @@ pub(crate) struct Tally {
     pub(crate) forwarded: u64,
     /// Messages the app echoed through a WebSocket the proxy tunnels.
     pub(crate) tunneled: u64,
+    /// Certificates the proxy wrote to disk.
+    pub(crate) stored: u64,
+    /// TLS handshakes finished with the proxy.
+    pub(crate) handshakes: u64,
 }
 
 impl Tally {
@@ -155,6 +167,8 @@ impl Tally {
             refused: self.refused.saturating_add(other.refused),
             forwarded: self.forwarded.saturating_add(other.forwarded),
             tunneled: self.tunneled.saturating_add(other.tunneled),
+            stored: self.stored.saturating_add(other.stored),
+            handshakes: self.handshakes.saturating_add(other.handshakes),
         }
     }
 }
@@ -326,7 +340,7 @@ pub(crate) fn rakitrad(
 }
 
 /// Runs `program args… --allowed-uid … --socket-dir … --state-dir …
-/// --listen 127.0.0.1:0` with an
+/// --listen 127.0.0.1:0 --listen-tls 127.0.0.1:0` with an
 /// empty state directory, waits up to `patience` for it to listen, and
 /// measures it. The socket directory is `socket_dir`, or a new one in a
 /// private temporary directory.
@@ -350,6 +364,8 @@ pub(crate) fn proxy(
             .arg("--state-dir")
             .arg(parent.path().join("state"))
             .arg("--listen")
+            .arg("127.0.0.1:0")
+            .arg("--listen-tls")
             .arg("127.0.0.1:0"),
         PROXY_READY,
         patience,
@@ -367,7 +383,12 @@ pub(crate) fn proxy(
     )?
     .add(forwarding(
         &dir.join("proxy.sock"),
-        visitor_address(&running.log)?,
+        visitor_address(&running.log, false)?,
+        patience,
+    )?)
+    .add(forwarding_tls(
+        &dir.join("proxy.sock"),
+        visitor_address(&running.log, true)?,
         patience,
     )?);
     let peak_kib = memory(&running, "VmHWM")?;
@@ -596,10 +617,12 @@ fn client(socket: &Path, patience: Duration) -> Result<Tally, Fault> {
     Ok(tally)
 }
 
-/// The address the proxy serves visitors on, from what it logged.
-fn visitor_address(log: &str) -> Result<SocketAddr, Fault> {
+/// The address the proxy serves visitors on, over TLS or not, from what it
+/// logged.
+fn visitor_address(log: &str, tls: bool) -> Result<SocketAddr, Fault> {
+    let kind = format!("tls={tls}");
     log.lines()
-        .filter(|line| line.contains(PROXY_SERVING))
+        .filter(|line| line.contains(PROXY_SERVING) && line.contains(&kind))
         .flat_map(str::split_whitespace)
         .find_map(|word| word.strip_prefix("address=")?.parse().ok())
         .ok_or_else(|| Fault::WrongAnswer {
@@ -613,33 +636,130 @@ fn visitor_address(log: &str) -> Result<SocketAddr, Fault> {
 /// each with a WebSocket open while it sends its requests.
 fn forwarding(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
     let port = fake_app().map_err(Fault::io("starting the fake app"))?;
+    let revision = PROXY_REVISION.fetch_add(1, Ordering::Relaxed);
+    let table = proxy_table_within(revision, PROXY_MAX_FRAME_LEN, Some(port));
+    tell_proxy(socket, &table, patience, |answer| {
+        matches!(answer, ProxyResponse::Applied { changed: true, .. })
+    })?;
+    let applied = Tally {
+        applied: 1,
+        ..Tally::default()
+    };
+    let visitors = Visitors {
+        address: visitors,
+        tls: None,
+        patience,
+    };
+    Ok(applied.add(together(PROXY_VISITORS, || visit(&visitors))?))
+}
+
+/// The same visits over TLS, to the app [`forwarding`] routed: first the
+/// proxy gets a certificate for [`APP_HOST`] and [`CERTIFICATES_EACH`] for
+/// each visitor, who opens a connection to each of those before its visit.
+fn forwarding_tls(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
+    let mut hosts: Vec<String> = (0..PROXY_VISITORS.saturating_mul(CERTIFICATES_EACH))
+        .map(|at| format!("h{at}.example"))
+        .collect();
+    hosts.push(APP_HOST.to_owned());
+    let mut tally = Tally::default();
+    let (puts, trusting) = certificates(&hosts)
+        .map_err(io::Error::other)
+        .map_err(Fault::io("making the certificates"))?;
+    for put in puts {
+        tell_proxy(socket, &put, patience, |answer| {
+            matches!(answer, ProxyResponse::Stored)
+        })?;
+        tally.stored = tally.stored.saturating_add(1);
+    }
+    let visitors = Visitors {
+        address: visitors,
+        tls: Some(Arc::new(trusting)),
+        patience,
+    };
+    let next = AtomicUsize::new(0);
+    let visits = together(PROXY_VISITORS, || {
+        let own = hosts
+            .iter()
+            .skip(next.fetch_add(CERTIFICATES_EACH, Ordering::Relaxed))
+            .take(CERTIFICATES_EACH);
+        let mut tally = Tally::default();
+        for host in own {
+            visitors
+                .connect(host)
+                .map_err(Fault::io("connecting to the proxy"))?;
+            tally.handshakes = tally.handshakes.saturating_add(1);
+        }
+        let visited = visit(&visitors)?;
+        // The visit has two connections.
+        tally.handshakes = tally.handshakes.saturating_add(2);
+        Ok(tally.add(visited))
+    })?;
+    Ok(tally.add(visits))
+}
+
+/// One self-signed certificate that names every one of `hosts`: the
+/// messages that give it to the proxy for each of them, and TLS settings
+/// that trust it.
+fn certificates(
+    hosts: &[String],
+) -> Result<(Vec<String>, ClientConfig), Box<dyn std::error::Error + Send + Sync>> {
+    let key = rcgen::KeyPair::generate()?;
+    let certificate = rcgen::CertificateParams::new(hosts.to_vec())?.self_signed(&key)?;
+    let mut roots = RootCertStore::empty();
+    roots.add(certificate.der().clone())?;
+    let json = |pem: &str| pem.replace('\r', "\\r").replace('\n', "\\n");
+    let (chain, key) = (json(&certificate.pem()), json(&key.serialize_pem()));
+    let puts = hosts
+        .iter()
+        .map(|host| {
+            let id = CertificateId::generate();
+            proxy_message(&format!(
+                r#"{{"put_certificate":{{"host":"{host}","id":"{id}","chain":"{chain}","key":"{key}"}}}}"#
+            ))
+        })
+        .collect();
+    let trusting = ClientConfig::builder_with_provider(Arc::new(provider()))
+        .with_safe_default_protocol_versions()?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok((puts, trusting))
+}
+
+/// The cryptography visitors use: the proxy's (ADR 0018).
+#[expect(
+    deprecated,
+    reason = "ring has no post-quantum key exchange; ADR 0018 takes it for its size"
+)]
+fn provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
+/// Sends `message` to the proxy on a connection of its own; anything but an
+/// answer that is `expected` is an error.
+fn tell_proxy(
+    socket: &Path,
+    message: &str,
+    patience: Duration,
+    expected: fn(&ProxyResponse) -> bool,
+) -> Result<(), Fault> {
     let mut stream = UnixStream::connect(socket)
         .map_err(Fault::io(format!("connecting to {}", socket.display())))?;
     stream
         .set_read_timeout(Some(patience))
         .and_then(|()| stream.set_write_timeout(Some(patience)))
         .map_err(Fault::io("setting socket timeouts"))?;
-    let revision = PROXY_REVISION.fetch_add(1, Ordering::Relaxed);
-    let table = proxy_table_within(revision, PROXY_MAX_FRAME_LEN, Some(port));
     match exchange(
         &mut stream,
-        &table,
+        message,
         proxy_limits(),
         Envelope::<ProxyResponse>::from_payload,
     ) {
-        Ok(answer) if matches!(answer.body(), ProxyResponse::Applied { changed: true, .. }) => {}
-        answer => {
-            return Err(Fault::WrongAnswer {
-                who: "proxy",
-                detail: format!("{answer:?}"),
-            });
-        }
+        Ok(answer) if expected(answer.body()) => Ok(()),
+        answer => Err(Fault::WrongAnswer {
+            who: "proxy",
+            detail: format!("{answer:?}"),
+        }),
     }
-    let applied = Tally {
-        applied: 1,
-        ..Tally::default()
-    };
-    Ok(applied.add(together(PROXY_VISITORS, || visit(visitors, patience))?))
 }
 
 /// Starts a fake app on a free port of the app range: it answers every
@@ -707,43 +827,68 @@ fn read_head(reading: &mut impl BufRead) -> io::Result<Option<String>> {
     Err(io::ErrorKind::InvalidData.into())
 }
 
+/// A visitor's connection, plain or over TLS.
+trait Stream: Read + Write {}
+
+impl<T: Read + Write> Stream for T {}
+
+/// Where visitors reach the proxy, and how.
+struct Visitors {
+    address: SocketAddr,
+    /// Set for TLS.
+    tls: Option<Arc<ClientConfig>>,
+    patience: Duration,
+}
+
+impl Visitors {
+    /// Opens a connection; over TLS, one that asked for `host` and finished
+    /// its handshake.
+    fn connect(&self, host: &str) -> io::Result<BufReader<Box<dyn Stream>>> {
+        let mut stream = TcpStream::connect(self.address)?;
+        stream.set_read_timeout(Some(self.patience))?;
+        stream.set_write_timeout(Some(self.patience))?;
+        let Some(tls) = &self.tls else {
+            return Ok(BufReader::new(Box::new(stream)));
+        };
+        let name = ServerName::try_from(host.to_owned()).map_err(io::Error::other)?;
+        let mut session = ClientConnection::new(Arc::clone(tls), name).map_err(io::Error::other)?;
+        session.complete_io(&mut stream)?;
+        Ok(BufReader::new(Box::new(StreamOwned::new(session, stream))))
+    }
+}
+
 /// One visitor: opens a WebSocket, sends [`PROXY_VISITS`] requests on
 /// another connection meanwhile, then [`PROXY_MESSAGES`] messages through
 /// the WebSocket.
-fn visit(visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
+fn visit(visitors: &Visitors) -> Result<Tally, Fault> {
     let mut tally = Tally::default();
     let connect = || {
-        TcpStream::connect(visitors).and_then(|stream| {
-            stream
-                .set_read_timeout(Some(patience))
-                .and(stream.set_write_timeout(Some(patience)))
-                .and(stream.try_clone())
-                .map(|reading| (BufReader::new(reading), stream))
-        })
+        visitors
+            .connect(APP_HOST)
+            .map_err(Fault::io("connecting to the proxy"))
     };
-    let ((mut socket_in, mut socket_out), (mut http_in, mut http_out)) = connect()
-        .and_then(|socket| connect().map(|http| (socket, http)))
-        .map_err(Fault::io("connecting to the proxy"))?;
+    let (mut socket, mut http) = (connect()?, connect()?);
     let handshake = format!(
         "GET /socket HTTP/1.1\r\nHost: {APP_HOST}\r\nConnection: Upgrade\r\n\
          Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
          Sec-WebSocket-Version: 13\r\n\r\n"
     );
-    answer(&mut socket_out, &mut socket_in, &handshake, "101")?;
+    answer(&mut socket, &handshake, "101")?;
     let request = format!("GET / HTTP/1.1\r\nHost: {APP_HOST}\r\n\r\n");
     let mut body = vec![0; APP_BODY];
     for _ in 0..PROXY_VISITS {
-        answer(&mut http_out, &mut http_in, &request, "200")?;
-        http_in
-            .read_exact(&mut body)
+        answer(&mut http, &request, "200")?;
+        http.read_exact(&mut body)
             .map_err(Fault::io("reading an answer through the proxy"))?;
         tally.forwarded = tally.forwarded.saturating_add(1);
     }
     let message = vec![b'w'; APP_BODY];
     for _ in 0..PROXY_MESSAGES {
-        socket_out
+        socket
+            .get_mut()
             .write_all(&message)
-            .and_then(|()| socket_in.read_exact(&mut body))
+            .and_then(|()| socket.get_mut().flush())
+            .and_then(|()| socket.read_exact(&mut body))
             .map_err(Fault::io("echoing through a WebSocket"))?;
         if body != message {
             return Err(Fault::WrongAnswer {
@@ -758,15 +903,16 @@ fn visit(visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
 
 /// Sends `request` and reads the answer's head, which must have `status`.
 fn answer(
-    writing: &mut TcpStream,
-    reading: &mut BufReader<TcpStream>,
+    stream: &mut BufReader<Box<dyn Stream>>,
     request: &str,
     status: &str,
 ) -> Result<(), Fault> {
-    writing
+    stream
+        .get_mut()
         .write_all(request.as_bytes())
+        .and_then(|()| stream.get_mut().flush())
         .map_err(Fault::io("sending through the proxy"))?;
-    let head = read_head(reading).map_err(Fault::io("reading an answer through the proxy"))?;
+    let head = read_head(stream).map_err(Fault::io("reading an answer through the proxy"))?;
     match head {
         Some(head) if head.split(' ').nth(1) == Some(status) => Ok(()),
         head => Err(Fault::WrongAnswer {
@@ -1226,6 +1372,14 @@ mod tests {
         }
     }
 
+    fn plain(address: SocketAddr, patience: Duration) -> Visitors {
+        Visitors {
+            address,
+            tls: None,
+            patience,
+        }
+    }
+
     fn wrong_answer(result: Result<Tally, Fault>) -> String {
         match result {
             Err(Fault::WrongAnswer {
@@ -1246,7 +1400,11 @@ mod tests {
     #[test]
     fn a_visit_through_a_working_app_counts_every_request_and_message() {
         let port = fake_app().unwrap();
-        let tally = visit(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), PATIENCE).unwrap();
+        let tally = visit(&plain(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            PATIENCE,
+        ))
+        .unwrap();
         assert_eq!(
             (tally.forwarded, tally.tunneled),
             (u64::from(PROXY_VISITS), u64::from(PROXY_MESSAGES))
@@ -1259,14 +1417,14 @@ mod tests {
             .and_then(|listener| listener.local_addr())
             .unwrap();
         assert_eq!(
-            failed_io(visit(closed, PATIENCE)),
+            failed_io(visit(&plain(closed, PATIENCE))),
             "connecting to the proxy"
         );
     }
 
     #[test]
     fn a_websocket_that_is_not_switched_is_a_wrong_answer() {
-        let detail = wrong_answer(visit(serve(Script::NotSwitched), PATIENCE));
+        let detail = wrong_answer(visit(&plain(serve(Script::NotSwitched), PATIENCE)));
         assert!(
             detail.starts_with("expected 101, got Some(\"HTTP/1.1 200"),
             "{detail}"
@@ -1276,7 +1434,7 @@ mod tests {
     #[test]
     fn an_answer_cut_short_fails_to_read() {
         assert_eq!(
-            failed_io(visit(serve(Script::CutShort), PATIENCE)),
+            failed_io(visit(&plain(serve(Script::CutShort), PATIENCE))),
             "reading an answer through the proxy"
         );
     }
@@ -1284,7 +1442,7 @@ mod tests {
     #[test]
     fn a_websocket_message_that_comes_back_changed_is_a_wrong_answer() {
         assert_eq!(
-            wrong_answer(visit(serve(Script::Altered), PATIENCE)),
+            wrong_answer(visit(&plain(serve(Script::Altered), PATIENCE))),
             "a WebSocket message came back changed"
         );
     }
@@ -1292,7 +1450,7 @@ mod tests {
     #[test]
     fn a_websocket_that_hangs_up_fails_to_echo() {
         assert_eq!(
-            failed_io(visit(serve(Script::HangUp), PATIENCE)),
+            failed_io(visit(&plain(serve(Script::HangUp), PATIENCE))),
             "echoing through a WebSocket"
         );
     }
@@ -1300,24 +1458,33 @@ mod tests {
     #[test]
     fn a_silent_app_fails_to_answer_in_time() {
         assert_eq!(
-            failed_io(visit(serve(Script::Silent), Duration::from_millis(50))),
+            failed_io(visit(&plain(
+                serve(Script::Silent),
+                Duration::from_millis(50)
+            ))),
             "reading an answer through the proxy"
         );
     }
 
     #[test]
     fn the_visitors_address_comes_from_the_proxys_log() {
-        let log = format!("x\nINFO {PROXY_SERVING} address=127.0.0.1:8080\n");
-        assert_eq!(
-            visitor_address(&log).unwrap(),
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 8080))
+        let log = format!(
+            "x\nINFO {PROXY_SERVING} address=127.0.0.1:8080 tls=false\n\
+             INFO {PROXY_SERVING} address=127.0.0.1:8443 tls=true\n"
         );
+        for (tls, port) in [(false, 8080), (true, 8443)] {
+            assert_eq!(
+                visitor_address(&log, tls).unwrap(),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port))
+            );
+        }
         for log in [
             String::new(),
-            format!("INFO {PROXY_SERVING} address=nowhere\n"),
-            "INFO elsewhere address=127.0.0.1:8080\n".to_owned(),
+            format!("INFO {PROXY_SERVING} address=nowhere tls=true\n"),
+            "INFO elsewhere address=127.0.0.1:8080 tls=true\n".to_owned(),
+            format!("INFO {PROXY_SERVING} address=127.0.0.1:8080 tls=false\n"),
         ] {
-            match visitor_address(&log) {
+            match visitor_address(&log, true) {
                 Err(Fault::WrongAnswer {
                     who: "proxy",
                     detail,
@@ -1357,6 +1524,35 @@ mod tests {
             PATIENCE,
         ));
         assert!(detail.contains("changed: false"), "{detail}");
+    }
+
+    #[test]
+    fn forwarding_over_tls_needs_the_proxy_to_store_every_certificate() {
+        let dir = private_parent().unwrap();
+        let refused = proxy_message(r#""refused""#);
+        let mut frame = prefix_for(refused.len(), proxy_limits()).unwrap().to_vec();
+        frame.extend_from_slice(refused.as_bytes());
+
+        let detail = wrong_answer(forwarding_tls(
+            &answering(dir.path(), frame),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+            PATIENCE,
+        ));
+
+        assert!(detail.contains("Refused"), "{detail}");
+    }
+
+    #[test]
+    fn a_visitor_over_tls_needs_a_handshake_and_a_hostname() {
+        let (_, trusting) = certificates(&[APP_HOST.to_owned()]).unwrap();
+        let visitors = Visitors {
+            address: serve(Script::NotSwitched),
+            tls: Some(Arc::new(trusting)),
+            patience: Duration::from_millis(50),
+        };
+
+        assert!(visitors.connect("not a name").is_err());
+        assert_eq!(failed_io(visit(&visitors)), "connecting to the proxy");
     }
 
     /// A fake proxy's control socket in `dir` that sends `answer` to the

@@ -10,7 +10,8 @@
 //! one after another, with status requests and requests it must refuse in
 //! between. Then it routes a host to a fake app on loopback, and visitors
 //! send requests through the proxy while each holds a WebSocket open, whose
-//! messages the app echoes.
+//! messages the app echoes. Then it gives the proxy a certificate for each
+//! of 129 hosts, and as many visitors do the same over TLS.
 //!
 //! For `rakitra` it measures the binary's size and `rakitra bridge`: its RSS
 //! once a probe request went through it (idle), and its peak RSS after a
@@ -59,9 +60,9 @@ const RAKITRAD_MAX_SIZE_KIB: &str = "7168";
 /// `rakitra-proxy`'s RSS budget in KiB, idle and under load: 15 MiB.
 const PROXY_MAX_RSS_KIB: &str = "15360";
 
-/// `rakitra-proxy`'s binary size budget in KiB: 3 MiB, set in step 5.1b
-/// with room for the forwarding of step 5.1c.
-const PROXY_MAX_SIZE_KIB: &str = "3072";
+/// `rakitra-proxy`'s binary size budget in KiB: 4 MiB (raised from
+/// 3 MiB in step 5.3b, when TLS joined; ADR 0018).
+const PROXY_MAX_SIZE_KIB: &str = "4096";
 
 /// `rakitra bridge`'s RSS budget in KiB, idle and under load: 4 MiB.
 const BRIDGE_MAX_RSS_KIB: &str = "4096";
@@ -324,8 +325,15 @@ fn report(
         Target::Proxy => format!(
             "{} full route tables written and applied, {} status requests answered, \
              {} refused with a reason, {} closed; {} requests forwarded to an app, \
-             {} WebSocket messages echoed",
-            load.applied, load.answered, load.rejected, load.refused, load.forwarded, load.tunneled
+             {} WebSocket messages echoed, {} certificates stored, {} TLS handshakes",
+            load.applied,
+            load.answered,
+            load.rejected,
+            load.refused,
+            load.forwarded,
+            load.tunneled,
+            load.stored,
+            load.handshakes
         ),
         Target::Helper | Target::Rakitrad => {
             format!(

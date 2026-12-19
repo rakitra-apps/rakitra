@@ -1,8 +1,9 @@
 //! `rakitra-proxy`: Rakitra's reverse proxy (ADR 0017).
 //!
 //! It runs as its own unprivileged user. rakitrad sends it the whole route
-//! table over `proxy.sock`; the proxy keeps the last table on disk, so it
-//! serves the same routes after a restart even while rakitrad is down.
+//! table and the certificates (ADR 0018) over `proxy.sock`; the proxy keeps
+//! them on disk, so it serves the same routes and certificates after a
+//! restart even while rakitrad is down.
 //! Visitors' requests go to the apps in that table; what could be read two
 //! ways is refused.
 
@@ -25,8 +26,10 @@ use tokio::sync::watch;
 use tracing::{error, info};
 
 mod address;
+mod certs;
 mod conn;
 mod control;
+mod files;
 mod forward;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
@@ -39,6 +42,7 @@ mod state;
 #[cfg(any(test, feature = "fuzzing"))]
 mod strict;
 mod table;
+mod tls;
 mod upstream;
 mod websocket;
 
@@ -47,7 +51,8 @@ mod websocket;
 #[cfg(all(feature = "fuzzing", not(debug_assertions)))]
 compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
 
-use conn::Limits;
+use certs::Certificates;
+use conn::{Limits, Listener};
 use forward::Forwarder;
 use socket::{CleanDir, ROOT_UID, SOCKET_GROUP};
 use state::StateDir;
@@ -56,11 +61,14 @@ use table::Routes;
 /// Where the socket directory lives unless `--socket-dir` says otherwise.
 const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/proxy";
 
-/// Where the last route table is kept unless `--state-dir` says otherwise.
+/// Where the last route table and the certificates are kept unless `--state-dir` says otherwise.
 const DEFAULT_STATE_DIR: &str = "/var/lib/rakitra-proxy";
 
 /// Where visitors are served unless `--listen` says otherwise.
 const DEFAULT_LISTEN: &str = "0.0.0.0:80";
+
+/// Where visitors are served over TLS unless `--listen-tls` says otherwise.
+const DEFAULT_LISTEN_TLS: &str = "0.0.0.0:443";
 
 /// Where local groups are listed.
 const GROUP_FILE: &str = "/etc/group";
@@ -77,12 +85,24 @@ const MAX_ID: i64 = 4_294_967_294;
 struct Config {
     /// The directory that holds `proxy.sock`.
     socket_dir: CleanDir,
-    /// The directory that holds `routes.json`.
+    /// The directory that holds `routes.json` and `certificates/`.
     state_dir: CleanDir,
     /// The uid of rakitrad, the only peer accepted.
     allowed_uid: u32,
     /// The addresses visitors are served on.
     listen: Vec<SocketAddr>,
+    /// The addresses visitors are served on over TLS.
+    listen_tls: Vec<SocketAddr>,
+}
+
+fn listen_arg(name: &'static str, help: &'static str, default: &'static str) -> Arg {
+    Arg::new(name)
+        .long(name)
+        .value_name("ADDR")
+        .help(help)
+        .action(ArgAction::Append)
+        .default_value(default)
+        .value_parser(value_parser!(SocketAddr))
 }
 
 fn dir_arg(name: &'static str, help: &'static str, default: &'static str) -> Arg {
@@ -106,15 +126,16 @@ fn command() -> Command {
                 .required(true)
                 .value_parser(value_parser!(u32).range(MIN_ID..=MAX_ID)),
         )
-        .arg(
-            Arg::new("listen")
-                .long("listen")
-                .value_name("ADDR")
-                .help("address:port to serve visitors on; may be given more than once")
-                .action(ArgAction::Append)
-                .default_value(DEFAULT_LISTEN)
-                .value_parser(value_parser!(SocketAddr)),
-        )
+        .arg(listen_arg(
+            "listen",
+            "address:port to serve visitors on; may be given more than once",
+            DEFAULT_LISTEN,
+        ))
+        .arg(listen_arg(
+            "listen-tls",
+            "address:port to serve visitors on over TLS; may be given more than once",
+            DEFAULT_LISTEN_TLS,
+        ))
         .arg(dir_arg(
             "socket-dir",
             "directory for proxy.sock: absolute, without . or ..",
@@ -122,7 +143,7 @@ fn command() -> Command {
         ))
         .arg(dir_arg(
             "state-dir",
-            "directory for the last route table: absolute, without . or ..",
+            "directory for the last route table and the certificates: absolute, without . or ..",
             DEFAULT_STATE_DIR,
         ))
 }
@@ -144,12 +165,17 @@ where
 }
 
 fn config_from(matches: &ArgMatches) -> Config {
-    // clap guarantees all four: one is required, three have a default.
+    // clap guarantees all five: one is required, four have a default.
     let dir = |name: &str| {
         matches
             .get_one::<CleanDir>(name)
             .cloned()
             .unwrap_or_else(|| unreachable!("clap gives --{name} a default"))
+    };
+    let addresses = |name: &str| {
+        matches
+            .get_many::<SocketAddr>(name)
+            .map_or_else(Vec::new, |addresses| addresses.copied().collect())
     };
     Config {
         socket_dir: dir("socket-dir"),
@@ -158,9 +184,8 @@ fn config_from(matches: &ArgMatches) -> Config {
             .get_one::<u32>("allowed-uid")
             .copied()
             .unwrap_or(u32::MAX),
-        listen: matches
-            .get_many::<SocketAddr>("listen")
-            .map_or_else(Vec::new, |addresses| addresses.copied().collect()),
+        listen: addresses("listen"),
+        listen_tls: addresses("listen-tls"),
     }
 }
 
@@ -230,7 +255,16 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     refuse_root(own)?;
     let state = StateDir::prepare(&config.state_dir, own)?;
     let routes = Arc::new(Routes::new(kept_table(&state)));
-    let visitors = bind_all(&config.listen).await?;
+    let certificates = Arc::new(Certificates::open(&state)?);
+    let mut visitors =
+        Vec::with_capacity(config.listen.len().saturating_add(config.listen_tls.len()));
+    for address in &config.listen {
+        visitors.push(Listener::plain(bind(*address, false).await?));
+    }
+    for address in &config.listen_tls {
+        let socket = bind(*address, true).await?;
+        visitors.push(Listener::tls(socket, Arc::clone(&certificates)));
+    }
     socket::prepare_dir(&config.socket_dir, own, || {
         socket::group_id(SOCKET_GROUP, Path::new(GROUP_FILE))
     })?;
@@ -241,11 +275,12 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         allowed_uid = config.allowed_uid,
         revision = kept.as_ref().map(|table| table.revision()),
         routes = kept.map(|table| table.routes().len()),
+        certificates = certificates.len(),
         "rakitra-proxy listening"
     );
     let limits = Limits::STANDARD;
     let forwarder = Arc::new(Forwarder::new(Arc::clone(&routes), limits));
-    let control = control::Control::new(config.allowed_uid, routes, state);
+    let control = control::Control::new(config.allowed_uid, routes, state, certificates);
     let (stop, stopping) = watch::channel(false);
     let stopped = |mut stopping: watch::Receiver<bool>| async move {
         // Fails only once `stop` is gone, which outlives both servers.
@@ -264,24 +299,20 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     Ok(())
 }
 
-/// Binds every visitors' address, logging each as bound (a port of 0
+/// Binds one of the visitors' addresses and logs it as bound (a port of 0
 /// shows the one the kernel picked).
 ///
 /// # Errors
 ///
-/// When an address cannot be bound: it is in use, or the proxy may not
+/// When the address cannot be bound: it is in use, or the proxy may not
 /// bind a port below 1024.
-async fn bind_all(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>> {
-    let mut listeners = Vec::with_capacity(addresses.len());
-    for address in addresses {
-        let listener = TcpListener::bind(address)
-            .await
-            .with_context(|| format!("binding {address} for visitors"))?;
-        let local = listener.local_addr().unwrap_or(*address);
-        info!(address = %local, "serving visitors");
-        listeners.push(listener);
-    }
-    Ok(listeners)
+async fn bind(address: SocketAddr, tls: bool) -> Result<TcpListener> {
+    let listener = TcpListener::bind(address)
+        .await
+        .with_context(|| format!("binding {address} for visitors"))?;
+    let local = listener.local_addr().unwrap_or(address);
+    info!(address = %local, tls, "serving visitors");
+    Ok(listener)
 }
 
 /// The whole program: parse arguments, set up logging, run.
@@ -338,6 +369,7 @@ mod tests {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
+    use crate::certs::tests::{certificate, visitor};
     use crate::state::tests::table;
 
     fn args(list: &[&str]) -> Vec<OsString> {
@@ -355,6 +387,7 @@ mod tests {
                 state_dir: CleanDir::new(Path::new("/var/lib/rakitra-proxy")).unwrap(),
                 allowed_uid: 998,
                 listen: vec!["0.0.0.0:80".parse().unwrap()],
+                listen_tls: vec!["0.0.0.0:443".parse().unwrap()],
             }
         );
         assert_eq!(
@@ -380,34 +413,35 @@ mod tests {
     }
 
     #[test]
-    fn listen_takes_several_addresses() {
+    fn both_kinds_of_listen_take_several_addresses() {
         let config = parse_args(args(&[
             "--allowed-uid=1",
             "--listen=127.0.0.1:8080",
+            "--listen-tls=127.0.0.1:8443",
             "--listen",
             "[::1]:0",
+            "--listen-tls",
+            "[::1]:1",
         ]))
         .unwrap();
 
-        assert_eq!(
-            config.listen,
-            [
-                "127.0.0.1:8080".parse().unwrap(),
-                "[::1]:0".parse().unwrap()
-            ]
-        );
+        let addresses = |list: [&str; 2]| list.map(|address| address.parse().unwrap());
+        assert_eq!(config.listen, addresses(["127.0.0.1:8080", "[::1]:0"]));
+        assert_eq!(config.listen_tls, addresses(["127.0.0.1:8443", "[::1]:1"]));
     }
 
     #[test]
     fn listen_needs_an_address_and_a_port() {
-        for value in ["127.0.0.1", "localhost:80", ":80", "", "127.0.0.1:65536"] {
-            let error =
-                parse_args(args(&["--allowed-uid=1", &format!("--listen={value}")])).unwrap_err();
-            assert_eq!(
-                error.kind(),
-                clap::error::ErrorKind::ValueValidation,
-                "{value:?}"
-            );
+        for name in ["listen", "listen-tls"] {
+            for value in ["127.0.0.1", "localhost:80", ":80", "", "127.0.0.1:65536"] {
+                let error = parse_args(args(&["--allowed-uid=1", &format!("--{name}={value}")]))
+                    .unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    clap::error::ErrorKind::ValueValidation,
+                    "{name} {value:?}"
+                );
+            }
         }
     }
 
@@ -473,6 +507,7 @@ mod tests {
             state_dir: CleanDir::new(&parent.path().join("state")).unwrap(),
             allowed_uid: parent.uid(),
             listen: vec!["127.0.0.1:0".parse().unwrap()],
+            listen_tls: vec!["127.0.0.1:0".parse().unwrap()],
         };
         (parent, config)
     }
@@ -571,17 +606,90 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_listen_address_in_use_stops_the_start_before_the_socket() {
+    async fn run_until_serves_kept_certificates_on_every_tls_address() {
         let (_parent, mut config) = private_parent();
-        let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = taken.local_addr().unwrap();
-        config.listen = vec![address];
+        let state =
+            StateDir::prepare(&config.state_dir, rakitra_testkit::own_uid().unwrap()).unwrap();
+        let put = certificate("example.com");
+        assert_eq!(
+            Certificates::open(&state).unwrap().put(&put),
+            certs::Put::Stored
+        );
+        let ports = [
+            crate::forward::tests::closed_port().await,
+            crate::forward::tests::closed_port().await,
+        ];
+        config.listen_tls = ports
+            .iter()
+            .map(|port| SocketAddr::from(([127, 0, 0, 1], *port)))
+            .collect();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(&config, async {
+                    let _ = stopped.await;
+                })
+                .await
+            }
+        });
+        tokio::task::yield_now().await;
+        let visitor = visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS);
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(visitor));
 
-        let error = run_until(&config, std::future::ready(()))
+        for port in ports {
+            let stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            let name = rustls::pki_types::ServerName::try_from("example.com").unwrap();
+            let mut stream = connector.connect(name, stream).await.unwrap();
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+            // No table was ever sent.
+            assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+        }
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_listen_address_in_use_stops_the_start_before_the_socket() {
+        for tls in [false, true] {
+            let (_parent, mut config) = private_parent();
+            let taken = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = taken.local_addr().unwrap();
+            if tls {
+                config.listen_tls = vec![address];
+            } else {
+                config.listen = vec![address];
+            }
+
+            let error = run_until(&config, std::future::ready(()))
+                .await
+                .unwrap_err();
+
+            assert_eq!(error.to_string(), format!("binding {address} for visitors"));
+            assert!(!config.socket_dir.as_path().exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsafe_certificate_directory_stops_the_start() {
+        let (_parent, config) = private_parent();
+        let state =
+            StateDir::prepare(&config.state_dir, rakitra_testkit::own_uid().unwrap()).unwrap();
+        let dir = state.path().join(certs::CERTIFICATES_DIR);
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
+
+        run_until(&config, std::future::ready(()))
             .await
             .unwrap_err();
 
-        assert_eq!(error.to_string(), format!("binding {address} for visitors"));
         assert!(!config.socket_dir.as_path().exists());
     }
 

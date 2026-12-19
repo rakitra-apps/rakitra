@@ -12,6 +12,10 @@
 //! A connection whose request switched to WebSocket ends its HTTP part
 //! and becomes a tunnel, which closes once no byte passed either way for
 //! the tunnel time.
+//!
+//! On a TLS connection (ADR 0018) the clock sits below the encryption, so
+//! it sees the bytes that really pass. The handshake has the same time as a
+//! request head.
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -37,8 +41,10 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::address::Addresses;
-use crate::forward::Forwarder;
+use crate::certs::Certificates;
+use crate::forward::{Forwarder, Visitor};
 use crate::pace::{Allowance, MIN_DOWNLOAD};
+use crate::tls;
 use crate::upstream::IDLE_TIME;
 
 /// How long to wait before accepting again after `accept` failed (for
@@ -172,6 +178,12 @@ impl Clock {
             newest: Arc::default(),
             limits,
         }
+    }
+
+    /// The handshake is done: the first head is due `header` from now.
+    fn shaken(&self) {
+        self.phase
+            .send_replace(Phase::Head(deadline_in(self.limits.header)));
     }
 
     fn traffic(&self) -> MutexGuard<'_, Traffic> {
@@ -392,11 +404,32 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     }
 }
 
-/// Serves one visitor's connection until it ends, stalls past its
-/// deadline, or shutdown lets its request finish.
+/// Serves one visitor's connection without TLS until it ends, stalls past
+/// its deadline, or shutdown lets its request finish.
 pub(crate) async fn connection<S>(
     stream: S,
     peer: IpAddr,
+    forwarder: Arc<Forwarder>,
+    limits: Limits,
+    stopping: watch::Receiver<bool>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let clock = Clock::new(limits);
+    let stream = Watched {
+        stream,
+        clock: clock.clone(),
+    };
+    let visitor = Visitor { peer, secure: None };
+    converse(stream, clock, visitor, forwarder, stopping).await;
+}
+
+/// Like [`connection`], after a TLS handshake with one of `certificates`.
+/// A handshake has no request to finish: shutdown ends it.
+pub(crate) async fn tls_connection<S>(
+    stream: S,
+    peer: IpAddr,
+    certificates: Arc<Certificates>,
     forwarder: Arc<Forwarder>,
     limits: Limits,
     mut stopping: watch::Receiver<bool>,
@@ -404,17 +437,56 @@ pub(crate) async fn connection<S>(
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let clock = Clock::new(limits);
+    let stream = Watched {
+        stream,
+        clock: clock.clone(),
+    };
+    let shaken = tokio::select! {
+        shaken = tokio::time::timeout(limits.header, tls::shake_hands(stream, &certificates)) => shaken,
+        _ = stopping.wait_for(|stop| *stop) => return,
+    };
+    let (stream, host) = match shaken {
+        Ok(Ok(shaken)) => shaken,
+        Ok(Err(error)) => {
+            debug!(%error, "a TLS handshake failed");
+            return;
+        }
+        Err(_) => {
+            debug!("closing a connection whose TLS handshake took too long");
+            return;
+        }
+    };
+    drop(certificates);
+    clock.shaken();
+    let visitor = Visitor {
+        peer,
+        secure: Some(Arc::new(host)),
+    };
+    converse(stream, clock, visitor, forwarder, stopping).await;
+}
+
+/// Answers the requests of `visitor` on `stream`, whose bytes `clock`
+/// watches.
+async fn converse<S>(
+    stream: S,
+    clock: Clock,
+    visitor: Visitor,
+    forwarder: Arc<Forwarder>,
+    mut stopping: watch::Receiver<bool>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut phases = clock.phase.subscribe();
     let service = {
         let clock = clock.clone();
         service_fn(move |request: Request<Incoming>| {
             let working = clock.working();
-            let forwarder = Arc::clone(&forwarder);
+            let (forwarder, visitor) = (Arc::clone(&forwarder), visitor.clone());
             async move {
                 if request.body().is_end_stream() {
                     working.body_ended();
                 }
-                let mut response = forwarder.handle(request, peer, working.clone()).await;
+                let mut response = forwarder.handle(request, &visitor, working.clone()).await;
                 // No request may follow an answer that overtook its
                 // request's body: hyper (1.13.1 too) can put its own 400
                 // for it before the rest of that answer.
@@ -433,13 +505,7 @@ pub(crate) async fn connection<S>(
         .max_buf_size(MAX_HEAD)
         // The buffer alone is no exact limit: hyper reads in blocks.
         .max_header_size(MAX_HEAD)
-        .serve_connection(
-            TokioIo::new(Watched {
-                stream,
-                clock: clock.clone(),
-            }),
-            service,
-        )
+        .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
     tokio::pin!(served);
     let mut draining = false;
@@ -500,11 +566,35 @@ async fn tunnel(clock: &Clock, mut stopping: watch::Receiver<bool>) {
     }
 }
 
+/// An address visitors connect to.
+#[derive(Debug)]
+pub(crate) struct Listener {
+    socket: TcpListener,
+    /// The certificates for TLS; without them, visitors speak plain HTTP.
+    certificates: Option<Arc<Certificates>>,
+}
+
+impl Listener {
+    pub(crate) const fn plain(socket: TcpListener) -> Self {
+        Self {
+            socket,
+            certificates: None,
+        }
+    }
+
+    pub(crate) const fn tls(socket: TcpListener, certificates: Arc<Certificates>) -> Self {
+        Self {
+            socket,
+            certificates: Some(certificates),
+        }
+    }
+}
+
 /// Accepts visitors on `listeners` until `shutdown` completes, then lets
 /// the open connections finish their request, waiting at most the drain
 /// time.
 pub(crate) async fn serve(
-    listeners: Vec<TcpListener>,
+    listeners: Vec<Listener>,
     forwarder: Arc<Forwarder>,
     limits: Limits,
     shutdown: impl Future<Output = ()>,
@@ -550,13 +640,17 @@ fn may_warn(warned: &mut Option<Instant>) -> bool {
 /// One listener's loop: accepts until told to stop, then drains its own
 /// connections.
 async fn accept(
-    listener: TcpListener,
+    listener: Listener,
     forwarder: Arc<Forwarder>,
     limits: Limits,
     permits: Arc<Semaphore>,
     addresses: Arc<Addresses>,
     mut stopping: watch::Receiver<bool>,
 ) {
+    let Listener {
+        socket,
+        certificates,
+    } = listener;
     let mut connections = JoinSet::new();
     let (mut warned_full, mut warned_address) = (None, None);
     loop {
@@ -579,7 +673,7 @@ async fn accept(
         let Ok(permit) = permit else { break };
         tokio::select! {
             _ = stopping.changed() => break,
-            accepted = listener.accept() => match accepted {
+            accepted = socket.accept() => match accepted {
                 Ok((stream, peer)) => {
                     let peer = peer.ip().to_canonical();
                     // Closed rather than left waiting: the backlog is
@@ -597,10 +691,21 @@ async fn accept(
                     // Failing only costs latency.
                     let _ = stream.set_nodelay(true);
                     let (forwarder, stopping) = (Arc::clone(&forwarder), stopping.clone());
-                    connections.spawn(async move {
-                        connection(stream, peer, forwarder, limits, stopping).await;
-                        drop((place, permit));
-                    });
+                    // Two tasks rather than one with a choice inside, which
+                    // would make every plain one as large as a TLS one.
+                    match certificates.clone() {
+                        Some(certificates) => connections.spawn(async move {
+                            tls_connection(
+                                stream, peer, certificates, forwarder, limits, stopping,
+                            )
+                            .await;
+                            drop((place, permit));
+                        }),
+                        None => connections.spawn(async move {
+                            connection(stream, peer, forwarder, limits, stopping).await;
+                            drop((place, permit));
+                        }),
+                    };
                 }
                 Err(error) => {
                     warn!(%error, "accepting a connection failed");
@@ -609,7 +714,7 @@ async fn accept(
             },
         }
     }
-    drop(listener);
+    drop(socket);
     while connections.try_join_next().is_some() {}
     if !connections.is_empty() {
         info!(
@@ -1282,10 +1387,12 @@ mod tests {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let mut listeners = Vec::new();
         for _ in 0..2 {
-            listeners.push(TcpListener::bind("127.0.0.1:0").await.unwrap());
+            listeners.push(Listener::plain(
+                TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            ));
         }
-        let first = listeners[0].local_addr().unwrap();
-        let second = listeners[1].local_addr().unwrap();
+        let first = listeners[0].socket.local_addr().unwrap();
+        let second = listeners[1].socket.local_addr().unwrap();
         let limits = Limits {
             per_address: 2,
             ..Limits::STANDARD
@@ -1419,7 +1526,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let served = tokio::spawn(serve(
-            vec![listener],
+            vec![Listener::plain(listener)],
             forwarder(Some(table_of(&[("example.com", "/", false, &[app.port])]))),
             Limits::STANDARD,
             async {
@@ -1446,7 +1553,7 @@ mod tests {
         for _ in 0..2 {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             addresses.push(listener.local_addr().unwrap());
-            listeners.push(listener);
+            listeners.push(Listener::plain(listener));
         }
         let served = tokio::spawn(serve(listeners, forwarder(None), Limits::STANDARD, async {
             let _ = stopped.await;
@@ -1467,7 +1574,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let forwarder = forwarder(None);
         let served = tokio::spawn(serve(
-            vec![listener],
+            vec![Listener::plain(listener)],
             Arc::clone(&forwarder),
             Limits::STANDARD,
             async {

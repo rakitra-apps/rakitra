@@ -1,0 +1,406 @@
+//! TLS handshakes with visitors (ADR 0018): the name a visitor asks for
+//! picks the certificate, and a visitor who asks for none of the proxy's
+//! domains is turned away before anything is said about them.
+
+use std::io;
+use std::sync::Arc;
+
+use rakitra_core::{DomainHost, Hostname};
+use rustls::server::Acceptor;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_rustls::LazyConfigAcceptor;
+use tokio_rustls::server::TlsStream;
+
+use crate::certs::Certificates;
+
+/// Shakes hands with the visitor on `stream`. Returns the encrypted stream
+/// and the domain of the certificate it was made with.
+///
+/// # Errors
+///
+/// When the visitor breaks off or does not speak TLS the proxy accepts, or
+/// asks for a name without a certificate, or for no name at all. The
+/// visitor was then told with a TLS alert, if that could be sent.
+pub(crate) async fn shake_hands<S>(
+    stream: S,
+    certificates: &Arc<Certificates>,
+) -> io::Result<(TlsStream<S>, DomainHost)>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let hello = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
+    let name = hello
+        .client_hello()
+        .server_name()
+        .and_then(|name| name.parse::<Hostname>().ok());
+    let ready = match name {
+        Some(name) => certificates.find(&name).await,
+        None => None,
+    };
+    let Some(ready) = ready else {
+        // Without a certificate this always fails, and sends the alert.
+        return Err(hello
+            .into_stream(certificates.none())
+            .await
+            .err()
+            .unwrap_or_else(|| io::ErrorKind::ConnectionRefused.into()));
+    };
+    let host = ready.host.clone();
+    let stream = hello.into_stream(Arc::clone(&ready.config)).await?;
+    Ok((stream, host))
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
+    use rakitra_ipc::proxy::PutCertificate;
+    use rustls::pki_types::ServerName;
+    use rustls::{AlertDescription, ClientConfig, HandshakeKind};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+    use tokio::net::TcpStream;
+    use tokio::sync::watch;
+    use tokio::task::JoinHandle;
+    use tokio::time::Instant;
+    use tokio_rustls::TlsConnector;
+    use tokio_rustls::client;
+
+    use super::*;
+    use crate::certs::Put;
+    use crate::certs::tests::{Fixture, certificate, expired, visitor};
+    use crate::conn::{Limits, Listener, tls_connection};
+    use crate::forward::Forwarder;
+    use crate::forward::tests::{
+        App, OK, Proxy, app, eventually, proxy_on, read_answer, soon, values,
+    };
+    use crate::route::tests::table_of;
+    use crate::table::Routes;
+
+    const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+
+    fn fixture(puts: &[&PutCertificate]) -> Fixture {
+        let f = Fixture::new();
+        for put in puts {
+            assert_eq!(f.certificates.put(put), Put::Stored);
+        }
+        f
+    }
+
+    /// Serves `hosts` from one app over TLS with the certificates of `f`.
+    async fn serve(f: &Fixture, app: &App, hosts: &[&str]) -> Proxy {
+        let port = [app.port];
+        let specs: Vec<_> = hosts
+            .iter()
+            .map(|host| (*host, "/", false, &port[..]))
+            .collect();
+        let certificates = Arc::clone(&f.certificates);
+        proxy_on(Some(table_of(&specs)), Limits::STANDARD, |socket| {
+            Listener::tls(socket, certificates)
+        })
+        .await
+    }
+
+    /// Connects to `proxy` and asks for `name`.
+    async fn connect(
+        proxy: &Proxy,
+        config: &Arc<ClientConfig>,
+        name: &str,
+    ) -> io::Result<BufReader<client::TlsStream<TcpStream>>> {
+        let stream = TcpStream::connect(proxy.address).await.unwrap();
+        let name = ServerName::try_from(name.to_owned()).unwrap();
+        soon(TlsConnector::from(Arc::clone(config)).connect(name, stream))
+            .await
+            .map(BufReader::new)
+    }
+
+    fn alert(error: &io::Error) -> Option<AlertDescription> {
+        match error.get_ref()?.downcast_ref::<rustls::Error>()? {
+            rustls::Error::AlertReceived(alert) => Some(*alert),
+            _ => None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_name_asked_for_picks_the_certificate() {
+        let exact = certificate("app.example.com");
+        let wildcard = certificate("*.example.com");
+        let f = fixture(&[&exact, &wildcard]);
+        let mut app = app(OK).await;
+        let proxy = serve(&f, &app, &["app.example.com", "*.example.com"]).await;
+
+        // Each visitor trusts one certificate only, so a wrong one fails.
+        for (name, put) in [
+            ("app.example.com", &exact),
+            ("other.example.com", &wildcard),
+        ] {
+            for versions in [&[&rustls::version::TLS12][..], &[&rustls::version::TLS13]] {
+                let config = Arc::new(visitor(&[put], 2026, versions));
+                let mut stream = connect(&proxy, &config, name).await.unwrap();
+                let request = format!("GET /a HTTP/1.1\r\nHost: {name}\r\n\r\n");
+                stream.write_all(request.as_bytes()).await.unwrap();
+
+                let answer = read_answer(&mut stream).await;
+
+                assert_eq!((answer.status, answer.body.as_str()), (200, "ok"));
+                let seen = app.request().await;
+                assert_eq!(values(&seen, "x-forwarded-proto"), ["https"]);
+                assert_eq!(values(&seen, "x-forwarded-for"), ["127.0.0.1"]);
+            }
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_name_without_a_certificate_is_refused_with_an_alert() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        let known = visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS);
+        let mut nameless = known.clone();
+        nameless.enable_sni = false;
+
+        for (config, name) in [
+            (known.clone(), "other.example"),
+            (known.clone(), "www.example.com"),
+            // An IP address is never sent as a name.
+            (known, "127.0.0.1"),
+            (nameless, "example.com"),
+        ] {
+            let error = connect(&proxy, &Arc::new(config), name).await.unwrap_err();
+
+            assert_eq!(
+                alert(&error),
+                Some(AlertDescription::AccessDenied),
+                "{name}: {error}"
+            );
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn plain_http_and_old_tls_are_turned_away() {
+        let f = fixture(&[&certificate("example.com")]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        // A ClientHello of TLS 1.0 without extensions.
+        let mut old = vec![22, 3, 1, 0, 45, 1, 0, 0, 41, 3, 1];
+        old.extend([7; 32]);
+        old.extend([0, 0, 2, 0, 47, 1, 0]);
+
+        for bytes in [REQUEST, &old] {
+            let mut stream = TcpStream::connect(proxy.address).await.unwrap();
+            stream.write_all(bytes).await.unwrap();
+            let mut answer = Vec::new();
+            soon(stream.read_to_end(&mut answer)).await.unwrap();
+
+            // One alert record, and nothing like HTTP.
+            assert_eq!(answer.first(), Some(&21), "{answer:?}");
+            assert_eq!(answer.len(), 7, "{answer:?}");
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_host_the_certificate_does_not_cover_is_misdirected() {
+        let one = certificate("example.com");
+        let wildcard = certificate("*.example.org");
+        let f = fixture(&[&one, &wildcard, &certificate("other.example")]);
+        let mut app = app(OK).await;
+        let hosts = ["example.com", "*.example.org", "other.example"];
+        let proxy = serve(&f, &app, &hosts).await;
+        let config = Arc::new(visitor(&[&one, &wildcard], 2026, rustls::DEFAULT_VERSIONS));
+
+        for (name, host, status) in [
+            ("example.com", "other.example", 421),
+            ("example.com", "nowhere.example", 421),
+            ("example.com", "127.0.0.1", 421),
+            ("example.com", "EXAMPLE.com:443", 200),
+            ("a.example.org", "b.example.org", 200),
+            ("a.example.org", "example.org", 421),
+            ("a.example.org", "c.b.example.org", 421),
+        ] {
+            let mut stream = connect(&proxy, &config, name).await.unwrap();
+            let request = format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            stream.write_all(request.as_bytes()).await.unwrap();
+
+            let answer = read_answer(&mut stream).await;
+
+            assert_eq!(answer.status, status, "{host} on {name}");
+            if status == 421 {
+                assert_eq!(answer.body, "421 Misdirected Request\n");
+            } else {
+                app.request().await;
+            }
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_expired_certificate_is_still_served() {
+        let put = expired("example.com");
+        let f = fixture(&[&put]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+
+        // Good for a visitor whose clock is in its time; another judges for
+        // itself that it expired.
+        let then = Arc::new(visitor(&[&put], 2000, rustls::DEFAULT_VERSIONS));
+        connect(&proxy, &then, "example.com").await.unwrap();
+        let now = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+        let error = connect(&proxy, &now, "example.com").await.unwrap_err();
+        assert!(error.to_string().contains("expired"), "{error}");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_replaced_certificate_is_used_at_once_and_drops_no_connection() {
+        let (old, new) = (certificate("example.com"), certificate("example.com"));
+        let f = fixture(&[&old]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        let trusts_old = Arc::new(visitor(&[&old], 2026, rustls::DEFAULT_VERSIONS));
+        let mut open = connect(&proxy, &trusts_old, "example.com").await.unwrap();
+        open.write_all(REQUEST).await.unwrap();
+        assert_eq!(read_answer(&mut open).await.status, 200);
+
+        assert_eq!(f.certificates.put(&new), Put::Stored);
+
+        let trusts_new = Arc::new(visitor(&[&new], 2026, rustls::DEFAULT_VERSIONS));
+        connect(&proxy, &trusts_new, "example.com").await.unwrap();
+        open.write_all(REQUEST).await.unwrap();
+        assert_eq!(read_answer(&mut open).await.status, 200);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_session_is_resumed_until_its_domain_is_dropped() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        let config = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+        for expected in [HandshakeKind::Full, HandshakeKind::Resumed] {
+            let mut stream = connect(&proxy, &config, "example.com").await.unwrap();
+            // The ticket comes with the first answer.
+            stream.write_all(REQUEST).await.unwrap();
+            assert_eq!(read_answer(&mut stream).await.status, 200);
+            let (_, session) = stream.get_ref().get_ref();
+            assert_eq!(session.handshake_kind(), Some(expected));
+        }
+
+        f.certificates.keep(&crate::certs::tests::list(&[]));
+
+        let error = connect(&proxy, &config, "example.com").await.unwrap_err();
+        assert_eq!(alert(&error), Some(AlertDescription::AccessDenied));
+        proxy.stop().await;
+    }
+
+    /// Serves one TLS connection over an in-memory stream.
+    async fn open(f: &Fixture, stopping: watch::Receiver<bool>) -> (DuplexStream, JoinHandle<()>) {
+        let (client, server) = duplex(64 * 1024);
+        let forwarder = Forwarder::new(Arc::new(Routes::new(None)), Limits::STANDARD);
+        let task = tokio::spawn(tls_connection(
+            server,
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            Arc::clone(&f.certificates),
+            Arc::new(forwarder),
+            Limits::STANDARD,
+            stopping,
+        ));
+        // Let the connection start, so its time starts now.
+        tokio::task::yield_now().await;
+        (client, task)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_handshake_that_stalls_is_closed_on_the_header_time() {
+        let f = fixture(&[&certificate("example.com")]);
+        let (_stop, stopping) = watch::channel(false);
+        // Nothing at all, or the start of a record that never ends.
+        for sent in [&[][..], &[22, 3, 1, 2, 0, 1]] {
+            let (mut client, task) = open(&f, stopping.clone()).await;
+            let start = Instant::now();
+            client.write_all(sent).await.unwrap();
+
+            let mut answer = Vec::new();
+            eventually(client.read_to_end(&mut answer)).await.unwrap();
+
+            assert!(answer.is_empty(), "{answer:?}");
+            assert_eq!(start.elapsed().as_secs(), 10);
+            eventually(task).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_head_has_its_own_time_after_the_handshake() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let (_stop, stopping) = watch::channel(false);
+        let (client, _task) = open(&f, stopping).await;
+        tokio::time::advance(Duration::from_secs(8)).await;
+        let config = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+        // Made ready first: a paused clock runs ahead while a thread works.
+        f.certificates
+            .find(&"example.com".parse().unwrap())
+            .await
+            .unwrap();
+        let name = ServerName::try_from("example.com").unwrap();
+        let mut stream = TlsConnector::from(config)
+            .connect(name, client)
+            .await
+            .unwrap();
+        let start = Instant::now();
+
+        // Silent from here on.
+        let mut answer = Vec::new();
+        let _ = eventually(stream.read_to_end(&mut answer)).await;
+
+        assert!(answer.is_empty(), "{answer:?}");
+        assert_eq!(start.elapsed().as_secs(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_ends_a_handshake_at_once() {
+        let f = fixture(&[]);
+        let (stop, stopping) = watch::channel(false);
+        let (_client, task) = open(&f, stopping).await;
+        let start = Instant::now();
+
+        stop.send(true).unwrap();
+
+        eventually(task).await.unwrap();
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn a_websocket_runs_over_tls() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let app = app(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: upgrade\r\n\
+             Upgrade: websocket\r\n\r\nhello",
+        )
+        .await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        let config = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+        let mut stream = connect(&proxy, &config, "example.com").await.unwrap();
+
+        stream
+            .write_all(
+                b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: upgrade\r\n\
+                  Upgrade: websocket\r\n\r\n",
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(read_answer(&mut stream).await.status, 101);
+        let mut hello = [0; 5];
+        soon(stream.read_exact(&mut hello)).await.unwrap();
+        assert_eq!(&hello, b"hello");
+        drop(stream);
+        proxy.stop().await;
+    }
+}
