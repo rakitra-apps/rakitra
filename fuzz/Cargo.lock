@@ -852,6 +852,7 @@ dependencies = [
  "rakitra-db",
  "rakitra-helper",
  "rakitra-ipc",
+ "rakitra-proxy",
  "rakitra-testkit",
  "rakitrad",
  "secrecy",
@@ -889,6 +890,23 @@ dependencies = [
  "thiserror",
  "tokio",
  "zeroize",
+]
+
+[[package]]
+name = "rakitra-proxy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rakitra-core",
+ "rakitra-ipc",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -1,0 +1,12 @@
+GET /a HTTP/1.1
+Host: example.com
+Content-Length: 60
+
+GET /next HTTP/1.1
+Host: example.com
+Connection: close
+
+GET /next HTTP/1.1
+Host: example.com
+Connection: close
+
