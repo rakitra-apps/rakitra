@@ -27,11 +27,15 @@
 //! processes; CI measures the release binaries themselves. `--socket-dir`
 //! lets the tests stand in for a socket, to check how a measurement fails.
 //!
+//! `rakitra-budget h2spec --checker <h2spec> <rakitra-proxy>` measures
+//! nothing: it runs h2spec, the HTTP/2 conformance checker, against the proxy
+//! over TLS (`just h2spec`), and fails when a check does.
+//!
 //! [docs/02-runtime.md]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/02-runtime.md
 
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -41,7 +45,7 @@ use clap::{Arg, ArgMatches, Command, value_parser};
 mod measure;
 pub mod status;
 
-use measure::Measurement;
+use measure::{Fault, Measurement, h2spec};
 
 /// `rakitra-helper`'s RSS budget in KiB, idle and under load: 3 MiB.
 const HELPER_MAX_RSS_KIB: &str = "3072";
@@ -90,12 +94,23 @@ const SERVE_RAKITRA: &str = "serve-rakitra";
 /// <program> <args>…`.
 pub(crate) const ENTER_BRIDGE: &str = "enter-bridge";
 
+/// The step that runs inside the namespace of the HTTP/2 check:
+/// `enter-hosts <hosts file> <program> <args>…`.
+pub(crate) const ENTER_HOSTS: &str = "enter-hosts";
+
+/// The subcommand that runs h2spec against the proxy.
+const H2SPEC: &str = "h2spec";
+
 /// The limits one run is held to, in KiB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Budget {
     max_rss_kib: u64,
     max_size_kib: u64,
 }
+
+/// A step inside a namespace: sets it up with a path, and becomes the
+/// program with those arguments. It returns only the reason it could not.
+type Enter = fn(&OsStr, &OsStr, &[OsString]) -> Fault;
 
 /// A binary this tool measures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +160,18 @@ fn command() -> Command {
             BRIDGE_MAX_RSS_KIB,
             RAKITRA_MAX_SIZE_KIB,
         ))
+        .subcommand(process(
+            Command::new(H2SPEC)
+                .about("Checks rakitra-proxy against the HTTP/2 standard with h2spec, over TLS")
+                .arg(
+                    Arg::new("checker")
+                        .long("checker")
+                        .value_name("H2SPEC")
+                        .help("the h2spec binary")
+                        .required(true)
+                        .value_parser(value_parser!(OsString)),
+                ),
+        ))
 }
 
 /// The subcommand for one binary, with its default budgets.
@@ -161,10 +188,25 @@ fn target(
             .help(help)
             .value_parser(value_parser!(u64).range(1..))
     };
-    Command::new(name)
-        .about(about)
-        .arg(kib("max-rss-kib", "RSS budget, idle and under load").default_value(rss))
-        .arg(kib("max-size-kib", "binary size budget").default_value(size))
+    process(
+        Command::new(name)
+            .about(about)
+            .arg(kib("max-rss-kib", "RSS budget, idle and under load").default_value(rss))
+            .arg(kib("max-size-kib", "binary size budget").default_value(size))
+            .arg(
+                Arg::new("socket-dir")
+                    .long("socket-dir")
+                    .value_name("DIR")
+                    .help("socket directory to pass on, instead of a fresh private one")
+                    .value_parser(value_parser!(std::path::PathBuf)),
+            ),
+    )
+}
+
+/// `command` with the arguments that say which process to start, and how
+/// long to wait for it.
+fn process(command: Command) -> Command {
+    command
         .arg(
             Arg::new("patience-ms")
                 .long("patience-ms")
@@ -174,23 +216,16 @@ fn target(
                 .value_parser(value_parser!(u64).range(1..)),
         )
         .arg(
-            Arg::new("socket-dir")
-                .long("socket-dir")
-                .value_name("DIR")
-                .help("socket directory to pass on, instead of a fresh private one")
-                .value_parser(value_parser!(std::path::PathBuf)),
-        )
-        .arg(
             Arg::new("program")
                 .value_name("PROGRAM")
-                .help("the binary to measure")
+                .help("the binary to start")
                 .required(true)
                 .value_parser(value_parser!(OsString)),
         )
         .arg(
             Arg::new("args")
                 .value_name("ARGS")
-                .help("arguments before the ones the measurement adds")
+                .help("arguments before the ones this tool adds")
                 .num_args(0..)
                 .allow_hyphen_values(true)
                 .trailing_var_arg(true)
@@ -217,14 +252,21 @@ where
     if args.next_if(|first| first == SERVE_RAKITRA).is_some() {
         return rakitra::main_with_args(args);
     }
-    if args.next_if(|first| first == ENTER_BRIDGE).is_some() {
-        let (dir, program) = (
+    let enter: Option<Enter> = if args.next_if(|first| first == ENTER_BRIDGE).is_some() {
+        Some(measure::enter_bridge)
+    } else if args.next_if(|first| first == ENTER_HOSTS).is_some() {
+        Some(h2spec::enter)
+    } else {
+        None
+    };
+    if let Some(enter) = enter {
+        let (path, program) = (
             args.next().unwrap_or_default(),
             args.next().unwrap_or_default(),
         );
         let rest: Vec<OsString> = args.collect();
-        let fault = measure::enter_bridge(&dir, &program, &rest);
-        // stderr is the measurement's log: it reports this as the reason.
+        let fault = enter(&path, &program, &rest);
+        // Whoever started this step shows its stderr as the reason.
         let _ = writeln!(std::io::stderr(), "{fault}");
         return ExitCode::FAILURE;
     }
@@ -247,13 +289,6 @@ where
     // clap guarantees a subcommand: it is required, and each is known.
     let none = ArgMatches::default();
     let (name, sub) = matches.subcommand().unwrap_or(("helper", &none));
-    let target = match name {
-        "rakitrad" => Target::Rakitrad,
-        "proxy" => Target::Proxy,
-        "bridge" => Target::Bridge,
-        _ => Target::Helper,
-    };
-    let (budget, patience) = settings(sub);
     let program = sub
         .get_one::<OsString>("program")
         .cloned()
@@ -264,6 +299,24 @@ where
         .flatten()
         .cloned()
         .collect();
+    if name == H2SPEC {
+        let checker = sub
+            .get_one::<OsString>("checker")
+            .cloned()
+            .unwrap_or_default();
+        return match h2spec::run(&checker, &program, &extra, patience(sub)) {
+            Ok(status) if status.success() => ExitCode::SUCCESS,
+            Ok(status) => failed(&format!("h2spec ended with {status}"), out),
+            Err(fault) => failed(&format!("h2spec could not run: {fault}"), out),
+        };
+    }
+    let target = match name {
+        "rakitrad" => Target::Rakitrad,
+        "proxy" => Target::Proxy,
+        "bridge" => Target::Bridge,
+        _ => Target::Helper,
+    };
+    let (budget, patience) = (budget(sub), patience(sub));
     let socket_dir = sub.get_one::<std::path::PathBuf>("socket-dir").cloned();
     let measured = match target {
         Target::Helper => measure::helper(&program, &extra, socket_dir, patience),
@@ -273,26 +326,32 @@ where
     };
     match measured {
         Ok(measurement) => report(target, &measurement, budget, out),
-        Err(fault) => {
-            // A report that cannot be written still ends in the right exit
-            // code.
-            let _ = writeln!(out, "measurement failed: {fault}");
-            ExitCode::FAILURE
-        }
+        Err(fault) => failed(&format!("measurement failed: {fault}"), out),
     }
 }
 
-fn settings(sub: &ArgMatches) -> (Budget, Duration) {
-    // clap guarantees both budgets and the patience: each has a default.
-    let get = |name: &str| sub.get_one::<u64>(name).copied();
-    let budget = Budget {
-        max_rss_kib: get("max-rss-kib").unwrap_or(1),
-        max_size_kib: get("max-size-kib").unwrap_or(1),
-    };
-    (
-        budget,
-        Duration::from_millis(get("patience-ms").unwrap_or(1)),
-    )
+/// Says why a run failed.
+fn failed(reason: &str, out: &mut dyn Write) -> ExitCode {
+    // A reason that cannot be written still ends in the right exit code.
+    let _ = writeln!(out, "{reason}");
+    ExitCode::FAILURE
+}
+
+/// A number from the command line; clap guarantees it, for each has a
+/// default.
+fn number(sub: &ArgMatches, name: &str) -> u64 {
+    sub.get_one::<u64>(name).copied().unwrap_or(1)
+}
+
+fn budget(sub: &ArgMatches) -> Budget {
+    Budget {
+        max_rss_kib: number(sub, "max-rss-kib"),
+        max_size_kib: number(sub, "max-size-kib"),
+    }
+}
+
+fn patience(sub: &ArgMatches) -> Duration {
+    Duration::from_millis(number(sub, "patience-ms"))
 }
 
 /// Every figure over its budget, as "name used KiB > budget KiB".
