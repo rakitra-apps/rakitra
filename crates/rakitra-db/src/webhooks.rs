@@ -21,7 +21,7 @@ use crate::env::Rekeyed;
 use crate::git::find_git_source;
 use crate::model::Actor;
 use crate::repository::{change, find, one};
-use crate::sealed::{MAX_REKEY_BATCHES, PerApp, REKEY_BATCH, stored_key_id};
+use crate::sealed::{MAX_REKEY_BATCHES, PerOwner, REKEY_BATCH, stored_key_id};
 use crate::workload::{self, parse, target};
 use crate::{Database, DbError, sql};
 
@@ -37,7 +37,7 @@ pub(crate) const PURGE_BATCH: i64 = 5000;
 pub(crate) const MAX_PURGE_BATCHES: usize = 1000;
 
 /// Webhook secrets, for key rotation.
-static GIT_WEBHOOKS: PerApp = PerApp {
+static GIT_WEBHOOKS: PerOwner<AppId> = PerOwner {
     key_id: "git webhook key id",
     key_counts: sql::GIT_WEBHOOK_KEY_COUNTS,
     key_samples: sql::GIT_WEBHOOK_KEY_SAMPLES,
@@ -343,7 +343,7 @@ impl Database {
     /// [`DbError::Corrupt`] for a key id that does not decode, and the
     /// errors of reading.
     pub async fn git_webhook_key_counts(&self) -> Result<Vec<(KeyId, u64)>, DbError> {
-        self.per_app_key_counts(&GIT_WEBHOOKS).await
+        self.per_owner_key_counts(&GIT_WEBHOOKS).await
     }
 
     /// The keys, lowest id first, that open none of up to three webhook
@@ -359,7 +359,7 @@ impl Database {
         &self,
         keyring: &Keyring,
     ) -> Result<Vec<KeyId>, DbError> {
-        self.per_app_keys_that_fail(&GIT_WEBHOOKS, keyring).await
+        self.per_owner_keys_that_fail(&GIT_WEBHOOKS, keyring).await
     }
 
     /// Re-seals with the keyring's active key every webhook secret sealed
@@ -386,7 +386,7 @@ impl Database {
         batch: i64,
         max_batches: usize,
     ) -> Result<Rekeyed, DbError> {
-        self.rekey_per_app(&GIT_WEBHOOKS, keyring, batch, max_batches)
+        self.rekey_per_owner(&GIT_WEBHOOKS, keyring, batch, max_batches)
             .await
     }
 }

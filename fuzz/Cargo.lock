@@ -882,6 +882,7 @@ dependencies = [
  "secrecy",
  "thiserror",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

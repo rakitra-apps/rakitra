@@ -17,6 +17,8 @@
 //! - Env var values are sealed by `rakitra-crypto` before they are written
 //!   and opened after they are read: no plaintext in SQLite, and no key in
 //!   the database layer (ADR 0008).
+//! - So are Git tokens, webhook secrets and the private keys of
+//!   certificates, each bound to its app or domain.
 //! - User accounts keep only a password hash, a sealed TOTP secret and
 //!   recovery code hashes; a TOTP step and a recovery code are each taken
 //!   once, by a compare-and-set in SQL.
@@ -36,6 +38,10 @@ mod accounts;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod accounts_tests;
 mod backups;
+mod certificates;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod certificates_tests;
 mod connection;
 mod database;
 mod deploys;
@@ -81,6 +87,9 @@ mod webhooks_tests;
 mod workload;
 
 pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
+pub use certificates::{
+    MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,
+};
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use deploys::{
     Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance, InstanceRole,

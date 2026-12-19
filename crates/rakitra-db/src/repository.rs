@@ -644,7 +644,7 @@ impl Database {
         .await
     }
 
-    /// Removes a domain.
+    /// Removes a domain, its certificate with it.
     ///
     /// # Errors
     ///
@@ -658,6 +658,7 @@ impl Database {
                 let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
                 let app = domain.app_id.to_string();
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                tx.execute(sql::DELETE_CERTIFICATE, [&key])?;
                 tx.execute(sql::DELETE_DOMAIN, [&key])?;
                 Ok(((), domain_target(&domain.host, &owner.name)))
             })
