@@ -845,8 +845,9 @@ impl Visitors {
     /// its handshake.
     fn connect(&self, host: &str) -> io::Result<BufReader<Box<dyn Stream>>> {
         let mut stream = TcpStream::connect(self.address)?;
-        stream.set_read_timeout(Some(self.patience))?;
-        stream.set_write_timeout(Some(self.patience))?;
+        stream
+            .set_read_timeout(Some(self.patience))
+            .and_then(|()| stream.set_write_timeout(Some(self.patience)))?;
         let Some(tls) = &self.tls else {
             return Ok(BufReader::new(Box::new(stream)));
         };
@@ -953,8 +954,10 @@ fn exchange<T>(
     limits: Limits,
     decode: Decode<T>,
 ) -> Result<Envelope<T>, Exchange> {
-    stream.write_all(&prefix_for(message.len(), limits)?)?;
-    stream.write_all(message.as_bytes())?;
+    let prefix = prefix_for(message.len(), limits)?;
+    stream
+        .write_all(&prefix)
+        .and_then(|()| stream.write_all(message.as_bytes()))?;
     let mut prefix = [0; 4];
     stream.read_exact(&mut prefix)?;
     let mut payload = vec![0; payload_len(prefix, limits)?];
@@ -1313,6 +1316,8 @@ mod tests {
         Altered,
         /// Switches, then hangs up.
         HangUp,
+        /// Switches, but answers a plain request with an error.
+        Failing,
         /// Never answers.
         Silent,
     }
@@ -1342,6 +1347,10 @@ mod tests {
                 Script::CutShort if !websocket => {
                     let _ = writing.write_all(b"HTTP/1.1 200 OK\r\n\r\nshort");
                     return;
+                }
+                Script::Failing if !websocket => {
+                    let _ =
+                        writing.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
                 }
                 Script::Altered if websocket => {
                     let _ = writing.write_all(APP_SWITCH.as_bytes());
@@ -1427,6 +1436,15 @@ mod tests {
         let detail = wrong_answer(visit(&plain(serve(Script::NotSwitched), PATIENCE)));
         assert!(
             detail.starts_with("expected 101, got Some(\"HTTP/1.1 200"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn an_error_in_place_of_the_apps_answer_is_a_wrong_answer() {
+        let detail = wrong_answer(visit(&plain(serve(Script::Failing), PATIENCE)));
+        assert!(
+            detail.starts_with("expected 200, got Some(\"HTTP/1.1 502"),
             "{detail}"
         );
     }
@@ -1527,6 +1545,151 @@ mod tests {
     }
 
     #[test]
+    fn forwarding_fails_when_visitors_cannot_reach_the_proxy() {
+        let dir = private_parent().unwrap();
+        let applied = proxy_message(r#"{"applied":{"revision":1,"changed":true}}"#);
+        let mut frame = prefix_for(applied.len(), proxy_limits()).unwrap().to_vec();
+        frame.extend_from_slice(applied.as_bytes());
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .unwrap();
+
+        assert_eq!(
+            failed_io(forwarding(&answering(dir.path(), frame), closed, PATIENCE)),
+            "connecting to the proxy"
+        );
+    }
+
+    #[test]
+    fn no_patience_at_all_is_refused() {
+        // The system takes a timeout of zero for no timeout, so a client
+        // without patience would wait for ever.
+        let dir = private_parent().unwrap();
+        let silent = serve(Script::Silent);
+        assert_eq!(
+            failed_io(forwarding(
+                &answering(dir.path(), Vec::new()),
+                silent,
+                Duration::ZERO
+            )),
+            "setting socket timeouts"
+        );
+        assert_eq!(
+            failed_io(visit(&plain(silent, Duration::ZERO))),
+            "connecting to the proxy"
+        );
+        let clients: [Client; 3] = [client, proxy_client, http_client];
+        for client in clients {
+            assert_eq!(
+                failed_io(client(&answering(dir.path(), vec![0]), Duration::ZERO)),
+                "setting socket timeouts"
+            );
+            std::fs::remove_file(dir.path().join("proxy-1.sock")).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_client_without_a_socket_names_it() {
+        let dir = private_parent().unwrap();
+        let missing = dir.path().join("missing.sock");
+        let clients: [Client; 3] = [client, proxy_client, http_client];
+        for client in clients {
+            assert_eq!(
+                failed_io(client(&missing, PATIENCE)),
+                format!("connecting to {}", missing.display())
+            );
+        }
+    }
+
+    #[test]
+    fn a_message_over_the_limit_is_not_sent() {
+        let (mut ours, mut theirs) = UnixStream::pair().unwrap();
+        let sent = exchange(
+            &mut ours,
+            &"x".repeat(PROXY_MAX_FRAME_LEN.saturating_add(1)),
+            proxy_limits(),
+            Envelope::<ProxyResponse>::from_payload,
+        );
+        assert!(matches!(sent, Err(Exchange::Ipc(_))), "{sent:?}");
+
+        drop(ours);
+        let mut received = Vec::new();
+        theirs.read_to_end(&mut received).unwrap();
+        assert_eq!(received, b"");
+    }
+
+    #[test]
+    fn sending_to_a_closed_connection_fails() {
+        let closed = || UnixStream::pair().unwrap().0;
+
+        let sent = exchange(
+            &mut closed(),
+            &proxy_message(r#""status""#),
+            proxy_limits(),
+            Envelope::<ProxyResponse>::from_payload,
+        );
+        assert!(matches!(sent, Err(Exchange::Closed)), "{sent:?}");
+
+        assert_eq!(http_status(&mut closed(), "/v1/health"), None);
+
+        let mut visitor: BufReader<Box<dyn Stream>> = BufReader::new(Box::new(closed()));
+        let sent = answer(&mut visitor, "GET / HTTP/1.1\r\n\r\n", "200");
+        assert_eq!(
+            failed_io(sent.map(|()| Tally::default())),
+            "sending through the proxy"
+        );
+    }
+
+    #[test]
+    fn a_bridge_that_echoes_nothing_is_given_up_on() {
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (input, output) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        // Stopped when it is dropped, not after its minute.
+        let bridge = Running {
+            child,
+            log: String::new(),
+        };
+
+        let echoed = echo_load(&bridge, input, output, Duration::from_millis(1));
+
+        assert!(
+            matches!(echoed, Err(Fault::NotReady { after }) if after == Duration::from_millis(10)),
+            "{echoed:?}"
+        );
+    }
+
+    #[test]
+    fn memory_needs_a_running_process_and_a_field_it_has() {
+        let mut running = Running {
+            child: Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap(),
+            log: String::new(),
+        };
+        assert!(memory(&running, "VmRSS").is_ok());
+        let unknown = memory(&running, "VmNone");
+        assert!(matches!(unknown, Err(Fault::Status(_))), "{unknown:?}");
+
+        // `wait` closes its input, which ends it.
+        running.child.wait().unwrap();
+
+        let gone = memory(&running, "VmRSS");
+        assert!(matches!(gone, Err(Fault::Io { .. })), "{gone:?}");
+    }
+
+    #[test]
+    fn a_certificate_needs_ascii_names() {
+        assert!(certificates(&["münchen.example".to_owned()]).is_err());
+    }
+
+    #[test]
     fn forwarding_over_tls_needs_the_proxy_to_store_every_certificate() {
         let dir = private_parent().unwrap();
         let refused = proxy_message(r#""refused""#);
@@ -1543,6 +1706,26 @@ mod tests {
     }
 
     #[test]
+    fn forwarding_over_tls_fails_when_visitors_cannot_reach_the_proxy() {
+        let dir = private_parent().unwrap();
+        let stored = proxy_message(r#""stored""#);
+        let mut frame = prefix_for(stored.len(), proxy_limits()).unwrap().to_vec();
+        frame.extend_from_slice(stored.as_bytes());
+        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .and_then(|listener| listener.local_addr())
+            .unwrap();
+
+        assert_eq!(
+            failed_io(forwarding_tls(
+                &answering(dir.path(), frame),
+                closed,
+                PATIENCE
+            )),
+            "connecting to the proxy"
+        );
+    }
+
+    #[test]
     fn a_visitor_over_tls_needs_a_handshake_and_a_hostname() {
         let (_, trusting) = certificates(&[APP_HOST.to_owned()]).unwrap();
         let visitors = Visitors {
@@ -1556,12 +1739,12 @@ mod tests {
     }
 
     /// A fake proxy's control socket in `dir` that sends `answer` to the
-    /// first connection.
+    /// every connection, one after the other.
     fn answering(dir: &Path, answer: Vec<u8>) -> PathBuf {
         let socket = dir.join(format!("proxy-{}.sock", answer.len()));
         let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
         std::thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
+            for mut stream in listener.incoming().flatten() {
                 let _ = stream.write_all(&answer);
                 let _ = stream.read_to_end(&mut Vec::new());
             }
