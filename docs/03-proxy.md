@@ -52,7 +52,7 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad). Det
 
 ### TLS (5.3b)
 
-Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat baru datang sendiri setelah pengirimnya di `rakitrad` (5.3d) dan ACME (5.4) ada. Detail yang dipilih saat implementasi:
+Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat disimpan dan dikirim `rakitrad` ([di bawah](#pengiriman-sertifikat-dari-rakitrad-53d)), tetapi baru ada setelah ACME (5.4). Detail yang dipilih saat implementasi:
 
 - Proxy menerima HTTPS di setiap `--listen-tls` (boleh diulang, default `0.0.0.0:443`), dengan aturan bind yang sama dengan `--listen`. Baru HTTP/1.1 yang ditawarkan lewat ALPN; HTTP/2 menyusul di 5.3c.
 - Sertifikat disimpan satu file per domain di `certificates/` di bawah `--state-dir`. Isinya termasuk private key tanpa enkripsi, jadi `--state-dir` proxy tidak boleh ikut backup yang tidak terenkripsi. Direktori yang bukan milik proxy, bisa dibuka user lain, atau berupa symlink menghentikan start. File yang rusak atau hilang, saat start maupun saat proxy berjalan, dicatat sekali dan dilewati, lalu diminta lagi ke `rakitrad`. File yang gagal dibaca karena gangguan sistem (mis. kehabisan file descriptor) tetap dicoba lagi untuk pengunjung berikutnya, dan juga diminta lagi ke `rakitrad`. Saat penulisan gagal, file sementaranya dihapus; bila penghapusan itu juga gagal, log menyebutkannya.
@@ -60,6 +60,13 @@ Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat baru d
 - Handshake harus selesai dalam 10 detik dan memakai slot koneksi sejak diterima. Waktu baca header baru dihitung setelahnya.
 - Request untuk host di luar sertifikat koneksinya dijawab 421, sebelum route dicari. Sertifikat `*.example.com` hanya berlaku untuk satu label di bawahnya.
 - Sertifikat yang diganti berlaku untuk koneksi berikutnya; koneksi yang sudah terbuka tidak diputus.
+
+### Pengiriman sertifikat dari `rakitrad` (5.3d)
+
+- Task yang mengirim route table juga mengirim sertifikat, pada pemicu yang sama dan hanya setelah table diterima. Setiap putaran mengirim daftar lengkap host dan id sertifikat, lalu sertifikat yang dijawab kurang, satu per satu. Proxy yang kehilangan file sertifikatnya mendapat gantinya paling lambat di putaran 30 detik berikutnya.
+- Perubahan domain atau deploy di tengah pengiriman tidak menunggu sertifikat yang tersisa: table baru dikirim dulu, lalu sisanya dilanjutkan. Setiap putaran tetap mengirim paling sedikit satu sertifikat.
+- Private key dibuka dari database hanya saat sertifikatnya diminta. Sertifikat yang private key-nya tidak bisa dibuka, atau yang ditolak proxy, dicatat sekali sebagai peringatan dan tidak dicoba lagi sampai domainnya mendapat sertifikat baru atau `rakitrad` di-restart. Sertifikat lain tetap dikirim.
+- Kegagalan lain (proxy tidak terjangkau, gagal menulis, database gagal dibaca) dicatat dan dicoba ulang dengan jeda yang sama seperti route table, dengan catatan yang terpisah dari table.
 
 ## ACME & sertifikat
 
