@@ -3,9 +3,9 @@
 //! and forgives nothing: a byte that another HTTP parser might read
 //! differently is an error.
 
-/// The characters of a method or header name besides letters and digits (RFC 9110,
-/// 5.6.2), without the underscore: the proxy drops those names.
-const NAME_MARKS: &[u8] = b"!#$%&'*+-.^`|~";
+/// The characters of a method or header name besides letters and digits
+/// (RFC 9110, 5.6.2).
+const TOKEN_MARKS: &[u8] = b"!#$%&'*+-.^_`|~";
 
 /// What the proxy writes into every request to an app, whatever the
 /// visitor sent. A request hidden in a body does not have it.
@@ -92,7 +92,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<Option<(Received, &[u8])>, String> {
 
 /// Whether `text` can be a method or a header's name.
 fn is_token(text: &str) -> bool {
-    let sound = |byte: u8| byte.is_ascii_alphanumeric() || NAME_MARKS.contains(&byte);
+    let sound = |byte: u8| byte.is_ascii_alphanumeric() || TOKEN_MARKS.contains(&byte);
     !text.is_empty() && text.bytes().all(sound)
 }
 
@@ -101,13 +101,16 @@ fn has_control(text: &str) -> bool {
     text.bytes().any(|byte| byte < b' ' && byte != b'\t')
 }
 
-/// A header line's name, in lowercase, and value.
+/// A header line's name, in lowercase, and value. The proxy drops names with
+/// an underscore, as an app may read it as a hyphen.
 fn header(line: &str) -> Result<(String, String), String> {
     match line.split_once(':') {
-        Some((name, value)) if is_token(name) && !has_control(value) => Ok((
-            name.to_ascii_lowercase(),
-            value.trim_matches([' ', '\t']).to_owned(),
-        )),
+        Some((name, value)) if is_token(name) && !name.contains('_') && !has_control(value) => {
+            Ok((
+                name.to_ascii_lowercase(),
+                value.trim_matches([' ', '\t']).to_owned(),
+            ))
+        }
         _ => Err(format!("a header line is {line:?}")),
     }
 }
@@ -187,6 +190,11 @@ mod tests {
         assert_eq!(request.values("x-a~1"), ["b c"]);
         assert_eq!(request.headers.len(), 6);
         assert_eq!((request.body.as_slice(), rest), (&b""[..], &b"GET"[..]));
+        let odd = self::sent("A_B /a HTTP/1.1", "\r\n");
+        assert_eq!(
+            read(odd.as_bytes()).unwrap().unwrap().0.line,
+            "A_B /a HTTP/1.1"
+        );
         assert_eq!(read(b""), Ok(None));
         assert_eq!(read(b"GET / HTTP/1.1\r\n"), Ok(None));
     }
