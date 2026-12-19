@@ -281,6 +281,8 @@ mod tests {
 
     #[test]
     fn pem_texts_have_a_longest_length() {
+        // What ADR 0018 says: 64 KiB and 16 KiB.
+        assert_eq!((MAX_CHAIN_PEM_LEN, MAX_KEY_PEM_LEN), (65_536, 16_384));
         let chain = |len| ChainPem::try_from("a".repeat(len));
         assert_eq!(
             chain(MAX_CHAIN_PEM_LEN).unwrap().as_str().len(),

@@ -882,6 +882,7 @@ pub(crate) mod tests {
         let (empty, gone) = (certificate("empty.example"), certificate("gone.example"));
         let good = certificate("good.example");
         let f = Fixture::with(&[&empty, &gone, &good]);
+        let whole = fs::read(f.file("empty.example")).unwrap();
         fs::write(f.file("empty.example"), "").unwrap();
         fs::remove_file(f.file("gone.example")).unwrap();
         let log = rakitra_testkit::log::capture();
@@ -897,6 +898,9 @@ pub(crate) mod tests {
         assert_eq!(said, 2, "{text}");
         assert!(text.contains("empty.example is not a valid"), "{text}");
         assert!(text.contains("its file is gone"), "{text}");
+        // It is forgotten, so the file is not read for every visitor.
+        fs::write(f.file("empty.example"), whole).unwrap();
+        assert_eq!(found(&f.certificates, "empty.example").await, None);
         // rakitrad is told, and sends them again.
         assert_eq!(
             f.certificates.keep(&list(&[&empty, &gone, &good])),
@@ -1095,8 +1099,9 @@ pub(crate) mod tests {
             .await
             .unwrap();
 
-        let text = format!("{ready:?} {:?}", f.certificates);
-        assert!(text.contains("example.com"), "{text}");
-        assert!(!text.contains("PRIVATE"), "{text}");
+        for text in [format!("{ready:?}"), format!("{:?}", f.certificates)] {
+            assert!(text.contains("example.com"), "{text}");
+            assert!(!text.contains("PRIVATE"), "{text}");
+        }
     }
 }
