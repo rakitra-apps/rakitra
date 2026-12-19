@@ -135,6 +135,7 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 | Head request dan head jawaban app | 32 KiB ([amandemen 5.2a](#amandemen-52a)) |
 | Body request | 1 GiB ([amandemen 5.2b](#amandemen-52b)) |
 | Laju upload minimum | 8 KiB per 30 detik ([amandemen 5.2b](#amandemen-52b)) |
+| Laju minimum mengambil jawaban | 16 KiB per 60 detik ([amandemen 5.2d](#amandemen-52d)) |
 | WebSocket bersamaan | 512, di dalam 1.024 di atas; upgrade berikutnya dijawab `503` ([amandemen 5.1c-2](#amandemen-51c-2)) |
 | Koneksi idle per upstream | 8, dibuang setelah 30 detik |
 
@@ -228,7 +229,7 @@ Pilihan saat implementasi:
 - Body yang terlalu lambat dijawab 408. Jawaban 400, 408, dan 413 menutup koneksi, karena sisa body mungkin masih dikirim.
 - Keterbatasan: pengunjung yang masih mengirim body besar saat koneksi ditutup bisa melihat koneksi terputus (RST) alih-alih halaman 413. Membaca sisanya sampai habis berarti menerima trafik yang justru ditolak.
 - Laju upload tidak ditegakkan selama jawaban app mengalir, dari header sampai akhir body-nya, supaya stream dua arah boleh berjeda. Selama itu pengunjung paling lama diam 1 jam, sama seperti WebSocket. Setelah jawaban selesai, sisa body kembali terkena laju minimum. Batas 1 GiB tetap berlaku; kalau terlewati setelah app menjawab, jawabannya terputus karena statusnya tidak bisa diubah lagi.
-- Keterbatasan, sudah ada sejak 5.1: pengunjung yang membaca jawaban sangat lambat (satu tulisan kecil setiap kurang dari 60 detik) tetap memegang koneksinya. Head request berikutnya juga hanya terkena batas 60 detik itu, bukan 10 detik, selama app yang menjawab lebih awal belum membaca sisa body sebelumnya. Yang membatasi keduanya adalah jatah 256 koneksi per IP. (Bagian head sudah ditutup di 5.2c.)
+- Keterbatasan, sudah ada sejak 5.1: pengunjung yang membaca jawaban sangat lambat (satu tulisan kecil setiap kurang dari 60 detik) tetap memegang koneksinya. Head request berikutnya juga hanya terkena batas 60 detik itu, bukan 10 detik, selama app yang menjawab lebih awal belum membaca sisa body sebelumnya. Yang membatasi keduanya adalah jatah 256 koneksi per IP. (Bagian head sudah ditutup di 5.2c, dan pembaca lambat di 5.2d.)
 - Koneksi di atas jatah IP ditutup tanpa jawaban, bukan dibiarkan menunggu, karena backlog dipakai bersama semua pengunjung. Peringatannya paling sering sekali per menit per alamat listen, dan tidak menyebut IP-nya.
 - Keterbatasan: pengunjung di belakang satu NAT berbagi satu jatah. Load balancer di depan server juga terhitung satu IP.
 
@@ -245,3 +246,21 @@ Bukti untuk 5.2a dan 5.2b, ditulis sebagai byte mentah dan bukan lewat client HT
 Yang ditemukan fuzzing: bila app menjawab sebelum membaca seluruh body, lalu request berikutnya di koneksi itu cacat, hyper menulis jawaban 400 miliknya sebelum sisa body jawaban sebelumnya. Pengunjung menerima jawaban yang rusak. Ini hanya terjadi di koneksi pengunjung itu sendiri. Penyebabnya dua antrean tulis di hyper (head dan body terpisah), dan hyper 1.13.1 belum memperbaikinya. Karena itu jawaban yang mendahului akhir body request-nya kini membawa `Connection: close`. Sisa body tetap diteruskan ke app dan jawaban tetap dikirim utuh, lalu koneksi ditutup, sehingga tidak ada request yang menyusul di belakangnya. Keterbatasan soal head request berikutnya di amandemen 5.2b ikut tertutup.
 
 Alternatif yang ditolak: satu buffer tulis di hyper (`writev(false)`). Urutannya juga benar, tetapi buffer itu bisa tetap memegang puluhan KiB per koneksi idle setelah jawaban besar, dan itu tidak muat di anggaran RAM 15 MB.
+
+## Amandemen 5.2d
+
+Keputusan owner (2026-12-19): pengunjung yang mengambil jawaban terlalu lambat juga diputus, dengan laju minimum yang sama seperti upload. Ini menutup keterbatasan di amandemen 5.2b.
+
+- **Pengunjung harus mengambil setiap 16 KiB berikutnya dalam 60 detik.** Waktunya hanya berjalan selama socket pengunjung penuh, yaitu saat kernel menolak tulisan proxy. App yang lambat dan stream yang lama diam tidak terhitung.
+- Aturan 60 detik tanpa satu byte pun (5.1) punya tiga celah yang kini tertutup: mengambil sedikit setiap kurang dari 60 detik, mengirim satu byte body sambil tidak membaca, dan berhenti membaca saat app sedang diam di tengah jawaban. Yang terakhir sebelumnya tidak punya batas waktu sama sekali.
+- Hitungannya per koneksi dan tidak mulai dari awal di setiap request, sehingga banyak jawaban kecil tidak memberi waktu tambahan. Tenggatnya juga berlaku untuk ujung jawaban yang masih menunggu pengunjung setelah app selesai.
+- Koneksi ditutup di tengah jawaban, karena status sudah terkirim. Client melihat jawaban yang tidak lengkap.
+
+Pilihan saat implementasi: lajunya sama dengan upload (8 KiB per 30 detik), tetapi jendelanya dua kali lebih panjang. Kernel baru melaporkan ruang kosong setelah sebagian besar buffer kirim terbaca, dan buffer itu bisa tumbuh sampai 4 MiB. Diukur di loopback: pengunjung yang stabil membaca 8 KiB per detik, sekitar 30 kali laju minimum, membuat proxy menunggu sampai 41 detik di antara dua tulisan. Jendela 30 detik akan memutusnya.
+
+Keterbatasan:
+
+- Karena jeda itu, pengunjung yang lebih cepat dari laju minimum pun bisa diputus bila buffer kirimnya sudah besar. Dihitung dari pengukuran di atas, batas nyatanya sekitar 5,5 KiB per detik untuk buffer 4 MiB, dan mendekati laju minimum untuk buffer kecil. Selama app mengalirkan jawaban, aturan 60 detik dari 5.1 sudah berakibat sama; yang baru adalah saat app sedang diam. Menyamakannya butuh batas ukuran buffer kirim kernel, yang menurunkan throughput unduhan di jaringan berlatensi tinggi.
+- Yang diukur adalah byte yang diterima kernel, bukan yang sudah dibaca pengunjung. Jawaban yang muat di buffer kernel dianggap terkirim, dan kernel yang mengurus sisanya setelah koneksi ditutup.
+- Client yang baru membaca jawaban setelah selesai mengirim body besar diputus bila app sudah menjawab lebih banyak daripada yang muat di buffer, dan client itu tidak membaca selama 60 detik.
+- WebSocket tidak terkena aturan ini; batasnya tetap 1 jam tanpa trafik dan 512 tunnel.

@@ -581,8 +581,15 @@ pub(crate) mod tests {
     /// The bytes of `outgoing` up to its end, or to where it was cut.
     async fn drain(mut outgoing: Outgoing) -> (usize, Option<Cut>) {
         let mut length: usize = 0;
+        let mut polls = 0;
         loop {
-            match std::future::poll_fn(|cx| Pin::new(&mut outgoing).poll_frame(cx)).await {
+            let frame = std::future::poll_fn(|cx| {
+                polls = u32::strict_add(polls, 1);
+                // Those would keep paused time from passing.
+                assert!(polls < 10_000, "polled without end");
+                Pin::new(&mut outgoing).poll_frame(cx)
+            });
+            match frame.await {
                 Some(Ok(frame)) => length = length.strict_add(frame.into_data().unwrap().len()),
                 Some(Err(cut)) => return (length, Some(cut)),
                 None => return (length, None),
