@@ -46,15 +46,18 @@ impl Allowance {
         }
     }
 
-    /// `bytes` passed: the wait is over.
-    pub(crate) fn passed(&mut self, bytes: u64) {
+    /// `bytes` passed: the wait is over. Whether they were enough for the
+    /// whole time again.
+    pub(crate) fn passed(&mut self, bytes: u64) -> bool {
         if let Some(since) = self.waiting.take() {
             self.left = self.left.saturating_sub(since.elapsed());
         }
         self.passed = self.passed.saturating_add(bytes);
-        if self.passed >= self.least {
+        let enough = self.passed >= self.least;
+        if enough {
             self.restart();
         }
+        enough
     }
 
     /// The proxy waits for the visitor; whether that began just now.
@@ -71,6 +74,14 @@ impl Allowance {
         // A time too far off for the clock is up at once, as elsewhere.
         self.waiting
             .map(|since| since.checked_add(self.left).unwrap_or(since))
+    }
+
+    /// The whole time again, for what is left of the bytes.
+    pub(crate) fn renew(&mut self) {
+        self.left = self.time;
+        if let Some(since) = &mut self.waiting {
+            *since = Instant::now();
+        }
     }
 
     /// The whole time again, for the whole of the bytes.
@@ -177,6 +188,21 @@ mod tests {
         late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), TIME);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_renewed_allowance_keeps_the_bytes_that_passed() {
+        let mut allowance = Allowance::new(10, TIME);
+        allowance.renew();
+        assert_eq!(allowance.due(), None, "nobody waits");
+        assert!(!allowance.passed(4));
+        allowance.wait();
+        tokio::time::advance(TIME / 2).await;
+
+        allowance.renew();
+
+        assert_eq!(allowance.due(), Some(Instant::now() + TIME));
+        assert!(allowance.passed(6));
     }
 
     #[tokio::test(start_paused = true)]

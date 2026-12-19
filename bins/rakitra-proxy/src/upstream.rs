@@ -133,7 +133,10 @@ pub(crate) struct Outgoing {
     /// How many more bytes it may have.
     room: u64,
     pace: Pace,
-    /// How long the visitor may be silent while the app answers.
+    /// The time of that pace.
+    time: Duration,
+    /// How long the visitor may be silent while the app answers, or while
+    /// other bodies leave this one no room.
     silence: Duration,
     working: Working,
 }
@@ -150,6 +153,7 @@ impl Outgoing {
             upload: Arc::clone(&upload),
             room: limits.body,
             pace: Pace::new(limits.upload),
+            time: limits.upload,
             silence: limits.tunnel,
             working,
         };
@@ -166,8 +170,10 @@ impl Outgoing {
         // While the app does not take what was sent so far, hyper does not
         // ask for more: pending here means the visitor sent nothing.
         let Poll::Ready(frame) = Pin::new(&mut self.body).poll_frame(cx) else {
-            let answering = self.upload.answering.load(Ordering::Acquire);
-            ready!(self.pace.poll_late(cx, answering.then_some(self.silence)));
+            self.working.awaits_body();
+            let excused = self.upload.answering.load(Ordering::Acquire)
+                || self.working.was_crowded_out(self.time);
+            ready!(self.pace.poll_late(cx, excused.then_some(self.silence)));
             return Poll::Ready(Some(Err(Cut::TooSlow)));
         };
         Poll::Ready(match frame {
@@ -223,6 +229,7 @@ impl Body for Outgoing {
 impl Drop for Outgoing {
     fn drop(&mut self) {
         self.upload.finish();
+        self.working.body_dropped();
     }
 }
 

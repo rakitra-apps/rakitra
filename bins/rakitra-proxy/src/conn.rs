@@ -43,7 +43,7 @@ use tracing::{debug, info, warn};
 use crate::address::Addresses;
 use crate::certs::Certificates;
 use crate::forward::{Forwarder, Slot, Visitor};
-use crate::http2::{self, Stream};
+use crate::http2::{self, Sending, Stream};
 use crate::pace::{Allowance, MIN_DOWNLOAD};
 use crate::tls;
 use crate::upstream::IDLE_TIME;
@@ -355,6 +355,31 @@ impl Working {
     pub(crate) fn received(&self) {
         if let Timed::Stream(stream) = &self.0.timed {
             stream.progressed();
+            stream.sending(Sending::Held);
+        }
+    }
+
+    /// The app took all that arrived of the request's body, and awaits more.
+    pub(crate) fn awaits_body(&self) {
+        if let Timed::Stream(stream) = &self.0.timed {
+            stream.sending(Sending::Awaited);
+        }
+    }
+
+    /// Nobody takes the request's body any more.
+    pub(crate) fn body_dropped(&self) {
+        if let Timed::Stream(stream) = &self.0.timed {
+            stream.sending(Sending::Nothing);
+        }
+    }
+
+    /// Whether the bodies of other requests on the connection may have kept
+    /// this one from arriving within the last `time`. An HTTP/1.1
+    /// connection carries one at a time.
+    pub(crate) fn was_crowded_out(&self, time: Duration) -> bool {
+        match &self.0.timed {
+            Timed::Connection { .. } => false,
+            Timed::Stream(stream) => stream.was_crowded_out(time),
         }
     }
 
