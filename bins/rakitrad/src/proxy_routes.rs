@@ -1,27 +1,43 @@
 //! Keeps `rakitra-proxy`'s route table in step with the domains and the
-//! live instances (ADR 0017, "Sisi `rakitrad`").
+//! live instances (ADR 0017, "Sisi `rakitrad`"), and its certificates with
+//! those stored for the domains (ADR 0018).
 //!
 //! One task builds the whole table and sends it on `proxy.sock`: at start,
 //! whenever something that changes it happens, and every period besides, so
 //! a proxy that restarted or missed a table catches up. A proxy that cannot
 //! be reached never fails a deployment or a domain change: the next table
 //! that gets through makes the app reachable.
+//!
+//! After each table the proxy is told which certificates there are. It
+//! answers which it is missing, and only those are opened with the master
+//! key and sent, one at a time, so a single private key is in memory at
+//! once. A route change goes before the certificates still to send.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rakitra_core::RequestId;
-use rakitra_db::{Database, ServedDomain};
+use rakitra_core::{CertificateId, RequestId};
+use rakitra_crypto::{Keyring, MAX_CERTIFICATE_KEY_LEN};
+use rakitra_db::{
+    Database, DbError, MAX_CERTIFICATE_CHAIN_LEN, MAX_DOMAINS, ServedDomain, StoredCertificate,
+};
 use rakitra_ipc::proxy::{
-    BadRouteTable, PROXY_FRAME_TIMEOUT, PathPrefix, ProxyRequest, ProxyResponse, Route, RouteTable,
-    Upstream, Upstreams, proxy_limits,
+    BadRouteTable, CertificateEntry, CertificateList, ChainPem, KeyPem, MAX_CERTIFICATES,
+    MAX_CHAIN_PEM_LEN, MAX_KEY_PEM_LEN, PROXY_FRAME_TIMEOUT, PathPrefix, ProxyRequest,
+    ProxyResponse, PutCertificate, Route, RouteTable, Upstream, Upstreams, proxy_limits,
 };
 use rakitra_ipc::{Envelope, receive, require_peer_uid, send};
 use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
+
+// Every certificate that can be stored can be sent.
+const _: () = assert!(MAX_CERTIFICATE_CHAIN_LEN == MAX_CHAIN_PEM_LEN);
+const _: () = assert!(MAX_CERTIFICATE_KEY_LEN == MAX_KEY_PEM_LEN);
+const _: () = assert!(MAX_DOMAINS <= MAX_CERTIFICATES);
 
 /// Where `rakitra-proxy` listens.
 pub(crate) const DEFAULT_PROXY_SOCKET: &str = "/run/rakitra/proxy/proxy.sock";
@@ -81,8 +97,8 @@ pub(crate) struct ProxyLink {
 }
 
 impl ProxyLink {
-    /// Sends `table` and returns the proxy's answer.
-    async fn apply(&self, table: RouteTable) -> Result<ProxyResponse> {
+    /// Sends `request` and returns the proxy's answer.
+    async fn ask(&self, request: ProxyRequest) -> Result<ProxyResponse> {
         let limits = proxy_limits();
         let id = RequestId::generate();
         let mut stream =
@@ -91,7 +107,7 @@ impl ProxyLink {
                 .context("connecting timed out")?
                 .with_context(|| format!("connecting to {}", self.socket.display()))?;
         require_peer_uid(&stream, self.uid)?;
-        let request = Envelope::new(id, ProxyRequest::ApplyRoutes(table));
+        let request = Envelope::new(id, request);
         send(&mut stream, &request, limits).await?;
         let answer: Envelope<ProxyResponse> = receive(&mut stream, limits).await?;
         ensure!(answer.id() == id, "the answer is for another request");
@@ -114,25 +130,71 @@ fn route(served: ServedDomain) -> Route {
     }
 }
 
-/// Builds and sends tables, remembering the last one built.
+/// Whether the last attempt at one of the two things sent failed, so a run
+/// of failures warns once.
+struct Sent {
+    /// What is sent, in messages.
+    what: &'static str,
+    failing: bool,
+}
+
+impl Sent {
+    const fn new(what: &'static str) -> Self {
+        Self {
+            what,
+            failing: false,
+        }
+    }
+
+    /// Logs how an attempt ended; whether it went through.
+    fn report(&mut self, outcome: &Result<()>) -> bool {
+        let what = self.what;
+        match outcome {
+            Ok(()) if self.failing => info!("rakitra-proxy has {what} again"),
+            Ok(()) => {}
+            Err(error) => {
+                let error = format!("{error:#}");
+                if self.failing {
+                    debug!(%error, "sending {what} to rakitra-proxy failed again");
+                } else {
+                    warn!(%error, "sending {what} to rakitra-proxy failed; trying again");
+                }
+            }
+        }
+        self.failing = outcome.is_err();
+        outcome.is_ok()
+    }
+}
+
+/// Builds and sends tables, remembering the last one built, and the
+/// certificates the proxy is missing.
 struct Sender {
     link: ProxyLink,
+    /// Opens the private keys of certificates.
+    keyring: Arc<Keyring>,
     pace: Pace,
     /// The last table built; its revision counts up from 1 at each start.
     current: Option<RouteTable>,
-    /// Whether the last attempt failed, so a run of failures warns once.
-    failing: bool,
+    routes: Sent,
+    certificates: Sent,
+    /// Stored certificates that do not open, or that the proxy refused.
+    /// Neither changes until the domain has a new one, so each is warned
+    /// about once and not tried again before the next start.
+    unusable: HashSet<CertificateId>,
     /// The wait after the next failure.
     retry: Duration,
 }
 
 impl Sender {
-    fn new(link: ProxyLink, pace: Pace) -> Self {
+    fn new(link: ProxyLink, keyring: Arc<Keyring>, pace: Pace) -> Self {
         Self {
             link,
+            keyring,
             pace,
             current: None,
-            failing: false,
+            routes: Sent::new("the route table"),
+            certificates: Sent::new("the certificates"),
+            unusable: HashSet::new(),
             retry: pace.first_retry,
         }
     }
@@ -151,7 +213,7 @@ impl Sender {
     }
 
     /// Builds the table from the database and sends it.
-    async fn attempt(&mut self, database: &Database) -> Result<()> {
+    async fn send_routes(&mut self, database: &Database) -> Result<()> {
         let served = database
             .served_domains()
             .await
@@ -160,7 +222,7 @@ impl Sender {
             .table(served.into_iter().map(route).collect())
             .context("building the route table")?;
         let (revision, routes) = (table.revision(), table.routes().len());
-        match self.link.apply(table).await? {
+        match self.link.ask(ProxyRequest::ApplyRoutes(table)).await? {
             ProxyResponse::Applied { changed, .. } => {
                 if changed {
                     info!(revision, routes, "rakitra-proxy applied a new route table");
@@ -175,46 +237,135 @@ impl Sender {
         }
     }
 
-    /// One attempt, logged; how long to wait before the next one.
-    async fn round(&mut self, database: &Database) -> Duration {
-        match self.attempt(database).await {
-            Ok(()) => {
-                if self.failing {
-                    info!("rakitra-proxy has the route table again");
-                }
-                self.failing = false;
-                self.retry = self.pace.first_retry;
-                self.pace.period
+    /// Tells the proxy which certificates there are, and sends those it is
+    /// missing until a change waits in `changed`: the next round then sends
+    /// the table first and goes on with the rest. At least one is sent
+    /// before that, so steady changes do not hold certificates up for ever.
+    async fn send_certificates(
+        &mut self,
+        database: &Database,
+        changed: &watch::Receiver<()>,
+    ) -> Result<()> {
+        let stored = database
+            .certificates()
+            .await
+            .context("reading the certificates")?;
+        // Those replaced or removed are not worth remembering.
+        self.unusable = stored
+            .iter()
+            .map(|certificate| certificate.id)
+            .filter(|id| self.unusable.contains(id))
+            .collect();
+        let entries: Vec<CertificateEntry> = stored
+            .iter()
+            .map(|certificate| CertificateEntry {
+                host: certificate.host.clone(),
+                id: certificate.id,
+            })
+            .collect();
+        let list = CertificateList::try_from(entries).context("listing the certificates")?;
+        let missing = match self.link.ask(ProxyRequest::Certificates(list)).await? {
+            ProxyResponse::Certificates { missing } => missing,
+            ProxyResponse::Failed => bail!("rakitra-proxy could not check them; its log says why"),
+            _ => bail!("rakitra-proxy answered about something else"),
+        };
+        // The proxy names them in the order of the list.
+        let mut rest = stored.iter();
+        for host in missing {
+            let certificate = rest
+                .find(|certificate| certificate.host == host)
+                .context("rakitra-proxy asked for a certificate it was not told about")?;
+            if self.unusable.contains(&certificate.id) {
+                continue;
             }
-            Err(error) => {
-                let error = format!("{error:#}");
-                if self.failing {
-                    debug!(%error, "sending the route table to rakitra-proxy failed again");
-                } else {
-                    warn!(%error, "sending the route table to rakitra-proxy failed; trying again");
-                }
-                self.failing = true;
-                let wait = self.retry;
-                self.retry = backoff(wait, self.pace);
-                wait
+            self.put(database, certificate).await?;
+            if changed.has_changed().unwrap_or(false) {
+                break;
             }
         }
+        Ok(())
+    }
+
+    /// Opens `certificate` and sends it. One that does not open, or that
+    /// the proxy refuses, is warned about and does not hold up the others.
+    async fn put(&mut self, database: &Database, certificate: &StoredCertificate) -> Result<()> {
+        let StoredCertificate { host, id, .. } = certificate;
+        let opened = match database.certificate_key(&self.keyring, certificate).await {
+            Ok(Some(opened)) => opened,
+            // Replaced or removed since the list was read: the next one
+            // has what took its place.
+            Ok(None) => return Ok(()),
+            Err(error @ (DbError::Crypto(_) | DbError::Corrupt { .. })) => {
+                self.unusable.insert(*id);
+                warn!(
+                    %host,
+                    certificate = %id,
+                    error = crate::retention::chain(&error),
+                    "the private key of this certificate does not open, so rakitra-proxy does not get it; the domain needs a new certificate"
+                );
+                return Ok(());
+            }
+            Err(error) => return Err(error).context("reading a certificate"),
+        };
+        let put = PutCertificate {
+            host: host.clone(),
+            id: *id,
+            chain: ChainPem::try_from(opened.chain).context("sending a certificate")?,
+            key: KeyPem::try_from(opened.key).context("sending a certificate")?,
+        };
+        match self.link.ask(ProxyRequest::PutCertificate(put)).await? {
+            ProxyResponse::Stored => {
+                info!(%host, certificate = %id, "rakitra-proxy has a new certificate");
+                Ok(())
+            }
+            ProxyResponse::Refused => {
+                self.unusable.insert(*id);
+                warn!(
+                    %host,
+                    certificate = %id,
+                    "rakitra-proxy refused this certificate; its log says why, and the domain needs a new one"
+                );
+                Ok(())
+            }
+            ProxyResponse::Failed => bail!("rakitra-proxy could not store one; its log says why"),
+            _ => bail!("rakitra-proxy answered about something else"),
+        }
+    }
+
+    /// One attempt at the table, then at the certificates, each logged; how
+    /// long to wait before the next round.
+    async fn round(&mut self, database: &Database, changed: &watch::Receiver<()>) -> Duration {
+        let routes = self.send_routes(database).await;
+        let mut sent = self.routes.report(&routes);
+        if sent {
+            let certificates = self.send_certificates(database, changed).await;
+            sent = self.certificates.report(&certificates);
+        }
+        if sent {
+            self.retry = self.pace.first_retry;
+            return self.pace.period;
+        }
+        let wait = self.retry;
+        self.retry = backoff(wait, self.pace);
+        wait
     }
 }
 
-/// Sends the table now, then whenever `changed` says so, and otherwise at
-/// `pace`, for ever: the task ends only when it is aborted.
+/// Sends the table and the missing certificates now, then whenever
+/// `changed` says so, and otherwise at `pace`, for ever: the task ends only
+/// when it is aborted.
 pub(crate) async fn keep_in_step(
     database: Database,
+    keyring: Arc<Keyring>,
     link: ProxyLink,
     mut changed: watch::Receiver<()>,
     pace: Pace,
 ) {
-    let mut sender = Sender::new(link, pace);
+    let mut sender = Sender::new(link, keyring, pace);
     loop {
         // A change while this round runs starts the next one at once.
         changed.mark_unchanged();
-        let wait = sender.round(&database).await;
+        let wait = sender.round(&database, &changed).await;
         tokio::select! {
             outcome = changed.changed() => {
                 // Every `RoutesChanged` is gone: only the period is left.
@@ -230,15 +381,19 @@ pub(crate) async fn keep_in_step(
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::collections::VecDeque;
     use std::path::Path;
+    use std::sync::Mutex;
 
-    use rakitra_core::{AppId, AppPort, DomainHost};
-    use rakitra_db::{Actor, NewApp, ServerRole};
+    use rakitra_core::{AppId, AppPort, DomainHost, DomainId};
+    use rakitra_db::{Actor, NewApp, NewCertificate, ServerRole};
     use rakitra_ipc::Rejection;
+    use secrecy::zeroize::Zeroizing;
     use tokio::net::UnixListener;
     use tokio::sync::mpsc;
 
     use super::*;
+    use crate::keys::tests::keyring;
     use crate::socket::own_uid;
 
     /// Long enough for any step of a test, short enough to fail fast.
@@ -255,6 +410,54 @@ mod tests {
         tokio::time::timeout(PATIENCE, future)
             .await
             .expect("waited too long")
+    }
+
+    fn ring(ids: &[u8]) -> Arc<Keyring> {
+        Arc::new(keyring(ids))
+    }
+
+    /// What a fake proxy was sent about certificates, and how it answers:
+    /// with the next answer set, otherwise as the real one does.
+    #[derive(Default)]
+    struct Certificates {
+        /// Every list, in order.
+        lists: Vec<Vec<CertificateEntry>>,
+        /// Every certificate it was given, in order.
+        puts: Vec<PutCertificate>,
+        /// The certificates it has.
+        kept: Vec<CertificateEntry>,
+        list_answers: VecDeque<ProxyResponse>,
+        put_answers: VecDeque<ProxyResponse>,
+    }
+
+    impl Certificates {
+        fn list(&mut self, list: &CertificateList) -> ProxyResponse {
+            let list = list.as_slice().to_vec();
+            self.kept.retain(|kept| list.contains(kept));
+            let missing = list
+                .iter()
+                .filter(|entry| !self.kept.contains(entry))
+                .map(|entry| entry.host.clone())
+                .collect();
+            self.lists.push(list);
+            let real = ProxyResponse::Certificates { missing };
+            self.list_answers.pop_front().unwrap_or(real)
+        }
+
+        fn put(&mut self, put: PutCertificate) -> ProxyResponse {
+            let answer = self
+                .put_answers
+                .pop_front()
+                .unwrap_or(ProxyResponse::Stored);
+            if answer == ProxyResponse::Stored {
+                self.kept.push(CertificateEntry {
+                    host: put.host.clone(),
+                    id: put.id,
+                });
+            }
+            self.puts.push(put);
+            answer
+        }
     }
 
     /// How a fake proxy answers one table.
@@ -276,6 +479,7 @@ mod tests {
         _dir: tempfile::TempDir,
         socket: PathBuf,
         tables: mpsc::Receiver<RouteTable>,
+        certificates: Arc<Mutex<Certificates>>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -285,14 +489,29 @@ mod tests {
             let socket = dir.path().join("proxy.sock");
             let listener = UnixListener::bind(&socket).unwrap();
             let (sender, tables) = mpsc::channel(4);
+            let certificates = Arc::<Mutex<Certificates>>::default();
+            let asked = Arc::clone(&certificates);
             let task = tokio::spawn(async move {
                 let mut answers = answers.into_iter();
                 loop {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let request: Envelope<ProxyRequest> =
                         receive(&mut stream, proxy_limits()).await.unwrap();
-                    let ProxyRequest::ApplyRoutes(table) = request.body().clone() else {
-                        panic!("only tables are sent");
+                    let id = request.id();
+                    let about_certificates = match request.body().clone() {
+                        ProxyRequest::Certificates(list) => Ok(asked.lock().unwrap().list(&list)),
+                        ProxyRequest::PutCertificate(put) => Ok(asked.lock().unwrap().put(put)),
+                        ProxyRequest::ApplyRoutes(table) => Err(table),
+                        ProxyRequest::Status => panic!("the status is not asked for"),
+                    };
+                    let table = match about_certificates {
+                        Ok(body) => {
+                            send(&mut stream, &Envelope::new(id, body), proxy_limits())
+                                .await
+                                .unwrap();
+                            continue;
+                        }
+                        Err(table) => table,
                     };
                     let answer = answers.next().unwrap_or(Answer::Applied);
                     let body = match answer {
@@ -324,7 +543,7 @@ mod tests {
                     };
                     let id = match answer {
                         Answer::OtherId => RequestId::generate(),
-                        _ => request.id(),
+                        _ => id,
                     };
                     send(&mut stream, &Envelope::new(id, body), proxy_limits())
                         .await
@@ -336,6 +555,7 @@ mod tests {
                 _dir: dir,
                 socket,
                 tables,
+                certificates,
                 task,
             }
         }
@@ -349,6 +569,34 @@ mod tests {
 
         async fn table(&mut self) -> RouteTable {
             soon(self.tables.recv()).await.unwrap()
+        }
+    }
+
+    impl FakeProxy {
+        /// One round of `sender`, with the table it sent taken away.
+        async fn round(
+            &mut self,
+            sender: &mut Sender,
+            database: &Database,
+            changed: &watch::Receiver<()>,
+        ) -> Duration {
+            let wait = sender.round(database, changed).await;
+            self.table().await;
+            wait
+        }
+
+        fn certificates(&self) -> std::sync::MutexGuard<'_, Certificates> {
+            self.certificates.lock().unwrap()
+        }
+
+        /// The hosts of the certificates it was given, in order.
+        fn puts(&self) -> Vec<String> {
+            let certificates = self.certificates();
+            certificates
+                .puts
+                .iter()
+                .map(|put| put.host.to_string())
+                .collect()
         }
     }
 
@@ -400,12 +648,29 @@ mod tests {
     }
 
     impl Fixture {
-        async fn add_domain(&self, host: &str) {
+        async fn add_domain(&self, host: &str) -> DomainId {
             let host: DomainHost = host.parse().unwrap();
             self.database
                 .add_domain(&owner(), self.app, &host)
                 .await
+                .unwrap()
+                .id
+        }
+
+        /// Stores a certificate for `domain`, sealed with key `key`.
+        async fn certify(&self, domain: DomainId, key: u8) -> CertificateId {
+            let new = NewCertificate {
+                id: CertificateId::generate(),
+                chain: "chain".to_owned(),
+                key: "private key".to_owned().into(),
+                not_before_unix_ms: 1,
+                not_after_unix_ms: 2,
+            };
+            self.database
+                .set_certificate(&owner(), &keyring(&[key]), domain, &new)
+                .await
                 .unwrap();
+            new.id
         }
     }
 
@@ -436,7 +701,7 @@ mod tests {
             socket: PathBuf::from("/nowhere/proxy.sock"),
             uid: 1,
         };
-        Sender::new(link, PACE)
+        Sender::new(link, ring(&[1]), PACE)
     }
 
     #[test]
@@ -517,6 +782,7 @@ mod tests {
         let routes = RoutesChanged::default();
         let task = tokio::spawn(keep_in_step(
             f.database.clone(),
+            ring(&[1]),
             proxy.link(),
             routes.subscribe(),
             TOLD,
@@ -542,6 +808,7 @@ mod tests {
         let routes = RoutesChanged::default();
         let task = tokio::spawn(keep_in_step(
             f.database.clone(),
+            ring(&[1]),
             proxy.link(),
             routes.subscribe(),
             TOLD,
@@ -573,6 +840,7 @@ mod tests {
         let routes = RoutesChanged::default();
         let task = tokio::spawn(keep_in_step(
             f.database.clone(),
+            ring(&[1]),
             proxy.link(),
             routes.subscribe(),
             pace,
@@ -606,6 +874,7 @@ mod tests {
         let routes = RoutesChanged::default();
         let task = tokio::spawn(keep_in_step(
             f.database.clone(),
+            ring(&[1]),
             proxy.link(),
             routes.subscribe(),
             TOLD,
@@ -649,10 +918,12 @@ mod tests {
             ..proxy.link()
         };
 
-        let mut sender = Sender::new(stranger, TOLD);
-        let refused = sender.attempt(&f.database).await.unwrap_err();
-        let mut sender = Sender::new(missing, TOLD);
-        let absent = sender.round(&f.database).await;
+        let mut sender = Sender::new(stranger, ring(&[1]), TOLD);
+        let refused = sender.send_routes(&f.database).await.unwrap_err();
+        let mut sender = Sender::new(missing, ring(&[1]), TOLD);
+        let absent = sender
+            .round(&f.database, &RoutesChanged::default().subscribe())
+            .await;
 
         assert!(format!("{refused:#}").contains("uid"), "{refused:#}");
         assert_eq!(absent, TOLD.first_retry);
@@ -665,8 +936,8 @@ mod tests {
         let proxy = FakeProxy::start(Vec::new());
         f.database.clone().close().await.unwrap();
 
-        let mut sender = Sender::new(proxy.link(), TOLD);
-        let error = sender.attempt(&f.database).await.unwrap_err();
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+        let error = sender.send_routes(&f.database).await.unwrap_err();
 
         assert!(
             format!("{error:#}").contains("reading the domains"),
@@ -690,5 +961,215 @@ mod tests {
             upstreams,
             [vec![Upstream::Loopback(port(20005))], Vec::new()]
         );
+    }
+
+    /// Two domains with a certificate each, a fake proxy and a sender to it.
+    async fn two_certificates() -> (Fixture, [DomainId; 2], FakeProxy, Sender) {
+        let f = fixture().await;
+        let domains = [f.add_domain("a.test").await, f.add_domain("b.test").await];
+        for domain in domains {
+            f.certify(domain, 1).await;
+        }
+        let proxy = FakeProxy::start(Vec::new());
+        let sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+        (f, domains, proxy, sender)
+    }
+
+    #[tokio::test]
+    async fn the_proxy_gets_the_certificates_it_is_missing_and_no_others() {
+        let (f, [first, second], mut proxy, mut sender) = two_certificates().await;
+        let changed = RoutesChanged::default().subscribe();
+
+        let wait = proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(wait, TOLD.period);
+        assert_eq!(proxy.puts(), ["a.test", "b.test"]);
+        {
+            let certificates = proxy.certificates();
+            let put = certificates.puts.first().unwrap();
+            assert_eq!(put.chain.as_str(), "chain");
+            assert_eq!(put.key.expose(), "private key");
+            assert_eq!(certificates.kept, certificates.lists[0]);
+        }
+
+        // Nothing is missing now; then one certificate is replaced, and the
+        // other goes with its domain.
+        proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts().len(), 2);
+        let renewed = f.certify(second, 1).await;
+        f.database.remove_domain(&owner(), first).await.unwrap();
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        let certificates = proxy.certificates();
+        assert_eq!(certificates.puts.len(), 3);
+        assert_eq!(certificates.puts[2].id, renewed);
+        let left = CertificateEntry {
+            host: "b.test".parse().unwrap(),
+            id: renewed,
+        };
+        assert_eq!(certificates.lists[2], [left]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_is_sent_too_so_the_proxy_forgets_old_certificates() {
+        let f = fixture().await;
+        let mut proxy = FakeProxy::start(Vec::new());
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+
+        let changed = RoutesChanged::default().subscribe();
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(proxy.certificates().lists, [Vec::new()]);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_change_goes_before_the_certificates_still_to_send() {
+        let (f, _, mut proxy, mut sender) = two_certificates().await;
+        let routes = RoutesChanged::default();
+        let mut changed = routes.subscribe();
+        routes.notify();
+
+        proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts(), ["a.test"]);
+        changed.mark_unchanged();
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(proxy.puts(), ["a.test", "b.test"]);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_of_no_use_is_warned_about_once_and_holds_up_no_other() {
+        let log = rakitra_testkit::log::capture();
+        let (f, [first, _], mut proxy, _) = two_certificates().await;
+        // The sender has no key 2, and the proxy refuses the next one.
+        let sealed_elsewhere = f.certify(first, 2).await;
+        let third = f.add_domain("c.test").await;
+        f.certify(third, 1).await;
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+        proxy
+            .certificates()
+            .put_answers
+            .push_back(ProxyResponse::Refused);
+        let changed = RoutesChanged::default().subscribe();
+
+        let wait = proxy.round(&mut sender, &f.database, &changed).await;
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(wait, TOLD.period);
+        assert_eq!(proxy.puts(), ["b.test", "c.test"]);
+        let text = log.text();
+        assert_eq!(text.matches("does not open").count(), 1, "{text}");
+        assert!(text.contains(&sealed_elsewhere.to_string()), "{text}");
+        assert_eq!(text.matches("refused this certificate").count(), 1);
+        assert_eq!(sender.unusable.len(), 2);
+
+        // A new certificate for the domain is tried, and the old id goes.
+        f.certify(first, 1).await;
+        proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts(), ["b.test", "c.test", "a.test"]);
+        assert_eq!(sender.unusable.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failure_about_certificates_is_tried_again_and_warned_about_once() {
+        let log = rakitra_testkit::log::capture();
+        let (f, _, mut proxy, mut sender) = two_certificates().await;
+        let changed = RoutesChanged::default().subscribe();
+        let unknown = ProxyResponse::Certificates {
+            missing: vec!["other.test".parse().unwrap()],
+        };
+        let both = [ProxyResponse::Failed, ProxyResponse::Stored];
+        {
+            let mut certificates = proxy.certificates();
+            certificates.list_answers.extend(both);
+            certificates.list_answers.push_back(unknown);
+            certificates.put_answers.push_back(ProxyResponse::Failed);
+            certificates.put_answers.push_back(ProxyResponse::Status {
+                revision: None,
+                routes: 0,
+            });
+        }
+
+        for _ in 0..5 {
+            let wait = proxy.round(&mut sender, &f.database, &changed).await;
+            assert_eq!(wait, TOLD.first_retry);
+        }
+        let wait = proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(wait, TOLD.period);
+        let text = log.text();
+        let warned = "sending the certificates to rakitra-proxy failed; trying again";
+        assert_eq!(text.matches(warned).count(), 1, "{text}");
+        for (reason, times) in [
+            ("could not check them", 1),
+            ("answered about something else", 2),
+            ("it was not told about", 1),
+            ("could not store one", 1),
+            ("rakitra-proxy has the certificates again", 1),
+        ] {
+            assert_eq!(text.matches(reason).count(), times, "{reason}: {text}");
+        }
+        assert!(!text.contains("the route table to rakitra-proxy failed"));
+    }
+
+    #[tokio::test]
+    async fn a_certificate_replaced_since_the_list_waits_for_the_next_round() {
+        let (f, _, proxy, mut sender) = two_certificates().await;
+        let mut gone = f.database.certificates().await.unwrap().remove(0);
+        gone.id = CertificateId::generate();
+
+        sender.put(&f.database, &gone).await.unwrap();
+
+        assert_eq!(proxy.puts(), Vec::<String>::new());
+        assert!(sender.unusable.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_database_that_fails_gives_up_no_certificate() {
+        let (f, _, proxy, mut sender) = two_certificates().await;
+        let certificate = f.database.certificates().await.unwrap().remove(0);
+        f.database.clone().close().await.unwrap();
+
+        let put = sender.put(&f.database, &certificate).await.unwrap_err();
+        let changed = RoutesChanged::default().subscribe();
+        let listed = sender.send_certificates(&f.database, &changed).await;
+
+        assert!(format!("{put:#}").contains("reading a certificate"));
+        assert!(format!("{:#}", listed.unwrap_err()).contains("reading the certificates"));
+        assert!(sender.unusable.is_empty());
+        assert_eq!(proxy.certificates().lists.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_longest_list_and_the_longest_certificate_fit_one_frame() {
+        let label = "a".repeat(63);
+        let longest = |n: usize| -> DomainHost {
+            let tail = "a".repeat(59);
+            format!("*.{n:0>63}.{label}.{label}.{tail}")
+                .parse()
+                .unwrap()
+        };
+        // As many as the server can have domains.
+        let entries: Vec<_> = (0..MAX_DOMAINS)
+            .map(|n| CertificateEntry {
+                host: longest(n),
+                id: CertificateId::generate(),
+            })
+            .collect();
+        let put = PutCertificate {
+            host: longest(0),
+            id: CertificateId::generate(),
+            // A line end takes two bytes in JSON.
+            chain: ChainPem::try_from("\n".repeat(MAX_CHAIN_PEM_LEN)).unwrap(),
+            key: KeyPem::try_from(Zeroizing::new("\n".repeat(MAX_KEY_PEM_LEN))).unwrap(),
+        };
+        for request in [
+            ProxyRequest::Certificates(CertificateList::try_from(entries).unwrap()),
+            ProxyRequest::PutCertificate(put),
+        ] {
+            let request = Envelope::new(RequestId::generate(), request);
+            let mut frame = Vec::new();
+            send(&mut frame, &request, proxy_limits()).await.unwrap();
+            assert!(frame.len() > 2 * MAX_CHAIN_PEM_LEN, "{}", frame.len());
+        }
     }
 }

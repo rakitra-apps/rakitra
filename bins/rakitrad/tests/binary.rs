@@ -180,9 +180,10 @@ mod support {
     }
 
     /// Gives a new app `web` an env var sealed with key `key`, and, with
-    /// `git_token`, a private Git source whose token is sealed with it too.
+    /// `all_kinds`, a private Git source and a certificate whose secrets are
+    /// sealed with it too.
     /// The database is open only while no child is being spawned.
-    pub(crate) fn seal_secrets(data: &Path, key: u8, git_token: bool) -> AppId {
+    pub(crate) fn seal_secrets(data: &Path, key: u8, all_kinds: bool) -> AppId {
         let _forks = no_forks();
         // A runtime of its own, on a thread of its own: the caller's may be
         // running already, and no lock is held across an await.
@@ -192,14 +193,14 @@ mod support {
                     tokio::runtime::Builder::new_current_thread()
                         .build()
                         .unwrap()
-                        .block_on(open_and_seal(data, key, git_token))
+                        .block_on(open_and_seal(data, key, all_kinds))
                 })
                 .join()
                 .unwrap()
         })
     }
 
-    async fn open_and_seal(data: &Path, key: u8, git_token: bool) -> AppId {
+    async fn open_and_seal(data: &Path, key: u8, all_kinds: bool) -> AppId {
         let database = Database::open(data).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();
         let server = database
@@ -227,8 +228,9 @@ mod support {
             .set_env_var(&actor, &keyring(&[key]), app.id, &token(), &value)
             .await
             .unwrap();
-        if git_token {
+        if all_kinds {
             seal_a_git_token(&database, app.id, key).await;
+            seal_a_certificate(&database, app.id, key).await;
         }
         database.close().await.unwrap();
         app.id
@@ -257,6 +259,27 @@ mod support {
         let secret = rakitra_auth::WebhookSecret::generate().unwrap();
         database
             .set_git_webhook(&actor, &keyring(&[key]), app, &secret)
+            .await
+            .unwrap();
+    }
+
+    /// Gives app `app` a domain with a certificate whose private key is
+    /// sealed with key `key`.
+    async fn seal_a_certificate(database: &Database, app: AppId, key: u8) {
+        let actor = Actor::new("owner", "socket").unwrap();
+        let domain = database
+            .add_domain(&actor, app, &"example.com".parse().unwrap())
+            .await
+            .unwrap();
+        let new = rakitra_db::NewCertificate {
+            id: rakitra_core::CertificateId::generate(),
+            chain: "chain".to_owned(),
+            key: "private key".to_owned().into(),
+            not_before_unix_ms: 1,
+            not_after_unix_ms: 2,
+        };
+        database
+            .set_certificate(&actor, &keyring(&[key]), domain.id, &new)
             .await
             .unwrap();
     }
@@ -466,7 +489,7 @@ async fn rakitrad_refuses_env_vars_sealed_with_a_key_it_lacks() {
 }
 
 #[tokio::test]
-async fn a_start_reseals_env_vars_and_git_secrets_with_the_newest_key() {
+async fn a_start_reseals_every_kind_of_secret_with_the_newest_key() {
     let parent = private_dir().unwrap();
     let (data, socket) = (parent.path().join("data"), parent.path().join("rakitrad"));
     let app = seal_secrets(&data, 1, true);
@@ -494,6 +517,12 @@ async fn a_start_reseals_env_vars_and_git_secrets_with_the_newest_key() {
     assert!(
         resealed.contains(
             "re-sealed secrets with the active key what=\"webhook secrets\" resealed=1 key=2"
+        ),
+        "{resealed}"
+    );
+    assert!(
+        resealed.contains(
+            "re-sealed secrets with the active key what=\"certificate keys\" resealed=1 key=2"
         ),
         "{resealed}"
     );
@@ -529,5 +558,16 @@ async fn a_start_reseals_env_vars_and_git_secrets_with_the_newest_key() {
             .unwrap()
             .is_some()
     );
+    assert_eq!(
+        database.certificate_key_counts().await.unwrap(),
+        [(KeyId::new(2).unwrap(), 1)]
+    );
+    let stored = database.certificates().await.unwrap();
+    let opened = database
+        .certificate_key(&keyring(&[2]), stored.first().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(opened.key.as_str(), "private key");
     database.close().await.unwrap();
 }
