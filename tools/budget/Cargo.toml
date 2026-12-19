@@ -21,6 +21,8 @@ rakitra-helper.workspace = true
 rakitra-ipc.workspace = true
 rakitra-proxy.workspace = true
 rakitrad.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 

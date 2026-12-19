@@ -26,6 +26,7 @@ mod support {
             format!("--socket-dir={}", parent.path().join("proxy").display()),
             format!("--state-dir={}", parent.path().join("state").display()),
             "--listen=127.0.0.1:0".to_owned(),
+            "--listen-tls=127.0.0.1:0".to_owned(),
         ];
         let log = rakitra_testkit::log::capture();
         let _armed = failpoint::arm(name);

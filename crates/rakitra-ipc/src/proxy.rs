@@ -14,6 +14,10 @@ use std::time::Duration;
 use rakitra_core::{AppId, AppPort, DomainHost};
 use serde::{Deserialize, Serialize};
 
+pub use crate::certificate::{
+    BadCertificateList, CertificateEntry, CertificateList, ChainPem, KeyPem, MAX_CERTIFICATES,
+    MAX_CHAIN_PEM_LEN, MAX_KEY_PEM_LEN, PemTooLong, PutCertificate,
+};
 use crate::{Limits, MAX_FRAME_LEN};
 
 /// The largest frame on the proxy link: a whole route table must fit in it.
@@ -53,6 +57,11 @@ pub enum ProxyRequest {
     ApplyRoutes(RouteTable),
     /// Asks which table the proxy serves.
     Status,
+    /// Names every certificate the proxy should have. It deletes those of
+    /// other domains and answers which ones it is missing (ADR 0018).
+    Certificates(CertificateList),
+    /// Gives the proxy one certificate, in place of the domain's last one.
+    PutCertificate(PutCertificate),
 }
 
 /// The proxy's answers.
@@ -75,8 +84,20 @@ pub enum ProxyResponse {
         /// How many routes it has.
         routes: u32,
     },
-    /// The proxy could not apply the table, such as when it cannot write
-    /// its file; the table in use did not change.
+    /// The domains of the list whose certificate the proxy does not have,
+    /// in the order of the list.
+    Certificates {
+        /// The domains, exact or wildcard.
+        missing: Vec<DomainHost>,
+    },
+    /// The certificate is on disk and in use.
+    Stored,
+    /// The certificate cannot be used: the chain or the key cannot be read,
+    /// they do not belong together, or the certificate is not for the
+    /// domain. The proxy's log says which; nothing changed.
+    Refused,
+    /// The proxy could not do it, such as when it cannot write its files;
+    /// what was in use did not change.
     Failed,
 }
 

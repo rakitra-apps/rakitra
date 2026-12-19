@@ -155,7 +155,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.2d**: laju minimum mengambil jawaban ([amandemen](../adr/0017-proxy-config.md#amandemen-52d)). (#110)
 - [ ] **5.3** 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default; test h2spec. Termasuk migrasi tabel `certificates`. Rancangannya di [ADR 0018](../adr/0018-proxy-tls.md).
   - **5.3a**: 📝 ADR 0018: backend TLS, sertifikat di proxy, pesan IPC, batas HTTP/2, redirect, dan header default.
-  - **5.3b**: 📦 TLS di proxy: `--listen-tls`, pemilihan sertifikat dari SNI, penyimpanan sertifikat, pesan IPC-nya dengan target fuzz, dan anggaran binary 4 MiB.
+  - **5.3b**: 📦 TLS di proxy: `--listen-tls`, pemilihan sertifikat dari SNI, penyimpanan sertifikat, pesan IPC-nya dengan target fuzz, dan anggaran binary 6 MiB.
   - **5.3c**: 📦 HTTP/2 lewat ALPN, batas per stream, dan `just h2spec`.
   - **5.3d**: sisi `rakitrad`: migrasi `0014` (`certificates`), private key yang di-*seal*, dan pengirimnya.
   - **5.3e**: redirect HTTP→HTTPS dan www↔non-www, security headers default, beserta API dan CLI-nya.

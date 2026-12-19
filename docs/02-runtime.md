@@ -102,7 +102,7 @@ Unit dan direktori milik app yang tidak dikenal database tidak pernah disentuh, 
 | Komponen | RAM (target) | Ukuran binary |
 |---|---|---|
 | `rakitrad` | ≤ 25 MB | ≤ 6 MB |
-| `rakitra-proxy` | ≤ 15 MB | ≤ 3 MB |
+| `rakitra-proxy` | ≤ 15 MB | ≤ 6 MB |
 | `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
 | `rakitra` (CLI; RAM untuk `rakitra bridge`) | ≤ 4 MB | ≤ 6 MB |
 | **Total Rakitra** (tanpa bridge) | **≤ ~45 MB** | |
