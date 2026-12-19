@@ -253,13 +253,14 @@ Keputusan owner (2026-12-19): pengunjung yang mengambil jawaban terlalu lambat j
 
 - **Pengunjung harus mengambil setiap 16 KiB berikutnya dalam 60 detik.** Waktunya hanya berjalan selama socket pengunjung penuh, yaitu saat kernel menolak tulisan proxy. App yang lambat dan stream yang lama diam tidak terhitung.
 - Aturan 60 detik tanpa satu byte pun (5.1) punya tiga celah yang kini tertutup: mengambil sedikit setiap kurang dari 60 detik, mengirim satu byte body sambil tidak membaca, dan berhenti membaca saat app sedang diam di tengah jawaban. Yang terakhir sebelumnya tidak punya batas waktu sama sekali.
-- Hitungannya per koneksi dan tidak mulai dari awal di setiap request, sehingga banyak jawaban kecil tidak memberi waktu tambahan.
+- Hitungannya per koneksi dan tidak mulai dari awal di setiap request, sehingga banyak jawaban kecil tidak memberi waktu tambahan. Tenggatnya juga berlaku untuk ujung jawaban yang masih menunggu pengunjung setelah app selesai.
 - Koneksi ditutup di tengah jawaban, karena status sudah terkirim. Client melihat jawaban yang tidak lengkap.
 
 Pilihan saat implementasi: lajunya sama dengan upload (8 KiB per 30 detik), tetapi jendelanya dua kali lebih panjang. Kernel baru melaporkan ruang kosong setelah sebagian besar buffer kirim terbaca, dan buffer itu bisa tumbuh sampai 4 MiB. Diukur di loopback: pengunjung yang stabil membaca 8 KiB per detik, sekitar 30 kali laju minimum, membuat proxy menunggu sampai 41 detik di antara dua tulisan. Jendela 30 detik akan memutusnya.
 
 Keterbatasan:
 
+- Karena jeda itu, pengunjung yang lebih cepat dari laju minimum pun bisa diputus bila buffer kirimnya sudah besar. Dihitung dari pengukuran di atas, batas nyatanya sekitar 5,5 KiB per detik untuk buffer 4 MiB, dan mendekati laju minimum untuk buffer kecil. Selama app mengalirkan jawaban, aturan 60 detik dari 5.1 sudah berakibat sama; yang baru adalah saat app sedang diam. Menyamakannya butuh batas ukuran buffer kirim kernel, yang menurunkan throughput unduhan di jaringan berlatensi tinggi.
 - Yang diukur adalah byte yang diterima kernel, bukan yang sudah dibaca pengunjung. Jawaban yang muat di buffer kernel dianggap terkirim, dan kernel yang mengurus sisanya setelah koneksi ditutup.
 - Client yang baru membaca jawaban setelah selesai mengirim body besar diputus bila app sudah menjawab lebih banyak daripada yang muat di buffer, dan client itu tidak membaca selama 60 detik.
 - WebSocket tidak terkena aturan ini; batasnya tetap 1 jam tanpa trafik dan 512 tunnel.

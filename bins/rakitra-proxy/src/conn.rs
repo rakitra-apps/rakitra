@@ -192,20 +192,15 @@ impl Clock {
 
     /// When the connection is due to close, if it is.
     fn deadline(&self) -> Option<Instant> {
-        match *self.phase.borrow() {
+        let phase = match *self.phase.borrow() {
             Phase::Head(until) | Phase::Idle(until) => Some(until),
-            Phase::Waiting => self.download_due(),
-            Phase::Busy => {
-                let stalled = self.quiet_for(self.limits.stall);
-                Some(self.download_due().map_or(stalled, |due| due.min(stalled)))
-            }
-        }
-    }
-
-    /// When the visitor is too slow in taking in what the proxy writes,
-    /// should it take nothing more.
-    fn download_due(&self) -> Option<Instant> {
-        self.traffic().download.due()
+            Phase::Waiting => None,
+            Phase::Busy => Some(self.quiet_for(self.limits.stall)),
+        };
+        // In any phase: the end of an answer may still wait for the visitor
+        // once the connection counts as idle.
+        let download = self.traffic().download.due();
+        phase.into_iter().chain(download).min()
     }
 
     /// A write to the visitor did this.
@@ -1132,6 +1127,25 @@ mod tests {
         theirs.read_exact(&mut [0; 4096]).await.unwrap();
         watched.write_all(b"a").await.unwrap();
         assert_eq!(watched.clock.deadline(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_an_answer_buys_a_visitor_that_stopped_reading_no_time() {
+        let (mut watched, _theirs, working) = writing(4096);
+        fill(&mut watched).await;
+        let due = Instant::now() + Duration::from_secs(60);
+        tokio::time::advance(Duration::from_secs(50)).await;
+
+        // The rest of the answer waits in hyper's buffer.
+        drop(working);
+        assert!(matches!(*watched.clock.phase.borrow(), Phase::Idle(_)));
+        assert_eq!(watched.clock.deadline(), Some(due));
+
+        // Nor does the start of another request.
+        watched.clock.bytes_read();
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(matches!(*watched.clock.phase.borrow(), Phase::Head(_)));
+        assert_eq!(watched.clock.deadline(), Some(due));
     }
 
     #[tokio::test(start_paused = true)]
