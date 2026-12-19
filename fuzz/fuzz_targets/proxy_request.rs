@@ -42,7 +42,11 @@ fuzz_target!(|data: &[u8]| {
     let Some((&window, input)) = data.split_first() else {
         return;
     };
-    let window = if window == 0 { 64 * 1024 } else { usize::from(window) };
+    let window = if window == 0 {
+        64 * 1024
+    } else {
+        usize::from(window)
+    };
     let exchange = RUNTIME
         .block_on(async { exchange(listen().await, window, input).await })
         .expect("a listener on an app's port");
