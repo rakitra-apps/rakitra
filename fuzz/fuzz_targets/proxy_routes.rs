@@ -58,7 +58,10 @@ fuzz_target!(|data: &[u8]| {
     // this target is looked at again.
     match request.body() {
         ProxyRequest::ApplyRoutes(table) => check(table),
-        ProxyRequest::Status => {}
+        // Certificates have a target of their own, proxy_certificates.
+        ProxyRequest::Status
+        | ProxyRequest::Certificates(_)
+        | ProxyRequest::PutCertificate(_) => {}
     }
     let payload = request
         .to_payload(proxy_limits())

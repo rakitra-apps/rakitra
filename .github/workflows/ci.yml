@@ -206,6 +206,7 @@ jobs:
           - { target: cli_remote, paths: bins/rakitra }
           - { target: cli_request_framing, paths: bins/rakitra }
           - { target: client_sse, paths: crates/rakitra-client }
+          - { target: proxy_certificates, paths: "crates/rakitra-ipc crates/rakitra-core" }
           - { target: proxy_request, paths: "bins/rakitra-proxy crates/rakitra-ipc crates/rakitra-core" }
           - { target: proxy_routes, paths: "crates/rakitra-ipc crates/rakitra-core" }
     steps:
