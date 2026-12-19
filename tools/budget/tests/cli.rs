@@ -718,9 +718,10 @@ fn real_proxy_within_a_roomy_budget_passes() {
     // fake app, and 32 visitors send 64 requests and 16 WebSocket messages
     // each, once plain and once over TLS. There are 4 certificates for each
     // visitor and one for the app, and a visitor opens a connection for
-    // each of its 4 and two to the app.
+    // each of its 4 and two to the app. Last, 32 visitors open 6 requests
+    // at once over HTTP/2, 12 times.
     assert_eq!(
-        load::<8>(&result.stdout),
+        load::<9>(&result.stdout),
         [
             4 * 9 + 1,
             4 * 12,
@@ -729,7 +730,8 @@ fn real_proxy_within_a_roomy_budget_passes() {
             2 * 32 * 64,
             2 * 32 * 16,
             32 * 4 + 1,
-            32 * 6
+            32 * 6,
+            32 * 6 * 12
         ],
         "{}",
         result.stdout

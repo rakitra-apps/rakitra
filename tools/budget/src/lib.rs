@@ -11,7 +11,8 @@
 //! between. Then it routes a host to a fake app on loopback, and visitors
 //! send requests through the proxy while each holds a WebSocket open, whose
 //! messages the app echoes. Then it gives the proxy a certificate for each
-//! of 129 hosts, and as many visitors do the same over TLS.
+//! of 129 hosts, and as many visitors do the same over TLS. Last, as many
+//! visitors come over HTTP/2, each with several requests open at once.
 //!
 //! For `rakitra` it measures the binary's size and `rakitra bridge`: its RSS
 //! once a probe request went through it (idle), and its peak RSS after a
@@ -325,7 +326,8 @@ fn report(
         Target::Proxy => format!(
             "{} full route tables written and applied, {} status requests answered, \
              {} refused with a reason, {} closed; {} requests forwarded to an app, \
-             {} WebSocket messages echoed, {} certificates stored, {} TLS handshakes",
+             {} WebSocket messages echoed, {} certificates stored, {} TLS handshakes, \
+             {} requests answered over HTTP/2",
             load.applied,
             load.answered,
             load.rejected,
@@ -333,7 +335,8 @@ fn report(
             load.forwarded,
             load.tunneled,
             load.stored,
-            load.handshakes
+            load.handshakes,
+            load.multiplexed
         ),
         Target::Helper | Target::Rakitrad => {
             format!(

@@ -26,6 +26,8 @@ use thiserror::Error;
 
 use crate::status;
 
+mod http2;
+
 /// What the helper logs once its socket is ready.
 const HELPER_READY: &str = "rakitra-helper listening";
 
@@ -156,6 +158,9 @@ pub(crate) struct Tally {
     pub(crate) stored: u64,
     /// TLS handshakes finished with the proxy.
     pub(crate) handshakes: u64,
+    /// Requests an app answered over HTTP/2, several at once on one
+    /// connection.
+    pub(crate) multiplexed: u64,
 }
 
 impl Tally {
@@ -169,6 +174,7 @@ impl Tally {
             tunneled: self.tunneled.saturating_add(other.tunneled),
             stored: self.stored.saturating_add(other.stored),
             handshakes: self.handshakes.saturating_add(other.handshakes),
+            multiplexed: self.multiplexed.saturating_add(other.multiplexed),
         }
     }
 }
@@ -656,6 +662,7 @@ fn forwarding(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result
 /// The same visits over TLS, to the app [`forwarding`] routed: first the
 /// proxy gets a certificate for [`APP_HOST`] and [`CERTIFICATES_EACH`] for
 /// each visitor, who opens a connection to each of those before its visit.
+/// Once all of them are done, as many visitors come over HTTP/2.
 fn forwarding_tls(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
     let mut hosts: Vec<String> = (0..PROXY_VISITORS.saturating_mul(CERTIFICATES_EACH))
         .map(|at| format!("h{at}.example"))
@@ -694,7 +701,9 @@ fn forwarding_tls(socket: &Path, visitors: SocketAddr, patience: Duration) -> Re
         tally.handshakes = tally.handshakes.saturating_add(2);
         Ok(tally.add(visited))
     })?;
-    Ok(tally.add(visits))
+    let visitors = http2::asking(&visitors);
+    let multiplexed = together(PROXY_VISITORS, || http2::visit(&visitors))?;
+    Ok(tally.add(visits).add(multiplexed))
 }
 
 /// One self-signed certificate that names every one of `hosts`: the
