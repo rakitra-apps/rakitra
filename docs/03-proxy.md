@@ -54,7 +54,7 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad). Det
 
 Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat disimpan dan dikirim `rakitrad` ([di bawah](#pengiriman-sertifikat-dari-rakitrad-53d)), tetapi baru ada setelah ACME (5.4). Detail yang dipilih saat implementasi:
 
-- Proxy menerima HTTPS di setiap `--listen-tls` (boleh diulang, default `0.0.0.0:443`), dengan aturan bind yang sama dengan `--listen`. Baru HTTP/1.1 yang ditawarkan lewat ALPN; HTTP/2 menyusul di 5.3c.
+- Proxy menerima HTTPS di setiap `--listen-tls` (boleh diulang, default `0.0.0.0:443`), dengan aturan bind yang sama dengan `--listen`. Lewat ALPN ditawarkan HTTP/2 dan HTTP/1.1.
 - Sertifikat disimpan satu file per domain di `certificates/` di bawah `--state-dir`. Isinya termasuk private key tanpa enkripsi, jadi `--state-dir` proxy tidak boleh ikut backup yang tidak terenkripsi. Direktori yang bukan milik proxy, bisa dibuka user lain, atau berupa symlink menghentikan start. File yang rusak atau hilang, saat start maupun saat proxy berjalan, dicatat sekali dan dilewati, lalu diminta lagi ke `rakitrad`. File yang gagal dibaca karena gangguan sistem (mis. kehabisan file descriptor) tetap dicoba lagi untuk pengunjung berikutnya, dan juga diminta lagi ke `rakitrad`. Saat penulisan gagal, file sementaranya dihapus; bila penghapusan itu juga gagal, log menyebutkannya.
 - Handshake yang gagal (SNI tidak dikenal atau kosong, versi TLS lama, bukan TLS sama sekali) hanya masuk log debug, supaya pemindai tidak membanjiri journal.
 - Handshake harus selesai dalam 10 detik dan memakai slot koneksi sejak diterima. Waktu baca header baru dihitung setelahnya.
@@ -67,6 +67,18 @@ Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat disimp
 - Perubahan domain atau deploy di tengah pengiriman tidak menunggu sertifikat yang tersisa: table baru dikirim dulu, lalu sisanya dilanjutkan. Setiap putaran tetap mengirim paling sedikit satu sertifikat.
 - Private key dibuka dari database hanya saat sertifikatnya diminta. Sertifikat yang private key-nya tidak bisa dibuka, atau yang ditolak proxy, dicatat sekali sebagai peringatan dan tidak dicoba lagi sampai domainnya mendapat sertifikat baru atau `rakitrad` di-restart. Sertifikat lain tetap dikirim.
 - Kegagalan lain (proxy tidak terjangkau, gagal menulis, database gagal dibaca) dicatat dan dicoba ulang dengan aturan jeda yang sama seperti route table, dengan catatan dan hitungan jeda yang terpisah dari table. Sertifikat yang gagal ditulis proxy tidak menahan sertifikat berikutnya; setelah 8 kegagalan berturut-turut, sisanya menunggu putaran berikutnya.
+
+### HTTP/2 (5.3c)
+
+Rancangan dan angkanya ada di [ADR 0018](adr/0018-proxy-tls.md#http2). Detail yang dipilih saat implementasi:
+
+- HTTP/2 hanya ada di TLS. Request-nya melewati pemeriksaan, pemilihan route, dan penerusan yang sama dengan HTTP/1.1, dan app tetap menerima HTTP/1.1.
+- Setiap stream punya batas waktunya sendiri: 8 KiB body berikutnya dalam 30 detik, 16 KiB jawaban berikutnya dalam 60 detik, dan 60 detik tanpa satu byte pun. Seperti di HTTP/1.1, batas terakhir tidak berlaku selama proxy menunggu app. Stream yang melanggar diputus dengan `RST_STREAM`, dan request lain di koneksi yang sama berjalan terus.
+- Koneksi yang sama sekali tidak mengambil byte dari proxy ditutup seluruhnya, karena pesan apa pun, termasuk `RST_STREAM`, tidak bisa sampai lagi.
+- Koneksi tanpa request ditutup setelah 60 detik dengan `GOAWAY`. Request yang sudah dalam perjalanan saat itu masih dilayani. `PING` tidak memperpanjang waktunya.
+- Paling banyak 1.024 request dilayani bersamaan di seluruh proxy, dan 256 per alamat IP (untuk IPv6: satu jaringan /64), HTTP/1.1 dan HTTP/2 bersama. Kelebihannya dijawab 503, dan dicatat sebagai peringatan paling sering sekali per menit. Pengunjung di belakang satu NAT atau load balancer berbagi satu jatah.
+- Trailer dari app tidak diteruskan, jadi gRPC belum didukung. WebSocket tetap dibuka browser lewat koneksi HTTP/1.1.
+- `just h2spec` menjalankan [h2spec](https://github.com/summerwind/h2spec) dalam mode ketat terhadap binary rilis lewat TLS.
 
 ## ACME & sertifikat
 
