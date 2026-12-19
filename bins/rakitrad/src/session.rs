@@ -288,7 +288,7 @@ mod tests {
             user_agent: UserAgent::lossy("test"),
         };
         let session = db
-            .sign_in_with(&actor, user.id, SignInProof::Password, new)
+            .sign_in_with(&actor, user.id, &hash(), SignInProof::Password, new)
             .await
             .unwrap()
             .unwrap();

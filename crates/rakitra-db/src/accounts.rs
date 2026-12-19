@@ -244,17 +244,30 @@ fn audit(
     Ok(())
 }
 
-/// Takes `proof` for `user` inside `tx`: whether it still holds. A recovery
-/// code is spent (`user.recovery.use`) and a TOTP step taken only here,
-/// by a compare-and-set.
+/// Takes `proof` for `user` inside `tx`: whether it still holds, and
+/// `password`, the hash the typed password was checked against, is still
+/// the stored one. A recovery code is spent (`user.recovery.use`) and a
+/// TOTP step taken only here, by a compare-and-set.
 fn take_proof(
     tx: &rusqlite::Connection,
     actor: &Actor,
     user: &User,
+    password: &PasswordHash,
     proof: SignInProof,
     now: i64,
 ) -> Result<bool, DbError> {
     let key = user.id.to_string();
+    // The password may have been set again while it was checked: the change
+    // revoked every other session, and this one must not slip in after it.
+    let current = one(
+        tx,
+        sql::PASSWORD_IS,
+        params![key, password.as_bytes()],
+        |(current,): (bool,)| Ok(current),
+    )?;
+    if current != Some(true) {
+        return Ok(false);
+    }
     Ok(match proof {
         // TOTP may have been turned on while the password was checked:
         // then the password alone no longer signs in.
@@ -489,9 +502,11 @@ impl Database {
     /// Completes a sign-in with `proof`, records it (`user.sign_in`) and
     /// opens `session`, in one transaction: a TOTP step or a recovery code
     /// is taken only with the sign-in it opens, never for one that fails
-    /// afterwards. `None` means the proof no longer holds (TOTP turned on
-    /// since, for a password alone; a step taken; a code spent; the user
-    /// gone): the sign-in fails and nothing is written.
+    /// afterwards. `password` is the hash the typed password was checked
+    /// against. `None` means the proof no longer holds (the password set
+    /// again since; TOTP turned on since, for a password alone; a step
+    /// taken; a code spent; the user gone): the sign-in fails and nothing
+    /// is written.
     ///
     /// The session comes from the actor's source. The user's sessions that
     /// are no longer good go first; when the user still has
@@ -505,10 +520,11 @@ impl Database {
         &self,
         actor: &Actor,
         id: UserId,
+        password: &PasswordHash,
         proof: SignInProof,
         session: NewSession,
     ) -> Result<Option<Session>, DbError> {
-        let actor = actor.clone();
+        let (actor, password) = (actor.clone(), password.clone());
         self.write(move |conn| {
             let tx = conn.transaction()?;
             // The audit log keeps the database's clock, like every other
@@ -517,7 +533,7 @@ impl Database {
             let Some(user) = one(&tx, sql::USER, [id.to_string()], user)? else {
                 return Ok(None);
             };
-            if !take_proof(&tx, &actor, &user, proof, now)? {
+            if !take_proof(&tx, &actor, &user, &password, proof, now)? {
                 return Ok(None);
             }
             audit(&tx, &actor, "user.sign_in", &user_target(&user), now)?;
@@ -528,7 +544,8 @@ impl Database {
         .await
     }
 
-    /// Re-authenticates a session with `proof` (`user.reauth`) and rotates
+    /// Re-authenticates a session with `password` and `proof`, as in
+    /// [`Self::sign_in_with`] (`user.reauth`), and rotates
     /// it: the session continues under a new id and the token hashing to
     /// `to.token`, so a copy of the old token taken earlier never gains the
     /// sudo window. The window runs until `to.sudo_until_unix_ms`, though
@@ -547,6 +564,7 @@ impl Database {
     pub async fn reauth_with(
         &self,
         actor: &Actor,
+        password: &PasswordHash,
         proof: SignInProof,
         to: Reauthentication,
     ) -> Result<Option<Session>, DbError> {
@@ -563,7 +581,7 @@ impl Database {
                 rule: "must end after now",
             });
         }
-        let actor = actor.clone();
+        let (actor, password) = (actor.clone(), password.clone());
         self.write(move |conn| {
             let tx = conn.transaction()?;
             let found = find_session(&tx, session, time)?;
@@ -583,7 +601,7 @@ impl Database {
             // The audit log keeps the database's clock; the session, the
             // caller's.
             let at = now_unix_ms();
-            if !take_proof(&tx, &actor, &found.user, proof, at)? {
+            if !take_proof(&tx, &actor, &found.user, &password, proof, at)? {
                 return Ok(None);
             }
             audit(&tx, &actor, "user.reauth", &user_target(&found.user), at)?;

@@ -113,9 +113,9 @@ pub struct SignedIn {
 /// [`Ticket`](crate::throttle::Ticket):
 /// success is [`Outcome::Right`], and [`SignInError::Failed`] is
 /// [`Outcome::Wrong`] unless the input was `proven` right and only the
-/// state had changed meanwhile (the session ended, the code was taken by a
-/// twin request). Anything else, such as a second factor still needed, a
-/// busy queue or a breakdown, shows neither.
+/// state had changed meanwhile (the session ended, the password was set
+/// again, the code was taken by a twin request). Anything else, such as a
+/// second factor still needed, a busy queue or a breakdown, shows neither.
 fn outcome<T>(result: &Result<T, SignInError>, proven: bool) -> Outcome {
     match result {
         Ok(_) => Outcome::Right,
@@ -172,7 +172,7 @@ pub async fn sign_in(
         .map_err(SignInError::Throttled)?;
     let mut proven = false;
     let result: Result<SignedIn, SignInError> = async {
-        let (user, proof) = prove(
+        let (user, hash, proof) = prove(
             database,
             keyring,
             username,
@@ -195,13 +195,13 @@ pub async fn sign_in(
         };
         let opened = match proof {
             Some(proof) => database
-                .sign_in_with(&actor, user.id, proof, session)
+                .sign_in_with(&actor, user.id, &hash, proof, session)
                 .await
                 .map_err(internal)?,
             None => None,
         };
         let Some(session) = opened else {
-            warn!(source, "a sign-in failed at its second factor");
+            warn!(source, "a sign-in failed after its password was checked");
             return Err(SignInError::Failed);
         };
         Ok(SignedIn { session, token })
@@ -264,7 +264,7 @@ pub async fn reauth(
         .map_err(SignInError::Throttled)?;
     let mut proven = false;
     let result: Result<SignedIn, SignInError> = async {
-        let (user, proof) = prove(
+        let (user, hash, proof) = prove(
             database,
             keyring,
             name,
@@ -282,6 +282,7 @@ pub async fn reauth(
             Some(proof) => database
                 .reauth_with(
                     &actor,
+                    &hash,
                     proof,
                     Reauthentication {
                         user: user.id,
@@ -307,9 +308,10 @@ pub async fn reauth(
 }
 
 /// Checks `password` for `username` and, for an account with TOTP,
-/// `second`: the account and the proof to take, `None` when the second
-/// factor is wrong. Every other way to fail is [`SignInError::Failed`],
-/// after the same work.
+/// `second`: the account, the hash the password was checked against (the
+/// database takes the proof only while it is still the stored one) and the
+/// proof to take, `None` when the second factor is wrong. Every other way
+/// to fail is [`SignInError::Failed`], after the same work.
 async fn prove(
     database: &Database,
     keyring: &Keyring,
@@ -318,7 +320,7 @@ async fn prove(
     second: Option<SecondFactor>,
     now_unix_secs: u64,
     source: &str,
-) -> Result<(User, Option<SignInProof>), SignInError> {
+) -> Result<(User, PasswordHash, Option<SignInProof>), SignInError> {
     // One read for every name, an account's or not, so the cost hardly
     // differs. Names are lowercase; a phone's capital is forgiven. A name
     // longer than any username is read as one that matches nothing.
@@ -343,7 +345,7 @@ async fn prove(
         }
         None => (None, PasswordHash::dummy()),
     };
-    let matches = verify(&SIGN_INS, hash, password).await?;
+    let matches = verify(&SIGN_INS, hash.clone(), password).await?;
     let Some(user) = user.filter(|_| matches) else {
         warn!(source, "a sign-in failed");
         return Err(SignInError::Failed);
@@ -377,7 +379,7 @@ async fn prove(
         (TotpState::Unreadable, Some(SecondFactor::Totp(_))) => None,
         (_, Some(SecondFactor::Recovery(typed))) => recovery_proof(database, &user, &typed).await?,
     };
-    Ok((user, proof))
+    Ok((user, hash, proof))
 }
 
 /// Sign-ins hashing or waiting to hash at once. Argon2id runs one at a time
@@ -721,6 +723,36 @@ pub(crate) mod tests {
         ));
         assert!(failed(&code));
         assert_eq!(recovered.unwrap(), f.user);
+    }
+
+    #[tokio::test]
+    async fn a_password_changed_after_it_was_checked_opens_no_session() {
+        let f = fixture().await;
+        let keys = ring(&[1]);
+        let typed = secret(PASSWORD);
+        let (user, checked, proof) = prove(&f.db, &keys, "ops", &typed, None, 59, "socket")
+            .await
+            .unwrap();
+        // The change lands between the check and the session.
+        let actor = Actor::new("ops", "socket").unwrap();
+        f.db.set_password(&actor, user.id, &PasswordHash::dummy(), None)
+            .await
+            .unwrap();
+        let session = NewSession {
+            token: SessionToken::generate().unwrap().hash(),
+            at_unix_ms: 59_000,
+            expires_at_unix_ms: 60_000,
+            idle_timeout_ms: IDLE_TIMEOUT_MS,
+            sudo_until_unix_ms: None,
+            user_agent: None,
+        };
+
+        let opened =
+            f.db.sign_in_with(&actor, user.id, &checked, proof.unwrap(), session)
+                .await
+                .unwrap();
+
+        assert!(opened.is_none(), "{opened:?}");
     }
 
     #[tokio::test]
