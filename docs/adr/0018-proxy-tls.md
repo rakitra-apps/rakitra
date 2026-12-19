@@ -134,6 +134,7 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
   - HSTS bertahan 1 tahun di browser pengunjung. Domain yang pindah dari Rakitra ke server tanpa HTTPS tidak bisa dibuka pengunjung lama. App bisa mematikannya lebih dulu dengan `max-age=0`.
   - 308 disimpan browser, jadi pengunjung lama bisa tetap diarahkan setelah `redirect_to` dicabut.
   - Client tanpa SNI dan pemeriksa yang membuka `https://<IP>` selalu gagal.
+  - rustls menandai provider `ring` *deprecated* sejak 0.23.48 karena `ring` tidak punya pertukaran kunci pasca-kuantum. Lalu lintas yang direkam hari ini bisa dibuka kalau komputer kuantum yang cukup besar kelak ada. Pilihan backend ditinjau lagi sebelum rilis pertama, dengan `aws-lc-rs` sebagai pembandingnya. Di proxy, provider hanya dipilih di satu fungsi.
 - **Dokumen**: [03-proxy](../03-proxy.md), [02-runtime](../02-runtime.md#anggaran-resource), [08-data](../08-data.md), [coding-standards](../dev/coding-standards.md), dan [roadmap 5.3](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01) diperbarui bersama langkah yang mengubahnya.
 - **Test dan CI**:
   - Sertifikat: PEM rusak, key yang tidak cocok, host yang tidak tercakup, rantai terlalu panjang, kedaluwarsa, symlink, file rusak saat start, dan penulisan yang gagal. Target fuzz untuk pesan sertifikat.
