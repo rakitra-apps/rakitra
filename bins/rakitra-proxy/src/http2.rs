@@ -806,15 +806,19 @@ mod tests {
             .unwrap();
 
         // Refused while the stalled one holds the only place.
-        let next = loop {
-            let answer = soon(visitor.send_request(get("http://example.com/")))
-                .await
-                .unwrap();
-            if answer.status() != StatusCode::SERVICE_UNAVAILABLE {
-                break answer;
+        let next = soon(async {
+            loop {
+                let answer = visitor
+                    .send_request(get("http://example.com/"))
+                    .await
+                    .unwrap();
+                if answer.status() != StatusCode::SERVICE_UNAVAILABLE {
+                    break answer;
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        };
+        })
+        .await;
 
         assert!(start.elapsed() >= SHORT, "{:?}", start.elapsed());
         assert_eq!(body_of(next).await, "ok");
