@@ -3,7 +3,7 @@
 - **Status**: Diterima
 - **Tanggal**: 2026-12-19
 - **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-19, untuk sepuluh keputusan di [Keputusan owner](#keputusan-owner). Bagian lain berisi rincian implementasinya.
+- **Disetujui oleh**: owner, 2026-12-19, untuk sepuluh keputusan di [Keputusan owner](#keputusan-owner). Backend di keputusan 1 diganti owner di hari yang sama, dari `ring` ke `aws-lc-rs`. Bagian lain berisi rincian implementasinya.
 - **Memperbarui**: [ADR 0017](0017-proxy-config.md) (pesan `proxy.sock`, isi `--state-dir`, argumen listen, `X-Forwarded-Proto`, batas request), [02-runtime](../02-runtime.md#anggaran-resource) (ukuran binary proxy)
 
 ## Konteks
@@ -51,8 +51,8 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
 
 ## Keputusan owner
 
-1. **`ring`, TLS 1.2 dan 1.3.** Batas binary `rakitra-proxy` naik dari 3 MiB ke **4 MiB**.
-2. **Dependensi baru**: `rustls`, `tokio-rustls`, dan fitur `http2` di hyper (menarik `h2`). `rcgen` hanya untuk test, supaya tidak ada private key di repo. `deny.toml` mendapat satu pengecualian duplikasi, `getrandom` 0.2 yang ditarik `ring`.
+1. **`aws-lc-rs`, TLS 1.2 dan 1.3**, dengan pertukaran kunci hibrida pasca-kuantum X25519MLKEM768 sebagai pilihan pertama. Batas binary `rakitra-proxy` naik dari 3 MiB ke **6 MiB** (terukur 4.943 KiB setelah TLS, sebelum HTTP/2). Semula `ring` dengan batas 4 MiB; alasan penggantiannya ada di [Alternatif yang ditolak](#alternatif-yang-ditolak).
+2. **Dependensi baru**: `rustls`, `tokio-rustls`, dan fitur `http2` di hyper (menarik `h2`). `rcgen` hanya untuk test, supaya tidak ada private key di repo. `deny.toml` tidak butuh pengecualian.
 3. **Private key di disk proxy tanpa enkripsi** (B3), satu file per sertifikat, mode `0600`. HTTPS tetap hidup saat `rakitrad` mati. Risiko salinan disk yang bocor diterima.
 4. **Satu pesan IPC per sertifikat** (C2). Proxy memuat sertifikat dari disk saat dibutuhkan, dengan cache terbatas.
 5. **Tanpa upload sertifikat manual.** Pengguna mendapat HTTPS setelah ACME ada di 5.4. Langkah 5.3 dites dengan sertifikat buatan test.
@@ -76,7 +76,7 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
 - `{"put_certificate": {"host": …, "id": …, "chain": …, "key": …}}` → `"stored"`, `"refused"` bila sertifikatnya tidak bisa dipakai, atau `"failed"` bila gagal ditulis. Alasannya hanya ada di log proxy, dan tidak pernah memuat isi key.
 - Proxy memeriksa sebelum menyimpan: PEM terbaca, key cocok dengan leaf, dan leaf berlaku untuk host itu. Untuk domain wildcard, leaf harus memuat nama wildcard yang sama. Rantainya tidak diverifikasi ke CA publik, karena yang menilai itu adalah browser dan proxy tidak membawa daftar CA.
 - `rakitrad` mengirim route table lebih dulu, lalu daftar sertifikat, lalu sertifikat yang kurang satu per satu, pada pemicu yang sama dengan route table. Satu sertifikat yang ditolak tidak menahan route table atau sertifikat lain.
-- Private key di pesan tidak muncul di `Debug`, dan buffer-nya dihapus setelah dipakai sejauh kode Rakitra yang memegangnya. Salinan di dalam serde, rustls, dan `ring` di luar jangkauan itu.
+- Private key di pesan tidak muncul di `Debug`, dan buffer-nya dihapus setelah dipakai sejauh kode Rakitra yang memegangnya. Salinan di dalam serde, rustls, dan `aws-lc-rs` di luar jangkauan itu.
 - `PROTOCOL_VERSION` naik.
 
 ### Penyimpanan di proxy
@@ -88,7 +88,7 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
 ### TLS
 
 - Argumen `--listen-tls <alamat>` (boleh diulang, default `0.0.0.0:443`). Port 443 memakai `CAP_NET_BIND_SERVICE` yang sama dengan port 80.
-- Pilihan cipher dan grup mengikuti default rustls untuk `ring`. Tanpa 0-RTT, karena datanya bisa dikirim ulang oleh penyerang. Resumption memakai cache sesi bawaan rustls di memori (256 entri), tanpa tiket *stateless*.
+- Pilihan cipher dan grup mengikuti default rustls untuk `aws-lc-rs`: X25519MLKEM768 lebih dulu, lalu X25519 dan kurva NIST untuk client yang belum mengenalnya. Tanpa 0-RTT, karena datanya bisa dikirim ulang oleh penyerang. Resumption memakai cache sesi bawaan rustls di memori (256 entri), tanpa tiket *stateless*.
 - Sertifikat dipilih dari SNI: host persis lebih dulu, lalu wildcard satu label di atasnya. Tanpa SNI, SNI yang bukan hostname, atau tanpa sertifikat: handshake dihentikan dengan alert TLS. Tidak ada sertifikat default, supaya orang yang memindai IP tidak mengetahui domain di server itu.
 - Handshake harus selesai dalam 10 detik. Koneksinya memakai slot yang sama dengan koneksi lain (1.024 total, 256 per IP) sejak diterima.
 - Sertifikat yang kedaluwarsa tetap disajikan, karena browser memberi pesan yang lebih jelas daripada handshake yang gagal. Redirect ke HTTPS berhenti untuk domain itu.
@@ -134,16 +134,16 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
   - HSTS bertahan 1 tahun di browser pengunjung. Domain yang pindah dari Rakitra ke server tanpa HTTPS tidak bisa dibuka pengunjung lama. App bisa mematikannya lebih dulu dengan `max-age=0`.
   - 308 disimpan browser, jadi pengunjung lama bisa tetap diarahkan setelah `redirect_to` dicabut.
   - Client tanpa SNI dan pemeriksa yang membuka `https://<IP>` selalu gagal.
-  - rustls menandai provider `ring` *deprecated* sejak 0.23.48 karena `ring` tidak punya pertukaran kunci pasca-kuantum. Lalu lintas yang direkam hari ini bisa dibuka kalau komputer kuantum yang cukup besar kelak ada. Pilihan backend ditinjau lagi sebelum rilis pertama, dengan `aws-lc-rs` sebagai pembandingnya. Di proxy, provider hanya dipilih di satu fungsi.
+  - `aws-lc-rs` membawa kode C dan assembly (AWS-LC), jadi build proxy kini butuh compiler C, dan build musl butuh `musl-gcc` seperti `rakitrad`. Jaminan memory safety Rust tidak mencakup kode itu. `ring` juga berisi C dan assembly, jadi ini tidak berbeda di antara keduanya.
 - **Dokumen**: [03-proxy](../03-proxy.md), [02-runtime](../02-runtime.md#anggaran-resource), [08-data](../08-data.md), [coding-standards](../dev/coding-standards.md), dan [roadmap 5.3](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01) diperbarui bersama langkah yang mengubahnya.
 - **Test dan CI**:
   - Sertifikat: PEM rusak, key yang tidak cocok, host yang tidak tercakup, rantai terlalu panjang, kedaluwarsa, symlink, file rusak saat start, dan penulisan yang gagal. Target fuzz untuk pesan sertifikat.
   - TLS dengan client rustls sungguhan: SNI persis, wildcard, tidak dikenal, dan kosong; handshake yang diam; 421; penggantian sertifikat tanpa memutus koneksi.
   - HTTP/2: semua batas per stream, rapid reset, dan h2spec. `testssl.sh` dijalankan sekali secara lokal dan hasilnya dicatat, bukan gate.
-  - `just budget` mengukur RSS dengan beban TLS dan HTTP/2, dan ukuran binary ≤ 4 MiB.
+  - `just budget` mengukur RSS dengan beban TLS dan HTTP/2, dan ukuran binary ≤ 6 MiB.
 
 ## Alternatif yang ditolak
 
-- **`aws-lc-rs`**: default rustls dan tanpa duplikasi dependensi, tetapi binary-nya 5.360 KiB dan build-nya butuh toolchain C yang lebih lengkap.
+- **`ring`**: binary-nya sekitar 2 MiB lebih kecil, dan semula dipilih karena itu. rustls menandai provider-nya *deprecated* sejak 0.23.48, dan `ring` tidak punya pertukaran kunci pasca-kuantum, sehingga lalu lintas yang direkam hari ini bisa dibuka kalau komputer kuantum yang cukup besar kelak ada. `ring` juga menarik `getrandom` 0.2 di samping 0.4.
 - **Sertifikat *self-signed* default** untuk SNI yang tidak dikenal: handshake berhasil, tetapi browser tetap menolaknya dan pemindai mendapat jawaban.
 - **Redirect HTTPS untuk semua domain sejak awal**: domain yang sertifikatnya belum terbit menjadi tidak bisa dibuka.
