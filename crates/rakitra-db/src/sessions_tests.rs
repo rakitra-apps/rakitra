@@ -2,10 +2,11 @@
 //! per user, revoking, and the sign-in and re-authentication that open and
 //! elevate them.
 
-use rakitra_auth::SessionToken;
+use rakitra_auth::{PasswordHash, SessionToken};
 use rakitra_core::{SessionId, UserId};
 use rusqlite::params;
 
+use crate::accounts_tests::hash;
 use crate::{
     Actor, Database, DbError, Keep, MAX_SESSIONS_PER_USER, NewSession, Reauthentication, Role,
     Session, SessionTime, SignInProof, TOUCH_EVERY_MS, User, UserAgent,
@@ -34,8 +35,7 @@ async fn fixture() -> Fixture {
 }
 
 async fn add_user(db: &Database, name: &str) -> User {
-    let hash = crate::accounts_tests::hash();
-    db.create_user(&owner(), &name.parse().unwrap(), Role::Owner, &hash)
+    db.create_user(&owner(), &name.parse().unwrap(), Role::Owner, &hash())
         .await
         .unwrap()
 }
@@ -81,7 +81,7 @@ fn kept(session: &Session, now: i64) -> Keep {
 async fn open(db: &Database, user: &User, start: i64) -> (SessionToken, Session) {
     let (token, new) = new_at(start);
     let session = db
-        .sign_in_with(&actor(), user.id, SignInProof::Password, new)
+        .sign_in_with(&actor(), user.id, &hash(), SignInProof::Password, new)
         .await
         .unwrap()
         .unwrap();
@@ -157,7 +157,9 @@ async fn a_session_with_times_that_do_not_fit_opens_nothing_and_takes_no_proof()
         let (_, mut new) = new_at(START);
         new.expires_at_unix_ms = expires;
         new.sudo_until_unix_ms = sudo;
-        let refused = f.db.sign_in_with(&actor(), f.user.id, code, new).await;
+        let refused =
+            f.db.sign_in_with(&actor(), f.user.id, &hash(), code, new)
+                .await;
         assert!(
             matches!(
                 refused,
@@ -185,10 +187,12 @@ async fn a_failed_proof_opens_no_session() {
     };
 
     let (_, new) = new_at(START);
-    let none = f.db.sign_in_with(&actor(), f.user.id, wrong, new).await;
+    let none =
+        f.db.sign_in_with(&actor(), f.user.id, &hash(), wrong, new)
+            .await;
     let (_, new) = new_at(START);
     let gone =
-        f.db.sign_in_with(&actor(), ghost, SignInProof::Password, new)
+        f.db.sign_in_with(&actor(), ghost, &hash(), SignInProof::Password, new)
             .await;
 
     assert_eq!((none.unwrap(), gone.unwrap()), (None, None));
@@ -323,7 +327,7 @@ async fn signing_in_past_the_cap_drops_ended_sessions_before_good_ones() {
     let (ended, mut short) = new_at(START + 16);
     short.expires_at_unix_ms = START + 17;
     short.sudo_until_unix_ms = None;
-    f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, short)
+    f.db.sign_in_with(&actor(), f.user.id, &hash(), SignInProof::Password, short)
         .await
         .unwrap()
         .unwrap();
@@ -493,7 +497,7 @@ async fn purging_deletes_only_sessions_no_longer_good() {
     open(&f.db, &f.user, START).await;
     let (_, mut long) = new_at(START);
     long.expires_at_unix_ms = START + IDLE + 1;
-    f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, long)
+    f.db.sign_in_with(&actor(), f.user.id, &hash(), SignInProof::Password, long)
         .await
         .unwrap();
     // Another user's, so signing in does not clear the first two.
@@ -573,6 +577,7 @@ async fn raise_as(
     let raised = db
         .reauth_with(
             &actor(),
+            &hash(),
             proof,
             Reauthentication {
                 user,
@@ -592,7 +597,7 @@ async fn reauth_rotates_the_session_and_opens_its_sudo_window() {
     let (old, mut new) = new_at(START);
     new.sudo_until_unix_ms = None;
     let session =
-        f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, new)
+        f.db.sign_in_with(&actor(), f.user.id, &hash(), SignInProof::Password, new)
             .await
             .unwrap()
             .unwrap();
@@ -754,6 +759,28 @@ async fn a_reauth_is_audited_on_the_database_clock_with_its_recovery_code() {
     assert_eq!(last[0].0, "user.reauth");
     assert_eq!(last[1].0, "user.recovery.use");
     assert!(last.iter().all(|(_, at)| *at >= START), "{last:?}");
+}
+
+#[tokio::test]
+async fn a_password_set_again_meanwhile_fails_a_reauth_and_keeps_the_session() {
+    let f = fixture().await;
+    let (token, session) = open(&f.db, &f.user, START).await;
+    let keep = Some(kept(&session, START + 1));
+    f.db.set_password(&owner(), f.user.id, &PasswordHash::dummy(), keep)
+        .await
+        .unwrap();
+    let before = actions(&f.db).await.len();
+
+    let now = START + 2;
+    let raised = raise(&f, session.id, SignInProof::Password, now, now + HOUR).await;
+
+    assert!(raised.unwrap().is_none());
+    assert_eq!(actions(&f.db).await.len(), before);
+    let found = find(&f.db, &token, now).await.unwrap();
+    assert_eq!(
+        (found.id, found.sudo_until_unix_ms),
+        (session.id, session.sudo_until_unix_ms)
+    );
 }
 
 #[tokio::test]
@@ -973,7 +1000,7 @@ async fn reauth_with_a_clock_gone_back_before_the_session_is_refused() {
     let (old, mut new) = new_at(START);
     new.sudo_until_unix_ms = None;
     let session =
-        f.db.sign_in_with(&actor(), f.user.id, SignInProof::Password, new)
+        f.db.sign_in_with(&actor(), f.user.id, &hash(), SignInProof::Password, new)
             .await
             .unwrap()
             .unwrap();

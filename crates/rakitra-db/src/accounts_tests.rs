@@ -93,7 +93,7 @@ async fn held(
     id: UserId,
     proof: crate::SignInProof,
 ) -> Result<bool, DbError> {
-    db.sign_in_with(actor, id, proof, fresh())
+    db.sign_in_with(actor, id, &hash(), proof, fresh())
         .await
         .map(|session| session.is_some())
 }
@@ -402,6 +402,66 @@ async fn a_password_alone_stops_signing_in_once_totp_is_turned_on() {
     let after = held(&f.db, &actor, f.user.id, SignInProof::Password).await;
 
     assert_eq!((before.unwrap(), after.unwrap()), (true, false));
+}
+
+#[tokio::test]
+async fn a_password_set_again_meanwhile_fails_the_sign_in_whatever_the_proof() {
+    use crate::SignInProof;
+    let f = fixture().await;
+    let keys = ring(&[1]);
+    let actor = Actor::new("ops", "socket").unwrap();
+    let (_, hashes) = recovery();
+    // The hash each sign-in was checked against, then replaced.
+    let new = PasswordHash::dummy();
+    let sign_in = async |password: &PasswordHash, proof| {
+        f.db.sign_in_with(&actor, f.user.id, password, proof, fresh())
+            .await
+            .unwrap()
+            .is_some()
+    };
+    f.db.set_password(&owner(), f.user.id, &new, None)
+        .await
+        .unwrap();
+    let old_alone = sign_in(&hash(), SignInProof::Password).await;
+    let new_alone = sign_in(&new, SignInProof::Password).await;
+    f.db.set_totp(&owner(), &keys, f.user.id, &secret(), None, None)
+        .await
+        .unwrap();
+    f.db.set_recovery_codes(&owner(), f.user.id, &hashes, None)
+        .await
+        .unwrap();
+    let totp = f.db.totp(&keys, f.user.id).await.unwrap().unwrap();
+    let step = SignInProof::TotpStep {
+        serial: totp.serial(),
+        step: 9,
+    };
+    let code = SignInProof::Recovery {
+        slot: 4,
+        hash: *hashes[4].as_bytes(),
+    };
+    let before = events(&f.db).await.len();
+
+    let old = [sign_in(&hash(), step).await, sign_in(&hash(), code).await];
+    let written = events(&f.db).await.len() - before;
+    // Neither was taken by the sign-in that failed.
+    let current = [sign_in(&new, step).await, sign_in(&new, code).await];
+
+    assert_eq!((old_alone, new_alone), (false, true));
+    assert_eq!((old, written, current), ([false; 2], 0, [true; 2]));
+}
+
+#[tokio::test]
+async fn a_password_gone_meanwhile_fails_the_sign_in() {
+    let f = fixture().await;
+    tamper(
+        &f.db,
+        "DELETE FROM credentials WHERE kind = 'password'".into(),
+    )
+    .await;
+
+    let gone = held(&f.db, &owner(), f.user.id, crate::SignInProof::Password).await;
+
+    assert!(!gone.unwrap());
 }
 
 // --- TOTP -------------------------------------------------------------------
@@ -1049,7 +1109,8 @@ async fn a_second_factor_reset_removes_both_and_every_session() {
     let mut new = fresh();
     new.sudo_until_unix_ms = Some(new.at_unix_ms + 600_000);
     let now = new.at_unix_ms + 1;
-    let session = f.db.sign_in_with(&actor, f.user.id, proof, new);
+    let password = hash();
+    let session = f.db.sign_in_with(&actor, f.user.id, &password, proof, new);
     let keep = Some(crate::Keep {
         session: session.await.unwrap().unwrap().id,
         clock: std::sync::Arc::new(move || now),
