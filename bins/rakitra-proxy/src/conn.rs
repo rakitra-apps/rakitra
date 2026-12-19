@@ -17,11 +17,14 @@ use std::future::Future;
 use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use hyper::Request;
+use hyper::body::{Body as _, Incoming};
+use hyper::header::{CONNECTION, HeaderValue};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -198,6 +201,7 @@ impl Clock {
         Working(Arc::new(Guard {
             clock: self.clone(),
             number,
+            body_ended: AtomicBool::new(false),
         }))
     }
 }
@@ -227,6 +231,15 @@ impl Working {
             *phase = Phase::Busy;
             changed
         });
+    }
+
+    /// The request has no body, or it was read to its end.
+    pub(crate) fn body_ended(&self) {
+        self.0.body_ended.store(true, Ordering::Relaxed);
+    }
+
+    fn has_body_ended(&self) -> bool {
+        self.0.body_ended.load(Ordering::Relaxed)
     }
 
     /// The request switched to WebSocket: `tunnel` starts now and carries
@@ -262,6 +275,8 @@ impl Working {
 struct Guard {
     clock: Clock,
     number: u64,
+    /// The request's body, if it has one, was read to its end.
+    body_ended: AtomicBool,
 }
 
 impl Drop for Guard {
@@ -350,10 +365,23 @@ pub(crate) async fn connection<S>(
     let mut phases = clock.phase.subscribe();
     let service = {
         let clock = clock.clone();
-        service_fn(move |request| {
+        service_fn(move |request: Request<Incoming>| {
             let working = clock.working();
             let forwarder = Arc::clone(&forwarder);
-            async move { Ok::<_, Infallible>(forwarder.handle(request, peer, working).await) }
+            async move {
+                if request.body().is_end_stream() {
+                    working.body_ended();
+                }
+                let mut response = forwarder.handle(request, peer, working.clone()).await;
+                // No request may follow an answer that overtook its
+                // request's body: hyper (1.13.1 too) can put its own 400
+                // for it before the rest of that answer.
+                if !working.has_body_ended() {
+                    let close = HeaderValue::from_static("close");
+                    response.headers_mut().insert(CONNECTION, close);
+                }
+                Ok::<_, Infallible>(response)
+            }
         })
     };
     let served = http1::Builder::new()

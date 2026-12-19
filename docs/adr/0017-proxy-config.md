@@ -228,8 +228,20 @@ Pilihan saat implementasi:
 - Body yang terlalu lambat dijawab 408. Jawaban 400, 408, dan 413 menutup koneksi, karena sisa body mungkin masih dikirim.
 - Keterbatasan: pengunjung yang masih mengirim body besar saat koneksi ditutup bisa melihat koneksi terputus (RST) alih-alih halaman 413. Membaca sisanya sampai habis berarti menerima trafik yang justru ditolak.
 - Laju upload tidak ditegakkan selama jawaban app mengalir, dari header sampai akhir body-nya, supaya stream dua arah boleh berjeda. Selama itu pengunjung paling lama diam 1 jam, sama seperti WebSocket. Setelah jawaban selesai, sisa body kembali terkena laju minimum. Batas 1 GiB tetap berlaku; kalau terlewati setelah app menjawab, jawabannya terputus karena statusnya tidak bisa diubah lagi.
-- Keterbatasan, sudah ada sejak 5.1: pengunjung yang membaca jawaban sangat lambat (satu tulisan kecil setiap kurang dari 60 detik) tetap memegang koneksinya. Head request berikutnya juga hanya terkena batas 60 detik itu, bukan 10 detik, selama app yang menjawab lebih awal belum membaca sisa body sebelumnya. Yang membatasi keduanya adalah jatah 256 koneksi per IP.
+- Keterbatasan, sudah ada sejak 5.1: pengunjung yang membaca jawaban sangat lambat (satu tulisan kecil setiap kurang dari 60 detik) tetap memegang koneksinya. Head request berikutnya juga hanya terkena batas 60 detik itu, bukan 10 detik, selama app yang menjawab lebih awal belum membaca sisa body sebelumnya. Yang membatasi keduanya adalah jatah 256 koneksi per IP. (Bagian head sudah ditutup di 5.2c.)
 - Koneksi di atas jatah IP ditutup tanpa jawaban, bukan dibiarkan menunggu, karena backlog dipakai bersama semua pengunjung. Peringatannya paling sering sekali per menit per alamat listen, dan tidak menyebut IP-nya.
 - Keterbatasan: pengunjung di belakang satu NAT berbagi satu jatah. Load balancer di depan server juga terhitung satu IP.
 
 Perbaikan yang menyertai, dari review 5.2a: body request yang dilepas setelah request berikutnya dimulai tidak lagi membuat koneksi dianggap idle selagi request itu dilayani.
+
+## Amandemen 5.2c
+
+Bukti untuk 5.2a dan 5.2b, ditulis sebagai byte mentah dan bukan lewat client HTTP:
+
+- App palsu membaca request dengan parser sendiri yang ketat dan tidak memakai hyper. Request yang diselundupkan dikenali karena tidak membawa `X-Forwarded-*` dan `X-Real-IP` dari proxy.
+- Kumpulan test berisi variasi `Transfer-Encoding` dan `Content-Length`, potongan `chunked` yang rusak, baris request yang janggal, dan request yang disembunyikan di dalam body. Setiap input dikirim utuh dan byte demi byte.
+- Target fuzz `proxy_request` memakai harness yang sama. CI menjalankannya, bersama `proxy_routes`, bila PR menyentuh kode yang diuji.
+
+Yang ditemukan fuzzing: bila app menjawab sebelum membaca seluruh body, lalu request berikutnya di koneksi itu cacat, hyper menulis jawaban 400 miliknya sebelum sisa body jawaban sebelumnya. Pengunjung menerima jawaban yang rusak. Ini hanya terjadi di koneksi pengunjung itu sendiri. Penyebabnya dua antrean tulis di hyper (head dan body terpisah), dan hyper 1.13.1 belum memperbaikinya. Karena itu jawaban yang mendahului akhir body request-nya kini membawa `Connection: close`. Sisa body tetap diteruskan ke app dan jawaban tetap dikirim utuh, lalu koneksi ditutup, sehingga tidak ada request yang menyusul di belakangnya. Keterbatasan soal head request berikutnya di amandemen 5.2b ikut tertutup.
+
+Alternatif yang ditolak: satu buffer tulis di hyper (`writev(false)`). Urutannya juga benar, tetapi buffer itu bisa tetap memegang puluhan KiB per koneksi idle setelah jawaban besar, dan itu tidak muat di anggaran RAM 15 MB.

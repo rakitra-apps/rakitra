@@ -135,7 +135,7 @@ pub(crate) struct Outgoing {
     pace: Pace,
     /// How long the visitor may be silent while the app answers.
     silence: Duration,
-    _working: Working,
+    working: Working,
 }
 
 impl Outgoing {
@@ -151,9 +151,14 @@ impl Outgoing {
             room: limits.body,
             pace: Pace::new(limits.upload),
             silence: limits.tunnel,
-            _working: working,
+            working,
         };
         (outgoing, upload)
+    }
+
+    fn end(&self) {
+        self.upload.end();
+        self.working.body_ended();
     }
 
     /// The next frame, held to the size limit and the pace.
@@ -198,10 +203,12 @@ impl Body for Outgoing {
         let frame = self.poll_within(cx);
         match &frame {
             Poll::Ready(Some(Err(cut))) => self.upload.cut(*cut),
-            // hyper stops polling once the body says it has ended, so the end
-            // is noticed there as well as at `None`.
-            Poll::Ready(None) => self.upload.end(),
-            Poll::Ready(Some(Ok(_))) if self.body.is_end_stream() => self.upload.end(),
+            // hyper stops polling after trailers, or once the body says it
+            // has ended, so the end is noticed there as well as at `None`.
+            Poll::Ready(None) => self.end(),
+            Poll::Ready(Some(Ok(frame))) if frame.is_trailers() || self.body.is_end_stream() => {
+                self.end();
+            }
             Poll::Ready(Some(Ok(_))) | Poll::Pending => {}
         }
         frame
