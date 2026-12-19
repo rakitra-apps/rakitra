@@ -185,15 +185,27 @@ jobs:
         include:
           - { target: ipc_envelope, paths: crates/rakitra-ipc }
           - { target: ipc_frame, paths: crates/rakitra-ipc }
-          - { target: helper_request, paths: crates/rakitra-ipc }
+          - { target: helper_request, paths: "crates/rakitra-ipc crates/rakitra-core" }
+          - { target: helper_build, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
+          - { target: helper_fetch, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
+          - { target: helper_logs, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
+          - { target: helper_unit, paths: "bins/rakitra-helper crates/rakitra-ipc crates/rakitra-core" }
           - { target: core_id, paths: crates/rakitra-core }
           - { target: core_domain, paths: crates/rakitra-core }
           - { target: db_setting_key, paths: crates/rakitra-db }
           - { target: db_audit_event, paths: crates/rakitra-db }
           - { target: api_answer, paths: crates/rakitra-api }
           - { target: api_request, paths: "bins/rakitrad crates/rakitra-api crates/rakitra-db" }
+          - { target: api_log_request, paths: "bins/rakitrad crates/rakitra-api crates/rakitra-ipc crates/rakitra-core" }
+          - { target: webhook_delivery, paths: "bins/rakitrad crates/rakitra-core" }
           - { target: crypto_env, paths: "crates/rakitra-crypto crates/rakitra-core" }
           - { target: auth_input, paths: "crates/rakitra-auth crates/rakitra-core" }
+          - { target: build_archive, paths: "crates/rakitra-build crates/rakitra-core" }
+          - { target: build_config, paths: "crates/rakitra-build crates/rakitra-core" }
+          - { target: cli_config, paths: "bins/rakitra crates/rakitra-client" }
+          - { target: cli_remote, paths: bins/rakitra }
+          - { target: cli_request_framing, paths: bins/rakitra }
+          - { target: client_sse, paths: crates/rakitra-client }
           - { target: proxy_request, paths: "bins/rakitra-proxy crates/rakitra-ipc crates/rakitra-core" }
           - { target: proxy_routes, paths: "crates/rakitra-ipc crates/rakitra-core" }
     steps:
