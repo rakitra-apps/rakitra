@@ -233,3 +233,13 @@ Pilihan saat implementasi:
 - Keterbatasan: pengunjung di belakang satu NAT berbagi satu jatah. Load balancer di depan server juga terhitung satu IP.
 
 Perbaikan yang menyertai, dari review 5.2a: body request yang dilepas setelah request berikutnya dimulai tidak lagi membuat koneksi dianggap idle selagi request itu dilayani.
+
+## Amandemen 5.2c
+
+Bukti untuk 5.2a dan 5.2b, ditulis sebagai byte mentah dan bukan lewat client HTTP:
+
+- App palsu membaca request dengan parser sendiri yang ketat dan tidak memakai hyper. Request yang diselundupkan dikenali karena tidak membawa `X-Forwarded-*` dan `X-Real-IP` dari proxy.
+- Kumpulan test berisi variasi `Transfer-Encoding` dan `Content-Length`, potongan `chunked` yang rusak, baris request yang janggal, dan request yang disembunyikan di dalam body. Setiap input dikirim utuh dan byte demi byte.
+- Target fuzz `proxy_request` memakai harness yang sama. CI menjalankannya, bersama `proxy_routes`, bila PR menyentuh kode yang diuji.
+
+Yang ditemukan fuzzing: bila app menjawab sebelum membaca seluruh body, lalu request berikutnya di koneksi itu cacat, hyper menulis jawaban 400 miliknya sebelum sisa body jawaban sebelumnya. Pengunjung menerima jawaban yang rusak. Ini hanya terjadi di koneksi pengunjung itu sendiri. Penyebabnya dua antrean tulis di hyper (head dan body terpisah), dan hyper 1.13.1 belum memperbaikinya. Proxy kini memakai satu buffer (`writev(false)`), dengan harga satu penyalinan body di memori. Opsi ini baru boleh dilepas bila test regresinya lulus tanpanya.
