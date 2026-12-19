@@ -1072,10 +1072,10 @@ mod tests {
         (watched, theirs, working)
     }
 
-    /// Writes until the visitor takes no more.
+    /// Writes until the visitor takes no more, which is soon.
     async fn fill(watched: &mut Watched<DuplexStream>) {
         let full = tokio::time::timeout(Duration::ZERO, async {
-            loop {
+            for _ in 0..64 {
                 watched.write_all(&[0; 1024]).await.unwrap();
             }
         });

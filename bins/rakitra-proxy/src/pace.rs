@@ -119,26 +119,25 @@ impl Pace {
     /// When the time is up, every task that is ready runs once more before
     /// this says so, so an answer that has just come in is not overlooked.
     pub(crate) fn poll_late(&mut self, cx: &mut Context<'_>, pause: Option<Duration>) -> Poll<()> {
-        loop {
-            let silent = *self.silent.get_or_insert_with(Instant::now);
-            let began = self.allowance.wait();
-            let due = self.allowance.due().unwrap_or(silent);
-            let alarm = self.alarm.get_or_insert_with(|| Box::pin(sleep_until(due)));
-            if began {
-                alarm.as_mut().reset(due);
-            }
-            ready!(alarm.as_mut().poll(cx));
-            if !self.warned {
-                self.warned = true;
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            if pause.is_none_or(|pause| silent.elapsed() >= pause) {
-                return Poll::Ready(());
-            }
+        let silent = *self.silent.get_or_insert_with(Instant::now);
+        let began = self.allowance.wait();
+        let due = self.allowance.due().unwrap_or(silent);
+        let alarm = self.alarm.get_or_insert_with(|| Box::pin(sleep_until(due)));
+        if began {
+            alarm.as_mut().reset(due);
+        }
+        ready!(alarm.as_mut().poll(cx));
+        if !self.warned {
+            self.warned = true;
+        } else if pause.is_none_or(|pause| silent.elapsed() >= pause) {
+            return Poll::Ready(());
+        } else {
+            // The next poll starts the time again.
             self.allowance.restart();
             self.warned = false;
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
 
@@ -151,9 +150,21 @@ mod tests {
 
     const TIME: Duration = Duration::from_secs(30);
 
+    /// Waits until the visitor is too slow, failing the test if that takes
+    /// polls without end: those would keep paused time from passing.
+    async fn late(pace: &mut Pace, pause: Option<Duration>) {
+        let mut polls = 0;
+        poll_fn(|cx| {
+            polls = u32::strict_add(polls, 1);
+            assert!(polls < 1000, "polled without end");
+            pace.poll_late(cx, pause)
+        })
+        .await;
+    }
+
     /// Waits for the next bytes, `lasting` long; whether that was too long.
     async fn late_after(pace: &mut Pace, lasting: Duration) -> bool {
-        tokio::time::timeout(lasting, poll_fn(|cx| pace.poll_late(cx, None)))
+        tokio::time::timeout(lasting, late(pace, None))
             .await
             .is_ok()
     }
@@ -163,7 +174,7 @@ mod tests {
         let mut pace = Pace::new(TIME);
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), TIME);
     }
@@ -177,7 +188,7 @@ mod tests {
             pace.received(MIN_UPLOAD / 2 - 1);
         }
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), TIME);
     }
@@ -193,7 +204,7 @@ mod tests {
         }
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), TIME);
     }
@@ -208,7 +219,7 @@ mod tests {
         pace.received(1);
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), Duration::from_secs(10));
     }
@@ -218,22 +229,19 @@ mod tests {
         let pause = Some(Duration::from_secs(90));
         let mut pace = Pace::new(TIME);
         let start = Instant::now();
-        poll_fn(|cx| pace.poll_late(cx, pause)).await;
+        late(&mut pace, pause).await;
         assert_eq!(start.elapsed(), Duration::from_secs(90));
 
         // A byte ends the silence.
         let mut pace = Pace::new(TIME);
         assert!(
-            tokio::time::timeout(
-                Duration::from_secs(80),
-                poll_fn(|cx| pace.poll_late(cx, pause))
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(Duration::from_secs(80), late(&mut pace, pause))
+                .await
+                .is_err()
         );
         pace.received(1);
         let start = Instant::now();
-        poll_fn(|cx| pace.poll_late(cx, pause)).await;
+        late(&mut pace, pause).await;
         // Looked at when 10 s, 40 s, 70 s and 100 s have passed.
         assert_eq!(start.elapsed(), Duration::from_secs(100));
     }
@@ -242,7 +250,7 @@ mod tests {
     async fn after_a_pause_the_whole_minimum_has_to_come_in_the_whole_time() {
         let mut pace = Pace::new(TIME);
         pace.received(MIN_UPLOAD - 1);
-        let paused = poll_fn(|cx| pace.poll_late(cx, Some(Duration::MAX)));
+        let paused = late(&mut pace, Some(Duration::MAX));
         assert!(
             tokio::time::timeout(Duration::from_secs(31), paused)
                 .await
@@ -253,7 +261,7 @@ mod tests {
         pace.received(1);
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), Duration::from_secs(29));
     }

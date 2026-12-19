@@ -1377,7 +1377,7 @@ pub(crate) mod tests {
             .unwrap();
         let mut answer = Vec::new();
         while !answer.ends_with(b"\r\n\r\nab") {
-            assert!(stream.read_buf(&mut answer).await.unwrap() > 0);
+            assert!(soon(stream.read_buf(&mut answer)).await.unwrap() > 0);
         }
 
         // Several times the upload time passes without a byte either way.
