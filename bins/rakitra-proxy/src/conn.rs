@@ -208,12 +208,6 @@ impl Clock {
         self.phase.subscribe()
     }
 
-    /// Whether the visitor has had its time to take in an answer.
-    pub(crate) fn is_overdue(&self) -> bool {
-        let due = self.traffic().download.due();
-        due.is_some_and(|due| due <= Instant::now())
-    }
-
     /// A clock and `stream`, whose bytes it watches.
     pub(crate) fn watch<S>(stream: S, limits: Limits) -> (Watched<S>, Self) {
         let clock = Self::new(limits);

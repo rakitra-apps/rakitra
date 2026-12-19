@@ -376,12 +376,14 @@ pub(crate) async fn converse<S>(
                 if clock.deadline().is_none_or(|due| due > Instant::now()) {
                     continue;
                 }
-                if closing || clock.is_overdue() {
+                if closing {
                     debug!("closing an HTTP/2 connection that went quiet or took its answers in too slowly");
                     return;
                 }
                 // Nobody asked for anything: a goodbye lets the visitor
-                // send a request that crosses it on another connection.
+                // send a request that crosses it on another connection. A
+                // visitor who takes its answers in too slowly is still due,
+                // so the next turn closes its connection.
                 closing = true;
                 clock.resting(limits.header);
                 served.as_mut().graceful_shutdown();
