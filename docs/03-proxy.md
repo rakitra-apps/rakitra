@@ -74,6 +74,10 @@ Rancangan dan angkanya ada di [ADR 0018](adr/0018-proxy-tls.md#http2). Detail ya
 
 - HTTP/2 hanya ada di TLS. Request-nya melewati pemeriksaan, pemilihan route, dan penerusan yang sama dengan HTTP/1.1, dan app tetap menerima HTTP/1.1.
 - Setiap stream punya batas waktunya sendiri: 8 KiB body berikutnya dalam 30 detik, 16 KiB jawaban berikutnya dalam 60 detik, dan 60 detik tanpa satu byte pun. Seperti di HTTP/1.1, batas terakhir tidak berlaku selama proxy menunggu app. Stream yang melanggar diputus dengan `RST_STREAM`, dan request lain di koneksi yang sama berjalan terus.
+- Stream yang tertahan oleh stream lain di koneksinya mendapat waktunya lagi:
+  - Jawaban yang menunggu giliran di jaringan lambat, selama koneksinya mengambil sedikitnya 16 KiB jawaban dalam waktu itu. Giliran dianggap sudah lewat setelah pengunjung mengambil 32 KiB untuk setiap stream yang terbuka. Jawaban yang dijeda di samping unduhan cepat karena itu tetap diputus.
+  - Body yang tidak mendapat tempat karena empat body lain belum diambil app. Keempatnya memenuhi jendela terima koneksi (256 KiB).
+- `Expect: 100-continue` tidak dijawab dengan `100` di HTTP/2, karena hyper belum menyediakannya. Client seperti curl mengirim body-nya sendiri setelah menunggu sebentar.
 - Koneksi yang sama sekali tidak mengambil byte dari proxy ditutup seluruhnya, karena pesan apa pun, termasuk `RST_STREAM`, tidak bisa sampai lagi.
 - Koneksi tanpa request ditutup setelah 60 detik dengan `GOAWAY`. Request yang sudah dalam perjalanan saat itu masih dilayani. `PING` tidak memperpanjang waktunya.
 - Paling banyak 1.024 request dilayani bersamaan di seluruh proxy, dan 256 per alamat IP (untuk IPv6: satu jaringan /64), HTTP/1.1 dan HTTP/2 bersama. Kelebihannya dijawab 503, dan dicatat sebagai peringatan paling sering sekali per menit. Pengunjung di belakang satu NAT atau load balancer berbagi satu jatah.
