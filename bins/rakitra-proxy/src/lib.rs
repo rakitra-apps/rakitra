@@ -27,6 +27,7 @@ mod conn;
 mod control;
 mod forward;
 mod route;
+mod screen;
 mod socket;
 mod state;
 mod table;
