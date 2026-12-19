@@ -161,13 +161,9 @@ impl Outgoing {
         // While the app does not take what was sent so far, hyper does not
         // ask for more: pending here means the visitor sent nothing.
         let Poll::Ready(frame) = Pin::new(&mut self.body).poll_frame(cx) else {
-            loop {
-                let silent = ready!(self.pace.poll_late(cx));
-                if silent >= self.silence || !self.upload.answering.load(Ordering::Acquire) {
-                    return Poll::Ready(Some(Err(Cut::TooSlow)));
-                }
-                self.pace.again();
-            }
+            let answering = self.upload.answering.load(Ordering::Acquire);
+            ready!(self.pace.poll_late(cx, answering.then_some(self.silence)));
+            return Poll::Ready(Some(Err(Cut::TooSlow)));
         };
         Poll::Ready(match frame {
             Some(Ok(frame)) => {

@@ -1275,6 +1275,21 @@ pub(crate) mod tests {
         proxy.stop().await;
     }
 
+    #[tokio::test]
+    async fn by_default_a_body_may_have_one_gibibyte() {
+        let proxy = proxy(&[]).await;
+        // Told apart without sending it: there is no such host.
+        for (length, status) in [(1_073_741_824_u64, 404), (1_073_741_825, 413)] {
+            let request =
+                format!("POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: {length}\r\n\r\n");
+
+            let answer = proxy.ask(request.as_bytes()).await;
+
+            assert_eq!(answer.status, status, "{length}");
+        }
+        proxy.stop().await;
+    }
+
     /// A fake app that answers once it got `last`, and hands over what it
     /// got when its connection ends.
     async fn reading_app(last: &'static [u8]) -> App {
