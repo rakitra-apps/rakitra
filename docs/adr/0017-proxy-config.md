@@ -188,3 +188,24 @@ Keputusan owner (2026-12-19), setelah review menemukan bahwa user yang boleh men
 - Dengan host terpanjang (253 byte) dan wildcard di semua domain, table 2.000 route sekitar 752 KiB, jadi selalu muat dalam satu frame. Test di `rakitrad` memeriksa batas ini.
 - Batas ini dicek sekali, di transaksi yang menambah domain, satu-satunya jalur `INSERT` ke `domains`. Berbeda dengan batas env var ([ADR 0015](0015-env-file-and-app-logs.md#env-file)), tidak ada trigger migrasi: trigger tidak menolong database yang sudah diedit di luar Rakitra hingga melewati batas, dan untuk kasus itu `rakitrad` tetap mencatat kegagalan kirim sebagai peringatan sementara proxy memakai table terakhirnya. Kalau kelak ada jalur lain yang menambah domain (impor, restore per app), jalur itu wajib memakai cek yang sama atau menambahkan trigger.
 - Menghapus app tidak memicu pengiriman table, karena app yang masih punya domain tidak bisa dihapus.
+
+## Amandemen 5.2a
+
+Keputusan owner (2026-12-19). hyper sudah menetapkan satu pembingkaian (*framing*) per request: `Transfer-Encoding` menang atas `Content-Length` dan koneksinya ditutup setelah jawaban, `Content-Length` yang berbeda-beda ditolak, dan proxy menulis ulang seluruh head ke app. Karena itu proxy tidak punya parser head sendiri. Aturan di bawah menutup yang masih lolos dari hyper:
+
+- Head request dan head jawaban app paling besar tepat 32 KiB. Lewat dari itu: 431 untuk pengunjung, 502 untuk jawaban app.
+- `TRACE` dan `CONNECT` dijawab 501. `TRACE` memantulkan header ke pengirim, dan proxy ini bukan forward proxy. Dipakai 501 karena 405 mewajibkan header `Allow`, sedangkan method yang diterima app tidak diketahui proxy.
+- Dijawab 400:
+  - `Transfer-Encoding` selain tepat satu `chunked`. hyper menerima `gzip, chunked`, sedangkan proxy membuang header itu, sehingga app akan menerima body terkompresi tanpa penanda.
+  - `Authorization` atau `Content-Type` lebih dari satu, juga bila nilainya sama. `Host` ganda sudah ditolak sejak 5.1c.
+  - `Connection` yang menyebut `Host`, `Content-Length`, atau `Transfer-Encoding`.
+- Header request dengan garis bawah di namanya dibuang, seperti default nginx. CGI, WSGI, dan PHP menyamakan `X_Forwarded_For` dengan `X-Forwarded-For`, sehingga IP pengunjung bisa dipalsukan. App yang memang memakai nama header bergaris bawah harus menggantinya dengan tanda hubung.
+- Jawaban penolakan di atas, termasuk untuk `Host` yang tidak ada, ganda, atau berbeda dengan target absolut, menutup koneksinya, sehingga byte sesudah request yang ambigu tidak pernah dibaca sebagai request baru.
+- Pengecekan terjadi sebelum slot WebSocket diambil dan sebelum route dicari, sehingga jawabannya sama untuk semua host.
+
+Ditambahkan saat implementasi, dari temuan review:
+
+- Semua header `X-Forwarded-*` dari client dibuang, bukan hanya yang ditulis ulang proxy, sehingga `X-Forwarded-Port` atau `X-Forwarded-Prefix` juga tidak bisa dipalsukan.
+- Header `Proxy` dibuang, karena CGI meneruskannya sebagai variabel `HTTP_PROXY` (*httpoxy*).
+- Body `chunked` diteruskan untuk semua method. Sebelumnya hyper mengirim `GET` atau `HEAD` seperti itu ke app tanpa body.
+- Koneksi ke app tidak dipakai ulang setelah request ber-body dengan method selain `POST`, `PUT`, atau `PATCH`. App yang menjawab tanpa membaca body itu akan membaca sisanya sebagai request berikutnya di koneksi yang sama, yang bisa milik pengunjung lain.
