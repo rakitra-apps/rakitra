@@ -10,6 +10,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
+use tracing::error;
 use zeroize::Zeroizing;
 
 use crate::socket::{create_private, failed};
@@ -112,12 +113,19 @@ pub(crate) fn replace(dir: &Path, temp: &str, name: &str, bytes: &[u8]) -> Resul
             fs::rename(&temp, &target)
                 .with_context(|| format!("renaming {} to {}", temp.display(), target.display()))
         })
-        .inspect_err(|_| {
-            // It may hold a private key. The first failure is the one to
-            // report; a file that stays is removed by the next write.
-            drop(remove(&temp));
-        })?;
+        .inspect_err(|_| discard(&temp))?;
     sync_dir(dir)
+}
+
+/// Removes the unfinished file at `path`, if there is one: it may hold a
+/// private key. A failure is only logged, as the next write tries again.
+pub(crate) fn discard(path: &Path) {
+    if let Err(failure) = remove(path) {
+        error!(
+            error = format!("{failure:#}"),
+            "an unfinished file stays on disk; it may hold a private key"
+        );
+    }
 }
 
 /// Writes `bytes` to a new file at `path`, and syncs it.

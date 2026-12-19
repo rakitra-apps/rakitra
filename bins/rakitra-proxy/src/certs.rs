@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -83,7 +84,9 @@ pub(crate) enum Put {
 struct Known {
     /// The certificate each domain has on disk. The names visitors send are
     /// looked up here, so the map keeps the standard `SipHash` hasher.
-    ids: HashMap<DomainHost, CertificateId>,
+    /// `None` is for one the system failed to read: visitors still try it,
+    /// and the next list reports it missing, in case it stays unreadable.
+    ids: HashMap<DomainHost, Option<CertificateId>>,
     /// The certificates used last, the latest at the back.
     ready: VecDeque<Arc<Ready>>,
 }
@@ -123,12 +126,7 @@ impl Certificates {
             dir,
         };
         // Left over from a write that was cut short; it may hold a key.
-        if let Err(failure) = files::remove(&certificates.dir.join(TEMP_FILE)) {
-            error!(
-                error = format!("{failure:#}"),
-                "an unfinished certificate stays on disk"
-            );
-        }
+        files::discard(&certificates.dir.join(TEMP_FILE));
         for name in certificates.names()? {
             // Anything else is removed when the next list comes.
             let Ok(host) = name.parse::<DomainHost>() else {
@@ -136,7 +134,7 @@ impl Certificates {
             };
             match certificates.load(&host) {
                 Ok(Some(ready)) => {
-                    certificates.known().ids.insert(host, ready.id);
+                    certificates.known().ids.insert(host, Some(ready.id));
                 }
                 Ok(None) => {}
                 Err(failure) => error!(
@@ -192,49 +190,56 @@ impl Certificates {
         .flatten()
     }
 
-    /// Reads the certificate of `host` and keeps it ready. One that cannot
-    /// be used any more is forgotten: later visitors do not make the proxy
-    /// read and log it again, and the next list reports it missing, so
-    /// rakitrad sends it again.
+    /// Reads the certificate of `host` and keeps it ready.
     fn prepare(&self, host: &DomainHost) -> Result<Option<Arc<Ready>>> {
-        let Some(id) = self.known().ids.get(host).copied() else {
+        let Some(before) = self.known().ids.get(host).copied() else {
             return Ok(None);
         };
         let loaded = self
             .load(host)
             .and_then(|ready| ready.context("its file is gone"));
-        self.settle(host, id, loaded)
+        self.settle(host, before, loaded)
     }
 
-    /// Takes in what reading the certificate `id` of `host` gave. It may
-    /// have been replaced or dropped meanwhile: then what was read is good
-    /// for this visitor but not to be kept, and a failure says nothing about
-    /// the one in use now.
+    /// Takes in what reading the certificate of `host` gave, when `before`
+    /// was known of it. A failure is returned once, to be logged: one that
+    /// cannot be used is forgotten, so that rakitrad sends it again, and one
+    /// the system failed to read is tried again for the next visitor.
     fn settle(
         &self,
         host: &DomainHost,
-        id: CertificateId,
+        before: Option<CertificateId>,
         loaded: Result<Ready>,
     ) -> Result<Option<Arc<Ready>>> {
+        let loaded = loaded.map(Arc::new);
         let mut known = self.known();
-        let current = known.ids.get(host);
+        // Replaced or dropped meanwhile: good for this visitor, but not to
+        // be kept, and a failure says nothing about the one in use now.
+        if known.ids.get(host) != Some(&before) {
+            return Ok(loaded.ok());
+        }
         match loaded {
             Ok(ready) => {
-                let keep = current == Some(&ready.id);
-                let ready = Arc::new(ready);
-                if keep {
-                    known.ready.push_back(Arc::clone(&ready));
-                    if known.ready.len() > MAX_READY {
-                        known.ready.pop_front();
-                    }
+                known.ids.insert(host.clone(), Some(ready.id));
+                known.ready.push_back(Arc::clone(&ready));
+                if known.ready.len() > MAX_READY {
+                    known.ready.pop_front();
                 }
                 Ok(Some(ready))
             }
-            Err(failure) if current == Some(&id) => {
+            Err(failure)
+                if failure
+                    .chain()
+                    .any(<dyn std::error::Error>::is::<io::Error>) =>
+            {
+                known.ids.insert(host.clone(), None);
+                // Without an id it failed before, and that was logged.
+                before.map_or(Ok(None), |_| Err(failure))
+            }
+            Err(failure) => {
                 known.ids.remove(host);
                 Err(failure)
             }
-            Err(_) => Ok(None),
         }
     }
 
@@ -261,7 +266,7 @@ impl Certificates {
             return Put::Failed;
         }
         let mut known = self.known();
-        known.ids.insert(host.clone(), put.id);
+        known.ids.insert(host.clone(), Some(put.id));
         known.ready.retain(|ready| ready.host != *host);
         drop(known);
         info!(%host, id = %put.id, "certificate stored");
@@ -280,7 +285,7 @@ impl Certificates {
         let missing = list
             .as_slice()
             .iter()
-            .filter(|entry| known.ids.get(&entry.host) != Some(&entry.id))
+            .filter(|entry| known.ids.get(&entry.host) != Some(&Some(entry.id)))
             .map(|entry| entry.host.clone())
             .collect();
         drop(known);
@@ -903,15 +908,35 @@ pub(crate) mod tests {
         assert_eq!(f.certificates.put(&new), Put::Stored);
 
         // This visitor still gets the old one, the next the new one.
-        let ready = f.certificates.settle(&old.host, old.id, Ok(read));
+        let ready = f.certificates.settle(&old.host, Some(old.id), Ok(read));
         assert_eq!(ready.unwrap().unwrap().id, old.id);
         assert_eq!(found(&f.certificates, "example.com").await, Some(new.id));
 
         let failed = f
             .certificates
-            .settle(&old.host, old.id, Err(anyhow!("unreadable")));
+            .settle(&old.host, Some(old.id), Err(anyhow!("unreadable")));
         assert!(failed.unwrap().is_none());
         assert_eq!(f.certificates.keep(&list(&[&new])), NO_HOSTS);
+    }
+
+    #[tokio::test]
+    async fn one_the_system_failed_to_read_is_tried_again_and_reported_missing() {
+        let put = certificate("example.com");
+        let f = Fixture::with(&[&put]);
+        let fail = |before| {
+            // Too many open files.
+            let failure = Err(io::Error::from_raw_os_error(24)).context("reading the file");
+            f.certificates.settle(&put.host, before, failure)
+        };
+
+        // Said once, however often it fails.
+        assert!(fail(Some(put.id)).is_err());
+        assert!(fail(None).unwrap().is_none());
+
+        assert_eq!(f.certificates.keep(&list(&[&put])), hosts(&["example.com"]));
+        // Even without rakitrad, the next visitor is served.
+        assert_eq!(found(&f.certificates, "example.com").await, Some(put.id));
+        assert_eq!(f.certificates.keep(&list(&[&put])), NO_HOSTS);
     }
 
     #[test]
@@ -938,7 +963,7 @@ pub(crate) mod tests {
         let log = rakitra_testkit::log::capture();
         f.restarted();
         let text = log.text();
-        assert!(text.contains("an unfinished certificate stays"), "{text}");
+        assert!(text.contains("an unfinished file stays on disk"), "{text}");
     }
 
     #[tokio::test]
@@ -973,15 +998,19 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_certificate_replaced_while_it_was_read_is_not_kept_ready() {
+    async fn what_is_on_disk_counts_when_it_is_not_what_was_known() {
         let (old, new) = (certificate("example.com"), certificate("example.com"));
-        let f = Fixture::with(&[&old]);
-        // As if the new one came between the read and the keeping.
-        f.certificates.known().ids.insert(new.host.clone(), new.id);
+        let f = Fixture::with(&[&new]);
+        // As after a write that failed only at the very last step.
+        f.certificates
+            .known()
+            .ids
+            .insert(old.host.clone(), Some(old.id));
 
-        assert_eq!(found(&f.certificates, "example.com").await, Some(old.id));
+        assert_eq!(found(&f.certificates, "example.com").await, Some(new.id));
 
-        assert!(f.certificates.known().ready.is_empty());
+        assert_eq!(f.certificates.keep(&list(&[&new])), NO_HOSTS);
+        assert_eq!(f.certificates.keep(&list(&[&old])), hosts(&["example.com"]));
     }
 
     #[tokio::test]
