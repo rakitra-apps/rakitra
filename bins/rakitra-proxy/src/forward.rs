@@ -1325,6 +1325,62 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn once_the_app_answers_the_visitor_may_pause_its_body() {
+        // A two-way stream: the app answers at once, and goes on when the
+        // visitor does.
+        let app = serve_app(|mut stream, _requests| async move {
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_buf(&mut request).await.unwrap();
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab")
+                .await
+                .unwrap();
+            while !request.ends_with(b"1\r\nx\r\n") {
+                if stream.read_buf(&mut request).await.unwrap_or(0) == 0 {
+                    return;
+                }
+            }
+            stream.write_all(b"cd").await.unwrap();
+            // Open until the proxy is done with it.
+            let _ = stream.read_to_end(&mut request).await;
+        })
+        .await;
+        let limits = Limits {
+            upload: Duration::from_millis(50),
+            ..Limits::STANDARD
+        };
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let proxy = proxy_with(Some(table), limits).await;
+        let mut stream = TcpStream::connect(proxy.address).await.unwrap();
+        stream
+            .write_all(
+                b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\nab") {
+            assert!(stream.read_buf(&mut answer).await.unwrap() > 0);
+        }
+
+        // Several times the upload time passes without a byte either way.
+        let silent = tokio::time::timeout(Duration::from_millis(250), stream.read_u8()).await;
+        assert!(silent.is_err(), "{silent:?}");
+        stream.write_all(b"1\r\nx\r\n").await.unwrap();
+
+        let mut rest = [0; 2];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut rest))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&rest, b"cd");
+        drop(stream);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_body_sent_too_slowly_gets_408() {
         let log = rakitra_testkit::log::capture();
         let app = app(OK).await;

@@ -84,6 +84,9 @@ struct Upload {
     ended: AtomicBool,
     /// Why it stopped before that, if it did.
     cut: OnceLock<Cut>,
+    /// The app has answered: from then on the visitor may take its time,
+    /// as in a stream that goes both ways.
+    answered: AtomicBool,
     /// It will not be read any more: ended, failed, or dropped.
     over: AtomicBool,
     over_now: Notify,
@@ -155,6 +158,9 @@ impl Outgoing {
         // While the app does not take what was sent so far, hyper does not
         // ask for more: pending here means the visitor sent nothing.
         let Poll::Ready(frame) = Pin::new(&mut self.body).poll_frame(cx) else {
+            if self.upload.answered.load(Ordering::Acquire) {
+                return Poll::Pending;
+            }
             ready!(self.pace.poll_late(cx));
             return Poll::Ready(Some(Err(Cut::TooSlow)));
         };
@@ -301,6 +307,7 @@ impl Pool {
                 Err(Unsent::Failed(failure)) => return Err(failure),
             }
         };
+        upload.answered.store(true, Ordering::Release);
         Ok((
             answer,
             Lease {

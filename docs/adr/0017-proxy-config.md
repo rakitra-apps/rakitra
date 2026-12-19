@@ -227,7 +227,8 @@ Pilihan saat implementasi:
 - `Content-Length` di atas batas dijawab 413 sebelum route dicari, sehingga jawabannya sama untuk semua host dan app tidak dihubungi. Body `chunked` tidak punya panjang di awal, jadi app sudah menerima sebagian sebelum diputus. Potongan yang melewati batas tidak diteruskan, dan app melihat body yang tidak pernah selesai.
 - Body yang terlalu lambat dijawab 408. Jawaban 400, 408, dan 413 menutup koneksi, karena sisa body mungkin masih dikirim.
 - Keterbatasan: pengunjung yang masih mengirim body besar saat koneksi ditutup bisa melihat koneksi terputus (RST) alih-alih halaman 413. Membaca sisanya sampai habis berarti menerima trafik yang justru ditolak.
-- Kalau app sudah mulai menjawab saat body diputus, status jawabannya tidak bisa diubah lagi.
+- Laju upload hanya ditegakkan sampai app mengirim header jawaban. Setelah itu app yang menentukan berapa lama pertukaran berlangsung, dan stream dua arah boleh diam. Batas 1 GiB tetap berlaku; kalau terlewati setelah app menjawab, jawabannya terputus karena statusnya tidak bisa diubah lagi.
+- Keterbatasan, sudah ada sejak 5.1: pengunjung yang membaca jawaban sangat lambat (satu tulisan kecil setiap kurang dari 60 detik) tetap memegang koneksinya. Head request berikutnya juga hanya terkena batas 60 detik itu, bukan 10 detik, selama app yang menjawab lebih awal belum membaca sisa body sebelumnya. Yang membatasi keduanya adalah jatah 256 koneksi per IP.
 - Koneksi di atas jatah IP ditutup tanpa jawaban, bukan dibiarkan menunggu, karena backlog dipakai bersama semua pengunjung. Peringatannya paling sering sekali per menit per alamat listen, dan tidak menyebut IP-nya.
 - Keterbatasan: pengunjung di belakang satu NAT berbagi satu jatah. Load balancer di depan server juga terhitung satu IP.
 
