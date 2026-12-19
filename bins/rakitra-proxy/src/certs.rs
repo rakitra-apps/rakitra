@@ -122,6 +122,13 @@ impl Certificates {
             loading: Arc::new(Semaphore::new(1)),
             dir,
         };
+        // Left over from a write that was cut short; it may hold a key.
+        if let Err(failure) = files::remove(&certificates.dir.join(TEMP_FILE)) {
+            error!(
+                error = format!("{failure:#}"),
+                "an unfinished certificate stays on disk"
+            );
+        }
         for name in certificates.names()? {
             // Anything else is removed when the next list comes.
             let Ok(host) = name.parse::<DomainHost>() else {
@@ -185,21 +192,50 @@ impl Certificates {
         .flatten()
     }
 
-    /// Reads the certificate of `host` and keeps it ready.
+    /// Reads the certificate of `host` and keeps it ready. One that cannot
+    /// be used any more is forgotten: later visitors do not make the proxy
+    /// read and log it again, and the next list reports it missing, so
+    /// rakitrad sends it again.
     fn prepare(&self, host: &DomainHost) -> Result<Option<Arc<Ready>>> {
-        let Some(ready) = self.load(host)?.map(Arc::new) else {
+        let Some(id) = self.known().ids.get(host).copied() else {
             return Ok(None);
         };
+        let loaded = self
+            .load(host)
+            .and_then(|ready| ready.context("its file is gone"));
+        self.settle(host, id, loaded)
+    }
+
+    /// Takes in what reading the certificate `id` of `host` gave. It may
+    /// have been replaced or dropped meanwhile: then what was read is good
+    /// for this visitor but not to be kept, and a failure says nothing about
+    /// the one in use now.
+    fn settle(
+        &self,
+        host: &DomainHost,
+        id: CertificateId,
+        loaded: Result<Ready>,
+    ) -> Result<Option<Arc<Ready>>> {
         let mut known = self.known();
-        // Replaced or dropped meanwhile: good for this visitor, but not to
-        // be kept.
-        if known.ids.get(host) == Some(&ready.id) {
-            known.ready.push_back(Arc::clone(&ready));
-            if known.ready.len() > MAX_READY {
-                known.ready.pop_front();
+        let current = known.ids.get(host);
+        match loaded {
+            Ok(ready) => {
+                let keep = current == Some(&ready.id);
+                let ready = Arc::new(ready);
+                if keep {
+                    known.ready.push_back(Arc::clone(&ready));
+                    if known.ready.len() > MAX_READY {
+                        known.ready.pop_front();
+                    }
+                }
+                Ok(Some(ready))
             }
+            Err(failure) if current == Some(&id) => {
+                known.ids.remove(host);
+                Err(failure)
+            }
+            Err(_) => Ok(None),
         }
-        Ok(Some(ready))
     }
 
     /// Writes a certificate to disk and puts it in use. Connections made
@@ -832,19 +868,77 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_certificate_that_went_bad_on_disk_is_not_served() {
-        let put = certificate("example.com");
-        let f = Fixture::with(&[&put]);
-        fs::write(f.file("example.com"), "").unwrap();
+        let (empty, gone) = (certificate("empty.example"), certificate("gone.example"));
+        let good = certificate("good.example");
+        let f = Fixture::with(&[&empty, &gone, &good]);
+        fs::write(f.file("empty.example"), "").unwrap();
+        fs::remove_file(f.file("gone.example")).unwrap();
         let log = rakitra_testkit::log::capture();
 
-        assert_eq!(found(&f.certificates, "example.com").await, None);
-        assert!(
-            log.text().contains("a certificate cannot be used"),
-            "{}",
-            log.text()
+        // However many visitors ask, the log says it once.
+        for _ in 0..3 {
+            assert_eq!(found(&f.certificates, "empty.example").await, None);
+            assert_eq!(found(&f.certificates, "gone.example").await, None);
+        }
+
+        let text = log.text();
+        let said = text.matches("a certificate cannot be used").count();
+        assert_eq!(said, 2, "{text}");
+        assert!(text.contains("empty.example is not a valid"), "{text}");
+        assert!(text.contains("its file is gone"), "{text}");
+        // rakitrad is told, and sends them again.
+        assert_eq!(
+            f.certificates.keep(&list(&[&empty, &gone, &good])),
+            hosts(&["empty.example", "gone.example"])
         );
-        fs::remove_file(f.file("example.com")).unwrap();
-        assert_eq!(found(&f.certificates, "example.com").await, None);
+        assert_eq!(f.certificates.put(&gone), Put::Stored);
+        assert_eq!(found(&f.certificates, "gone.example").await, Some(gone.id));
+    }
+
+    #[tokio::test]
+    async fn one_replaced_while_it_was_read_is_not_kept_or_forgotten() {
+        let (old, new) = (certificate("example.com"), certificate("example.com"));
+        let f = Fixture::with(&[&old]);
+        let read = f.certificates.load(&old.host).unwrap().unwrap();
+        assert_eq!(f.certificates.put(&new), Put::Stored);
+
+        // This visitor still gets the old one, the next the new one.
+        let ready = f.certificates.settle(&old.host, old.id, Ok(read));
+        assert_eq!(ready.unwrap().unwrap().id, old.id);
+        assert_eq!(found(&f.certificates, "example.com").await, Some(new.id));
+
+        let failed = f
+            .certificates
+            .settle(&old.host, old.id, Err(anyhow!("unreadable")));
+        assert!(failed.unwrap().is_none());
+        assert_eq!(f.certificates.keep(&list(&[&new])), NO_HOSTS);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_key_behind() {
+        let f = Fixture::new();
+        // The rename is what fails: the new file is whole by then.
+        fs::create_dir(f.file("example.com")).unwrap();
+
+        assert_eq!(f.certificates.put(&certificate("example.com")), Put::Failed);
+
+        assert_eq!(f.files(), ["example.com"]);
+    }
+
+    #[test]
+    fn a_write_that_was_cut_short_is_cleared_at_the_start() {
+        let f = Fixture::new();
+        fs::write(f.file(TEMP_FILE), "half a certificate").unwrap();
+
+        f.restarted();
+
+        assert!(!f.file(TEMP_FILE).exists());
+        // One that cannot be removed does not stop the proxy.
+        fs::create_dir(f.file(TEMP_FILE)).unwrap();
+        let log = rakitra_testkit::log::capture();
+        f.restarted();
+        let text = log.text();
+        assert!(text.contains("an unfinished certificate stays"), "{text}");
     }
 
     #[tokio::test]

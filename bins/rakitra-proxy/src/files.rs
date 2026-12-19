@@ -101,25 +101,36 @@ pub(crate) fn read(path: &Path, owner: u32, limit: usize) -> Result<Option<Zeroi
 /// # Errors
 ///
 /// When any step fails. Unless only the last one did, the old file is still
-/// in place, whole.
+/// in place, whole, and what was written of the new one is removed.
 pub(crate) fn replace(dir: &Path, temp: &str, name: &str, bytes: &[u8]) -> Result<()> {
     let temp = dir.join(temp);
     // Left over from a write that was cut short.
     remove(&temp)?;
+    write_new(&temp, bytes)
+        .and_then(|()| {
+            let target = dir.join(name);
+            fs::rename(&temp, &target)
+                .with_context(|| format!("renaming {} to {}", temp.display(), target.display()))
+        })
+        .inspect_err(|_| {
+            // It may hold a private key. The first failure is the one to
+            // report; a file that stays is removed by the next write.
+            drop(remove(&temp));
+        })?;
+    sync_dir(dir)
+}
+
+/// Writes `bytes` to a new file at `path`, and syncs it.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(FILE_MODE)
-        .open(&temp)
-        .with_context(failed("creating", &temp))?;
+        .open(path)
+        .with_context(failed("creating", path))?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .with_context(failed("writing", &temp))?;
-    drop(file);
-    let target = dir.join(name);
-    fs::rename(&temp, &target)
-        .with_context(|| format!("renaming {} to {}", temp.display(), target.display()))?;
-    sync_dir(dir)
+        .with_context(failed("writing", path))
 }
 
 /// Removes the file at `path`, if there is one. Removing a link removes the
