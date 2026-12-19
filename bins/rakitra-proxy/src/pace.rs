@@ -1,6 +1,7 @@
-//! How fast a visitor must send a request body (ADR 0017, "Amandemen
-//! 5.2b"): each next [`MIN_UPLOAD`] bytes within the upload time. Only
-//! time spent waiting for the visitor counts, so an app that reads slowly
+//! How fast a visitor must send a request body and take in the answers
+//! (ADR 0017, "Amandemen 5.2b" and "Amandemen 5.2d"): each next
+//! [`MIN_UPLOAD`] or [`MIN_DOWNLOAD`] bytes within the upload or download
+//! time. Only time spent waiting for the visitor counts, so a slow app
 //! never makes a visitor look slow.
 
 use std::future::Future as _;
@@ -8,22 +9,82 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use tokio::time::{Instant, Sleep, sleep};
+use tokio::time::{Instant, Sleep, sleep_until};
 
 /// The bytes that must arrive within each upload time.
 pub(crate) const MIN_UPLOAD: u64 = 8 * 1024;
 
-/// Times the waits for a request body.
+/// The bytes that must be taken in within each download time: the pace of
+/// an upload, over twice the time. The kernel reports room in a large send
+/// buffer only once much of it has drained, so a visitor many times faster
+/// than this pace may seem to take nothing for more than half a minute.
+pub(crate) const MIN_DOWNLOAD: u64 = 16 * 1024;
+
+/// The time a visitor has for each next so many bytes.
 #[derive(Debug)]
-pub(crate) struct Pace {
-    /// How long the proxy waits for each [`MIN_UPLOAD`] bytes.
+pub(crate) struct Allowance {
+    /// How many bytes start the time again.
+    least: u64,
+    /// How long the proxy waits for them.
     time: Duration,
     /// What is left of that time.
     left: Duration,
-    /// The bytes that arrived meanwhile.
-    received: u64,
+    /// The bytes that passed meanwhile.
+    passed: u64,
     /// Since when the proxy waits, if it does.
     waiting: Option<Instant>,
+}
+
+impl Allowance {
+    pub(crate) const fn new(least: u64, time: Duration) -> Self {
+        Self {
+            least,
+            time,
+            left: time,
+            passed: 0,
+            waiting: None,
+        }
+    }
+
+    /// `bytes` passed: the wait is over.
+    pub(crate) fn passed(&mut self, bytes: u64) {
+        if let Some(since) = self.waiting.take() {
+            self.left = self.left.saturating_sub(since.elapsed());
+        }
+        self.passed = self.passed.saturating_add(bytes);
+        if self.passed >= self.least {
+            self.restart();
+        }
+    }
+
+    /// The proxy waits for the visitor; whether that began just now.
+    pub(crate) fn wait(&mut self) -> bool {
+        let begins = self.waiting.is_none();
+        if begins {
+            self.waiting = Some(Instant::now());
+        }
+        begins
+    }
+
+    /// When the time is up, if the proxy waits.
+    pub(crate) fn due(&self) -> Option<Instant> {
+        // A time too far off for the clock is up at once, as elsewhere.
+        self.waiting
+            .map(|since| since.checked_add(self.left).unwrap_or(since))
+    }
+
+    /// The whole time again, for the whole of the bytes.
+    fn restart(&mut self) {
+        self.left = self.time;
+        self.passed = 0;
+        self.waiting = None;
+    }
+}
+
+/// Times the waits for a request body.
+#[derive(Debug)]
+pub(crate) struct Pace {
+    allowance: Allowance,
     /// Since when nothing at all has arrived, over however
     /// many times.
     silent: Option<Instant>,
@@ -37,10 +98,7 @@ pub(crate) struct Pace {
 impl Pace {
     pub(crate) const fn new(time: Duration) -> Self {
         Self {
-            time,
-            left: time,
-            received: 0,
-            waiting: None,
+            allowance: Allowance::new(MIN_UPLOAD, time),
             silent: None,
             warned: false,
             alarm: None,
@@ -49,16 +107,9 @@ impl Pace {
 
     /// `bytes` arrived: the wait is over.
     pub(crate) fn received(&mut self, bytes: u64) {
-        if let Some(since) = self.waiting.take() {
-            self.left = self.left.saturating_sub(since.elapsed());
-        }
+        self.allowance.passed(bytes);
         self.silent = None;
         self.warned = false;
-        self.received = self.received.saturating_add(bytes);
-        if self.received >= MIN_UPLOAD {
-            self.received = 0;
-            self.left = self.time;
-        }
     }
 
     /// Nothing has arrived: ready once the visitor is too slow. With
@@ -68,30 +119,25 @@ impl Pace {
     /// When the time is up, every task that is ready runs once more before
     /// this says so, so an answer that has just come in is not overlooked.
     pub(crate) fn poll_late(&mut self, cx: &mut Context<'_>, pause: Option<Duration>) -> Poll<()> {
-        loop {
-            let now = Instant::now();
-            let silent = *self.silent.get_or_insert(now);
-            let left = self.left;
-            let alarm = self.alarm.get_or_insert_with(|| Box::pin(sleep(left)));
-            if self.waiting.is_none() {
-                self.waiting = Some(now);
-                // A time too far off for the clock is up now, as elsewhere.
-                alarm.as_mut().reset(now.checked_add(left).unwrap_or(now));
-            }
-            ready!(alarm.as_mut().poll(cx));
-            if !self.warned {
-                self.warned = true;
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            if pause.is_none_or(|pause| silent.elapsed() >= pause) {
-                return Poll::Ready(());
-            }
-            self.left = self.time;
-            self.received = 0;
-            self.waiting = None;
+        let silent = *self.silent.get_or_insert_with(Instant::now);
+        let began = self.allowance.wait();
+        let due = self.allowance.due().unwrap_or(silent);
+        let alarm = self.alarm.get_or_insert_with(|| Box::pin(sleep_until(due)));
+        if began {
+            alarm.as_mut().reset(due);
+        }
+        ready!(alarm.as_mut().poll(cx));
+        if !self.warned {
+            self.warned = true;
+        } else if pause.is_none_or(|pause| silent.elapsed() >= pause) {
+            return Poll::Ready(());
+        } else {
+            // The next poll starts the time again.
+            self.allowance.restart();
             self.warned = false;
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 }
 
@@ -104,9 +150,21 @@ mod tests {
 
     const TIME: Duration = Duration::from_secs(30);
 
+    /// Waits until the visitor is too slow, failing the test if that takes
+    /// polls without end: those would keep paused time from passing.
+    async fn late(pace: &mut Pace, pause: Option<Duration>) {
+        let mut polls = 0;
+        poll_fn(|cx| {
+            polls = u32::strict_add(polls, 1);
+            assert!(polls < 1000, "polled without end");
+            pace.poll_late(cx, pause)
+        })
+        .await;
+    }
+
     /// Waits for the next bytes, `lasting` long; whether that was too long.
     async fn late_after(pace: &mut Pace, lasting: Duration) -> bool {
-        tokio::time::timeout(lasting, poll_fn(|cx| pace.poll_late(cx, None)))
+        tokio::time::timeout(lasting, late(pace, None))
             .await
             .is_ok()
     }
@@ -116,7 +174,7 @@ mod tests {
         let mut pace = Pace::new(TIME);
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), TIME);
     }
@@ -130,7 +188,7 @@ mod tests {
             pace.received(MIN_UPLOAD / 2 - 1);
         }
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), TIME);
     }
@@ -146,7 +204,7 @@ mod tests {
         }
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), TIME);
     }
@@ -161,7 +219,7 @@ mod tests {
         pace.received(1);
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), Duration::from_secs(10));
     }
@@ -171,22 +229,19 @@ mod tests {
         let pause = Some(Duration::from_secs(90));
         let mut pace = Pace::new(TIME);
         let start = Instant::now();
-        poll_fn(|cx| pace.poll_late(cx, pause)).await;
+        late(&mut pace, pause).await;
         assert_eq!(start.elapsed(), Duration::from_secs(90));
 
         // A byte ends the silence.
         let mut pace = Pace::new(TIME);
         assert!(
-            tokio::time::timeout(
-                Duration::from_secs(80),
-                poll_fn(|cx| pace.poll_late(cx, pause))
-            )
-            .await
-            .is_err()
+            tokio::time::timeout(Duration::from_secs(80), late(&mut pace, pause))
+                .await
+                .is_err()
         );
         pace.received(1);
         let start = Instant::now();
-        poll_fn(|cx| pace.poll_late(cx, pause)).await;
+        late(&mut pace, pause).await;
         // Looked at when 10 s, 40 s, 70 s and 100 s have passed.
         assert_eq!(start.elapsed(), Duration::from_secs(100));
     }
@@ -195,7 +250,7 @@ mod tests {
     async fn after_a_pause_the_whole_minimum_has_to_come_in_the_whole_time() {
         let mut pace = Pace::new(TIME);
         pace.received(MIN_UPLOAD - 1);
-        let paused = poll_fn(|cx| pace.poll_late(cx, Some(Duration::MAX)));
+        let paused = late(&mut pace, Some(Duration::MAX));
         assert!(
             tokio::time::timeout(Duration::from_secs(31), paused)
                 .await
@@ -206,7 +261,7 @@ mod tests {
         pace.received(1);
         let start = Instant::now();
 
-        poll_fn(|cx| pace.poll_late(cx, None)).await;
+        late(&mut pace, None).await;
 
         assert_eq!(start.elapsed(), Duration::from_secs(29));
     }
