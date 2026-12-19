@@ -417,6 +417,9 @@ where
             return;
         };
         let stream = Arc::new(Stream::new(Arc::clone(&self.open), self.limits));
+        // Boxed: a future passed on by value takes its room once more in
+        // every future it passes through.
+        let future = Box::pin(future);
         lock(&tasks).spawn(CURRENT.scope(Arc::clone(&stream), in_time(future, stream)));
     }
 }
@@ -508,7 +511,8 @@ pub(crate) async fn converse<S>(
             screen::name_host(&parts.uri, &mut parts.headers);
             let request = Request::from_parts(parts, body);
             let working = Working::on(Arc::clone(&stream));
-            let mut response = forwarder.handle(request, &visitor, working).await;
+            // Boxed, so that its room is free again while the answer is sent.
+            let mut response = Box::pin(forwarder.handle(request, &visitor, working)).await;
             // It is about the connection, which HTTP/2 does not let a
             // request end.
             response.headers_mut().remove(CONNECTION);

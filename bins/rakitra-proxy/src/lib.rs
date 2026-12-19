@@ -38,6 +38,7 @@ mod http2;
 mod pace;
 mod route;
 mod screen;
+mod sips;
 mod socket;
 mod state;
 #[cfg(any(test, feature = "fuzzing"))]

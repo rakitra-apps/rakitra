@@ -23,6 +23,7 @@ use tracing::debug;
 
 use crate::conn::{Limits, MAX_HEAD, Working};
 use crate::pace::Pace;
+use crate::sips::Sips;
 
 /// The idle connections kept per upstream.
 const IDLE_PER_UPSTREAM: usize = 8;
@@ -150,13 +151,15 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
-    fn new(body: Incoming, limits: Limits, working: Working) -> (Self, Arc<Upload>) {
+    /// In a box of its own: hyper sets aside room for 32 requests, each
+    /// with its body, for every connection.
+    fn new(body: Incoming, limits: Limits, working: Working) -> (Box<Self>, Arc<Upload>) {
         let upload = Arc::new(Upload::default());
         // An empty body (GET) may never be polled.
         if body.is_end_stream() {
             upload.end();
         }
-        let outgoing = Self {
+        let outgoing = Box::new(Self {
             body,
             upload: Arc::clone(&upload),
             room: limits.body,
@@ -164,7 +167,7 @@ impl Outgoing {
             time: limits.upload,
             silence: limits.tunnel,
             working,
-        };
+        });
         (outgoing, upload)
     }
 
@@ -245,7 +248,7 @@ impl Drop for Outgoing {
 /// A connection to an app.
 #[derive(Debug)]
 struct Link {
-    sender: SendRequest<Outgoing>,
+    sender: SendRequest<Box<Outgoing>>,
     /// The task that drives it, and holds the body of its request.
     task: AbortHandle,
 }
@@ -402,8 +405,8 @@ impl Pool {
     /// never took comes back; a new connection that fails is a failure.
     async fn exchange(
         &self,
-        sender: &mut SendRequest<Outgoing>,
-        request: Request<Outgoing>,
+        sender: &mut SendRequest<Box<Outgoing>>,
+        request: Request<Box<Outgoing>>,
         upload: &Upload,
         working: &Working,
         retry: bool,
@@ -460,7 +463,7 @@ impl Pool {
         let (sender, connection) = http1::Builder::new()
             .max_buf_size(MAX_HEAD)
             .max_header_size(MAX_HEAD)
-            .handshake(TokioIo::new(stream))
+            .handshake(TokioIo::new(Sips::new(stream)))
             .await
             .map_err(Failure::Exchange)?;
         let task = tokio::spawn(async move {
@@ -493,7 +496,7 @@ impl Pool {
 /// Why one try gave no response head.
 enum Unsent {
     /// The connection never took the request: here it is back.
-    Again(Box<Request<Outgoing>>),
+    Again(Box<Request<Box<Outgoing>>>),
     Failed(Failure),
 }
 
@@ -657,7 +660,7 @@ pub(crate) mod tests {
     }
 
     /// The bytes of `outgoing` up to its end, or to where it was cut.
-    async fn drain(mut outgoing: Outgoing) -> (usize, Option<Cut>) {
+    async fn drain(mut outgoing: Box<Outgoing>) -> (usize, Option<Cut>) {
         let mut length: usize = 0;
         let mut polls = 0;
         loop {
