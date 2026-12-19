@@ -475,6 +475,11 @@ mod tests {
                      X-Forwarded-Proto: http\r\nContent-Length: 2\r\n\r\nhi";
         let (seen, answers) = app_sees(format!("{whole}{whole}").as_bytes()).await;
         assert_eq!((seen.unwrap().len(), answers), (2, 2));
+        // The proxy broke off in a head.
+        let (head, _) = whole.split_once("\r\n\r\n").unwrap();
+        let (seen, answers) = app_sees(format!("{whole}{head}").as_bytes()).await;
+        assert!(seen.unwrap_err().starts_with("stray bytes after "));
+        assert_eq!(answers, 1);
         // The visitor broke off in the body.
         let (seen, answers) = app_sees(whole.strip_suffix('i').unwrap().as_bytes()).await;
         assert_eq!((seen, answers), (Ok(Vec::new()), 0));
