@@ -6,7 +6,7 @@ use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -17,7 +17,8 @@ use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-use tokio::time::{Instant, timeout};
+use tokio::task::AbortHandle;
+use tokio::time::{Instant, sleep, timeout};
 use tracing::debug;
 
 use crate::conn::{Limits, MAX_HEAD, Working};
@@ -90,6 +91,9 @@ struct Upload {
     /// It will not be read any more: ended, failed, or dropped.
     over: AtomicBool,
     over_now: Notify,
+    /// How many pieces of it hyper took to send. It takes none while the
+    /// app does not read.
+    taken: AtomicU64,
 }
 
 impl Upload {
@@ -111,9 +115,13 @@ impl Upload {
         self.finish();
     }
 
+    fn is_over(&self) -> bool {
+        self.over.load(Ordering::Acquire)
+    }
+
     /// Completes once the body will not be read any more.
     async fn finished(&self) {
-        if !self.over.load(Ordering::Acquire) {
+        if !self.is_over() {
             self.over_now.notified().await;
         }
     }
@@ -180,6 +188,7 @@ impl Outgoing {
             Some(Ok(frame)) => {
                 let length = frame.data_ref().map_or(0, Bytes::len);
                 let length = u64::try_from(length).unwrap_or(u64::MAX);
+                self.upload.taken.fetch_add(1, Ordering::Relaxed);
                 self.pace.received(length);
                 self.working.received();
                 Some(match self.room.checked_sub(length) {
@@ -233,10 +242,54 @@ impl Drop for Outgoing {
     }
 }
 
+/// A connection to an app.
+#[derive(Debug)]
+struct Link {
+    sender: SendRequest<Outgoing>,
+    /// The task that drives it, and holds the body of its request.
+    task: AbortHandle,
+}
+
+/// Sees that the request body sent over a connection does not outlive the
+/// request for good. hyper stops polling a body, and so stops its clock,
+/// while the app does not read: an app that answered, or was given up on,
+/// may never read again, and the request would keep its place.
+#[derive(Debug)]
+struct Leftover {
+    upload: Arc<Upload>,
+    task: AbortHandle,
+    stall: Duration,
+}
+
+impl Drop for Leftover {
+    fn drop(&mut self) {
+        if self.upload.is_over() {
+            return;
+        }
+        let (upload, task, stall) = (Arc::clone(&self.upload), self.task.clone(), self.stall);
+        tokio::spawn(async move {
+            let mut before = upload.taken.load(Ordering::Relaxed);
+            loop {
+                sleep(stall).await;
+                let taken = upload.taken.load(Ordering::Relaxed);
+                if upload.is_over() || task.is_finished() {
+                    return;
+                }
+                if taken == before {
+                    debug!("closing an upstream connection whose app left a request body unread");
+                    task.abort();
+                    return;
+                }
+                before = taken;
+            }
+        });
+    }
+}
+
 /// An idle connection, and since when.
 #[derive(Debug)]
 struct Idle {
-    sender: SendRequest<Outgoing>,
+    link: Link,
     since: Instant,
 }
 
@@ -257,14 +310,14 @@ impl Kept {
         self.lock().get_mut(&port)?.pop()
     }
 
-    /// Keeps `sender` for the next request to `port`, unless that port
+    /// Keeps `link` for the next request to `port`, unless that port
     /// has enough already.
-    fn put(&self, port: u16, sender: SendRequest<Outgoing>) {
+    fn put(&self, port: u16, link: Link) {
         let mut idle = self.lock();
         let kept = idle.entry(port).or_default();
         if kept.len() < IDLE_PER_UPSTREAM {
             kept.push(Idle {
-                sender,
+                link,
                 since: Instant::now(),
             });
         }
@@ -307,16 +360,22 @@ impl Pool {
         let reusable = body.is_end_stream() || expects_body(&parts.method);
         let (body, upload) = Outgoing::new(body, self.limits, working.clone());
         let mut request = Request::from_parts(parts, body);
-        let (sender, answer) = loop {
-            let (mut sender, kept) = match self.reuse(port).await {
-                Some(sender) => (sender, true),
+        let (link, leftover, answer) = loop {
+            let (mut link, kept) = match self.reuse(port).await {
+                Some(link) => (link, true),
                 None => (self.connect(port).await?, false),
             };
+            // From here on: the visitor may leave before there is an answer.
+            let leftover = Leftover {
+                upload: Arc::clone(&upload),
+                task: link.task.clone(),
+                stall: self.limits.stall,
+            };
             match self
-                .exchange(&mut sender, request, &upload, working, kept)
+                .exchange(&mut link.sender, request, &upload, working, kept)
                 .await
             {
-                Ok(answer) => break (sender, answer),
+                Ok(answer) => break (link, leftover, answer),
                 // The app closed the kept connection before the request went
                 // out on it: the next kept one, or a new one, takes it.
                 Err(Unsent::Again(unsent)) => request = *unsent,
@@ -328,11 +387,12 @@ impl Pool {
             answer,
             Lease {
                 port,
-                sender: Some(sender),
+                link: Some(link),
                 reusable,
                 done: false,
                 upload,
                 kept: Arc::clone(&self.kept),
+                _leftover: leftover,
             },
         ))
     }
@@ -371,22 +431,22 @@ impl Pool {
     }
 
     /// A kept connection to `port` that is ready for a request.
-    async fn reuse(&self, port: u16) -> Option<SendRequest<Outgoing>> {
+    async fn reuse(&self, port: u16) -> Option<Link> {
         loop {
-            let Idle { mut sender, since } = self.kept.take(port)?;
-            if since.elapsed() >= IDLE_TIME || sender.is_closed() {
+            let Idle { mut link, since } = self.kept.take(port)?;
+            if since.elapsed() >= IDLE_TIME || link.sender.is_closed() {
                 continue;
             }
             if matches!(
-                timeout(self.limits.connect, sender.ready()).await,
+                timeout(self.limits.connect, link.sender.ready()).await,
                 Ok(Ok(()))
             ) {
-                return Some(sender);
+                return Some(link);
             }
         }
     }
 
-    async fn connect(&self, port: u16) -> Result<SendRequest<Outgoing>, Failure> {
+    async fn connect(&self, port: u16) -> Result<Link, Failure> {
         let stream = timeout(
             self.limits.connect,
             TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
@@ -403,19 +463,22 @@ impl Pool {
             .handshake(TokioIo::new(stream))
             .await
             .map_err(Failure::Exchange)?;
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             // A WebSocket takes the connection over once the app switches.
             if let Err(error) = connection.with_upgrades().await {
                 debug!(%error, "an upstream connection ended with an error");
             }
         });
-        Ok(sender)
+        Ok(Link {
+            sender,
+            task: task.abort_handle(),
+        })
     }
 
     /// Drops the idle connections kept too long or closed by the app.
     pub(crate) fn prune(&self) {
         self.kept.lock().retain(|_, kept| {
-            kept.retain(|idle| idle.since.elapsed() < IDLE_TIME && !idle.sender.is_closed());
+            kept.retain(|idle| idle.since.elapsed() < IDLE_TIME && !idle.link.sender.is_closed());
             !kept.is_empty()
         });
     }
@@ -448,12 +511,13 @@ fn expects_body(method: &Method) -> bool {
 #[derive(Debug)]
 pub(crate) struct Lease {
     port: u16,
-    sender: Option<SendRequest<Outgoing>>,
+    link: Option<Link>,
     /// Whether the app can be trusted to have read the request to its end.
     reusable: bool,
     done: bool,
     upload: Arc<Upload>,
     kept: Arc<Kept>,
+    _leftover: Leftover,
 }
 
 impl Lease {
@@ -470,10 +534,10 @@ impl Drop for Lease {
         if self.reusable
             && self.done
             && self.upload.ended()
-            && let Some(sender) = self.sender.take()
-            && !sender.is_closed()
+            && let Some(link) = self.link.take()
+            && !link.sender.is_closed()
         {
-            self.kept.put(self.port, sender);
+            self.kept.put(self.port, link);
         }
     }
 }
@@ -492,17 +556,17 @@ pub(crate) mod tests {
 
     /// A connection over an in-memory stream, driven by a task; the app's
     /// end comes back so the test decides when it closes.
-    async fn sender() -> (SendRequest<Outgoing>, DuplexStream) {
+    async fn link() -> (Link, DuplexStream) {
         let (ours, theirs) = duplex(1024);
         let (sender, connection) = http1::handshake(TokioIo::new(ours)).await.unwrap();
-        tokio::spawn(connection);
-        (sender, theirs)
+        let task = tokio::spawn(connection).abort_handle();
+        (Link { sender, task }, theirs)
     }
 
     /// Keeps one fresh connection to `port` in `pool`.
     pub(crate) async fn keep_one(pool: &Pool, port: u16) -> DuplexStream {
-        let (sender, theirs) = sender().await;
-        pool.kept.put(port, sender);
+        let (link, theirs) = link().await;
+        pool.kept.put(port, link);
         theirs
     }
 
@@ -516,14 +580,20 @@ pub(crate) mod tests {
         upload
     }
 
-    fn lease(pool: &Pool, port: u16, sender: SendRequest<Outgoing>, upload: Arc<Upload>) -> Lease {
+    fn lease(pool: &Pool, port: u16, link: Link, upload: Arc<Upload>) -> Lease {
+        let leftover = Leftover {
+            upload: Arc::clone(&upload),
+            task: link.task.clone(),
+            stall: pool.limits.stall,
+        };
         Lease {
             port,
-            sender: Some(sender),
+            link: Some(link),
             reusable: true,
             done: false,
             upload,
             kept: Arc::clone(&pool.kept),
+            _leftover: leftover,
         }
     }
 
@@ -639,11 +709,11 @@ pub(crate) mod tests {
         // The answer lasts on, or ends at 45 s: in the second round.
         for (lasts, cut_after) in [(7200, 3600), (45, 60)] {
             let pool = pool();
-            let (sender, _app) = sender().await;
+            let (link, _app) = link().await;
             let (incoming, _visitor) = body(4).await;
             let (outgoing, upload) = Outgoing::new(incoming, Limits::STANDARD, Working::alone());
             upload.answering.store(true, Ordering::Release);
-            let lease = lease(&pool, 20_000, sender, upload);
+            let lease = lease(&pool, 20_000, link, upload);
             let _answer = tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(lasts)).await;
                 drop(lease);
@@ -675,21 +745,19 @@ pub(crate) mod tests {
         assert!(!upload.ended());
     }
 
+    type Answering = tokio::task::JoinHandle<Result<(Response<Incoming>, Lease), Failure>>;
+
     /// Sends `request` to the connection kept for port 20 000 in a task of
     /// its own.
-    fn send(
-        pool: Arc<Pool>,
-        request: Request<Incoming>,
-        working: Working,
-    ) -> tokio::task::JoinHandle<Result<(Response<Incoming>, Lease), Failure>> {
+    fn send(pool: Arc<Pool>, request: Request<Incoming>, working: Working) -> Answering {
         tokio::spawn(async move { pool.send(20_000, request, &working).await })
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_lease_dropped_after_both_bodies_keeps_its_connection() {
         let pool = pool();
-        let (sender, _theirs) = sender().await;
-        let mut lease = lease(&pool, 20_000, sender, ended());
+        let (link, _theirs) = link().await;
+        let mut lease = lease(&pool, 20_000, link, ended());
 
         lease.done();
         drop(lease);
@@ -702,9 +770,9 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lease_dropped_mid_body_closes_its_connection() {
         let pool = pool();
-        let (sender, _theirs) = sender().await;
+        let (link, _theirs) = link().await;
 
-        drop(lease(&pool, 20_000, sender, ended()));
+        drop(lease(&pool, 20_000, link, ended()));
 
         assert_eq!(pool.idle(), 0);
     }
@@ -712,8 +780,8 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_lease_whose_request_body_is_still_on_the_way_closes_its_connection() {
         let pool = pool();
-        let (sender, _theirs) = sender().await;
-        let mut lease = lease(&pool, 20_000, sender, Arc::default());
+        let (link, _theirs) = link().await;
+        let mut lease = lease(&pool, 20_000, link, Arc::default());
 
         lease.done();
         drop(lease);
@@ -724,8 +792,8 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_connection_the_app_closed_is_not_kept() {
         let pool = pool();
-        let (sender, theirs) = sender().await;
-        let mut lease = lease(&pool, 20_000, sender, ended());
+        let (link, theirs) = link().await;
+        let mut lease = lease(&pool, 20_000, link, ended());
         drop(theirs);
         settle().await;
 
@@ -776,13 +844,13 @@ pub(crate) mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_kept_connection_that_never_gets_ready_is_dropped() {
         let pool = pool();
-        let (mut sender, _theirs) = sender().await;
+        let (mut link, _theirs) = link().await;
         let (body, _visitor) = body(0).await;
         // The app never answers this one, so the connection stays busy.
         let (outgoing, _upload) = Outgoing::new(body, Limits::STANDARD, Working::alone());
-        let _in_flight = sender.send_request(Request::new(outgoing));
+        let _in_flight = link.sender.send_request(Request::new(outgoing));
         settle().await;
-        pool.kept.put(20_000, sender);
+        pool.kept.put(20_000, link);
         let start = Instant::now();
 
         assert!(pool.reuse(20_000).await.is_none());
@@ -895,10 +963,69 @@ pub(crate) mod tests {
         assert_eq!(pool.idle(), 0);
     }
 
+    /// Sends a request with a body far larger than every buffer on the way
+    /// to an app that reads its head alone. The visitor keeps sending.
+    async fn unread(pool: &Arc<Pool>, working: Working) -> (Answering, DuplexStream) {
+        let mut app = keep_one(pool, 20_000).await;
+        let (request, mut visitor) = request(1024 * 1024).await;
+        tokio::spawn(async move {
+            let _ = visitor.write_all(&vec![b'a'; 1024 * 1024]).await;
+            std::future::pending::<()>().await;
+        });
+        let sending = send(Arc::clone(pool), request, working);
+        read_head(&mut app).await;
+        settle().await;
+        (sending, app)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_that_leaves_the_body_unread_loses_the_connection() {
+        let pool = Arc::new(pool());
+        // After its answer, and when the visitor left without one.
+        for answers in [true, false] {
+            let (sending, mut app) = unread(&pool, Working::alone()).await;
+            let lease = if answers {
+                app.write_all(ANSWER).await.unwrap();
+                Some(eventually(sending).await.unwrap().unwrap())
+            } else {
+                sending.abort();
+                None
+            };
+            settle().await;
+            let start = Instant::now();
+
+            drop(lease);
+
+            // What was sent is still there; then the stream is closed.
+            tokio::time::sleep(Limits::STANDARD.stall).await;
+            settle().await;
+            let mut rest = Vec::new();
+            eventually(app.read_to_end(&mut rest)).await.unwrap();
+            assert_eq!(start.elapsed(), Limits::STANDARD.stall);
+            assert!(rest.len() < 1024 * 1024, "{}", rest.len());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_app_that_reads_the_body_slowly_after_its_answer_gets_all_of_it() {
+        let pool = Arc::new(pool());
+        let (sending, mut app) = unread(&pool, Working::alone()).await;
+        app.write_all(ANSWER).await.unwrap();
+        drop(eventually(sending).await.unwrap().unwrap());
+
+        let mut rest = vec![0; 1024 * 1024];
+        for piece in rest.chunks_mut(64 * 1024) {
+            tokio::time::sleep(Limits::STANDARD.stall * 3 / 4).await;
+            app.read_exact(piece).await.unwrap();
+        }
+
+        assert!(rest.iter().all(|&byte| byte == b'a'));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_app_that_closes_a_new_connection_is_an_exchange_failure() {
         let pool = pool();
-        let (mut sender, theirs) = sender().await;
+        let (mut link, theirs) = link().await;
         let (request, _visitor) = request(0).await;
         let (parts, body) = request.into_parts();
         let (body, upload) = Outgoing::new(body, Limits::STANDARD, Working::alone());
@@ -906,7 +1033,7 @@ pub(crate) mod tests {
 
         let failure = pool
             .exchange(
-                &mut sender,
+                &mut link.sender,
                 Request::from_parts(parts, body),
                 &upload,
                 &Working::alone(),
@@ -973,7 +1100,7 @@ pub(crate) mod tests {
 
         assert_eq!(pool.idle(), 1);
         assert_eq!(pool.kept.lock().len(), 1);
-        assert!(!pool.kept.take(20_001).unwrap().sender.is_closed());
+        assert!(!pool.kept.take(20_001).unwrap().link.sender.is_closed());
     }
 
     #[test]

@@ -14,7 +14,7 @@ use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::mem;
 use std::pin::{Pin, pin};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
@@ -47,6 +47,15 @@ const CONNECTION_WINDOW: u32 = 256 * 1024;
 /// How many bodies that no app takes fill the window of the connection.
 const CROWD: u32 = CONNECTION_WINDOW / STREAM_WINDOW;
 
+/// How long they have to fill it before it matters to the others: a body
+/// that passes fills it for moments, and is not to excuse itself with them.
+const CROWDED_FOR: Duration = Duration::from_secs(1);
+
+/// How often a stream gets its time again in a row because others are
+/// taken in before it. At the slowest pace allowed for, a hundred streams
+/// that share a connection evenly each have their turn within that.
+const RENEWALS: u8 = 5;
+
 /// The bytes of an answer kept per stream until the visitor has room.
 const SEND_BUFFER: usize = 64 * 1024;
 
@@ -68,8 +77,6 @@ struct Open {
     clock: Clock,
     count: AtomicUsize,
     idle: Duration,
-    /// The bytes of all answers the visitor has taken in.
-    taken: AtomicU64,
     crowd: Mutex<Crowd>,
 }
 
@@ -78,6 +85,8 @@ struct Open {
 #[derive(Debug, Default)]
 struct Crowd {
     count: u32,
+    /// When there last were enough of them.
+    filled: Option<Instant>,
     /// When there was room again, if there ever was none.
     cleared: Option<Instant>,
 }
@@ -88,7 +97,6 @@ impl Open {
             clock,
             count: AtomicUsize::new(0),
             idle,
-            taken: AtomicU64::new(0),
             crowd: Mutex::default(),
         }
     }
@@ -103,9 +111,15 @@ impl Open {
         let mut crowd = self.crowd();
         if more {
             crowd.count = crowd.count.saturating_add(1);
+            if crowd.count == CROWD {
+                crowd.filled = Some(Instant::now());
+            }
             return;
         }
-        if crowd.count >= CROWD {
+        let was_crowded = crowd
+            .filled
+            .is_some_and(|since| since.elapsed() >= CROWDED_FOR);
+        if crowd.count == CROWD && was_crowded {
             crowd.cleared = Some(Instant::now());
         }
         crowd.count = crowd.count.saturating_sub(1);
@@ -150,10 +164,12 @@ struct State {
     /// Who waits for them all to be written.
     drained: Option<Waker>,
     sending: Sending,
-    /// What the visitor had taken in on the whole connection when this
-    /// stream last had its share, and when it last got its time again.
-    shared: u64,
+    /// What was written to the whole connection when this stream last had
+    /// its share, or last got its time again.
     renewed: u64,
+    /// How often it got its time again since it had its share, because
+    /// others were taken in.
+    renewals: u8,
 }
 
 impl Stream {
@@ -161,7 +177,7 @@ impl Stream {
         // All on one task at a time: only the counting must be atomic.
         open.count.fetch_add(1, Ordering::Relaxed);
         open.clock.streaming();
-        let taken = open.taken.load(Ordering::Relaxed);
+        let written = open.clock.written();
         Self {
             open,
             stall: limits.stall,
@@ -172,8 +188,8 @@ impl Stream {
                 unsent: 0,
                 drained: None,
                 sending: Sending::Nothing,
-                shared: taken,
-                renewed: taken,
+                renewed: written,
+                renewals: 0,
             }),
         }
     }
@@ -196,7 +212,7 @@ impl Stream {
         state.last = Instant::now();
         if state.unsent == 0 {
             // There was nothing to take in meanwhile.
-            state.has_share(self.open.taken.load(Ordering::Relaxed));
+            state.has_share(self.open.clock.written());
         }
     }
 
@@ -225,20 +241,20 @@ impl Stream {
     ///
     /// On a slow link many answers share what one alone would get, so each
     /// may wait its turn, as long as the connection as a whole keeps the
-    /// pace. Its turn has come once the visitor took twice the pace in for
-    /// every stream: from then on it is this one the visitor leaves.
+    /// pace. After [`RENEWALS`] times it is this one the visitor leaves.
     fn renew(&self) -> bool {
-        let taken = self.open.taken.load(Ordering::Relaxed);
-        let streams = u64::try_from(self.open.count.load(Ordering::Relaxed)).unwrap_or(u64::MAX);
-        let turn = streams.saturating_mul(2 * MIN_DOWNLOAD);
+        let written = self.open.clock.written();
         let crowded_out = self.was_crowded_out(self.stall);
         let mut state = self.state();
-        let is_queued = taken.saturating_sub(state.renewed) >= MIN_DOWNLOAD
-            && taken.saturating_sub(state.shared) < turn;
+        let is_queued =
+            written.saturating_sub(state.renewed) >= MIN_DOWNLOAD && state.renewals < RENEWALS;
         if !(is_queued || crowded_out && state.unsent == 0) {
             return false;
         }
-        state.renewed = taken;
+        if is_queued {
+            state.renewals = state.renewals.saturating_add(1);
+        }
+        state.renewed = written;
         state.last = Instant::now();
         state.download.renew();
         true
@@ -277,10 +293,10 @@ impl Stream {
 
 impl State {
     /// The visitor took in as much of this stream as its pace asks for, or
-    /// had nothing to take, when it had `taken` that much on the connection.
-    fn has_share(&mut self, taken: u64) {
-        self.shared = taken;
-        self.renewed = taken;
+    /// had nothing to take, when `written` went out on the connection.
+    fn has_share(&mut self, written: u64) {
+        self.renewed = written;
+        self.renewals = 0;
     }
 }
 
@@ -308,12 +324,12 @@ impl AsRef<[u8]> for Piece {
 impl Drop for Piece {
     fn drop(&mut self) {
         let length = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
-        let before = self.stream.open.taken.fetch_add(length, Ordering::Relaxed);
+        let written = self.stream.open.clock.written();
         let mut state = self.stream.state();
         state.unsent = state.unsent.saturating_sub(1);
         state.last = Instant::now();
         if state.download.passed(length) {
-            state.has_share(before.saturating_add(length));
+            state.has_share(written);
         }
         let drained = if state.unsent == 0 {
             state.drained.take()
@@ -1175,6 +1191,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_body_its_app_never_reads_keeps_no_place_for_good() {
+        let limits = Limits {
+            requests: 1,
+            stall: Duration::from_millis(200),
+            ..Limits::STANDARD
+        };
+        let app = each(|mut stream, head| async move {
+            let _ = stream.get_mut().write_all(OK.as_bytes()).await;
+            if head.starts_with("POST ") {
+                // Reads no more, and keeps the connection open.
+                std::future::pending::<()>().await;
+            }
+        })
+        .await;
+        let (mut visitor, _served) = visit(&app, limits).await;
+        let (body, reading) = upload();
+        // More than the sockets between the proxy and the app hold.
+        for _ in 0..64 {
+            body.try_send(vec![b'a'; 256 * 1024].into()).unwrap();
+        }
+        let request = Request::post("http://example.com/").body(reading).unwrap();
+
+        let answer = soon(visitor.send_request(request)).await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        body_of(answer).await;
+
+        soon(async {
+            while visitor
+                .send_request(get("http://example.com/"))
+                .await
+                .unwrap()
+                .status()
+                != StatusCode::OK
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn shutdown_lets_running_requests_finish_and_takes_no_new_ones() {
         let (go, gone) = watch::channel(false);
         let mut app = each(move |mut stream, _| {
@@ -1463,7 +1520,9 @@ mod tests {
 
     /// The visitor takes `size` bytes of `stream` in.
     fn take(stream: &Arc<Stream>, size: usize) {
-        drop(stream.lend(vec![0; size].into()));
+        let piece = stream.lend(vec![0; size].into());
+        stream.open.clock.wrote(&Poll::Ready(Ok(size)));
+        drop(piece);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1490,16 +1549,65 @@ mod tests {
         let other = beside(&stream);
         let unsent = stream.lend(vec![0; PIECE].into());
         let _more = stream.lend(Bytes::from_static(b"a"));
-        // Twice the pace for each of the two, but for the last byte.
-        take(&other, 4 * PIECE - 1);
-        assert!(stream.renew());
+        for _ in 0..5 {
+            take(&other, PIECE);
+            assert!(stream.renew());
+        }
         take(&other, PIECE);
         assert!(!stream.renew());
 
         // Its share, after which its turn is still to come.
         drop(unsent);
+        assert!(!stream.renew(), "nothing is taken in since");
+        for _ in 0..5 {
+            take(&other, PIECE);
+            assert!(stream.renew());
+        }
         take(&other, PIECE);
-        assert!(stream.renew());
+        assert!(!stream.renew());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_nobody_took_give_others_no_time() {
+        let (stream, _) = stream();
+        let other = beside(&stream);
+        let _unsent = stream.lend(Bytes::from_static(b"a"));
+
+        // As when the other stream is reset.
+        drop(other.lend(vec![0; 8 * PIECE].into()));
+
+        assert!(!stream.renew());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn streams_left_one_after_the_other_give_each_other_no_time() {
+        let stall = Limits::STANDARD.stall;
+        let (first, _) = stream();
+        let start = Instant::now();
+        let mut left = Vec::new();
+        for number in 0..4 {
+            let stream = if number == 0 {
+                Arc::clone(&first)
+            } else {
+                beside(&first)
+            };
+            // What its reset drops.
+            let pieces = [(); 4].map(|()| stream.lend(vec![0; PIECE].into()));
+            left.push(tokio::spawn(in_time(
+                async move {
+                    let _pieces = pieces;
+                    std::future::pending::<()>().await;
+                },
+                stream,
+            )));
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+
+        for stream in left {
+            eventually(stream).await.unwrap();
+        }
+
+        assert_eq!(start.elapsed(), stall + Duration::from_secs(30));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1507,14 +1615,18 @@ mod tests {
         let (stream, _) = stream();
         let other = beside(&stream);
         stream.waiting();
-        take(&other, 8 * PIECE);
+        for _ in 0..5 {
+            take(&other, PIECE);
+            assert!(stream.renew());
+        }
 
         stream.answered();
 
         let _unsent = stream.lend(Bytes::from_static(b"a"));
-        take(&other, PIECE);
-        assert!(stream.renew());
-        take(&other, 8 * PIECE);
+        for _ in 0..5 {
+            take(&other, PIECE);
+            assert!(stream.renew());
+        }
         // The app had more, yet the visitor still leaves what it has.
         stream.answered();
         take(&other, PIECE);
@@ -1542,6 +1654,7 @@ mod tests {
         assert!(!stream.renew());
         drop(unsent);
 
+        tokio::time::advance(CROWDED_FOR).await;
         others[0].sending(Sending::Awaited);
         tokio::time::advance(stall.checked_sub(Duration::from_secs(1)).unwrap()).await;
         others[1].sending(Sending::Nothing);
@@ -1549,6 +1662,44 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(!stream.was_crowded_out(stall));
         assert!(!stream.renew());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_that_fills_the_room_for_a_moment_is_no_excuse() {
+        let stall = Limits::STANDARD.stall;
+        let (stream, _) = stream();
+        let others: Vec<_> = (1..CROWD).map(|_| beside(&stream)).collect();
+        for other in &others {
+            other.sending(Sending::Held);
+        }
+        tokio::time::advance(stall).await;
+
+        // With this one's own body they are enough, until the app takes it.
+        stream.sending(Sending::Held);
+        tokio::time::advance(CROWDED_FOR.checked_sub(Duration::from_millis(1)).unwrap()).await;
+        stream.sending(Sending::Awaited);
+        assert!(!stream.was_crowded_out(stall));
+
+        // Not added up over several times.
+        stream.sending(Sending::Held);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        stream.sending(Sending::Awaited);
+        assert!(!stream.was_crowded_out(stall));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_nobody_takes_any_more_fills_no_room() {
+        let (stream, _) = stream();
+        stream.sending(Sending::Awaited);
+        let others: Vec<_> = (0..CROWD).map(|_| Working::on(beside(&stream))).collect();
+        for other in &others {
+            other.received();
+        }
+        assert!(stream.was_crowded_out(Duration::ZERO));
+
+        others[0].body_dropped();
+
+        assert!(!stream.was_crowded_out(Duration::ZERO));
     }
 
     #[tokio::test(start_paused = true)]

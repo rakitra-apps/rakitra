@@ -150,6 +150,8 @@ fn deadline_in(lasting: Duration) -> Instant {
 struct Traffic {
     /// When a byte last passed.
     last: Instant,
+    /// The bytes written to the visitor.
+    written: u64,
     /// The time the visitor has to take in what the proxy writes.
     download: Allowance,
 }
@@ -177,6 +179,7 @@ impl Clock {
             phase: Arc::new(watch::Sender::new(Phase::Head(deadline_in(limits.header)))),
             traffic: Arc::new(Mutex::new(Traffic {
                 last: Instant::now(),
+                written: 0,
                 download: Allowance::new(MIN_DOWNLOAD, limits.download),
             })),
             tunnels: Arc::default(),
@@ -247,13 +250,20 @@ impl Clock {
         phase.into_iter().chain(download).min()
     }
 
+    /// The bytes written to the visitor so far.
+    pub(crate) fn written(&self) -> u64 {
+        self.traffic().written
+    }
+
     /// A write to the visitor did this.
-    fn wrote(&self, written: &Poll<io::Result<usize>>) {
+    pub(crate) fn wrote(&self, written: &Poll<io::Result<usize>>) {
         match *written {
             Poll::Ready(Ok(bytes @ 1..)) => {
-                self.progressed();
                 let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-                self.traffic().download.passed(bytes);
+                let mut traffic = self.traffic();
+                traffic.last = Instant::now();
+                traffic.written = traffic.written.saturating_add(bytes);
+                traffic.download.passed(bytes);
             }
             Poll::Pending => {
                 let begins = self.traffic().download.wait();
