@@ -66,7 +66,7 @@ Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat disimp
 - Task yang mengirim route table juga mengirim sertifikat, pada pemicu yang sama dan hanya setelah table diterima. Setiap putaran mengirim daftar lengkap host dan id sertifikat, lalu sertifikat yang dijawab kurang, satu per satu. Proxy yang kehilangan file sertifikatnya mendapat gantinya paling lambat di putaran 30 detik berikutnya.
 - Perubahan domain atau deploy di tengah pengiriman tidak menunggu sertifikat yang tersisa: table baru dikirim dulu, lalu sisanya dilanjutkan. Setiap putaran tetap mengirim paling sedikit satu sertifikat.
 - Private key dibuka dari database hanya saat sertifikatnya diminta. Sertifikat yang private key-nya tidak bisa dibuka, atau yang ditolak proxy, dicatat sekali sebagai peringatan dan tidak dicoba lagi sampai domainnya mendapat sertifikat baru atau `rakitrad` di-restart. Sertifikat lain tetap dikirim.
-- Kegagalan lain (proxy tidak terjangkau, gagal menulis, database gagal dibaca) dicatat dan dicoba ulang dengan jeda yang sama seperti route table, dengan catatan yang terpisah dari table. Sertifikat yang gagal ditulis proxy tidak menahan sertifikat berikutnya.
+- Kegagalan lain (proxy tidak terjangkau, gagal menulis, database gagal dibaca) dicatat dan dicoba ulang dengan aturan jeda yang sama seperti route table, dengan catatan dan hitungan jeda yang terpisah dari table. Sertifikat yang gagal ditulis proxy tidak menahan sertifikat berikutnya; setelah 8 kegagalan berturut-turut, sisanya menunggu putaran berikutnya.
 
 ## ACME & sertifikat
 

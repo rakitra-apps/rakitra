@@ -65,6 +65,11 @@ fn backoff(retry: Duration, pace: Pace) -> Duration {
     retry.saturating_mul(2).min(pace.last_retry)
 }
 
+/// How many certificates in a row the proxy may fail to store before the
+/// rest wait for the next round: its disk is then likely full or broken,
+/// and it would fail at each of up to [`rakitra_db::MAX_DOMAINS`].
+const FAILED_PUTS: usize = 8;
+
 /// Says that the table may have changed. Saying it again before the task
 /// has looked is the same as saying it once.
 #[derive(Debug, Clone)]
@@ -136,18 +141,23 @@ struct Sent {
     /// What is sent, in messages.
     what: &'static str,
     failing: bool,
+    /// The wait after the next failure. Each kind has its own, so a
+    /// certificate that keeps failing does not slow the route table down.
+    retry: Duration,
 }
 
 impl Sent {
-    const fn new(what: &'static str) -> Self {
+    const fn new(what: &'static str, pace: Pace) -> Self {
         Self {
             what,
             failing: false,
+            retry: pace.first_retry,
         }
     }
 
-    /// Logs how an attempt ended; whether it went through.
-    fn report(&mut self, outcome: &Result<()>) -> bool {
+    /// Logs how an attempt ended; how long to wait before the next one if
+    /// it failed.
+    fn report(&mut self, outcome: &Result<()>, pace: Pace) -> Option<Duration> {
         let what = self.what;
         match outcome {
             Ok(()) if self.failing => info!("rakitra-proxy has {what} again"),
@@ -162,7 +172,13 @@ impl Sent {
             }
         }
         self.failing = outcome.is_err();
-        outcome.is_ok()
+        if !self.failing {
+            self.retry = pace.first_retry;
+            return None;
+        }
+        let wait = self.retry;
+        self.retry = backoff(wait, pace);
+        Some(wait)
     }
 }
 
@@ -181,8 +197,6 @@ struct Sender {
     /// Neither changes until the domain has a new one, so each is warned
     /// about once and not tried again before the next start.
     unusable: HashSet<CertificateId>,
-    /// The wait after the next failure.
-    retry: Duration,
 }
 
 impl Sender {
@@ -192,10 +206,9 @@ impl Sender {
             keyring,
             pace,
             current: None,
-            routes: Sent::new("the route table"),
-            certificates: Sent::new("the certificates"),
+            routes: Sent::new("the route table", pace),
+            certificates: Sent::new("the certificates", pace),
             unusable: HashSet::new(),
-            retry: pace.first_retry,
         }
     }
 
@@ -240,7 +253,9 @@ impl Sender {
     /// Tells the proxy which certificates there are, and sends those it is
     /// missing until a change waits in `changed`: the next round then sends
     /// the table first and goes on with the rest. At least one is sent
-    /// before that, so steady changes do not hold certificates up for ever.
+    /// before that, so steady changes do not hold certificates up for ever;
+    /// one the proxy fails to store does not count, since the next round
+    /// starts with it again.
     async fn send_certificates(
         &mut self,
         database: &Database,
@@ -271,7 +286,7 @@ impl Sender {
         };
         // The proxy names them in the order of the list.
         let mut rest = stored.iter();
-        let mut failed = 0_usize;
+        let (mut failed, mut in_a_row) = (0_usize, 0_usize);
         for host in missing {
             let certificate = rest
                 .find(|certificate| certificate.host == host)
@@ -279,11 +294,17 @@ impl Sender {
             if self.unusable.contains(&certificate.id) {
                 continue;
             }
-            if !self.put(database, certificate).await? {
+            if self.put(database, certificate).await? {
+                in_a_row = 0;
+                if changed.has_changed().unwrap_or(false) {
+                    break;
+                }
+            } else {
                 failed = failed.saturating_add(1);
-            }
-            if changed.has_changed().unwrap_or(false) {
-                break;
+                in_a_row = in_a_row.saturating_add(1);
+                if in_a_row == FAILED_PUTS {
+                    break;
+                }
             }
         }
         ensure!(
@@ -345,18 +366,13 @@ impl Sender {
     /// long to wait before the next round.
     async fn round(&mut self, database: &Database, changed: &watch::Receiver<()>) -> Duration {
         let routes = self.send_routes(database).await;
-        let mut sent = self.routes.report(&routes);
-        if sent {
-            let certificates = self.send_certificates(database, changed).await;
-            sent = self.certificates.report(&certificates);
+        if let Some(wait) = self.routes.report(&routes, self.pace) {
+            return wait;
         }
-        if sent {
-            self.retry = self.pace.first_retry;
-            return self.pace.period;
-        }
-        let wait = self.retry;
-        self.retry = backoff(wait, self.pace);
-        wait
+        let certificates = self.send_certificates(database, changed).await;
+        self.certificates
+            .report(&certificates, self.pace)
+            .unwrap_or(self.pace.period)
     }
 }
 
@@ -1095,6 +1111,79 @@ mod tests {
         assert_eq!((failing, stored), (TOLD.first_retry, TOLD.period));
         let text = log.text();
         assert!(text.contains("could not store 1 of them"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_certificate_is_passed_over_even_while_changes_wait() {
+        let (f, _, mut proxy, mut sender) = two_certificates().await;
+        let third = f.add_domain("c.test").await;
+        f.certify(third, 1).await;
+        let answers = [ProxyResponse::Failed, ProxyResponse::Stored];
+        proxy.certificates().put_answers.extend(answers);
+        let routes = RoutesChanged::default();
+        let changed = routes.subscribe();
+        routes.notify();
+
+        let wait = proxy.round(&mut sender, &f.database, &changed).await;
+
+        // The change ends the round only once one certificate got through.
+        assert_eq!(proxy.puts(), ["a.test", "b.test"]);
+        assert_eq!(wait, TOLD.first_retry);
+    }
+
+    #[tokio::test]
+    async fn a_round_ends_after_many_certificates_in_a_row_failed() {
+        let f = fixture().await;
+        for n in 0..FAILED_PUTS + 2 {
+            let domain = f.add_domain(&format!("{n:02}.test")).await;
+            f.certify(domain, 1).await;
+        }
+        let mut proxy = FakeProxy::start(Vec::new());
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+        let changed = RoutesChanged::default().subscribe();
+
+        // One that is stored in between starts the count again.
+        let failed = |n| vec![ProxyResponse::Failed; n];
+        proxy
+            .certificates()
+            .put_answers
+            .extend([failed(1), vec![ProxyResponse::Stored], failed(FAILED_PUTS)].concat());
+        proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts().len(), FAILED_PUTS + 2);
+
+        // One is stored, so nine are missing; the last is not tried.
+        let answers = failed(FAILED_PUTS);
+        proxy.certificates().put_answers.extend(answers);
+        proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts().len(), 2 * FAILED_PUTS + 2);
+    }
+
+    #[tokio::test]
+    async fn failing_certificates_do_not_slow_the_route_table_down() {
+        let f = fixture().await;
+        let domain = f.add_domain("a.test").await;
+        f.certify(domain, 1).await;
+        let mut proxy = FakeProxy::start(vec![
+            Answer::Applied,
+            Answer::Applied,
+            Answer::Failed,
+            Answer::Failed,
+            Answer::Applied,
+            Answer::Failed,
+        ]);
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), PACE);
+        let failed = vec![ProxyResponse::Failed; 3];
+        proxy.certificates().put_answers.extend(failed);
+        let changed = RoutesChanged::default().subscribe();
+
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            let wait = proxy.round(&mut sender, &f.database, &changed).await;
+            waits.push(wait.as_secs());
+        }
+
+        // Certificates wait 1, 2, 4 s; the table starts at 1 s each time.
+        assert_eq!(waits, [1, 2, 1, 2, 4, 1]);
     }
 
     #[tokio::test]
