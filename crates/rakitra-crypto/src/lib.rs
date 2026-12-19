@@ -20,6 +20,7 @@
 // Crypto code never relies on wrapping or overflow (coding-standards).
 #![deny(clippy::arithmetic_side_effects)]
 
+mod certificate;
 mod env;
 mod error;
 mod fixed;
@@ -28,6 +29,9 @@ mod keyring;
 mod totp;
 mod webhook;
 
+pub use certificate::{
+    MAX_CERTIFICATE_KEY_LEN, MAX_SEALED_CERTIFICATE_KEY_LEN, MIN_SEALED_CERTIFICATE_KEY_LEN,
+};
 pub use env::{MAX_ENV_VALUE_LEN, MAX_SEALED_LEN, MIN_SEALED_LEN, sealed_key_id};
 pub use error::CryptoError;
 pub use git_token::{MAX_SEALED_GIT_TOKEN_LEN, MIN_SEALED_GIT_TOKEN_LEN};

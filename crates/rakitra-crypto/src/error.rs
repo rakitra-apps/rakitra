@@ -37,6 +37,9 @@ pub enum CryptoError {
     /// An env var value must be UTF-8 without NUL, at most 64 KiB.
     #[error("an env var value must be UTF-8 without NUL, at most 65536 bytes")]
     InvalidValue,
+    /// A certificate's private key must hold 1 byte to 16 KiB.
+    #[error("the private key of a certificate must be 1 to 16384 bytes")]
+    InvalidCertificateKey,
     /// Reading a key failed.
     #[error("reading an encryption key failed")]
     Read(#[source] std::io::Error),
