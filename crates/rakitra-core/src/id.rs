@@ -161,6 +161,12 @@ define_id! {
 }
 
 define_id! {
+    /// Identifies one issuance of a domain's certificate: a renewed
+    /// certificate has another id (ADR 0018).
+    CertificateId
+}
+
+define_id! {
     /// Identifies a user account.
     UserId
 }
@@ -245,6 +251,7 @@ mod tests {
         check::<EnvironmentId>("EnvironmentId");
         check::<AppId>("AppId");
         check::<DomainId>("DomainId");
+        check::<CertificateId>("CertificateId");
         check::<UserId>("UserId");
         check::<SessionId>("SessionId");
         check::<ReleaseId>("ReleaseId");

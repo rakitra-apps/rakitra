@@ -1,5 +1,5 @@
-//! The control socket: rakitrad sends route tables and asks for the
-//! status, one connection at a time (ADR 0017).
+//! The control socket: rakitrad sends route tables and certificates and
+//! asks for the status, one connection at a time (ADR 0017, ADR 0018).
 
 use std::error::Error;
 use std::fmt;
@@ -13,6 +13,7 @@ use rakitra_ipc::{Envelope, Rejection, receive, require_peer_uid, send, send_rej
 use tokio::net::{UnixListener, UnixStream};
 use tracing::{error, info, warn};
 
+use crate::certs::{Certificates, Put};
 use crate::state::StateDir;
 use crate::table::Routes;
 
@@ -28,6 +29,7 @@ pub(crate) struct Control {
     pub(crate) allowed_uid: u32,
     pub(crate) routes: Arc<Routes>,
     pub(crate) state: StateDir,
+    pub(crate) certificates: Arc<Certificates>,
     /// Set when a write failed: the file may then hold another table than
     /// the one in use (a rename that went through before the directory
     /// sync failed), so the next table is written even when its routes are
@@ -36,11 +38,17 @@ pub(crate) struct Control {
 }
 
 impl Control {
-    pub(crate) fn new(allowed_uid: u32, routes: Arc<Routes>, state: StateDir) -> Self {
+    pub(crate) fn new(
+        allowed_uid: u32,
+        routes: Arc<Routes>,
+        state: StateDir,
+        certificates: Arc<Certificates>,
+    ) -> Self {
         Self {
             allowed_uid,
             routes,
             state,
+            certificates,
             disk_unsure: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -110,7 +118,32 @@ async fn answer(request: ProxyRequest, control: &Control) -> ProxyResponse {
             }
         }
         ProxyRequest::ApplyRoutes(table) => apply(table, control).await,
+        ProxyRequest::Certificates(list) => {
+            let certificates = Arc::clone(&control.certificates);
+            on_disk(move || ProxyResponse::Certificates {
+                missing: certificates.keep(&list),
+            })
+            .await
+        }
+        ProxyRequest::PutCertificate(put) => {
+            let certificates = Arc::clone(&control.certificates);
+            on_disk(move || match certificates.put(&put) {
+                Put::Stored => ProxyResponse::Stored,
+                Put::Refused => ProxyResponse::Refused,
+                Put::Failed => ProxyResponse::Failed,
+            })
+            .await
+        }
     }
+}
+
+/// Runs `work`, which reads and writes files, off the runtime, so it holds
+/// up no request.
+async fn on_disk(work: impl FnOnce() -> ProxyResponse + Send + 'static) -> ProxyResponse {
+    // Fails only when `work` panics, and the release build aborts then.
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or(ProxyResponse::Failed)
 }
 
 /// Keeps `table` on disk, then puts it in use; a table with the same
@@ -199,10 +232,13 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use rakitra_core::RequestId;
+    use rakitra_ipc::proxy::PutCertificate;
     use rakitra_ipc::{IpcError, Limits, write_frame};
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::certs::CERTIFICATES_DIR;
+    use crate::certs::tests::{certificate, list};
     use crate::socket::tests::{fixture, own};
     use crate::state::tests::table;
 
@@ -220,7 +256,13 @@ mod tests {
         let state = StateDir::prepare(&state_dir, own()).unwrap();
         let path = dir.path().join("proxy.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        let control = Control::new(allowed_uid, Arc::new(Routes::new(on_disk)), state);
+        let certificates = Arc::new(Certificates::open(&state).unwrap());
+        let control = Control::new(
+            allowed_uid,
+            Arc::new(Routes::new(on_disk)),
+            state,
+            certificates,
+        );
         let (stop, stopped) = oneshot::channel();
         let serving = control.clone();
         tokio::spawn(async move {
@@ -454,7 +496,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_to_a_client_that_hung_up_is_logged() {
         let id = RequestId::generate();
-        let payload = format!(r#"{{"v":5,"id":"{id}","body":"status"}}"#);
+        let payload = format!(r#"{{"v":6,"id":"{id}","body":"status"}}"#);
 
         let log = handle_after_hang_up(payload.as_bytes()).await;
 
@@ -482,7 +524,7 @@ mod tests {
             r#""reload""#.to_owned(),
         ];
         for body in bodies {
-            let payload = format!(r#"{{"v":5,"id":"{id}","body":{body}}}"#);
+            let payload = format!(r#"{{"v":6,"id":"{id}","body":{body}}}"#);
 
             let result = send_raw(&proxy.path, payload.as_bytes()).await;
 
@@ -536,11 +578,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn certificates_are_asked_for_stored_and_refused() {
+        let proxy = start(own(), None);
+        let (good, other) = (certificate("example.com"), certificate("example.org"));
+        let ask_for =
+            |puts: &[&PutCertificate]| ask(&proxy.path, ProxyRequest::Certificates(list(puts)));
+
+        assert_eq!(
+            ask_for(&[&good, &other]).await.unwrap(),
+            ProxyResponse::Certificates {
+                missing: vec![good.host.clone(), other.host.clone()]
+            }
+        );
+        assert_eq!(
+            ask(&proxy.path, ProxyRequest::PutCertificate(good.clone()))
+                .await
+                .unwrap(),
+            ProxyResponse::Stored
+        );
+        let mut mismatched = other.clone();
+        mismatched.key = good.key.clone();
+        assert_eq!(
+            ask(&proxy.path, ProxyRequest::PutCertificate(mismatched))
+                .await
+                .unwrap(),
+            ProxyResponse::Refused
+        );
+        assert_eq!(
+            ask_for(&[&good, &other]).await.unwrap(),
+            ProxyResponse::Certificates {
+                missing: vec![other.host.clone()]
+            }
+        );
+        // Nothing is written where the directory is gone.
+        std::fs::remove_dir_all(proxy.control.state.path().join(CERTIFICATES_DIR)).unwrap();
+        assert_eq!(
+            ask(&proxy.path, ProxyRequest::PutCertificate(other))
+                .await
+                .unwrap(),
+            ProxyResponse::Failed
+        );
+    }
+
+    #[tokio::test]
     async fn serving_stops_when_asked() {
         let (dir, state_dir) = fixture();
         let state = StateDir::prepare(&state_dir, own()).unwrap();
         let listener = UnixListener::bind(dir.path().join("proxy.sock")).unwrap();
-        let control = Control::new(own(), Arc::new(Routes::new(None)), state);
+        let certificates = Arc::new(Certificates::open(&state).unwrap());
+        let control = Control::new(own(), Arc::new(Routes::new(None)), state, certificates);
 
         serve(&listener, &control, std::future::ready(())).await;
     }

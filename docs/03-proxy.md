@@ -50,6 +50,17 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad). Det
 - Gagal kirim, termasuk proxy yang menjawab `failed`, proxy ber-UID lain, atau database yang gagal dibaca, dicatat sebagai peringatan sekali per rangkaian kegagalan; kegagalan berikutnya masuk log debug, dan pulihnya dicatat sekali. Jeda percobaan ulang 1, 2, 4, 8, 16, lalu 30 detik. Perubahan domain atau deploy di tengah jeda langsung memicu percobaan baru.
 - Satu server menampung paling banyak 2.000 domain ([amandemen 5.1d-1](adr/0017-proxy-config.md#amandemen-51d-1)), sehingga table dengan host terpanjang pun hanya sekitar 752 KiB, di bawah batas frame 1 MiB. Kalau table tetap tidak bisa dikirim (misalnya domain ditambahkan langsung ke database), kegagalannya dicatat seperti kegagalan lain dan proxy tetap memakai table terakhirnya.
 
+### TLS (5.3b)
+
+Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat baru datang sendiri setelah pengirimnya di `rakitrad` (5.3d) dan ACME (5.4) ada. Detail yang dipilih saat implementasi:
+
+- Proxy menerima HTTPS di setiap `--listen-tls` (boleh diulang, default `0.0.0.0:443`), dengan aturan bind yang sama dengan `--listen`. Baru HTTP/1.1 yang ditawarkan lewat ALPN; HTTP/2 menyusul di 5.3c.
+- Sertifikat disimpan satu file per domain di `certificates/` di bawah `--state-dir`. Isinya termasuk private key tanpa enkripsi, jadi `--state-dir` proxy tidak boleh ikut backup yang tidak terenkripsi. Direktori yang bukan milik proxy, bisa dibuka user lain, atau berupa symlink menghentikan start. File yang rusak atau hilang, saat start maupun saat proxy berjalan, dicatat sekali dan dilewati, lalu diminta lagi ke `rakitrad`. File yang gagal dibaca karena gangguan sistem (mis. kehabisan file descriptor) tetap dicoba lagi untuk pengunjung berikutnya, dan juga diminta lagi ke `rakitrad`. Saat penulisan gagal, file sementaranya dihapus; bila penghapusan itu juga gagal, log menyebutkannya.
+- Handshake yang gagal (SNI tidak dikenal atau kosong, versi TLS lama, bukan TLS sama sekali) hanya masuk log debug, supaya pemindai tidak membanjiri journal.
+- Handshake harus selesai dalam 10 detik dan memakai slot koneksi sejak diterima. Waktu baca header baru dihitung setelahnya.
+- Request untuk host di luar sertifikat koneksinya dijawab 421, sebelum route dicari. Sertifikat `*.example.com` hanya berlaku untuk satu label di bawahnya.
+- Sertifikat yang diganti berlaku untuk koneksi berikutnya; koneksi yang sudah terbuka tidak diputus.
+
 ## ACME & sertifikat
 
 - HTTPS otomatis via ACME (Let's Encrypt/ZeroSSL): HTTP-01, TLS-ALPN-01, dan **DNS-01** (wildcard & domain yang belum mengarah ke server)

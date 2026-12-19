@@ -131,7 +131,8 @@ jobs:
           rustup toolchain install
           rustup target add "$ARCH-unknown-linux-musl"
           rustup show active-toolchain
-      # rakitrad bundles SQLite, which is C: the musl target needs musl-gcc.
+      # SQLite (rakitrad) and aws-lc (the proxy) are C: the musl target needs
+      # musl-gcc.
       # The package comes from the runner image's Ubuntu archive.
       - name: musl C compiler
         run: |
@@ -206,6 +207,7 @@ jobs:
           - { target: cli_remote, paths: bins/rakitra }
           - { target: cli_request_framing, paths: bins/rakitra }
           - { target: client_sse, paths: crates/rakitra-client }
+          - { target: proxy_certificates, paths: "crates/rakitra-ipc crates/rakitra-core" }
           - { target: proxy_request, paths: "bins/rakitra-proxy crates/rakitra-ipc crates/rakitra-core" }
           - { target: proxy_routes, paths: "crates/rakitra-ipc crates/rakitra-core" }
     steps:
@@ -282,7 +284,8 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-unknown-linux-musl
           rustup show active-toolchain
-      # rakitrad bundles SQLite, which is C: the musl target needs musl-gcc.
+      # SQLite (rakitrad) and aws-lc (the proxy) are C: the musl target needs
+      # musl-gcc.
       # The package comes from the runner image's Ubuntu archive.
       - name: musl C compiler
         run: |

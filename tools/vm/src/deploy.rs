@@ -27,6 +27,9 @@ use crate::smoke::INSTALL_DIR;
 /// Where `rakitra-proxy` listens in the VM, instead of port 80.
 pub const PROXY_LISTEN: &str = "127.0.0.1:8080";
 
+/// Where it listens for TLS, instead of port 443.
+pub const PROXY_LISTEN_TLS: &str = "127.0.0.1:8443";
+
 /// The domain the app is reached at.
 pub const DOMAIN: &str = "web.test";
 
@@ -365,7 +368,14 @@ fn start_all(vm: &mut Vm<'_>) -> Result<(), DeployError> {
     start(
         vm,
         &PROXY,
-        &["--allowed-uid", &uid, "--listen", PROXY_LISTEN],
+        &[
+            "--allowed-uid",
+            &uid,
+            "--listen",
+            PROXY_LISTEN,
+            "--listen-tls",
+            PROXY_LISTEN_TLS,
+        ],
     )?;
     start(
         vm,
@@ -621,7 +631,7 @@ mod tests {
             "'chmod' '0600' '/etc/rakitra-test/keys/master-1.key'",
             "'systemd-run' '--quiet' '--unit=rakitra-test-helper' '--' '/usr/local/libexec/rakitra-test/rakitra-helper' '--allowed-uid' '998' '--allowed-gid' '997'",
             "'test' '-S' '/run/rakitra/helper/helper.sock'",
-            "'systemd-run' '--quiet' '--unit=rakitra-test-proxy' '--uid=rakitra-proxy' '--gid=rakitra-proxy' '--' '/usr/local/libexec/rakitra-test/rakitra-proxy' '--allowed-uid' '998' '--listen' '127.0.0.1:8080'",
+            "'systemd-run' '--quiet' '--unit=rakitra-test-proxy' '--uid=rakitra-proxy' '--gid=rakitra-proxy' '--' '/usr/local/libexec/rakitra-test/rakitra-proxy' '--allowed-uid' '998' '--listen' '127.0.0.1:8080' '--listen-tls' '127.0.0.1:8443'",
             "'test' '-S' '/run/rakitra/proxy/proxy.sock'",
             "'systemd-run' '--quiet' '--unit=rakitra-test-rakitrad' '--uid=rakitrad' '--gid=rakitrad' '--' '/usr/local/libexec/rakitra-test/rakitrad' '--key-dir' '/etc/rakitra-test/keys' '--proxy-uid' '996'",
             "'test' '-S' '/run/rakitra/rakitrad/api.sock'",

@@ -13,11 +13,13 @@ use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::PathAndQuery;
 use hyper::{Request, Response, StatusCode, Uri, Version};
+use rakitra_core::{DomainHost, Hostname};
 use rakitra_ipc::proxy::{Route, Upstream};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
+use crate::certs;
 use crate::conn::{Limits, Working};
 use crate::route::request_host;
 use crate::screen;
@@ -41,6 +43,34 @@ const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
+
+/// Who sends the requests on one connection.
+#[derive(Debug, Clone)]
+pub(crate) struct Visitor {
+    pub(crate) peer: IpAddr,
+    /// On a TLS connection, the domain whose certificate it was made with.
+    pub(crate) secure: Option<Arc<DomainHost>>,
+}
+
+impl Visitor {
+    /// Whether requests to `host` belong on this connection. One made for
+    /// another domain's certificate may not be used for `host`: the visitor
+    /// never saw proof that `host` is served here (ADR 0018).
+    fn may_ask_for(&self, host: Option<&Hostname>) -> bool {
+        self.secure
+            .as_ref()
+            .is_none_or(|domain| host.is_some_and(|host| certs::covers(domain, host)))
+    }
+
+    /// The `X-Forwarded-Proto` of the requests.
+    const fn proto(&self) -> &'static str {
+        if self.secure.is_some() {
+            "https"
+        } else {
+            "http"
+        }
+    }
+}
 
 /// Answers visitors' requests from the route table in use.
 #[derive(Debug)]
@@ -76,13 +106,13 @@ impl Forwarder {
         &self.pool
     }
 
-    /// Answers `request` from a client at `peer`. `working` keeps the
+    /// Answers `request` from `visitor`. `working` keeps the
     /// client's connection busy until the response body is done. A
     /// WebSocket the app accepts becomes a tunnel on the connection.
     pub(crate) async fn handle(
         &self,
         mut request: Request<Incoming>,
-        peer: IpAddr,
+        visitor: &Visitor,
         working: Working,
     ) -> Response<Reply> {
         let host = match screen::check(request.method(), request.uri(), request.headers()) {
@@ -108,7 +138,7 @@ impl Forwarder {
             None
         };
         match self
-            .forward(request, &host, peer, upgrade.is_some(), &working)
+            .forward(request, &host, visitor, upgrade.is_some(), &working)
             .await
         {
             Ok((mut response, lease)) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
@@ -164,10 +194,14 @@ impl Forwarder {
         &self,
         request: Request<Incoming>,
         host: &HeaderValue,
-        peer: IpAddr,
+        visitor: &Visitor,
         websocket: bool,
         working: &Working,
     ) -> Result<(Response<Incoming>, Lease), StatusCode> {
+        let hostname = host.to_str().ok().and_then(request_host);
+        if !visitor.may_ask_for(hostname.as_ref()) {
+            return Err(StatusCode::MISDIRECTED_REQUEST);
+        }
         let router = self
             .routes
             .router()
@@ -177,16 +211,12 @@ impl Forwarder {
             .path_and_query()
             .map(PathAndQuery::as_str)
             .ok_or(StatusCode::NOT_FOUND)?;
-        let hostname = host
-            .to_str()
-            .ok()
-            .and_then(request_host)
-            .ok_or(StatusCode::NOT_FOUND)?;
+        let hostname = hostname.ok_or(StatusCode::NOT_FOUND)?;
         let found = router
             .find(&hostname, target)
             .ok_or(StatusCode::NOT_FOUND)?;
         let Upstream::Loopback(port) = found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-        let outgoing = outgoing(request, found.route, host, peer, websocket)?;
+        let outgoing = outgoing(request, found.route, host, visitor, websocket)?;
         self.pool
             .send(port.get(), outgoing, working)
             .await
@@ -250,7 +280,7 @@ fn outgoing(
     request: Request<Incoming>,
     route: &Route,
     host: &HeaderValue,
-    peer: IpAddr,
+    visitor: &Visitor,
     websocket: bool,
 ) -> Result<Request<Incoming>, StatusCode> {
     let (mut parts, body) = request.into_parts();
@@ -278,11 +308,11 @@ fn outgoing(
             HeaderValue::from_static("chunked"),
         );
     }
-    let peer = peer_text(peer);
+    let peer = peer_text(visitor.peer);
     headers.insert(X_FORWARDED_FOR, peer.clone());
     headers.insert(X_REAL_IP, peer);
     headers.insert(X_FORWARDED_HOST, host.clone());
-    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static("http"));
+    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static(visitor.proto()));
     Ok(Request::from_parts(parts, body))
 }
 
@@ -319,6 +349,7 @@ fn page(status: StatusCode, working: Working) -> Response<Reply> {
         StatusCode::NOT_FOUND => "404 Not Found\n",
         StatusCode::REQUEST_TIMEOUT => "408 Request Timeout\n",
         StatusCode::PAYLOAD_TOO_LARGE => "413 Content Too Large\n",
+        StatusCode::MISDIRECTED_REQUEST => "421 Misdirected Request\n",
         StatusCode::NOT_IMPLEMENTED => "501 Not Implemented\n",
         StatusCode::BAD_GATEWAY => "502 Bad Gateway\n",
         StatusCode::GATEWAY_TIMEOUT => "504 Gateway Timeout\n",
@@ -652,12 +683,21 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn proxy_with(table: Option<RouteTable>, limits: Limits) -> Proxy {
+        proxy_on(table, limits, conn::Listener::plain).await
+    }
+
+    /// Like [`proxy_with`], on the listener that `open` makes.
+    pub(crate) async fn proxy_on(
+        table: Option<RouteTable>,
+        limits: Limits,
+        open: impl FnOnce(TcpListener) -> conn::Listener,
+    ) -> Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let forwarder = Arc::new(Forwarder::new(Arc::new(Routes::new(table)), limits));
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tokio::spawn(conn::serve(
-            vec![listener],
+            vec![open(listener)],
             Arc::clone(&forwarder),
             limits,
             async {
