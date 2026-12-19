@@ -200,7 +200,7 @@ Keputusan owner (2026-12-19). hyper sudah menetapkan satu pembingkaian (*framing
   - `Authorization` atau `Content-Type` lebih dari satu, juga bila nilainya sama. `Host` ganda sudah ditolak sejak 5.1c.
   - `Connection` yang menyebut `Host`, `Content-Length`, atau `Transfer-Encoding`.
 - Header request dengan garis bawah di namanya dibuang, seperti default nginx. CGI, WSGI, dan PHP menyamakan `X_Forwarded_For` dengan `X-Forwarded-For`, sehingga IP pengunjung bisa dipalsukan. App yang memang memakai nama header bergaris bawah harus menggantinya dengan tanda hubung.
-- Jawaban penolakan di atas menutup koneksinya, sehingga byte sesudah request yang ambigu tidak pernah dibaca sebagai request baru.
+- Jawaban penolakan di atas, termasuk untuk `Host` yang tidak ada, ganda, atau berbeda dengan target absolut, menutup koneksinya, sehingga byte sesudah request yang ambigu tidak pernah dibaca sebagai request baru.
 - Pengecekan terjadi sebelum slot WebSocket diambil dan sebelum route dicari, sehingga jawabannya sama untuk semua host.
 
 Ditambahkan saat implementasi, dari temuan review:
@@ -208,3 +208,4 @@ Ditambahkan saat implementasi, dari temuan review:
 - Semua header `X-Forwarded-*` dari client dibuang, bukan hanya yang ditulis ulang proxy, sehingga `X-Forwarded-Port` atau `X-Forwarded-Prefix` juga tidak bisa dipalsukan.
 - Header `Proxy` dibuang, karena CGI meneruskannya sebagai variabel `HTTP_PROXY` (*httpoxy*).
 - Body `chunked` diteruskan untuk semua method. Sebelumnya hyper mengirim `GET` atau `HEAD` seperti itu ke app tanpa body.
+- Koneksi ke app tidak dipakai ulang setelah request ber-body dengan method selain `POST`, `PUT`, atau `PATCH`. App yang menjawab tanpa membaca body itu akan membaca sisanya sebagai request berikutnya di koneksi yang sama, yang bisa milik pengunjung lain.

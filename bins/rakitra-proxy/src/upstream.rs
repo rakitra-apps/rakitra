@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::client::conn::http1::{self, SendRequest};
-use hyper::{Request, Response};
+use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
@@ -221,6 +221,7 @@ impl Pool {
         working: &Working,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
         let (parts, body) = request.into_parts();
+        let reusable = body.is_end_stream() || expects_body(&parts.method);
         let (body, upload) = Outgoing::new(body, working.clone());
         let mut request = Request::from_parts(parts, body);
         let (sender, answer) = loop {
@@ -244,6 +245,7 @@ impl Pool {
             Lease {
                 port,
                 sender: Some(sender),
+                reusable,
                 done: false,
                 upload,
                 kept: Arc::clone(&self.kept),
@@ -347,6 +349,13 @@ enum Unsent {
     Failed(Failure),
 }
 
+/// Whether apps expect a body with `method`. With any other method an app
+/// may answer without reading the body, and would then read it as the next
+/// request on the connection: another visitor's.
+fn expects_body(method: &Method) -> bool {
+    [Method::POST, Method::PUT, Method::PATCH].contains(method)
+}
+
 /// An upstream connection in use by one response. Once the response body
 /// and the request body have both ended, dropping the lease keeps the
 /// connection for the next request; before that, dropping it closes the
@@ -355,6 +364,8 @@ enum Unsent {
 pub(crate) struct Lease {
     port: u16,
     sender: Option<SendRequest<Outgoing>>,
+    /// Whether the app can be trusted to have read the request to its end.
+    reusable: bool,
     done: bool,
     upload: Arc<Upload>,
     kept: Arc<Kept>,
@@ -369,7 +380,8 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.done
+        if self.reusable
+            && self.done
             && self.upload.ended()
             && let Some(sender) = self.sender.take()
             && !sender.is_closed()
@@ -421,6 +433,7 @@ pub(crate) mod tests {
         Lease {
             port,
             sender: Some(sender),
+            reusable: true,
             done: false,
             upload,
             kept: Arc::clone(&pool.kept),

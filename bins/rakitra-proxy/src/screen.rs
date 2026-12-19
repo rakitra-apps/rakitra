@@ -5,12 +5,11 @@
 //! wins over `Content-Length`, and lengths that differ are refused. The
 //! rules here cover what it lets through.
 
-use hyper::header::{self, HeaderMap, HeaderName};
-use hyper::{Method, StatusCode};
+use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::{Method, StatusCode, Uri};
 
 /// Headers with one value by definition, where an app that takes the first
-/// and one that takes the last would disagree. `Host` is checked when it
-/// is read.
+/// and one that takes the last would disagree. `Host` has its own check.
 const SINGLE: [HeaderName; 2] = [header::AUTHORIZATION, header::CONTENT_TYPE];
 
 /// Headers `Connection` may not name: dropping them would change where the
@@ -37,14 +36,19 @@ impl Refusal {
     }
 }
 
-/// Checks a request's method and headers.
+/// Checks a request's method, target, and headers, and gives its `Host`.
 ///
 /// # Errors
 ///
 /// When the method is `TRACE` or `CONNECT`, the transfer encoding is
-/// anything but one `chunked`, a header that has one value is repeated, or
-/// `Connection` names a header that must reach the app.
-pub(crate) fn check(method: &Method, headers: &HeaderMap) -> Result<(), Refusal> {
+/// anything but one `chunked`, a header that has one value is repeated,
+/// `Connection` names a header that must reach the app, or there is not
+/// one `Host` that agrees with the target.
+pub(crate) fn check<'a>(
+    method: &Method,
+    target: &Uri,
+    headers: &'a HeaderMap,
+) -> Result<&'a HeaderValue, Refusal> {
     if *method == Method::TRACE || *method == Method::CONNECT {
         return Err(Refusal {
             status: StatusCode::NOT_IMPLEMENTED,
@@ -72,7 +76,24 @@ pub(crate) fn check(method: &Method, headers: &HeaderMap) -> Result<(), Refusal>
             "Connection names a header the app needs",
         ));
     }
-    Ok(())
+    host(target, headers)
+}
+
+/// The one `Host` header, which an absolute target must agree with.
+fn host<'a>(target: &Uri, headers: &'a HeaderMap) -> Result<&'a HeaderValue, Refusal> {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let (Some(host), None) = (hosts.next(), hosts.next()) else {
+        return Err(Refusal::ambiguous("there is not one Host"));
+    };
+    if let Some(authority) = target.authority()
+        && !authority
+            .as_str()
+            .as_bytes()
+            .eq_ignore_ascii_case(host.as_bytes())
+    {
+        return Err(Refusal::ambiguous("the target names another host"));
+    }
+    Ok(host)
 }
 
 /// The headers that `Connection` names.
@@ -128,7 +149,9 @@ mod tests {
     }
 
     fn status(method: &Method, lines: &[(&'static str, &[u8])]) -> Option<u16> {
-        check(method, &headers(lines))
+        let mut headers = headers(lines);
+        headers.insert(header::HOST, HeaderValue::from_static("example.com"));
+        check(method, &Uri::from_static("/"), &headers)
             .err()
             .map(|refusal| refusal.status.as_u16())
     }
@@ -238,18 +261,21 @@ mod tests {
 
     #[test]
     fn every_refusal_says_why() {
-        let reasons: Vec<&str> = [
-            check(&Method::TRACE, &HeaderMap::new()),
-            check(&Method::GET, &headers(&[("transfer-encoding", b"gzip")])),
-            check(
-                &Method::GET,
-                &headers(&[("content-type", b"a"), ("content-type", b"b")]),
-            ),
-            check(&Method::GET, &headers(&[("connection", b"host")])),
-        ]
-        .into_iter()
-        .map(|checked| checked.unwrap_err().reason)
-        .collect();
+        let reason = |method: Method, target: &str, lines: &[(&'static str, &[u8])]| {
+            check(&method, &target.parse().unwrap(), &headers(lines))
+                .unwrap_err()
+                .reason
+        };
+        let repeated = [("content-type", b"a".as_slice()), ("content-type", b"b")];
+
+        let reasons = [
+            reason(Method::TRACE, "/", &[]),
+            reason(Method::GET, "/", &[("transfer-encoding", b"gzip")]),
+            reason(Method::GET, "/", &repeated),
+            reason(Method::GET, "/", &[("connection", b"host")]),
+            reason(Method::GET, "/", &[]),
+            reason(Method::GET, "http://b.example/", &[("host", b"a.example")]),
+        ];
 
         assert_eq!(
             reasons,
@@ -258,8 +284,27 @@ mod tests {
                 "the transfer encoding is not one `chunked`",
                 "a header with one value is repeated",
                 "Connection names a header the app needs",
+                "there is not one Host",
+                "the target names another host",
             ]
         );
+    }
+
+    #[test]
+    fn the_one_host_comes_back_when_the_target_agrees() {
+        let one = headers(&[("host", b"a.Example:80")]);
+        for target in ["/", "http://a.example:80/", "http://A.EXAMPLE:80"] {
+            let host = check(&Method::GET, &target.parse().unwrap(), &one).unwrap();
+            assert_eq!(host, "a.Example:80", "{target}");
+        }
+        for target in [
+            "http://a.example/",
+            "http://b.example:80/",
+            "http://u@a.example:80/",
+        ] {
+            let checked = check(&Method::GET, &target.parse().unwrap(), &one);
+            assert_eq!(checked.unwrap_err().status, 400, "{target}");
+        }
     }
 
     #[test]
