@@ -391,7 +391,7 @@ fn join_cookies(headers: &mut HeaderMap) {
         .iter()
         .map(HeaderValue::as_bytes)
         .collect();
-    if cookies.len() > 1
+    if let [_, _, ..] = cookies.as_slice()
         // Header values joined by one are a header value.
         && let Ok(cookie) = HeaderValue::from_bytes(&cookies.join(b"; ".as_slice()))
     {

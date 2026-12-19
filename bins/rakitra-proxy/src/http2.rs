@@ -53,11 +53,6 @@ const SEND_BUFFER: usize = 64 * 1024;
 const MAX_PENDING_RESETS: usize = 20;
 const MAX_ERROR_RESETS: usize = 1024;
 
-/// The largest piece of an answer handed over at once: its download time
-/// starts again when the visitor took one whole, so this is
-/// [`MIN_DOWNLOAD`].
-const PIECE: usize = 16 * 1024;
-
 tokio::task_local! {
     /// The stream the running task serves.
     static CURRENT: Arc<Stream>;
@@ -239,7 +234,10 @@ impl Body for Answer {
                 None => self.over = true,
             }
         }
-        let length = self.rest.len().min(PIECE);
+        // The time to take a piece in starts again when the visitor took one
+        // whole, so a piece is no larger than what that time is for.
+        let largest = usize::try_from(MIN_DOWNLOAD).unwrap_or(usize::MAX);
+        let length = self.rest.len().min(largest);
         let piece = self.rest.split_to(length);
         Poll::Ready(Some(Ok(Frame::data(self.stream.lend(piece)))))
     }
@@ -422,6 +420,9 @@ mod tests {
     use crate::table::Routes;
 
     const SHORT: Duration = Duration::from_millis(100);
+
+    /// The largest piece of an answer handed over at once.
+    const PIECE: usize = 16 * 1024;
 
     /// A request body the test sends piece by piece; it ends with its
     /// sender.
@@ -990,6 +991,7 @@ mod tests {
     const SETTINGS: u8 = 4;
     const PING: u8 = 6;
     const GOAWAY: u8 = 7;
+    const WINDOW_UPDATE: u8 = 8;
     /// The flags of a head without a body: all of it, and nothing after.
     const WHOLE: u8 = 5;
     /// `GET http://example.com/`, compressed: three entries of the table
@@ -1062,6 +1064,38 @@ mod tests {
         for setting in [(3, 100), (4, 65_536), (6, 32_768)] {
             assert!(settings.contains(&setting), "{setting:?} in {settings:?}");
         }
+        // The window of the connection is announced as what it has more
+        // than the 65,535 bytes every connection starts with.
+        let (stream, more) = soon(visitor.next(WINDOW_UPDATE)).await.unwrap();
+        assert_eq!((stream, more), (0, 196_609_u32.to_be_bytes().to_vec()));
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_fits_the_send_buffer_is_taken_from_the_app_at_once() {
+        let (done, mut released) = mpsc::channel(1);
+        let app = each(move |mut stream, _| {
+            let done = done.clone();
+            async move {
+                let head = "HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\
+                            Connection: close\r\n\r\n";
+                stream.get_mut().write_all(head.as_bytes()).await.unwrap();
+                let body = vec![b'a'; 65_536];
+                stream.get_mut().write_all(&body).await.unwrap();
+                // The proxy hangs up once it has the whole answer.
+                let _ = stream.read_u8().await;
+                let _ = done.send(()).await;
+            }
+        })
+        .await;
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let (client, served) = serve(Some(table), Limits::STANDARD, 1024);
+        // Says it has room for the whole answer, and reads none of it.
+        let mut visitor = Frames::greet(client, b"\x00\x04\x7f\xff\xff\xff").await;
+
+        visitor.send(&frame(HEADERS, WHOLE, 1, ASK)).await;
+
+        soon(released.recv()).await.unwrap();
+        assert!(!served.task.is_finished());
     }
 
     #[tokio::test]
