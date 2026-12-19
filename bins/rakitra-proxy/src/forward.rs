@@ -37,14 +37,10 @@ const HOP_BY_HOP: [HeaderName; 7] = [
     header::UPGRADE,
 ];
 
-/// The forwarding headers a client could forge; the proxy writes its own.
-const FORWARDED: [HeaderName; 5] = [
-    HeaderName::from_static("x-forwarded-for"),
-    HeaderName::from_static("x-forwarded-host"),
-    HeaderName::from_static("x-forwarded-proto"),
-    HeaderName::from_static("x-real-ip"),
-    header::FORWARDED,
-];
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 
 /// Answers visitors' requests from the route table in use.
 #[derive(Debug)]
@@ -88,7 +84,13 @@ impl Forwarder {
     ) -> Response<Reply> {
         if let Err(refusal) = screen::check(request.method(), request.headers()) {
             debug!(reason = refusal.reason, "refused a request");
-            return page(refusal.status, working);
+            let mut response = page(refusal.status, working);
+            // A proxy in front may see the request end elsewhere: what
+            // follows on the connection is not to be read as a request.
+            response
+                .headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            return response;
         }
         let upgrade = if websocket::requested(&request) {
             let Ok(place) = Arc::clone(&self.tunnels).try_acquire_owned() else {
@@ -244,8 +246,8 @@ fn host_of(request: &Request<Incoming>) -> Result<HeaderValue, StatusCode> {
 }
 
 /// `request` as it goes to the app: origin-form target, the prefix cut when
-/// the route says so, hop-by-hop, underscored and forged forwarding headers
-/// replaced by the proxy's own. Only a WebSocket keeps asking for an upgrade.
+/// the route says so, hop-by-hop and forgeable headers replaced by the
+/// proxy's own. Only a WebSocket keeps asking for an upgrade.
 fn outgoing(
     request: Request<Incoming>,
     route: &Route,
@@ -267,18 +269,22 @@ fn outgoing(
     parts.version = Version::HTTP_11;
     let headers = &mut parts.headers;
     strip_hop_by_hop(headers);
-    screen::drop_underscored(headers);
+    screen::drop_forgeable(headers);
     if websocket {
         websocket::mark(headers);
     }
-    for name in FORWARDED {
-        headers.remove(name);
+    // hyper would send a body of unknown length as none with a GET or HEAD.
+    if !body.is_end_stream() && !headers.contains_key(header::CONTENT_LENGTH) {
+        headers.insert(
+            header::TRANSFER_ENCODING,
+            HeaderValue::from_static("chunked"),
+        );
     }
     let peer = peer_text(peer);
-    headers.insert(FORWARDED[0].clone(), peer.clone());
-    headers.insert(FORWARDED[3].clone(), peer);
-    headers.insert(FORWARDED[1].clone(), host.clone());
-    headers.insert(FORWARDED[2].clone(), HeaderValue::from_static("http"));
+    headers.insert(X_FORWARDED_FOR, peer.clone());
+    headers.insert(X_REAL_IP, peer);
+    headers.insert(X_FORWARDED_HOST, host.clone());
+    headers.insert(X_FORWARDED_PROTO, HeaderValue::from_static("http"));
     Ok(Request::from_parts(parts, body))
 }
 
@@ -775,6 +781,84 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_request_ends_its_connection() {
+        let app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+        let mut stream = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
+        stream
+            .get_mut()
+            .write_all(
+                b"POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\
+                  Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n\
+                  GET /second HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            )
+            .await
+            .unwrap();
+
+        let answer = read_answer(&mut stream).await;
+
+        assert_eq!(answer.status, 400);
+        assert_eq!(values(&answer.head, "connection"), ["close"]);
+        assert!(soon(read_head(&mut stream)).await.is_none());
+        assert_eq!(app.connections(), 0);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_reaches_the_app_whatever_the_method() {
+        for method in ["GET", "HEAD", "POST", "DELETE"] {
+            let mut app = serve_app(|stream, requests| async move {
+                let mut stream = BufReader::new(stream);
+                let mut request = read_head(&mut stream).await.unwrap();
+                while !request.ends_with("0\r\n\r\n") {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    request.push_str(&line);
+                }
+                let _ = requests.send(request).await;
+                let answer = b"HTTP/1.1 204 No Content\r\n\r\n";
+                let _ = stream.get_mut().write_all(answer).await;
+            })
+            .await;
+            let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+            let request = format!(
+                "{method} / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: Chunked\r\n\r\n\
+                 5\r\nhello\r\n0\r\n\r\n"
+            );
+
+            assert_eq!(proxy.ask(request.as_bytes()).await.status, 204, "{method}");
+            let request = app.request().await;
+            assert_eq!(values(&request, "transfer-encoding"), ["chunked"]);
+            assert_eq!(values(&request, "content-length"), Vec::<String>::new());
+            assert!(
+                request.ends_with("\r\n\r\n5\r\nhello\r\n0\r\n\r\n"),
+                "{request}"
+            );
+            proxy.stop().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_without_a_body_is_not_framed_as_chunked() {
+        let mut app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        for request in [
+            "GET / HTTP/1.1\r\n",
+            "GET / HTTP/1.0\r\n",
+            "POST / HTTP/1.1\r\nContent-Length: 0\r\n",
+        ] {
+            let request = format!("{request}Host: example.com\r\n\r\n");
+            assert_eq!(proxy.ask(request.as_bytes()).await.status, 200);
+            let sent = app.request().await;
+            assert_eq!(values(&sent, "transfer-encoding"), Vec::<String>::new());
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
     async fn an_ambiguous_websocket_takes_no_place() {
         let app = app(OK).await;
         let limits = Limits {
@@ -797,14 +881,15 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn headers_with_an_underscore_do_not_reach_the_app() {
+    async fn headers_a_visitor_could_forge_do_not_reach_the_app() {
         let mut app = app(OK).await;
         let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
 
         let answer = proxy
             .ask(
                 b"GET / HTTP/1.1\r\nHost: example.com\r\nX_Forwarded_For: 6.6.6.6\r\n\
-                  X_Real-IP: 6.6.6.6\r\nX-Kept: a_b\r\n\r\n",
+                  X_Real-IP: 6.6.6.6\r\nProxy: 6.6.6.6\r\nX-Forwarded-Port: 6.6.6.6\r\n\
+                  X-Kept: a_b\r\n\r\n",
             )
             .await;
 

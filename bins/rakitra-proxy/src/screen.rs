@@ -84,16 +84,26 @@ pub(crate) fn connection_names(headers: &HeaderMap) -> impl Iterator<Item = Head
         .filter_map(|name| HeaderName::from_bytes(name.trim_ascii()).ok())
 }
 
-/// Drops the headers with an underscore in their name. Frameworks that
-/// hand headers over as variables (CGI, WSGI, PHP) read `X_Forwarded_For`
-/// and `X-Forwarded-For` as one name, so a visitor could forge the latter.
-pub(crate) fn drop_underscored(headers: &mut HeaderMap) {
-    let underscored: Vec<HeaderName> = headers
+/// Drops the headers a visitor could forge:
+///
+/// - the forwarding headers, which only the proxy may write;
+/// - `Proxy`, which CGI hands over as the variable `HTTP_PROXY`, so an app
+///   would send its own requests through the visitor's server;
+/// - every name with an underscore: frameworks that hand headers over as
+///   variables (CGI, WSGI, PHP) read `X_Forwarded_For` and
+///   `X-Forwarded-For` as one name.
+pub(crate) fn drop_forgeable(headers: &mut HeaderMap) {
+    let forgeable: Vec<HeaderName> = headers
         .keys()
-        .filter(|name| name.as_str().contains('_'))
+        .filter(|name| {
+            let name = name.as_str();
+            matches!(name, "forwarded" | "proxy" | "x-real-ip")
+                || name.starts_with("x-forwarded-")
+                || name.contains('_')
+        })
         .cloned()
         .collect();
-    for name in underscored {
+    for name in forgeable {
         headers.remove(name);
     }
 }
@@ -253,20 +263,31 @@ mod tests {
     }
 
     #[test]
-    fn headers_with_an_underscore_are_dropped_with_all_their_values() {
+    fn forgeable_headers_are_dropped_with_all_their_values() {
         let mut headers = headers(&[
             ("x_forwarded_for", b"6.6.6.6"),
             ("x_forwarded_for", b"7.7.7.7"),
             ("_", b"1"),
             ("content_length", b"5"),
+            ("x-forwarded-for", b"6.6.6.6"),
+            ("x-forwarded-prefix", b"/evil"),
+            ("x-forwarded-", b"1"),
+            ("x-real-ip", b"6.6.6.6"),
+            ("forwarded", b"for=6.6.6.6"),
+            ("proxy", b"http://evil.example"),
+            ("x-forwarded", b"kept"),
+            ("proxy-authorization", b"kept"),
             ("x-kept", b"a_b"),
             ("accept", b"*/*"),
         ]);
 
-        drop_underscored(&mut headers);
+        drop_forgeable(&mut headers);
 
         let mut left: Vec<&str> = headers.keys().map(HeaderName::as_str).collect();
         left.sort_unstable();
-        assert_eq!(left, ["accept", "x-kept"]);
+        assert_eq!(
+            left,
+            ["accept", "proxy-authorization", "x-forwarded", "x-kept"]
+        );
     }
 }
