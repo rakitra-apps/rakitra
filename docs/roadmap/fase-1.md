@@ -153,7 +153,12 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.2b**: batas ukuran body, laju minimum upload, dan batas koneksi per IP ([amandemen](../adr/0017-proxy-config.md#amandemen-52b)). (#107)
   - **5.2c**: kumpulan test smuggling dengan byte mentah, dan target fuzz `proxy_request`, yang menemukan jawaban bercampur di hyper ([amandemen](../adr/0017-proxy-config.md#amandemen-52c)). (#108)
   - **5.2d**: laju minimum mengambil jawaban ([amandemen](../adr/0017-proxy-config.md#amandemen-52d)). (#110)
-- [ ] **5.3** 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default; test h2spec. Termasuk migrasi tabel `certificates`.
+- [ ] **5.3** 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default; test h2spec. Termasuk migrasi tabel `certificates`. Rancangannya di [ADR 0018](../adr/0018-proxy-tls.md).
+  - **5.3a**: 📝 ADR 0018: backend TLS, sertifikat di proxy, pesan IPC, batas HTTP/2, redirect, dan header default.
+  - **5.3b**: 📦 TLS di proxy: `--listen-tls`, pemilihan sertifikat dari SNI, penyimpanan sertifikat, pesan IPC-nya dengan target fuzz, dan anggaran binary 4 MiB.
+  - **5.3c**: 📦 HTTP/2 lewat ALPN, batas per stream, dan `just h2spec`.
+  - **5.3d**: sisi `rakitrad`: migrasi `0014` (`certificates`), private key yang di-*seal*, dan pengirimnya.
+  - **5.3e**: redirect HTTP→HTTPS dan www↔non-www, security headers default, beserta API dan CLI-nya.
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
