@@ -57,8 +57,9 @@ mod tests {
     use std::time::Duration;
 
     use rakitra_ipc::proxy::PutCertificate;
+    use rustls::crypto::CryptoProvider;
     use rustls::pki_types::ServerName;
-    use rustls::{AlertDescription, ClientConfig, HandshakeKind};
+    use rustls::{AlertDescription, ClientConfig, HandshakeKind, NamedGroup};
     use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
     use tokio::net::TcpStream;
     use tokio::sync::watch;
@@ -69,7 +70,7 @@ mod tests {
 
     use super::*;
     use crate::certs::Put;
-    use crate::certs::tests::{Fixture, certificate, expired, visitor};
+    use crate::certs::tests::{Fixture, certificate, expired, visitor, visitor_with};
     use crate::conn::{Limits, Listener, tls_connection};
     use crate::forward::Forwarder;
     use crate::forward::tests::{
@@ -296,6 +297,33 @@ mod tests {
         let error = connect(&proxy, &config, "example.com").await.unwrap_err();
         assert_eq!(alert(&error), Some(AlertDescription::AccessDenied));
         proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn keys_are_agreed_on_so_that_a_quantum_computer_cannot_find_them() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        let group = |stream: &BufReader<client::TlsStream<TcpStream>>| {
+            let (_, session) = stream.get_ref().get_ref();
+            session.negotiated_key_exchange_group().unwrap().name()
+        };
+
+        let config = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+        let stream = connect(&proxy, &config, "example.com").await.unwrap();
+        assert_eq!(group(&stream), NamedGroup::X25519MLKEM768);
+
+        // A browser that does not know the hybrid group still gets in.
+        let mut older = CryptoProvider::clone(config.crypto_provider());
+        older
+            .kx_groups
+            .retain(|group| group.name() == NamedGroup::X25519);
+        let older = visitor_with(older, &[&put], 2026, rustls::DEFAULT_VERSIONS);
+        let stream = connect(&proxy, &Arc::new(older), "example.com")
+            .await
+            .unwrap();
+        assert_eq!(group(&stream), NamedGroup::X25519);
     }
 
     /// Serves one TLS connection over an in-memory stream.

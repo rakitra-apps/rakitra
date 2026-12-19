@@ -71,9 +71,7 @@ deny = [
     # Only the fuzz targets may link libFuzzer (see the licence exception).
     { crate = "libfuzzer-sys", wrappers = ["rakitra-fuzz"], reason = "fuzz/ only" },
 ]
-skip = [
-    { crate = "getrandom@0.2", reason = "ring 0.17 still uses it; every other crate is on 0.4 (ADR 0018)" },
-]
+skip = []
 
 [sources]
 # crates.io only: no git dependencies, no other registries.

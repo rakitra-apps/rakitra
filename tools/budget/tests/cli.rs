@@ -742,7 +742,7 @@ fn real_proxy_within_a_roomy_budget_passes() {
 }
 
 #[test]
-fn proxy_default_budgets_are_15_and_4_mib() {
+fn proxy_default_budgets_are_15_and_6_mib() {
     let result = run(&["proxy", "--help"]);
 
     assert_eq!(result.code, Some(0));
@@ -752,12 +752,12 @@ fn proxy_default_budgets_are_15_and_4_mib() {
         result.stdout
     );
     assert!(
-        result.stdout.contains("[default: 4096]"),
+        result.stdout.contains("[default: 6144]"),
         "{}",
         result.stdout
     );
 
-    // A debug build of the fixture is far larger than 4 MiB.
+    // A debug build of the fixture is far larger than 6 MiB.
     let result = run(&[
         "proxy",
         "--patience-ms",
@@ -771,7 +771,7 @@ fn proxy_default_budgets_are_15_and_4_mib() {
     assert_eq!(result.code, Some(1), "{}", result.stdout);
     assert!(
         result.stdout.ends_with(&format!(
-            "over budget: binary size {} KiB > 4096 KiB\n",
+            "over budget: binary size {} KiB > 6144 KiB\n",
             fixture_kib()
         )),
         "{}",

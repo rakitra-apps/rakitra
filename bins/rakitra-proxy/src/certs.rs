@@ -436,17 +436,13 @@ impl Certificates {
 }
 
 /// The cryptography TLS uses (ADR 0018).
-#[expect(
-    deprecated,
-    reason = "ring has no post-quantum key exchange; ADR 0018 takes it for its size"
-)]
 fn provider() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
 }
 
-/// The TLS settings every domain shares: what rustls picks for ring, TLS
-/// 1.2 and 1.3, no data before the handshake is done (it could be replayed)
-/// and no stateless tickets.
+/// The TLS settings every domain shares: what rustls picks for aws-lc-rs,
+/// TLS 1.2 and 1.3, no data before the handshake is done (it could be
+/// replayed) and no stateless tickets.
 fn base_config(provider: &Arc<CryptoProvider>) -> Result<ServerConfig> {
     let mut config = ServerConfig::builder_with_provider(Arc::clone(provider))
         .with_safe_default_protocol_versions()
@@ -543,6 +539,16 @@ pub(crate) mod tests {
         year: i32,
         versions: &[&'static rustls::SupportedProtocolVersion],
     ) -> rustls::ClientConfig {
+        visitor_with(provider(), trusted, year, versions)
+    }
+
+    /// Like [`visitor`], with cryptography of its own.
+    pub(crate) fn visitor_with(
+        provider: CryptoProvider,
+        trusted: &[&PutCertificate],
+        year: i32,
+        versions: &[&'static rustls::SupportedProtocolVersion],
+    ) -> rustls::ClientConfig {
         #[derive(Debug)]
         struct At(u64);
         impl rustls::time_provider::TimeProvider for At {
@@ -561,7 +567,7 @@ pub(crate) mod tests {
         }
         let now = rcgen::date_time_ymd(year, 6, 1).unix_timestamp();
         rustls::ClientConfig::builder_with_details(
-            Arc::new(provider()),
+            Arc::new(provider),
             Arc::new(At(u64::try_from(now).unwrap())),
         )
         .with_protocol_versions(versions)

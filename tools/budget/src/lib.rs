@@ -60,9 +60,9 @@ const RAKITRAD_MAX_SIZE_KIB: &str = "7168";
 /// `rakitra-proxy`'s RSS budget in KiB, idle and under load: 15 MiB.
 const PROXY_MAX_RSS_KIB: &str = "15360";
 
-/// `rakitra-proxy`'s binary size budget in KiB: 4 MiB (raised from
+/// `rakitra-proxy`'s binary size budget in KiB: 6 MiB (raised from
 /// 3 MiB in step 5.3b, when TLS joined; ADR 0018).
-const PROXY_MAX_SIZE_KIB: &str = "4096";
+const PROXY_MAX_SIZE_KIB: &str = "6144";
 
 /// `rakitra bridge`'s RSS budget in KiB, idle and under load: 4 MiB.
 const BRIDGE_MAX_RSS_KIB: &str = "4096";

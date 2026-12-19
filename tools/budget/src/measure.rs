@@ -726,12 +726,8 @@ fn certificates(
 }
 
 /// The cryptography visitors use: the proxy's (ADR 0018).
-#[expect(
-    deprecated,
-    reason = "ring has no post-quantum key exchange; ADR 0018 takes it for its size"
-)]
 fn provider() -> CryptoProvider {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
 }
 
 /// Sends `message` to the proxy on a connection of its own; anything but an

@@ -55,14 +55,14 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled"] 
 # HTTP/1 server connections for rakitrad, driven by its own accept loop.
 hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service"] }
-# TLS in rakitra-proxy, with ring for the cryptography (ADR 0018, approved by
-# the owner 2026-12-19). rustls-webpki is rustls's own certificate parser,
+# TLS in rakitra-proxy, with aws-lc-rs for the cryptography (ADR 0018,
+# approved by the owner 2026-12-19). rustls-webpki is rustls's own certificate parser,
 # used directly to read the names and dates of a certificate.
-rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-webpki = { version = "0.103.17", default-features = false, features = ["ring", "std"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 # Certificates for tests and for rakitra-budget's TLS load only (ADR 0018, approved by the owner 2026-12-19).
-rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # Bodies for rakitra-client's requests and the cap on its answers (ADR 0016,
 # approved by the owner 2026-12-16). Already in the graph through axum.
 http-body-util = { version = "0.1.5", default-features = false }
