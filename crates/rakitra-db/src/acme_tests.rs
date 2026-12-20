@@ -356,7 +356,7 @@ async fn the_list_is_cut_to_the_limit_and_empty_for_a_limit_of_none() {
     let none = f.db.acme_candidates(NOW, 30 * DAY, 0).await.unwrap();
 
     assert_eq!(found.len(), 2);
-    assert!(none.is_empty());
+    assert_eq!(none.len(), 0);
 }
 
 #[tokio::test]
