@@ -644,7 +644,7 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
-                "ipc": 7,
+                "ipc": 8,
                 "schema": 15,
             })
         );

@@ -560,6 +560,7 @@ mod tests {
                         ProxyRequest::PutCertificate(put) => Ok(asked.lock().unwrap().put(put)),
                         ProxyRequest::ApplyRoutes(table) => Err(table),
                         ProxyRequest::Status => panic!("the status is not asked for"),
+                        ProxyRequest::Challenges(_) => panic!("challenges are not sent yet"),
                     };
                     let table = match about_certificates {
                         Ok(body) => {

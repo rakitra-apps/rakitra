@@ -106,6 +106,7 @@ Rancangannya ada di [ADR 0018](adr/0018-proxy-tls.md#redirect). Detail yang dipi
 - Fallback universal: **RFC 2136** (BIND/PowerDNS/Knot) dan **acme-dns** (CNAME delegation), jadi registrar tanpa API tetap bisa dipakai
 - Kredensial provider disimpan terenkripsi dan dibatasi scope-nya (mis. token Cloudflare hanya `Zone:DNS:Edit` untuk zona tsb)
 - Di 5.4 yang ada HTTP-01 dan TLS-ALPN-01 ([ADR 0019](adr/0019-acme.md)); DNS-01 menyusul.
+- Proxy bukan klien ACME: `rakitrad` mengirim daftar tantangan aktif (`Challenges`, paling banyak 16, hanya di memori, dilupakan 10 menit setelah kiriman terakhir). HTTP-01 dijawab di port HTTP untuk `GET`/`HEAD` `/.well-known/acme-challenge/<token>` dengan Host dan token yang persis sama, sebelum pencocokan route dan pengalihan ke HTTPS, dengan `Content-Type: application/octet-stream`. TLS-ALPN-01 dijawab bila handshake menawarkan ALPN `acme-tls/1` dan nama SNI-nya punya tantangan: proxy memakai sertifikat tantangan, lalu menutup koneksi. Tanpa tantangan yang cocok, `acme-tls/1` tidak pernah dipilih.
 - Perpanjangan otomatis 30 hari sebelum kedaluwarsa, dengan backoff saat kena rate limit. Status sertifikat & kegagalan tampil di UI dan memicu notifikasi.
 
 ## Fitur keamanan tambahan (pembeda)

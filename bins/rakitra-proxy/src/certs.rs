@@ -28,6 +28,7 @@ use tracing::{error, info, warn};
 use webpki::{EndEntityCert, KeyUsage};
 use zeroize::Zeroizing;
 
+use crate::challenges::Challenges;
 use crate::files;
 use crate::socket::failed;
 use crate::state::StateDir;
@@ -150,6 +151,8 @@ pub(crate) struct Certificates {
     /// One certificate is read at a time, so visitors who ask for many
     /// cannot fill the memory or the thread pool.
     loading: Arc<Semaphore>,
+    /// What ACME validations are answered with (ADR 0019).
+    challenges: Challenges,
 }
 
 impl Certificates {
@@ -165,6 +168,7 @@ impl Certificates {
         let provider = Arc::new(provider());
         let certificates = Self {
             base: Arc::new(base_config(&provider)?),
+            challenges: Challenges::new(Arc::clone(&provider)),
             provider,
             owner: state.owner(),
             known: Mutex::default(),
@@ -209,6 +213,11 @@ impl Certificates {
     /// The settings for a handshake that gets no certificate.
     pub(crate) fn none(&self) -> Arc<ServerConfig> {
         Arc::clone(&self.base)
+    }
+
+    /// The ACME challenges in force.
+    pub(crate) const fn challenges(&self) -> &Challenges {
+        &self.challenges
     }
 
     /// The certificate for a visitor who asks for `name`: the domain's own,
@@ -518,7 +527,10 @@ fn base_config(provider: &Arc<CryptoProvider>) -> Result<ServerConfig> {
 
 /// Whether `certificate` names `host`. A wildcard domain needs the same
 /// wildcard; a hostname needs itself or the wildcard right above it.
-fn is_for(certificate: &CertificateDer<'_>, host: &DomainHost) -> Result<bool, webpki::Error> {
+pub(crate) fn is_for(
+    certificate: &CertificateDer<'_>,
+    host: &DomainHost,
+) -> Result<bool, webpki::Error> {
     let certificate = EndEntityCert::try_from(certificate)?;
     let wanted = host.to_string();
     let above = match host {

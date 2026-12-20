@@ -259,7 +259,7 @@ mod tests {
             answer.into_body(),
             HelperResponse::Version {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol: 7
+                protocol: 8
             }
         );
     }
@@ -294,7 +294,7 @@ mod tests {
 
         let result = send_raw(
             &helper.path,
-            format!(r#"{{"v":7,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":8,"id":"{id}","body":"reboot"}}"#).as_bytes(),
         )
         .await;
 
@@ -313,7 +313,7 @@ mod tests {
     async fn other_protocol_versions_are_refused_as_such() {
         let helper = start(own_uid(), 4);
 
-        let result = send_raw(&helper.path, br#"{"v":8,"id":"x","body":"ping"}"#).await;
+        let result = send_raw(&helper.path, br#"{"v":9,"id":"x","body":"ping"}"#).await;
 
         assert!(
             matches!(
@@ -374,7 +374,7 @@ mod tests {
     async fn frames_at_the_helper_limit_are_read() {
         let helper = start(own_uid(), 4);
         let id = RequestId::generate();
-        let message = format!(r#"{{"v":7,"id":"{id}","body":"ping"}}"#);
+        let message = format!(r#"{{"v":8,"id":"{id}","body":"ping"}}"#);
         let mut payload = message.into_bytes();
         payload.resize(64 * 1024, b' ');
 
@@ -473,7 +473,7 @@ mod tests {
         let id = RequestId::generate();
         write_frame(
             &mut stream,
-            format!(r#"{{"v":7,"id":"{id}","body":"reboot"}}"#).as_bytes(),
+            format!(r#"{{"v":8,"id":"{id}","body":"reboot"}}"#).as_bytes(),
             helper_limits(),
         )
         .await

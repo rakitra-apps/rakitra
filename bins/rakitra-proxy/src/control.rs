@@ -125,6 +125,20 @@ async fn answer(request: ProxyRequest, control: &Control) -> ProxyResponse {
             })
             .await
         }
+        ProxyRequest::Challenges(list) => {
+            let certificates = Arc::clone(&control.certificates);
+            on_disk(move || match certificates.challenges().replace(&list) {
+                Ok(()) => ProxyResponse::Stored,
+                Err(failure) => {
+                    warn!(
+                        error = format!("{failure:#}"),
+                        "refused the ACME challenges"
+                    );
+                    ProxyResponse::Refused
+                }
+            })
+            .await
+        }
         ProxyRequest::PutCertificate(put) => {
             let certificates = Arc::clone(&control.certificates);
             on_disk(move || match certificates.put(&put) {
@@ -496,7 +510,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_to_a_client_that_hung_up_is_logged() {
         let id = RequestId::generate();
-        let payload = format!(r#"{{"v":7,"id":"{id}","body":"status"}}"#);
+        let payload = format!(r#"{{"v":8,"id":"{id}","body":"status"}}"#);
 
         let log = handle_after_hang_up(payload.as_bytes()).await;
 
@@ -524,7 +538,7 @@ mod tests {
             r#""reload""#.to_owned(),
         ];
         for body in bodies {
-            let payload = format!(r#"{{"v":7,"id":"{id}","body":{body}}}"#);
+            let payload = format!(r#"{{"v":8,"id":"{id}","body":{body}}}"#);
 
             let result = send_raw(&proxy.path, payload.as_bytes()).await;
 
@@ -618,6 +632,37 @@ mod tests {
                 .unwrap(),
             ProxyResponse::Failed
         );
+    }
+
+    #[tokio::test]
+    async fn challenges_are_put_in_force_replaced_and_refused() {
+        use crate::challenges::tests::{alpn, http, list};
+
+        let proxy = start(own(), None);
+        let host: rakitra_core::Hostname = "example.com".parse().unwrap();
+        let send = |entries| ask(&proxy.path, ProxyRequest::Challenges(list(entries)));
+        let challenges = || proxy.control.certificates.challenges().page(&host, "tok");
+
+        assert_eq!(challenges(), None);
+        assert_eq!(
+            send(vec![http("example.com", "tok"), alpn("example.com")])
+                .await
+                .unwrap(),
+            ProxyResponse::Stored
+        );
+        assert_eq!(challenges().as_deref(), Some("tok.thumb"));
+        // A challenge that cannot be used refuses the list; the one in force
+        // stays.
+        let other = certificate("other.example");
+        let wrong = rakitra_ipc::proxy::Challenge::TlsAlpn01 {
+            host: host.clone(),
+            chain: other.chain,
+            key: other.key,
+        };
+        assert_eq!(send(vec![wrong]).await.unwrap(), ProxyResponse::Refused);
+        assert_eq!(challenges().as_deref(), Some("tok.thumb"));
+        assert_eq!(send(Vec::new()).await.unwrap(), ProxyResponse::Stored);
+        assert_eq!(challenges(), None);
     }
 
     #[tokio::test]
