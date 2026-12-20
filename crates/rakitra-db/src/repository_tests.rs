@@ -6,8 +6,8 @@
 use std::path::PathBuf;
 
 use rakitra_core::{
-    AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, MemorySize,
-    ProjectId, ProjectName, ServerId, ServerName,
+    AppId, AppName, CpuQuota, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
+    MemorySize, ProjectId, ProjectName, ServerId, ServerName,
 };
 
 use crate::{
@@ -666,6 +666,121 @@ async fn domains_are_added_read_listed_and_removed() {
         events.last().unwrap(),
         "domain.remove",
         "*.example.com (web)",
+    );
+}
+
+#[tokio::test]
+async fn domains_redirect_to_a_hostname_of_their_app_until_removed() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let target: Hostname = "example.com".parse().unwrap();
+    let exact =
+        f.db.add_domain(&owner(), t.app.id, &host("example.com"))
+            .await
+            .unwrap();
+
+    let www =
+        f.db.add_redirect(&owner(), t.app.id, &host("www.example.com"), &target)
+            .await
+            .unwrap();
+    let old =
+        f.db.add_redirect(&owner(), t.app.id, &host("*.example.org"), &target)
+            .await
+            .unwrap();
+
+    assert_eq!(exact.redirect_to, None);
+    assert_eq!(www.redirect_to, Some(target.clone()));
+    assert_eq!(old.redirect_to, Some(target));
+    assert_eq!(f.db.domain(www.id).await.unwrap(), Some(www.clone()));
+    assert_eq!(
+        f.db.domains(t.app.id).await.unwrap(),
+        [exact.clone(), old.clone(), www.clone()]
+    );
+    let events = audit(&f.db).await;
+    assert_event(
+        &events[events.len() - 2],
+        "domain.add",
+        "www.example.com (web)",
+    );
+
+    for redirect in [www.id, old.id] {
+        assert!(matches!(
+            f.db.remove_domain(&owner(), exact.id).await,
+            Err(DbError::InUse {
+                what: "domain",
+                by: "redirects"
+            })
+        ));
+        f.db.remove_domain(&owner(), redirect).await.unwrap();
+    }
+    f.db.remove_domain(&owner(), exact.id).await.unwrap();
+    assert_eq!(f.db.domains(t.app.id).await.unwrap(), []);
+    // The refused removals left no event: three added, three removed.
+    assert_eq!(audit(&f.db).await.len(), events.len() + 3);
+}
+
+#[tokio::test]
+async fn a_domain_redirects_nowhere_else() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let api =
+        f.db.create_app(&owner(), &new_app(&t.environment, &t.server, "api"))
+            .await
+            .unwrap();
+    for (app, name) in [
+        (t.app.id, "example.com"),
+        (t.app.id, "*.example.org"),
+        (api.id, "api.test"),
+    ] {
+        f.db.add_domain(&owner(), app, &host(name)).await.unwrap();
+    }
+    f.db.add_redirect(
+        &owner(),
+        t.app.id,
+        &host("www.example.com"),
+        &"example.com".parse().unwrap(),
+    )
+    .await
+    .unwrap();
+    let before = (
+        f.db.domains(t.app.id).await.unwrap(),
+        audit(&f.db).await.len(),
+    );
+
+    for (case, target) in [
+        ("unknown", "unknown.test"),
+        ("under a wildcard", "a.example.org"),
+        ("the host under a wildcard", "example.org"),
+        ("of another app", "api.test"),
+        ("another redirect", "www.example.com"),
+        ("itself", "new.test"),
+    ] {
+        let refused =
+            f.db.add_redirect(
+                &owner(),
+                t.app.id,
+                &host("new.test"),
+                &target.parse().unwrap(),
+            )
+            .await;
+
+        assert!(
+            matches!(
+                refused,
+                Err(DbError::Invalid {
+                    what: "redirect target",
+                    ..
+                })
+            ),
+            "{case}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        (
+            f.db.domains(t.app.id).await.unwrap(),
+            audit(&f.db).await.len()
+        ),
+        before
     );
 }
 

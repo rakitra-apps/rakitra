@@ -248,7 +248,15 @@ type DeploymentRow = (
 type InstanceRow = (i64, String, String, String, i64);
 
 /// The columns of a domain, then the port of its app's live instance.
-type ServedRow = (String, String, String, i64, i64, Option<i64>);
+type ServedRow = (
+    String,
+    String,
+    String,
+    i64,
+    Option<String>,
+    i64,
+    Option<i64>,
+);
 
 /// A domain, and where its app's live instance listens: what the proxy
 /// needs for one route (ADR 0017).
@@ -261,9 +269,11 @@ pub struct ServedDomain {
     pub live: Option<AppPort>,
 }
 
-fn served((id, app_id, host, wildcard, created, port): ServedRow) -> Result<ServedDomain, DbError> {
+fn served(
+    (id, app_id, host, wildcard, target, created, port): ServedRow,
+) -> Result<ServedDomain, DbError> {
     Ok(ServedDomain {
-        domain: workload::domain((id, app_id, host, wildcard, created))?,
+        domain: workload::domain((id, app_id, host, wildcard, target, created))?,
         live: port.map(instance_port).transpose()?,
     })
 }

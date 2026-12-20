@@ -147,7 +147,7 @@ fn username(conn: &Connection, name: &str) -> Answer {
 fn domain(conn: &Connection, host: &str, wildcard: bool) -> Answer {
     probe(
         conn,
-        "INSERT INTO domains VALUES (?1, ?2, ?3, ?4, 0)",
+        "INSERT INTO domains VALUES (?1, ?2, ?3, ?4, 0, NULL)",
         params![PROBE, APP, host, wildcard],
     )
 }
@@ -426,7 +426,7 @@ fn a_host_belongs_to_one_app_and_may_also_have_a_wildcard() {
     with_fixture(|conn| {
         conn.execute_batch("SAVEPOINT hosts").unwrap();
         conn.execute(
-            "INSERT INTO domains VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e10', ?1, 'example.com', 0, 0)",
+            "INSERT INTO domains VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e10', ?1, 'example.com', 0, 0, NULL)",
             [APP],
         )
         .unwrap();
@@ -439,7 +439,7 @@ fn a_host_belongs_to_one_app_and_may_also_have_a_wildcard() {
         assert_eq!(
             probe(
                 conn,
-                "INSERT INTO domains VALUES (?1, ?2, 'example.com', 2, 0)",
+                "INSERT INTO domains VALUES (?1, ?2, 'example.com', 2, 0, NULL)",
                 params![PROBE, APP]
             ),
             Answer::Refused
@@ -460,7 +460,7 @@ fn references_must_exist() {
                 PROBE,
             ),
             (
-                "INSERT INTO domains VALUES (?1, ?2, 'example.com', 0, 0)",
+                "INSERT INTO domains VALUES (?1, ?2, 'example.com', 0, 0, NULL)",
                 PROBE,
             ),
         ];
@@ -485,7 +485,7 @@ fn nothing_in_use_can_be_deleted_and_nothing_cascades() {
     let fixture = fixture();
     let conn = &fixture.conn;
     conn.execute(
-        "INSERT INTO domains VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e10', ?1, 'example.com', 0, 0)",
+        "INSERT INTO domains VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e10', ?1, 'example.com', 0, 0, NULL)",
         [APP],
     )
     .unwrap();
@@ -607,6 +607,71 @@ fn a_version_2_database_keeps_its_audit_log_through_migration_3() {
             .is_err()
     );
     assert_eq!(conn.execute("DELETE FROM audit_log", []).unwrap(), 2);
+}
+
+#[test]
+fn a_domain_redirects_only_to_another_that_stays() {
+    const TARGET: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e10";
+    const INSERT: &str = "INSERT INTO domains VALUES (?1, ?2, ?3, 0, 0, ?4)";
+    with_fixture(|conn| {
+        conn.execute_batch("SAVEPOINT redirects").unwrap();
+        let none: Option<&str> = None;
+        conn.execute(INSERT, params![TARGET, APP, "example.com", none])
+            .unwrap();
+        let redirect =
+            |target: &str| probe(conn, INSERT, params![PROBE, APP, "www.example.com", target]);
+        let answers = [redirect(PROBE), redirect(SERVER), redirect(TARGET)];
+        conn.execute(INSERT, params![PROBE, APP, "www.example.com", TARGET])
+            .unwrap();
+        let delete = |id: &str| probe(conn, "DELETE FROM domains WHERE id = ?1", [id]);
+        let deleted = [delete(TARGET), delete(PROBE)];
+        conn.execute_batch("ROLLBACK TO redirects; RELEASE redirects")
+            .unwrap();
+
+        assert_eq!(answers, [Answer::Refused, Answer::InUse, Answer::Written]);
+        assert_eq!(deleted, [Answer::InUse, Answer::Written]);
+    });
+}
+
+#[test]
+fn a_version_14_database_keeps_its_domains_through_migration_15() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = files::prepare(&dir.path().join("data"), files::own_uid().unwrap())
+        .unwrap()
+        .database;
+    let mut conn = connection::open_writer(&path).unwrap();
+    let (before, _) = migrate::MIGRATIONS.split_at(14);
+    migrate::run(&mut conn, before, |_, _| Ok(())).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO projects VALUES ('{PROJECT}', 'fixture', 0);
+         INSERT INTO environments VALUES ('{ENVIRONMENT}', '{PROJECT}', 'fixture', 0);
+         INSERT INTO servers VALUES ('{SERVER}', 'fixture', 'main', 0);
+         INSERT INTO apps VALUES ('{APP}', '{ENVIRONMENT}', '{SERVER}', 'fixture', NULL, NULL, 0);
+         INSERT INTO domains VALUES ('{PROBE}', '{APP}', 'example.com', 1, 7);"
+    ))
+    .unwrap();
+
+    migrate::run(&mut conn, migrate::MIGRATIONS, |_, _| Ok(())).unwrap();
+
+    let kept: (String, String, i64, i64, Option<String>) = conn
+        .query_row(
+            "SELECT id, host, wildcard, created_at, redirect_to FROM domains",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        kept,
+        (PROBE.to_owned(), "example.com".to_owned(), 1, 7, None)
+    );
 }
 
 #[test]
