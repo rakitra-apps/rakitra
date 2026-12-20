@@ -103,7 +103,7 @@ pub(crate) struct ProxyLink {
 
 impl ProxyLink {
     /// Sends `request` and returns the proxy's answer.
-    async fn ask(&self, request: ProxyRequest) -> Result<ProxyResponse> {
+    pub(crate) async fn ask(&self, request: ProxyRequest) -> Result<ProxyResponse> {
         let limits = proxy_limits();
         let id = RequestId::generate();
         let mut stream =
