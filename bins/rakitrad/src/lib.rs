@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use clap::error::ErrorKind;
-use clap::{Arg, ArgMatches, Command, value_parser};
+use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use rakitra_core::failpoint;
 use rakitra_crypto::Keyring;
 use rakitra_db::{AuditRetention, Database};
@@ -32,6 +32,7 @@ pub mod account;
 pub mod acme;
 mod api;
 pub mod app_config;
+mod challenge_relay;
 mod deploy;
 pub mod deployments;
 #[cfg(feature = "fuzzing")]
@@ -114,6 +115,75 @@ struct Config {
     layout: deploy::Layout,
     /// The proxy to keep the route table of, if any (ADR 0017).
     proxy: Option<proxy_routes::ProxyLink>,
+    /// Where certificates are ordered from, if the owner agreed to the CA's
+    /// terms (ADR 0019).
+    acme: Option<AcmeSettings>,
+}
+
+/// The CA that certificates are ordered from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AcmeSettings {
+    /// The CA's directory URL; always `https://`.
+    directory: String,
+    /// The contact address sent to the CA only.
+    email: Option<String>,
+    /// A root to trust besides the operating system's, for a test CA.
+    ca_file: Option<PathBuf>,
+}
+
+/// Let's Encrypt's production directory, the default of `--acme-directory`.
+const DEFAULT_ACME_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/directory";
+
+/// The longest `--acme-directory` or `--acme-email` accepted.
+const MAX_ACME_TEXT: usize = 254;
+
+/// Whether `text` fits and is all printable ASCII, without a space.
+fn plain(text: &str) -> bool {
+    text.len() <= MAX_ACME_TEXT && text.chars().all(|c| c.is_ascii_graphic())
+}
+
+/// A directory URL that is `https://`, with a host. No userinfo, query or
+/// fragment: the URL is logged, and a credential in it would end up in the
+/// journal.
+fn acme_directory(text: &str) -> Result<String, &'static str> {
+    let rest = text
+        .strip_prefix("https://")
+        .ok_or("the ACME directory must be an https:// URL")?;
+    let host_starts = rest
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphanumeric());
+    if host_starts && !rest.contains(['@', '?', '#']) && plain(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("not a usable ACME directory URL")
+    }
+}
+
+/// An address with one `@`, a name of plain characters and a dotted host.
+fn acme_email(text: &str) -> Result<String, &'static str> {
+    let mut parts = text.split('@');
+    let valid = match (parts.next(), parts.next(), parts.next()) {
+        (Some(name), Some(host), None) => {
+            let plain_part = |part: &str| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+            };
+            text.len() <= MAX_ACME_TEXT
+                && plain_part(name)
+                && plain_part(host)
+                && host.contains('.')
+                && host.trim_matches(['.', '-']) == host
+        }
+        _ => false,
+    };
+    if valid {
+        Ok(text.to_owned())
+    } else {
+        Err("not a usable email address")
+    }
 }
 
 fn command() -> Command {
@@ -174,6 +244,42 @@ fn command() -> Command {
                     SocketDir::new(Path::new(text)).map(|path| path.as_path().to_path_buf())
                 }),
         )
+        .arg(
+            Arg::new("acme-terms-agreed")
+                .long("acme-terms-agreed")
+                .action(ArgAction::SetTrue)
+                .help(
+                    "agree to the CA's terms of service and order certificates (ADR 0019); \
+                     without it nothing is ordered",
+                ),
+        )
+        .arg(
+            Arg::new("acme-directory")
+                .long("acme-directory")
+                .value_name("URL")
+                .requires("acme-terms-agreed")
+                .default_value(DEFAULT_ACME_DIRECTORY)
+                .help("the CA's ACME directory: an https:// URL; defaults to Let's Encrypt")
+                .value_parser(acme_directory),
+        )
+        .arg(
+            Arg::new("acme-email")
+                .long("acme-email")
+                .value_name("ADDRESS")
+                .requires("acme-terms-agreed")
+                .help("a contact address, sent to the CA only")
+                .value_parser(acme_email),
+        )
+        .arg(
+            Arg::new("acme-ca-file")
+                .long("acme-ca-file")
+                .value_name("PEM")
+                .requires("acme-terms-agreed")
+                .help("a root certificate to trust besides the system's: absolute, without . or ..")
+                .value_parser(|text: &str| {
+                    SocketDir::new(Path::new(text)).map(|path| path.as_path().to_path_buf())
+                }),
+        )
 }
 
 /// Reads the settings from command-line arguments (without the program
@@ -230,6 +336,14 @@ fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
                 .unwrap_or_default(),
             uid,
         });
+    let acme = matches.get_flag("acme-terms-agreed").then(|| AcmeSettings {
+        directory: matches
+            .get_one::<String>("acme-directory")
+            .cloned()
+            .unwrap_or_default(),
+        email: matches.get_one::<String>("acme-email").cloned(),
+        ca_file: matches.get_one::<PathBuf>("acme-ca-file").cloned(),
+    });
     Config {
         layout: deploy::Layout::installed(&data_dir),
         data_dir,
@@ -237,6 +351,7 @@ fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
         audit_retention: audit_retention.unwrap_or_default(),
         key_dir,
         proxy,
+        acme,
     }
 }
 
@@ -398,6 +513,7 @@ async fn serve(
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
     let routing = route_proxy(config.proxy.as_ref(), &database, &keys.keyring, &routes);
+    let ordering = order_certificates(config);
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -451,10 +567,10 @@ async fn serve(
     deploying.abort();
     // The route table goes again at the next start; the proxy keeps the
     // last one it stored meanwhile.
-    if let Some(routing) = routing {
-        routing.abort();
-        let _ = routing.await;
-    }
+    stop(routing).await;
+    // Challenges still held by the proxy are dropped by it after 10
+    // minutes, so stopping mid-order needs no empty list.
+    stop(ordering.map(|(_, keeper)| keeper)).await;
     // Retention and the deploy engine only end when cancelled. A panic in
     // either task aborts the whole process in a release build
     // (panic = "abort").
@@ -462,6 +578,40 @@ async fn serve(
     let _ = deploying.await;
     stop_resealing(resealing).await;
     bound.close()
+}
+
+/// Cancels `task`, if there is one, and waits until it is gone.
+async fn stop(task: Option<tokio::task::JoinHandle<()>>) {
+    let Some(task) = task else {
+        return;
+    };
+    task.abort();
+    let _ = task.await;
+}
+
+/// Starts the relay that hands ACME challenges to the proxy, or says why
+/// no certificate is ordered. The relay is for the scheduler of step 5.4d.
+fn order_certificates(
+    config: &Config,
+) -> Option<(challenge_relay::ChallengeRelay, tokio::task::JoinHandle<()>)> {
+    let Some(acme) = &config.acme else {
+        info!("no --acme-terms-agreed: no certificate is ordered");
+        return None;
+    };
+    let Some(proxy) = &config.proxy else {
+        warn!(
+            "--acme-terms-agreed without --proxy-uid: no certificate is ordered, since rakitra-proxy answers the CA"
+        );
+        return None;
+    };
+    info!(
+        directory = %acme.directory,
+        contact = acme.email.is_some(),
+        extra_root = acme.ca_file.is_some(),
+        "ACME settings accepted; orders start with the renewal scheduler (step 5.4d)"
+    );
+    let (relay, keeper) = challenge_relay::ChallengeRelay::new(proxy.clone());
+    Some((relay, tokio::spawn(keeper)))
 }
 
 /// Starts keeping `proxy`'s route table and certificates in step, or says why it is not.
@@ -598,6 +748,7 @@ mod tests {
                 build_cache: parent.path().join("cache"),
             },
             proxy: None,
+            acme: None,
         };
         (parent, config)
     }
@@ -615,6 +766,7 @@ mod tests {
                 key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
                 layout: deploy::Layout::installed(Path::new("/var/lib/rakitra")),
                 proxy: None,
+                acme: None,
             }
         );
         assert_eq!(config.audit_retention.days(), 365);
@@ -698,6 +850,132 @@ mod tests {
             })
         );
         assert_eq!(highest.proxy.map(|link| link.uid), Some(4_294_967_294));
+    }
+
+    #[test]
+    fn acme_is_off_without_the_terms() {
+        assert_eq!(parse(args(&[])).unwrap().acme, None);
+        for flag in [
+            ["--acme-directory", "https://ca.test/dir"],
+            ["--acme-email", "me@example.com"],
+            ["--acme-ca-file", "/etc/ca.pem"],
+        ] {
+            let error = parse(args(&flag)).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+        }
+    }
+
+    #[test]
+    fn acme_defaults_to_lets_encrypt() {
+        let acme = parse(args(&["--acme-terms-agreed"])).unwrap().acme.unwrap();
+        assert_eq!(
+            acme,
+            AcmeSettings {
+                directory: DEFAULT_ACME_DIRECTORY.to_owned(),
+                email: None,
+                ca_file: None,
+            }
+        );
+    }
+
+    #[test]
+    fn acme_takes_a_directory_an_email_and_a_root() {
+        let acme = parse(args(&[
+            "--acme-terms-agreed",
+            "--acme-directory=https://localhost:14000/dir",
+            "--acme-email=ops@example.com",
+            "--acme-ca-file=/etc/pebble/ca.pem",
+        ]))
+        .unwrap()
+        .acme
+        .unwrap();
+        assert_eq!(acme.directory, "https://localhost:14000/dir");
+        assert_eq!(acme.email.as_deref(), Some("ops@example.com"));
+        assert_eq!(acme.ca_file, Some(PathBuf::from("/etc/pebble/ca.pem")));
+    }
+
+    #[test]
+    fn acme_refuses_what_is_not_a_directory_an_email_or_an_absolute_path() {
+        let long = format!("https://{}", "a".repeat(MAX_ACME_TEXT));
+        let long_email = format!("{}@example.com", "a".repeat(MAX_ACME_TEXT));
+        let bad = [
+            ("--acme-directory", "http://ca.test/dir"),
+            ("--acme-directory", "https://"),
+            ("--acme-directory", "https://ca test/dir"),
+            ("--acme-directory", "https:///dir"),
+            ("--acme-directory", "https://:443/dir"),
+            ("--acme-directory", "https://user:secret@ca.test/dir"),
+            ("--acme-directory", "https://ca.test/dir?x=1"),
+            ("--acme-directory", "https://ca.test/dir#top"),
+            ("--acme-directory", "https://ca.test/\ndir"),
+            ("--acme-directory", long.as_str()),
+            ("--acme-email", "nobody"),
+            ("--acme-email", long_email.as_str()),
+            ("--acme-email", "@example.com"),
+            ("--acme-email", "me@"),
+            ("--acme-email", "a@b@c"),
+            ("--acme-email", "me @example.com"),
+            ("--acme-email", "me@localhost"),
+            ("--acme-email", "ops@example.com,evil@x.com"),
+            ("--acme-email", "a@b.com?cc=x@y.z"),
+            ("--acme-email", "me@.example.com"),
+            ("--acme-email", "me@example.com-"),
+            ("--acme-email", "m<e>@example.com"),
+            ("--acme-ca-file", "ca.pem"),
+            ("--acme-ca-file", "/etc/../ca.pem"),
+        ];
+        for (flag, value) in bad {
+            let error = parse(args(&["--acme-terms-agreed", flag, value])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{flag} {value:?}"
+            );
+        }
+    }
+
+    fn ordering_config(acme: bool, proxy: bool) -> Config {
+        let (_parent, mut config) = fixture();
+        config.acme = acme.then(|| AcmeSettings {
+            directory: DEFAULT_ACME_DIRECTORY.to_owned(),
+            email: Some("ops@example.com".to_owned()),
+            ca_file: None,
+        });
+        config.proxy = proxy.then(|| proxy_routes::ProxyLink {
+            socket: PathBuf::from("/nonexistent/proxy.sock"),
+            uid: 997,
+        });
+        config
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_a_task_and_accepts_none() {
+        stop(None).await;
+        let alive = Arc::new(());
+        let held = Arc::clone(&alive);
+        let task = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            drop(held);
+        });
+        stop(Some(task)).await;
+        assert_eq!(Arc::strong_count(&alive), 1, "the task is gone");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_ordered_without_the_terms_or_without_a_proxy() {
+        assert!(order_certificates(&ordering_config(false, true)).is_none());
+        assert!(order_certificates(&ordering_config(true, false)).is_none());
+        assert!(order_certificates(&ordering_config(false, false)).is_none());
+    }
+
+    #[tokio::test]
+    async fn certificates_are_ordered_with_the_terms_and_a_proxy() {
+        let (_relay, keeper) = order_certificates(&ordering_config(true, true)).unwrap();
+        assert!(!keeper.is_finished());
+        keeper.abort();
     }
 
     #[test]

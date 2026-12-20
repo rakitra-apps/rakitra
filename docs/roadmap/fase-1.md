@@ -167,7 +167,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.4c**: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.
     - **5.4c-1** ✅ (#122): penyimpanan: akun ACME yang di-*seal*, migrasi `0016`, dan catatan kegagalan order.
     - **5.4c-2** ✅ (#123): klien `instant-acme` dan alur order (HTTP-01, lalu TLS-ALPN-01), diuji dengan CA palsu di dalam proses test `rakitrad` (klien HTTP palsu, tanpa jaringan dan tanpa tanda tangan JWS; yang diperiksa: jawaban sudah dipublikasikan sebelum CA melihat, urutan dan jumlah validasi). Tanda tangan dan *digest* TLS-ALPN-01 yang sebenarnya baru diuji terhadap Pebble di 5.4e.
-    - **5.4c-3**: flag, pengiriman tantangan ke proxy, dan batas binary baru.
+    - **5.4c-3** ✅: flag ACME dan pengiriman tantangan ke proxy (`ChallengeRelay`, kirim ulang tiap 30 detik). Batas binary baru dinaikkan di 5.4d, saat penjadwal ikut terhubung dan ukurannya terukur.
   - **5.4d**: penjadwal perpanjangan, backoff, status di API dan CLI.
   - **5.4e**: image siap pakai Pebble dan skenario `just system`.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
