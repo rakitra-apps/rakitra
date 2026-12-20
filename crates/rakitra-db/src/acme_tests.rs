@@ -6,7 +6,10 @@ use rakitra_crypto::{CryptoError, Keyring, MAX_ACME_ACCOUNT_LEN};
 use zeroize::Zeroizing;
 
 use crate::certificates_tests::{certificate, events, fixture, owner, raw, ring, tamper};
-use crate::{CertificateAttempt, Database, DbError, MAX_ACME_DIRECTORY_LEN, MAX_ATTEMPT_ERROR_LEN};
+use crate::{
+    CertificateAttempt, Database, DbError, MAX_ACME_DIRECTORY_LEN, MAX_ATTEMPT_ERROR_LEN,
+    MAX_ATTEMPT_FAILURES,
+};
 
 const DIRECTORY: &str = "https://acme.example/directory";
 
@@ -239,6 +242,9 @@ async fn a_failure_needs_a_known_domain_and_at_least_one_failure() {
     );
     assert!(matches!(none, Err(DbError::Invalid { .. })), "{none:?}");
     assert_eq!(f.db.certificate_attempt(f.domain.id).await.unwrap(), None);
+    f.db.record_certificate_failure(f.domain.id, MAX_ATTEMPT_FAILURES, 1, "x")
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

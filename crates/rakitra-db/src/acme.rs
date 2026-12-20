@@ -22,6 +22,9 @@ pub const MAX_ACME_DIRECTORY_LEN: usize = 200;
 /// The longest failure message kept, in bytes.
 pub const MAX_ATTEMPT_ERROR_LEN: usize = 512;
 
+/// The most failures in a row one domain can record.
+pub const MAX_ATTEMPT_FAILURES: u32 = 1_000_000;
+
 /// What failed orders left for a domain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -176,12 +179,13 @@ impl Database {
     /// Records that an order for `domain` failed: how many failed in a row,
     /// when the next may start and why (`error` cut to
     /// [`MAX_ATTEMPT_ERROR_LEN`] bytes; it must name neither a challenge nor
-    /// a key). It replaces what was recorded. No audit event: it is the
+    /// a key). It replaces what was recorded. The time is stored as given:
+    /// the caller owns the backoff and its bounds (ADR 0019). No audit event: it is the
     /// client's own bookkeeping, not a change anyone made.
     ///
     /// # Errors
     ///
-    /// [`DbError::Invalid`] for no failures, [`DbError::NotFound`] for an
+    /// [`DbError::Invalid`] for no failures or more than [`MAX_ATTEMPT_FAILURES`], [`DbError::NotFound`] for an
     /// unknown domain, and the errors of writing.
     pub async fn record_certificate_failure(
         &self,
@@ -190,10 +194,10 @@ impl Database {
         next_attempt_unix_ms: i64,
         error: &str,
     ) -> Result<(), DbError> {
-        if failures == 0 {
+        if !(1..=MAX_ATTEMPT_FAILURES).contains(&failures) {
             return Err(DbError::Invalid {
                 what: "certificate failures",
-                rule: "at least one",
+                rule: "1 to 1000000",
             });
         }
         let (key, error, now) = (domain.to_string(), clipped(error).to_owned(), now_unix_ms());
