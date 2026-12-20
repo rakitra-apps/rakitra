@@ -248,6 +248,11 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
   - `record_certificate_failure`, `certificate_attempt`, dan `clear_certificate_attempt` adalah pembukuan klien sendiri, tanpa entri audit.
   - `acme_candidates` mendaftar hostname persis (tanpa wildcard) yang perlu order: tanpa sertifikat atau yang berakhir dalam jendela perpanjangan, dan yang waktu percobaan berikutnya sudah lewat. Yang tanpa sertifikat lebih dulu, lalu yang paling dekat kedaluwarsa.
 
+### Log order ACME (migrasi 0017)
+
+- `acme_orders` (`started_at`) mencatat kapan setiap order ACME dimulai, untuk batas 200 order baru per 3 jam di seluruh `rakitrad` ([ADR 0019](adr/0019-acme.md)). Tanpa kunci dan tanpa entri audit: ini pembukuan server sendiri.
+- `record_acme_order` mencatat order baru dan, di transaksi yang sama, melupakan yang lebih tua dari jendela yang diberikan, sehingga tabel tidak tumbuh. `acme_orders_since` menghitung order yang dimulai pada atau sesudah satu waktu.
+
 ### Redirect domain (migrasi 0015)
 
 - `domains.redirect_to` menunjuk domain yang menjadi tujuan pengunjung ([ADR 0018](adr/0018-proxy-tls.md#redirect)). NULL berarti domain dilayani app-nya sendiri; semua domain yang sudah ada sebelum migrasi ini bernilai NULL.
