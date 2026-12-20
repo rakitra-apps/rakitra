@@ -1377,6 +1377,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_request_past_the_limit_is_answered_though_the_visitor_takes_no_body() {
+        let mut app = app("").await;
+        let limits = Limits {
+            requests: 1,
+            ..Limits::STANDARD
+        };
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let (client, _served) = serve(Some(table), limits, 1024 * 1024);
+        // No room for any body.
+        let mut visitor = Frames::greet(client, b"\x00\x04\x00\x00\x00\x00").await;
+        visitor.send(&frame(HEADERS, WHOLE, 1, ASK)).await;
+        app.request().await;
+
+        visitor.send(&frame(HEADERS, WHOLE, 3, ASK)).await;
+
+        let (flags, head) = loop {
+            let (kind, flags, stream, head) = soon(visitor.read()).await.unwrap();
+            if kind == HEADERS && stream == 3 {
+                break (flags, head);
+            }
+        };
+        // "503" in HPACK's Huffman code, and nothing is to follow.
+        let status = [0x6c, 0x0c, 0xff];
+        assert!(head.windows(3).any(|part| part == status), "{head:?}");
+        assert_eq!(flags, WHOLE);
+    }
+
+    #[tokio::test]
+    async fn a_body_reset_without_an_error_does_not_reach_the_app_as_whole() {
+        let (tell, mut told) = mpsc::channel(1);
+        let app = serve_app(move |stream, _| {
+            let tell = tell.clone();
+            async move {
+                let mut stream = BufReader::new(stream);
+                read_head(&mut stream).await.unwrap();
+                tell.send(Vec::new()).await.unwrap();
+                let mut body = Vec::new();
+                let _ = stream.read_to_end(&mut body).await;
+                tell.send(body).await.unwrap();
+            }
+        })
+        .await;
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let (client, _served) = serve(Some(table), Limits::STANDARD, 1024 * 1024);
+        let mut visitor = Frames::greet(client, &[]).await;
+        let post = b"\x83\x86\x84\x01\x0bexample.com";
+        visitor.send(&frame(HEADERS, 4, 1, post)).await;
+        soon(told.recv()).await.unwrap();
+
+        let mut end = frame(DATA, 0, 1, b"a");
+        end.extend(frame(RESET, 0, 1, &[0; 4]));
+        visitor.send(&end).await;
+
+        let body = soon(told.recv()).await.unwrap();
+        let body = String::from_utf8(body).unwrap();
+        assert!(!body.contains("0\r\n\r\n"), "{body:?}");
+    }
+
+    #[tokio::test]
     async fn a_body_its_app_never_reads_keeps_no_place_for_good() {
         let limits = Limits {
             requests: 1,
@@ -1463,6 +1522,7 @@ mod tests {
         bytes
     }
 
+    const DATA: u8 = 0;
     const HEADERS: u8 = 1;
     const RESET: u8 = 3;
     const SETTINGS: u8 = 4;
@@ -1528,13 +1588,13 @@ mod tests {
             }
         }
 
-        /// Sends the request `head` on `stream`, and cancels it once `app`
-        /// has it. `None` once the connection is closed.
+        /// Sends the request `head` on `stream`, and cancels it with `code`
+        /// once `app` has it, after a byte of the body if one is to come.
+        /// `None` once the connection is closed.
         async fn cancel(
             &mut self,
             stream: u32,
-            flags: u8,
-            head: &[u8],
+            (flags, head, code): (u8, &[u8], u8),
             app: &mut App,
             served: &mut Served,
         ) -> Option<()> {
@@ -1544,8 +1604,12 @@ mod tests {
                 _ = app.request() => {}
                 _ = &mut served.task => return None,
             }
-            let reset = frame(RESET, 0, stream, &[0, 0, 0, 8]);
-            self.0.write_all(&reset).await.ok()
+            let mut end = Vec::new();
+            if flags != WHOLE {
+                end.extend(frame(DATA, 0, stream, b"a"));
+            }
+            end.extend(frame(RESET, 0, stream, &[0, 0, 0, code]));
+            self.0.write_all(&end).await.ok()
         }
     }
 
@@ -1688,7 +1752,7 @@ mod tests {
 
             let mut count = 0;
             while visitor
-                .cancel(count * 2 + 3, WHOLE, ASK, &mut app, &mut served)
+                .cancel(count * 2 + 3, (WHOLE, ASK, 8), &mut app, &mut served)
                 .await
                 .is_some()
             {
@@ -1702,10 +1766,11 @@ mod tests {
     #[tokio::test]
     async fn a_visitor_that_cancels_many_requests_is_told_goodbye_and_keeps_the_rest() {
         let big = b"\x82\x86\x04\x04/big\x01\x0bexample.com";
-        // A head with a body to come, which breaks off. The proxy's answer
+        // Two bytes of a body are to come, and one does. The proxy's answer
         // to it has no body of its own to break off.
-        let head = b"\x02\x04HEAD\x86\x84\x01\x0bexample.com";
-        for (flags, ask) in [(WHOLE, ASK), (WHOLE, big), (4, head)] {
+        let head = b"\x02\x04HEAD\x86\x84\x01\x0bexample.com\x0f\x0d\x012";
+        // Code 8 is "cancel", and 0 "no error".
+        for request in [(WHOLE, ASK, 8), (WHOLE, big, 8), (4, head, 8), (4, head, 0)] {
             let (go, gone) = watch::channel(false);
             let mut app = each(move |mut stream, head| {
                 let mut gone = gone.clone();
@@ -1731,7 +1796,7 @@ mod tests {
             let mut count = 0;
             while !visitor.is_told_goodbye().await {
                 visitor
-                    .cancel(count * 2 + 3, flags, ask, &mut app, &mut served)
+                    .cancel(count * 2 + 3, request, &mut app, &mut served)
                     .await
                     .unwrap();
                 count += 1;

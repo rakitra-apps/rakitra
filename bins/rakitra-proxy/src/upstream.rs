@@ -211,6 +211,13 @@ impl Outgoing {
                 self.working.broke_off();
                 Some(Err(Cut::BrokenOff))
             }
+            // hyper also ends the body of a stream the visitor reset with
+            // "no error". It is not whole, and must not seem so to the app.
+            None if self.working.is_stream() && !self.body.is_end_stream() => {
+                debug!("a visitor reset a stream before its request body was whole");
+                self.working.broke_off();
+                Some(Err(Cut::BrokenOff))
+            }
             None => None,
         })
     }

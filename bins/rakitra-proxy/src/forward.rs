@@ -251,7 +251,7 @@ impl Forwarder {
         working: Working,
     ) -> Response<Reply> {
         let Some(slot) = self.requests.enter(visitor.peer) else {
-            return page(StatusCode::SERVICE_UNAVAILABLE, working);
+            return overloaded(working);
         };
         working.hold(slot);
         let host = match screen::check(request.method(), request.uri(), request.headers()) {
@@ -572,6 +572,19 @@ fn refuse(status: StatusCode, working: Working) -> Response<Reply> {
     response
         .headers_mut()
         .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
+/// Refuses a request there is no place for. On an HTTP/2 stream without a
+/// page: a visitor who does not read it would keep the stream, and nothing
+/// bounds how many of those there are over all connections.
+fn overloaded(working: Working) -> Response<Reply> {
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    if !working.is_stream() {
+        return page(status, working);
+    }
+    let mut response = Response::new(Reply::empty(working));
+    *response.status_mut() = status;
     response
 }
 

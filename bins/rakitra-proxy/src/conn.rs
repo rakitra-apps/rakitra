@@ -328,6 +328,11 @@ impl Working {
         Self::new(Timed::Stream(stream))
     }
 
+    /// Whether the request came on an HTTP/2 stream.
+    pub(crate) fn is_stream(&self) -> bool {
+        matches!(self.0.timed, Timed::Stream(_))
+    }
+
     /// Holds the request's place among those that may run at once, until
     /// every clone is dropped.
     pub(crate) fn hold(&self, slot: Slot) {
