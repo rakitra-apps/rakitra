@@ -954,8 +954,14 @@ mod tests {
     #[tokio::test]
     async fn stop_cancels_a_task_and_accepts_none() {
         stop(None).await;
-        let task = tokio::spawn(std::future::pending());
+        let alive = Arc::new(());
+        let held = Arc::clone(&alive);
+        let task = tokio::spawn(async move {
+            std::future::pending::<()>().await;
+            drop(held);
+        });
         stop(Some(task)).await;
+        assert_eq!(Arc::strong_count(&alive), 1, "the task is gone");
     }
 
     #[tokio::test]
