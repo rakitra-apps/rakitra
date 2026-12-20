@@ -576,7 +576,7 @@ mod tests {
         let mut all = Vec::new();
         let mut pieces = 0_u32;
         while let Some(piece) = poll_fn(|cx| body.poll_chunk(cx)).await {
-            pieces += 1;
+            pieces = pieces.saturating_add(1);
             assert!(pieces < 1_000, "a body that never ends");
             match piece {
                 Ok(piece) => all.extend_from_slice(&piece),
