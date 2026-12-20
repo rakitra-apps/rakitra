@@ -162,6 +162,11 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - **5.3e-1**: `redirect_to` di API, CLI, database, dan route table. (#116)
     - **5.3e-2**: redirect dan header default di proxy. (#118)
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
+  - **5.4a**: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun.
+  - **5.4b**: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect.
+  - **5.4c**: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.
+  - **5.4d**: penjadwal perpanjangan, backoff, status di API dan CLI.
+  - **5.4e**: image siap pakai Pebble dan skenario `just system`.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)).

@@ -105,6 +105,7 @@ Rancangannya ada di [ADR 0018](adr/0018-proxy-tls.md#redirect). Detail yang dipi
 - Provider DNS-01 di MVP, lewat trait `DnsProvider` (crate `rakitra-dns`): Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC
 - Fallback universal: **RFC 2136** (BIND/PowerDNS/Knot) dan **acme-dns** (CNAME delegation), jadi registrar tanpa API tetap bisa dipakai
 - Kredensial provider disimpan terenkripsi dan dibatasi scope-nya (mis. token Cloudflare hanya `Zone:DNS:Edit` untuk zona tsb)
+- Di 5.4 yang ada HTTP-01 dan TLS-ALPN-01 ([ADR 0019](adr/0019-acme.md)); DNS-01 menyusul.
 - Perpanjangan otomatis 30 hari sebelum kedaluwarsa, dengan backoff saat kena rate limit. Status sertifikat & kegagalan tampil di UI dan memicu notifikasi.
 
 ## Fitur keamanan tambahan (pembeda)
@@ -116,6 +117,6 @@ Rancangannya ada di [ADR 0018](adr/0018-proxy-tls.md#redirect). Detail yang dipi
 
 ## Stack
 
-`tokio` + `hyper` + `rustls` (tanpa OpenSSL) + `instant-acme`. Pingora layak dipertimbangkan nanti kalau butuh fitur lebih berat, tapi untuk target 512 MB, hyper langsung lebih ringan dan lebih terkendali.
+`tokio` + `hyper` + `rustls` (tanpa OpenSSL). Klien ACME (`instant-acme`) ada di `rakitrad`, bukan di proxy ([ADR 0019](adr/0019-acme.md)); proxy hanya menjawab tantangan. Pingora layak dipertimbangkan nanti kalau butuh fitur lebih berat, tapi untuk target 512 MB, hyper langsung lebih ringan dan lebih terkendali.
 
 Map yang key-nya berasal dari request (host, header, IP) **wajib** memakai hasher yang tahan DoS (default `SipHash`).
