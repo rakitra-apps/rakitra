@@ -162,9 +162,12 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - **5.3e-1**: `redirect_to` di API, CLI, database, dan route table. (#116)
     - **5.3e-2**: redirect dan header default di proxy. (#118)
 - [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
-  - **5.4a**: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun.
-  - **5.4b**: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect.
+  - **5.4a**: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun. (#120)
+  - **5.4b**: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect. (#121)
   - **5.4c**: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.
+    - **5.4c-1**: penyimpanan: akun ACME yang di-*seal*, migrasi `0016`, dan catatan kegagalan order.
+    - **5.4c-2**: CA palsu di `rakitra-testkit`, klien `instant-acme`, dan alur order.
+    - **5.4c-3**: flag, pengiriman tantangan ke proxy, dan batas binary baru.
   - **5.4d**: penjadwal perpanjangan, backoff, status di API dan CLI.
   - **5.4e**: image siap pakai Pebble dan skenario `just system`.
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
