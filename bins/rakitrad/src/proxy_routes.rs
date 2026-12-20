@@ -741,6 +741,24 @@ mod tests {
     }
 
     #[test]
+    fn only_the_first_success_after_a_failure_is_logged() {
+        let log = rakitra_testkit::log::capture();
+        let mut sent = Sent::new("the route table", PACE);
+
+        assert_eq!(sent.report(&Ok(()), PACE), None);
+        assert_eq!(log.text(), "");
+
+        let failed = Err(anyhow::anyhow!("no answer"));
+        assert_eq!(sent.report(&failed, PACE), Some(PACE.first_retry));
+        assert!(!log.text().contains("has the route table again"));
+
+        for _ in 0..2 {
+            assert_eq!(sent.report(&Ok(()), PACE), None);
+        }
+        assert_eq!(log.text().matches("has the route table again").count(), 1);
+    }
+
+    #[test]
     fn the_revision_counts_up_from_1_only_when_the_routes_change() {
         let mut sender = sender();
         let one = vec![route_to("a.test", Some(20000))];
