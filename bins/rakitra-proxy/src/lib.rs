@@ -663,6 +663,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn visitors_move_to_https_only_when_the_proxy_serves_it() {
+        let (_parent, mut config) = private_parent();
+        let state =
+            StateDir::prepare(&config.state_dir, rakitra_testkit::own_uid().unwrap()).unwrap();
+        state.save(&table(1, &["example.com"])).unwrap();
+        assert_eq!(
+            Certificates::open(&state)
+                .unwrap()
+                .put(&certificate("example.com")),
+            certs::Put::Stored
+        );
+        for https in [true, false] {
+            let port = crate::forward::tests::closed_port().await;
+            config.listen = vec![SocketAddr::from(([127, 0, 0, 1], port))];
+            if !https {
+                config.listen_tls.clear();
+            }
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let task = tokio::spawn({
+                let config = config.clone();
+                async move {
+                    run_until(&config, async {
+                        let _ = stopped.await;
+                    })
+                    .await
+                }
+            });
+            tokio::task::yield_now().await;
+
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .unwrap();
+            stream
+                .write_all(b"GET /a HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut answer = String::new();
+            stream.read_to_string(&mut answer).await.unwrap();
+
+            let moved = answer.starts_with("HTTP/1.1 308 ")
+                && answer.contains("\r\nlocation: https://example.com/a\r\n");
+            assert_eq!(moved, https, "{answer}");
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn a_listen_address_in_use_stops_the_start_before_the_socket() {
         for tls in [false, true] {
             let (_parent, mut config) = private_parent();
