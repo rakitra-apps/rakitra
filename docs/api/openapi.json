@@ -4941,6 +4941,61 @@
           }
         }
       },
+      "CertificateInfo": {
+        "type": "object",
+        "description": "A domain's certificate and what its failed orders left.",
+        "required": [
+          "state",
+          "failures"
+        ],
+        "properties": {
+          "failures": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many orders failed in a row; 0 when none did.",
+            "minimum": 0
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last order failed; left out when none did."
+          },
+          "next_attempt_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the next order may start, in Unix milliseconds; left out when\nnone failed."
+          },
+          "not_after_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it ends, in Unix milliseconds; left out without a certificate."
+          },
+          "state": {
+            "$ref": "#/components/schemas/CertificateState",
+            "description": "Where it stands."
+          }
+        }
+      },
+      "CertificateState": {
+        "type": "string",
+        "description": "Whether a domain has a certificate that serves its visitors (ADR 0019).",
+        "enum": [
+          "none",
+          "valid",
+          "expiring",
+          "expired",
+          "needs_dns01",
+          "disabled"
+        ]
+      },
       "CurrentSession": {
         "type": "object",
         "description": "The answer of `GET /v1/session`.",
@@ -5085,12 +5140,17 @@
           "id",
           "app_id",
           "host",
-          "created_at_unix_ms"
+          "created_at_unix_ms",
+          "certificate"
         ],
         "properties": {
           "app_id": {
             "type": "string",
             "description": "The app it belongs to."
+          },
+          "certificate": {
+            "$ref": "#/components/schemas/CertificateInfo",
+            "description": "Its certificate and how ordering it is going."
           },
           "created_at_unix_ms": {
             "type": "integer",

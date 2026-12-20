@@ -11,16 +11,17 @@ use axum::http::header::ALLOW;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
-    DomainInfo, Domains, EnvValueRequest, EnvVarInfo, EnvVars, ErrorCode, GitSourceInfo,
-    GitSourceRequest, GitTokenRequest, NewDomainRequest,
+    CertificateInfo, CertificateState, DomainInfo, Domains, EnvValueRequest, EnvVarInfo, EnvVars,
+    ErrorCode, GitSourceInfo, GitSourceRequest, GitTokenRequest, NewDomainRequest,
 };
-use rakitra_db::{Domain, EnvVar, GitSource};
+use rakitra_db::{Domain, DomainCertificate, EnvVar, GitSource};
 use secrecy::SecretString;
 use serde::Serialize;
 use tracing::error;
 
 use super::{App, Shown, answer, failure};
 use crate::access::{Peer, ops};
+use crate::acme_scheduler::RENEW_BEFORE_MS;
 use crate::app_config::{self, ConfigError};
 
 /// The env var name in a `/v1/apps/{id}/env/{name}` path, as typed.
@@ -43,7 +44,12 @@ pub(super) async fn domains(
     respond(
         StatusCode::OK,
         found.map(|found| Domains {
-            domains: found.iter().map(domain_info).collect(),
+            domains: found
+                .iter()
+                .map(|(domain, certificate)| {
+                    domain_info(domain, certificate.as_ref(), app.now(), app.ordering)
+                })
+                .collect(),
         }),
     )
 }
@@ -69,7 +75,11 @@ pub(super) async fn add_domain(
     if added.is_ok() {
         app.routes.notify();
     }
-    respond(StatusCode::CREATED, added.map(|added| domain_info(&added)))
+    // A domain just added has no certificate yet.
+    respond(
+        StatusCode::CREATED,
+        added.map(|added| domain_info(&added, None, app.now(), app.ordering)),
+    )
 }
 
 /// `GET /v1/domains/{id}`.
@@ -84,7 +94,12 @@ pub(super) async fn domain(
     let permit = permit!(caller, app, ops::Read);
     let id = id!(&uri);
     let found = app_config::domain(&app.database, permit, id).await;
-    respond(StatusCode::OK, found.map(|found| domain_info(&found)))
+    respond(
+        StatusCode::OK,
+        found.map(|(found, certificate)| {
+            domain_info(&found, certificate.as_ref(), app.now(), app.ordering)
+        }),
+    )
 }
 
 /// `DELETE /v1/domains/{id}`.
@@ -369,13 +384,56 @@ fn refused(error: &ConfigError) -> Response {
 }
 
 /// A domain, as the API shows it.
-fn domain_info(domain: &Domain) -> DomainInfo {
+fn domain_info(
+    domain: &Domain,
+    certificate: Option<&DomainCertificate>,
+    now_unix_ms: i64,
+    ordering: bool,
+) -> DomainInfo {
     DomainInfo {
         id: domain.id.to_string(),
         app_id: domain.app_id.to_string(),
         host: domain.host.to_string(),
         redirect_to: domain.redirect_to.as_ref().map(ToString::to_string),
         created_at_unix_ms: domain.created_at_unix_ms,
+        certificate: certificate_info(
+            domain.host.is_wildcard(),
+            certificate,
+            now_unix_ms,
+            ordering,
+        ),
+    }
+}
+
+/// Where a domain's certificate stands at `now_unix_ms`. `ordering` says
+/// whether this server orders certificates.
+fn certificate_info(
+    wildcard: bool,
+    certificate: Option<&DomainCertificate>,
+    now_unix_ms: i64,
+    ordering: bool,
+) -> CertificateInfo {
+    let not_after = certificate.and_then(|shown| shown.not_after_unix_ms);
+    let state = match not_after {
+        Some(end) if end <= now_unix_ms => CertificateState::Expired,
+        Some(end) if end <= now_unix_ms.saturating_add(RENEW_BEFORE_MS) => {
+            CertificateState::Expiring
+        }
+        Some(_) => CertificateState::Valid,
+        None if wildcard => CertificateState::NeedsDns01,
+        None if !ordering => CertificateState::Disabled,
+        None => CertificateState::None,
+    };
+    // A server that does not order never retries, so an old failure is not shown.
+    let attempt = certificate
+        .and_then(|shown| shown.attempt.as_ref())
+        .filter(|_| ordering);
+    CertificateInfo {
+        state,
+        not_after_unix_ms: not_after,
+        failures: attempt.map_or(0, |attempt| attempt.failures),
+        next_attempt_unix_ms: attempt.map(|attempt| attempt.next_attempt_unix_ms),
+        last_error: attempt.map(|attempt| attempt.last_error.clone()),
     }
 }
 
@@ -519,6 +577,191 @@ mod tests {
                 ErrorCode::NotFound,
             );
         }
+    }
+
+    const AT: i64 = 1_000 * 86_400_000;
+    const DAY: i64 = 86_400_000;
+
+    fn stored(not_after: Option<i64>, failed: Option<(u32, i64, &str)>) -> DomainCertificate {
+        DomainCertificate {
+            domain_id: DomainId::generate(),
+            not_after_unix_ms: not_after,
+            attempt: failed.map(|(failures, next, error)| rakitra_db::CertificateAttempt {
+                failures,
+                next_attempt_unix_ms: next,
+                last_error: error.to_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_certificate_is_valid_expiring_or_expired_by_its_end() {
+        let at = |end: i64| certificate_info(false, Some(&stored(Some(end), None)), AT, true).state;
+
+        assert_eq!(at(AT - DAY), CertificateState::Expired);
+        assert_eq!(at(AT), CertificateState::Expired, "ending now is over");
+        assert_eq!(at(AT + 1), CertificateState::Expiring);
+        assert_eq!(at(AT + 30 * DAY), CertificateState::Expiring);
+        assert_eq!(at(AT + 30 * DAY + 1), CertificateState::Valid);
+    }
+
+    #[test]
+    fn a_domain_without_a_certificate_says_why_it_has_none() {
+        let state = |wildcard, ordering| certificate_info(wildcard, None, AT, ordering).state;
+
+        assert_eq!(state(false, true), CertificateState::None);
+        assert_eq!(state(false, false), CertificateState::Disabled);
+        assert_eq!(state(true, true), CertificateState::NeedsDns01);
+        assert_eq!(state(true, false), CertificateState::NeedsDns01);
+    }
+
+    #[test]
+    fn a_certificate_set_by_hand_on_a_wildcard_shows_its_dates() {
+        let info = certificate_info(true, Some(&stored(Some(AT + 90 * DAY), None)), AT, false);
+
+        assert_eq!(info.state, CertificateState::Valid);
+        assert_eq!(info.not_after_unix_ms, Some(AT + 90 * DAY));
+    }
+
+    #[test]
+    fn failed_orders_show_how_many_when_next_and_why() {
+        let failed = stored(Some(AT + DAY), Some((4, AT + 7, "the CA said no")));
+
+        let info = certificate_info(false, Some(&failed), AT, true);
+        let clean = certificate_info(false, Some(&stored(None, None)), AT, true);
+
+        assert_eq!(info.failures, 4);
+        assert_eq!(info.next_attempt_unix_ms, Some(AT + 7));
+        assert_eq!(info.last_error.as_deref(), Some("the CA said no"));
+        assert_eq!(info.state, CertificateState::Expiring);
+        assert_eq!(clean.failures, 0);
+        assert_eq!(clean.next_attempt_unix_ms, None);
+        assert_eq!(clean.last_error, None);
+    }
+
+    #[test]
+    fn a_server_that_does_not_order_hides_old_failures() {
+        let failed = stored(None, Some((3, AT, "rate limited")));
+
+        let info = certificate_info(false, Some(&failed), AT, false);
+
+        assert_eq!(info.state, CertificateState::Disabled);
+        assert_eq!(info.failures, 0);
+        assert_eq!(info.next_attempt_unix_ms, None);
+        assert_eq!(info.last_error, None);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_orders_shows_none_and_the_failures_of_its_orders() {
+        let f = super::super::session::tests::fixture_shaped(
+            false,
+            crate::server::tests::settings(),
+            |app| app.with_ordering(true),
+        )
+        .await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let added = f
+            .send(
+                "POST",
+                &at(APP_DOMAINS_PATH, &web),
+                &auth,
+                Some(&json!({"host": "shop.example.com"})),
+            )
+            .await;
+        assert_eq!(
+            added.json()["certificate"],
+            json!({"state": "none", "failures": 0})
+        );
+        let id: DomainId = added.json()["id"].as_str().unwrap().parse().unwrap();
+        f.app
+            .database
+            .record_certificate_failure(id, 2, f.app.now() + 5, "refused")
+            .await
+            .unwrap();
+
+        let one = f
+            .send("GET", &at(DOMAIN_PATH, &id.to_string()), &auth, None)
+            .await;
+
+        assert_eq!(one.json()["certificate"]["state"], "none");
+        assert_eq!(one.json()["certificate"]["failures"], 2);
+        assert_eq!(one.json()["certificate"]["last_error"], "refused");
+    }
+
+    #[tokio::test]
+    async fn a_domain_shows_its_certificate_in_the_list_and_on_its_own() {
+        let f = fixture().await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let add = |host: &'static str| {
+            let (path, auth) = (at(APP_DOMAINS_PATH, &web), auth.clone());
+            let f = &f;
+            async move {
+                f.send("POST", &path, &auth, Some(&json!({"host": host})))
+                    .await
+            }
+        };
+        let bare = add("bare.example.com").await;
+        let served = add("served.example.com").await;
+        let failing = add("failing.example.com").await;
+        let wildcard = add("*.example.com").await;
+        assert_eq!(
+            bare.json()["certificate"],
+            json!({"state": "disabled", "failures": 0})
+        );
+        assert_eq!(wildcard.json()["certificate"]["state"], "needs_dns01");
+        let served_id: DomainId = served.json()["id"].as_str().unwrap().parse().unwrap();
+        let failing_id: DomainId = failing.json()["id"].as_str().unwrap().parse().unwrap();
+        let actor = Actor::new("owner", "socket").unwrap();
+        let now = f.app.now();
+        let new = rakitra_db::NewCertificate {
+            id: rakitra_core::CertificateId::generate(),
+            chain: "chain".to_owned(),
+            key: zeroize::Zeroizing::new("key".to_owned()),
+            not_before_unix_ms: now - DAY,
+            not_after_unix_ms: now + 90 * DAY,
+        };
+        f.app
+            .database
+            .set_certificate(&actor, &f.app.keyring, served_id, &new)
+            .await
+            .unwrap();
+        f.app
+            .database
+            .record_certificate_failure(failing_id, 2, now + 5, "refused")
+            .await
+            .unwrap();
+
+        let listed = f
+            .send("GET", &at(APP_DOMAINS_PATH, &web), &auth, None)
+            .await;
+        let one = f
+            .send("GET", &at(DOMAIN_PATH, &served_id.to_string()), &auth, None)
+            .await;
+
+        let by_host = |host: &str| {
+            listed.json()["domains"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|domain| domain["host"] == host)
+                .unwrap()["certificate"]
+                .clone()
+        };
+        assert_eq!(by_host("served.example.com")["state"], "valid");
+        assert_eq!(
+            by_host("served.example.com")["not_after_unix_ms"],
+            now + 90 * DAY
+        );
+        assert_eq!(
+            by_host("failing.example.com"),
+            json!({"state": "disabled", "failures": 0}),
+            "this server does not order, so it never retries"
+        );
+        assert_eq!(one.json()["certificate"], by_host("served.example.com"));
     }
 
     #[tokio::test]

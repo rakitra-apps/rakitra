@@ -61,6 +61,52 @@ pub struct DomainInfo {
     pub redirect_to: Option<String>,
     /// When it was added, in Unix milliseconds.
     pub created_at_unix_ms: i64,
+    /// Its certificate and how ordering it is going.
+    pub certificate: CertificateInfo,
+}
+
+/// Whether a domain has a certificate that serves its visitors (ADR 0019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CertificateState {
+    /// No certificate yet; one is ordered when the CA allows.
+    None,
+    /// Valid for more than the 30 days before renewal starts.
+    Valid,
+    /// Valid, but within the last 30 days (a server that orders renews it then).
+    Expiring,
+    /// Past its end; it is served until another takes its place.
+    Expired,
+    /// A wildcard: it needs the DNS-01 challenge, which is not built yet,
+    /// so it takes a certificate that was set by hand.
+    NeedsDns01,
+    /// The server does not order certificates (no `--acme-terms-agreed` or
+    /// `--proxy-uid`), and this domain has none.
+    Disabled,
+    /// A state this build does not know, sent by a later server.
+    /// Never sent: serializing it fails.
+    #[serde(other, skip_serializing)]
+    Unknown,
+}
+
+/// A domain's certificate and what its failed orders left.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CertificateInfo {
+    /// Where it stands.
+    pub state: CertificateState,
+    /// When it ends, in Unix milliseconds; left out without a certificate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_after_unix_ms: Option<i64>,
+    /// How many orders failed in a row; 0 when none did.
+    pub failures: u32,
+    /// When the next order may start, in Unix milliseconds; left out when
+    /// none failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_attempt_unix_ms: Option<i64>,
+    /// Why the last order failed; left out when none did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 /// The answer of `GET /v1/apps/{id}/domains`.
@@ -425,6 +471,13 @@ mod tests {
                 host: "*.example.com".to_owned(),
                 redirect_to: None,
                 created_at_unix_ms: 1,
+                certificate: CertificateInfo {
+                    state: CertificateState::NeedsDns01,
+                    not_after_unix_ms: None,
+                    failures: 0,
+                    next_attempt_unix_ms: None,
+                    last_error: None,
+                },
             }],
         };
         let env = EnvVars {
@@ -441,7 +494,8 @@ mod tests {
 
         assert_eq!(
             serde_json::to_value(&domains).unwrap(),
-            json!({"domains": [{"id": "d", "app_id": "a", "host": "*.example.com", "created_at_unix_ms": 1}]})
+            json!({"domains": [{"id": "d", "app_id": "a", "host": "*.example.com", "created_at_unix_ms": 1,
+                "certificate": {"state": "needs_dns01", "failures": 0}}]})
         );
         assert_eq!(
             serde_json::to_value(&env).unwrap(),
@@ -468,10 +522,50 @@ mod tests {
         assert_eq!(
             properties("DomainInfo"),
             (
-                set(&["id", "app_id", "host", "redirect_to", "created_at_unix_ms"]),
-                set(&["id", "app_id", "host", "created_at_unix_ms"])
+                set(&[
+                    "id",
+                    "app_id",
+                    "host",
+                    "redirect_to",
+                    "created_at_unix_ms",
+                    "certificate"
+                ]),
+                set(&["id", "app_id", "host", "created_at_unix_ms", "certificate"])
             )
         );
+        // Only what a failed order left is optional, and the end of a
+        // certificate that exists.
+        assert_eq!(
+            properties("CertificateInfo"),
+            (
+                set(&[
+                    "state",
+                    "not_after_unix_ms",
+                    "failures",
+                    "next_attempt_unix_ms",
+                    "last_error"
+                ]),
+                set(&["state", "failures"])
+            )
+        );
+    }
+
+    #[test]
+    fn a_certificate_state_a_later_server_sends_reads_as_unknown_and_is_never_sent() {
+        let later: CertificateState = serde_json::from_value(json!("revoked")).unwrap();
+
+        assert_eq!(later, CertificateState::Unknown);
+        assert!(serde_json::to_value(CertificateState::Unknown).is_err());
+        for (state, text) in [
+            (CertificateState::None, "none"),
+            (CertificateState::Valid, "valid"),
+            (CertificateState::Expiring, "expiring"),
+            (CertificateState::Expired, "expired"),
+            (CertificateState::NeedsDns01, "needs_dns01"),
+            (CertificateState::Disabled, "disabled"),
+        ] {
+            assert_eq!(serde_json::to_value(state).unwrap(), json!(text));
+        }
     }
 
     #[test]
@@ -507,6 +601,13 @@ mod tests {
             host: "www.example.com".to_owned(),
             redirect_to: Some("example.com".to_owned()),
             created_at_unix_ms: 1,
+            certificate: CertificateInfo {
+                state: CertificateState::Expiring,
+                not_after_unix_ms: Some(9),
+                failures: 2,
+                next_attempt_unix_ms: Some(10),
+                last_error: Some("the CA said no".to_owned()),
+            },
         };
         let asked = json!({"host": "www.example.com", "redirect_to": "example.com"});
 
@@ -519,7 +620,14 @@ mod tests {
                 "app_id": "a",
                 "host": "www.example.com",
                 "redirect_to": "example.com",
-                "created_at_unix_ms": 1
+                "created_at_unix_ms": 1,
+                "certificate": {
+                    "state": "expiring",
+                    "not_after_unix_ms": 9,
+                    "failures": 2,
+                    "next_attempt_unix_ms": 10,
+                    "last_error": "the CA said no"
+                }
             })
         );
         assert_eq!(serde_json::to_value(&request).unwrap(), asked);
