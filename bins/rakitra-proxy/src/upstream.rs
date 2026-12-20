@@ -1017,10 +1017,15 @@ pub(crate) mod tests {
         drop(eventually(sending).await.unwrap().unwrap());
 
         let mut rest = vec![0; 1024 * 1024];
-        for piece in rest.chunks_mut(64 * 1024) {
+        let (others, last) = rest.split_last_chunk_mut::<{ 4 * 1024 }>().unwrap();
+        for piece in others.chunks_mut(64 * 1024) {
             tokio::time::sleep(Limits::STANDARD.stall * 3 / 4).await;
             app.read_exact(piece).await.unwrap();
         }
+        // All of it left the visitor by now: for what is still on its way,
+        // the app may take its time.
+        tokio::time::sleep(Limits::STANDARD.stall * 3).await;
+        app.read_exact(last).await.unwrap();
 
         assert!(rest.iter().all(|&byte| byte == b'a'));
     }
