@@ -55,6 +55,10 @@ pub struct DomainInfo {
     /// The hostname, such as `shop.example.com`, or a wildcard, such as
     /// `*.example.com`; unique in the installation.
     pub host: String,
+    /// The hostname of the same app its visitors are sent to; left out when
+    /// the app answers itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_to: Option<String>,
     /// When it was added, in Unix milliseconds.
     pub created_at_unix_ms: i64,
 }
@@ -74,6 +78,10 @@ pub struct NewDomainRequest {
     /// A hostname, such as `shop.example.com`, or a wildcard, such as
     /// `*.example.com`. Uppercase letters are read as lowercase.
     pub host: String,
+    /// A hostname the same app already has, to send visitors to instead of
+    /// letting the app answer. It must not redirect itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_to: Option<String>,
 }
 
 /// An env var, without its value.
@@ -184,7 +192,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 ("add_domain", "Adds a domain to an app", "DomainInfo"),
                 Body {
                     schema: "NewDomainRequest",
-                    invalid: "domain_invalid",
+                    invalid: "domain_invalid or redirect_invalid",
                     taken: "domain_taken or domain_limit_reached",
                 },
                 Some(Parent {
@@ -316,7 +324,8 @@ fn domain_item() -> PathItem {
             .response("204", ResponseBuilder::new().description("Removed").build())
             .response("401", error(NO_SESSION))
             .response("403", error(CHANGE_FORBIDDEN))
-            .response("404", error("No such domain")),
+            .response("404", error("No such domain"))
+            .response("409", error("domain_redirect_target")),
     ));
     item(
         ("domain", "A domain", "DomainInfo", "No such domain"),
@@ -414,6 +423,7 @@ mod tests {
                 id: "d".to_owned(),
                 app_id: "a".to_owned(),
                 host: "*.example.com".to_owned(),
+                redirect_to: None,
                 created_at_unix_ms: 1,
             }],
         };
@@ -444,10 +454,6 @@ mod tests {
         assert!(!format!("{value:?}").contains("s3cret"));
         for (name, fields) in [
             ("Domains", set(&["domains"])),
-            (
-                "DomainInfo",
-                set(&["id", "app_id", "host", "created_at_unix_ms"]),
-            ),
             ("EnvVars", set(&["env_vars"])),
             (
                 "EnvVarInfo",
@@ -458,6 +464,14 @@ mod tests {
             let (names, required) = properties(name);
             assert_eq!((names, required), (fields.clone(), fields), "{name}");
         }
+        // Only a domain that redirects names a target.
+        assert_eq!(
+            properties("DomainInfo"),
+            (
+                set(&["id", "app_id", "host", "redirect_to", "created_at_unix_ms"]),
+                set(&["id", "app_id", "host", "created_at_unix_ms"])
+            )
+        );
     }
 
     #[test]
@@ -467,6 +481,7 @@ mod tests {
         let value: EnvValueRequest = serde_json::from_value(json!({"value": "v"})).unwrap();
 
         assert_eq!(domain.host, "shop.example.com");
+        assert_eq!(domain.redirect_to, None);
         assert_eq!(value.value.expose(), "v");
         for refused in [json!({}), json!({"host": "a.example.com", "app": "web"})] {
             assert!(serde_json::from_value::<NewDomainRequest>(refused).is_err());
@@ -474,10 +489,40 @@ mod tests {
         for refused in [json!({}), json!({"value": "v", "secret": true})] {
             assert!(serde_json::from_value::<EnvValueRequest>(refused).is_err());
         }
-        for (name, field) in [("NewDomainRequest", "host"), ("EnvValueRequest", "value")] {
-            let (names, required) = properties(name);
-            assert_eq!((names, required), (set(&[field]), set(&[field])), "{name}");
-        }
+        assert_eq!(
+            properties("NewDomainRequest"),
+            (set(&["host", "redirect_to"]), set(&["host"]))
+        );
+        assert_eq!(
+            properties("EnvValueRequest"),
+            (set(&["value"]), set(&["value"]))
+        );
+    }
+
+    #[test]
+    fn a_redirecting_domain_serializes_and_is_asked_for_as_documented() {
+        let info = DomainInfo {
+            id: "d".to_owned(),
+            app_id: "a".to_owned(),
+            host: "www.example.com".to_owned(),
+            redirect_to: Some("example.com".to_owned()),
+            created_at_unix_ms: 1,
+        };
+        let asked = json!({"host": "www.example.com", "redirect_to": "example.com"});
+
+        let request: NewDomainRequest = serde_json::from_value(asked.clone()).unwrap();
+
+        assert_eq!(
+            serde_json::to_value(&info).unwrap(),
+            json!({
+                "id": "d",
+                "app_id": "a",
+                "host": "www.example.com",
+                "redirect_to": "example.com",
+                "created_at_unix_ms": 1
+            })
+        );
+        assert_eq!(serde_json::to_value(&request).unwrap(), asked);
     }
 
     #[test]
@@ -674,11 +719,15 @@ mod tests {
         );
         assert_eq!(
             description(APP_DOMAINS_PATH, "post", "422"),
-            "domain_invalid"
+            "domain_invalid or redirect_invalid"
         );
         assert_eq!(
             responses(DOMAIN_PATH, "delete"),
-            ["204", "401", "403", "404", "default"]
+            ["204", "401", "403", "404", "409", "default"]
+        );
+        assert_eq!(
+            description(DOMAIN_PATH, "delete", "409"),
+            "domain_redirect_target"
         );
         assert_eq!(
             responses(APP_ENV_PATH, "get"),

@@ -510,6 +510,8 @@ pub enum ErrorCode {
     DomainTaken,
     /// The server already holds as many domains as it may (409).
     DomainLimitReached,
+    /// Another domain still redirects to this one (409).
+    DomainRedirectTarget,
     /// The app already has as many env vars as it may (409).
     TooManyEnvVars,
     /// The app's env vars would take more than 1 MiB (409).
@@ -546,6 +548,8 @@ pub enum ErrorCode {
     CpuInvalid,
     /// The domain is neither a hostname nor a wildcard (422).
     DomainInvalid,
+    /// The app cannot redirect to that hostname (422).
+    RedirectInvalid,
     /// The env var name breaks the rules for env var names (422).
     EnvNameInvalid,
     /// The env var value is not one rakitrad can store (422).
@@ -571,7 +575,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 44] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -590,6 +594,7 @@ impl ErrorCode {
         Self::InUse,
         Self::DomainTaken,
         Self::DomainLimitReached,
+        Self::DomainRedirectTarget,
         Self::TooManyEnvVars,
         Self::EnvTooLarge,
         Self::DeployQueueFull,
@@ -606,6 +611,7 @@ impl ErrorCode {
         Self::MemoryInvalid,
         Self::CpuInvalid,
         Self::DomainInvalid,
+        Self::RedirectInvalid,
         Self::EnvNameInvalid,
         Self::EnvValueInvalid,
         Self::GitSourceInvalid,
@@ -632,6 +638,7 @@ impl ErrorCode {
             | Self::InUse
             | Self::DomainTaken
             | Self::DomainLimitReached
+            | Self::DomainRedirectTarget
             | Self::TooManyEnvVars
             | Self::EnvTooLarge
             | Self::DeployQueueFull
@@ -648,6 +655,7 @@ impl ErrorCode {
             | Self::MemoryInvalid
             | Self::CpuInvalid
             | Self::DomainInvalid
+            | Self::RedirectInvalid
             | Self::EnvNameInvalid
             | Self::EnvValueInvalid
             | Self::GitSourceInvalid
@@ -680,6 +688,7 @@ impl ErrorCode {
             Self::InUse => "in_use",
             Self::DomainTaken => "domain_taken",
             Self::DomainLimitReached => "domain_limit_reached",
+            Self::DomainRedirectTarget => "domain_redirect_target",
             Self::TooManyEnvVars => "too_many_env_vars",
             Self::EnvTooLarge => "env_too_large",
             Self::DeployQueueFull => "deploy_queue_full",
@@ -696,6 +705,7 @@ impl ErrorCode {
             Self::MemoryInvalid => "memory_invalid",
             Self::CpuInvalid => "cpu_invalid",
             Self::DomainInvalid => "domain_invalid",
+            Self::RedirectInvalid => "redirect_invalid",
             Self::EnvNameInvalid => "env_name_invalid",
             Self::EnvValueInvalid => "env_value_invalid",
             Self::GitSourceInvalid => "git_source_invalid",
@@ -730,6 +740,7 @@ impl ErrorCode {
             Self::InUse => "something still belongs to it; delete that first",
             Self::DomainTaken => "an app already has that domain",
             Self::DomainLimitReached => "a server holds at most 2000 domains; remove one first",
+            Self::DomainRedirectTarget => "another domain redirects to it; delete that one first",
             Self::TooManyEnvVars => "an app holds at most 256 env vars",
             Self::EnvTooLarge => {
                 "an app's env vars hold at most 1 MiB, counting each name, value and 2 bytes"
@@ -759,6 +770,9 @@ impl ErrorCode {
             }
             Self::DomainInvalid => {
                 "a domain is a hostname such as shop.example.com, or a wildcard such as *.example.com"
+            }
+            Self::RedirectInvalid => {
+                "a redirect goes to a hostname the same app already has and that does not redirect itself"
             }
             Self::EnvNameInvalid => {
                 "an env var name is 1 to 128 letters, digits and _, not starting with a digit; rakitra sets PORT and every RAKITRA_* variable"
@@ -1536,7 +1550,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..23],
+            error_table()[..24],
             [
                 (
                     400,
@@ -1602,6 +1616,11 @@ mod tests {
                 ),
                 (
                     409,
+                    "domain_redirect_target",
+                    "another domain redirects to it; delete that one first"
+                ),
+                (
+                    409,
                     "too_many_env_vars",
                     "an app holds at most 256 env vars"
                 ),
@@ -1632,7 +1651,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[23..],
+            error_table()[24..],
             [
                 (
                     413,
@@ -1684,6 +1703,11 @@ mod tests {
                     422,
                     "domain_invalid",
                     "a domain is a hostname such as shop.example.com, or a wildcard such as *.example.com"
+                ),
+                (
+                    422,
+                    "redirect_invalid",
+                    "a redirect goes to a hostname the same app already has and that does not redirect itself"
                 ),
                 (
                     422,
