@@ -158,7 +158,7 @@ pub(super) async fn renew_domain(
         .as_mut()
         .and_then(|shown| shown.attempt.as_mut())
     {
-        attempt.next_attempt_unix_ms = now;
+        attempt.next_attempt_unix_ms = attempt.next_attempt_unix_ms.min(now);
     }
     answer(
         StatusCode::ACCEPTED,
@@ -813,6 +813,26 @@ mod tests {
         let audited = f.app.database.audit_events(0, 1000).await.unwrap();
         let renewals = audited.iter().filter(|e| e.action == "domain.renew");
         assert_eq!(renewals.count(), 2, "only accepted renewals are audited");
+    }
+
+    #[tokio::test]
+    async fn a_renewal_shows_a_try_that_is_already_due_as_it_is() {
+        let (f, web, auth) = ordering_fixture().await;
+        let id = add_host(&f, &web, &auth, "shop.example.com").await;
+        let domain: DomainId = id.parse().unwrap();
+        let due = f.app.now() - 5;
+        f.app
+            .database
+            .record_certificate_failure(domain, 2, due, "refused")
+            .await
+            .unwrap();
+
+        let sent = f
+            .send("POST", &at(DOMAIN_RENEW_PATH, &id), &auth, None)
+            .await;
+
+        assert_eq!(sent.status, 202, "{sent:?}");
+        assert_eq!(sent.json()["certificate"]["next_attempt_unix_ms"], due);
     }
 
     #[tokio::test]

@@ -216,7 +216,7 @@ pub(crate) const SET_CERTIFICATE_ATTEMPT: &str = "INSERT INTO certificate_attemp
 
 // Ends the wait of a domain's failed orders, keeping what was counted.
 pub(crate) const END_CERTIFICATE_WAIT: &str = "UPDATE certificate_attempts \
-     SET next_attempt = MIN(next_attempt, ?2), updated_at = ?3 WHERE domain_id = ?1";
+     SET next_attempt = ?2, updated_at = ?2 WHERE domain_id = ?1 AND next_attempt > ?2";
 
 pub(crate) const DELETE_CERTIFICATE_ATTEMPT: &str =
     "DELETE FROM certificate_attempts WHERE domain_id = ?1";
