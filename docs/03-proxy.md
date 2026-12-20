@@ -99,6 +99,19 @@ Rancangannya ada di [ADR 0018](adr/0018-proxy-tls.md#redirect). Detail yang dipi
 - `X-Content-Type-Options: nosniff` dan `Referrer-Policy: strict-origin-when-cross-origin` ditambahkan ke setiap jawaban yang belum membawanya, kecuali jawaban `101` dan `304`. `Strict-Transport-Security: max-age=31536000` hanya ditambahkan lewat HTTPS, untuk domain yang sertifikatnya berlaku, pada jawaban app dan redirect. Halaman error dari proxy tidak membawanya. Nilai dari app selalu dipakai, termasuk `max-age=0` untuk mematikan HSTS. Domain yang dialihkan tidak punya jawaban app, jadi untuk mematikan HSTS di sana cabut dulu redirect-nya.
 - Request yang tidak bisa dibaca sebagai HTTP dijawab langsung oleh hyper (400 atau 431, tanpa isi) dan tidak membawa header ini.
 
+### Static site (5.5b)
+
+Route dengan upstream `{"site": "<release-id>"}` dilayani langsung oleh proxy dari `--sites-dir` (default `/srv/rakitra/sites`), satu direktori per rilis ([ADR 0020](adr/0020-static-sites.md)). Yang berjalan di 5.5b:
+
+- Hanya GET dan HEAD; metode lain dijawab 405 dengan `Allow: GET, HEAD`.
+- Path di-decode persen sekali. Nama kosong, `.`, `..`, nama berawalan titik (kecuali `.well-known`), NUL, karakter kontrol, `\`, byte bukan UTF-8, dan path lebih dari 1024 byte dijawab 404. Query diabaikan.
+- Path berakhir `/` dijawab dengan `index.html` direktori itu. Direktori tanpa `/` di akhir dijawab 308 ke alamat dengan `/`. Tidak ada daftar isi direktori dan tidak ada ekstensi implisit.
+- File dibuka dengan `openat2` (`RESOLVE_BENEATH`, `NO_SYMLINKS`, `NO_MAGICLINKS`) dari direktori rilis, lalu dicek bahwa ia file biasa. Proxy menolak mulai bila kernel belum punya `openat2` (Linux 5.6).
+- `Content-Type` dari tabel ekstensi tetap; `Accept-Ranges: none`; `Cache-Control: no-cache`. File dibaca 8 KiB sekali baca di thread terpisah (paling banyak 8), jadi RAM tidak tumbuh dengan ukuran file.
+- Tanpa `--sites-dir` yang bisa dibuka, atau rilis yang direktorinya hilang: 503.
+
+Belum ada (5.5c): negosiasi `.br`/`.gz`, ETag dan 304, `Cache-Control` untuk nama ber-hash, dan `404.html` milik site.
+
 ## ACME & sertifikat
 
 - HTTPS otomatis via ACME (Let's Encrypt/ZeroSSL): HTTP-01, TLS-ALPN-01, dan **DNS-01** (wildcard & domain yang belum mengarah ke server)
