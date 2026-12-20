@@ -877,6 +877,7 @@ mod tests {
     fn forwarder(table: Option<rakitra_ipc::proxy::RouteTable>) -> Arc<Forwarder> {
         Arc::new(Forwarder::new(
             Arc::new(Routes::new(table)),
+            None,
             Limits::STANDARD,
         ))
     }

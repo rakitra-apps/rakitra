@@ -73,7 +73,8 @@ async fn exchange_within(
         "routes": [route(1, "/"), route(2, "/cut")],
     });
     let table = serde_json::from_str(&table.to_string())?;
-    let forwarder = Arc::new(Forwarder::new(Arc::new(Routes::new(Some(table))), limits));
+    let routes = Arc::new(Routes::new(Some(table)));
+    let forwarder = Arc::new(Forwarder::new(routes, None, limits));
     // Kept until the end: a dropped sender would start a shutdown.
     let (_stop, stopping) = watch::channel(false);
     let (visitor, server) = duplex(window);

@@ -114,14 +114,14 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
 
 - Urutannya: pemeriksaan request (5.2), pencocokan route, lalu redirect. Host tanpa route tetap 404.
 - HTTP→HTTPS: 308 ke `https://<host><path dan query>` bila host tercakup sertifikat yang sedang berlaku. Port tidak ditulis, karena port publiknya 443. Jalur `/.well-known/acme-challenge/` dikecualikan di 5.4.
-- Domain dengan `redirect_to` dijawab 308 ke domain tujuan, langsung dengan skema akhirnya, jadi `http://www.example.com` hanya sekali pindah. Tujuan harus domain persis milik app yang sama yang tidak punya `redirect_to` sendiri, sehingga rantai dan lingkaran tidak bisa dibuat. Domain yang masih menjadi tujuan tidak bisa dihapus.
+- Domain dengan `redirect_to` dijawab 308 ke domain tujuan, langsung dengan skema akhirnya, jadi `http://www.example.com` hanya sekali pindah. Tujuan HTTP memakai port yang dipakai pengunjung, kecuali 443. Tujuan harus domain persis milik app yang sama yang tidak punya `redirect_to` sendiri, sehingga rantai dan lingkaran tidak bisa dibuat. Domain yang masih menjadi tujuan tidak bisa dihapus.
 - Request HTTPS tidak pernah diarahkan ke HTTP. Selama domain tujuan belum punya sertifikat yang berlaku, request HTTPS dilayani app seperti biasa.
 - `redirect_to` masuk route table, jadi API, CLI, dan `PROTOCOL_VERSION` ikut berubah di 5.3e. Di table, isinya nomor route tujuan dan bukan namanya, supaya 2.000 domain dengan nama terpanjang tetap muat dalam satu frame 1 MiB. Table yang nomornya tidak menunjuk hostname persis milik app yang sama tanpa `redirect_to` ditolak utuh.
 
 ### Header default
 
-- Ditambahkan ke setiap jawaban app dan halaman proxy yang belum punya header itu, kecuali jawaban `101`. App yang mengirim `Strict-Transport-Security: max-age=0` karena itu tetap bisa mematikan HSTS.
-- HSTS hanya dikirim lewat HTTPS dengan sertifikat yang berlaku.
+- Ditambahkan ke setiap jawaban app dan halaman proxy yang belum punya header itu, kecuali jawaban `101` dan `304`. Browser memperbarui header halaman tersimpan dari jawaban `304`, jadi default di sana akan menimpa nilai dari app. App yang mengirim `Strict-Transport-Security: max-age=0` karena itu tetap bisa mematikan HSTS.
+- HSTS hanya dikirim lewat HTTPS dengan sertifikat yang berlaku, dan hanya pada jawaban app dan redirect. Halaman error proxy tidak membawanya, karena itu akan menyalakan lagi HSTS yang sudah dimatikan app.
 
 ## Konsekuensi
 
@@ -132,7 +132,7 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
   - Siapa pun yang membaca disk server sebagai root atau `rakitra-proxy`, atau mendapat salinannya, mendapat private key TLS. Setelah kejadian seperti itu semua sertifikat harus dicabut dan diterbitkan ulang. `--state-dir` proxy tidak boleh ikut backup yang tidak terenkripsi.
   - Proxy yang dibobol bisa membaca semua private key. Itu juga berlaku untuk pilihan B1, karena key harus ada di memorinya.
   - HSTS bertahan 1 tahun di browser pengunjung. Domain yang pindah dari Rakitra ke server tanpa HTTPS tidak bisa dibuka pengunjung lama. App bisa mematikannya lebih dulu dengan `max-age=0`.
-  - 308 disimpan browser, jadi pengunjung lama bisa tetap diarahkan setelah `redirect_to` dicabut.
+  - 308 boleh disimpan browser tanpa batas waktu. Karena itu redirect dikirim dengan `Cache-Control: no-cache`, sehingga browser bertanya lagi setiap kali dan arah redirect bisa diubah tanpa membuat pengunjung lama berputar.
   - Client tanpa SNI dan pemeriksa yang membuka `https://<IP>` selalu gagal.
   - `aws-lc-rs` membawa kode C dan assembly (AWS-LC), jadi build proxy kini butuh compiler C, dan build musl butuh `musl-gcc` seperti `rakitrad`. Jaminan memory safety Rust tidak mencakup kode itu. `ring` juga berisi C dan assembly, jadi ini tidak berbeda di antara keduanya.
 - **Dokumen**: [03-proxy](../03-proxy.md), [02-runtime](../02-runtime.md#anggaran-resource), [08-data](../08-data.md), [coding-standards](../dev/coding-standards.md), dan [roadmap 5.3](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01) diperbarui bersama langkah yang mengubahnya.
