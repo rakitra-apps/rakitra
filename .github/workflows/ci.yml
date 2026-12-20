@@ -298,6 +298,35 @@ jobs:
           tool: just@1.59.0
       - run: just budget
 
+  # The proxy against the HTTP/2 standard, on its static musl release build
+  # (docs/adr/0018-proxy-tls.md). The checker's version and hash are pinned
+  # in the justfile.
+  h2spec:
+    name: h2spec
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain from rust-toolchain.toml, with the musl target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          rustup show active-toolchain
+      # aws-lc is C: the musl target needs musl-gcc.
+      # The package comes from the runner image's Ubuntu archive.
+      - name: musl C compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+          musl-gcc --version | head -n 1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+        with:
+          tool: just@1.59.0
+      - run: just h2spec
+
   supply-chain:
     name: deny · audit
     runs-on: ubuntu-24.04

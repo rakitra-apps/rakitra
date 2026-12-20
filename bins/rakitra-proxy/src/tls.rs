@@ -56,6 +56,8 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr};
     use std::time::Duration;
 
+    use hyper::client::conn::http2;
+    use hyper_util::rt::{TokioExecutor, TokioIo};
     use rakitra_ipc::proxy::PutCertificate;
     use rustls::crypto::CryptoProvider;
     use rustls::pki_types::ServerName;
@@ -235,6 +237,43 @@ mod tests {
             } else {
                 app.request().await;
             }
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_visitor_that_knows_http_2_gets_it_and_others_do_not() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let mut app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com", "other.example"]).await;
+        let mut config = visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS);
+        for (offered, agreed) in [
+            (&[&b"http/1.1"[..]][..], Some(&b"http/1.1"[..])),
+            (&[b"http/1.1", b"h2"], Some(b"h2")),
+        ] {
+            config.alpn_protocols = offered.iter().map(|name| name.to_vec()).collect();
+            let config = Arc::new(config.clone());
+            let stream = connect(&proxy, &config, "example.com").await.unwrap();
+            assert_eq!(stream.get_ref().get_ref().1.alpn_protocol(), agreed);
+            if agreed != Some(b"h2") {
+                continue;
+            }
+
+            let (mut requests, connection) = http2::Builder::new(TokioExecutor::new())
+                .handshake(TokioIo::new(stream))
+                .await
+                .unwrap();
+            tokio::spawn(connection);
+            for (host, status) in [("example.com", 200), ("other.example", 421)] {
+                let request = hyper::Request::get(format!("https://{host}/"))
+                    .body(String::new())
+                    .unwrap();
+                let answer = soon(requests.send_request(request)).await.unwrap();
+                assert_eq!(answer.status(), status, "{host}");
+            }
+            let seen = app.request().await;
+            assert_eq!(values(&seen, "x-forwarded-proto"), ["https"]);
         }
         proxy.stop().await;
     }

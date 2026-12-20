@@ -12,7 +12,7 @@ publish.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["client"] }
+hyper = { workspace = true, features = ["client", "http2"] }
 hyper-util.workspace = true
 rakitra-core.workspace = true
 rakitra-ipc.workspace = true

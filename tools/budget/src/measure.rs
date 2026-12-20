@@ -26,6 +26,9 @@ use thiserror::Error;
 
 use crate::status;
 
+pub(crate) mod h2spec;
+mod http2;
+
 /// What the helper logs once its socket is ready.
 const HELPER_READY: &str = "rakitra-helper listening";
 
@@ -156,6 +159,9 @@ pub(crate) struct Tally {
     pub(crate) stored: u64,
     /// TLS handshakes finished with the proxy.
     pub(crate) handshakes: u64,
+    /// Requests an app answered over HTTP/2, several at once on one
+    /// connection.
+    pub(crate) multiplexed: u64,
 }
 
 impl Tally {
@@ -169,6 +175,7 @@ impl Tally {
             tunneled: self.tunneled.saturating_add(other.tunneled),
             stored: self.stored.saturating_add(other.stored),
             handshakes: self.handshakes.saturating_add(other.handshakes),
+            multiplexed: self.multiplexed.saturating_add(other.multiplexed),
         }
     }
 }
@@ -340,10 +347,38 @@ pub(crate) fn rakitrad(
 }
 
 /// Runs `program args… --allowed-uid … --socket-dir … --state-dir …
-/// --listen 127.0.0.1:0 --listen-tls 127.0.0.1:0` with an
-/// empty state directory, waits up to `patience` for it to listen, and
-/// measures it. The socket directory is `socket_dir`, or a new one in a
-/// private temporary directory.
+/// --listen 127.0.0.1:0 --listen-tls 127.0.0.1:0` with an empty state
+/// directory inside `parent`, waits up to `patience` for it to listen, and
+/// returns it running with its binary's size.
+fn start_proxy(
+    program: &OsStr,
+    args: &[OsString],
+    parent: &Path,
+    socket_dir: &Path,
+    patience: Duration,
+) -> Result<(Running, u64), Fault> {
+    let owner = fs::metadata(parent).map_err(Fault::io("reading the socket directory"))?;
+    start(
+        program,
+        Command::new(program)
+            .args(args)
+            .arg("--allowed-uid")
+            .arg(owner.uid().to_string())
+            .arg("--socket-dir")
+            .arg(socket_dir)
+            .arg("--state-dir")
+            .arg(parent.join("state"))
+            .arg("--listen")
+            .arg("127.0.0.1:0")
+            .arg("--listen-tls")
+            .arg("127.0.0.1:0"),
+        PROXY_READY,
+        patience,
+    )
+}
+
+/// Runs the proxy as [`start_proxy`] does and measures it. The socket
+/// directory is `socket_dir`, or a new one in a private temporary directory.
 pub(crate) fn proxy(
     program: &OsStr,
     args: &[OsString],
@@ -351,25 +386,8 @@ pub(crate) fn proxy(
     patience: Duration,
 ) -> Result<Measurement, Fault> {
     let parent = private_parent()?;
-    let owner = fs::metadata(parent.path()).map_err(Fault::io("reading the socket directory"))?;
     let dir = socket_dir.unwrap_or_else(|| parent.path().join("proxy"));
-    let (running, size) = start(
-        program,
-        Command::new(program)
-            .args(args)
-            .arg("--allowed-uid")
-            .arg(owner.uid().to_string())
-            .arg("--socket-dir")
-            .arg(&dir)
-            .arg("--state-dir")
-            .arg(parent.path().join("state"))
-            .arg("--listen")
-            .arg("127.0.0.1:0")
-            .arg("--listen-tls")
-            .arg("127.0.0.1:0"),
-        PROXY_READY,
-        patience,
-    )?;
+    let (running, size) = start_proxy(program, args, parent.path(), &dir, patience)?;
 
     let idle_kib = memory(&running, "VmRSS")?;
     let load = load(
@@ -635,12 +653,7 @@ fn visitor_address(log: &str, tls: bool) -> Result<SocketAddr, Fault> {
 /// a full table pushed on `socket`: [`PROXY_VISITORS`] visitors at once,
 /// each with a WebSocket open while it sends its requests.
 fn forwarding(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
-    let port = fake_app().map_err(Fault::io("starting the fake app"))?;
-    let revision = PROXY_REVISION.fetch_add(1, Ordering::Relaxed);
-    let table = proxy_table_within(revision, PROXY_MAX_FRAME_LEN, Some(port));
-    tell_proxy(socket, &table, patience, |answer| {
-        matches!(answer, ProxyResponse::Applied { changed: true, .. })
-    })?;
+    route_app(socket, patience)?;
     let applied = Tally {
         applied: 1,
         ..Tally::default()
@@ -653,24 +666,45 @@ fn forwarding(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result
     Ok(applied.add(together(PROXY_VISITORS, || visit(&visitors))?))
 }
 
-/// The same visits over TLS, to the app [`forwarding`] routed: first the
-/// proxy gets a certificate for [`APP_HOST`] and [`CERTIFICATES_EACH`] for
-/// each visitor, who opens a connection to each of those before its visit.
-fn forwarding_tls(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
-    let mut hosts: Vec<String> = (0..PROXY_VISITORS.saturating_mul(CERTIFICATES_EACH))
-        .map(|at| format!("h{at}.example"))
-        .collect();
-    hosts.push(APP_HOST.to_owned());
-    let mut tally = Tally::default();
-    let (puts, trusting) = certificates(&hosts)
+/// Starts a fake app and has the proxy route [`APP_HOST`] to it, with a full
+/// table pushed on `socket`.
+fn route_app(socket: &Path, patience: Duration) -> Result<(), Fault> {
+    let port = fake_app().map_err(Fault::io("starting the fake app"))?;
+    let revision = PROXY_REVISION.fetch_add(1, Ordering::Relaxed);
+    let table = proxy_table_within(revision, PROXY_MAX_FRAME_LEN, Some(port));
+    tell_proxy(socket, &table, patience, |answer| {
+        matches!(answer, ProxyResponse::Applied { changed: true, .. })
+    })
+}
+
+/// Gives the proxy a certificate for each of `hosts`; returns TLS settings
+/// that trust them.
+fn certify(socket: &Path, hosts: &[String], patience: Duration) -> Result<ClientConfig, Fault> {
+    let (puts, trusting) = certificates(hosts)
         .map_err(io::Error::other)
         .map_err(Fault::io("making the certificates"))?;
     for put in puts {
         tell_proxy(socket, &put, patience, |answer| {
             matches!(answer, ProxyResponse::Stored)
         })?;
-        tally.stored = tally.stored.saturating_add(1);
     }
+    Ok(trusting)
+}
+
+/// The same visits over TLS, to the app [`forwarding`] routed: first the
+/// proxy gets a certificate for [`APP_HOST`] and [`CERTIFICATES_EACH`] for
+/// each visitor, who opens a connection to each of those before its visit.
+/// Once all of them are done, as many visitors come over HTTP/2.
+fn forwarding_tls(socket: &Path, visitors: SocketAddr, patience: Duration) -> Result<Tally, Fault> {
+    let mut hosts: Vec<String> = (0..PROXY_VISITORS.saturating_mul(CERTIFICATES_EACH))
+        .map(|at| format!("h{at}.example"))
+        .collect();
+    hosts.push(APP_HOST.to_owned());
+    let trusting = certify(socket, &hosts, patience)?;
+    let tally = Tally {
+        stored: u64::try_from(hosts.len()).unwrap_or(u64::MAX),
+        ..Tally::default()
+    };
     let visitors = Visitors {
         address: visitors,
         tls: Some(Arc::new(trusting)),
@@ -694,7 +728,9 @@ fn forwarding_tls(socket: &Path, visitors: SocketAddr, patience: Duration) -> Re
         tally.handshakes = tally.handshakes.saturating_add(2);
         Ok(tally.add(visited))
     })?;
-    Ok(tally.add(visits))
+    let visitors = http2::asking(&visitors);
+    let multiplexed = together(PROXY_VISITORS, || http2::visit(&visitors))?;
+    Ok(tally.add(visits).add(multiplexed))
 }
 
 /// One self-signed certificate that names every one of `hosts`: the
@@ -1216,6 +1252,22 @@ fn echo_load(
     Ok((intact, peak_kib))
 }
 
+/// Runs `mount args…`; `action` says what for, in errors.
+fn mount(args: &[&OsStr], action: &str) -> Result<(), Fault> {
+    let status = Command::new("mount")
+        .args(args)
+        .status()
+        .map_err(Fault::io(format!("{action}: running mount")))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Fault::Io {
+            action: action.to_owned(),
+            source: io::Error::other(format!("mount ended with {status}")),
+        })
+    }
+}
+
 /// Inside the namespace `unshare -Urm` made: puts a fresh tmpfs on `/run`,
 /// binds `dir` at [`BRIDGE_SOCKET_DIR`], and becomes `program args… bridge`.
 /// Returns only when one of those steps fails.
@@ -1236,20 +1288,6 @@ pub(crate) fn enter_bridge(dir: &OsStr, program: &OsStr, args: &[OsString]) -> F
         std::process::id(),
         held.as_raw_fd()
     ));
-    let mount = |args: &[&OsStr], action: &str| -> Result<(), Fault> {
-        let status = Command::new("mount")
-            .args(args)
-            .status()
-            .map_err(Fault::io(format!("{action}: running mount")))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Fault::Io {
-                action: action.to_owned(),
-                source: io::Error::other(format!("mount ended with {status}")),
-            })
-        }
-    };
     let steps = mount(
         &["-t", "tmpfs", "tmpfs", "/run"].map(OsStr::new),
         "mounting a tmpfs on /run",
