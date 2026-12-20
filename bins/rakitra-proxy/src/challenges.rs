@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use rakitra_core::{DomainHost, Hostname};
+use rakitra_core::Hostname;
 use rakitra_ipc::proxy::{Challenge, ChallengeList};
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
@@ -19,8 +19,6 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use tokio::time::Instant;
-
-use crate::certs::is_for;
 
 /// How long a list is answered without being sent again.
 pub(crate) const LIFETIME: Duration = Duration::from_mins(10);
@@ -145,15 +143,26 @@ impl Challenges {
         let Some(leaf) = certificates.first() else {
             bail!("the chain has no certificate");
         };
+        let leaf = read(leaf).context("reading the first certificate")?;
         ensure!(
-            is_for(leaf, &DomainHost::Exact(host.clone()))
-                .context("reading the first certificate")?,
+            leaf.names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(host.as_str())),
             "the certificate is not for the name"
         );
         let key = PrivateKeyDer::from_pem_slice(key.as_bytes())
             .map_err(|_| anyhow!("the private key is not valid PEM"))?;
-        let key = CertifiedKey::from_der(certificates, key, &self.provider)
-            .context("using the certificate with its key")?;
+        let key = self
+            .provider
+            .key_provider
+            .load_private_key(key)
+            .context("loading the private key")?;
+        ensure!(
+            key.public_key()
+                .is_some_and(|public| public.as_ref() == leaf.public_key.as_slice()),
+            "the private key is not the certificate's"
+        );
+        let key = CertifiedKey::new(certificates, key);
         let mut config = ServerConfig::builder_with_provider(Arc::clone(&self.provider))
             .with_safe_default_protocol_versions()
             .context("setting up TLS")?
@@ -164,6 +173,39 @@ impl Challenges {
         config.alpn_protocols = vec![ALPN_PROTOCOL.to_vec()];
         Ok(config)
     }
+}
+
+/// What a challenge certificate says about itself.
+struct Leaf {
+    names: Vec<String>,
+    public_key: Vec<u8>,
+}
+
+/// Reads a certificate. Not with `rustls-webpki`: RFC 8737 makes the
+/// `acmeIdentifier` extension of a challenge certificate critical, and
+/// webpki refuses a critical extension it does not know.
+fn read(certificate: &CertificateDer<'_>) -> Result<Leaf> {
+    let (rest, parsed) = x509_parser::parse_x509_certificate(certificate.as_ref())
+        .map_err(|e| anyhow!("the certificate cannot be read: {e}"))?;
+    ensure!(rest.is_empty(), "the certificate has data after its end");
+    let alternative = parsed
+        .subject_alternative_name()
+        .map_err(|e| anyhow!("the names of the certificate cannot be read: {e}"))?;
+    let names = alternative.map_or_else(Vec::new, |extension| {
+        extension
+            .value
+            .general_names
+            .iter()
+            .filter_map(|name| match name {
+                x509_parser::extensions::GeneralName::DNSName(dns) => Some((*dns).to_owned()),
+                _ => None,
+            })
+            .collect()
+    });
+    Ok(Leaf {
+        names,
+        public_key: parsed.tbs_certificate.subject_pki.raw.to_vec(),
+    })
 }
 
 #[cfg(test)]
@@ -272,6 +314,46 @@ pub(crate) mod tests {
         assert!(error.is_err());
         assert!(c.page(&host("example.com"), "tok").is_some());
         assert_eq!(c.page(&host("example.com"), "new"), None);
+    }
+
+    /// A TLS-ALPN-01 certificate as RFC 8737 has it: the `acmeIdentifier`
+    /// extension is critical, which a certificate parser that does not know
+    /// it refuses.
+    fn alpn_certificate(name: &str) -> Challenge {
+        let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+        params
+            .custom_extensions
+            .push(rcgen::CustomExtension::new_acme_identifier(&[7; 32]));
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = params.self_signed(&key).unwrap();
+        Challenge::TlsAlpn01 {
+            host: host(name),
+            chain: rakitra_ipc::proxy::ChainPem::try_from(certificate.pem()).unwrap(),
+            key: rakitra_ipc::proxy::KeyPem::try_from(zeroize::Zeroizing::new(key.serialize_pem()))
+                .unwrap(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_certificate_with_the_critical_acme_extension_is_accepted() {
+        let c = challenges();
+        c.replace(&list(vec![alpn_certificate("example.com")]))
+            .unwrap();
+        assert!(c.config(&host("example.com")).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_certificate_with_the_acme_extension_for_another_name_is_refused() {
+        let c = challenges();
+        let Challenge::TlsAlpn01 { chain, key, .. } = alpn_certificate("other.example") else {
+            unreachable!()
+        };
+        let wrong = Challenge::TlsAlpn01 {
+            host: host("example.com"),
+            chain,
+            key,
+        };
+        assert!(c.replace(&list(vec![wrong])).is_err());
     }
 
     #[tokio::test(start_paused = true)]
