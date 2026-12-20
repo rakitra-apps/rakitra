@@ -52,7 +52,8 @@ rakitrad = { path = "bins/rakitrad" }
 # SQLite with the library bundled, so its version is pinned by Cargo.lock
 # (ADR 0003). No statement cache: fewer dependencies.
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
-# HTTP/1 server connections for rakitrad, driven by its own accept loop.
+# HTTP/1 server connections for rakitrad, driven by its own accept loop;
+# rakitra-proxy adds HTTP/2 (ADR 0018).
 hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service"] }
 # TLS in rakitra-proxy, with aws-lc-rs for the cryptography (ADR 0018,

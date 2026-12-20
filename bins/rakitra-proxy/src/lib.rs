@@ -34,9 +34,11 @@ mod forward;
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub mod fuzzing;
+mod http2;
 mod pace;
 mod route;
 mod screen;
+mod sips;
 mod socket;
 mod state;
 #[cfg(any(test, feature = "fuzzing"))]

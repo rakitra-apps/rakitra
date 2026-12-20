@@ -15,7 +15,7 @@
 //!
 //! On a TLS connection (ADR 0018) the clock sits below the encryption, so
 //! it sees the bytes that really pass. The handshake has the same time as a
-//! request head.
+//! request head. A connection that agreed on HTTP/2 goes on in [`http2`].
 
 use std::convert::Infallible;
 use std::future::Future;
@@ -23,7 +23,7 @@ use std::io;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -42,7 +42,8 @@ use tracing::{debug, info, warn};
 
 use crate::address::Addresses;
 use crate::certs::Certificates;
-use crate::forward::{Forwarder, Visitor};
+use crate::forward::{Forwarder, Slot, Visitor};
+use crate::http2::{self, Sending, Stream};
 use crate::pace::{Allowance, MIN_DOWNLOAD};
 use crate::tls;
 use crate::upstream::IDLE_TIME;
@@ -93,6 +94,9 @@ pub(crate) struct Limits {
     pub(crate) connections: usize,
     /// How many of those connections may come from one address.
     pub(crate) per_address: usize,
+    /// How many requests may run at once, over HTTP/1.1 and HTTP/2
+    /// together. One address may have `per_address` of them.
+    pub(crate) requests: usize,
     /// How many of those connections may be tunnels at once, so plain
     /// requests always keep the rest.
     pub(crate) tunnels: usize,
@@ -101,7 +105,7 @@ pub(crate) struct Limits {
 }
 
 impl Limits {
-    /// The limits ADR 0017 sets.
+    /// The limits ADR 0017 and ADR 0018 set.
     pub(crate) const STANDARD: Self = Self {
         header: Duration::from_secs(10),
         idle: Duration::from_secs(60),
@@ -114,6 +118,7 @@ impl Limits {
         tunnel: Duration::from_secs(3600),
         connections: 1024,
         per_address: 256,
+        requests: 1024,
         tunnels: 512,
         drain: Duration::from_secs(10),
     };
@@ -145,6 +150,8 @@ fn deadline_in(lasting: Duration) -> Instant {
 struct Traffic {
     /// When a byte last passed.
     last: Instant,
+    /// The bytes written to the visitor.
+    written: u64,
     /// The time the visitor has to take in what the proxy writes.
     download: Allowance,
 }
@@ -167,11 +174,12 @@ pub(crate) struct Clock {
 
 impl Clock {
     /// A new connection: its first head is due `header` from now.
-    fn new(limits: Limits) -> Self {
+    pub(crate) fn new(limits: Limits) -> Self {
         Self {
             phase: Arc::new(watch::Sender::new(Phase::Head(deadline_in(limits.header)))),
             traffic: Arc::new(Mutex::new(Traffic {
                 last: Instant::now(),
+                written: 0,
                 download: Allowance::new(MIN_DOWNLOAD, limits.download),
             })),
             tunnels: Arc::default(),
@@ -184,6 +192,33 @@ impl Clock {
     fn shaken(&self) {
         self.phase
             .send_replace(Phase::Head(deadline_in(self.limits.header)));
+    }
+
+    /// Requests run on an HTTP/2 connection: each keeps its own time, and
+    /// only the bytes the visitor must take in are still timed here.
+    pub(crate) fn streaming(&self) {
+        self.phase.send_replace(Phase::Waiting);
+    }
+
+    /// No request runs on an HTTP/2 connection: the next is due `lasting`
+    /// from now, whatever other bytes arrive until then.
+    pub(crate) fn resting(&self, lasting: Duration) {
+        self.phase.send_replace(Phase::Head(deadline_in(lasting)));
+    }
+
+    /// Follows the phase.
+    pub(crate) fn phases(&self) -> watch::Receiver<impl Copy + use<>> {
+        self.phase.subscribe()
+    }
+
+    /// A clock and `stream`, whose bytes it watches.
+    pub(crate) fn watch<S>(stream: S, limits: Limits) -> (Watched<S>, Self) {
+        let clock = Self::new(limits);
+        let stream = Watched {
+            stream,
+            clock: clock.clone(),
+        };
+        (stream, clock)
     }
 
     fn traffic(&self) -> MutexGuard<'_, Traffic> {
@@ -203,7 +238,7 @@ impl Clock {
     }
 
     /// When the connection is due to close, if it is.
-    fn deadline(&self) -> Option<Instant> {
+    pub(crate) fn deadline(&self) -> Option<Instant> {
         let phase = match *self.phase.borrow() {
             Phase::Head(until) | Phase::Idle(until) => Some(until),
             Phase::Waiting => None,
@@ -215,13 +250,20 @@ impl Clock {
         phase.into_iter().chain(download).min()
     }
 
+    /// The bytes written to the visitor so far.
+    pub(crate) fn written(&self) -> u64 {
+        self.traffic().written
+    }
+
     /// A write to the visitor did this.
-    fn wrote(&self, written: &Poll<io::Result<usize>>) {
+    pub(crate) fn wrote(&self, written: &Poll<io::Result<usize>>) {
         match *written {
             Poll::Ready(Ok(bytes @ 1..)) => {
-                self.progressed();
                 let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-                self.traffic().download.passed(bytes);
+                let mut traffic = self.traffic();
+                traffic.last = Instant::now();
+                traffic.written = traffic.written.saturating_add(bytes);
+                traffic.download.passed(bytes);
             }
             Poll::Pending => {
                 let begins = self.traffic().download.wait();
@@ -256,25 +298,49 @@ impl Clock {
         self.phase.send_replace(Phase::Busy);
         // All on one task at a time: only the counting must be atomic.
         let number = self.newest.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        Working(Arc::new(Guard {
+        Working::new(Timed::Connection {
             clock: self.clone(),
             number,
-            body_ended: AtomicBool::new(false),
-        }))
+        })
     }
 }
 
-/// Keeps a connection busy while any clone of it lives.
+/// Keeps a connection, or a stream of one, busy while any clone of it
+/// lives.
 #[derive(Debug, Clone)]
 pub(crate) struct Working(Arc<Guard>);
 
 impl Working {
+    fn new(timed: Timed) -> Self {
+        Self(Arc::new(Guard {
+            timed,
+            body_ended: AtomicBool::new(false),
+            slot: OnceLock::new(),
+        }))
+    }
+
+    /// A request served on an HTTP/2 stream.
+    pub(crate) fn on(stream: Arc<Stream>) -> Self {
+        Self::new(Timed::Stream(stream))
+    }
+
+    /// Holds the request's place among those that may run at once, until
+    /// every clone is dropped.
+    pub(crate) fn hold(&self, slot: Slot) {
+        // A request takes one place, at its start.
+        let _ = self.0.slot.set(slot);
+    }
+
     /// The app is awaited: for the response head once the request is
     /// sent, or for more of the response body.
     pub(crate) fn waiting(&self) {
+        let clock = match &self.0.timed {
+            Timed::Connection { clock, .. } => clock,
+            Timed::Stream(stream) => return stream.waiting(),
+        };
         // No deadline comes sooner, so the task that closes the connection
         // need not wake: it finds out when its current deadline passes.
-        self.0.clock.phase.send_if_modified(|phase| {
+        clock.phase.send_if_modified(|phase| {
             *phase = Phase::Waiting;
             false
         });
@@ -282,13 +348,49 @@ impl Working {
 
     /// The app answered, or failed to: the request is busy again.
     pub(crate) fn answered(&self) {
-        let clock = &self.0.clock;
+        let clock = match &self.0.timed {
+            Timed::Connection { clock, .. } => clock,
+            Timed::Stream(stream) => return stream.answered(),
+        };
         clock.progressed();
         clock.phase.send_if_modified(|phase| {
             let changed = *phase != Phase::Busy;
             *phase = Phase::Busy;
             changed
         });
+    }
+
+    /// Some of the request's body arrived. On HTTP/1.1 the connection sees
+    /// the bytes itself.
+    pub(crate) fn received(&self) {
+        if let Timed::Stream(stream) = &self.0.timed {
+            stream.progressed();
+            stream.sending(Sending::Held);
+        }
+    }
+
+    /// The app took all that arrived of the request's body, and awaits more.
+    pub(crate) fn awaits_body(&self) {
+        if let Timed::Stream(stream) = &self.0.timed {
+            stream.sending(Sending::Awaited);
+        }
+    }
+
+    /// Nobody takes the request's body any more.
+    pub(crate) fn body_dropped(&self) {
+        if let Timed::Stream(stream) = &self.0.timed {
+            stream.sending(Sending::Nothing);
+        }
+    }
+
+    /// Whether the bodies of other requests on the connection may have kept
+    /// this one from arriving within the last `time`. An HTTP/1.1
+    /// connection carries one at a time.
+    pub(crate) fn was_crowded_out(&self, time: Duration) -> bool {
+        match &self.0.timed {
+            Timed::Connection { .. } => false,
+            Timed::Stream(stream) => stream.was_crowded_out(time),
+        }
     }
 
     /// The request has no body, or it was read to its end.
@@ -301,17 +403,19 @@ impl Working {
     }
 
     /// The request switched to WebSocket: `tunnel` starts now and carries
-    /// the connection once hyper hands it over.
+    /// the connection once hyper hands it over. An HTTP/2 stream never
+    /// switches.
     pub(crate) fn tunnel<F>(&self, tunnel: F)
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let clock = &self.0.clock;
-        clock
-            .tunnels
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .spawn(tunnel);
+        if let Timed::Connection { clock, .. } = &self.0.timed {
+            clock
+                .tunnels
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .spawn(tunnel);
+        }
     }
 }
 
@@ -325,22 +429,40 @@ impl Working {
 
     /// Whether the connection waits for the app's answer.
     pub(crate) fn is_waiting(&self) -> bool {
-        *self.0.clock.phase.borrow() == Phase::Waiting
+        let Timed::Connection { clock, .. } = &self.0.timed else {
+            return false;
+        };
+        *clock.phase.borrow() == Phase::Waiting
     }
+}
+
+/// What times a request.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one per request, already in an `Arc`: a box would cost each HTTP/1.1 request an allocation"
+)]
+enum Timed {
+    /// The clock of its HTTP/1.1 connection, where it is request `number`.
+    Connection { clock: Clock, number: u64 },
+    /// Its own HTTP/2 stream.
+    Stream(Arc<Stream>),
 }
 
 #[derive(Debug)]
 struct Guard {
-    clock: Clock,
-    number: u64,
+    timed: Timed,
     /// The request's body, if it has one, was read to its end.
     body_ended: AtomicBool,
+    slot: OnceLock<Slot>,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let clock = &self.clock;
-        if clock.newest.load(Ordering::Relaxed) == self.number {
+        // A stream tells its connection itself.
+        if let Timed::Connection { clock, number } = &self.timed
+            && clock.newest.load(Ordering::Relaxed) == *number
+        {
             clock
                 .phase
                 .send_replace(Phase::Idle(deadline_in(clock.limits.idle)));
@@ -350,7 +472,7 @@ impl Drop for Guard {
 
 /// A stream that tells its connection's clock when bytes pass.
 #[derive(Debug)]
-struct Watched<S> {
+pub(crate) struct Watched<S> {
     stream: S,
     clock: Clock,
 }
@@ -415,11 +537,7 @@ pub(crate) async fn connection<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let clock = Clock::new(limits);
-    let stream = Watched {
-        stream,
-        clock: clock.clone(),
-    };
+    let (stream, clock) = Clock::watch(stream, limits);
     let visitor = Visitor { peer, secure: None };
     converse(stream, clock, visitor, forwarder, stopping).await;
 }
@@ -436,11 +554,7 @@ pub(crate) async fn tls_connection<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let clock = Clock::new(limits);
-    let stream = Watched {
-        stream,
-        clock: clock.clone(),
-    };
+    let (stream, clock) = Clock::watch(stream, limits);
     let shaken = tokio::select! {
         shaken = tokio::time::timeout(limits.header, tls::shake_hands(stream, &certificates)) => shaken,
         _ = stopping.wait_for(|stop| *stop) => return,
@@ -462,10 +576,18 @@ pub(crate) async fn tls_connection<S>(
         peer,
         secure: Some(Arc::new(host)),
     };
-    converse(stream, clock, visitor, forwarder, stopping).await;
+    if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+        // Boxed, so the HTTP/1.1 connections do not take its room too.
+        Box::pin(http2::converse(
+            stream, clock, visitor, forwarder, limits, stopping,
+        ))
+        .await;
+    } else {
+        converse(stream, clock, visitor, forwarder, stopping).await;
+    }
 }
 
-/// Answers the requests of `visitor` on `stream`, whose bytes `clock`
+/// Answers the HTTP/1.1 requests of `visitor` on `stream`, whose bytes `clock`
 /// watches.
 async fn converse<S>(
     stream: S,

@@ -33,6 +33,7 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). 
 - Pengunjung harus mengirim setiap 8 KiB body berikutnya dalam 30 detik. Yang dihitung hanya waktu proxy menunggu pengunjung, jadi app yang membaca lambat tidak membuat pengunjung diputus oleh aturan ini. Selama jawaban app masih mengalir, body boleh diam sampai 1 jam, supaya stream dua arah tidak terputus.
 - Pengunjung harus mengambil setiap 16 KiB jawaban berikutnya dalam 60 detik ([amandemen 5.2d](adr/0017-proxy-config.md#amandemen-52d)). Yang dihitung hanya waktu socket pengunjung penuh, jadi app yang menjawab lambat atau stream yang lama diam tidak membuat pengunjung diputus. Aturan ini tetap berlaku saat app sedang diam dan saat pengunjung masih mengirim body. Jawabannya terputus, karena statusnya sudah terkirim. Setelah unduhan cepat yang membuat buffer kernel besar, batas nyatanya bisa naik sampai sekitar 5,5 KiB per detik.
 - Jawaban yang dimulai sebelum body request-nya selesai dibaca membawa `Connection: close`: sisa body tetap diteruskan ke app dan jawabannya tetap utuh, tetapi request berikutnya butuh koneksi baru ([amandemen 5.2c](adr/0017-proxy-config.md#amandemen-52c)).
+- App yang sudah menjawab, atau yang pengunjungnya sudah pergi, tetapi tidak membaca sisa body request selama 60 detik kehilangan koneksi itu. Tanpa batas ini request tersebut memegang jatahnya selama app membiarkan koneksinya terbuka.
 - Saat berhenti, proxy menutup listener, menutup koneksi yang idle, lalu menunggu request yang sedang berjalan paling lama 10 detik.
 - Request yang sedang dilayani ditutup kalau tidak ada satu byte pun yang lewat (dibaca dari atau ditulis ke pengunjung) selama 60 detik, misalnya client yang berhenti mengirim body atau berhenti membaca jawaban. Batas ini tidak berlaku saat proxy menunggu app: menunggu header jawaban (diatur waktu jawaban di atas) atau menunggu potongan body jawaban berikutnya, supaya stream seperti Server-Sent Events yang lama diam tidak terputus. App yang membaca body request sangat lambat tetap bisa memicu batas ini. Pengunjung yang tidak mengambil jawaban punya batas sendiri di atas, yang tetap berjalan selama menunggu app.
 - WebSocket: hanya `GET` HTTP/1.1 tanpa body dengan token `upgrade` di `Connection` dan `websocket` di `Upgrade` (huruf besar-kecil tidak berpengaruh) yang di-upgrade. Upgrade lain, termasuk `h2c`, diteruskan sebagai request biasa tanpa header upgrade. Jawaban `101` dari app hanya diterima untuk upgrade WebSocket yang diminta; selain itu pengunjung mendapat 502. App yang menolak upgrade (misalnya 403) dijawab biasa dan koneksi tetap HTTP.
@@ -54,7 +55,7 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad). Det
 
 Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat disimpan dan dikirim `rakitrad` ([di bawah](#pengiriman-sertifikat-dari-rakitrad-53d)), tetapi baru ada setelah ACME (5.4). Detail yang dipilih saat implementasi:
 
-- Proxy menerima HTTPS di setiap `--listen-tls` (boleh diulang, default `0.0.0.0:443`), dengan aturan bind yang sama dengan `--listen`. Baru HTTP/1.1 yang ditawarkan lewat ALPN; HTTP/2 menyusul di 5.3c.
+- Proxy menerima HTTPS di setiap `--listen-tls` (boleh diulang, default `0.0.0.0:443`), dengan aturan bind yang sama dengan `--listen`. Lewat ALPN ditawarkan HTTP/2 dan HTTP/1.1.
 - Sertifikat disimpan satu file per domain di `certificates/` di bawah `--state-dir`. Isinya termasuk private key tanpa enkripsi, jadi `--state-dir` proxy tidak boleh ikut backup yang tidak terenkripsi. Direktori yang bukan milik proxy, bisa dibuka user lain, atau berupa symlink menghentikan start. File yang rusak atau hilang, saat start maupun saat proxy berjalan, dicatat sekali dan dilewati, lalu diminta lagi ke `rakitrad`. File yang gagal dibaca karena gangguan sistem (mis. kehabisan file descriptor) tetap dicoba lagi untuk pengunjung berikutnya, dan juga diminta lagi ke `rakitrad`. Saat penulisan gagal, file sementaranya dihapus; bila penghapusan itu juga gagal, log menyebutkannya.
 - Handshake yang gagal (SNI tidak dikenal atau kosong, versi TLS lama, bukan TLS sama sekali) hanya masuk log debug, supaya pemindai tidak membanjiri journal.
 - Handshake harus selesai dalam 10 detik dan memakai slot koneksi sejak diterima. Waktu baca header baru dihitung setelahnya.
@@ -67,6 +68,22 @@ Rancangan lengkapnya ada di [ADR 0018](adr/0018-proxy-tls.md). Sertifikat disimp
 - Perubahan domain atau deploy di tengah pengiriman tidak menunggu sertifikat yang tersisa: table baru dikirim dulu, lalu sisanya dilanjutkan. Setiap putaran tetap mengirim paling sedikit satu sertifikat.
 - Private key dibuka dari database hanya saat sertifikatnya diminta. Sertifikat yang private key-nya tidak bisa dibuka, atau yang ditolak proxy, dicatat sekali sebagai peringatan dan tidak dicoba lagi sampai domainnya mendapat sertifikat baru atau `rakitrad` di-restart. Sertifikat lain tetap dikirim.
 - Kegagalan lain (proxy tidak terjangkau, gagal menulis, database gagal dibaca) dicatat dan dicoba ulang dengan aturan jeda yang sama seperti route table, dengan catatan dan hitungan jeda yang terpisah dari table. Sertifikat yang gagal ditulis proxy tidak menahan sertifikat berikutnya; setelah 8 kegagalan berturut-turut, sisanya menunggu putaran berikutnya.
+
+### HTTP/2 (5.3c)
+
+Rancangan dan angkanya ada di [ADR 0018](adr/0018-proxy-tls.md#http2). Detail yang dipilih saat implementasi:
+
+- HTTP/2 hanya ada di TLS. Request-nya melewati pemeriksaan, pemilihan route, dan penerusan yang sama dengan HTTP/1.1, dan app tetap menerima HTTP/1.1.
+- Setiap stream punya batas waktunya sendiri: 8 KiB body berikutnya dalam 30 detik, 16 KiB jawaban berikutnya dalam 60 detik, dan 60 detik tanpa satu byte pun. Seperti di HTTP/1.1, batas terakhir tidak berlaku selama proxy menunggu app. Stream yang melanggar diputus dengan `RST_STREAM`, dan request lain di koneksi yang sama berjalan terus.
+- Stream yang tertahan oleh stream lain di koneksinya mendapat waktunya lagi:
+  - Jawaban yang menunggu giliran di jaringan lambat, selama koneksinya mengambil sedikitnya 16 KiB jawaban dalam waktu itu. Waktunya diberikan lagi paling banyak lima kali berturut-turut, jadi jawaban yang dijeda di samping unduhan cepat tetap diputus setelah sekitar 6 menit.
+  - Body yang tidak mendapat tempat karena empat body lain belum diambil app. Keempatnya memenuhi jendela terima koneksi (256 KiB). Penuh sebentar (kurang dari 1 detik) tidak dihitung.
+- `Expect: 100-continue` tidak dijawab dengan `100` di HTTP/2, karena hyper belum menyediakannya. Client seperti curl mengirim body-nya sendiri setelah menunggu sebentar.
+- Koneksi yang sama sekali tidak mengambil byte dari proxy ditutup seluruhnya, karena pesan apa pun, termasuk `RST_STREAM`, tidak bisa sampai lagi.
+- Koneksi tanpa request ditutup setelah 60 detik dengan `GOAWAY`. Request yang sudah dalam perjalanan saat itu masih dilayani. `PING` tidak memperpanjang waktunya.
+- Paling banyak 1.024 request dilayani bersamaan di seluruh proxy, dan 256 per alamat IP (untuk IPv6: satu jaringan /64), HTTP/1.1 dan HTTP/2 bersama. Kelebihannya dijawab 503, dan dicatat sebagai peringatan paling sering sekali per menit. Pengunjung di belakang satu NAT atau load balancer berbagi satu jatah.
+- Trailer dari app tidak diteruskan, jadi gRPC belum didukung. WebSocket tetap dibuka browser lewat koneksi HTTP/1.1.
+- `just h2spec` menjalankan [h2spec](https://github.com/summerwind/h2spec) dalam mode ketat terhadap binary rilis lewat TLS.
 
 ## ACME & sertifikat
 
