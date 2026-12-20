@@ -12,14 +12,16 @@ use std::future::Future;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
 use hyper::body::Bytes;
 use rakitra_core::ReleaseId;
 use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags, fstat, openat, openat2};
 use rustix::io::Errno;
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
-use tracing::{debug, warn};
+use tracing::debug;
 
 /// The longest path a request may name, after its percent-encoding is read.
 const MAX_PATH: usize = 1024;
@@ -28,7 +30,8 @@ const MAX_PATH: usize = 1024;
 const INDEX: &str = "index.html";
 
 /// The largest piece read from a file at once: the memory a download holds.
-const CHUNK: u64 = 8 * 1024;
+/// A piece is one hop to the threads for blocking work, so it is not small.
+const CHUNK: u64 = 64 * 1024;
 
 /// How many files are read at once. The threads for blocking work are
 /// few, so that the memory they hold stays small.
@@ -191,6 +194,9 @@ pub(crate) struct Served {
 #[derive(Debug, Clone)]
 pub(crate) struct Sites {
     root: PathBuf,
+    /// The places for reads of files: only so many run at once, so that
+    /// they leave the threads for blocking work to the rest of the proxy.
+    readers: Arc<Semaphore>,
 }
 
 impl Sites {
@@ -198,6 +204,7 @@ impl Sites {
     pub(crate) fn new(root: &Path) -> Self {
         Self {
             root: root.to_owned(),
+            readers: Arc::new(Semaphore::new(READERS)),
         }
     }
 
@@ -219,6 +226,10 @@ impl Sites {
         }
         let lookup = Lookup::read(rest).ok_or(Refused::NotFound)?;
         let root = self.root.clone();
+        let _place = Arc::clone(&self.readers)
+            .acquire_owned()
+            .await
+            .map_err(|_| Refused::Unavailable)?;
         let opened = tokio::task::spawn_blocking({
             let lookup = lookup.clone();
             move || open(&root, release, &lookup)
@@ -229,7 +240,7 @@ impl Sites {
         Ok(Served {
             content_type: content_type(lookup.name()),
             length,
-            body: (!head).then(|| FileBody::new(opened.file, length)),
+            body: (!head).then(|| FileBody::new(opened.file, length, Arc::clone(&self.readers))),
         })
     }
 }
@@ -329,14 +340,16 @@ pub(crate) struct FileBody {
     left: u64,
     /// The read under way.
     read: Option<JoinHandle<io::Result<(File, Bytes)>>>,
+    readers: Arc<Semaphore>,
 }
 
 impl FileBody {
-    fn new(file: File, length: u64) -> Self {
+    fn new(file: File, length: u64, readers: Arc<Semaphore>) -> Self {
         Self {
             file: Some(file),
             left: length,
             read: None,
+            readers,
         }
     }
 
@@ -346,49 +359,44 @@ impl FileBody {
     }
 
     /// The next piece, or `None` at the end. A file that gives out before
-    /// its length (it was cut short after it was opened) ends the body
-    /// early, which the visitor sees as a broken answer, not as a whole
-    /// one.
-    pub(crate) fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<Bytes>> {
+    /// its length (it was cut short after it was opened) or cannot be read
+    /// is an error, which breaks the answer off instead of ending it as if
+    /// it were whole. After an error the body is over.
+    pub(crate) fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<Bytes>>> {
         loop {
             if let Some(read) = &mut self.read {
                 let done = ready!(Pin::new(read).poll(cx));
                 self.read = None;
-                return match done {
-                    Ok(Ok((file, piece))) if !piece.is_empty() => {
+                let piece = done.map_err(io::Error::other).and_then(|read| read);
+                return Poll::Ready(Some(match piece {
+                    Ok((file, piece)) if !piece.is_empty() => {
                         self.left = self
                             .left
                             .saturating_sub(u64::try_from(piece.len()).unwrap_or(u64::MAX));
                         self.file = Some(file);
-                        Poll::Ready(Some(piece))
+                        Ok(piece)
                     }
                     other => {
-                        warn!(
-                            error = other.map_or_else(
-                                |e| e.to_string(),
-                                |read| {
-                                    read.map_or_else(
-                                        |e| e.to_string(),
-                                        |_| "the file ended early".into(),
-                                    )
-                                }
-                            ),
-                            "a file could not be read to its end"
-                        );
                         self.left = 0;
-                        Poll::Ready(None)
+                        other.and(Err(io::ErrorKind::UnexpectedEof.into()))
                     }
-                };
+                }));
             }
             let Some(mut file) = self.file.take().filter(|_| self.left > 0) else {
                 return Poll::Ready(None);
             };
             let size = usize::try_from(self.left.min(CHUNK)).unwrap_or(0);
-            self.read = Some(tokio::task::spawn_blocking(move || {
-                let mut piece = vec![0; size];
-                let read = file.read(&mut piece)?;
-                piece.truncate(read);
-                Ok((file, Bytes::from(piece)))
+            let readers = Arc::clone(&self.readers);
+            self.read = Some(tokio::spawn(async move {
+                let _place = readers.acquire_owned().await.map_err(io::Error::other)?;
+                tokio::task::spawn_blocking(move || {
+                    let mut piece = vec![0; size];
+                    let read = file.read(&mut piece)?;
+                    piece.truncate(read);
+                    Ok((file, Bytes::from(piece)))
+                })
+                .await
+                .map_err(io::Error::other)?
             }));
         }
     }
@@ -526,11 +534,21 @@ mod tests {
         (dir, sites)
     }
 
-    async fn read_all(mut body: FileBody) -> Vec<u8> {
+    /// What a body gives, and the error that ended it, if one did.
+    async fn read_some(mut body: FileBody) -> (Vec<u8>, Option<io::ErrorKind>) {
         let mut all = Vec::new();
         while let Some(piece) = poll_fn(|cx| body.poll_chunk(cx)).await {
-            all.extend_from_slice(&piece);
+            match piece {
+                Ok(piece) => all.extend_from_slice(&piece),
+                Err(error) => return (all, Some(error.kind())),
+            }
         }
+        (all, None)
+    }
+
+    async fn read_all(body: FileBody) -> Vec<u8> {
+        let (all, error) = read_some(body).await;
+        assert_eq!(error, None);
         all
     }
 
@@ -677,16 +695,17 @@ mod tests {
             .unwrap()
             .set_len(10_000)
             .unwrap();
-        let body = read_all(served.body.unwrap()).await;
+        let (body, error) = read_some(served.body.unwrap()).await;
         assert_eq!(served.length, 20_000);
         assert_eq!(body.len(), 10_000);
+        assert_eq!(error, Some(io::ErrorKind::UnexpectedEof));
     }
 
     #[tokio::test]
     async fn a_file_that_grows_is_read_to_its_length_only() {
         let (dir, _sites) = tree();
         let file = File::open(dir.path().join(RELEASE).join("index.html")).unwrap();
-        let body = FileBody::new(file, 2);
+        let body = FileBody::new(file, 2, Arc::new(Semaphore::new(1)));
         assert_eq!(body.remaining(), 2);
         assert_eq!(read_all(body).await, b"ho");
     }

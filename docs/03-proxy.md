@@ -107,7 +107,7 @@ Route dengan upstream `{"site": "<release-id>"}` dilayani langsung oleh proxy da
 - Path di-decode persen sekali. Nama kosong, `.`, `..`, nama berawalan titik (kecuali `.well-known`), NUL, karakter kontrol, `\`, byte bukan UTF-8, dan path lebih dari 1024 byte dijawab 404. Query diabaikan.
 - Path berakhir `/` dijawab dengan `index.html` direktori itu. Direktori tanpa `/` di akhir dijawab 308 ke alamat dengan `/`. Tidak ada daftar isi direktori dan tidak ada ekstensi implisit.
 - File dibuka dengan `openat2` (`RESOLVE_BENEATH`, `NO_SYMLINKS`, `NO_MAGICLINKS`) dari direktori rilis, lalu dicek bahwa ia file biasa. Proxy menolak mulai bila kernel belum punya `openat2` (Linux 5.6).
-- `Content-Type` dari tabel ekstensi tetap; `Accept-Ranges: none`; `Cache-Control: no-cache`. File dibaca 8 KiB sekali baca di thread terpisah (paling banyak 8), jadi RAM tidak tumbuh dengan ukuran file.
+- `Content-Type` dari tabel ekstensi tetap; `Accept-Ranges: none`; `Cache-Control: no-cache`. File dibaca 64 KiB sekali baca di thread terpisah (paling banyak 8 pembacaan sekaligus, dibatasi semafor), jadi RAM tidak tumbuh dengan ukuran file. File yang menyusut saat dibaca memutus koneksi, bukan berakhir seolah lengkap.
 - Tanpa `--sites-dir` yang bisa dibuka, atau rilis yang direktorinya hilang: 503.
 
 Belum ada (5.5c): negosiasi `.br`/`.gz`, ETag dan 304, `Cache-Control` untuk nama ber-hash, dan `404.html` milik site.

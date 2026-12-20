@@ -122,7 +122,7 @@ Jenis upstream baru di route table ([ADR 0017](0017-proxy-config.md#route-table)
 
 - File dibuka lewat `openat2` dari file descriptor direktori rilis dengan `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`, lalu diperiksa `fstat`: harus file biasa. Tidak ada jalur cadangan. Bila kernel menolak `openat2` (`ENOSYS`), proxy menolak start dengan pesan yang jelas, bukan jatuh ke pembukaan tanpa pengaman. Kernel 5.6 ke atas, yang dipenuhi semua distro tier 1.
 - Pemeriksaan ini berlapis di atas salinan yang memang tanpa symlink. Direktori `sites/` sendiri milik root, tetapi proxy tetap tidak mempercayainya.
-- Pembacaan file memakai pool thread blocking yang dibatasi (128 pembacaan bersamaan, buffer 8 KiB), supaya RAM proxy tidak bergantung pada jumlah koneksi. Angkanya dikunci di `just budget` pada 5.5b.
+- Pembacaan file dibatasi semafor (8 pembacaan bersamaan, buffer 64 KiB) di atas pool blocking milik runtime, supaya pembatas tidak merebut thread pool dari pemakai lain dan RAM proxy tidak bergantung pada jumlah koneksi. Angkanya dikunci di `just budget` pada 5.5b.
 
 **Header jawaban**
 

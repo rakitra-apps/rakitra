@@ -367,8 +367,6 @@ where
         .try_init();
     let outcome = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        // Reads of static files wait here: at most this many at once.
-        .max_blocking_threads(site::READERS)
         .build()
         .context("starting the async runtime")
         .and_then(|runtime| runtime.block_on(run(&config)));

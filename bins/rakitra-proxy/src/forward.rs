@@ -433,10 +433,13 @@ impl Forwarder {
             Err(Refused::Slash) => {
                 let path = target.split_once('?').map_or(target, |(path, _)| path);
                 let query = target.get(path.len()..).unwrap_or_default();
+                // A target hyper accepted is a valid header value; one that
+                // is not has nowhere to send the visitor.
+                let Ok(location) = HeaderValue::try_from(format!("{path}/{query}")) else {
+                    return page(StatusCode::NOT_FOUND, working);
+                };
                 let mut response = page(StatusCode::PERMANENT_REDIRECT, working);
-                if let Ok(location) = HeaderValue::try_from(format!("{path}/{query}")) {
-                    response.headers_mut().insert(header::LOCATION, location);
-                }
+                response.headers_mut().insert(header::LOCATION, location);
                 response
                     .headers_mut()
                     .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -770,12 +773,15 @@ enum Inner {
 pub(crate) enum Broken {
     /// The app's answer came apart.
     Upstream(hyper::Error),
+    /// A file could not be read to its end.
+    File(std::io::Error),
 }
 
 impl std::fmt::Display for Broken {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Upstream(error) => write!(f, "the app's answer broke off: {error}"),
+            Self::File(error) => write!(f, "a file could not be read to its end: {error}"),
         }
     }
 }
@@ -861,7 +867,7 @@ impl Body for Reply {
                 // connection is not idle meanwhile.
                 this.working.answered();
                 file.poll_chunk(cx)
-                    .map(|piece| piece.map(|piece| Ok(Frame::data(piece))))
+                    .map(|piece| piece.map(|piece| piece.map(Frame::data).map_err(Broken::File)))
             }
         }
     }
@@ -1643,6 +1649,32 @@ pub(crate) mod tests {
             assert_eq!(values(&answer.head, "cache-control"), ["no-cache"]);
         }
         proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_directory_whose_address_is_no_header_value_is_not_found() {
+        let (dir, _proxy) = sites_proxy(true).await;
+        let forwarder = Forwarder::new(Arc::new(Routes::new(None)), None, Limits::STANDARD)
+            .with_sites(Sites::new(dir.path()));
+        let release = RELEASE.parse().unwrap();
+
+        let response = forwarder
+            .site(
+                release,
+                "/guide",
+                &Method::GET,
+                "/guide\u{7f}",
+                Working::alone(),
+            )
+            .await;
+
+        assert_eq!(response.status(), 404);
+    }
+
+    #[test]
+    fn a_broken_body_says_what_broke() {
+        let file = Broken::File(std::io::ErrorKind::UnexpectedEof.into());
+        assert!(file.to_string().starts_with("a file could not be read"));
     }
 
     #[tokio::test]
