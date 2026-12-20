@@ -5,6 +5,8 @@
 //!   costs no request. Uppercase letters are read as lowercase.
 //! - `delete` names the domain, not its id: the app's domains are listed
 //!   and the one with that host is deleted.
+//! - `renew` names the domain too, and asks rakitrad to order its
+//!   certificate now instead of at the next scheduled try.
 //! - `add --redirect-to` adds a domain that sends its visitors to another
 //!   domain of the app, such as `www.example.com` to `example.com`.
 //!
@@ -12,8 +14,8 @@
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rakitra_api::{
-    APP_DOMAINS_PATH, CertificateInfo, CertificateState, DOMAIN_PATH, DomainInfo, Domains,
-    NewDomainRequest,
+    APP_DOMAINS_PATH, CertificateInfo, CertificateState, DOMAIN_PATH, DOMAIN_RENEW_PATH,
+    DomainInfo, Domains, NewDomainRequest,
 };
 use rakitra_core::{AppName, DomainHost, Hostname};
 
@@ -32,7 +34,7 @@ pub(crate) fn command() -> Command {
             .help("A hostname, such as shop.example.com, or a wildcard, such as *.example.com")
     };
     Command::new("domain")
-        .about("List, add and delete the domains of an app")
+        .about("List, add, delete and renew the domains of an app")
         .subcommand_required(true)
         .subcommand(
             Command::new("list")
@@ -52,6 +54,12 @@ pub(crate) fn command() -> Command {
                             "Send its visitors to this hostname, which the app must already have",
                         ),
                 ),
+        )
+        .subcommand(
+            Command::new("renew")
+                .about("Order the certificate of a domain now, when it is due")
+                .arg(app())
+                .arg(host()),
         )
         .subcommand(
             Command::new("delete")
@@ -109,6 +117,38 @@ pub(crate) fn domain(
                 None => format!("Added domain {host} to app {app}.\n"),
             };
             Ok(line.into_bytes())
+        }
+        "renew" => {
+            let host: DomainHost = parse(text(sub, "host"), "HOST")?;
+            let mut run = Run::new(context, options, io)?;
+            let wanted = host.to_string();
+            let raw = run.call(&async |client| {
+                let found = call::app(client, &app).await?;
+                let domains: Domains = client.get(&path(APP_DOMAINS_PATH, &found.id)?).await?;
+                let domain = domains
+                    .domains
+                    .into_iter()
+                    .find(|domain| domain.host == wanted)
+                    .ok_or_else(|| {
+                        call::missing(format!(
+                            "app {app} has no domain {host}; see them with: \
+                             rakitra domain list {app}"
+                        ))
+                    })?;
+                client
+                    .post_empty_raw(&path(DOMAIN_RENEW_PATH, &domain.id)?)
+                    .await
+            })?;
+            if run.options.json {
+                return Ok(json_line(&raw));
+            }
+            let asked: DomainInfo = decode(&raw)?;
+            Ok(format!(
+                "Asked for a certificate for {} of app {app}; follow it with: \
+                 rakitra domain list {app}\n",
+                sanitize(&asked.host)
+            )
+            .into_bytes())
         }
         "delete" => {
             let host: DomainHost = parse(text(sub, "host"), "HOST")?;
