@@ -1,1 +1,1 @@
-{"v":6,"id":"01890a5d-ac96-774b-bcce-b302099a8057","body":{"certificates":[{"host":"example.com","id":"0193a0b8-7c00-7000-8000-000000000001"},{"host":"*.example.com","id":"0193a0b8-7c00-7000-8000-000000000001"}]}}
+{"v":7,"id":"01890a5d-ac96-774b-bcce-b302099a8057","body":{"certificates":[{"host":"example.com","id":"0193a0b8-7c00-7000-8000-000000000001"},{"host":"*.example.com","id":"0193a0b8-7c00-7000-8000-000000000001"}]}}
