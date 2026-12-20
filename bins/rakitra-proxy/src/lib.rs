@@ -655,8 +655,8 @@ mod tests {
             stream.read_to_string(&mut answer).await.unwrap();
             // No table was ever sent.
             assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
-            let hsts = answer.contains("strict-transport-security: max-age=31536000\r\n");
-            assert!(hsts, "{answer}");
+            // Only an app or a redirect says to stay on HTTPS.
+            assert!(!answer.contains("strict-transport-security"), "{answer}");
         }
         stop.send(()).unwrap();
         task.await.unwrap().unwrap();

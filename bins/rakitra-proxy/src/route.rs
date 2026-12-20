@@ -123,6 +123,11 @@ pub(crate) fn request_host(raw: &str) -> Option<Hostname> {
     name.parse().ok()
 }
 
+/// The port in a `Host` header, if it names one that can exist.
+pub(crate) fn request_port(raw: &str) -> Option<u16> {
+    raw.rsplit_once(':')?.1.parse().ok()
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
@@ -442,6 +447,20 @@ pub(crate) mod tests {
                     prop_assert_eq!(found(&first, asked, path), found(&second, asked, path));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_port_of_a_host_header_is_read_only_if_it_can_exist() {
+        for (raw, port) in [
+            ("example.com:8080", Some(8080)),
+            ("example.com:65535", Some(65535)),
+            ("example.com", None),
+            ("example.com:", None),
+            ("example.com:65536", None),
+            ("example.com:80x", None),
+        ] {
+            assert_eq!(request_port(raw), port, "{raw}");
         }
     }
 }

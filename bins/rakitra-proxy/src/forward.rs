@@ -23,7 +23,7 @@ use tracing::{debug, warn};
 use crate::address::{Addresses, Place};
 use crate::certs::{self, Certificates};
 use crate::conn::{Limits, Working};
-use crate::route::{Found, request_host};
+use crate::route::{Found, request_host, request_port};
 use crate::screen;
 use crate::table::Routes;
 use crate::upstream::{Cut, Failure, Lease, Pool};
@@ -46,7 +46,7 @@ const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host")
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
 
-/// What every answer says unless the app said something else: a browser is
+/// What an answer says unless the app said something else: a browser is
 /// not to guess at types, and tells other sites no more than where a
 /// visitor came from.
 const DEFAULT_HEADERS: [(HeaderName, HeaderValue); 2] = [
@@ -62,6 +62,16 @@ const DEFAULT_HEADERS: [(HeaderName, HeaderValue); 2] = [
 
 /// A year of HTTPS only, for the host itself and not those under it.
 const HSTS: HeaderValue = HeaderValue::from_static("max-age=31536000");
+
+/// Whether an answer with `status` gets the headers an app left out. Not a
+/// 304: a browser updates the page it kept with its headers, and apps send
+/// theirs with that page only.
+fn takes_defaults(status: StatusCode) -> bool {
+    !matches!(
+        status,
+        StatusCode::SWITCHING_PROTOCOLS | StatusCode::NOT_MODIFIED
+    )
+}
 
 /// Why a request does not reach its app.
 enum Turned {
@@ -157,25 +167,32 @@ impl Forwarder {
         visitor: &Visitor,
         working: Working,
     ) -> Response<Reply> {
-        let stays_on_https = self.stays_on_https(request.headers(), visitor);
         let mut response = self.answer(request, visitor, working).await;
-        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
-            let hsts = stays_on_https.then_some((header::STRICT_TRANSPORT_SECURITY, HSTS));
-            for (name, value) in DEFAULT_HEADERS.into_iter().chain(hsts) {
+        if takes_defaults(response.status()) {
+            for (name, value) in DEFAULT_HEADERS {
                 response.headers_mut().entry(name).or_insert(value);
             }
         }
         response
     }
 
-    /// Whether the visitor's browser may be told to open the host it asks
-    /// for over HTTPS only: it did so just now, with a valid certificate.
-    fn stays_on_https(&self, headers: &HeaderMap, visitor: &Visitor) -> bool {
-        visitor.secure.is_some()
-            && headers
-                .get(header::HOST)
-                .and_then(|host| request_host(host.to_str().ok()?))
-                .is_some_and(|host| visitor.may_ask_for(Some(&host)) && self.opens_securely(&host))
+    /// Tells the visitor's browser to open `host` over HTTPS only, if it
+    /// did so just now with a valid certificate and `response` says nothing
+    /// about it. Not for the proxy's own error pages: those would undo the
+    /// `max-age=0` of an app that wants its host open over HTTP again.
+    fn stay_on_https(&self, response: &mut Response<Reply>, host: &HeaderValue, visitor: &Visitor) {
+        let secure = visitor.secure.is_some()
+            && host
+                .to_str()
+                .ok()
+                .and_then(request_host)
+                .is_some_and(|host| self.opens_securely(&host));
+        if secure && takes_defaults(response.status()) {
+            response
+                .headers_mut()
+                .entry(header::STRICT_TRANSPORT_SECURITY)
+                .or_insert(HSTS);
+        }
     }
 
     /// Whether `host` can be opened over HTTPS now.
@@ -185,14 +202,16 @@ impl Forwarder {
             .is_some_and(|certificates| certificates.valid_for(host, UnixTime::now()))
     }
 
-    /// Where a request for `host` and `target` that found `found` is to go
-    /// instead, if anywhere. The scheme is the final one, so that a visitor
-    /// moves once, and never from HTTPS to HTTP: while the other host has
-    /// no valid certificate, a request over HTTPS stays.
+    /// Where a request for `host`, `port` and `target` that found `found` is
+    /// to go instead, if anywhere. The scheme is the final one, so that a
+    /// visitor moves once, and never from HTTPS to HTTP: while the other
+    /// host has no valid certificate, a request over HTTPS stays. HTTP stays
+    /// on its port, and the public port for HTTPS is 443.
     fn elsewhere(
         &self,
         found: &Found<'_>,
         host: &Hostname,
+        port: Option<u16>,
         target: &str,
         secure: bool,
     ) -> Option<String> {
@@ -201,14 +220,15 @@ impl Forwarder {
             None if secure => return None,
             None => host,
         };
-        let scheme = if self.opens_securely(to) {
-            "https"
+        let to_host = to.as_str();
+        if self.opens_securely(to) {
+            Some(format!("https://{to_host}{target}"))
         } else if found.redirect_to.is_some() && !secure {
-            "http"
+            let port = port.map_or_else(String::new, |port| format!(":{port}"));
+            Some(format!("http://{to_host}{port}{target}"))
         } else {
-            return None;
-        };
-        Some(format!("{scheme}://{}{target}", to.as_str()))
+            None
+        }
     }
 
     async fn answer(
@@ -266,6 +286,7 @@ impl Forwarder {
                 let mut response =
                     Response::from_parts(parts, Reply::upstream(body, lease, working));
                 strip_hop_by_hop(response.headers_mut());
+                self.stay_on_https(&mut response, &host, visitor);
                 response
             }
             // The rest of the body is still on the way.
@@ -278,6 +299,12 @@ impl Forwarder {
             Err(Turned::To(location)) => {
                 let mut response = page(StatusCode::PERMANENT_REDIRECT, working);
                 response.headers_mut().insert(header::LOCATION, location);
+                // Browsers keep a 308 for good unless told otherwise, and
+                // where this one goes changes with the domains.
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                self.stay_on_https(&mut response, &host, visitor);
                 response
             }
         }
@@ -321,8 +348,9 @@ impl Forwarder {
         let found = router
             .find(&hostname, target)
             .ok_or(StatusCode::NOT_FOUND)?;
-        if let Some(location) = self.elsewhere(&found, &hostname, target, visitor.secure.is_some())
-        {
+        let port = host.to_str().ok().and_then(request_port);
+        let secure = visitor.secure.is_some();
+        if let Some(location) = self.elsewhere(&found, &hostname, port, target, secure) {
             return Err(
                 HeaderValue::try_from(location).map_or(StatusCode::BAD_REQUEST.into(), Turned::To)
             );
@@ -1324,9 +1352,11 @@ pub(crate) mod tests {
              Referrer-Policy: no-referrer\r\nReferrer-Policy: origin\r\n\
              Content-Length: 0\r\n\r\n")
         .await;
+        let unchanged = app("HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\n\r\n").await;
         let proxy = proxy(&[
             ("silent.example", "/", false, &[silent.port]),
             ("outspoken.example", "/", false, &[outspoken.port]),
+            ("unchanged.example", "/", false, &[unchanged.port]),
         ])
         .await;
 
@@ -1346,6 +1376,13 @@ pub(crate) mod tests {
             values(&outspoken, "referrer-policy"),
             ["no-referrer", "origin"]
         );
+
+        // The browser keeps the headers that came with the page itself.
+        let unchanged = proxy.get("unchanged.example", "/").await;
+        assert_eq!(unchanged.status, 304);
+        for name in ["x-content-type-options", "referrer-policy"] {
+            assert_eq!(values(&unchanged.head, name).len(), 0, "{name}");
+        }
         proxy.stop().await;
     }
 
@@ -1407,6 +1444,7 @@ pub(crate) mod tests {
                 "{host} {target}"
             );
             assert_eq!(values(&answer.head, "location"), [location]);
+            assert_eq!(values(&answer.head, "cache-control"), ["no-cache"]);
             assert_eq!(values(&answer.head, "strict-transport-security").len(), 0);
         }
         // A host without a route is nothing here, whatever its certificate.
@@ -1425,20 +1463,26 @@ pub(crate) mod tests {
         let app = app(OK).await;
         let f = Fixture::new();
         let proxy = redirects(&app, &f).await;
-        let location = async || {
-            let answer = proxy.get("www.example.com", "/a?b").await;
+        let to = async |host: &str| {
+            let answer = proxy.get(host, "/a?b").await;
             assert_eq!(answer.status, 308);
             values(&answer.head, "location").concat()
         };
 
-        assert_eq!(location().await, "http://example.com/a?b");
+        assert_eq!(to("www.example.com").await, "http://example.com/a?b");
+        // HTTP is served on the port the visitor came in on.
+        assert_eq!(
+            to("www.example.com:8080").await,
+            "http://example.com:8080/a?b"
+        );
+        assert_eq!(to("www.example.com:").await, "http://example.com/a?b");
         // Its own certificate says nothing about the other host.
         let own = certificate("www.example.com");
         assert_eq!(f.certificates.put(&own), Put::Stored);
-        assert_eq!(location().await, "http://example.com/a?b");
+        assert_eq!(to("www.example.com").await, "http://example.com/a?b");
         let other = certificate("example.com");
         assert_eq!(f.certificates.put(&other), Put::Stored);
-        assert_eq!(location().await, "https://example.com/a?b");
+        assert_eq!(to("www.example.com:8080").await, "https://example.com/a?b");
         assert_eq!(app.connections(), 0);
         proxy.stop().await;
     }
