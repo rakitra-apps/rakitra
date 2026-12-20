@@ -226,14 +226,8 @@ impl FakeCa {
                 state.finalized.push(n);
                 body(200, order_json(n, "valid", true, false))
             }
-            ("POST", p) if p.starts_with("/certificate/") => {
-                Ok((200, vec![nonce], self.chain.as_ref().clone()))
-            }
-            _ => Ok((
-                404,
-                vec![nonce],
-                r#"{"type":"about:blank","detail":"no such page","status":404}"#.to_owned(),
-            )),
+            // The one request left is for the certificate.
+            _ => Ok((200, vec![nonce], self.chain.as_ref().clone())),
         }
     }
 }
@@ -280,13 +274,11 @@ fn order_json(n: u32, status: &str, with_certificate: bool, two: bool) -> String
     }
     let authorizations = authorizations.join(",");
     // A CA like Pebble explains an invalid order in the order itself.
-    let certificate = if status == "invalid" {
-        format!(
-            r#"{certificate},"error":{{"type":"urn:ietf:params:acme:error:unauthorized","detail":"validation failed","status":403}}"#
-        )
-    } else {
-        certificate
-    };
+    let error = r#","error":{"type":"urn:ietf:params:acme:error:unauthorized","detail":"validation failed","status":403}"#;
+    let certificate = format!(
+        "{certificate}{}",
+        ["", error][usize::from(status == "invalid")]
+    );
     format!(
         r#"{{"status":"{status}","identifiers":[{{"type":"dns","value":"example.com"}}],"authorizations":[{authorizations}],"finalize":"https://ca.test/finalize/{n}"{certificate}}}"#
     )

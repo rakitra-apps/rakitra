@@ -756,7 +756,18 @@ mod tests {
     fn run_fails_on_a_step_that_fails() {
         for line in [
             "'install' '-d' '-m' '0755' '/opt/pebble'",
+            "'dd' 'of=/opt/pebble/pebble.tar.gz' 'bs=65536'",
             "'tar' '-xzf' '/opt/pebble/pebble.tar.gz' '-C' '/opt/pebble' '--strip-components=3'",
+            "'chmod' '0755' '/opt/pebble/pebble'",
+            "'dd' 'of=/opt/pebble/pebble.minica.pem' 'bs=65536'",
+            "'dd' 'of=/opt/pebble/cert.pem' 'bs=65536'",
+            "'dd' 'of=/opt/pebble/key.pem' 'bs=65536'",
+            "'dd' 'of=/opt/pebble/config.json' 'bs=65536'",
+            "'dd' 'of=/opt/pebble/config-alpn.json' 'bs=65536'",
+            "'sh' '-c' 'echo '\\''127.0.0.1 web.test alpn.test'\\'' >> /etc/hosts'",
+            "'systemd-run' '--quiet' '--unit=rakitra-test-pebble' '--setenv=PEBBLE_VA_NOSLEEP=1' '--' '/opt/pebble/pebble' '-config' '/opt/pebble/config.json'",
+            "'rm' '-f' '/run/rakitra/rakitrad/api.sock'",
+            "'systemd-run' '--quiet' '--unit=rakitra-test-pebble-alpn' '--setenv=PEBBLE_VA_NOSLEEP=1' '--' '/opt/pebble/pebble' '-config' '/opt/pebble/config-alpn.json'",
             STOP,
             ADD,
         ] {
