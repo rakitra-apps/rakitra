@@ -877,3 +877,51 @@ fn the_client_is_built_with_the_system_roots_or_a_root_file() {
     assert!(builder_for(Some(good))().is_ok());
     assert!(builder_for(Some(dir.path().join("missing.pem")))().is_err());
 }
+
+#[tokio::test]
+async fn a_round_with_the_real_orderer_books_a_failed_order_against_its_domain() {
+    use crate::acme_scheduler::Scheduler;
+    use rakitra_db::{NewApp, ServerRole};
+
+    let (_dir, database) = database();
+    let actor = owner();
+    let server = database
+        .add_server(&actor, &"main".parse().unwrap(), ServerRole::Main)
+        .await
+        .unwrap();
+    let project = database
+        .create_project(&actor, &"shop".parse().unwrap())
+        .await
+        .unwrap();
+    let environment = database
+        .create_environment(&actor, project.id, &"production".parse().unwrap())
+        .await
+        .unwrap();
+    let new = NewApp {
+        environment_id: environment.id,
+        server_id: server.id,
+        name: "web".parse().unwrap(),
+        memory: None,
+        cpu: None,
+    };
+    let app = database.create_app(&actor, &new).await.unwrap().id;
+    let domain = database
+        .add_domain(&actor, app, &"example.com".parse().unwrap())
+        .await
+        .unwrap()
+        .id;
+    let ca = fresh_ca();
+    ca.set_down();
+    let scheduler = Scheduler {
+        database: database.clone(),
+        keyring: std::sync::Arc::new(ring(1)),
+        orderer: orderer(&database, &ca),
+        routes: crate::proxy_routes::RoutesChanged::default(),
+        clock: crate::acme_scheduler::now_unix_ms,
+    };
+
+    scheduler.round().await;
+
+    let failure = database.certificate_attempt(domain).await.unwrap().unwrap();
+    assert_eq!(failure.failures, 1);
+}

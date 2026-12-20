@@ -91,9 +91,10 @@ impl<O: Orderer> Scheduler<O> {
         loop {
             self.round().await;
             // A closed channel ends the early wake-up, not the pause.
-            if let Ok(Err(_)) = tokio::time::timeout(period, changed.changed()).await {
-                tokio::time::sleep(period).await;
-            }
+            let closed = tokio::time::timeout(period, changed.changed())
+                .await
+                .is_ok_and(|woken| woken.is_err());
+            tokio::time::sleep(period.saturating_mul(u32::from(closed))).await;
         }
     }
 
