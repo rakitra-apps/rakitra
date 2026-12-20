@@ -5,7 +5,7 @@
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-10. Pilihan VM QEMU sendiri sudah disetujui owner sebagai keputusan K1 di [rencana Fase 1](../roadmap/fase-1.md#keputusan-owner); ADR ini mengatur rinciannya.
 - **Amandemen**: disetujui owner, 2026-12-10, setelah harness dibangun (PR #25). Lihat [Amandemen 2026-12-10](#amandemen-2026-12-10).
-- **Amandemen 2026-12-20**: diusulkan Claude Code, menunggu persetujuan owner. Lihat [Amandemen 2026-12-20](#amandemen-2026-12-20).
+- **Amandemen 2026-12-20**: disetujui owner, 2026-12-21. Lihat [Amandemen 2026-12-20](#amandemen-2026-12-20).
 
 ## Konteks
 
