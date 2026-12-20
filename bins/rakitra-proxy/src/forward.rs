@@ -224,7 +224,11 @@ impl Forwarder {
         if self.opens_securely(to) {
             Some(format!("https://{to_host}{target}"))
         } else if found.redirect_to.is_some() && !secure {
-            let port = port.map_or_else(String::new, |port| format!(":{port}"));
+            // No HTTP is served on 443: that port came from something in
+            // front of the proxy. And 80 goes without saying.
+            let port = port
+                .filter(|port| !matches!(port, 80 | 443))
+                .map_or_else(String::new, |port| format!(":{port}"));
             Some(format!("http://{to_host}{port}{target}"))
         } else {
             None
@@ -1475,7 +1479,13 @@ pub(crate) mod tests {
             to("www.example.com:8080").await,
             "http://example.com:8080/a?b"
         );
-        assert_eq!(to("www.example.com:").await, "http://example.com/a?b");
+        for host in [
+            "www.example.com:",
+            "www.example.com:80",
+            "www.example.com:443",
+        ] {
+            assert_eq!(to(host).await, "http://example.com/a?b", "{host}");
+        }
         // Its own certificate says nothing about the other host.
         let own = certificate("www.example.com");
         assert_eq!(f.certificates.put(&own), Put::Stored);

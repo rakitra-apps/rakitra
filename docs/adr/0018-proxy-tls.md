@@ -114,7 +114,7 @@ Membuang TLS 1.2 hanya menghemat 48 KiB. `opt-level = "s"` muat di batas lama, t
 
 - Urutannya: pemeriksaan request (5.2), pencocokan route, lalu redirect. Host tanpa route tetap 404.
 - HTTP→HTTPS: 308 ke `https://<host><path dan query>` bila host tercakup sertifikat yang sedang berlaku. Port tidak ditulis, karena port publiknya 443. Jalur `/.well-known/acme-challenge/` dikecualikan di 5.4.
-- Domain dengan `redirect_to` dijawab 308 ke domain tujuan, langsung dengan skema akhirnya, jadi `http://www.example.com` hanya sekali pindah. Tujuan HTTP memakai port yang dipakai pengunjung. Tujuan harus domain persis milik app yang sama yang tidak punya `redirect_to` sendiri, sehingga rantai dan lingkaran tidak bisa dibuat. Domain yang masih menjadi tujuan tidak bisa dihapus.
+- Domain dengan `redirect_to` dijawab 308 ke domain tujuan, langsung dengan skema akhirnya, jadi `http://www.example.com` hanya sekali pindah. Tujuan HTTP memakai port yang dipakai pengunjung, kecuali 443. Tujuan harus domain persis milik app yang sama yang tidak punya `redirect_to` sendiri, sehingga rantai dan lingkaran tidak bisa dibuat. Domain yang masih menjadi tujuan tidak bisa dihapus.
 - Request HTTPS tidak pernah diarahkan ke HTTP. Selama domain tujuan belum punya sertifikat yang berlaku, request HTTPS dilayani app seperti biasa.
 - `redirect_to` masuk route table, jadi API, CLI, dan `PROTOCOL_VERSION` ikut berubah di 5.3e. Di table, isinya nomor route tujuan dan bukan namanya, supaya 2.000 domain dengan nama terpanjang tetap muat dalam satu frame 1 MiB. Table yang nomornya tidak menunjuk hostname persis milik app yang sama tanpa `redirect_to` ditolak utuh.
 
