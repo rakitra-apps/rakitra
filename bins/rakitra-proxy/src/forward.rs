@@ -1505,11 +1505,20 @@ pub(crate) mod tests {
         );
         assert_eq!(values(&answer.head, "cache-control"), ["no-store"]);
         assert_eq!(values(&answer.head, "strict-transport-security").len(), 0);
+        assert_eq!(values(&answer.head, "x-content-type-options"), ["nosniff"]);
+        // A name written another way, and a query a validator may add.
         let mut stream = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
-        let head = format!("HEAD {path} HTTP/1.1\r\nHost: Example.com.\r\n\r\n");
+        let head = format!("HEAD {path}?x=1 HTTP/1.1\r\nHost: Example.com.\r\n\r\n");
         stream.get_mut().write_all(head.as_bytes()).await.unwrap();
         let head = soon(read_head(&mut stream)).await.unwrap();
         assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        // HEAD says how long the page is and sends none of it.
+        assert_eq!(values(&head, "content-length"), ["9"]);
+        // The next answer on the connection starts right after the head.
+        let again = format!("HEAD {path} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        stream.get_mut().write_all(again.as_bytes()).await.unwrap();
+        let next = soon(read_head(&mut stream)).await.unwrap();
+        assert!(next.starts_with("HTTP/1.1 200 "), "{next}");
         // The app never saw it.
         assert_eq!(app.connections(), 0);
         proxy.stop().await;

@@ -71,7 +71,9 @@ impl Challenges {
     ///
     /// # Errors
     ///
-    /// When a TLS-ALPN-01 entry cannot be used; nothing changes then. The
+    /// When a TLS-ALPN-01 entry cannot be used. The list is taken whole or
+    /// not at all: nothing changes then, and the one in force keeps its
+    /// time. The
     /// errors never repeat what the PEM says.
     pub(crate) fn replace(&self, list: &ChallengeList) -> Result<()> {
         let mut next = Active {
@@ -104,21 +106,25 @@ impl Challenges {
 
     /// What an HTTP-01 validation of `token` at `host` is to be shown.
     pub(crate) fn page(&self, host: &Hostname, token: &str) -> Option<String> {
-        let active = self.active();
-        Self::fresh(&active)?;
-        active.pages.get(&(host.clone(), token.to_owned())).cloned()
+        self.current()
+            .pages
+            .get(&(host.clone(), token.to_owned()))
+            .cloned()
     }
 
     /// The TLS settings for a validation at `host`.
     pub(crate) fn config(&self, host: &Hostname) -> Option<Arc<ServerConfig>> {
-        let active = self.active();
-        Self::fresh(&active)?;
-        active.alpn.get(host).cloned()
+        self.current().alpn.get(host).cloned()
     }
 
-    /// Whether the list in force came recently enough.
-    fn fresh(active: &Active) -> Option<()> {
-        active.at.filter(|at| at.elapsed() < LIFETIME).map(|_| ())
+    /// What is in force. A list that was not renewed in time is dropped
+    /// here, with the private keys in it, not only hidden.
+    fn current(&self) -> MutexGuard<'_, Active> {
+        let mut active = self.active();
+        if active.at.is_some_and(|at| at.elapsed() >= LIFETIME) {
+            *active = Active::default();
+        }
+        active
     }
 
     fn active(&self) -> MutexGuard<'_, Active> {
@@ -238,6 +244,8 @@ pub(crate) mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(c.page(&host("example.com"), "tok"), None);
         assert!(c.config(&host("example.com")).is_none());
+        // Dropped, not only hidden: the keys are gone from memory.
+        assert!(c.active().alpn.is_empty() && c.active().pages.is_empty());
         // Sending it again brings it back.
         c.replace(&list(vec![http("example.com", "tok")])).unwrap();
         assert!(c.page(&host("example.com"), "tok").is_some());
