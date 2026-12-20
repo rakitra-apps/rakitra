@@ -4,7 +4,7 @@
 //!
 //! Nothing here talks to a CA. `rakitrad` does, and stores what it learns.
 
-use rakitra_core::{DomainHost, DomainId};
+use rakitra_core::{AppId, DomainHost, DomainId};
 use rakitra_crypto::{Keyring, sealed_key_id};
 use rusqlite::params;
 use zeroize::Zeroizing;
@@ -35,6 +35,51 @@ pub struct CertificateAttempt {
     pub next_attempt_unix_ms: i64,
     /// Why the last one failed.
     pub last_error: String,
+}
+
+/// What a domain shows of its certificate and of the orders that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DomainCertificate {
+    /// The domain.
+    pub domain_id: DomainId,
+    /// When its certificate ends, in Unix milliseconds; `None` for a domain
+    /// without one.
+    pub not_after_unix_ms: Option<i64>,
+    /// What its failed orders left, if any.
+    pub attempt: Option<CertificateAttempt>,
+}
+
+/// The columns of [`sql::APP_CERTIFICATES`].
+type CertificateRow = (
+    String,
+    Option<i64>,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+);
+
+/// Reads one row of [`sql::APP_CERTIFICATES`] or [`sql::DOMAIN_CERTIFICATE`].
+fn domain_certificate_row(
+    (id, not_after, failures, next, last_error): CertificateRow,
+) -> Result<DomainCertificate, DbError> {
+    let attempt = match (failures, next, last_error) {
+        (Some(failures), Some(next_attempt_unix_ms), Some(last_error)) => {
+            Some(CertificateAttempt {
+                failures: u32::try_from(failures).map_err(|_| DbError::Corrupt {
+                    what: "certificate attempt",
+                })?,
+                next_attempt_unix_ms,
+                last_error,
+            })
+        }
+        _ => None,
+    };
+    Ok(DomainCertificate {
+        domain_id: parse(&id, "domain id")?,
+        not_after_unix_ms: not_after,
+        attempt,
+    })
 }
 
 /// A domain that needs an order.
@@ -168,6 +213,49 @@ impl Database {
                         last_error,
                     })
                 },
+            )
+        })
+        .await
+    }
+
+    /// What each domain of `app` shows of its certificate and of its failed
+    /// orders, by host, each hostname before the wildcard over it.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn app_certificates(&self, app: AppId) -> Result<Vec<DomainCertificate>, DbError> {
+        let key = app.to_string();
+        self.read(move |conn| {
+            rows(
+                conn,
+                sql::APP_CERTIFICATES,
+                params![key],
+                domain_certificate_row,
+            )
+        })
+        .await
+    }
+
+    /// What `domain` shows of its certificate and of its failed orders, or
+    /// `None` for a domain that does not exist.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn domain_certificate(
+        &self,
+        domain: DomainId,
+    ) -> Result<Option<DomainCertificate>, DbError> {
+        let key = domain.to_string();
+        self.read(move |conn| {
+            one(
+                conn,
+                sql::DOMAIN_CERTIFICATE,
+                params![key],
+                domain_certificate_row,
             )
         })
         .await
