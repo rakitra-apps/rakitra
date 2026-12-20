@@ -748,7 +748,7 @@ mod tests {
         let served = sites.serve(release(), false, "/wide.bin").await.unwrap();
         let mut body = served.body.unwrap();
         let first = poll_fn(|cx| body.poll_chunk(cx)).await.unwrap().unwrap();
-        assert_eq!(u64::try_from(first.len()).unwrap(), CHUNK);
+        assert_eq!(first.len(), 65_536);
     }
 
     #[tokio::test]

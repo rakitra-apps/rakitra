@@ -1124,7 +1124,7 @@ pub(crate) mod tests {
         pub(crate) async fn ask(&self, raw: &[u8]) -> Answer {
             let mut stream = BufReader::new(TcpStream::connect(self.address).await.unwrap());
             stream.get_mut().write_all(raw).await.unwrap();
-            read_answer(&mut stream).await
+            soon(read_answer(&mut stream)).await
         }
 
         pub(crate) async fn get(&self, host: &str, target: &str) -> Answer {

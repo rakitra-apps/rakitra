@@ -13,6 +13,10 @@ exclude_re = [
     # and a probe that is always Ok cannot be told apart. The refusal
     # itself is tested through `needs_openat2`.
     'bins/rakitra-proxy/src/site\.rs:.*replace require_openat2 -> anyhow::Result<\(\)> with Ok\(\(\)\)',
+    # A body that answers with empty pieces forever never ends, so the
+    # tests that read it (over a socket) run into the time limit instead of
+    # failing: the mutant is detected, but only as a hang.
+    'bins/rakitra-proxy/src/site\.rs:.*replace FileBody::poll_chunk -> .* with Poll::from\(Some\(Ok\(Default::default\(\)\)\)\)',
     # The start only spreads budget runs over the app ports; every start is
     # wrapped into the range and reaches every port.
     'tools/budget/src/measure\.rs:.*replace % with (/|\+) in fake_app',
