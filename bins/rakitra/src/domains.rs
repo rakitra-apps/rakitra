@@ -17,6 +17,7 @@ use rakitra_api::{
     APP_DOMAINS_PATH, CertificateInfo, CertificateState, DOMAIN_PATH, DOMAIN_RENEW_PATH,
     DomainInfo, Domains, NewDomainRequest,
 };
+use rakitra_client::{Client, Error};
 use rakitra_core::{AppName, DomainHost, Hostname};
 
 use crate::call::{self, parse, path};
@@ -123,18 +124,7 @@ pub(crate) fn domain(
             let mut run = Run::new(context, options, io)?;
             let wanted = host.to_string();
             let raw = run.call(&async |client| {
-                let found = call::app(client, &app).await?;
-                let domains: Domains = client.get(&path(APP_DOMAINS_PATH, &found.id)?).await?;
-                let domain = domains
-                    .domains
-                    .into_iter()
-                    .find(|domain| domain.host == wanted)
-                    .ok_or_else(|| {
-                        call::missing(format!(
-                            "app {app} has no domain {host}; see them with: \
-                             rakitra domain list {app}"
-                        ))
-                    })?;
+                let domain = find(client, &app, &wanted).await?;
                 client
                     .post_empty_raw(&path(DOMAIN_RENEW_PATH, &domain.id)?)
                     .await
@@ -156,18 +146,7 @@ pub(crate) fn domain(
             run.confirm(sub, &format!("Delete domain {host} of app {app}?"))?;
             let wanted = host.to_string();
             run.call(&async |client| {
-                let found = call::app(client, &app).await?;
-                let domains: Domains = client.get(&path(APP_DOMAINS_PATH, &found.id)?).await?;
-                let domain = domains
-                    .domains
-                    .into_iter()
-                    .find(|domain| domain.host == wanted)
-                    .ok_or_else(|| {
-                        call::missing(format!(
-                            "app {app} has no domain {host}; see them with: \
-                             rakitra domain list {app}"
-                        ))
-                    })?;
+                let domain = find(client, &app, &wanted).await?;
                 client.delete(&path(DOMAIN_PATH, &domain.id)?).await
             })?;
             Ok(run.deleted(&format!("domain {host} of app {app}")))
@@ -194,6 +173,21 @@ pub(crate) fn domain(
             })
         }
     }
+}
+
+/// The domain of `app` whose host is `wanted`.
+async fn find(client: &mut Client, app: &AppName, wanted: &str) -> Result<DomainInfo, Error> {
+    let found = call::app(client, app).await?;
+    let domains: Domains = client.get(&path(APP_DOMAINS_PATH, &found.id)?).await?;
+    domains
+        .domains
+        .into_iter()
+        .find(|domain| domain.host == wanted)
+        .ok_or_else(|| {
+            call::missing(format!(
+                "app {app} has no domain {wanted}; see them with: rakitra domain list {app}"
+            ))
+        })
 }
 
 /// Where a certificate stands, in a few words: what the server calls its

@@ -1570,7 +1570,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..26],
+            error_table()[..20],
             [
                 (
                     400,
@@ -1644,6 +1644,15 @@ mod tests {
                     "certificate_not_due",
                     "the certificate is valid for more than 30 days; it is renewed then"
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
+        assert_eq!(
+            error_table()[20..26],
+            [
                 (
                     409,
                     "certificate_not_orderable",
