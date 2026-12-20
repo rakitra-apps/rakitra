@@ -96,7 +96,9 @@ type CertificateRow = (String, String, i64, Vec<u8>);
 
 impl Database {
     /// Stores the certificate of a domain, in place of the one it had, its
-    /// private key sealed with the keyring's active key.
+    /// private key sealed with the keyring's active key. The failed orders
+    /// the domain had left (see [`Self::certificate_attempt`]) go with it,
+    /// in the same transaction.
     ///
     /// # Errors
     ///
@@ -137,6 +139,8 @@ impl Database {
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
                 let row = params![key, id, chain, sealed, key_id, not_before, not_after, now];
                 tx.execute(sql::SET_CERTIFICATE, row)?;
+                // A certificate ends the run of failed orders for the domain.
+                tx.execute(sql::DELETE_CERTIFICATE_ATTEMPT, params![key])?;
                 Ok(((), domain_target(&domain.host, &owner.name)))
             })
         })

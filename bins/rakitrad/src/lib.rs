@@ -30,6 +30,7 @@ use tracing::{error, info, warn};
 pub mod access;
 pub mod account;
 pub mod acme;
+mod acme_scheduler;
 mod api;
 pub mod app_config;
 mod challenge_relay;
@@ -513,7 +514,7 @@ async fn serve(
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
     let routing = route_proxy(config.proxy.as_ref(), &database, &keys.keyring, &routes);
-    let ordering = order_certificates(config);
+    let ordering = order_certificates(config, &database, &keys.keyring, &routes);
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -570,7 +571,7 @@ async fn serve(
     stop(routing).await;
     // Challenges still held by the proxy are dropped by it after 10
     // minutes, so stopping mid-order needs no empty list.
-    stop(ordering.map(|(_, keeper)| keeper)).await;
+    stop(ordering).await;
     // Retention and the deploy engine only end when cancelled. A panic in
     // either task aborts the whole process in a release build
     // (panic = "abort").
@@ -589,11 +590,15 @@ async fn stop(task: Option<tokio::task::JoinHandle<()>>) {
     let _ = task.await;
 }
 
-/// Starts the relay that hands ACME challenges to the proxy, or says why
-/// no certificate is ordered. The relay is for the scheduler of step 5.4d.
+/// Starts ordering and renewing certificates, or says why none is ordered.
+/// One task holds the relay that hands the challenges to the proxy and the
+/// scheduler that orders; cancelling it stops both.
 fn order_certificates(
     config: &Config,
-) -> Option<(challenge_relay::ChallengeRelay, tokio::task::JoinHandle<()>)> {
+    database: &Database,
+    keyring: &Arc<rakitra_crypto::Keyring>,
+    routes: &proxy_routes::RoutesChanged,
+) -> Option<tokio::task::JoinHandle<()>> {
     let Some(acme) = &config.acme else {
         info!("no --acme-terms-agreed: no certificate is ordered");
         return None;
@@ -608,10 +613,28 @@ fn order_certificates(
         directory = %acme.directory,
         contact = acme.email.is_some(),
         extra_root = acme.ca_file.is_some(),
-        "ACME settings accepted; orders start with the renewal scheduler (step 5.4d)"
+        "ordering and renewing certificates"
     );
     let (relay, keeper) = challenge_relay::ChallengeRelay::new(proxy.clone());
-    Some((relay, tokio::spawn(keeper)))
+    let orderer = acme::orderer::CaOrderer::new(
+        database.clone(),
+        Arc::clone(keyring),
+        acme.directory.clone(),
+        acme.email.clone(),
+        relay,
+        acme::orderer::builder_for(acme.ca_file.clone()),
+    );
+    let scheduler = acme_scheduler::Scheduler {
+        database: database.clone(),
+        keyring: Arc::clone(keyring),
+        orderer,
+        routes: routes.clone(),
+        clock: acme_scheduler::now_unix_ms,
+    };
+    let changed = routes.subscribe();
+    Some(tokio::spawn(async move {
+        tokio::join!(keeper, scheduler.run(changed, acme_scheduler::PERIOD));
+    }))
 }
 
 /// Starts keeping `proxy`'s route table and certificates in step, or says why it is not.
@@ -951,6 +974,33 @@ mod tests {
         config
     }
 
+    struct OrderingFixture {
+        _dir: tempfile::TempDir,
+        database: Database,
+        keyring: Arc<rakitra_crypto::Keyring>,
+        routes: proxy_routes::RoutesChanged,
+    }
+
+    fn ordering_fixture() -> OrderingFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        let id = rakitra_crypto::KeyId::new(1).unwrap();
+        let key = rakitra_crypto::MasterKey::from_bytes(id, &[1; 32]).unwrap();
+        let keyring = Arc::new(rakitra_crypto::Keyring::new([key]).unwrap());
+        OrderingFixture {
+            _dir: dir,
+            database,
+            keyring,
+            routes: proxy_routes::RoutesChanged::default(),
+        }
+    }
+
+    impl OrderingFixture {
+        fn start(&self, config: &Config) -> Option<tokio::task::JoinHandle<()>> {
+            order_certificates(config, &self.database, &self.keyring, &self.routes)
+        }
+    }
+
     #[tokio::test]
     async fn stop_cancels_a_task_and_accepts_none() {
         stop(None).await;
@@ -966,16 +1016,18 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_is_ordered_without_the_terms_or_without_a_proxy() {
-        assert!(order_certificates(&ordering_config(false, true)).is_none());
-        assert!(order_certificates(&ordering_config(true, false)).is_none());
-        assert!(order_certificates(&ordering_config(false, false)).is_none());
+        for (acme, proxy) in [(false, true), (true, false), (false, false)] {
+            let f = ordering_fixture();
+            assert!(f.start(&ordering_config(acme, proxy)).is_none());
+        }
     }
 
     #[tokio::test]
     async fn certificates_are_ordered_with_the_terms_and_a_proxy() {
-        let (_relay, keeper) = order_certificates(&ordering_config(true, true)).unwrap();
-        assert!(!keeper.is_finished());
-        keeper.abort();
+        let f = ordering_fixture();
+        let ordering = f.start(&ordering_config(true, true)).unwrap();
+        assert!(!ordering.is_finished());
+        stop(Some(ordering)).await;
     }
 
     #[test]

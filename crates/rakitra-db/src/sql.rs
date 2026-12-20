@@ -217,6 +217,14 @@ pub(crate) const SET_CERTIFICATE_ATTEMPT: &str = "INSERT INTO certificate_attemp
 pub(crate) const DELETE_CERTIFICATE_ATTEMPT: &str =
     "DELETE FROM certificate_attempts WHERE domain_id = ?1";
 
+pub(crate) const INSERT_ACME_ORDER: &str = "INSERT INTO acme_orders (started_at) VALUES (?1)";
+
+// Forgets the orders that started before ?1.
+pub(crate) const PRUNE_ACME_ORDERS: &str = "DELETE FROM acme_orders WHERE started_at < ?1";
+
+pub(crate) const COUNT_ACME_ORDERS: &str =
+    "SELECT COUNT(*) FROM acme_orders WHERE started_at >= ?1";
+
 // Hostnames (not wildcards) that need an order: no certificate, or one that
 // ends by ?1 (now plus the renewal window), and whose next attempt (?2, now)
 // has come. Those without a certificate first, then the soonest to expire.
@@ -810,6 +818,8 @@ pub(crate) const WRITES: &[&str] = &[
     SET_ACME_ACCOUNT,
     SET_CERTIFICATE_ATTEMPT,
     DELETE_CERTIFICATE_ATTEMPT,
+    INSERT_ACME_ORDER,
+    PRUNE_ACME_ORDERS,
     DELETE_DOMAIN,
     DOMAIN_COUNT,
     APP_HAS_ENV_VARS,
@@ -892,6 +902,7 @@ pub(crate) const READS: &[&str] = &[
     ACME_ACCOUNT,
     CERTIFICATE_ATTEMPT,
     ACME_CANDIDATES,
+    COUNT_ACME_ORDERS,
     ENV_VARS,
     ENV_VALUE,
     ENV_VALUES,

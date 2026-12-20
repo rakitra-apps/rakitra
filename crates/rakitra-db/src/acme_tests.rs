@@ -374,3 +374,67 @@ async fn a_damaged_domain_host_is_reported() {
 
     assert!(matches!(read, Err(DbError::Corrupt { .. })), "{read:?}");
 }
+
+// --- The order log ----------------------------------------------------------
+
+#[tokio::test]
+async fn orders_are_counted_from_a_moment_on() {
+    let f = fixture().await;
+    assert_eq!(f.db.acme_orders_since(0).await.unwrap(), 0);
+
+    for at in [100, 200, 300] {
+        f.db.record_acme_order(at, 1000).await.unwrap();
+    }
+
+    assert_eq!(f.db.acme_orders_since(0).await.unwrap(), 3);
+    assert_eq!(f.db.acme_orders_since(200).await.unwrap(), 2);
+    assert_eq!(f.db.acme_orders_since(201).await.unwrap(), 1);
+    assert_eq!(f.db.acme_orders_since(301).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn recording_an_order_forgets_the_ones_older_than_the_window() {
+    let f = fixture().await;
+    f.db.record_acme_order(100, 1000).await.unwrap();
+    f.db.record_acme_order(150, 1000).await.unwrap();
+
+    // The window is 50 ms: only what is at 150 or later stays.
+    f.db.record_acme_order(200, 50).await.unwrap();
+
+    assert_eq!(f.db.acme_orders_since(0).await.unwrap(), 2);
+    assert_eq!(f.db.acme_orders_since(150).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn an_order_log_that_cannot_fit_a_window_is_not_pruned_below_zero() {
+    let f = fixture().await;
+    f.db.record_acme_order(10, i64::MAX).await.unwrap();
+    f.db.record_acme_order(20, i64::MAX).await.unwrap();
+    assert_eq!(f.db.acme_orders_since(0).await.unwrap(), 2);
+}
+
+#[tokio::test]
+async fn a_negative_start_counts_every_order() {
+    let f = fixture().await;
+    f.db.record_acme_order(5, 1000).await.unwrap();
+    assert_eq!(f.db.acme_orders_since(i64::MIN).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn storing_a_certificate_ends_the_failed_orders_of_its_domain() {
+    let f = fixture().await;
+    let domain = f.domain("shop.test").await.id;
+    let other = f.domain("other.test").await.id;
+    for id in [domain, other] {
+        f.db.record_certificate_failure(id, 3, 10, "no")
+            .await
+            .unwrap();
+    }
+
+    f.db.set_certificate(&owner(), &ring(&[1]), domain, &certificate(1))
+        .await
+        .unwrap();
+
+    assert!(f.db.certificate_attempt(domain).await.unwrap().is_none());
+    assert!(f.db.certificate_attempt(other).await.unwrap().is_some());
+}
