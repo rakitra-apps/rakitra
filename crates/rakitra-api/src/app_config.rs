@@ -74,14 +74,15 @@ pub enum CertificateState {
     None,
     /// Valid for more than the 30 days before renewal starts.
     Valid,
-    /// Valid, but within the 30 days when renewal is tried.
+    /// Valid, but within the last 30 days (a server that orders renews it then).
     Expiring,
     /// Past its end; it is served until another takes its place.
     Expired,
     /// A wildcard: it needs the DNS-01 challenge, which is not built yet,
     /// so it takes a certificate that was set by hand.
     NeedsDns01,
-    /// The server does not order certificates, and this domain has none.
+    /// The server does not order certificates (no `--acme-terms-agreed` or
+    /// `--proxy-uid`), and this domain has none.
     Disabled,
     /// A state this build does not know, sent by a later server.
     /// Never sent: serializing it fails.

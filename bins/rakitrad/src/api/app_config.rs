@@ -424,7 +424,10 @@ fn certificate_info(
         None if !ordering => CertificateState::Disabled,
         None => CertificateState::None,
     };
-    let attempt = certificate.and_then(|shown| shown.attempt.as_ref());
+    // A server that does not order never retries, so an old failure is not shown.
+    let attempt = certificate
+        .and_then(|shown| shown.attempt.as_ref())
+        .filter(|_| ordering);
     CertificateInfo {
         state,
         not_after_unix_ms: not_after,
@@ -636,6 +639,18 @@ mod tests {
         assert_eq!(clean.last_error, None);
     }
 
+    #[test]
+    fn a_server_that_does_not_order_hides_old_failures() {
+        let failed = stored(None, Some((3, AT, "rate limited")));
+
+        let info = certificate_info(false, Some(&failed), AT, false);
+
+        assert_eq!(info.state, CertificateState::Disabled);
+        assert_eq!(info.failures, 0);
+        assert_eq!(info.next_attempt_unix_ms, None);
+        assert_eq!(info.last_error, None);
+    }
+
     #[tokio::test]
     async fn a_domain_shows_its_certificate_in_the_list_and_on_its_own() {
         let f = fixture().await;
@@ -702,11 +717,10 @@ mod tests {
             by_host("served.example.com")["not_after_unix_ms"],
             now + 90 * DAY
         );
-        assert_eq!(by_host("failing.example.com")["failures"], 2);
-        assert_eq!(by_host("failing.example.com")["last_error"], "refused");
         assert_eq!(
-            by_host("failing.example.com")["next_attempt_unix_ms"],
-            now + 5
+            by_host("failing.example.com"),
+            json!({"state": "disabled", "failures": 0}),
+            "this server does not order, so it never retries"
         );
         assert_eq!(one.json()["certificate"], by_host("served.example.com"));
     }
