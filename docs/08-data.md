@@ -233,7 +233,7 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - `chain` adalah rantai PEM 1–65.536 byte dan tidak rahasia. `not_before` dan `not_after` adalah masa berlakunya. Isi PEM tidak diperiksa di database; proxy memeriksanya sebelum memakai sertifikat.
 - Private key hanya disimpan tersegel dengan key `rakitra certificate-key v1`, dengan id domain di AAD ([ADR 0008, amandemen 5.3d](adr/0008-secret-encryption.md#amandemen-53d)). CHECK menahan bentuknya: 46–16.429 byte, diawali `0x01`, dan `key_id` sama dengan key id di header.
 - Operasi:
-  - `set_certificate` membuat atau mengganti sertifikat sebuah domain (audit `certificate.set`, dengan host dan app sebagai target). Domain yang tidak ada menghasilkan `NotFound`. Siapa pun yang memanggilnya juga harus memberi tahu pengirim ke proxy, seperti perubahan domain.
+  - `set_certificate` membuat atau mengganti sertifikat sebuah domain (audit `certificate.set`, dengan host dan app sebagai target). Domain yang tidak ada menghasilkan `NotFound`. Siapa pun yang memanggilnya juga harus memberi tahu pengirim ke proxy, seperti perubahan domain. Ia juga mengakhiri percobaan gagal domain itu (baris `certificate_attempts`) dalam transaksi yang sama.
   - `certificates` mendaftar host dan id setiap sertifikat, termasuk yang sudah kedaluwarsa, tanpa membaca private key.
   - `certificate_key` membaca rantai dan membuka private key satu sertifikat. Sertifikat yang sudah diganti atau dihapus menghasilkan `None`; private key yang tidak bisa dibuka menghasilkan `Crypto`.
 - Menghapus domain ikut menghapus sertifikatnya di transaksi yang sama, tanpa entri audit terpisah.
@@ -247,6 +247,11 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
   - `set_acme_account` mengganti akun sebuah direktori (audit `acme.account.set`, direktori sebagai target); `acme_account` membukanya, `Crypto` bila tidak terbuka. `rakitrad` membuat akun baru bila akun lama tidak terbuka, jadi akun tidak ikut rotasi key dan laporan pemakaian key tidak menghitungnya: key yang dilepas sementara akun masih tersegel dengannya membuat `rakitrad` mendaftarkan akun baru di CA (kontak dan pengikatan akun eksternal hilang; tidak ada data lain yang terdampak).
   - `record_certificate_failure`, `certificate_attempt`, dan `clear_certificate_attempt` adalah pembukuan klien sendiri, tanpa entri audit.
   - `acme_candidates` mendaftar hostname persis (tanpa wildcard) yang perlu order: tanpa sertifikat atau yang berakhir dalam jendela perpanjangan, dan yang waktu percobaan berikutnya sudah lewat. Yang tanpa sertifikat lebih dulu, lalu yang paling dekat kedaluwarsa.
+
+### Log order ACME (migrasi 0017)
+
+- `acme_orders` (`started_at`) mencatat kapan setiap order ACME dimulai, untuk batas 200 order baru per 3 jam di seluruh `rakitrad` ([ADR 0019](adr/0019-acme.md)). Tanpa kunci dan tanpa entri audit: ini pembukuan server sendiri.
+- `record_acme_order` mencatat order baru dan, di transaksi yang sama, melupakan yang lebih tua dari jendela yang diberikan, sehingga tabel tidak tumbuh. `acme_orders_since` menghitung order yang dimulai pada atau sesudah satu waktu.
 
 ### Redirect domain (migrasi 0015)
 

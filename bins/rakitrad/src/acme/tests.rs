@@ -13,9 +13,11 @@ use rakitra_ipc::proxy::ChallengeList;
 use tokio::sync::watch;
 
 use super::fake::{DIRECTORY, FakeCa, Mode, Offer};
+use super::orderer::{CaOrderer, builder_for};
 use super::{
     AccountSpec, Failure, Publisher, Timing, alpn_certificate, issue, open_account, validity_ms,
 };
+use crate::acme_scheduler::Orderer;
 
 /// 2026-12-01 and 2027-03-01, which is what the fake's certificate says.
 const FROM_MS: i64 = 1_796_083_200_000;
@@ -780,4 +782,146 @@ async fn a_client_that_cannot_be_set_up_is_an_error() {
     .unwrap();
 
     assert!(format!("{error:#}").contains("setting up the ACME client"));
+}
+
+// --- The orderer ----------------------------------------------------------------
+
+fn orderer(
+    database: &Database,
+    ca: &FakeCa,
+) -> CaOrderer<Wire, impl Fn() -> Result<instant_acme::AccountBuilder, instant_acme::Error> + Sync>
+{
+    let (sender, _) = watch::channel(ChallengeList::default());
+    let wire = Wire {
+        sender,
+        ca: ca.clone(),
+        broken: false,
+    };
+    let mut orderer = CaOrderer::new(
+        database.clone(),
+        std::sync::Arc::new(ring(1)),
+        DIRECTORY.to_owned(),
+        Some("ops@example.com".to_owned()),
+        wire,
+        builder(ca),
+    );
+    orderer.timing = FAST;
+    orderer
+}
+
+#[tokio::test]
+async fn the_orderer_registers_the_account_once_and_orders_with_it_each_time() {
+    let (_dir, database) = database();
+    let (_, watching) = watch::channel(ChallengeList::default());
+    let ca = FakeCa::new(Mode::default(), watching, certificate_for("example.com"));
+    // The fake only passes a validation that was published, so the orderer
+    // gets a CA whose validations are rejected: the failure is the point,
+    // the account is what is checked.
+    let orderer = orderer(&database, &ca);
+
+    let first = orderer.order(&host()).await;
+    let second = orderer.order(&host()).await;
+
+    assert!(first.is_err() && second.is_err());
+    assert_eq!(ca.accounts(), 1, "the second order reused the account");
+    assert!(ca.orders() >= 2, "each call ordered");
+}
+
+#[tokio::test]
+async fn an_account_the_ca_forgot_is_registered_again_for_the_next_order() {
+    let (_dir, database) = database();
+    let (_, watching) = watch::channel(ChallengeList::default());
+    let ca = FakeCa::new(
+        Mode {
+            order_problem: Some((400, "urn:ietf:params:acme:error:accountDoesNotExist")),
+            ..Mode::default()
+        },
+        watching,
+        certificate_for("example.com"),
+    );
+    let orderer = orderer(&database, &ca);
+
+    let first = orderer.order(&host()).await.unwrap_err();
+    assert_eq!(first.failure, Failure::AccountGone);
+    assert_eq!(ca.accounts(), 1);
+
+    orderer.order(&host()).await.unwrap_err();
+    assert_eq!(ca.accounts(), 2, "a new account, not the stored one");
+}
+
+#[tokio::test]
+async fn a_ca_that_is_down_when_the_account_is_opened_is_unreachable() {
+    let (_dir, database) = database();
+    let ca = fresh_ca();
+    ca.set_down();
+    let orderer = orderer(&database, &ca);
+
+    let error = orderer.order(&host()).await.unwrap_err();
+
+    assert_eq!(error.failure, Failure::Unreachable);
+    assert_eq!(error.weight, 1);
+    assert!(
+        error.detail.contains("registering the ACME account"),
+        "{}",
+        error.detail
+    );
+}
+
+#[test]
+fn the_client_is_built_with_the_system_roots_or_a_root_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("root.pem");
+    std::fs::write(&good, certificate_for("ca.test")).unwrap();
+
+    assert!(builder_for(None)().is_ok());
+    assert!(builder_for(Some(good))().is_ok());
+    assert!(builder_for(Some(dir.path().join("missing.pem")))().is_err());
+}
+
+#[tokio::test]
+async fn a_round_with_the_real_orderer_books_a_failed_order_against_its_domain() {
+    use crate::acme_scheduler::Scheduler;
+    use rakitra_db::{NewApp, ServerRole};
+
+    let (_dir, database) = database();
+    let actor = owner();
+    let server = database
+        .add_server(&actor, &"main".parse().unwrap(), ServerRole::Main)
+        .await
+        .unwrap();
+    let project = database
+        .create_project(&actor, &"shop".parse().unwrap())
+        .await
+        .unwrap();
+    let environment = database
+        .create_environment(&actor, project.id, &"production".parse().unwrap())
+        .await
+        .unwrap();
+    let new = NewApp {
+        environment_id: environment.id,
+        server_id: server.id,
+        name: "web".parse().unwrap(),
+        memory: None,
+        cpu: None,
+    };
+    let app = database.create_app(&actor, &new).await.unwrap().id;
+    let domain = database
+        .add_domain(&actor, app, &"example.com".parse().unwrap())
+        .await
+        .unwrap()
+        .id;
+    let ca = fresh_ca();
+    ca.set_down();
+    let scheduler = Scheduler {
+        database: database.clone(),
+        keyring: std::sync::Arc::new(ring(1)),
+        orderer: orderer(&database, &ca),
+        routes: crate::proxy_routes::RoutesChanged::default(),
+        clock: crate::acme_scheduler::now_unix_ms,
+    };
+
+    scheduler.round().await;
+
+    let failure = database.certificate_attempt(domain).await.unwrap().unwrap();
+    assert_eq!(failure.failures, 1);
 }

@@ -33,6 +33,7 @@ use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod fake;
+pub(crate) mod orderer;
 #[cfg(test)]
 mod tests;
 

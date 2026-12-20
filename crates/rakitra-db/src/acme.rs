@@ -257,4 +257,38 @@ impl Database {
         })
         .await
     }
+
+    /// Notes that an order starts at `now_unix_ms`, and forgets the orders
+    /// older than `keep_ms` before it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    pub async fn record_acme_order(&self, now_unix_ms: i64, keep_ms: i64) -> Result<(), DbError> {
+        let oldest = now_unix_ms.saturating_sub(keep_ms);
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            tx.execute(sql::PRUNE_ACME_ORDERS, params![oldest])?;
+            tx.execute(sql::INSERT_ACME_ORDER, params![now_unix_ms])?;
+            tx.commit()?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// How many orders started at `since_unix_ms` or later.
+    ///
+    /// # Errors
+    ///
+    /// The errors of reading.
+    pub async fn acme_orders_since(&self, since_unix_ms: i64) -> Result<u32, DbError> {
+        self.read(move |conn| {
+            let count: i64 =
+                conn.query_row(sql::COUNT_ACME_ORDERS, params![since_unix_ms], |row| {
+                    row.get(0)
+                })?;
+            Ok(u32::try_from(count).unwrap_or(u32::MAX))
+        })
+        .await
+    }
 }
