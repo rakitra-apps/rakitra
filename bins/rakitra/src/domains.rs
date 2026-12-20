@@ -5,12 +5,14 @@
 //!   costs no request. Uppercase letters are read as lowercase.
 //! - `delete` names the domain, not its id: the app's domains are listed
 //!   and the one with that host is deleted.
+//! - `add --redirect-to` adds a domain that sends its visitors to another
+//!   domain of the app, such as `www.example.com` to `example.com`.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use rakitra_api::{APP_DOMAINS_PATH, DOMAIN_PATH, DomainInfo, Domains, NewDomainRequest};
-use rakitra_core::{AppName, DomainHost};
+use rakitra_core::{AppName, DomainHost, Hostname};
 
 use crate::call::{self, parse, path};
 use crate::table::{Table, utc};
@@ -38,7 +40,15 @@ pub(crate) fn command() -> Command {
             Command::new("add")
                 .about("Add a domain to an app")
                 .arg(app())
-                .arg(host()),
+                .arg(host())
+                .arg(
+                    Arg::new("redirect-to")
+                        .long("redirect-to")
+                        .value_name("HOST")
+                        .help(
+                            "Send its visitors to this hostname, which the app must already have",
+                        ),
+                ),
         )
         .subcommand(
             Command::new("delete")
@@ -68,9 +78,14 @@ pub(crate) fn domain(
     match action {
         "add" => {
             let host: DomainHost = parse(text(sub, "host"), "HOST")?;
+            let target: Option<Hostname> = sub
+                .get_one::<String>("redirect-to")
+                .map(|typed| parse(typed, "--redirect-to"))
+                .transpose()?;
             let mut run = Run::new(context, options, io)?;
             let body = NewDomainRequest {
                 host: host.to_string(),
+                redirect_to: target.map(|target| target.to_string()),
             };
             let raw = run.call(&async |client| {
                 let found = call::app(client, &app).await?;
@@ -82,7 +97,15 @@ pub(crate) fn domain(
                 return Ok(json_line(&raw));
             }
             let added: DomainInfo = decode(&raw)?;
-            Ok(format!("Added domain {} to app {app}.\n", sanitize(&added.host)).into_bytes())
+            let host = sanitize(&added.host);
+            let line = match &added.redirect_to {
+                Some(target) => format!(
+                    "Added domain {host} to app {app}; it redirects to {}.\n",
+                    sanitize(target)
+                ),
+                None => format!("Added domain {host} to app {app}.\n"),
+            };
+            Ok(line.into_bytes())
         }
         "delete" => {
             let host: DomainHost = parse(text(sub, "host"), "HOST")?;
@@ -113,9 +136,14 @@ pub(crate) fn domain(
                 client.get_raw(&path(APP_DOMAINS_PATH, &found.id)?).await
             })?;
             run.list(&raw, |domains: Domains| {
-                let mut table = Table::new(&["HOST", "ID", "ADDED (UTC)"]);
+                let mut table = Table::new(&["HOST", "ID", "ADDED (UTC)", "REDIRECTS TO"]);
                 for domain in domains.domains {
-                    table.row([domain.host, domain.id, utc(domain.created_at_unix_ms)]);
+                    table.row([
+                        domain.host,
+                        domain.id,
+                        utc(domain.created_at_unix_ms),
+                        domain.redirect_to.unwrap_or_default(),
+                    ]);
                 }
                 table
             })

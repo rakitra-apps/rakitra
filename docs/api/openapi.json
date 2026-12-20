@@ -1143,7 +1143,7 @@
             }
           },
           "422": {
-            "description": "domain_invalid",
+            "description": "domain_invalid or redirect_invalid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2731,6 +2731,16 @@
           },
           "404": {
             "description": "No such domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "domain_redirect_target",
             "content": {
               "application/json": {
                 "schema": {
@@ -5094,6 +5104,13 @@
           "id": {
             "type": "string",
             "description": "Its id."
+          },
+          "redirect_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The hostname of the same app its visitors are sent to; left out when\nthe app answers itself."
           }
         }
       },
@@ -5266,6 +5283,7 @@
           "in_use",
           "domain_taken",
           "domain_limit_reached",
+          "domain_redirect_target",
           "too_many_env_vars",
           "env_too_large",
           "deploy_queue_full",
@@ -5282,6 +5300,7 @@
           "memory_invalid",
           "cpu_invalid",
           "domain_invalid",
+          "redirect_invalid",
           "env_name_invalid",
           "env_value_invalid",
           "git_source_invalid",
@@ -5583,6 +5602,13 @@
           "host": {
             "type": "string",
             "description": "A hostname, such as `shop.example.com`, or a wildcard, such as\n`*.example.com`. Uppercase letters are read as lowercase."
+          },
+          "redirect_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A hostname the same app already has, to send visitors to instead of\nletting the app answer. It must not redirect itself."
           }
         },
         "additionalProperties": false

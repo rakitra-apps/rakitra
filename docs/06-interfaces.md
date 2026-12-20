@@ -106,9 +106,9 @@ rakitra tui                                     # dashboard interaktif
 - Request yang dijawab `403 reauth_required` diulang setelah password diminta lagi seperti di atas; arsip `--archive` dikirim ulang dari awal, dan direktori `--dir` dikemas ulang.
 
 **Domain**
-- `rakitra domain list <app>` mendaftar domain app (`HOST  ID  ADDED (UTC)`).
-- `rakitra domain add <app> <host>` menambah hostname atau wildcard (`*.example.com`). Host diperiksa dengan [aturan hostname](#aturan-nama-dan-nilai) sebelum dikirim (kode 2 bila tidak lolos) dan disimpan dalam huruf kecil; host yang sudah dipakai dijawab server dengan konflik.
-- `rakitra domain delete <app> <host> [--yes]` menghapus domain berdasarkan host-nya, setelah konfirmasi `[y/N]` seperti `delete` lain. Host yang tidak dimiliki app keluar dengan kode 5 dan menyebut `rakitra domain list <app>`.
+- `rakitra domain list <app>` mendaftar domain app (`HOST  ID  ADDED (UTC)  REDIRECTS TO`).
+- `rakitra domain add <app> <host> [--redirect-to <host>]` menambah hostname atau wildcard (`*.example.com`). Host diperiksa dengan [aturan hostname](#aturan-nama-dan-nilai) sebelum dikirim (kode 2 bila tidak lolos) dan disimpan dalam huruf kecil; host yang sudah dipakai dijawab server dengan konflik. `--redirect-to` membuat pengunjung domain itu diarahkan ke hostname lain yang sudah dimiliki app, misalnya `rakitra domain add web www.example.com --redirect-to example.com`. Untuk mengubah tujuannya, hapus domain lalu tambahkan lagi.
+- `rakitra domain delete <app> <host> [--yes]` menghapus domain berdasarkan host-nya, setelah konfirmasi `[y/N]` seperti `delete` lain. Domain yang masih menjadi tujuan redirect ditolak server. Host yang tidak dimiliki app keluar dengan kode 5 dan menyebut `rakitra domain list <app>`.
 
 **Log** ([ADR 0015](adr/0015-env-file-and-app-logs.md#api-log))
 - `rakitra logs <app> [--lines N]` menampilkan entri log terakhir app, dari yang terlama (`--lines` 1 sampai 200, default 100). Satu baris per entri: waktu UTC sampai detik, port instance yang menulisnya, lalu pesannya dengan karakter kontrol diganti. `--json` mencetak jawaban API apa adanya.

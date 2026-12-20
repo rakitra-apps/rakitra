@@ -11,7 +11,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use rakitra_core::{AppId, AppPort, DomainHost};
+use rakitra_core::{AppId, AppPort, DomainHost, Hostname};
 use serde::{Deserialize, Serialize};
 
 pub use crate::certificate::{
@@ -310,10 +310,19 @@ pub struct Route {
     pub strip_prefix: bool,
     /// Where requests go; empty when the app has no live instance.
     pub upstreams: Upstreams,
+    /// The route whose host visitors are sent to instead, as its place in
+    /// the table. A place and not a name, so that a table full of the
+    /// longest names still fits one frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_to: Option<u16>,
 }
 
+// Every place in a table fits `Route::redirect_to`.
+const _: () = assert!(MAX_ROUTES <= 0x1_0000);
+
 /// A whole route table: at most [`MAX_ROUTES`] routes, no two with the same
-/// host and path prefix.
+/// host and path prefix, and redirects only to a hostname of the same app
+/// that does not redirect itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RouteTable {
     revision: u64,
@@ -330,6 +339,12 @@ pub enum BadRouteTable {
     /// Two routes with the same host and path prefix.
     #[error("two routes have the same host and path prefix")]
     DuplicateRoute,
+    /// A route that redirects to no route of the table, to a wildcard, to
+    /// its own host, to another app, or to a route that redirects itself.
+    #[error(
+        "a route redirects to something other than a hostname of the same app that does not redirect"
+    )]
+    BadRedirect,
 }
 
 impl RouteTable {
@@ -337,8 +352,8 @@ impl RouteTable {
     ///
     /// # Errors
     ///
-    /// When there are too many routes, or two have the same host and path
-    /// prefix.
+    /// When there are too many routes, when two have the same host and path
+    /// prefix, or when one redirects where it may not.
     pub fn new(revision: u64, routes: Vec<Route>) -> Result<Self, BadRouteTable> {
         if routes.len() > MAX_ROUTES {
             return Err(BadRouteTable::TooManyRoutes);
@@ -350,7 +365,34 @@ impl RouteTable {
         {
             return Err(BadRouteTable::DuplicateRoute);
         }
-        Ok(Self { revision, routes })
+        let table = Self { revision, routes };
+        if table
+            .routes
+            .iter()
+            .all(|route| route.redirect_to.is_none() || table.redirect_target(route).is_some())
+        {
+            Ok(table)
+        } else {
+            Err(BadRouteTable::BadRedirect)
+        }
+    }
+
+    /// The host `route`, one of this table, redirects to, if it does.
+    #[must_use]
+    pub fn redirect_target(&self, route: &Route) -> Option<&Hostname> {
+        let target = self.routes.get(usize::from(route.redirect_to?))?;
+        match &target.host {
+            DomainHost::Exact(host)
+                if target.app_id == route.app_id
+                    && target.redirect_to.is_none()
+                    // Another prefix of the same host: a visitor would come
+                    // back to `route` forever.
+                    && target.host != route.host =>
+            {
+                Some(host)
+            }
+            DomainHost::Exact(_) | DomainHost::Wildcard(_) => None,
+        }
     }
 
     /// The revision `rakitrad` gave the table, for the log.
@@ -411,6 +453,14 @@ mod tests {
             path_prefix: prefix.parse().unwrap(),
             strip_prefix: false,
             upstreams: Upstreams::try_from(vec![port(20001)]).unwrap(),
+            redirect_to: None,
+        }
+    }
+
+    fn redirect(host: &str, target: u16) -> Route {
+        Route {
+            redirect_to: Some(target),
+            ..route(host, "/")
         }
     }
 
@@ -623,6 +673,69 @@ mod tests {
     }
 
     #[test]
+    fn a_route_redirects_to_a_hostname_of_its_app() {
+        let routes = vec![
+            redirect("www.example.com", 1),
+            route("example.com", "/"),
+            redirect("*.example.org", 1),
+        ];
+        let table = RouteTable::new(1, routes).unwrap();
+        let targets: Vec<_> = table
+            .routes()
+            .iter()
+            .map(|route| table.redirect_target(route).map(Hostname::as_str))
+            .collect();
+
+        assert_eq!(targets, [Some("example.com"), None, Some("example.com")]);
+        let json = serde_json::to_string(&table).unwrap();
+        assert!(json.contains(r#""upstreams":[{"loopback":20001}],"redirect_to":1}"#));
+        assert_eq!(serde_json::from_str::<RouteTable>(&json).unwrap(), table);
+    }
+
+    #[test]
+    fn a_route_redirects_nowhere_else() {
+        let other_app = Route {
+            app_id: "0193a0b8-7c00-7000-8000-000000000002".parse().unwrap(),
+            ..route("b.test", "/")
+        };
+        for (what, routes) in [
+            ("itself", vec![redirect("a.test", 0)]),
+            (
+                "its own host",
+                vec![redirect("a.test", 1), route("a.test", "/b")],
+            ),
+            (
+                "past the end",
+                vec![redirect("a.test", 2), route("b.test", "/")],
+            ),
+            (
+                "another redirect",
+                vec![
+                    redirect("a.test", 1),
+                    redirect("b.test", 2),
+                    route("c.test", "/"),
+                ],
+            ),
+            (
+                "a wildcard",
+                vec![redirect("a.test", 1), route("*.b.test", "/")],
+            ),
+            ("another app", vec![redirect("a.test", 1), other_app]),
+        ] {
+            assert_eq!(
+                RouteTable::new(1, routes.clone()),
+                Err(BadRouteTable::BadRedirect),
+                "{what}"
+            );
+            let json = serde_json::json!({"revision": 1, "routes": routes});
+            assert!(
+                serde_json::from_value::<RouteTable>(json).is_err(),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
     fn a_table_from_json_is_checked_like_a_built_one() {
         let one = r#"{"app_id":"0193a0b8-7c00-7000-8000-000000000001","host":"example.com","path_prefix":"/","strip_prefix":false,"upstreams":[]}"#;
         let duplicate = format!(r#"{{"revision":1,"routes":[{one},{one}]}}"#);
@@ -659,6 +772,14 @@ mod tests {
             format!(
                 r#"{{"revision":1,"routes":[{}]}}"#,
                 one.replace(r#""strip_prefix":false,"#, "")
+            ),
+            format!(
+                r#"{{"revision":1,"routes":[{}]}}"#,
+                one.replace("[]", r#"[],"redirect_to":"example.com""#)
+            ),
+            format!(
+                r#"{{"revision":1,"routes":[{}]}}"#,
+                one.replace("[]", r#"[],"redirect_to":65536"#)
             ),
         ] {
             assert!(serde_json::from_str::<RouteTable>(&bad).is_err(), "{bad}");

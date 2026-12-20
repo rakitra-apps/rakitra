@@ -64,7 +64,7 @@ ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserI
 | `projects` | `id`, `name`, `created_at` | `name` unik di seluruh instalasi. |
 | `environments` | `id`, `project_id`, `name`, `created_at` | `name` unik per project. |
 | `apps` | `id`, `environment_id`, `server_id`, `name`, `memory_bytes`, `cpu_percent`, `created_at` | `name` unik di seluruh instalasi, karena app berjalan sebagai user Linux `rk-<app>` di server mana pun. Batas memori dan CPU boleh `NULL` (tanpa batas sendiri). |
-| `domains` | `id`, `app_id`, `host`, `wildcard`, `created_at` | `host` berisi hostname kanonik. Untuk wildcard, `host` berisi hostname di bawah `*.` dan `wildcard` bernilai 1. Pasangan `(host, wildcard)` unik, jadi satu host hanya milik satu app. Hostname persis dan wildcard di atasnya boleh ada bersamaan; yang persis menang saat routing. |
+| `domains` | `id`, `app_id`, `host`, `wildcard`, `created_at`, `redirect_to` | `host` berisi hostname kanonik. Untuk wildcard, `host` berisi hostname di bawah `*.` dan `wildcard` bernilai 1. Pasangan `(host, wildcard)` unik, jadi satu host hanya milik satu app. Hostname persis dan wildcard di atasnya boleh ada bersamaan; yang persis menang saat routing. `redirect_to` berisi id domain tujuan, atau NULL ([redirect domain](#redirect-domain-migrasi-0015)). |
 
 - Setiap `CHECK` menuliskan aturan yang sama dengan tipe di `rakitra-core` ([aturan nama dan nilai](06-interfaces.md#aturan-nama-dan-nilai)): ID UUIDv7 kanonik, nama, hostname, batas memori, dan CPU. Jadi database tetap menolak nilai yang salah walaupun ada bug di Rust. Test mencoba nilai yang sama ke keduanya, termasuk lewat property test, dan memastikan jawabannya sama. Test dijalankan di koneksi writer yang sudah di-hardening, sehingga `CHECK` terbukti berjalan dengan `trusted_schema=OFF`.
 - `length(x) = length(CAST(x AS BLOB))` di `CHECK` berarti ASCII tanpa NUL: `length()` menghitung karakter sampai NUL pertama, sedangkan panjang blob menghitung setiap byte.
@@ -238,6 +238,13 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
   - `certificate_key` membaca rantai dan membuka private key satu sertifikat. Sertifikat yang sudah diganti atau dihapus menghasilkan `None`; private key yang tidak bisa dibuka menghasilkan `Crypto`.
 - Menghapus domain ikut menghapus sertifikatnya di transaksi yang sama, tanpa entri audit terpisah.
 - Rotasi key mencakup private key sertifikat: `certificate_key_counts`, `certificate_keys_that_fail`, dan `rekey_certificates` bekerja seperti versi token Git, dengan entri audit `certificate.rekey`.
+
+### Redirect domain (migrasi 0015)
+
+- `domains.redirect_to` menunjuk domain yang menjadi tujuan pengunjung ([ADR 0018](adr/0018-proxy-tls.md#redirect)). NULL berarti domain dilayani app-nya sendiri; semua domain yang sudah ada sebelum migrasi ini bernilai NULL.
+- `add_redirect` menambah domain beserta tujuannya. Asalnya boleh wildcard. Tujuannya harus hostname persis yang sudah dimiliki app yang sama dan tidak punya `redirect_to` sendiri; selain itu `Invalid`, tanpa entri audit. Pemeriksaan dan penulisan terjadi di transaksi yang sama.
+- Tujuan hanya ditentukan saat domain ditambahkan. Untuk mengubahnya, hapus domain lalu tambahkan lagi.
+- Foreign key `ON DELETE RESTRICT` menahan penghapusan domain yang masih menjadi tujuan: `remove_domain` menghasilkan `InUse`. CHECK menolak domain yang menunjuk dirinya sendiri.
 
 ## Backup
 

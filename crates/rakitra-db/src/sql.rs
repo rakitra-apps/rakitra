@@ -132,14 +132,22 @@ pub(crate) const APP_HAS_DOMAINS: &str = "SELECT EXISTS (SELECT 1 FROM domains W
 
 pub(crate) const DELETE_APP: &str = "DELETE FROM apps WHERE id = ?1";
 
-pub(crate) const INSERT_DOMAIN: &str =
-    "INSERT INTO domains (id, app_id, host, wildcard, created_at) VALUES (?1, ?2, ?3, ?4, ?5)";
+pub(crate) const INSERT_DOMAIN: &str = "INSERT INTO domains \
+     (id, app_id, host, wildcard, created_at, redirect_to) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
-pub(crate) const DOMAIN: &str =
-    "SELECT id, app_id, host, wildcard, created_at FROM domains WHERE id = ?1";
+pub(crate) const DOMAIN: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at \
+     FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to WHERE d.id = ?1";
 
-pub(crate) const DOMAINS: &str = "SELECT id, app_id, host, wildcard, created_at FROM domains \
-     WHERE app_id = ?1 ORDER BY host, wildcard";
+pub(crate) const DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at \
+     FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to \
+     WHERE d.app_id = ?1 ORDER BY d.host, d.wildcard";
+
+// The domain of the app ?2 with the hostname ?1 others may redirect to.
+pub(crate) const REDIRECT_TARGET: &str = "SELECT id FROM domains \
+     WHERE host = ?1 AND wildcard = 0 AND app_id = ?2 AND redirect_to IS NULL";
+
+pub(crate) const DOMAIN_IS_TARGET: &str =
+    "SELECT EXISTS (SELECT 1 FROM domains WHERE redirect_to = ?1)";
 
 pub(crate) const DOMAIN_TAKEN: &str =
     "SELECT EXISTS (SELECT 1 FROM domains WHERE host = ?1 AND wildcard = ?2)";
@@ -670,7 +678,8 @@ pub(crate) const FREE_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
 pub(crate) const INSTANCES: &str =
     "SELECT port, app_id, release_id, role, created_at FROM instances ORDER BY port";
 
-pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, d.created_at, i.port FROM domains d \
+pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at, i.port \
+     FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to \
      LEFT JOIN instances i ON i.app_id = d.app_id AND i.role = 'live' \
      ORDER BY d.host, d.wildcard";
 
@@ -757,6 +766,8 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_DOMAIN,
     DOMAIN,
     DOMAIN_TAKEN,
+    REDIRECT_TARGET,
+    DOMAIN_IS_TARGET,
     SET_CERTIFICATE,
     DELETE_CERTIFICATE,
     REKEY_CERTIFICATE,
