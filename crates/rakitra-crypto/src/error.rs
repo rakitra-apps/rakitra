@@ -40,6 +40,9 @@ pub enum CryptoError {
     /// A certificate's private key must hold 1 byte to 16 KiB.
     #[error("the private key of a certificate must be 1 to 16384 bytes")]
     InvalidCertificateKey,
+    /// The credentials of an ACME account must hold 1 byte to 16 KiB.
+    #[error("the credentials of an ACME account must be 1 to 16384 bytes")]
+    InvalidAcmeAccount,
     /// Reading a key failed.
     #[error("reading an encryption key failed")]
     Read(#[source] std::io::Error),
