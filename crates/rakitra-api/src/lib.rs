@@ -46,9 +46,9 @@ use utoipa::openapi::{
 
 pub use app_config::{
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-    APP_GIT_WEBHOOK_PATH, CertificateInfo, CertificateState, DOMAIN_PATH, DomainInfo, Domains,
-    EnvValue, EnvValueRequest, EnvVarInfo, EnvVars, GitSourceInfo, GitSourceRequest,
-    GitTokenRequest, GitWebhookSecret, NewDomainRequest,
+    APP_GIT_WEBHOOK_PATH, CertificateInfo, CertificateState, DOMAIN_PATH, DOMAIN_RENEW_PATH,
+    DomainInfo, Domains, EnvValue, EnvValueRequest, EnvVarInfo, EnvVars, GitSourceInfo,
+    GitSourceRequest, GitTokenRequest, GitWebhookSecret, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
 pub use deployments::{
@@ -145,6 +145,7 @@ pub const PATHS: &[&str] = &[
     AUDIT_PATH,
     DEPLOYMENT_PATH,
     DOMAIN_PATH,
+    DOMAIN_RENEW_PATH,
     ENVIRONMENT_PATH,
     ENVIRONMENT_APPS_PATH,
     HEALTH_PATH,
@@ -513,6 +514,10 @@ pub enum ErrorCode {
     DomainLimitReached,
     /// Another domain still redirects to this one (409).
     DomainRedirectTarget,
+    /// The domain's certificate is not due for renewal yet (409).
+    CertificateNotDue,
+    /// The server cannot order this domain's certificate (409).
+    CertificateNotOrderable,
     /// The app already has as many env vars as it may (409).
     TooManyEnvVars,
     /// The app's env vars would take more than 1 MiB (409).
@@ -576,7 +581,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 46] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -596,6 +601,8 @@ impl ErrorCode {
         Self::DomainTaken,
         Self::DomainLimitReached,
         Self::DomainRedirectTarget,
+        Self::CertificateNotDue,
+        Self::CertificateNotOrderable,
         Self::TooManyEnvVars,
         Self::EnvTooLarge,
         Self::DeployQueueFull,
@@ -640,6 +647,8 @@ impl ErrorCode {
             | Self::DomainTaken
             | Self::DomainLimitReached
             | Self::DomainRedirectTarget
+            | Self::CertificateNotDue
+            | Self::CertificateNotOrderable
             | Self::TooManyEnvVars
             | Self::EnvTooLarge
             | Self::DeployQueueFull
@@ -690,6 +699,8 @@ impl ErrorCode {
             Self::DomainTaken => "domain_taken",
             Self::DomainLimitReached => "domain_limit_reached",
             Self::DomainRedirectTarget => "domain_redirect_target",
+            Self::CertificateNotDue => "certificate_not_due",
+            Self::CertificateNotOrderable => "certificate_not_orderable",
             Self::TooManyEnvVars => "too_many_env_vars",
             Self::EnvTooLarge => "env_too_large",
             Self::DeployQueueFull => "deploy_queue_full",
@@ -742,6 +753,12 @@ impl ErrorCode {
             Self::DomainTaken => "an app already has that domain",
             Self::DomainLimitReached => "a server holds at most 2000 domains; remove one first",
             Self::DomainRedirectTarget => "another domain redirects to it; delete that one first",
+            Self::CertificateNotDue => {
+                "the certificate is valid for more than 30 days; it is renewed then"
+            }
+            Self::CertificateNotOrderable => {
+                "this server cannot order a certificate for the domain (wildcard, or ordering is off)"
+            }
             Self::TooManyEnvVars => "an app holds at most 256 env vars",
             Self::EnvTooLarge => {
                 "an app's env vars hold at most 1 MiB, counting each name, value and 2 bytes"
@@ -1553,7 +1570,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..24],
+            error_table()[..20],
             [
                 (
                     400,
@@ -1624,6 +1641,25 @@ mod tests {
                 ),
                 (
                     409,
+                    "certificate_not_due",
+                    "the certificate is valid for more than 30 days; it is renewed then"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
+        assert_eq!(
+            error_table()[20..26],
+            [
+                (
+                    409,
+                    "certificate_not_orderable",
+                    "this server cannot order a certificate for the domain (wildcard, or ordering is off)"
+                ),
+                (
+                    409,
                     "too_many_env_vars",
                     "an app holds at most 256 env vars"
                 ),
@@ -1654,7 +1690,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[24..],
+            error_table()[26..],
             [
                 (
                     413,
@@ -1852,6 +1888,7 @@ mod tests {
                 (AUDIT_PATH.to_owned(), set(&["get"])),
                 (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
                 (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
+                (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
                 (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),
                 (ENVIRONMENT_APPS_PATH.to_owned(), set(&["get", "post"])),
                 (HEALTH_PATH.to_owned(), set(&["get"])),
@@ -1963,7 +2000,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (47, 5));
+        assert_eq!((signed, by_root), (48, 5));
     }
 
     #[test]
@@ -1987,6 +2024,7 @@ mod tests {
             (APP_DOMAINS_PATH, "post"),
             (DOMAIN_PATH, "get"),
             (DOMAIN_PATH, "delete"),
+            (DOMAIN_RENEW_PATH, "post"),
             (APP_ENV_PATH, "get"),
             (APP_GIT_PATH, "get"),
             (APP_GIT_PATH, "put"),

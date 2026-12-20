@@ -511,3 +511,87 @@ async fn a_damaged_failure_count_is_reported_when_shown() {
 
     assert!(matches!(shown, Err(DbError::Corrupt { .. })));
 }
+
+// --- Ending the wait ----------------------------------------------------------
+
+#[tokio::test]
+async fn ending_the_wait_keeps_the_failures_and_audits_it() {
+    let f = fixture().await;
+    f.db.record_certificate_failure(f.domain.id, 3, NOW + 9_000, "rate limited")
+        .await
+        .unwrap();
+
+    f.db.end_certificate_wait(&owner(), f.domain.id, NOW)
+        .await
+        .unwrap();
+
+    let kept =
+        f.db.certificate_attempt(f.domain.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        (
+            kept.failures,
+            kept.next_attempt_unix_ms,
+            kept.last_error.as_str()
+        ),
+        (3, NOW, "rate limited")
+    );
+    assert_eq!(candidates(&f.db).await, ["example.com"]);
+    let event = events(&f.db).await.pop().unwrap();
+    assert_eq!(event.action, "domain.renew");
+    assert!(event.target.unwrap().contains("example.com"));
+}
+
+#[tokio::test]
+async fn ending_the_wait_never_moves_a_try_later() {
+    let f = fixture().await;
+    f.db.record_certificate_failure(f.domain.id, 1, NOW - 5, "x")
+        .await
+        .unwrap();
+
+    f.db.end_certificate_wait(&owner(), f.domain.id, NOW)
+        .await
+        .unwrap();
+
+    let kept =
+        f.db.certificate_attempt(f.domain.id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(kept.next_attempt_unix_ms, NOW - 5);
+}
+
+#[tokio::test]
+async fn ending_the_wait_of_a_domain_without_failures_adds_none() {
+    let f = fixture().await;
+
+    f.db.end_certificate_wait(&owner(), f.domain.id, NOW)
+        .await
+        .unwrap();
+
+    assert!(
+        f.db.certificate_attempt(f.domain.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(events(&f.db).await.pop().unwrap().action, "domain.renew");
+}
+
+#[tokio::test]
+async fn ending_the_wait_of_an_unknown_domain_is_not_found_and_not_audited() {
+    let f = fixture().await;
+    let before = events(&f.db).await.len();
+
+    let missing =
+        f.db.end_certificate_wait(&owner(), DomainId::generate(), NOW)
+            .await;
+
+    assert!(
+        matches!(missing, Err(DbError::NotFound { .. })),
+        "{missing:?}"
+    );
+    assert_eq!(events(&f.db).await.len(), before);
+}

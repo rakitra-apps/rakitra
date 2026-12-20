@@ -70,6 +70,7 @@ Kolom untuk role lain (`viewer`, `developer`, `admin`) dan untuk project lain me
 | POST | `/v1/apps/{id}/deployments` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/domains` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/apps/{id}/git/webhook` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
+| POST | `/v1/domains/{id}/renew` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/environments/{id}/apps` | unauthorized | unauthorized | unauthorized | unauthorized | ok | ok | ok | csrf_failed |
 | POST | `/v1/hooks/{id}/github` | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized |
 | POST | `/v1/hooks/{id}/gitlab` | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized | unauthorized |

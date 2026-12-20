@@ -536,12 +536,138 @@ fn domain_delete_refuses_a_bad_host_before_asking() {
     assert_eq!(prompt.asked, NOT_ASKED);
 }
 
+// --- renew -----------------------------------------------------------------
+
+#[test]
+fn domain_renew_asks_for_an_order_by_host() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &domains()),
+        ("202 Accepted", &domain(SHOP, "shop.example.com")),
+    ]);
+
+    let outcome = rakitra(
+        &["domain", "renew", "web", "SHOP.example.com"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "Renewal of shop.example.com of app web requested; rakitrad orders it when the \
+         server's order limit allows. Follow it with: rakitra domain list web\n"
+    );
+    assert_eq!(
+        lines(&script.seen()),
+        [
+            "get /v1/apps?name=web".to_owned(),
+            on_app("get /v1/apps/{id}/domains"),
+            format!("post /v1/domains/{SHOP}/renew"),
+        ]
+    );
+}
+
+#[test]
+fn domain_renew_with_json_prints_the_answer() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &domains()),
+        ("202 Accepted", &domain(WILD, "*.example.com")),
+    ]);
+
+    let outcome = rakitra(
+        &["--json", "domain", "renew", "web", "*.example.com"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        format!("{}\n", domain(WILD, "*.example.com"))
+    );
+    script.seen();
+}
+
+#[test]
+fn domain_renew_of_a_host_the_app_lacks_is_not_found() {
+    let script = Script::new(&[("200 OK", &listings()), ("200 OK", &domains())]);
+
+    let outcome = rakitra(
+        &["domain", "renew", "web", "example.com"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_NOT_FOUND);
+    assert_eq!(
+        outcome.stderr,
+        "rakitra: app web has no domain example.com; see them with: rakitra domain list web\n"
+    );
+    assert_eq!(lines(&script.seen()).len(), 2);
+}
+
+#[test]
+fn domain_renew_reports_what_the_server_refuses() {
+    for (status, code, message) in [
+        (
+            "409 Conflict",
+            "certificate_not_due",
+            "the certificate is valid for more than 30 days; it is renewed then",
+        ),
+        (
+            "429 Too Many Requests",
+            "too_many_requests",
+            "too many requests; try again later",
+        ),
+    ] {
+        let script = Script::new(&[
+            ("200 OK", &listings()),
+            ("200 OK", &domains()),
+            (
+                status,
+                &format!(r#"{{"error":{{"code":"{code}","message":"{message}"}}}}"#),
+            ),
+        ]);
+
+        let outcome = rakitra(
+            &["domain", "renew", "web", "shop.example.com"],
+            &script.context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_FAILURE, "{code}");
+        assert!(outcome.stderr.contains(message), "{}", outcome.stderr);
+        script.seen();
+    }
+}
+
+#[test]
+fn domain_renew_refuses_a_bad_host_without_asking_rakitrad() {
+    let (_dir, context) = nowhere();
+
+    let outcome = rakitra(
+        &["domain", "renew", "web", "not a host"],
+        &context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_USAGE);
+}
+
 // --- every command ---------------------------------------------------------
 
-const EVERY_COMMAND: [&[&str]; 3] = [
+const EVERY_COMMAND: [&[&str]; 4] = [
     &["domain", "list", "web"],
     &["domain", "add", "web", "shop.example.com"],
     &["domain", "delete", "web", "shop.example.com", "--yes"],
+    &["domain", "renew", "web", "shop.example.com"],
 ];
 
 #[test]

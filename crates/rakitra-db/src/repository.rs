@@ -690,6 +690,37 @@ impl Database {
         .await
     }
 
+    /// Ends the wait after the failed orders of `domain`, so the next try may
+    /// start now, and audits it as `domain.renew`. What was counted stays: the
+    /// failures and the last error. A domain with no failed order is left
+    /// as it is, and the change is still audited. The update is one
+    /// statement, so a try that books its own result meanwhile is not
+    /// overwritten.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown domain, [`DbError::SudoEnded`]
+    /// when the actor's sudo has ended, and the errors of writing.
+    pub async fn end_certificate_wait(
+        &self,
+        actor: &Actor,
+        id: DomainId,
+        now_unix_ms: i64,
+    ) -> Result<(), DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms);
+        self.write(move |conn| {
+            change(conn, &actor, "domain.renew", now, |tx| {
+                let key = id.to_string();
+                let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
+                let app = domain.app_id.to_string();
+                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                tx.execute(sql::END_CERTIFICATE_WAIT, params![key, now])?;
+                Ok(((), domain_target(&domain.host, &owner.name)))
+            })
+        })
+        .await
+    }
+
     /// Removes a domain, its certificate with it.
     ///
     /// # Errors

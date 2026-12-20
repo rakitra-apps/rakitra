@@ -26,6 +26,9 @@ pub const APP_DOMAINS_PATH: &str = "/v1/apps/{id}/domains";
 /// `GET`: one domain ([`DomainInfo`]); `DELETE`: remove it.
 pub const DOMAIN_PATH: &str = "/v1/domains/{id}";
 
+/// `POST`: ask for a certificate order for a domain now ([`DomainInfo`]).
+pub const DOMAIN_RENEW_PATH: &str = "/v1/domains/{id}/renew";
+
 /// `GET`: the names of an app's env vars ([`EnvVars`]).
 pub const APP_ENV_PATH: &str = "/v1/apps/{id}/env";
 
@@ -249,6 +252,7 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
             ),
         )
         .path(DOMAIN_PATH, domain_item())
+        .path(DOMAIN_RENEW_PATH, domain_renew_item())
         .path(APP_ENV_PATH, env_item())
         .path(APP_ENV_VAR_PATH, env_var_item())
         .path(APP_GIT_PATH, git_item())
@@ -378,6 +382,35 @@ fn domain_item() -> PathItem {
         remove,
         "The domain's id",
     )
+}
+
+/// `POST /v1/domains/{id}/renew`.
+fn domain_renew_item() -> PathItem {
+    let renew = with_id(
+        signed_in(operation(
+            "renew_domain_certificate",
+            "Asks for a certificate order for the domain now, ending the wait \
+             after its last failure. The order still counts against the cap \
+             on new orders, and a domain may ask once every 10 minutes",
+            Responses::builder()
+                .response("202", json_response("Accepted", "DomainInfo"))
+                .response("401", error(NO_SESSION))
+                .response("403", error(CHANGE_FORBIDDEN))
+                .response("404", error("No such domain"))
+                .response(
+                    "409",
+                    error("certificate_not_due or certificate_not_orderable"),
+                )
+                .response(
+                    "429",
+                    error("Asked less than 10 minutes ago; see Retry-After"),
+                ),
+        )),
+        "The domain's id",
+    );
+    PathItemBuilder::new()
+        .operation(HttpMethod::Post, renew)
+        .build()
 }
 
 /// `GET /v1/apps/{id}/env`.
