@@ -85,7 +85,7 @@ Allowlist helper bertambah dua request ([ADR 0010](0010-native-runtime-systemd.m
 State machine tetap ([ADR 0011](0011-deployments-and-releases.md)), tetapi `starting` dilewati: `queued → building → switching → live`.
 
 1. `building`: deteksi, baca `rakitra.toml`, periksa bahwa `<dir>/index.html` ada dan berupa file biasa, buat baris `releases` (dan `site_releases`), lalu minta helper `publish_site`. Gagal di sini berarti `build_failed` (isi site tidak sah) atau `helper_failed`. Salinan `.part` dibersihkan.
-2. `switching`: satu transaksi mengganti `sites` dan menandai deployment `live` ([ADR 0011](0011-deployments-and-releases.md#titik-switch)).
+2. `switching`: satu transaksi mengganti `sites` dan menandai deployment `live` ([ADR 0011](0011-deployments-and-releases.md#state-machine)).
 3. Sesudahnya: sinyal "table berubah" ke pengirim route table, dan retensi menghapus rilis lama.
 
 - **Retensi** sama dengan aplikasi biasa (5 rilis terakhir yang pernah live ditambah yang live). Untuk rilis static, helper `remove_site` menghapus direktori di `sites/`.
