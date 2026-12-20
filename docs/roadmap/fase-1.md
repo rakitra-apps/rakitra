@@ -161,7 +161,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.3e**: redirect HTTP→HTTPS dan www↔non-www, security headers default, beserta API dan CLI-nya. (#116, #118)
     - **5.3e-1**: `redirect_to` di API, CLI, database, dan route table. (#116)
     - **5.3e-2**: redirect dan header default di proxy. (#118)
-- [x] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
+- [x] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Pebble diunduh oleh host dengan hash terpasak dan diunggah lewat SSH, jadi VM tetap tanpa jaringan dan *image siap pakai* dari ADR 0006 tidak jadi dibuat (amandemen ADR 0006).
   - **5.4a**: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun. (#120)
   - **5.4b**: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect. (#121)
   - **5.4c**: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.

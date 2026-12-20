@@ -183,7 +183,8 @@ struct Leaf {
 
 /// Reads a certificate. Not with `rustls-webpki`: RFC 8737 makes the
 /// `acmeIdentifier` extension of a challenge certificate critical, and
-/// webpki refuses a critical extension it does not know.
+/// webpki refuses a critical extension it does not know. Only an exact
+/// name counts: a challenge is for one host, so a wildcard does not do.
 fn read(certificate: &CertificateDer<'_>) -> Result<Leaf> {
     let (rest, parsed) = x509_parser::parse_x509_certificate(certificate.as_ref())
         .map_err(|e| anyhow!("the certificate cannot be read: {e}"))?;
@@ -320,7 +321,12 @@ pub(crate) mod tests {
     /// extension is critical, which a certificate parser that does not know
     /// it refuses.
     fn alpn_certificate(name: &str) -> Challenge {
-        let mut params = rcgen::CertificateParams::new(vec![name.to_owned()]).unwrap();
+        alpn_certificate_for(name, name)
+    }
+
+    /// Like [`alpn_certificate`], naming `san` in the certificate for `name`.
+    fn alpn_certificate_for(san: &str, name: &str) -> Challenge {
+        let mut params = rcgen::CertificateParams::new(vec![san.to_owned()]).unwrap();
         params
             .custom_extensions
             .push(rcgen::CustomExtension::new_acme_identifier(&[7; 32]));
@@ -340,6 +346,22 @@ pub(crate) mod tests {
         c.replace(&list(vec![alpn_certificate("example.com")]))
             .unwrap();
         assert!(c.config(&host("example.com")).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wildcard_certificate_is_not_for_a_host_below_it() {
+        let c = challenges();
+        let Challenge::TlsAlpn01 { chain, key, .. } =
+            alpn_certificate_for("*.example.com", "a.example.com")
+        else {
+            unreachable!()
+        };
+        let below = Challenge::TlsAlpn01 {
+            host: host("a.example.com"),
+            chain,
+            key,
+        };
+        assert!(c.replace(&list(vec![below])).is_err());
     }
 
     #[tokio::test(start_paused = true)]
