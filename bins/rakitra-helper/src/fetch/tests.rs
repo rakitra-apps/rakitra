@@ -475,6 +475,12 @@ async fn an_entry_the_watch_cannot_read_is_passed_over() {
     assert_eq!(fixture.ran().last().unwrap(), STOP);
 }
 
+/// A start that leaves a short `total` whole: on a busy machine, the time
+/// between here and the work alone may be longer than it.
+fn no_time_spent() -> Instant {
+    Instant::now().checked_add(Duration::from_secs(60)).unwrap()
+}
+
 #[tokio::test]
 async fn file_work_out_of_time_is_told_to_stop_and_waited_for() {
     let fetch = Fetch {
@@ -484,7 +490,7 @@ async fn file_work_out_of_time_is_told_to_stop_and_waited_for() {
     let stopped = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&stopped);
     let error = fetch
-        .bounded(Instant::now(), "checking the fetch", move |stop| {
+        .bounded(no_time_spent(), "checking the fetch", move |stop| {
             while !stop.load(Ordering::Relaxed) {
                 std::thread::yield_now();
             }
@@ -507,7 +513,7 @@ async fn file_work_that_will_not_stop_is_waited_for_only_a_while() {
     };
     let (release, released) = std::sync::mpsc::channel::<()>();
     let error = fetch
-        .bounded(Instant::now(), "removing the previous fetch", move |_| {
+        .bounded(no_time_spent(), "removing the previous fetch", move |_| {
             released.recv().unwrap();
             Ok(())
         })
@@ -525,7 +531,7 @@ async fn file_work_out_of_time_keeps_the_failure_it_found() {
         ..small(100)
     };
     let error = fetch
-        .bounded(Instant::now(), "checking the fetch", |stop| {
+        .bounded(no_time_spent(), "checking the fetch", |stop| {
             while !stop.load(Ordering::Relaxed) {
                 std::thread::yield_now();
             }
