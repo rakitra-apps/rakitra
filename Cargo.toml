@@ -62,8 +62,12 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
-# Certificates for tests and for rakitra-budget's TLS load only (ADR 0018, approved by the owner 2026-12-19).
+# Certificates for tests and for rakitra-budget's TLS load (ADR 0018, approved by the owner
+# 2026-12-19), and the TLS-ALPN-01 challenge certificates of rakitrad (ADR 0019).
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# The ACME client in rakitrad (ADR 0019, approved by the owner 2026-12-20). Its
+# HTTP client verifies the CA with the operating system's roots.
+instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "rcgen"] }
 # Bodies for rakitra-client's requests and the cap on its answers (ADR 0016,
 # approved by the owner 2026-12-16). Already in the graph through axum.
 http-body-util = { version = "0.1.5", default-features = false }
