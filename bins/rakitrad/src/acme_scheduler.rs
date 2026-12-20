@@ -466,6 +466,12 @@ mod tests {
     }
 
     #[test]
+    fn the_windows_are_3_hours_and_30_days() {
+        assert_eq!(CAP_WINDOW_MS, 10_800_000);
+        assert_eq!(RENEW_BEFORE_MS, 2_592_000_000);
+    }
+
+    #[test]
     fn the_clock_tells_a_recent_time() {
         // After 2026-01-01 and, with room to spare, before 2100.
         assert!((1_767_225_600_000..4_102_444_800_000).contains(&now_unix_ms()));
