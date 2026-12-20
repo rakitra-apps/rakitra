@@ -33,6 +33,10 @@ pub(crate) const GIT_TOKEN_CONTEXT: &[u8] = b"rakitra git-token v1";
 /// associated data (ADR 0014).
 pub(crate) const WEBHOOK_CONTEXT: &[u8] = b"rakitra webhook v1";
 
+/// The HKDF `info` for the keys that seal certificates' private keys, also
+/// the start of their associated data (ADR 0018).
+pub(crate) const CERTIFICATE_KEY_CONTEXT: &[u8] = b"rakitra certificate-key v1";
+
 /// What a derived key seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -44,6 +48,8 @@ pub(crate) enum Purpose {
     GitToken,
     /// Webhook secrets.
     Webhook,
+    /// Private keys of certificates.
+    CertificateKey,
 }
 
 impl Purpose {
@@ -54,6 +60,7 @@ impl Purpose {
             Self::Totp => TOTP_CONTEXT,
             Self::GitToken => GIT_TOKEN_CONTEXT,
             Self::Webhook => WEBHOOK_CONTEXT,
+            Self::CertificateKey => CERTIFICATE_KEY_CONTEXT,
         }
     }
 }
@@ -65,6 +72,7 @@ struct Ciphers {
     totp: Box<XChaCha20Poly1305>,
     git_token: Box<XChaCha20Poly1305>,
     webhook: Box<XChaCha20Poly1305>,
+    certificate_key: Box<XChaCha20Poly1305>,
 }
 
 impl Ciphers {
@@ -75,6 +83,7 @@ impl Ciphers {
             totp: key.cipher(Purpose::Totp)?,
             git_token: key.cipher(Purpose::GitToken)?,
             webhook: key.cipher(Purpose::Webhook)?,
+            certificate_key: key.cipher(Purpose::CertificateKey)?,
         })
     }
 
@@ -85,6 +94,7 @@ impl Ciphers {
             Purpose::Totp => &self.totp,
             Purpose::GitToken => &self.git_token,
             Purpose::Webhook => &self.webhook,
+            Purpose::CertificateKey => &self.certificate_key,
         }
     }
 }
@@ -236,9 +246,9 @@ impl fmt::Debug for MasterKey {
 }
 
 /// The keys `rakitrad` holds: per master key, one cipher for each purpose
-/// (env vars, TOTP secrets, Git tokens, webhook secrets). The newest key
-/// (highest id) is the active one: every new value is sealed with it. Not
-/// `Clone`, and `Debug` shows only ids.
+/// (env vars, TOTP secrets, Git tokens, webhook secrets, private keys of
+/// certificates). The newest key (highest id) is the active one: every new
+/// value is sealed with it. Not `Clone`, and `Debug` shows only ids.
 pub struct Keyring {
     /// The newest key, kept apart so a keyring always has one.
     active: (KeyId, Ciphers),

@@ -22,12 +22,12 @@ use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
 use crate::repository::{change, find, one};
-use crate::sealed::{MAX_REKEY_BATCHES, PerApp, REKEY_BATCH, stored_key_id};
+use crate::sealed::{MAX_REKEY_BATCHES, PerOwner, REKEY_BATCH, stored_key_id};
 use crate::workload::{self, parse, target};
 use crate::{Database, DbError, sql};
 
 /// Git tokens, for key rotation.
-static GIT_TOKENS: PerApp = PerApp {
+static GIT_TOKENS: PerOwner<AppId> = PerOwner {
     key_id: "git token key id",
     key_counts: sql::GIT_TOKEN_KEY_COUNTS,
     key_samples: sql::GIT_TOKEN_KEY_SAMPLES,
@@ -340,7 +340,7 @@ impl Database {
     /// [`DbError::Corrupt`] for a key id that does not decode, and the
     /// errors of reading.
     pub async fn git_token_key_counts(&self) -> Result<Vec<(KeyId, u64)>, DbError> {
-        self.per_app_key_counts(&GIT_TOKENS).await
+        self.per_owner_key_counts(&GIT_TOKENS).await
     }
 
     /// The keys, lowest id first, that open none of up to three Git tokens
@@ -352,7 +352,7 @@ impl Database {
     /// reading. A row whose app id does not decode counts as one that does
     /// not open.
     pub async fn git_token_keys_that_fail(&self, keyring: &Keyring) -> Result<Vec<KeyId>, DbError> {
-        self.per_app_keys_that_fail(&GIT_TOKENS, keyring).await
+        self.per_owner_keys_that_fail(&GIT_TOKENS, keyring).await
     }
 
     /// Re-seals with the keyring's active key every Git token sealed with
@@ -379,7 +379,7 @@ impl Database {
         batch: i64,
         max_batches: usize,
     ) -> Result<Rekeyed, DbError> {
-        self.rekey_per_app(&GIT_TOKENS, keyring, batch, max_batches)
+        self.rekey_per_owner(&GIT_TOKENS, keyring, batch, max_batches)
             .await
     }
 }

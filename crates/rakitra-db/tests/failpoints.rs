@@ -418,3 +418,51 @@ fn a_webhook_rotation_that_cannot_reseal_changes_nothing() {
         assert_eq!(database.git_webhook_key_counts().await.unwrap(), [(one, 1)]);
     });
 }
+
+/// A certificate to store, whose chain and private key are placeholders.
+fn new_certificate() -> rakitra_db::NewCertificate {
+    rakitra_db::NewCertificate {
+        id: rakitra_core::CertificateId::generate(),
+        chain: "chain".to_owned(),
+        key: zeroize::Zeroizing::new("key".to_owned()),
+        not_before_unix_ms: 1,
+        not_after_unix_ms: 2,
+    }
+}
+
+#[test]
+fn a_private_key_that_cannot_be_sealed_again_or_at_all_changes_nothing() {
+    let _serial = failpoint::serial();
+    block_on(async {
+        let parent = rakitra_testkit::private_dir().unwrap();
+        let (database, app, ring) = with_app(&parent).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let host = "example.com".parse().unwrap();
+        let domain = database.add_domain(&actor, app, &host).await.unwrap().id;
+
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            database
+                .set_certificate(&actor, &ring, domain, &new_certificate())
+                .await
+                .unwrap_err()
+        };
+        assert_random(&error);
+        assert_eq!(database.certificates().await.unwrap(), []);
+
+        database
+            .set_certificate(&actor, &ring, domain, &new_certificate())
+            .await
+            .unwrap();
+        let events = database.audit_events(0, 100).await.unwrap().len();
+        let error = {
+            let _armed = failpoint::arm("crypto.random");
+            let rotated = keyring(&[1, 2]);
+            database.rekey_certificates(&rotated).await.unwrap_err()
+        };
+        assert_random(&error);
+        let one = rakitra_crypto::KeyId::new(1).unwrap();
+        assert_eq!(database.certificate_key_counts().await.unwrap(), [(one, 1)]);
+        assert_eq!(database.audit_events(0, 100).await.unwrap().len(), events);
+    });
+}

@@ -35,7 +35,7 @@ Akses SQLite lewat crate `rakitra-db` yang memakai `rusqlite` dengan SQLite di-b
 |---|---|
 | Identitas | `users`, `credentials` (password/passkey/totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
 | Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
-| Jaringan | `domains`, `certificates`, `dns_providers` |
+| Jaringan | `domains`, `certificates` (private key terenkripsi), `dns_providers` |
 | Konfigurasi | `env_vars` (terenkripsi), `git_sources`, `git_tokens` (terenkripsi), `git_webhooks` (terenkripsi), `webhook_deliveries`, `settings` (bukan untuk secret: disimpan sebagai teks biasa) |
 | Infrastruktur | `servers`, `backups` |
 | Jejak | `audit_log` (append-only) |
@@ -226,6 +226,18 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
   - `purge_webhook_deliveries` menghapus id yang lebih tua dari 7 hari, per batch 5000 baris. `rakitrad` memanggilnya di setiap putaran retensi (saat start dan setiap 24 jam).
 - `set_git_source` yang mengganti URL (repo lain, walau di server yang sama) menghapus webhook di transaksi yang sama dan mencatat `git_source.webhook_delete` (setelah `git_source.token_delete` bila ada token) sebelum `git_source.set`. Menghapus sumber Git atau app-nya ikut menghapus webhook dan id pengirimannya, tanpa entri audit terpisah.
 - Rotasi key mencakup secret webhook: `git_webhook_key_counts`, `git_webhook_keys_that_fail`, dan `rekey_git_webhooks` bekerja seperti versi token Git, dengan entri audit `git_source.webhook.rekey` (misalnya `2 webhook secrets to key 2`).
+
+### Sertifikat (migrasi 0014)
+
+- `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) menyimpan sertifikat TLS setiap domain ([ADR 0018](adr/0018-proxy-tls.md)). Satu domain punya paling banyak satu sertifikat. Sertifikat pengganti menempati baris yang sama dengan `certificate_id` baru. Belum ada yang mengisi tabel ini sampai ACME (5.4).
+- `chain` adalah rantai PEM 1–65.536 byte dan tidak rahasia. `not_before` dan `not_after` adalah masa berlakunya. Isi PEM tidak diperiksa di database; proxy memeriksanya sebelum memakai sertifikat.
+- Private key hanya disimpan tersegel dengan key `rakitra certificate-key v1`, dengan id domain di AAD ([ADR 0008, amandemen 5.3d](adr/0008-secret-encryption.md#amandemen-53d)). CHECK menahan bentuknya: 46–16.429 byte, diawali `0x01`, dan `key_id` sama dengan key id di header.
+- Operasi:
+  - `set_certificate` membuat atau mengganti sertifikat sebuah domain (audit `certificate.set`, dengan host dan app sebagai target). Domain yang tidak ada menghasilkan `NotFound`. Siapa pun yang memanggilnya juga harus memberi tahu pengirim ke proxy, seperti perubahan domain.
+  - `certificates` mendaftar host dan id setiap sertifikat, termasuk yang sudah kedaluwarsa, tanpa membaca private key.
+  - `certificate_key` membaca rantai dan membuka private key satu sertifikat. Sertifikat yang sudah diganti atau dihapus menghasilkan `None`; private key yang tidak bisa dibuka menghasilkan `Crypto`.
+- Menghapus domain ikut menghapus sertifikatnya di transaksi yang sama, tanpa entri audit terpisah.
+- Rotasi key mencakup private key sertifikat: `certificate_key_counts`, `certificate_keys_that_fail`, dan `rekey_certificates` bekerja seperti versi token Git, dengan entri audit `certificate.rekey`.
 
 ## Backup
 

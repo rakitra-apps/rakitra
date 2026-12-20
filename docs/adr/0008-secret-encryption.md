@@ -9,6 +9,7 @@
 - **Amandemen ketiga**: disetujui owner, 2026-12-11, dalam rencana langkah 2.1 (secret TOTP disegel `rakitra-crypto`). Lihat [Amandemen 2.1b](#amandemen-21b).
 - **Amandemen keempat**: disetujui owner, 2026-12-14, dalam rencana langkah 3.5d (token HTTPS repo Git privat). Lihat [Amandemen 3.5d](#amandemen-35d).
 - **Amandemen kelima**: disetujui owner, 2026-12-13, dalam rencana langkah 3.6 (secret webhook). Lihat [Amandemen 3.6a](#amandemen-36a).
+- **Amandemen keenam**: disetujui owner, 2026-12-19, dalam rencana langkah 5.3 ([ADR 0018](0018-proxy-tls.md)) (private key sertifikat). Lihat [Amandemen 5.3d](#amandemen-53d).
 
 ## Konteks
 
@@ -194,3 +195,13 @@ Webhook GitHub dan GitLab ([ADR 0014](0014-webhooks.md)) memverifikasi setiap pe
 3. **Terikat ke app.** Associated data-nya `header ‖ "rakitra webhook v1" ‖ 0x00 ‖ app id`. Secret yang dipindah ke app lain, atau dibaca sebagai tujuan lain, tidak terbuka (`Tampered`).
 4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup secret webhook juga, dengan batch dan cursor seperti token repo. Entri audit rotasinya `git_source.webhook.rekey`.
 5. **Ditampilkan sekali.** Plaintext hanya ditampilkan dalam jawaban yang membuatnya. Setelah itu API hanya menjawab apakah webhook ada, dan secret hanya dibuka di `rakitrad` untuk memverifikasi pengiriman.
+
+## Amandemen 5.3d
+
+`rakitrad` menyimpan private key setiap sertifikat supaya bisa mengirimnya lagi ke proxy yang kehilangan file-nya ([ADR 0018](0018-proxy-tls.md)), jadi private key itu disimpan tersegel. Bagian ini menambah tujuan kelima untuk master key, tanpa mengubah format atau aturan tujuan lain.
+
+1. **Key tersendiri.** Key untuk private key sertifikat diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra certificate-key v1`. Key untuk tujuan lain tidak pernah dipakai untuk private key sertifikat, dan sebaliknya.
+2. **Format yang sama.** Format versi 1 dipakai apa adanya. Plaintext berupa PEM 1–16.384 byte, jadi nilai tersegelnya 46–16.429 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
+3. **Terikat ke domain.** Associated data-nya `header ‖ "rakitra certificate-key v1" ‖ 0x00 ‖ id domain`. Private key yang dipindah ke domain lain, atau dibaca sebagai tujuan lain, tidak terbuka (`Tampered`).
+4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup private key sertifikat juga, dengan batch dan cursor seperti token repo. Entri audit rotasinya `certificate.rekey`.
+5. **Tidak pernah ditampilkan.** API tidak punya jalan untuk membacanya. Plaintext hanya dibuka di `rakitrad` saat proxy meminta sertifikat itu, lalu dikirim lewat `proxy.sock`. Di disk proxy, private key tersimpan tanpa enkripsi dengan mode `0600`; alasannya ada di ADR 0018.

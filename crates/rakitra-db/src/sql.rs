@@ -144,6 +144,47 @@ pub(crate) const DOMAINS: &str = "SELECT id, app_id, host, wildcard, created_at 
 pub(crate) const DOMAIN_TAKEN: &str =
     "SELECT EXISTS (SELECT 1 FROM domains WHERE host = ?1 AND wildcard = ?2)";
 
+// Every domain with a certificate, also one that expired.
+pub(crate) const CERTIFICATES: &str = "SELECT d.host, d.wildcard, c.certificate_id \
+     FROM certificates c JOIN domains d ON d.id = c.domain_id ORDER BY d.host, d.wildcard";
+
+// The certificate ?3 of the domain ?1 (?2: whether it is a wildcard).
+pub(crate) const CERTIFICATE: &str = "SELECT c.domain_id, c.chain, c.key_id, c.sealed \
+     FROM certificates c JOIN domains d ON d.id = c.domain_id \
+     WHERE d.host = ?1 AND d.wildcard = ?2 AND c.certificate_id = ?3";
+
+// Creates or replaces the certificate of a domain.
+pub(crate) const SET_CERTIFICATE: &str = "INSERT INTO certificates \
+     (domain_id, certificate_id, chain, sealed, key_id, not_before, not_after, created_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+     ON CONFLICT (domain_id) DO UPDATE SET certificate_id = excluded.certificate_id, \
+     chain = excluded.chain, sealed = excluded.sealed, key_id = excluded.key_id, \
+     not_before = excluded.not_before, not_after = excluded.not_after, \
+     created_at = excluded.created_at";
+
+pub(crate) const DELETE_CERTIFICATE: &str = "DELETE FROM certificates WHERE domain_id = ?1";
+
+pub(crate) const CERTIFICATE_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM certificates GROUP BY key_id ORDER BY key_id";
+
+// Up to three private keys per key that seals any, the lowest rowids.
+pub(crate) const CERTIFICATE_KEY_SAMPLES: &str = "SELECT domain_id, key_id, sealed \
+     FROM certificates WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM certificates) \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
+
+// Rotation: private keys sealed with a key other than ?1, after the domain
+// ?2, at most ?3 of them.
+pub(crate) const CERTIFICATE_STALE: &str = "SELECT domain_id, sealed FROM certificates \
+     WHERE key_id <> ?1 AND domain_id > ?2 ORDER BY domain_id LIMIT ?3";
+
+// Re-seals a private key only if it still holds the bytes that were opened.
+pub(crate) const REKEY_CERTIFICATE: &str = "UPDATE certificates SET key_id = ?3, sealed = ?4 \
+     WHERE domain_id = ?1 AND sealed = ?2";
+
 pub(crate) const DELETE_DOMAIN: &str = "DELETE FROM domains WHERE id = ?1";
 
 pub(crate) const DOMAIN_COUNT: &str = "SELECT COUNT(*) FROM domains";
@@ -716,6 +757,9 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_DOMAIN,
     DOMAIN,
     DOMAIN_TAKEN,
+    SET_CERTIFICATE,
+    DELETE_CERTIFICATE,
+    REKEY_CERTIFICATE,
     DELETE_DOMAIN,
     DOMAIN_COUNT,
     APP_HAS_ENV_VARS,
@@ -790,6 +834,11 @@ pub(crate) const READS: &[&str] = &[
     APPS,
     DOMAIN,
     DOMAINS,
+    CERTIFICATES,
+    CERTIFICATE,
+    CERTIFICATE_KEY_COUNTS,
+    CERTIFICATE_KEY_SAMPLES,
+    CERTIFICATE_STALE,
     ENV_VARS,
     ENV_VALUE,
     ENV_VALUES,

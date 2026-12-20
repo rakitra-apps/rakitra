@@ -396,7 +396,7 @@ async fn serve(
     retention::purge(&database, config.audit_retention).await;
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
-    let routing = route_proxy(config.proxy.as_ref(), &database, &routes);
+    let routing = route_proxy(config.proxy.as_ref(), &database, &keys.keyring, &routes);
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -414,8 +414,10 @@ async fn serve(
             keys::report_rekey(&git, keyring.active(), keys::GIT_TOKENS);
             let hooks = database.rekey_git_webhooks(&keyring).await;
             keys::report_rekey(&hooks, keyring.active(), keys::WEBHOOK_SECRETS);
+            let certificates = database.rekey_certificates(&keyring).await;
+            keys::report_rekey(&certificates, keyring.active(), keys::CERTIFICATE_KEYS);
             // Only when all went through; otherwise their warnings stand.
-            if keys::rotated_fully(&[&env, &totp, &git, &hooks]) {
+            if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates]) {
                 info!(key = %keyring.active(), "rotation at start is done");
             }
         })
@@ -461,10 +463,11 @@ async fn serve(
     bound.close()
 }
 
-/// Starts keeping `proxy`'s route table in step, or says why it is not.
+/// Starts keeping `proxy`'s route table and certificates in step, or says why it is not.
 fn route_proxy(
     proxy: Option<&proxy_routes::ProxyLink>,
     database: &Database,
+    keyring: &Arc<rakitra_crypto::Keyring>,
     routes: &proxy_routes::RoutesChanged,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let Some(proxy) = proxy else {
@@ -473,9 +476,10 @@ fn route_proxy(
         );
         return None;
     };
-    info!(socket = %proxy.socket.display(), uid = proxy.uid, "sending the route table to rakitra-proxy");
+    info!(socket = %proxy.socket.display(), uid = proxy.uid, "sending the route table and the certificates to rakitra-proxy");
     Some(tokio::spawn(proxy_routes::keep_in_step(
         database.clone(),
+        Arc::clone(keyring),
         proxy.clone(),
         routes.subscribe(),
         proxy_routes::PACE,

@@ -8,11 +8,12 @@
 use rakitra_core::failpoint;
 use rakitra_crypto::{CryptoError, KeyId, Keyring, MasterKey};
 use secrecy::SecretString;
-use support::{app, git_token, key, name, totp_secret, user};
+use support::{app, domain, git_token, key, name, totp_secret, user};
+use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod support {
-    use rakitra_core::{AppId, EnvVarName, GitToken, UserId};
+    use rakitra_core::{AppId, DomainId, EnvVarName, GitToken, UserId};
     use rakitra_crypto::{KeyId, MasterKey};
 
     pub(crate) fn key() -> MasterKey {
@@ -21,6 +22,10 @@ mod support {
 
     pub(crate) fn app() -> AppId {
         "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e04".parse().unwrap()
+    }
+
+    pub(crate) fn domain() -> DomainId {
+        "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e07".parse().unwrap()
     }
 
     pub(crate) fn name() -> EnvVarName {
@@ -52,8 +57,11 @@ fn a_failing_random_source_makes_no_key_and_seals_nothing() {
         .unwrap_err();
     let totp = ring.seal_totp(user(), &totp_secret()).unwrap_err();
     let git = ring.seal_git_token(app(), &git_token()).unwrap_err();
+    let certificate = ring
+        .seal_certificate_key(domain(), &Zeroizing::new("k".to_owned()))
+        .unwrap_err();
 
-    for error in [generated, sealed, totp, git] {
+    for error in [generated, sealed, totp, git, certificate] {
         assert!(matches!(error, CryptoError::Random(_)), "{error:?}");
     }
 }
@@ -79,8 +87,11 @@ fn a_failing_encryption_returns_no_bytes() {
         .unwrap_err();
     let totp = ring.seal_totp(user(), &totp_secret()).unwrap_err();
     let git = ring.seal_git_token(app(), &git_token()).unwrap_err();
+    let certificate = ring
+        .seal_certificate_key(domain(), &Zeroizing::new("k".to_owned()))
+        .unwrap_err();
 
-    for error in [env, totp, git] {
+    for error in [env, totp, git, certificate] {
         assert!(matches!(error, CryptoError::Encrypt), "{error:?}");
     }
 }

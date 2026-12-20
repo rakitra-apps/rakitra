@@ -258,7 +258,6 @@ pub(crate) fn app(
     })
 }
 
-/// Decodes a stored domain.
 /// Decodes an app and the names of where it lives.
 pub(crate) fn app_listing(
     (
@@ -282,7 +281,8 @@ pub(crate) fn app_listing(
     })
 }
 
-pub(crate) fn domain((id, app_id, host, wildcard, created): DomainRow) -> Result<Domain, DbError> {
+/// Decodes a stored domain host: the hostname and whether it is a wildcard.
+pub(crate) fn domain_host(host: &str, wildcard: i64) -> Result<DomainHost, DbError> {
     let corrupt = || DbError::Corrupt {
         what: "domain host",
     };
@@ -292,15 +292,21 @@ pub(crate) fn domain((id, app_id, host, wildcard, created): DomainRow) -> Result
     if hostname.as_str() != host {
         return Err(corrupt());
     }
-    let host = match wildcard {
-        0 => DomainHost::Exact(hostname),
-        1 => DomainHost::Wildcard(WildcardHost::try_from(hostname).map_err(|_| corrupt())?),
-        _ => return Err(corrupt()),
-    };
+    match wildcard {
+        0 => Ok(DomainHost::Exact(hostname)),
+        1 => WildcardHost::try_from(hostname)
+            .map(DomainHost::Wildcard)
+            .map_err(|_| corrupt()),
+        _ => Err(corrupt()),
+    }
+}
+
+/// Decodes a stored domain.
+pub(crate) fn domain((id, app_id, host, wildcard, created): DomainRow) -> Result<Domain, DbError> {
     Ok(Domain {
         id: parse(&id, "domain id")?,
         app_id: parse(&app_id, "domain app id")?,
-        host,
+        host: domain_host(&host, wildcard)?,
         created_at_unix_ms: created,
     })
 }
