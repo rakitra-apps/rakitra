@@ -58,7 +58,7 @@ mod tests {
 
     use hyper::client::conn::http2;
     use hyper_util::rt::{TokioExecutor, TokioIo};
-    use rakitra_ipc::proxy::PutCertificate;
+    use rakitra_ipc::proxy::{PutCertificate, RouteTable};
     use rustls::crypto::CryptoProvider;
     use rustls::pki_types::ServerName;
     use rustls::{AlertDescription, ClientConfig, HandshakeKind, NamedGroup};
@@ -76,9 +76,9 @@ mod tests {
     use crate::conn::{Limits, Listener, tls_connection};
     use crate::forward::Forwarder;
     use crate::forward::tests::{
-        App, OK, Proxy, app, eventually, proxy_on, read_answer, soon, values,
+        Answer, App, OK, Proxy, app, eventually, proxy_on, read_answer, soon, values,
     };
-    use crate::route::tests::table_of;
+    use crate::route::tests::{redirecting, table_of};
     use crate::table::Routes;
 
     const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
@@ -98,8 +98,14 @@ mod tests {
             .iter()
             .map(|host| (*host, "/", false, &port[..]))
             .collect();
+        serve_table(f, table_of(&specs)).await
+    }
+
+    /// Serves `table` over TLS with the certificates of `f`.
+    async fn serve_table(f: &Fixture, table: RouteTable) -> Proxy {
         let certificates = Arc::clone(&f.certificates);
-        proxy_on(Some(table_of(&specs)), Limits::STANDARD, |socket| {
+        let https = Some(Arc::clone(&f.certificates));
+        proxy_on(Some(table), https, Limits::STANDARD, |socket| {
             Listener::tls(socket, certificates)
         })
         .await
@@ -271,10 +277,123 @@ mod tests {
                     .unwrap();
                 let answer = soon(requests.send_request(request)).await.unwrap();
                 assert_eq!(answer.status(), status, "{host}");
+                let hsts = answer.headers().get("strict-transport-security");
+                assert_eq!(hsts.is_some(), status == 200, "{host}");
+                assert_eq!(answer.headers()["x-content-type-options"], "nosniff");
             }
             let seen = app.request().await;
             assert_eq!(values(&seen, "x-forwarded-proto"), ["https"]);
         }
+        proxy.stop().await;
+    }
+
+    /// What `proxy` answers to a request for `target` of `host`, on a
+    /// connection for `name` in `year`.
+    async fn visit(
+        proxy: &Proxy,
+        put: &PutCertificate,
+        year: i32,
+        (name, host, target): (&str, &str, &str),
+    ) -> Answer {
+        let config = Arc::new(visitor(&[put], year, rustls::DEFAULT_VERSIONS));
+        let mut stream = connect(proxy, &config, name).await.unwrap();
+        let request = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        read_answer(&mut stream).await
+    }
+
+    #[tokio::test]
+    async fn only_a_host_with_a_valid_certificate_is_to_stay_on_https() {
+        const YEAR: &str = "max-age=31536000";
+        let valid = certificate("example.com");
+        let wildcard = certificate("*.example.org");
+        let old = expired("old.example");
+        let f = fixture(&[&valid, &wildcard, &old]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com", "*.example.org", "old.example"]).await;
+
+        for (put, year, name, host, status, expected) in [
+            (&valid, 2026, "example.com", "example.com", 200, &[YEAR][..]),
+            (
+                &wildcard,
+                2026,
+                "a.example.org",
+                "b.example.org",
+                200,
+                &[YEAR],
+            ),
+            // A browser that stays on HTTPS could not open it any more.
+            (&old, 2000, "old.example", "old.example", 200, &[]),
+            (&valid, 2026, "example.com", "a.example.org", 421, &[]),
+            (&valid, 2026, "example.com", "127.0.0.1", 421, &[]),
+        ] {
+            let answer = visit(&proxy, put, year, (name, host, "/")).await;
+
+            assert_eq!(answer.status, status, "{host} on {name}");
+            let hsts = values(&answer.head, "strict-transport-security");
+            assert_eq!(hsts, expected, "{host} on {name}");
+            assert_eq!(values(&answer.head, "x-content-type-options"), ["nosniff"]);
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_app_decides_itself_how_long_its_host_stays_on_https() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let app = app(
+            "HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=0\r\n\
+             Content-Length: 0\r\n\r\n",
+        )
+        .await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+
+        let answer = visit(&proxy, &put, 2026, ("example.com", "example.com", "/")).await;
+
+        let hsts = values(&answer.head, "strict-transport-security");
+        assert_eq!(hsts, ["max-age=0"]);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_redirecting_host_never_leaves_https() {
+        let www = certificate("www.example.com");
+        let f = fixture(&[&www]);
+        let app = app(OK).await;
+        let port = [app.port];
+        let table = redirecting(
+            &[
+                ("www.example.com", "/", false, &port),
+                ("example.com", "/", false, &port),
+            ],
+            &[(0, 1)],
+        );
+        let proxy = serve_table(&f, table).await;
+        let asked = ("www.example.com", "www.example.com", "/a?b");
+
+        // The other host cannot be opened over HTTPS, so this one answers.
+        assert_eq!(visit(&proxy, &www, 2026, asked).await.status, 200);
+        assert_eq!(f.certificates.put(&expired("example.com")), Put::Stored);
+        assert_eq!(visit(&proxy, &www, 2026, asked).await.status, 200);
+
+        let target = certificate("example.com");
+        assert_eq!(f.certificates.put(&target), Put::Stored);
+        let answer = visit(&proxy, &www, 2026, asked).await;
+        assert_eq!(answer.status, 308);
+        assert_eq!(
+            values(&answer.head, "location"),
+            ["https://example.com/a?b"]
+        );
+        assert_eq!(
+            values(&answer.head, "strict-transport-security"),
+            ["max-age=31536000"]
+        );
+        // And there the visitor is done.
+        let there = ("example.com", "example.com", "/a?b");
+        assert_eq!(visit(&proxy, &target, 2026, there).await.status, 200);
+        // A host of another certificate is refused before it redirects.
+        let wrong = ("example.com", "www.example.com", "/");
+        assert_eq!(visit(&proxy, &target, 2026, wrong).await.status, 421);
         proxy.stop().await;
     }
 
@@ -368,7 +487,7 @@ mod tests {
     /// Serves one TLS connection over an in-memory stream.
     async fn open(f: &Fixture, stopping: watch::Receiver<bool>) -> (DuplexStream, JoinHandle<()>) {
         let (client, server) = duplex(64 * 1024);
-        let forwarder = Forwarder::new(Arc::new(Routes::new(None)), Limits::STANDARD);
+        let forwarder = Forwarder::new(Arc::new(Routes::new(None)), None, Limits::STANDARD);
         let task = tokio::spawn(tls_connection(
             server,
             IpAddr::V4(Ipv4Addr::LOCALHOST),

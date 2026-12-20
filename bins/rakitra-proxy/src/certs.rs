@@ -12,6 +12,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use rakitra_core::{CertificateId, DomainHost, Hostname};
@@ -19,12 +20,12 @@ use rakitra_ipc::proxy::{CertificateList, PROXY_MAX_FRAME_LEN, PutCertificate};
 use rustls::ServerConfig;
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, UnixTime};
 use rustls::server::{ResolvesServerCertUsingSni, ServerSessionMemoryCache};
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
-use webpki::EndEntityCert;
+use webpki::{EndEntityCert, KeyUsage};
 use zeroize::Zeroizing;
 
 use crate::files;
@@ -54,7 +55,7 @@ const MAX_SESSIONS: usize = 256;
 /// answer with it.
 pub(crate) struct Ready {
     pub(crate) host: DomainHost,
-    id: CertificateId,
+    kept: Kept,
     pub(crate) config: Arc<ServerConfig>,
 }
 
@@ -63,8 +64,53 @@ impl fmt::Debug for Ready {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Ready")
             .field("host", &self.host)
-            .field("id", &self.id)
+            .field("id", &self.kept.id)
             .finish_non_exhaustive()
+    }
+}
+
+/// What is remembered of a certificate on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Kept {
+    id: CertificateId,
+    valid: Validity,
+}
+
+/// The first and the last second in which a certificate is valid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Validity {
+    from: UnixTime,
+    until: UnixTime,
+}
+
+impl Validity {
+    /// Reads it from `certificate`. webpki tells the two times only in the
+    /// errors for a moment outside them, which it checks first of all.
+    ///
+    /// # Errors
+    ///
+    /// When the certificate cannot be read, or never is valid.
+    fn of(certificate: &CertificateDer<'_>) -> Result<Self, webpki::Error> {
+        let certificate = EndEntityCert::try_from(certificate)?;
+        let refused_at = |time| {
+            certificate
+                .verify_for_usage(&[], &[], &[], time, KeyUsage::server_auth(), None, None)
+                .err()
+        };
+        let until = match refused_at(UnixTime::since_unix_epoch(Duration::MAX)) {
+            Some(webpki::Error::CertExpired { not_after, .. }) => not_after,
+            refusal => return Err(refusal.unwrap_or(webpki::Error::BadDerTime)),
+        };
+        let epoch = UnixTime::since_unix_epoch(Duration::ZERO);
+        let from = match refused_at(epoch) {
+            Some(webpki::Error::CertNotValidYet { not_before, .. }) => not_before,
+            _ => epoch,
+        };
+        Ok(Self { from, until })
+    }
+
+    fn includes(self, time: UnixTime) -> bool {
+        self.from <= time && time <= self.until
     }
 }
 
@@ -86,7 +132,7 @@ struct Known {
     /// looked up here, so the map keeps the standard `SipHash` hasher.
     /// `None` is for one the system failed to read: visitors still try it,
     /// and the next list reports it missing, in case it stays unreadable.
-    ids: HashMap<DomainHost, Option<CertificateId>>,
+    kept: HashMap<DomainHost, Option<Kept>>,
     /// The certificates used last, the latest at the back.
     ready: VecDeque<Arc<Ready>>,
 }
@@ -134,7 +180,7 @@ impl Certificates {
             };
             match certificates.load(&host) {
                 Ok(Some(ready)) => {
-                    certificates.known().ids.insert(host, Some(ready.id));
+                    certificates.known().kept.insert(host, Some(ready.kept));
                 }
                 Ok(None) => {}
                 Err(failure) => error!(
@@ -149,7 +195,15 @@ impl Certificates {
 
     /// How many domains have a certificate.
     pub(crate) fn len(&self) -> usize {
-        self.known().ids.len()
+        self.known().kept.len()
+    }
+
+    /// Whether a browser can open `name` over HTTPS at `time`: there is a
+    /// certificate for it, and that one is valid then.
+    pub(crate) fn valid_for(&self, name: &Hostname, time: UnixTime) -> bool {
+        self.host_for(name)
+            .and_then(|host| self.known().kept.get(&host).copied().flatten())
+            .is_some_and(|kept| kept.valid.includes(time))
     }
 
     /// The settings for a handshake that gets no certificate.
@@ -192,7 +246,7 @@ impl Certificates {
 
     /// Reads the certificate of `host` and keeps it ready.
     fn prepare(&self, host: &DomainHost) -> Result<Option<Arc<Ready>>> {
-        let Some(before) = self.known().ids.get(host).copied() else {
+        let Some(before) = self.known().kept.get(host).copied() else {
             return Ok(None);
         };
         let loaded = self
@@ -208,19 +262,19 @@ impl Certificates {
     fn settle(
         &self,
         host: &DomainHost,
-        before: Option<CertificateId>,
+        before: Option<Kept>,
         loaded: Result<Ready>,
     ) -> Result<Option<Arc<Ready>>> {
         let loaded = loaded.map(Arc::new);
         let mut known = self.known();
         // Replaced or dropped meanwhile: good for this visitor, but not to
         // be kept, and a failure says nothing about the one in use now.
-        if known.ids.get(host) != Some(&before) {
+        if known.kept.get(host) != Some(&before) {
             return Ok(loaded.ok());
         }
         match loaded {
             Ok(ready) => {
-                known.ids.insert(host.clone(), Some(ready.id));
+                known.kept.insert(host.clone(), Some(ready.kept));
                 known.ready.push_back(Arc::clone(&ready));
                 if known.ready.len() > MAX_READY {
                     known.ready.pop_front();
@@ -232,12 +286,12 @@ impl Certificates {
                     .chain()
                     .any(<dyn std::error::Error>::is::<io::Error>) =>
             {
-                known.ids.insert(host.clone(), None);
+                known.kept.insert(host.clone(), None);
                 // Without an id it failed before, and that was logged.
                 before.map_or(Ok(None), |_| Err(failure))
             }
             Err(failure) => {
-                known.ids.remove(host);
+                known.kept.remove(host);
                 Err(failure)
             }
         }
@@ -247,15 +301,18 @@ impl Certificates {
     /// with the old one go on.
     pub(crate) fn put(&self, put: &PutCertificate) -> Put {
         let host = &put.host;
-        if let Err(failure) = self.check(put) {
-            warn!(
-                %host,
-                id = %put.id,
-                error = format!("{failure:#}"),
-                "refused a certificate that cannot be used"
-            );
-            return Put::Refused;
-        }
+        let kept = match self.check(put) {
+            Ok(ready) => ready.kept,
+            Err(failure) => {
+                warn!(
+                    %host,
+                    id = %put.id,
+                    error = format!("{failure:#}"),
+                    "refused a certificate that cannot be used"
+                );
+                return Put::Refused;
+            }
+        };
         if let Err(failure) = self.write(put) {
             error!(
                 %host,
@@ -266,7 +323,7 @@ impl Certificates {
             return Put::Failed;
         }
         let mut known = self.known();
-        known.ids.insert(host.clone(), Some(put.id));
+        known.kept.insert(host.clone(), Some(kept));
         known.ready.retain(|ready| ready.host != *host);
         drop(known);
         info!(%host, id = %put.id, "certificate stored");
@@ -280,12 +337,15 @@ impl Certificates {
         let listed: HashSet<&DomainHost> =
             list.as_slice().iter().map(|entry| &entry.host).collect();
         let mut known = self.known();
-        known.ids.retain(|host, _| listed.contains(host));
+        known.kept.retain(|host, _| listed.contains(host));
         known.ready.retain(|ready| listed.contains(&ready.host));
         let missing = list
             .as_slice()
             .iter()
-            .filter(|entry| known.ids.get(&entry.host) != Some(&Some(entry.id)))
+            .filter(|entry| {
+                let kept = known.kept.get(&entry.host).copied().flatten();
+                kept.map(|kept| kept.id) != Some(entry.id)
+            })
             .map(|entry| entry.host.clone())
             .collect();
         drop(known);
@@ -347,12 +407,12 @@ impl Certificates {
     fn host_for(&self, name: &Hostname) -> Option<DomainHost> {
         let known = self.known();
         let exact = DomainHost::Exact(name.clone());
-        if known.ids.contains_key(&exact) {
+        if known.kept.contains_key(&exact) {
             return Some(exact);
         }
         let (_, base) = name.as_str().split_once('.')?;
         let wildcard = format!("*.{base}").parse().ok()?;
-        known.ids.contains_key(&wildcard).then_some(wildcard)
+        known.kept.contains_key(&wildcard).then_some(wildcard)
     }
 
     /// The certificate of `host` if it is ready, now the one used last.
@@ -421,6 +481,7 @@ impl Certificates {
             is_for(leaf, &put.host).context("reading the first certificate")?,
             "the certificate is not for the domain"
         );
+        let valid = Validity::of(leaf).context("reading when the certificate is valid")?;
         let key = PrivateKeyDer::from_pem_slice(put.key.expose().as_bytes())
             .map_err(|_| anyhow!("the private key is not valid PEM"))?;
         let key = CertifiedKey::from_der(chain, key, &self.provider)
@@ -429,7 +490,7 @@ impl Certificates {
         config.cert_resolver = Arc::new(SingleCertAndKey::from(key));
         Ok(Ready {
             host: put.host.clone(),
-            id: put.id,
+            kept: Kept { id: put.id, valid },
             config: Arc::new(config),
         })
     }
@@ -628,6 +689,12 @@ pub(crate) mod tests {
             Arc::new(Certificates::open(&self.state).unwrap())
         }
 
+        /// What is remembered of the certificate of `host`.
+        fn kept(&self, host: &str) -> Option<Kept> {
+            let host = host.parse().unwrap();
+            self.certificates.known().kept.get(&host).copied().flatten()
+        }
+
         /// The names of the files, sorted.
         fn files(&self) -> Vec<String> {
             let mut names = self.certificates.names().unwrap();
@@ -640,7 +707,7 @@ pub(crate) mod tests {
         certificates
             .find(&name.parse().unwrap())
             .await
-            .map(|ready| ready.id)
+            .map(|ready| ready.kept.id)
     }
 
     fn hosts(names: &[&str]) -> Vec<DomainHost> {
@@ -661,6 +728,70 @@ pub(crate) mod tests {
         assert_eq!(restarted.len(), 1);
         assert_eq!(found(&restarted, "example.com").await, Some(put.id));
         assert_eq!(restarted.keep(&list(&[&put])), NO_HOSTS);
+    }
+
+    fn at(seconds: i64) -> UnixTime {
+        UnixTime::since_unix_epoch(Duration::from_secs(u64::try_from(seconds).unwrap()))
+    }
+
+    #[test]
+    fn a_certificate_is_valid_from_its_first_second_to_its_last() {
+        let put = made("example.com", &["example.com"], (2020, 2030));
+        let f = Fixture::with(&[&put]);
+        let name = "example.com".parse().unwrap();
+        let first = rcgen::date_time_ymd(2020, 1, 1).unix_timestamp();
+        let last = rcgen::date_time_ymd(2030, 1, 1).unix_timestamp();
+
+        for certificates in [Arc::clone(&f.certificates), f.restarted()] {
+            for (time, valid) in [
+                (0, false),
+                (first - 1, false),
+                (first, true),
+                (last, true),
+                (last + 1, false),
+            ] {
+                assert_eq!(certificates.valid_for(&name, at(time)), valid, "{time}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_certificate_is_valid_from_1970_at_the_earliest() {
+        let first = made("example.com", &["example.com"], (1970, 2030));
+        let earlier = made("example.net", &["example.net"], (1960, 2030));
+        let f = Fixture::with(&[&first]);
+
+        let name = "example.com".parse().unwrap();
+        assert!(f.certificates.valid_for(&name, at(0)));
+        // webpki cannot read such a time, so no visitor could check it.
+        assert_eq!(f.certificates.put(&earlier), Put::Refused);
+    }
+
+    #[test]
+    fn a_certificate_that_never_is_valid_is_refused() {
+        let f = Fixture::new();
+        let put = made("example.com", &["example.com"], (2030, 2020));
+
+        assert_eq!(f.certificates.put(&put), Put::Refused);
+        assert_eq!(f.files(), NO_FILES);
+    }
+
+    #[test]
+    fn a_name_is_valid_with_the_certificate_it_would_be_served_with() {
+        let now = at(rcgen::date_time_ymd(2026, 1, 1).unix_timestamp());
+        let f = Fixture::with(&[&certificate("*.example.com"), &expired("old.example.com")]);
+        let valid = |name: &str| f.certificates.valid_for(&name.parse().unwrap(), now);
+
+        assert!(valid("www.example.com"));
+        // Its own certificate is the one a visitor gets.
+        assert!(!valid("old.example.com"));
+        assert!(!valid("example.com"));
+        assert!(!valid("a.b.example.com"));
+
+        // One that cannot be read right now is not counted on.
+        let wildcard = "*.example.com".parse().unwrap();
+        f.certificates.known().kept.insert(wildcard, None);
+        assert!(!valid("www.example.com"));
     }
 
     #[tokio::test]
@@ -914,17 +1045,18 @@ pub(crate) mod tests {
     async fn one_replaced_while_it_was_read_is_not_kept_or_forgotten() {
         let (old, new) = (certificate("example.com"), certificate("example.com"));
         let f = Fixture::with(&[&old]);
+        let before = f.kept("example.com");
         let read = f.certificates.load(&old.host).unwrap().unwrap();
         assert_eq!(f.certificates.put(&new), Put::Stored);
 
         // This visitor still gets the old one, the next the new one.
-        let ready = f.certificates.settle(&old.host, Some(old.id), Ok(read));
-        assert_eq!(ready.unwrap().unwrap().id, old.id);
+        let ready = f.certificates.settle(&old.host, before, Ok(read));
+        assert_eq!(ready.unwrap().unwrap().kept.id, old.id);
         assert_eq!(found(&f.certificates, "example.com").await, Some(new.id));
 
         let failed = f
             .certificates
-            .settle(&old.host, Some(old.id), Err(anyhow!("unreadable")));
+            .settle(&old.host, before, Err(anyhow!("unreadable")));
         assert!(failed.unwrap().is_none());
         assert_eq!(f.certificates.keep(&list(&[&new])), NO_HOSTS);
     }
@@ -940,7 +1072,7 @@ pub(crate) mod tests {
         };
 
         // Said once, however often it fails.
-        assert!(fail(Some(put.id)).is_err());
+        assert!(fail(f.kept("example.com")).is_err());
         assert!(fail(None).unwrap().is_none());
 
         assert_eq!(f.certificates.keep(&list(&[&put])), hosts(&["example.com"]));
@@ -1011,11 +1143,15 @@ pub(crate) mod tests {
     async fn what_is_on_disk_counts_when_it_is_not_what_was_known() {
         let (old, new) = (certificate("example.com"), certificate("example.com"));
         let f = Fixture::with(&[&new]);
+        let outdated = Kept {
+            id: old.id,
+            ..f.kept("example.com").unwrap()
+        };
         // As after a write that failed only at the very last step.
         f.certificates
             .known()
-            .ids
-            .insert(old.host.clone(), Some(old.id));
+            .kept
+            .insert(old.host.clone(), Some(outdated));
 
         assert_eq!(found(&f.certificates, "example.com").await, Some(new.id));
 

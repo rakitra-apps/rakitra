@@ -85,6 +85,17 @@ Rancangan dan angkanya ada di [ADR 0018](adr/0018-proxy-tls.md#http2). Detail ya
 - Trailer dari app tidak diteruskan, jadi gRPC belum didukung. WebSocket tetap dibuka browser lewat koneksi HTTP/1.1.
 - `just h2spec` menjalankan [h2spec](https://github.com/summerwind/h2spec) dalam mode ketat terhadap binary rilis lewat TLS.
 
+### Redirect & security headers (5.3e)
+
+Rancangannya ada di [ADR 0018](adr/0018-proxy-tls.md#redirect). Detail yang dipilih saat implementasi:
+
+- Request HTTP ke domain yang punya sertifikat berlaku dijawab 308 ke alamat HTTPS yang sama, tanpa nomor port, jadi HTTPS harus terjangkau pengunjung di port 443. Path dan query dibawa apa adanya. Domain tanpa sertifikat, atau yang sertifikatnya belum berlaku atau sudah kedaluwarsa, tetap dilayani lewat HTTP. Tanpa `--listen-tls` tidak ada redirect ke HTTPS.
+- Domain dengan `--redirect-to` dijawab 308 ke domain tujuannya: ke HTTPS bila sertifikat tujuan berlaku, selain itu ke HTTP. Pengunjung yang sudah memakai HTTPS tidak pernah dikirim ke HTTP. Selama tujuannya belum punya sertifikat yang berlaku, app menjawab langsung di domain asal.
+- Redirect terjadi sebelum app dihubungi, jadi domain yang app-nya belum berjalan juga dialihkan. WebSocket yang dibuka lewat `ws://` ke domain yang punya sertifikat ikut dijawab 308, dan browser tidak mengikutinya. App harus memakai `wss://`.
+- CDN atau load balancer yang menerima HTTPS lalu menyambung ke Rakitra lewat HTTP akan berputar tanpa henti begitu domainnya punya sertifikat di sini. Atur supaya sambungannya ke server juga HTTPS.
+- `X-Content-Type-Options: nosniff` dan `Referrer-Policy: strict-origin-when-cross-origin` ditambahkan ke setiap jawaban yang belum membawanya, kecuali jawaban `101`. `Strict-Transport-Security: max-age=31536000` hanya ditambahkan lewat HTTPS, untuk domain yang sertifikatnya berlaku. Nilai dari app selalu dipakai, termasuk `max-age=0` untuk mematikan HSTS.
+- Request yang tidak bisa dibaca sebagai HTTP dijawab langsung oleh hyper (400 atau 431, tanpa isi) dan tidak membawa header ini.
+
 ## ACME & sertifikat
 
 - HTTPS otomatis via ACME (Let's Encrypt/ZeroSSL): HTTP-01, TLS-ALPN-01, dan **DNS-01** (wildcard & domain yang belum mengarah ke server)

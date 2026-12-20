@@ -281,7 +281,9 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         "rakitra-proxy listening"
     );
     let limits = Limits::STANDARD;
-    let forwarder = Arc::new(Forwarder::new(Arc::clone(&routes), limits));
+    // Without HTTPS here, certificates say nothing about what can be opened.
+    let https = (!config.listen_tls.is_empty()).then(|| Arc::clone(&certificates));
+    let forwarder = Arc::new(Forwarder::new(Arc::clone(&routes), https, limits));
     let control = control::Control::new(config.allowed_uid, routes, state, certificates);
     let (stop, stopping) = watch::channel(false);
     let stopped = |mut stopping: watch::Receiver<bool>| async move {
@@ -653,6 +655,8 @@ mod tests {
             stream.read_to_string(&mut answer).await.unwrap();
             // No table was ever sent.
             assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+            let hsts = answer.contains("strict-transport-security: max-age=31536000\r\n");
+            assert!(hsts, "{answer}");
         }
         stop.send(()).unwrap();
         task.await.unwrap().unwrap();

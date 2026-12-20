@@ -15,14 +15,15 @@ use hyper::http::uri::PathAndQuery;
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use rakitra_core::{DomainHost, Hostname};
 use rakitra_ipc::proxy::{Route, Upstream};
+use rustls::pki_types::UnixTime;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::address::{Addresses, Place};
-use crate::certs;
+use crate::certs::{self, Certificates};
 use crate::conn::{Limits, Working};
-use crate::route::request_host;
+use crate::route::{Found, request_host};
 use crate::screen;
 use crate::table::Routes;
 use crate::upstream::{Cut, Failure, Lease, Pool};
@@ -44,6 +45,37 @@ const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 const X_REAL_IP: HeaderName = HeaderName::from_static("x-real-ip");
+
+/// What every answer says unless the app said something else: a browser is
+/// not to guess at types, and tells other sites no more than where a
+/// visitor came from.
+const DEFAULT_HEADERS: [(HeaderName, HeaderValue); 2] = [
+    (
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    ),
+    (
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("strict-origin-when-cross-origin"),
+    ),
+];
+
+/// A year of HTTPS only, for the host itself and not those under it.
+const HSTS: HeaderValue = HeaderValue::from_static("max-age=31536000");
+
+/// Why a request does not reach its app.
+enum Turned {
+    /// It gets a page of the proxy with this status.
+    Away(StatusCode),
+    /// The visitor is to ask at this address instead.
+    To(HeaderValue),
+}
+
+impl From<StatusCode> for Turned {
+    fn from(status: StatusCode) -> Self {
+        Self::Away(status)
+    }
+}
 
 /// Who sends the requests on one connection.
 #[derive(Debug, Clone)]
@@ -77,6 +109,8 @@ impl Visitor {
 #[derive(Debug)]
 pub(crate) struct Forwarder {
     routes: Arc<Routes>,
+    /// The certificates visitors are served with, if HTTPS is served.
+    https: Option<Arc<Certificates>>,
     pool: Pool,
     warnings: Warnings,
     /// The places for tunnels: one is held for as long as a tunnel runs.
@@ -91,9 +125,14 @@ pub(crate) struct Forwarder {
 }
 
 impl Forwarder {
-    pub(crate) fn new(routes: Arc<Routes>, limits: Limits) -> Self {
+    pub(crate) fn new(
+        routes: Arc<Routes>,
+        https: Option<Arc<Certificates>>,
+        limits: Limits,
+    ) -> Self {
         Self {
             routes,
+            https,
             pool: Pool::new(limits),
             warnings: Warnings::default(),
             tunnels: Arc::new(Semaphore::new(limits.tunnels)),
@@ -113,6 +152,66 @@ impl Forwarder {
     /// client's connection busy until the response body is done. A
     /// WebSocket the app accepts becomes a tunnel on the connection.
     pub(crate) async fn handle(
+        &self,
+        request: Request<Incoming>,
+        visitor: &Visitor,
+        working: Working,
+    ) -> Response<Reply> {
+        let stays_on_https = self.stays_on_https(request.headers(), visitor);
+        let mut response = self.answer(request, visitor, working).await;
+        if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+            let hsts = stays_on_https.then_some((header::STRICT_TRANSPORT_SECURITY, HSTS));
+            for (name, value) in DEFAULT_HEADERS.into_iter().chain(hsts) {
+                response.headers_mut().entry(name).or_insert(value);
+            }
+        }
+        response
+    }
+
+    /// Whether the visitor's browser may be told to open the host it asks
+    /// for over HTTPS only: it did so just now, with a valid certificate.
+    fn stays_on_https(&self, headers: &HeaderMap, visitor: &Visitor) -> bool {
+        visitor.secure.is_some()
+            && headers
+                .get(header::HOST)
+                .and_then(|host| request_host(host.to_str().ok()?))
+                .is_some_and(|host| visitor.may_ask_for(Some(&host)) && self.opens_securely(&host))
+    }
+
+    /// Whether `host` can be opened over HTTPS now.
+    fn opens_securely(&self, host: &Hostname) -> bool {
+        self.https
+            .as_ref()
+            .is_some_and(|certificates| certificates.valid_for(host, UnixTime::now()))
+    }
+
+    /// Where a request for `host` and `target` that found `found` is to go
+    /// instead, if anywhere. The scheme is the final one, so that a visitor
+    /// moves once, and never from HTTPS to HTTP: while the other host has
+    /// no valid certificate, a request over HTTPS stays.
+    fn elsewhere(
+        &self,
+        found: &Found<'_>,
+        host: &Hostname,
+        target: &str,
+        secure: bool,
+    ) -> Option<String> {
+        let to = match found.redirect_to {
+            Some(other) => other,
+            None if secure => return None,
+            None => host,
+        };
+        let scheme = if self.opens_securely(to) {
+            "https"
+        } else if found.redirect_to.is_some() && !secure {
+            "http"
+        } else {
+            return None;
+        };
+        Some(format!("{scheme}://{}{target}", to.as_str()))
+    }
+
+    async fn answer(
         &self,
         mut request: Request<Incoming>,
         visitor: &Visitor,
@@ -170,12 +269,17 @@ impl Forwarder {
                 response
             }
             // The rest of the body is still on the way.
-            Err(
+            Err(Turned::Away(
                 status @ (StatusCode::BAD_REQUEST
                 | StatusCode::REQUEST_TIMEOUT
                 | StatusCode::PAYLOAD_TOO_LARGE),
-            ) => refuse(status, working),
-            Err(status) => page(status, working),
+            )) => refuse(status, working),
+            Err(Turned::Away(status)) => page(status, working),
+            Err(Turned::To(location)) => {
+                let mut response = page(StatusCode::PERMANENT_REDIRECT, working);
+                response.headers_mut().insert(header::LOCATION, location);
+                response
+            }
         }
     }
 
@@ -199,10 +303,10 @@ impl Forwarder {
         visitor: &Visitor,
         websocket: bool,
         working: &Working,
-    ) -> Result<(Response<Incoming>, Lease), StatusCode> {
+    ) -> Result<(Response<Incoming>, Lease), Turned> {
         let hostname = host.to_str().ok().and_then(request_host);
         if !visitor.may_ask_for(hostname.as_ref()) {
-            return Err(StatusCode::MISDIRECTED_REQUEST);
+            return Err(StatusCode::MISDIRECTED_REQUEST.into());
         }
         let router = self
             .routes
@@ -217,6 +321,12 @@ impl Forwarder {
         let found = router
             .find(&hostname, target)
             .ok_or(StatusCode::NOT_FOUND)?;
+        if let Some(location) = self.elsewhere(&found, &hostname, target, visitor.secure.is_some())
+        {
+            return Err(
+                HeaderValue::try_from(location).map_or(StatusCode::BAD_REQUEST.into(), Turned::To)
+            );
+        }
         let Upstream::Loopback(port) = found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
         let outgoing = outgoing(request, found.route, host, visitor, websocket)?;
         self.pool
@@ -227,11 +337,11 @@ impl Forwarder {
                 let status = match failure {
                     Failure::Visitor(cut) => {
                         debug!(app = %found.route.app_id, port, error = %failure, "a request body did not arrive whole");
-                        return match cut {
+                        return Turned::Away(match cut {
                             Cut::BrokenOff => StatusCode::BAD_REQUEST,
                             Cut::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
                             Cut::TooSlow => StatusCode::REQUEST_TIMEOUT,
-                        };
+                        });
                     }
                     Failure::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
                     Failure::Connect(_) | Failure::Exchange(_) => StatusCode::BAD_GATEWAY,
@@ -241,7 +351,7 @@ impl Forwarder {
                 } else {
                     debug!(app = %found.route.app_id, port, error = %failure, "the app did not answer");
                 }
-                status
+                status.into()
             })
     }
 }
@@ -428,6 +538,7 @@ fn refuse(status: StatusCode, working: Working) -> Response<Reply> {
 /// naming no route and no upstream.
 fn page(status: StatusCode, working: Working) -> Response<Reply> {
     let text = match status {
+        StatusCode::PERMANENT_REDIRECT => "308 Permanent Redirect\n",
         StatusCode::BAD_REQUEST => "400 Bad Request\n",
         StatusCode::NOT_FOUND => "404 Not Found\n",
         StatusCode::REQUEST_TIMEOUT => "408 Request Timeout\n",
@@ -440,14 +551,9 @@ fn page(status: StatusCode, working: Working) -> Response<Reply> {
     };
     let mut response = Response::new(Reply::page(text, working));
     *response.status_mut() = status;
-    let headers = response.headers_mut();
-    headers.insert(
+    response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
     );
     response
 }
@@ -556,8 +662,10 @@ pub(crate) mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::certs::Put;
+    use crate::certs::tests::{Fixture, certificate, expired};
     use crate::conn::{self, MAX_HEAD};
-    use crate::route::tests::{Spec, table_of};
+    use crate::route::tests::{Spec, redirecting, table_of};
 
     /// A plain answer with a body.
     pub(crate) const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
@@ -773,18 +881,20 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn proxy_with(table: Option<RouteTable>, limits: Limits) -> Proxy {
-        proxy_on(table, limits, conn::Listener::plain).await
+        proxy_on(table, None, limits, conn::Listener::plain).await
     }
 
-    /// Like [`proxy_with`], on the listener that `open` makes.
+    /// Like [`proxy_with`], on the listener that `open` makes, and with
+    /// the certificates HTTPS is served with.
     pub(crate) async fn proxy_on(
         table: Option<RouteTable>,
+        https: Option<Arc<Certificates>>,
         limits: Limits,
         open: impl FnOnce(TcpListener) -> conn::Listener,
     ) -> Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let forwarder = Arc::new(Forwarder::new(Arc::new(Routes::new(table)), limits));
+        let forwarder = Arc::new(Forwarder::new(Arc::new(Routes::new(table)), https, limits));
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tokio::spawn(conn::serve(
             vec![open(listener)],
@@ -1195,10 +1305,160 @@ pub(crate) mod tests {
             );
             assert_eq!(values(&answer.head, "x-content-type-options"), ["nosniff"]);
             assert_eq!(
+                values(&answer.head, "referrer-policy"),
+                ["strict-origin-when-cross-origin"]
+            );
+            assert_eq!(values(&answer.head, "strict-transport-security").len(), 0);
+            assert_eq!(
                 values(&answer.head, "content-length"),
                 [text.len().to_string()]
             );
         }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_an_app_gets_the_headers_it_lacks() {
+        let silent = app(OK).await;
+        let outspoken = app("HTTP/1.1 200 OK\r\nX-Content-Type-Options: own\r\n\
+             Referrer-Policy: no-referrer\r\nReferrer-Policy: origin\r\n\
+             Content-Length: 0\r\n\r\n")
+        .await;
+        let proxy = proxy(&[
+            ("silent.example", "/", false, &[silent.port]),
+            ("outspoken.example", "/", false, &[outspoken.port]),
+        ])
+        .await;
+
+        let silent = proxy.get("silent.example", "/").await.head;
+        assert_eq!(values(&silent, "x-content-type-options"), ["nosniff"]);
+        assert_eq!(
+            values(&silent, "referrer-policy"),
+            ["strict-origin-when-cross-origin"]
+        );
+        // Over HTTP a browser ignores it, and the host may have no HTTPS.
+        assert_eq!(values(&silent, "strict-transport-security").len(), 0);
+        assert_eq!(values(&silent, "x-frame-options").len(), 0);
+
+        let outspoken = proxy.get("outspoken.example", "/").await.head;
+        assert_eq!(values(&outspoken, "x-content-type-options"), ["own"]);
+        assert_eq!(
+            values(&outspoken, "referrer-policy"),
+            ["no-referrer", "origin"]
+        );
+        proxy.stop().await;
+    }
+
+    /// A proxy over HTTP for `www.example.com` that redirects to
+    /// `example.com`, and `plain.example`, with the certificates of `f`.
+    async fn redirects(app: &App, f: &Fixture) -> Proxy {
+        let port = [app.port];
+        let table = redirecting(
+            &[
+                ("www.example.com", "/", false, &port),
+                ("example.com", "/", false, &port),
+                ("plain.example", "/", false, &port),
+                ("down.example", "/", false, &[]),
+            ],
+            &[(0, 1)],
+        );
+        let https = Some(Arc::clone(&f.certificates));
+        proxy_on(Some(table), https, Limits::STANDARD, conn::Listener::plain).await
+    }
+
+    #[tokio::test]
+    async fn a_host_with_a_valid_certificate_moves_to_https() {
+        let app = app(OK).await;
+        let f = Fixture::new();
+        let proxy = redirects(&app, &f).await;
+        assert_eq!(proxy.get("example.com", "/").await.status, 200);
+
+        for put in [
+            certificate("example.com"),
+            certificate("down.example"),
+            certificate("unrouted.example"),
+        ] {
+            assert_eq!(f.certificates.put(&put), Put::Stored);
+        }
+        for (host, target, location) in [
+            ("example.com", "/", "https://example.com/"),
+            // No port: the public one for HTTPS is 443.
+            (
+                "Example.com.:8080",
+                "/a%20b/?q=http://c&d",
+                "https://example.com/a%20b/?q=http://c&d",
+            ),
+            (
+                "example.com",
+                "//evil.example/",
+                "https://example.com//evil.example/",
+            ),
+            (
+                "example.com",
+                "http://example.com/absolute",
+                "https://example.com/absolute",
+            ),
+            ("down.example", "/", "https://down.example/"),
+        ] {
+            let answer = proxy.get(host, target).await;
+            assert_eq!(
+                (answer.status, answer.body.as_str()),
+                (308, "308 Permanent Redirect\n"),
+                "{host} {target}"
+            );
+            assert_eq!(values(&answer.head, "location"), [location]);
+            assert_eq!(values(&answer.head, "strict-transport-security").len(), 0);
+        }
+        // A host without a route is nothing here, whatever its certificate.
+        assert_eq!(proxy.get("unrouted.example", "/").await.status, 404);
+        // One without a certificate stays, and so does one whose
+        // certificate browsers would refuse.
+        assert_eq!(proxy.get("plain.example", "/").await.status, 200);
+        let put = expired("plain.example");
+        assert_eq!(f.certificates.put(&put), Put::Stored);
+        assert_eq!(proxy.get("plain.example", "/").await.status, 200);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_redirecting_host_moves_once_to_the_final_address() {
+        let app = app(OK).await;
+        let f = Fixture::new();
+        let proxy = redirects(&app, &f).await;
+        let location = async || {
+            let answer = proxy.get("www.example.com", "/a?b").await;
+            assert_eq!(answer.status, 308);
+            values(&answer.head, "location").concat()
+        };
+
+        assert_eq!(location().await, "http://example.com/a?b");
+        // Its own certificate says nothing about the other host.
+        let own = certificate("www.example.com");
+        assert_eq!(f.certificates.put(&own), Put::Stored);
+        assert_eq!(location().await, "http://example.com/a?b");
+        let other = certificate("example.com");
+        assert_eq!(f.certificates.put(&other), Put::Stored);
+        assert_eq!(location().await, "https://example.com/a?b");
+        assert_eq!(app.connections(), 0);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_redirected_request_with_a_body_does_not_reach_the_app() {
+        let app = app(OK).await;
+        let f = Fixture::new();
+        let proxy = redirects(&app, &f).await;
+
+        let answer = proxy
+            .ask(
+                b"POST /form HTTP/1.1\r\nHost: www.example.com\r\n\
+                  Content-Length: 3\r\n\r\na=b",
+            )
+            .await;
+
+        // 308 and not 301: the browser sends the form again as it was.
+        assert_eq!(answer.status, 308);
+        assert_eq!(app.connections(), 0);
         proxy.stop().await;
     }
 
