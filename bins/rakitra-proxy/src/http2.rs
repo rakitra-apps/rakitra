@@ -13,6 +13,7 @@
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::mem;
+use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -236,20 +237,20 @@ impl Stream {
         self.state().sending == Sending::Awaited && self.open.was_full(time)
     }
 
-    /// The time is up: gives the whole time again if it was the other
-    /// streams that kept this one from moving.
+    /// The time is up: goes on with the whole time again if it was the
+    /// other streams that kept this one from moving.
     ///
     /// On a slow link many answers share what one alone would get, so each
     /// may wait its turn, as long as the connection as a whole keeps the
     /// pace. After [`RENEWALS`] times it is this one the visitor leaves.
-    fn renew(&self) -> bool {
+    fn renew(&self) -> ControlFlow<()> {
         let written = self.open.clock.written();
         let crowded_out = self.was_crowded_out(self.stall);
         let mut state = self.state();
         let is_queued =
             written.saturating_sub(state.renewed) >= MIN_DOWNLOAD && state.renewals < RENEWALS;
         if !(is_queued || crowded_out && state.unsent == 0) {
-            return false;
+            return ControlFlow::Break(());
         }
         if is_queued {
             state.renewals = state.renewals.saturating_add(1);
@@ -257,7 +258,7 @@ impl Stream {
         state.renewed = written;
         state.last = Instant::now();
         state.download.renew();
-        true
+        ControlFlow::Continue(())
     }
 
     /// When the stream is due to be reset, if it is.
@@ -429,16 +430,17 @@ fn lock(tasks: &Mutex<JoinSet<()>>) -> MutexGuard<'_, JoinSet<()>> {
     tasks.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Lets go of the next stream that ends: a finished task keeps its memory
-/// until then. Polled after each new stream, since an empty set wakes
-/// nobody.
-async fn clear(tasks: &Mutex<JoinSet<()>>) {
-    poll_fn(|cx| match lock(tasks).poll_join_next(cx) {
-        // It carries nothing worth looking at.
-        Poll::Ready(Some(_)) => Poll::Ready(()),
-        Poll::Ready(None) | Poll::Pending => Poll::Pending,
+/// Lets go of every stream as it ends, for as long as it is polled: a
+/// finished task keeps its memory until then. Polled after each new stream,
+/// since an empty set wakes nobody.
+async fn clear(tasks: &Mutex<JoinSet<()>>) -> Infallible {
+    poll_fn(|cx| {
+        let mut tasks = lock(tasks);
+        // What a task leaves carries nothing worth looking at.
+        while let Poll::Ready(Some(_)) = tasks.poll_join_next(cx) {}
+        Poll::Pending
     })
-    .await;
+    .await
 }
 
 /// Runs `future` until it is done or the time of `stream` is up.
@@ -452,15 +454,12 @@ async fn in_time(future: impl Future<Output = ()>, stream: Arc<Stream>) {
         // Only what the future does can bring the deadline nearer, so it
         // is enough to look here and when the alarm goes off.
         while let Some(due) = stream.deadline() {
-            if due <= Instant::now() {
-                if stream.renew() {
-                    continue;
-                }
+            alarm.as_mut().reset(due);
+            ready!(alarm.as_mut().poll(cx));
+            if stream.renew().is_break() {
                 debug!("resetting a stream that went quiet or took its answer in too slowly");
                 return Poll::Ready(());
             }
-            alarm.as_mut().reset(due);
-            ready!(alarm.as_mut().poll(cx));
         }
         Poll::Pending
     })
@@ -551,7 +550,7 @@ pub(crate) async fn converse<S>(
                 }
                 return;
             }
-            () = clear(&tasks) => {}
+            never = clear(&tasks) => match never {},
             // Without a deadline the timer stays out: nothing to wait for.
             () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
                 if deadline.is_some() => {
@@ -1097,6 +1096,8 @@ mod tests {
             ..Limits::STANDARD
         };
         let (mut visitor, _served) = visit(&app, limits).await;
+        // Each one held takes its time here.
+        assert_eq!(CROWD, 4);
         let mut held = Vec::new();
         // Twice as many as fill the window if each takes all it may: what
         // was passed on to the app already leaves room for a little more.
@@ -1106,9 +1107,12 @@ mod tests {
             held.push(tokio::spawn(visitor.send_request(request)));
             // Until the buffers on the way are full as well.
             let piece = Bytes::from(vec![b'a'; PIECE]);
-            while let Ok(sent) = tokio::time::timeout(SHORT, pieces.send(piece.clone())).await {
-                sent.unwrap();
-            }
+            soon(async {
+                while let Ok(sent) = tokio::time::timeout(SHORT, pieces.send(piece.clone())).await {
+                    sent.unwrap();
+                }
+            })
+            .await;
         }
         let (pieces, body) = upload();
         pieces.send(Bytes::from_static(b"abc")).await.unwrap();
@@ -1540,15 +1544,15 @@ mod tests {
         let _unsent = stream.lend(Bytes::from_static(b"a"));
         let whole = left(&stream);
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert!(!stream.renew(), "nothing is taken in");
+        assert!(stream.renew().is_break(), "nothing is taken in");
         take(&other, PIECE - 1);
-        assert!(!stream.renew(), "the connection is too slow");
+        assert!(stream.renew().is_break(), "the connection is too slow");
         take(&other, 1);
 
-        assert!(stream.renew());
+        assert!(stream.renew().is_continue());
 
         assert_eq!(left(&stream), whole);
-        assert!(!stream.renew(), "nothing more is taken in");
+        assert!(stream.renew().is_break(), "nothing more is taken in");
     }
 
     #[tokio::test(start_paused = true)]
@@ -1559,20 +1563,20 @@ mod tests {
         let _more = stream.lend(Bytes::from_static(b"a"));
         for _ in 0..5 {
             take(&other, PIECE);
-            assert!(stream.renew());
+            assert!(stream.renew().is_continue());
         }
         take(&other, PIECE);
-        assert!(!stream.renew());
+        assert!(stream.renew().is_break());
 
         // Its share, after which its turn is still to come.
         drop(unsent);
-        assert!(!stream.renew(), "nothing is taken in since");
+        assert!(stream.renew().is_break(), "nothing is taken in since");
         for _ in 0..5 {
             take(&other, PIECE);
-            assert!(stream.renew());
+            assert!(stream.renew().is_continue());
         }
         take(&other, PIECE);
-        assert!(!stream.renew());
+        assert!(stream.renew().is_break());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1584,7 +1588,7 @@ mod tests {
         // As when the other stream is reset.
         drop(other.lend(vec![0; 8 * PIECE].into()));
 
-        assert!(!stream.renew());
+        assert!(stream.renew().is_break());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1625,7 +1629,7 @@ mod tests {
         stream.waiting();
         for _ in 0..5 {
             take(&other, PIECE);
-            assert!(stream.renew());
+            assert!(stream.renew().is_continue());
         }
 
         stream.answered();
@@ -1633,12 +1637,12 @@ mod tests {
         let _unsent = stream.lend(Bytes::from_static(b"a"));
         for _ in 0..5 {
             take(&other, PIECE);
-            assert!(stream.renew());
+            assert!(stream.renew().is_continue());
         }
         // The app had more, yet the visitor still leaves what it has.
         stream.answered();
         take(&other, PIECE);
-        assert!(!stream.renew());
+        assert!(stream.renew().is_break());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1654,12 +1658,12 @@ mod tests {
             other.sending(Sending::Held);
         }
         assert!(stream.was_crowded_out(stall));
-        assert!(stream.renew());
+        assert!(stream.renew().is_continue());
         assert!(!others[0].was_crowded_out(stall), "it has room");
 
         // An answer left unread is no matter of room for the body.
         let unsent = stream.lend(Bytes::from_static(b"a"));
-        assert!(!stream.renew());
+        assert!(stream.renew().is_break());
         drop(unsent);
 
         tokio::time::advance(CROWDED_FOR).await;
@@ -1669,7 +1673,7 @@ mod tests {
         assert!(stream.was_crowded_out(stall), "until a moment ago");
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(!stream.was_crowded_out(stall));
-        assert!(!stream.renew());
+        assert!(stream.renew().is_break());
     }
 
     #[tokio::test(start_paused = true)]
@@ -1734,7 +1738,7 @@ mod tests {
     async fn an_answer_is_over_once_its_last_piece_is_written() {
         let (stream, _) = stream();
         let drained = || poll_fn(|cx| stream.poll_drained(cx));
-        drained().await;
+        soon(drained()).await;
         let pieces = [1, 2].map(|size| stream.lend(vec![0; size].into()));
         let mut waiting = pin!(drained());
 
@@ -1756,11 +1760,17 @@ mod tests {
         lock(&tasks).spawn(std::future::pending());
         lock(&tasks).spawn(async {});
 
-        soon(clear(&tasks)).await;
+        let mut clearing = pin!(clear(&tasks));
+        let cleared = poll_fn(|cx| {
+            assert!(clearing.as_mut().poll(cx).is_pending());
+            if lock(&tasks).len() == 1 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        });
 
-        assert_eq!(lock(&tasks).len(), 1);
-        let more = tokio::time::timeout(SHORT, clear(&tasks)).await;
-        assert!(more.is_err(), "the other one still runs");
+        soon(cleared).await;
     }
 
     /// How long `stream` has from now.
