@@ -149,6 +149,8 @@ pub(crate) struct App {
     log_streams: Arc<logs::LogStreams>,
     /// Told when a domain is added or removed, so the proxy follows.
     routes: RoutesChanged,
+    /// Whether certificates are ordered, which a domain without one shows.
+    ordering: bool,
     clock: Clock,
 }
 
@@ -165,6 +167,7 @@ impl App {
             receivers: Arc::default(),
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             routes: RoutesChanged::default(),
+            ordering: false,
             clock,
         }
     }
@@ -196,6 +199,11 @@ impl App {
     /// The same state, telling `routes` when a domain changes.
     pub(crate) fn with_routes(self, routes: RoutesChanged) -> Self {
         Self { routes, ..self }
+    }
+
+    /// The same state, saying whether certificates are ordered.
+    pub(crate) fn with_ordering(self, ordering: bool) -> Self {
+        Self { ordering, ..self }
     }
 
     /// The same state, with log streams at `timing`'s pace.

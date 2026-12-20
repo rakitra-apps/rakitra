@@ -551,7 +551,8 @@ async fn serve(
         api::router(
             api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
                 .with_deploys(deploys)
-                .with_routes(routes),
+                .with_routes(routes)
+                .with_ordering(ordering.is_some()),
             REQUEST_TIMEOUT,
         ),
         settings,

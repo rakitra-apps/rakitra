@@ -27,7 +27,6 @@ pub const MAX_ATTEMPT_FAILURES: u32 = 1_000_000;
 
 /// What failed orders left for a domain.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct CertificateAttempt {
     /// How many orders failed in a row.
     pub failures: u32,
@@ -39,7 +38,6 @@ pub struct CertificateAttempt {
 
 /// What a domain shows of its certificate and of the orders that failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub struct DomainCertificate {
     /// The domain.
     pub domain_id: DomainId,
