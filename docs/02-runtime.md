@@ -119,6 +119,16 @@ Cara mengukurnya:
   - HTTPS: sama, ditambah 4 sertifikat berbeda per pengunjung, sehingga cache 128 sertifikat penuh.
   - HTTP/2: satu koneksi per pengunjung dengan 2 request bersamaan, jadi 64 request bersamaan seluruhnya.
 - Target 15 MB untuk proxy berlaku untuk beban itu, bukan untuk semua yang diterimanya. Setiap request HTTP/2 yang sedang dilayani memegang satu koneksi ke app (sekitar 23 KiB). Pada pengukuran 2026-12-19, 96 request bersamaan masih di bawah 15 MB, 128 memakai sampai 15,9 MB, dan 192 sampai 18,6 MB. Batas 1.024 request bersamaan ([03-proxy](03-proxy.md#http2-53c)) membatasi jumlahnya, tetapi tidak menjaga RAM di bawah 15 MB.
+- Beban serangan yang terukur 2026-12-20, dengan pengunjung yang meminta jawaban 1 MiB lalu tidak membaca apa pun. Pada dua baris pertama, "Sebelum" adalah tanpa batas 2 MiB untuk jawaban yang menunggu. Pada dua baris terakhir, batas itu sudah ada, tetapi kelebihan request masih dijawab dengan halaman 503, bukan tanpa isi; tanpa kedua batas, beban itu tidak diukur:
+
+  | Beban HTTP/2 | Sebelum | Sesudah |
+  |---|---|---|
+  | 256 request di 4 koneksi | 39 MiB | 18 MiB |
+  | 1.024 request di 16 koneksi | 133 MiB | 48 MiB |
+  | 25.600 request di 256 koneksi (jatah satu alamat IP) | 132 MiB | 82 MiB |
+  | 100.000 request di 1.000 koneksi (hampir batas seluruh proxy) | 393 MiB | 195 MiB |
+
+  Sisanya adalah buffer TLS, catatan HTTP/2 per koneksi, dan koneksi ke app. Semuanya dibatasi jumlah koneksi (1.024) dan request (1.024), bukan oleh anggaran 15 MB. Lewat HTTP/1.1, 1.000 koneksi TLS seperti itu memakai sekitar 46 MiB.
 - Untuk `rakitra bridge`, beban berupa 512 potongan 64 KiB (32 MiB) yang dikirim lewat stdin, di-echo oleh socket palsu, dan harus kembali utuh lewat stdout. Karena path socket-nya tetap, bridge dijalankan di user dan mount namespace (`unshare --user --map-root-user --mount`) dengan tmpfs di `/run`, sehingga pengukuran tidak butuh root dan tidak menyentuh `/run` milik host. Runner yang menolak user namespace membuat pengukuran gagal, bukan dilewati.
 - Log proses yang diukur tidak dibaca lagi setelah proses siap, sehingga pipe stderr-nya tertutup. Binary harus tetap melayani walau log-nya tidak bisa ditulis lagi, dan setiap pengukuran ikut membuktikannya.
 - Alatnya `rakitra-budget` di `tools/budget/`, dijalankan dengan `just budget`.

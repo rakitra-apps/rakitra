@@ -81,7 +81,7 @@ impl fmt::Display for Failure {
 
 /// How far a request body has gone to the app.
 #[derive(Debug, Default)]
-struct Upload {
+pub(crate) struct Upload {
     /// Every byte of it was sent.
     ended: AtomicBool,
     /// Why it stopped before that, if it did.
@@ -153,7 +153,11 @@ pub(crate) struct Outgoing {
 impl Outgoing {
     /// In a box of its own: hyper sets aside room for 32 requests, each
     /// with its body, for every connection.
-    fn new(body: Incoming, limits: Limits, working: Working) -> (Box<Self>, Arc<Upload>) {
+    pub(crate) fn new(
+        body: Incoming,
+        limits: Limits,
+        working: Working,
+    ) -> (Box<Self>, Arc<Upload>) {
         let upload = Arc::new(Upload::default());
         // An empty body (GET) may never be polled.
         if body.is_end_stream() {
@@ -204,6 +208,14 @@ impl Outgoing {
             }
             Some(Err(error)) => {
                 debug!(%error, "reading a request body failed");
+                self.working.broke_off();
+                Some(Err(Cut::BrokenOff))
+            }
+            // hyper also ends the body of a stream the visitor reset with
+            // "no error". It is not whole, and must not seem so to the app.
+            None if self.working.is_stream() && !self.body.is_end_stream() => {
+                debug!("a visitor reset a stream before its request body was whole");
+                self.working.broke_off();
                 Some(Err(Cut::BrokenOff))
             }
             None => None,
