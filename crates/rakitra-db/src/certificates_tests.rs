@@ -11,19 +11,19 @@ use crate::{
     NewCertificate, ServerRole, StoredCertificate,
 };
 
-struct Fixture {
+pub(crate) struct Fixture {
     _parent: tempfile::TempDir,
-    db: Database,
-    app: AppId,
-    domain: Domain,
+    pub(crate) db: Database,
+    pub(crate) app: AppId,
+    pub(crate) domain: Domain,
 }
 
-fn owner() -> Actor {
+pub(crate) fn owner() -> Actor {
     Actor::new("owner", "socket").unwrap()
 }
 
 /// The certificate whose chain and private key name `n`.
-fn certificate(n: u8) -> NewCertificate {
+pub(crate) fn certificate(n: u8) -> NewCertificate {
     NewCertificate {
         id: CertificateId::generate(),
         chain: format!("chain {n}"),
@@ -37,7 +37,7 @@ fn key(n: u8) -> MasterKey {
     MasterKey::from_bytes(KeyId::new(u32::from(n)).unwrap(), &[n; 32]).unwrap()
 }
 
-fn ring(ids: &[u8]) -> Keyring {
+pub(crate) fn ring(ids: &[u8]) -> Keyring {
     Keyring::new(ids.iter().copied().map(key)).unwrap()
 }
 
@@ -46,7 +46,7 @@ fn id(n: u32) -> KeyId {
 }
 
 /// An app `web` with the domain `example.com`, which has no certificate.
-async fn fixture() -> Fixture {
+pub(crate) async fn fixture() -> Fixture {
     let parent = tempfile::tempdir().unwrap();
     let db = Database::open(&parent.path().join("data")).unwrap();
     let actor = owner();
@@ -83,7 +83,7 @@ async fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    async fn domain(&self, host: &str) -> Domain {
+    pub(crate) async fn domain(&self, host: &str) -> Domain {
         self.db
             .add_domain(&owner(), self.app, &host.parse().unwrap())
             .await
@@ -91,7 +91,7 @@ impl Fixture {
     }
 
     /// Stores `new` for `domain`, sealed with key 1.
-    async fn set(&self, domain: &Domain, new: &NewCertificate) {
+    pub(crate) async fn set(&self, domain: &Domain, new: &NewCertificate) {
         self.db
             .set_certificate(&owner(), &ring(&[1]), domain.id, new)
             .await
@@ -108,19 +108,19 @@ async fn certified() -> (Fixture, StoredCertificate) {
     (f, stored)
 }
 
-fn stored(domain: &Domain, new: &NewCertificate) -> StoredCertificate {
+pub(crate) fn stored(domain: &Domain, new: &NewCertificate) -> StoredCertificate {
     StoredCertificate {
         host: domain.host.clone(),
         id: new.id,
     }
 }
 
-async fn events(db: &Database) -> Vec<AuditEvent> {
+pub(crate) async fn events(db: &Database) -> Vec<AuditEvent> {
     db.audit_events(0, 1000).await.unwrap()
 }
 
 /// Runs `sql` on the writer as it is, constraints on.
-async fn raw(db: &Database, sql: String) -> Result<(), DbError> {
+pub(crate) async fn raw(db: &Database, sql: String) -> Result<(), DbError> {
     db.write(move |conn| {
         conn.execute_batch(&sql)?;
         Ok(())
@@ -130,7 +130,7 @@ async fn raw(db: &Database, sql: String) -> Result<(), DbError> {
 
 /// Runs `sql` with the CHECKs and foreign keys off, as a row changed
 /// outside Rakitra would be.
-async fn tamper(db: &Database, sql: &str) {
+pub(crate) async fn tamper(db: &Database, sql: &str) {
     raw(
         db,
         format!(

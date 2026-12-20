@@ -20,6 +20,7 @@
 // Crypto code never relies on wrapping or overflow (coding-standards).
 #![deny(clippy::arithmetic_side_effects)]
 
+mod acme;
 mod certificate;
 mod env;
 mod error;
@@ -29,6 +30,7 @@ mod keyring;
 mod totp;
 mod webhook;
 
+pub use acme::{MAX_ACME_ACCOUNT_LEN, MAX_SEALED_ACME_ACCOUNT_LEN, MIN_SEALED_ACME_ACCOUNT_LEN};
 pub use certificate::{
     MAX_CERTIFICATE_KEY_LEN, MAX_SEALED_CERTIFICATE_KEY_LEN, MIN_SEALED_CERTIFICATE_KEY_LEN,
 };
