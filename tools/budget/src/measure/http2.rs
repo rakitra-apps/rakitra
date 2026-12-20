@@ -5,9 +5,10 @@ use std::sync::Arc;
 
 use super::{APP_BODY, APP_HOST, Fault, Tally, Visitors};
 
-/// Requests a visitor has open at once on its connection. All visitors
-/// together stay under the 256 requests the proxy serves one address.
-pub(super) const STREAMS: u32 = 6;
+/// Requests a visitor has open at once on its connection: 64 for all
+/// visitors together. The budget holds for that many (docs/02-runtime.md),
+/// not for all the proxy accepts.
+pub(super) const STREAMS: u32 = 2;
 
 /// How many times a visitor opens that many requests.
 pub(super) const ROUNDS: u32 = 12;
@@ -320,20 +321,20 @@ mod tests {
         short[1] = data(APP_BODY - 1, 0);
         assert_eq!(
             detail(read_round(&mut told(&short, 0))),
-            "6 answers over HTTP/2 with 98303 bytes in all"
+            "2 answers over HTTP/2 with 32767 bytes in all"
         );
 
         let empty: Vec<_> = (0..STREAMS).map(|_| head(END_STREAM)).collect();
         assert_eq!(
             detail(read_round(&mut told(&empty, 0))),
-            "6 answers over HTTP/2 with 0 bytes in all"
+            "2 answers over HTTP/2 with 0 bytes in all"
         );
 
         let mut headless = round();
         headless.remove(0);
         assert_eq!(
             detail(read_round(&mut told(&headless, 0))),
-            "5 answers over HTTP/2 with 98304 bytes in all"
+            "1 answers over HTTP/2 with 32768 bytes in all"
         );
     }
 
