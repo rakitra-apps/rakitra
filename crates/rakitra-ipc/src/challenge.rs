@@ -375,6 +375,7 @@ mod tests {
         assert!(printed.contains("KeyPem(redacted)"), "{printed}");
         let printed = format!("{:?}", http("example.com", "tok"));
         assert!(printed.contains("AcmeToken(\"tok\")"), "{printed}");
+        assert!(printed.contains("KeyAuthorization(9 bytes)"), "{printed}");
         assert!(!printed.contains("thumb"), "{printed}");
         let error = serde_json::from_str::<KeyAuthorization>(r#""sec ret""#).unwrap_err();
         assert!(!error.to_string().contains("sec"), "{error}");
