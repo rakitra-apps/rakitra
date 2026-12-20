@@ -496,7 +496,7 @@ async fn another_apps_domains_are_not_shown() {
             .await
             .unwrap();
 
-    assert!(shown.is_empty());
+    assert_eq!(shown, Vec::new());
 }
 
 #[tokio::test]

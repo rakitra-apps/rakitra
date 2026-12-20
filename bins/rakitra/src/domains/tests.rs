@@ -15,13 +15,21 @@ fn listings() -> String {
     )
 }
 
+const NO_CERTIFICATE: &str = r#"{"state":"none","failures":0}"#;
+
 fn domain(id: &str, host: &str) -> String {
-    format!(r#"{{"id":"{id}","app_id":"{APP}","host":"{host}","created_at_unix_ms":{AT}}}"#)
+    with_certificate(id, host, NO_CERTIFICATE)
+}
+
+fn with_certificate(id: &str, host: &str, certificate: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","app_id":"{APP}","host":"{host}","created_at_unix_ms":{AT},"certificate":{certificate}}}"#
+    )
 }
 
 fn redirect(id: &str, host: &str, target: &str) -> String {
     format!(
-        r#"{{"id":"{id}","app_id":"{APP}","host":"{host}","redirect_to":"{target}","created_at_unix_ms":{AT}}}"#
+        r#"{{"id":"{id}","app_id":"{APP}","host":"{host}","redirect_to":"{target}","created_at_unix_ms":{AT},"certificate":{NO_CERTIFICATE}}}"#
     )
 }
 
@@ -58,9 +66,9 @@ fn domain_list_prints_a_table() {
     assert_eq!(
         outcome.stdout,
         format!(
-            "HOST              ID                                    ADDED (UTC)       REDIRECTS TO\n\
-             shop.example.com  {SHOP}  2026-12-17 10:46\n\
-             *.example.com     {WILD}  2026-12-17 10:46\n"
+            "HOST              ID                                    ADDED (UTC)       CERTIFICATE  REDIRECTS TO\n\
+             shop.example.com  {SHOP}  2026-12-17 10:46  none\n\
+             *.example.com     {WILD}  2026-12-17 10:46  none\n"
         )
     );
     assert_eq!(
@@ -92,10 +100,74 @@ fn domain_list_shows_where_a_domain_redirects() {
     assert_eq!(
         outcome.stdout,
         format!(
-            "HOST             ID                                    ADDED (UTC)       REDIRECTS TO\n\
-             example.com      {SHOP}  2026-12-17 10:46\n\
-             www.example.com  {WILD}  2026-12-17 10:46  example.com\u{fffd}\n"
+            "HOST             ID                                    ADDED (UTC)       CERTIFICATE  REDIRECTS TO\n\
+             example.com      {SHOP}  2026-12-17 10:46  none\n\
+             www.example.com  {WILD}  2026-12-17 10:46  none         example.com\u{fffd}\n"
         )
+    );
+    script.seen();
+}
+
+#[test]
+fn domain_list_says_where_each_certificate_stands() {
+    let certificate = |state: &str, extra: &str| format!(r#"{{"state":"{state}"{extra}}}"#);
+    let ends = r#","not_after_unix_ms":1797504390000,"failures":0"#;
+    let rows = [
+        ("a.example.com", certificate("valid", ends)),
+        ("b.example.com", certificate("expiring", ends)),
+        ("c.example.com", certificate("expired", ends)),
+        (
+            "d.example.com",
+            certificate("needs_dns01", r#","failures":0"#),
+        ),
+        ("e.example.com", certificate("disabled", r#","failures":0"#)),
+        ("f.example.com", certificate("revoked", r#","failures":0"#)),
+        (
+            "g.example.com",
+            certificate(
+                "none",
+                r#","failures":3,"next_attempt_unix_ms":1797504390000,"last_error":"no\u001b""#,
+            ),
+        ),
+    ];
+    let body = rows
+        .iter()
+        .enumerate()
+        .map(|(n, (host, certificate))| with_certificate(&format!("{n:0>36}"), host, certificate))
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        ("200 OK", &format!(r#"{{"domains":[{body}]}}"#)),
+    ]);
+
+    let outcome = rakitra(&["domain", "list", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let cells: Vec<String> = outcome
+        .stdout
+        .lines()
+        .skip(1)
+        .map(|line| {
+            line.split("  ")
+                .skip(3)
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim()
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            "valid until 2026-12-17 10:46",
+            "expiring 2026-12-17 10:46",
+            "expired 2026-12-17 10:46",
+            "needs DNS-01",
+            "disabled",
+            "unknown",
+            "none, 3 failed, next try 2026-12-17 10:46",
+        ]
     );
     script.seen();
 }
