@@ -13,9 +13,18 @@ use tokio::sync::watch;
 
 use crate::conn::{Limits, connection};
 use crate::forward::Forwarder;
+use crate::site::Lookup;
 pub use crate::strict::Received;
 use crate::strict::read;
 use crate::table::Routes;
+
+/// The place in a release that the target after a route's prefix names, as
+/// the proxy would open it, or `None` when it names none (the fuzz target
+/// `proxy_site_path`).
+#[must_use]
+pub fn site_place(rest: &str) -> Option<String> {
+    Lookup::read(rest).map(|lookup| lookup.target())
+}
 
 /// How long the fuzzer waits for a visitor who has nothing left to send.
 const QUIET: Duration = Duration::from_millis(5);
@@ -147,6 +156,13 @@ mod tests {
     const NEXT: &str = "GET /next HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n";
     const GOT_NEXT: &str = "GET /next ";
     const CHUNKED: &str = "Transfer-Encoding: chunked";
+
+    #[test]
+    fn a_site_place_is_the_file_asked_for() {
+        assert_eq!(site_place("/a/b.css?x=1").as_deref(), Some("a/b.css"));
+        assert_eq!(site_place("/a/").as_deref(), Some("a/index.html"));
+        assert_eq!(site_place("/../x"), None);
+    }
 
     /// The statuses in an answer.
     fn statuses(answer: &[u8]) -> Vec<String> {
