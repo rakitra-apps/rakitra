@@ -119,7 +119,7 @@ Cara mengukurnya:
   - HTTPS: sama, ditambah 4 sertifikat berbeda per pengunjung, sehingga cache 128 sertifikat penuh.
   - HTTP/2: satu koneksi per pengunjung dengan 2 request bersamaan, jadi 64 request bersamaan seluruhnya.
 - Target 15 MB untuk proxy berlaku untuk beban itu, bukan untuk semua yang diterimanya. Setiap request HTTP/2 yang sedang dilayani memegang satu koneksi ke app (sekitar 23 KiB). Pada pengukuran 2026-12-19, 96 request bersamaan masih di bawah 15 MB, 128 memakai sampai 15,9 MB, dan 192 sampai 18,6 MB. Batas 1.024 request bersamaan ([03-proxy](03-proxy.md#http2-53c)) membatasi jumlahnya, tetapi tidak menjaga RAM di bawah 15 MB.
-- Beban serangan yang terukur 2026-12-20, dengan pengunjung yang meminta jawaban 1 MiB lalu tidak membaca apa pun. "Sebelum" adalah sebelum jawaban yang menunggu dibatasi 2 MiB dan kelebihan request dijawab tanpa isi:
+- Beban serangan yang terukur 2026-12-20, dengan pengunjung yang meminta jawaban 1 MiB lalu tidak membaca apa pun. Pada dua baris pertama, "Sebelum" adalah tanpa batas 2 MiB untuk jawaban yang menunggu. Pada dua baris terakhir, batas itu sudah ada, tetapi kelebihan request masih dijawab dengan halaman 503, bukan tanpa isi; tanpa kedua batas, beban itu tidak diukur:
 
   | Beban HTTP/2 | Sebelum | Sesudah |
   |---|---|---|
