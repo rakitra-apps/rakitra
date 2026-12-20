@@ -286,8 +286,8 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
 /// is newer than the active key (a rolled-back key directory), or when the
 /// active key, held under its id, opens none of up to three env vars sealed
 /// with it, or (with no env var on it to prove it right) none of up to
-/// three TOTP secrets, Git tokens or webhook secrets (a wrong key file
-/// restored, say): such values could never be opened, and new ones would
+/// three TOTP secrets, Git tokens, webhook secrets or private keys of
+/// certificates (a wrong key file restored, say): such values could never be opened, and new ones would
 /// be sealed with that key. Better found at start than at deploy time. The
 /// rest only warns, counting the users left without a recovery code: a
 /// missing older key that seals none of the env vars, an older key that
@@ -296,13 +296,13 @@ pub(crate) fn load(key_dir: &KeyDir, owner: u32) -> anyhow::Result<Keyring> {
 /// values changed outside Rakitra, those can be set again only while
 /// rakitrad runs, a user whose TOTP secret does not open signs in with a
 /// recovery code, or has root reset it (step 2.4), an app whose token
-/// does not open deploys from Git again once it is set again, and a
-/// webhook whose secret does not open takes deliveries again once it is
-/// created again.
+/// does not open deploys from Git again once it is set again, a webhook
+/// whose secret does not open takes deliveries again once it is created
+/// again, and a domain whose certificate's private key does not open needs
+/// a new certificate.
 ///
-/// Returns whether any env var, TOTP secret, Git token or webhook secret is
-/// sealed with a key other than the active one, so rotation has work to
-/// do.
+/// Returns whether any of these is sealed with a key other than the active
+/// one, so rotation has work to do.
 ///
 /// # Errors
 ///
@@ -313,54 +313,17 @@ pub(crate) async fn check_in_use(
     keyring: &Keyring,
     dir: &Path,
 ) -> anyhow::Result<bool> {
-    let env = database
-        .env_key_counts()
-        .await
-        .context("counting env vars per key")?;
-    let totp = database
-        .totp_key_counts()
-        .await
-        .context("counting TOTP secrets per key")?;
-    let git = database
-        .git_token_key_counts()
-        .await
-        .context("counting Git tokens per key")?;
-    let hooks = database
-        .git_webhook_key_counts()
-        .await
-        .context("counting webhook secrets per key")?;
+    let kinds = key_counts(database).await?;
     let active = keyring.active();
-    let env_on_active = env.iter().any(|(id, _)| *id == active);
-    let kinds = [
-        (ENV_VARS, env),
-        (TOTP_SECRETS, totp),
-        (GIT_TOKENS, git),
-        (WEBHOOK_SECRETS, hooks),
-    ];
+    let env_on_active = kinds
+        .iter()
+        .filter(|(what, _)| *what == ENV_VARS)
+        .any(|(_, counts)| counts.iter().any(|(id, _)| *id == active));
     let missing = check_missing(database, keyring, dir, &kinds).await?;
-    let env_wrong = database
-        .env_keys_that_fail(keyring)
-        .await
-        .context("opening up to three env vars per key")?;
-    let totp_wrong = database
-        .totp_keys_that_fail(keyring)
-        .await
-        .context("opening up to three TOTP secrets per key")?;
-    let git_wrong = database
-        .git_token_keys_that_fail(keyring)
-        .await
-        .context("opening up to three Git tokens per key")?;
-    let hooks_wrong = database
-        .git_webhook_keys_that_fail(keyring)
-        .await
-        .context("opening up to three webhook secrets per key")?;
     // Missing keys were reported above; these are keys held but wrong.
-    let wrong = env_wrong
+    let wrong = wrong_keys(database, keyring)
+        .await?
         .into_iter()
-        .map(|id| (ENV_VARS, id))
-        .chain(totp_wrong.into_iter().map(|id| (TOTP_SECRETS, id)))
-        .chain(git_wrong.into_iter().map(|id| (GIT_TOKENS, id)))
-        .chain(hooks_wrong.into_iter().map(|id| (WEBHOOK_SECRETS, id)))
         .filter(|(_, id)| !missing.contains(id));
     for (what, id) in wrong {
         // A wrong active key would seal new values no one could open
@@ -396,6 +359,79 @@ pub(crate) async fn check_in_use(
         .any(|(_, counts)| counts.iter().any(|(id, _)| *id != active)))
 }
 
+/// How many secrets of one kind each key seals.
+type KindCounts = (&'static str, Vec<(KeyId, u64)>);
+
+/// How many secrets of each kind each key seals.
+async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 5]> {
+    let env = database
+        .env_key_counts()
+        .await
+        .context("counting env vars per key")?;
+    let totp = database
+        .totp_key_counts()
+        .await
+        .context("counting TOTP secrets per key")?;
+    let git = database
+        .git_token_key_counts()
+        .await
+        .context("counting Git tokens per key")?;
+    let hooks = database
+        .git_webhook_key_counts()
+        .await
+        .context("counting webhook secrets per key")?;
+    let certificates = database
+        .certificate_key_counts()
+        .await
+        .context("counting certificate keys per key")?;
+    Ok([
+        (ENV_VARS, env),
+        (TOTP_SECRETS, totp),
+        (GIT_TOKENS, git),
+        (WEBHOOK_SECRETS, hooks),
+        (CERTIFICATE_KEYS, certificates),
+    ])
+}
+
+/// The keys that open none of up to three secrets of a kind sealed with
+/// them, per kind.
+async fn wrong_keys(
+    database: &Database,
+    keyring: &Keyring,
+) -> anyhow::Result<Vec<(&'static str, KeyId)>> {
+    let env = database
+        .env_keys_that_fail(keyring)
+        .await
+        .context("opening up to three env vars per key")?;
+    let totp = database
+        .totp_keys_that_fail(keyring)
+        .await
+        .context("opening up to three TOTP secrets per key")?;
+    let git = database
+        .git_token_keys_that_fail(keyring)
+        .await
+        .context("opening up to three Git tokens per key")?;
+    let hooks = database
+        .git_webhook_keys_that_fail(keyring)
+        .await
+        .context("opening up to three webhook secrets per key")?;
+    let certificates = database
+        .certificate_keys_that_fail(keyring)
+        .await
+        .context("opening up to three certificate keys per key")?;
+    let kinds = [
+        (ENV_VARS, env),
+        (TOTP_SECRETS, totp),
+        (GIT_TOKENS, git),
+        (WEBHOOK_SECRETS, hooks),
+        (CERTIFICATE_KEYS, certificates),
+    ];
+    Ok(kinds
+        .into_iter()
+        .flat_map(|(what, ids)| ids.into_iter().map(move |id| (what, id)))
+        .collect())
+}
+
 /// What a missing key seals: how many of each kind.
 type Sealed = Vec<(&'static str, u64)>;
 
@@ -406,7 +442,7 @@ async fn check_missing(
     database: &Database,
     keyring: &Keyring,
     dir: &Path,
-    kinds: &[(&'static str, Vec<(KeyId, u64)>)],
+    kinds: &[KindCounts],
 ) -> anyhow::Result<BTreeSet<KeyId>> {
     // Each missing key once, with what it seals of each kind. One that
     // seals an env var stops the start: that value is gone for good. So
@@ -417,7 +453,8 @@ async fn check_missing(
     // root resets their TOTP through the emergency path (step 2.4). Git
     // tokens and webhook secrets are like TOTP secrets: apps deploy again
     // once their token is set again, and webhooks take deliveries again
-    // once they are created again.
+    // once they are created again. A new certificate is issued for a domain
+    // whose private key is gone.
     let active = keyring.active();
     let mut missing: BTreeMap<KeyId, (bool, Sealed)> = BTreeMap::new();
     for (what, counts) in kinds {
@@ -461,6 +498,12 @@ async fn check_missing(
                     count,
                     "Git tokens are sealed with a key that is not loaded; their apps cannot deploy from Git until their tokens are set again"
                 );
+            } else if *what == CERTIFICATE_KEYS {
+                warn!(
+                    key = %id,
+                    count,
+                    "certificate keys are sealed with a key that is not loaded; rakitra-proxy keeps the certificates it already has, but these domains need new ones"
+                );
             } else {
                 warn!(
                     key = %id,
@@ -503,6 +546,9 @@ pub(crate) const GIT_TOKENS: &str = "Git tokens";
 
 /// The secrets of Git webhooks, in messages.
 pub(crate) const WEBHOOK_SECRETS: &str = "webhook secrets";
+
+/// The private keys of certificates, in messages.
+pub(crate) const CERTIFICATE_KEYS: &str = "certificate keys";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.
@@ -1244,6 +1290,83 @@ pub(crate) mod tests {
         database.close().await.unwrap();
 
         assert!(!warned.unwrap(), "everything is on the active key");
+    }
+
+    /// Gives app `app` a domain with a certificate whose private key is
+    /// sealed with `ring`'s active key.
+    async fn add_certificate(database: &Database, ring: &Keyring, app: rakitra_core::AppId) {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let domain = database
+            .add_domain(&actor, app, &"example.com".parse().unwrap())
+            .await
+            .unwrap();
+        let new = rakitra_db::NewCertificate {
+            id: rakitra_core::CertificateId::generate(),
+            chain: "chain".to_owned(),
+            key: "key".to_owned().into(),
+            not_before_unix_ms: 1,
+            not_after_unix_ms: 2,
+        };
+        database
+            .set_certificate(&actor, ring, domain.id, &new)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn certificate_keys_are_checked_as_webhook_secrets_are() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, app) = database_with_app(parent.path()).await;
+        add_certificate(&database, &keyring(&[2]), app).await;
+        let log = rakitra_testkit::log::capture();
+
+        let missing = check_in_use(&database, &keyring(&[3]), &dir).await;
+        let current = check_in_use(&database, &keyring(&[1, 2]), &dir).await;
+        let newer = check_in_use(&database, &keyring(&[1]), &dir)
+            .await
+            .unwrap_err();
+        let wrong_ring = Keyring::new([wrong_two()]).unwrap();
+        let wrong_active = check_in_use(&database, &wrong_ring, &dir)
+            .await
+            .unwrap_err();
+        // An env var on key 2 proves it right, so the rest only warns.
+        add_env_var(&database, &wrong_ring, app).await;
+        let proven = check_in_use(&database, &wrong_ring, &dir).await;
+        database.close().await.unwrap();
+
+        assert!(missing.unwrap());
+        assert!(!current.unwrap());
+        assert!(
+            newer
+                .to_string()
+                .starts_with("secrets are sealed with key 2 (1 certificate keys), not in "),
+            "{newer}"
+        );
+        assert!(
+            wrong_active
+                .to_string()
+                .contains("opens none of the certificate keys"),
+            "{wrong_active}"
+        );
+        assert!(!proven.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("certificate keys are sealed with a key that is not loaded; rakitra-proxy keeps the certificates it already has, but these domains need new ones key=2 count=1"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("webhook secrets are sealed with a key that is not loaded"),
+            "{text}"
+        );
+        assert!(
+            text.contains("set those secrets again key=2 what=\"certificate keys\" stranded=0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("secrets sealed with this key key=2 what=\"certificate keys\" count=1"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

@@ -16,6 +16,7 @@ rusqlite.workspace = true
 secrecy.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
+zeroize.workspace = true
 
 [features]
 # Failpoints on the I/O and SQLite error paths, for the tests in
