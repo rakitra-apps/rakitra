@@ -438,3 +438,76 @@ async fn storing_a_certificate_ends_the_failed_orders_of_its_domain() {
     assert!(f.db.certificate_attempt(domain).await.unwrap().is_none());
     assert!(f.db.certificate_attempt(other).await.unwrap().is_some());
 }
+
+// --- What a domain shows of its certificate ----------------------------------
+
+#[tokio::test]
+async fn an_apps_domains_show_their_certificate_and_failed_orders() {
+    let f = fixture().await;
+    let served = f.domain("served.example.com").await;
+    let failing = f.domain("failing.example.com").await;
+    let bare = f.domain("bare.example.com").await;
+    f.set(&served, &ending(NOW + 60 * DAY)).await;
+    f.db.record_certificate_failure(failing.id, 3, NOW + DAY, "the CA said no")
+        .await
+        .unwrap();
+
+    let shown = f.db.app_certificates(served.app_id).await.unwrap();
+
+    let by = |domain: &crate::Domain| {
+        shown
+            .iter()
+            .find(|shown| shown.domain_id == domain.id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(shown.len(), 4); // the fixture's own domain too
+    assert_eq!(by(&served).not_after_unix_ms, Some(NOW + 60 * DAY));
+    assert_eq!(by(&served).attempt, None);
+    assert_eq!(by(&failing).not_after_unix_ms, None);
+    let attempt = by(&failing).attempt.unwrap();
+    assert_eq!(attempt.failures, 3);
+    assert_eq!(attempt.next_attempt_unix_ms, NOW + DAY);
+    assert_eq!(attempt.last_error, "the CA said no");
+    assert_eq!(by(&bare).not_after_unix_ms, None);
+    assert_eq!(by(&bare).attempt, None);
+}
+
+#[tokio::test]
+async fn a_domain_shows_its_own_certificate_and_none_for_an_unknown_one() {
+    let f = fixture().await;
+    f.set(&f.domain, &ending(NOW + 5 * DAY)).await;
+
+    let shown = f.db.domain_certificate(f.domain.id).await.unwrap().unwrap();
+    let unknown = f.db.domain_certificate(DomainId::generate()).await.unwrap();
+
+    assert_eq!(shown.domain_id, f.domain.id);
+    assert_eq!(shown.not_after_unix_ms, Some(NOW + 5 * DAY));
+    assert!(unknown.is_none());
+}
+
+#[tokio::test]
+async fn another_apps_domains_are_not_shown() {
+    let f = fixture().await;
+    f.set(&f.domain, &ending(NOW + 5 * DAY)).await;
+
+    let shown =
+        f.db.app_certificates(rakitra_core::AppId::generate())
+            .await
+            .unwrap();
+
+    assert_eq!(shown, Vec::new());
+}
+
+#[tokio::test]
+async fn a_damaged_failure_count_is_reported_when_shown() {
+    let f = fixture().await;
+    f.db.record_certificate_failure(f.domain.id, 1, NOW, "x")
+        .await
+        .unwrap();
+    tamper(&f.db, "UPDATE certificate_attempts SET failures = -1").await;
+
+    let shown = f.db.domain_certificate(f.domain.id).await;
+
+    assert!(matches!(shown, Err(DbError::Corrupt { .. })));
+}

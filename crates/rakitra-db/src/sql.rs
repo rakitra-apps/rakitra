@@ -237,6 +237,20 @@ pub(crate) const ACME_CANDIDATES: &str = "SELECT d.id, d.host, c.not_after \
        AND (a.next_attempt IS NULL OR a.next_attempt <= ?2) \
      ORDER BY c.not_after IS NOT NULL, c.not_after, d.host LIMIT ?3";
 
+// What each domain of the app ?1 shows of its certificate and failed orders.
+pub(crate) const APP_CERTIFICATES: &str = "SELECT d.id, c.not_after, a.failures, a.next_attempt, a.last_error \
+     FROM domains d \
+     LEFT JOIN certificates c ON c.domain_id = d.id \
+     LEFT JOIN certificate_attempts a ON a.domain_id = d.id \
+     WHERE d.app_id = ?1 ORDER BY d.host, d.wildcard";
+
+// The same for the domain ?1.
+pub(crate) const DOMAIN_CERTIFICATE: &str = "SELECT d.id, c.not_after, a.failures, a.next_attempt, a.last_error \
+     FROM domains d \
+     LEFT JOIN certificates c ON c.domain_id = d.id \
+     LEFT JOIN certificate_attempts a ON a.domain_id = d.id \
+     WHERE d.id = ?1";
+
 pub(crate) const DELETE_DOMAIN: &str = "DELETE FROM domains WHERE id = ?1";
 
 pub(crate) const DOMAIN_COUNT: &str = "SELECT COUNT(*) FROM domains";
@@ -902,6 +916,8 @@ pub(crate) const READS: &[&str] = &[
     ACME_ACCOUNT,
     CERTIFICATE_ATTEMPT,
     ACME_CANDIDATES,
+    APP_CERTIFICATES,
+    DOMAIN_CERTIFICATE,
     COUNT_ACME_ORDERS,
     ENV_VARS,
     ENV_VALUE,

@@ -11,7 +11,10 @@
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use rakitra_api::{APP_DOMAINS_PATH, DOMAIN_PATH, DomainInfo, Domains, NewDomainRequest};
+use rakitra_api::{
+    APP_DOMAINS_PATH, CertificateInfo, CertificateState, DOMAIN_PATH, DomainInfo, Domains,
+    NewDomainRequest,
+};
 use rakitra_core::{AppName, DomainHost, Hostname};
 
 use crate::call::{self, parse, path};
@@ -136,12 +139,14 @@ pub(crate) fn domain(
                 client.get_raw(&path(APP_DOMAINS_PATH, &found.id)?).await
             })?;
             run.list(&raw, |domains: Domains| {
-                let mut table = Table::new(&["HOST", "ID", "ADDED (UTC)", "REDIRECTS TO"]);
+                let mut table =
+                    Table::new(&["HOST", "ID", "ADDED (UTC)", "CERTIFICATE", "REDIRECTS TO"]);
                 for domain in domains.domains {
                     table.row([
                         domain.host,
                         domain.id,
                         utc(domain.created_at_unix_ms),
+                        certificate_cell(&domain.certificate),
                         domain.redirect_to.unwrap_or_default(),
                     ]);
                 }
@@ -149,6 +154,28 @@ pub(crate) fn domain(
             })
         }
     }
+}
+
+/// Where a certificate stands, in a few words: what the server calls its
+/// state, the end when there is one, and how the last orders went.
+fn certificate_cell(certificate: &CertificateInfo) -> String {
+    let ends = certificate.not_after_unix_ms.map_or_else(String::new, utc);
+    let mut cell = match certificate.state {
+        CertificateState::None => "none".to_owned(),
+        CertificateState::Valid => format!("valid until {ends}"),
+        CertificateState::Expiring => format!("expiring {ends}"),
+        CertificateState::Expired => format!("expired {ends}"),
+        CertificateState::NeedsDns01 => "needs DNS-01".to_owned(),
+        CertificateState::Disabled => "disabled".to_owned(),
+        _ => "unknown".to_owned(),
+    };
+    if let (true, Some(next)) = (certificate.failures > 0, certificate.next_attempt_unix_ms) {
+        cell.push_str(", ");
+        cell.push_str(&certificate.failures.to_string());
+        cell.push_str(" failed, next try ");
+        cell.push_str(&utc(next));
+    }
+    cell
 }
 
 #[cfg(test)]

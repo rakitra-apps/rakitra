@@ -92,8 +92,8 @@ mod workload;
 
 pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
 pub use acme::{
-    AcmeCandidate, CertificateAttempt, MAX_ACME_DIRECTORY_LEN, MAX_ATTEMPT_ERROR_LEN,
-    MAX_ATTEMPT_FAILURES,
+    AcmeCandidate, CertificateAttempt, DomainCertificate, MAX_ACME_DIRECTORY_LEN,
+    MAX_ATTEMPT_ERROR_LEN, MAX_ATTEMPT_FAILURES,
 };
 pub use certificates::{
     MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,

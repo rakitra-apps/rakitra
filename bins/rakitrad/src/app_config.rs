@@ -15,7 +15,7 @@ use rakitra_core::{
     AppId, DomainHost, DomainId, EnvVarName, GitBranch, GitToken, GitUrl, GitUsername, Hostname,
 };
 use rakitra_crypto::{Keyring, MAX_ENV_VALUE_LEN};
-use rakitra_db::{Database, DbError, Domain, EnvVar, GitSource};
+use rakitra_db::{Database, DbError, Domain, DomainCertificate, EnvVar, GitSource};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::access::{Authorized, ops};
@@ -125,8 +125,19 @@ pub async fn domains(
     database: &Database,
     _permit: Authorized<'_, ops::Read>,
     app: AppId,
-) -> Result<Vec<Domain>, ConfigError> {
-    Ok(database.domains(app).await?)
+) -> Result<Vec<(Domain, Option<DomainCertificate>)>, ConfigError> {
+    let domains = database.domains(app).await?;
+    let mut certificates = database.app_certificates(app).await?;
+    Ok(domains
+        .into_iter()
+        .map(|domain| {
+            let at = certificates
+                .iter()
+                .position(|shown| shown.domain_id == domain.id);
+            let certificate = at.map(|at| certificates.swap_remove(at));
+            (domain, certificate)
+        })
+        .collect())
 }
 
 /// The domain `id`.
@@ -139,8 +150,10 @@ pub async fn domain(
     database: &Database,
     _permit: Authorized<'_, ops::Read>,
     id: DomainId,
-) -> Result<Domain, ConfigError> {
-    found(database.domain(id).await?)
+) -> Result<(Domain, Option<DomainCertificate>), ConfigError> {
+    let domain = found(database.domain(id).await?)?;
+    let certificate = database.domain_certificate(id).await?;
+    Ok((domain, certificate))
 }
 
 /// Adds the domain `typed` to the app `app`; with `redirect_to`, one that
