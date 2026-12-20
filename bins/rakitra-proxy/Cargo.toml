@@ -23,6 +23,7 @@ tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signa
 tokio-rustls.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+x509-parser.workspace = true
 zeroize.workspace = true
 
 [features]

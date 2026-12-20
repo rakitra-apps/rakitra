@@ -161,18 +161,18 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.3e**: redirect HTTP→HTTPS dan www↔non-www, security headers default, beserta API dan CLI-nya. (#116, #118)
     - **5.3e-1**: `redirect_to` di API, CLI, database, dan route table. (#116)
     - **5.3e-2**: redirect dan header default di proxy. (#118)
-- [ ] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Langkah ini juga menambah *image siap pakai* dari ADR 0006 (paket test seperti Pebble dipasang sekali dengan akses jaringan), karena di sinilah skenario pertama yang butuh paket tambahan.
+- [x] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Pebble diunduh oleh host dengan hash terpasak dan diunggah lewat SSH, jadi VM tetap tanpa jaringan dan *image siap pakai* dari ADR 0006 tidak jadi dibuat (amandemen ADR 0006).
   - **5.4a**: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun. (#120)
   - **5.4b**: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect. (#121)
   - **5.4c**: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.
     - **5.4c-1** ✅ (#122): penyimpanan: akun ACME yang di-*seal*, migrasi `0016`, dan catatan kegagalan order.
     - **5.4c-2** ✅ (#123): klien `instant-acme` dan alur order (HTTP-01, lalu TLS-ALPN-01), diuji dengan CA palsu di dalam proses test `rakitrad` (klien HTTP palsu, tanpa jaringan dan tanpa tanda tangan JWS; yang diperiksa: jawaban sudah dipublikasikan sebelum CA melihat, urutan dan jumlah validasi). Tanda tangan dan *digest* TLS-ALPN-01 yang sebenarnya baru diuji terhadap Pebble di 5.4e.
     - **5.4c-3** ✅ (#124): flag ACME dan pengiriman tantangan ke proxy (`ChallengeRelay`, kirim ulang tiap 30 detik). Batas binary baru dinaikkan di 5.4d, saat penjadwal ikut terhubung dan ukurannya terukur.
-  - **5.4d**: penjadwal perpanjangan, backoff, status di API dan CLI.
+  - **5.4d** ✅: penjadwal perpanjangan, backoff, status di API dan CLI.
   - **5.4d-1** ✅: log order di database (migrasi `0017`) untuk batas 200 order per 3 jam.
   - **5.4d-2** ✅ (#125): penjadwal di `rakitrad` (kandidat, batas order, backoff, simpan sertifikat, kabari proxy); batas binary `rakitrad` naik ke 12 MiB.
-  - **5.4d-3**: objek `certificate` di API, tampilan `rakitra domain`, dan `rakitra domain renew`.
-  - **5.4e**: image siap pakai Pebble dan skenario `just system`.
+  - **5.4d-3** ✅ (#126, #127): objek `certificate` di API, tampilan `rakitra domain`, dan `rakitra domain renew`.
+  - **5.4e** ✅: skenario `acme` di `just system`: Pebble diunduh di host dengan hash terpin dan dikirim ke VM (tanpa image siap pakai, lihat [amandemen ADR 0006](../adr/0006-system-test-vm.md#amandemen-2026-12-20)). HTTP-01 dan, lewat CA kedua yang port HTTP-01-nya tertutup, TLS-ALPN-01 diuji terhadap Pebble sungguhan. (#128)
 - [ ] **5.5** Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)).

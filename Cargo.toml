@@ -62,6 +62,10 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["aws-lc-rs", "std"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+# The names of a TLS-ALPN-01 challenge certificate in rakitra-proxy (RFC 8737 makes its
+# acmeIdentifier extension critical, which rustls-webpki refuses). Approved by the owner
+# 2026-12-20.
+x509-parser = { version = "0.18.1", default-features = false }
 # Certificates for tests and for rakitra-budget's TLS load (ADR 0018, approved by the owner
 # 2026-12-19), and the TLS-ALPN-01 challenge certificates of rakitrad (ADR 0019).
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

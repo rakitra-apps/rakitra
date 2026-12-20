@@ -18,6 +18,7 @@
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+pub mod acme;
 pub mod app;
 pub mod deploy;
 pub mod exec;
@@ -40,6 +41,7 @@ use clap::builder::PossibleValuesParser;
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use thiserror::Error;
 
+use acme::AcmeError;
 use deploy::DeployError;
 use exec::{Runner, System};
 use guest::{Accel, Boot, Spec, Timeouts, Vm, VmError};
@@ -95,6 +97,9 @@ pub enum Error {
     /// The `deploy` scenario failed.
     #[error(transparent)]
     Deploy(#[from] DeployError),
+    /// The `acme` scenario failed.
+    #[error(transparent)]
+    Acme(#[from] AcmeError),
 }
 
 /// What `smoke` was asked to do.
@@ -388,6 +393,15 @@ pub fn smoke(
         check_kvm(&request.kvm_device)?;
     }
     let name = request.image.name;
+    let assets = if request.image.init == image::Init::Systemd {
+        Some(acme::fetch_assets(
+            runner,
+            tools,
+            &request.work_dir.join("pebble"),
+        )?)
+    } else {
+        None
+    };
     let image = image::fetch(
         runner,
         tools,
@@ -438,6 +452,12 @@ pub fn smoke(
             let _ = writeln!(out, "{name}: {line}");
         }
         let _ = writeln!(out, "{name}: deploy passed");
+        if let Some(assets) = &assets {
+            for line in acme::run(&mut vm, assets)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: acme passed");
+        }
     } else {
         let _ = writeln!(
             out,
@@ -799,6 +819,7 @@ mod tests {
         mut ssh: impl FnMut(&str) -> Option<Output> + 'static,
     ) -> FakeRunner {
         let mut deployed = false;
+        let mut issued = false;
         FakeRunner::new(move |cmd: &Cmd| {
             let program = cmd
                 .program()
@@ -808,7 +829,17 @@ mod tests {
                 .unwrap()
                 .to_owned();
             Ok(match program.as_str() {
-                "sha512sum" => ok(&format!("{}  -\n", image.sha512)),
+                "sha512sum" => {
+                    let name = cmd
+                        .stdin_file()
+                        .and_then(Path::file_name)
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    let pinned = acme::ASSETS.iter().find(|asset| asset.file_name() == name);
+                    ok(&format!(
+                        "{}  -\n",
+                        pinned.map_or(image.sha512, |a| a.sha512)
+                    ))
+                }
                 "ssh-keygen" => {
                     let path = PathBuf::from(cmd.argv().last().unwrap());
                     fs::write(&path, "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n").unwrap();
@@ -830,14 +861,28 @@ mod tests {
                         ok("990\n")
                     } else if line.ends_with("'get' '127.0.0.1:8080' 'other.test'") {
                         ok("404\n")
+                    } else if line.ends_with("'domain' 'list' 'web'") {
+                        ok(if issued {
+                            "web.test  valid until 2027-03-20 12:00 UTC\nalpn.test  valid until 2027-03-20 12:00 UTC\n"
+                        } else {
+                            "web.test  none\n"
+                        })
+                    } else if line.ends_with("'domain' 'renew' 'web' 'web.test'") {
+                        failed(
+                            1,
+                            "rakitra: the certificate is valid for more than 30 days; it is renewed then\n",
+                        )
                     } else if line.ends_with("'get' '127.0.0.1:8080' 'web.test'") {
-                        ok(if deployed {
+                        ok(if issued {
+                            "308\n"
+                        } else if deployed {
                             "200\nhello from the deployed app\n"
                         } else {
                             "503\n"
                         })
                     } else {
                         deployed |= line.contains("'deploy' 'web'");
+                        issued |= line.contains("'--acme-terms-agreed'");
                         ok("")
                     }
                 }
@@ -860,6 +905,10 @@ mod tests {
         fs::write(&bin, "ELF").unwrap();
         fs::create_dir(dir.path().join("images")).unwrap();
         fs::write(dir.path().join("images").join(image.file_name()), "image").unwrap();
+        fs::create_dir(dir.path().join("pebble")).unwrap();
+        for asset in acme::ASSETS {
+            fs::write(dir.path().join("pebble").join(asset.file_name()), "pebble").unwrap();
+        }
         let request = SmokeRequest {
             image,
             work_dir: dir.path().to_owned(),
@@ -901,7 +950,7 @@ mod tests {
         );
         assert!(
             out.ends_with(
-                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: deploy passed\n"
+                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\n"
             ),
             "{out}"
         );
@@ -969,6 +1018,66 @@ mod tests {
                 .iter()
                 .any(|arg| arg.to_string_lossy().contains("systemd-run"))),
             "deploy does not run on OpenRC"
+        );
+    }
+
+    #[test]
+    fn smoke_reports_an_acme_failure() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        let mut runner = healthy(image, |line| {
+            (line == "'tar' '-xzf' '/opt/pebble/pebble.tar.gz' '-C' '/opt/pebble' '--strip-components=3'")
+                .then(|| failed(2, "tar: bad archive"))
+        });
+        let mut out = Vec::new();
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap_err();
+        assert!(matches!(
+            error,
+            Error::Acme(AcmeError::Vm(VmError::Remote { code: Some(2), .. }))
+        ));
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.ends_with("debian-12: deploy passed\n"), "{out}");
+    }
+
+    #[test]
+    fn smoke_fetches_pebble_before_booting_and_only_for_systemd() {
+        let image = image::find("debian-12").unwrap();
+        let s = setup(image);
+        fs::remove_file(s.dir.path().join("pebble").join("key.pem")).unwrap();
+        let mut runner = healthy(image, |_| None);
+        let mut out = Vec::new();
+        let error = smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap_err();
+        // The fake curl writes nothing, so the download cannot be kept.
+        assert!(matches!(error, Error::Image(_)), "{error:?}");
+        assert!(out.is_empty(), "nothing was booted");
+        assert_eq!(runner.started.len(), 0);
+        let curls: Vec<_> = runner
+            .calls
+            .iter()
+            .filter(|cmd| cmd.program().ends_with("curl"))
+            .collect();
+        assert_eq!(curls.len(), 1);
+        assert!(curls[0].argv().iter().any(|arg| {
+            arg.to_string_lossy()
+                .ends_with("/test/certs/localhost/key.pem")
+        }));
+
+        // OpenRC never gets as far as Pebble.
+        let image = image::find("alpine-3.25").unwrap();
+        let s = setup(image);
+        fs::remove_dir_all(s.dir.path().join("pebble")).unwrap();
+        let mut runner = healthy(image, |line| match line {
+            "'test' '-d' '/run/openrc'" => Some(ok("")),
+            "'test' '-d' '/run/systemd/system'" => Some(failed(1, "")),
+            _ => None,
+        });
+        let mut out = Vec::new();
+        let _ = smoke(&mut runner, &s.tools, &s.request, &mut out);
+        assert!(
+            !runner
+                .calls
+                .iter()
+                .any(|cmd| cmd.program().ends_with("curl"))
         );
     }
 
