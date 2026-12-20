@@ -137,46 +137,48 @@ const DEFAULT_ACME_DIRECTORY: &str = "https://acme-v02.api.letsencrypt.org/direc
 /// The longest `--acme-directory` or `--acme-email` accepted.
 const MAX_ACME_TEXT: usize = 254;
 
-/// Whether `text` has no space or control character and fits.
+/// Whether `text` fits and is all printable ASCII, without a space.
 fn plain(text: &str) -> bool {
-    text.len() <= MAX_ACME_TEXT && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+    text.len() <= MAX_ACME_TEXT && text.chars().all(|c| c.is_ascii_graphic())
 }
 
-/// A directory URL that is `https://`, with a host.
+/// A directory URL that is `https://`, with a host. No userinfo, query or
+/// fragment: the URL is logged, and a credential in it would end up in the
+/// journal.
 fn acme_directory(text: &str) -> Result<String, &'static str> {
     let rest = text
         .strip_prefix("https://")
         .ok_or("the ACME directory must be an https:// URL")?;
-    // No userinfo, query or fragment: the URL is logged, and a credential
-    // in it would end up in the journal.
-    let host = rest.split('/').next().unwrap_or_default();
-    let usable = !host.is_empty()
-        && !host.starts_with(':')
-        && !host.contains('@')
-        && !rest.contains(['?', '#'])
-        && plain(text);
-    if !usable {
-        return Err("not a usable ACME directory URL");
+    let host_starts = rest
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphanumeric());
+    if host_starts && !rest.contains(['@', '?', '#']) && plain(text) {
+        Ok(text.to_owned())
+    } else {
+        Err("not a usable ACME directory URL")
     }
-    Ok(text.to_owned())
 }
 
-/// An address with one `@` between two non-empty parts.
+/// An address with one `@`, a name of plain characters and a dotted host.
 fn acme_email(text: &str) -> Result<String, &'static str> {
-    let valid = plain(text)
-        && text.split_once('@').is_some_and(|(name, host)| {
-            let name_ok = !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
-            let host_ok = host.contains('.')
-                && !host.starts_with(['.', '-'])
-                && !host.ends_with(['.', '-'])
-                && host
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c));
-            name_ok && host_ok
-        });
+    let mut parts = text.split('@');
+    let valid = match (parts.next(), parts.next(), parts.next()) {
+        (Some(name), Some(host), None) => {
+            let plain_part = |part: &str| {
+                !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+            };
+            text.len() <= MAX_ACME_TEXT
+                && plain_part(name)
+                && plain_part(host)
+                && host.contains('.')
+                && host.trim_matches(['.', '-']) == host
+        }
+        _ => false,
+    };
     if valid {
         Ok(text.to_owned())
     } else {

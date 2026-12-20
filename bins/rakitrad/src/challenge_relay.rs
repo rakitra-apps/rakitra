@@ -136,7 +136,7 @@ mod tests {
     struct FakeProxy {
         _dir: tempfile::TempDir,
         socket: PathBuf,
-        lists: Arc<std::sync::Mutex<Vec<ChallengeList>>>,
+        lists: Arc<std::sync::Mutex<Vec<ProxyRequest>>>,
         arrivals: tokio::sync::mpsc::UnboundedReceiver<()>,
         task: tokio::task::JoinHandle<()>,
     }
@@ -146,7 +146,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let socket = dir.path().join("proxy.sock");
             let listener = UnixListener::bind(&socket).unwrap();
-            let lists = Arc::<std::sync::Mutex<Vec<ChallengeList>>>::default();
+            let lists = Arc::<std::sync::Mutex<Vec<ProxyRequest>>>::default();
             let kept = Arc::clone(&lists);
             let (told, arrivals) = tokio::sync::mpsc::unbounded_channel();
             let task = tokio::spawn(async move {
@@ -154,10 +154,7 @@ mod tests {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let request: Envelope<ProxyRequest> =
                         receive(&mut stream, proxy_limits()).await.unwrap();
-                    let ProxyRequest::Challenges(list) = request.body().clone() else {
-                        panic!("only challenges are sent");
-                    };
-                    kept.lock().unwrap().push(list);
+                    kept.lock().unwrap().push(request.body().clone());
                     told.send(()).unwrap();
                     let reply = Envelope::new(request.id(), answer.clone());
                     send(&mut stream, &reply, proxy_limits()).await.unwrap();
@@ -187,7 +184,7 @@ mod tests {
                 .unwrap();
         }
 
-        fn received(&self) -> Vec<ChallengeList> {
+        fn received(&self) -> Vec<ProxyRequest> {
             self.lists.lock().unwrap().clone()
         }
     }
@@ -196,6 +193,10 @@ mod tests {
         fn drop(&mut self) {
             self.task.abort();
         }
+    }
+
+    fn sent(list: ChallengeList) -> ProxyRequest {
+        ProxyRequest::Challenges(list)
     }
 
     fn one() -> ChallengeList {
@@ -221,7 +222,7 @@ mod tests {
         let proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, _keeper) = ChallengeRelay::new(proxy.link());
         relay.put(one()).await.unwrap();
-        assert_eq!(proxy.received(), vec![one()]);
+        assert_eq!(proxy.received(), vec![sent(one())]);
     }
 
     #[tokio::test]
@@ -260,10 +261,8 @@ mod tests {
         let other = problem(&Ok(ProxyResponse::Failed)).unwrap();
         assert!(other.contains("unexpected"), "{other}");
         let down = problem(&Err(anyhow::anyhow!("no socket"))).unwrap();
-        assert!(
-            down.contains("not reached") && down.contains("no socket"),
-            "{down}"
-        );
+        assert!(down.contains("not reached"), "{down}");
+        assert!(down.contains("no socket"), "{down}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -275,7 +274,10 @@ mod tests {
         proxy.arrival().await;
         relay.clear();
         proxy.arrival().await;
-        assert_eq!(proxy.received(), vec![one(), ChallengeList::default()]);
+        assert_eq!(
+            proxy.received(),
+            vec![sent(one()), sent(ChallengeList::default())]
+        );
         keeper.abort();
     }
 
@@ -289,7 +291,7 @@ mod tests {
         relay.put(one()).await.unwrap();
         proxy.arrival().await;
         settle().await;
-        assert_eq!(proxy.received(), vec![one()]);
+        assert_eq!(proxy.received(), vec![sent(one())]);
         keeper.abort();
     }
 
@@ -305,7 +307,7 @@ mod tests {
         proxy.arrival().await;
         tokio::time::advance(RESEND).await;
         proxy.arrival().await;
-        assert_eq!(proxy.received(), vec![one(), one()]);
+        assert_eq!(proxy.received(), vec![sent(one()), sent(one())]);
         keeper.abort();
     }
 
