@@ -17,7 +17,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use instant_acme::{
     Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
-    NewAccount, NewOrder, OrderStatus, RetryPolicy,
+    NewAccount, NewOrder, Order, OrderStatus, RetryPolicy,
 };
 use rakitra_core::Hostname;
 use rakitra_crypto::Keyring;
@@ -233,50 +233,7 @@ async fn attempt<P: Publisher>(
         .new_order(&NewOrder::new(&identifiers))
         .await
         .map_err(other)?;
-    {
-        let mut authorizations = order.authorizations();
-        let mut seen = 0_u8;
-        while let Some(next) = authorizations.next().await {
-            let mut authorization = next.map_err(other)?;
-            // One name, one authorization: a second would need answers of its
-            // own, and what is published is replaced by each `put`.
-            seen = seen.saturating_add(1);
-            if seen > 1 {
-                return Err(Miss::other(fail(
-                    Failure::Rejected,
-                    "the order has more than one authorization",
-                )));
-            }
-            match authorization.status {
-                AuthorizationStatus::Valid => continue,
-                AuthorizationStatus::Pending => {}
-                _ => {
-                    return Err(Miss::at_validation(fail(
-                        Failure::Rejected,
-                        "the authorization is not pending",
-                    )));
-                }
-            }
-            let mut challenge = authorization.challenge(kind.clone()).ok_or_else(|| {
-                Miss::at_validation(fail(Failure::Rejected, "the CA offers no such challenge"))
-            })?;
-            let answer = answer(
-                host,
-                &challenge.token,
-                &challenge.key_authorization(),
-                &kind,
-            )
-            .map_err(Miss::other)?;
-            let list = ChallengeList::try_from(vec![answer]).map_err(|_| {
-                Miss::other(fail(Failure::Rejected, "the challenge cannot be published"))
-            })?;
-            publisher
-                .put(list)
-                .await
-                .map_err(|detail| Miss::other(fail(Failure::Unreachable, &detail)))?;
-            challenge.set_ready().await.map_err(other)?;
-        }
-    }
+    answer_authorizations(&mut order, host, &kind, publisher).await?;
     let policy = timing.policy();
     // Only the CA taking too long to validate is a failed validation; any
     // other error of the poll says nothing about the challenge.
@@ -300,6 +257,56 @@ async fn attempt<P: Publisher>(
         not_before_unix_ms,
         not_after_unix_ms,
     })
+}
+
+/// Publishes the answer for the order's one authorization and tells the CA
+/// to look at it.
+async fn answer_authorizations<P: Publisher>(
+    order: &mut Order,
+    host: &Hostname,
+    kind: &ChallengeType,
+    publisher: &P,
+) -> Result<(), Miss> {
+    let other = |e: instant_acme::Error| Miss::other(classify(&e));
+
+    let mut authorizations = order.authorizations();
+    let mut seen = 0_u8;
+    while let Some(next) = authorizations.next().await {
+        let mut authorization = next.map_err(other)?;
+        // One name, one authorization: a second would need answers of its
+        // own, and what is published is replaced by each `put`.
+        seen = seen.saturating_add(1);
+        if seen > 1 {
+            return Err(Miss::other(fail(
+                Failure::Rejected,
+                "the order has more than one authorization",
+            )));
+        }
+        match authorization.status {
+            AuthorizationStatus::Valid => continue,
+            AuthorizationStatus::Pending => {}
+            _ => {
+                return Err(Miss::at_validation(fail(
+                    Failure::Rejected,
+                    "the authorization is not pending",
+                )));
+            }
+        }
+        let mut challenge = authorization.challenge(kind.clone()).ok_or_else(|| {
+            Miss::at_validation(fail(Failure::Rejected, "the CA offers no such challenge"))
+        })?;
+        let answer = answer(host, &challenge.token, &challenge.key_authorization(), kind)
+            .map_err(Miss::other)?;
+        let list = ChallengeList::try_from(vec![answer]).map_err(|_| {
+            Miss::other(fail(Failure::Rejected, "the challenge cannot be published"))
+        })?;
+        publisher
+            .put(list)
+            .await
+            .map_err(|detail| Miss::other(fail(Failure::Unreachable, &detail)))?;
+        challenge.set_ready().await.map_err(other)?;
+    }
+    Ok(())
 }
 
 /// What the proxy is to answer for one challenge.

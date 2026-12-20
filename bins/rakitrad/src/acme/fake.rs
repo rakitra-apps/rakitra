@@ -156,11 +156,7 @@ impl FakeCa {
             }
             ("POST", "/order/new") => {
                 if let Some((status, kind)) = state.mode.order_problem {
-                    return Ok((
-                        status,
-                        vec![nonce],
-                        format!(r#"{{"type":"{kind}","detail":"too many","status":{status}}}"#),
-                    ));
+                    return Ok(problem(status, kind, nonce));
                 }
                 state.orders = state.orders.saturating_add(1);
                 let location = url(&format!("/order/{}", state.orders));
@@ -200,11 +196,7 @@ impl FakeCa {
                 if let (Some(status), true) =
                     (state.mode.poll_problem, state.validated.contains_key(&n))
                 {
-                    return Ok((
-                        status,
-                        vec![nonce],
-                        format!(r#"{{"type":"about:blank","detail":"no","status":{status}}}"#),
-                    ));
+                    return Ok(problem(status, "about:blank", nonce));
                 }
                 let status = match state.validated.get(&n) {
                     _ if state.mode.never_validates => "pending",
@@ -232,6 +224,15 @@ impl FakeCa {
     }
 }
 
+/// An ACME problem document as the answer.
+fn problem(status: u16, kind: &str, nonce: (&'static str, String)) -> Reply {
+    (
+        status,
+        vec![nonce],
+        format!(r#"{{"type":"{kind}","detail":"too many","status":{status}}}"#),
+    )
+}
+
 /// The number at the end of a path.
 fn number(path: &str) -> u32 {
     path.rsplit('/')
@@ -246,10 +247,12 @@ fn order_json(n: u32, status: &str, with_certificate: bool, two: bool) -> String
     } else {
         String::new()
     };
-    let mut authorizations = format!(r#""https://ca.test/authz/{n}""#);
+    let mut authorizations = vec![format!(r#""https://ca.test/authz/{n}""#)];
     if two {
-        authorizations.push_str(&format!(r#","https://ca.test/authz/{}""#, n + 100));
+        let other = n.saturating_add(100);
+        authorizations.push(format!(r#""https://ca.test/authz/{other}""#));
     }
+    let authorizations = authorizations.join(",");
     format!(
         r#"{{"status":"{status}","identifiers":[{{"type":"dns","value":"example.com"}}],"authorizations":[{authorizations}],"finalize":"https://ca.test/finalize/{n}"{certificate}}}"#
     )
