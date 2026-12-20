@@ -60,6 +60,10 @@ const RENEWALS: u8 = 5;
 /// The bytes of an answer kept per stream until the visitor has room.
 const SEND_BUFFER: usize = 64 * 1024;
 
+/// What a piece of an answer takes beside its bytes, about: an app that
+/// sends a few bytes at a time must not make them free.
+const PIECE_COST: usize = 256;
+
 /// The streams a visitor may reset before they are accepted, and the ones
 /// the proxy may reset for the visitor's errors, until the connection
 /// closes ("rapid reset"). These are h2's own defaults, set here so an
@@ -67,14 +71,68 @@ const SEND_BUFFER: usize = 64 * 1024;
 const MAX_PENDING_RESETS: usize = 20;
 const MAX_ERROR_RESETS: usize = 1024;
 
+/// How long it takes until a request the visitor cancelled is forgotten.
+/// They are forgotten one after the other.
+const FORGET: Duration = Duration::from_secs(1);
+
+/// How many cancelled requests a connection may have to its name, until it
+/// is told goodbye, and until it is closed.
+///
+/// Each one costs the proxy and the app work, and leaves its place to the
+/// next at once, so [`MAX_STREAMS`] alone does not bound that work. The
+/// first is what a visitor needs to leave two full pages in a row. A
+/// goodbye does such a visitor no harm: what still runs is answered, and
+/// the next request goes out on a new connection. One who sends on
+/// regardless is closed.
+const CANCELS_TO_GOODBYE: u32 = 2 * MAX_STREAMS;
+const CANCELS_TO_CLOSE: u32 = 2 * CANCELS_TO_GOODBYE;
+
 tokio::task_local! {
     /// The stream the running task serves.
     static CURRENT: Arc<Stream>;
 }
 
+/// The bytes of answers that wait for their visitors, over every HTTP/2
+/// connection together.
+///
+/// A stream alone keeps no more than [`SEND_BUFFER`], but a thousand that
+/// nobody reads would keep far more than the proxy may use. Once the limit
+/// is reached, each stream has one piece at a time: slower for those that
+/// are read, but none of them ever waits for another.
+#[derive(Debug)]
+pub(crate) struct Held {
+    bytes: AtomicUsize,
+    limit: usize,
+}
+
+impl Held {
+    pub(crate) const fn new(limit: usize) -> Self {
+        Self {
+            bytes: AtomicUsize::new(0),
+            limit,
+        }
+    }
+
+    // Only a count: nothing else is read because of it.
+    fn add(&self, length: usize) {
+        self.bytes
+            .fetch_add(length.saturating_add(PIECE_COST), Ordering::Relaxed);
+    }
+
+    fn remove(&self, length: usize) {
+        self.bytes
+            .fetch_sub(length.saturating_add(PIECE_COST), Ordering::Relaxed);
+    }
+
+    fn is_full(&self) -> bool {
+        self.bytes.load(Ordering::Relaxed) >= self.limit
+    }
+}
+
 /// The streams open on one connection.
 #[derive(Debug)]
 struct Open {
+    held: Arc<Held>,
     clock: Clock,
     count: AtomicUsize,
     idle: Duration,
@@ -93,8 +151,9 @@ struct Crowd {
 }
 
 impl Open {
-    fn new(clock: Clock, idle: Duration) -> Self {
+    fn new(held: Arc<Held>, clock: Clock, idle: Duration) -> Self {
         Self {
+            held,
             clock,
             count: AtomicUsize::new(0),
             idle,
@@ -171,6 +230,18 @@ struct State {
     /// How often it got its time again since it had its share, because
     /// others were taken in.
     renewals: u8,
+    outcome: Outcome,
+}
+
+/// Whose doing the end of a stream is, should it end now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// The visitor's: the answer is not complete.
+    Open,
+    /// The answer is complete, or the app broke it off.
+    Settled,
+    /// The visitor's, whatever it is answered: its body broke off.
+    BrokenOff,
 }
 
 impl Stream {
@@ -191,6 +262,7 @@ impl Stream {
                 sending: Sending::Nothing,
                 renewed: written,
                 renewals: 0,
+                outcome: Outcome::Open,
             }),
         }
     }
@@ -229,6 +301,25 @@ impl Stream {
         if is_held != (before == Sending::Held) {
             self.open.held(is_held);
         }
+    }
+
+    /// The answer is complete, or the app broke it off.
+    fn settle(&self) {
+        let mut state = self.state();
+        if state.outcome == Outcome::Open {
+            state.outcome = Outcome::Settled;
+        }
+    }
+
+    /// The visitor broke the request's body off.
+    pub(crate) fn broke_off(&self) {
+        self.state().outcome = Outcome::BrokenOff;
+    }
+
+    /// Whether it is the visitor that ended the stream, now that hyper is
+    /// done with it.
+    fn was_cancelled(&self) -> bool {
+        self.state().outcome != Outcome::Settled
     }
 
     /// Whether the visitor may have had no room for the request's body,
@@ -275,10 +366,19 @@ impl Stream {
         state.unsent = state.unsent.saturating_add(1);
         state.download.wait();
         drop(state);
+        self.open.held.add(bytes.len());
         Bytes::from_owner(Piece {
             bytes,
             stream: Arc::clone(self),
         })
+    }
+
+    /// Ready once the stream may have another piece.
+    fn poll_room(&self, cx: &Context<'_>) -> Poll<()> {
+        if self.open.held.is_full() {
+            return self.poll_drained(cx);
+        }
+        Poll::Ready(())
     }
 
     /// Ready once every piece is written.
@@ -324,6 +424,7 @@ impl AsRef<[u8]> for Piece {
 
 impl Drop for Piece {
     fn drop(&mut self) {
+        self.stream.open.held.remove(self.bytes.len());
         let length = u64::try_from(self.bytes.len()).unwrap_or(u64::MAX);
         let written = self.stream.open.clock.written();
         let mut state = self.stream.state();
@@ -366,11 +467,16 @@ impl Body for Answer {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        // First, so nothing more is read from the app meanwhile.
+        ready!(self.stream.poll_room(cx));
         while self.rest.is_empty() {
             if self.over {
-                return self.stream.poll_drained(cx).map(|()| None);
+                ready!(self.stream.poll_drained(cx));
+                self.stream.settle();
+                return Poll::Ready(None);
             }
-            match ready!(Pin::new(&mut self.reply).poll_frame(cx)).transpose()? {
+            let frame = ready!(Pin::new(&mut self.reply).poll_frame(cx));
+            match frame.transpose().inspect_err(|_| self.stream.settle())? {
                 Some(frame) => {
                     // Trailers come last: the next poll finds the end.
                     self.rest = frame.into_data().unwrap_or_default();
@@ -399,12 +505,40 @@ impl Body for Answer {
     }
 }
 
+/// The requests the visitor of one connection cancelled lately.
+#[derive(Debug)]
+struct Cancels {
+    /// When the last of them is forgotten.
+    forgotten: Instant,
+}
+
+impl Cancels {
+    fn new() -> Self {
+        Self {
+            forgotten: Instant::now(),
+        }
+    }
+
+    /// One more.
+    fn add(&mut self) {
+        let from = self.forgotten.max(Instant::now());
+        self.forgotten = from.checked_add(FORGET).unwrap_or(from);
+    }
+
+    /// Whether there are `count` of them not forgotten yet.
+    fn reach(&self, count: u32) -> bool {
+        // The oldest one counts until its time is over.
+        let left = self.forgotten.saturating_duration_since(Instant::now());
+        left.saturating_add(FORGET) > FORGET.saturating_mul(count)
+    }
+}
+
 /// Runs the streams of one connection.
 #[derive(Debug, Clone)]
 struct Streams {
     /// Owned by the connection, which ends them with itself. Each stream
     /// holds this executor, so owning them here would be a cycle.
-    tasks: Weak<Mutex<JoinSet<()>>>,
+    tasks: Weak<Mutex<JoinSet<bool>>>,
     open: Arc<Open>,
     limits: Limits,
 }
@@ -425,31 +559,40 @@ where
     }
 }
 
-fn lock(tasks: &Mutex<JoinSet<()>>) -> MutexGuard<'_, JoinSet<()>> {
+fn lock(tasks: &Mutex<JoinSet<bool>>) -> MutexGuard<'_, JoinSet<bool>> {
     // Whole after a panic as well, see `Stream::state`.
     tasks.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Lets go of every stream as it ends, for as long as it is polled: a
 /// finished task keeps its memory until then. Polled after each new stream,
-/// since an empty set wakes nobody.
-async fn clear(tasks: &Mutex<JoinSet<()>>) -> Infallible {
+/// since an empty set wakes nobody. Done once the visitor has cancelled
+/// `allowed` of them.
+async fn clear(tasks: &Mutex<JoinSet<bool>>, cancels: &mut Cancels, allowed: u32) {
     poll_fn(|cx| {
         let mut tasks = lock(tasks);
-        // What a task leaves carries nothing worth looking at.
-        while let Poll::Ready(Some(_)) = tasks.poll_join_next(cx) {}
-        Poll::Pending
+        while let Poll::Ready(Some(ended)) = tasks.poll_join_next(cx) {
+            if matches!(ended, Ok(true)) {
+                cancels.add();
+            }
+        }
+        if cancels.reach(allowed) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     })
-    .await
+    .await;
 }
 
-/// Runs `future` until it is done or the time of `stream` is up.
-async fn in_time(future: impl Future<Output = ()>, stream: Arc<Stream>) {
+/// Runs `future` until it is done or the time of `stream` is up. Says
+/// whether it is done because the visitor cancelled the request.
+async fn in_time(future: impl Future<Output = ()>, stream: Arc<Stream>) -> bool {
     let mut future = pin!(future);
     let mut alarm = pin!(sleep_until(Instant::now()));
     poll_fn(|cx| {
         if future.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(());
+            return Poll::Ready(stream.was_cancelled());
         }
         // Only what the future does can bring the deadline nearer, so it
         // is enough to look here and when the alarm goes off.
@@ -458,12 +601,12 @@ async fn in_time(future: impl Future<Output = ()>, stream: Arc<Stream>) {
             ready!(alarm.as_mut().poll(cx));
             if stream.renew().is_break() {
                 debug!("resetting a stream that went quiet or took its answer in too slowly");
-                return Poll::Ready(());
+                return Poll::Ready(false);
             }
         }
         Poll::Pending
     })
-    .await;
+    .await
 }
 
 /// Names the length of a body that is not sent, because the request was a
@@ -498,7 +641,11 @@ pub(crate) async fn converse<S>(
     let tasks = Arc::new(Mutex::new(JoinSet::new()));
     let streams = Streams {
         tasks: Arc::downgrade(&tasks),
-        open: Arc::new(Open::new(clock.clone(), limits.idle)),
+        open: Arc::new(Open::new(
+            Arc::clone(forwarder.held()),
+            clock.clone(),
+            limits.idle,
+        )),
         limits,
     };
     let service = service_fn(move |request: Request<Incoming>| {
@@ -518,12 +665,17 @@ pub(crate) async fn converse<S>(
             if without_body {
                 name_length(&mut response);
             }
-            Ok::<_, Infallible>(response.map(|reply| Answer {
+            let response = response.map(|reply| Answer {
                 reply,
                 rest: Bytes::new(),
                 over: without_body,
                 stream,
-            }))
+            });
+            if response.body().is_end_stream() {
+                // Its head is all there is to it: no frame is asked for.
+                response.body().stream.settle();
+            }
+            Ok::<_, Infallible>(response)
         }
     });
     let served = http2::Builder::new(streams)
@@ -537,6 +689,8 @@ pub(crate) async fn converse<S>(
         .serve_connection(TokioIo::new(stream), service);
     let mut served = pin!(served);
     let mut closing = false;
+    let mut cancels = Cancels::new();
+    let mut allowed = CANCELS_TO_GOODBYE;
     loop {
         phases.borrow_and_update();
         let deadline = clock.deadline();
@@ -550,7 +704,17 @@ pub(crate) async fn converse<S>(
                 }
                 return;
             }
-            never = clear(&tasks) => match never {},
+            () = clear(&tasks, &mut cancels, allowed) => {
+                if allowed == CANCELS_TO_CLOSE {
+                    debug!("closing an HTTP/2 connection that keeps cancelling requests");
+                    return;
+                }
+                allowed = CANCELS_TO_CLOSE;
+                if !closing {
+                    closing = true;
+                    served.as_mut().graceful_shutdown();
+                }
+            }
             // Without a deadline the timer stays out: nothing to wait for.
             () = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)),
                 if deadline.is_some() => {
@@ -601,6 +765,7 @@ mod tests {
     };
     use crate::route::tests::table_of;
     use crate::table::Routes;
+    use crate::upstream::Outgoing;
 
     const SHORT: Duration = Duration::from_millis(100);
 
@@ -646,9 +811,14 @@ mod tests {
 
     /// Serves one connection; returns the visitor's end of it.
     fn serve(table: Option<RouteTable>, limits: Limits, room: usize) -> (DuplexStream, Served) {
+        let forwarder = Forwarder::new(Arc::new(Routes::new(table)), None, limits);
+        serve_by(Arc::new(forwarder), limits, room)
+    }
+
+    /// Serves one of the connections that share `forwarder`.
+    fn serve_by(forwarder: Arc<Forwarder>, limits: Limits, room: usize) -> (DuplexStream, Served) {
         let (client, server) = duplex(room);
         let (stop, stopping) = watch::channel(false);
-        let forwarder = Forwarder::new(Arc::new(Routes::new(table)), None, limits);
         // Watched and timed from its start, as after a TLS handshake.
         let (stream, clock) = Clock::watch(server, limits);
         let visitor = Visitor {
@@ -656,12 +826,7 @@ mod tests {
             secure: None,
         };
         let task = tokio::spawn(converse(
-            stream,
-            clock,
-            visitor,
-            Arc::new(forwarder),
-            limits,
-            stopping,
+            stream, clock, visitor, forwarder, limits, stopping,
         ));
         (client, Served { task, stop })
     }
@@ -1325,21 +1490,75 @@ mod tests {
             self.0.write_all(frame).await.unwrap();
         }
 
+        /// The next frame: its kind, flags, stream and payload. `None`
+        /// once the connection is closed.
+        async fn read(&mut self) -> Option<(u8, u8, u32, Vec<u8>)> {
+            let mut head = [0; 9];
+            self.0.read_exact(&mut head).await.ok()?;
+            let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+            let mut payload = vec![0; usize::try_from(length).unwrap()];
+            self.0.read_exact(&mut payload).await.ok()?;
+            let stream = u32::from_be_bytes(head[5..].try_into().unwrap());
+            Some((head[3], head[4], stream, payload))
+        }
+
         /// The next frame of `kind`: its stream and payload. `None` once
         /// the connection is closed.
         async fn next(&mut self, kind: u8) -> Option<(u32, Vec<u8>)> {
             loop {
-                let mut head = [0; 9];
-                self.0.read_exact(&mut head).await.ok()?;
-                let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
-                let mut payload = vec![0; usize::try_from(length).unwrap()];
-                self.0.read_exact(&mut payload).await.ok()?;
-                if head[3] == kind {
-                    let stream = u32::from_be_bytes(head[5..].try_into().unwrap());
+                let (found, _, stream, payload) = self.read().await?;
+                if found == kind {
                     return Some((stream, payload));
                 }
             }
         }
+
+        /// Whether the proxy says goodbye before it answers a ping.
+        async fn is_told_goodbye(&mut self) -> bool {
+            self.send(&frame(PING, 0, 0, &[7; 8])).await;
+            loop {
+                let (kind, _, _, payload) = soon(self.read()).await.unwrap();
+                if kind == GOAWAY {
+                    assert_eq!(farewell(&payload), 0, "no error");
+                    return true;
+                }
+                if kind == PING && payload == [7; 8] {
+                    return false;
+                }
+            }
+        }
+
+        /// Sends the request `head` on `stream`, and cancels it once `app`
+        /// has it. `None` once the connection is closed.
+        async fn cancel(
+            &mut self,
+            stream: u32,
+            flags: u8,
+            head: &[u8],
+            app: &mut App,
+            served: &mut Served,
+        ) -> Option<()> {
+            let ask = frame(HEADERS, flags, stream, head);
+            self.0.write_all(&ask).await.ok()?;
+            tokio::select! {
+                _ = app.request() => {}
+                _ = &mut served.task => return None,
+            }
+            let reset = frame(RESET, 0, stream, &[0, 0, 0, 8]);
+            self.0.write_all(&reset).await.ok()
+        }
+    }
+
+    /// Asserts that the proxy acted after `count` cancelled requests when
+    /// `allowed` are: one is forgotten each second since `start`, and the
+    /// proxy may notice one a moment late.
+    fn assert_acted_at(count: u32, allowed: u32, start: Instant) {
+        let forgotten = u32::try_from(start.elapsed().as_secs()).unwrap();
+        let latest = allowed.saturating_add(forgotten).saturating_add(3);
+        assert!(
+            (allowed..=latest).contains(&count),
+            "{count} instead of {allowed}"
+        );
     }
 
     /// The error code a `GOAWAY` carries.
@@ -1451,6 +1670,262 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_visitor_that_cancels_request_after_request_is_closed() {
+        // Whether it was told goodbye for another reason before.
+        for is_stopping in [false, true] {
+            let mut app = app("").await;
+            let table = table_of(&[("example.com", "/", false, &[app.port])]);
+            let (client, mut served) = serve(Some(table), Limits::STANDARD, 1024 * 1024);
+            let mut visitor = Frames::greet(client, &[]).await;
+            let start = Instant::now();
+            if is_stopping {
+                // One that runs on keeps the connection.
+                visitor.send(&frame(HEADERS, WHOLE, 1, ASK)).await;
+                app.request().await;
+                served.stop.send(true).unwrap();
+                soon(visitor.next(GOAWAY)).await.unwrap();
+            }
+
+            let mut count = 0;
+            while visitor
+                .cancel(count * 2 + 3, WHOLE, ASK, &mut app, &mut served)
+                .await
+                .is_some()
+            {
+                count += 1;
+            }
+
+            assert_acted_at(count, 400, start);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_visitor_that_cancels_many_requests_is_told_goodbye_and_keeps_the_rest() {
+        let big = b"\x82\x86\x04\x04/big\x01\x0bexample.com";
+        // A head with a body to come, which breaks off. The proxy's answer
+        // to it has no body of its own to break off.
+        let head = b"\x02\x04HEAD\x86\x84\x01\x0bexample.com";
+        for (flags, ask) in [(WHOLE, ASK), (WHOLE, big), (4, head)] {
+            let (go, gone) = watch::channel(false);
+            let mut app = each(move |mut stream, head| {
+                let mut gone = gone.clone();
+                async move {
+                    if head.starts_with("GET /big ") {
+                        let head = b"HTTP/1.1 200 OK\r\nContent-Length: 65536\r\n\r\n";
+                        let _ = stream.get_mut().write_all(head).await;
+                        let _ = stream.get_mut().write_all(&vec![b'a'; 65_536]).await;
+                    }
+                    gone.wait_for(|gone| *gone).await.unwrap();
+                    let _ = stream.get_mut().write_all(OK.as_bytes()).await;
+                }
+            })
+            .await;
+            let table = table_of(&[("example.com", "/", false, &[app.port])]);
+            let (client, mut served) = serve(Some(table), Limits::STANDARD, 1024 * 1024);
+            // No room for any body yet.
+            let mut visitor = Frames::greet(client, b"\x00\x04\x00\x00\x00\x00").await;
+            let start = Instant::now();
+            visitor.send(&frame(HEADERS, WHOLE, 1, ASK)).await;
+            app.request().await;
+
+            let mut count = 0;
+            while !visitor.is_told_goodbye().await {
+                visitor
+                    .cancel(count * 2 + 3, flags, ask, &mut app, &mut served)
+                    .await
+                    .unwrap();
+                count += 1;
+            }
+
+            assert_acted_at(count, 200, start);
+            go.send(true).unwrap();
+            let stream_1 = async {
+                loop {
+                    let (stream, head) = visitor.next(HEADERS).await.unwrap();
+                    if stream == 1 {
+                        break head;
+                    }
+                }
+            };
+            // The known entry for status 200.
+            assert_eq!(soon(stream_1).await[0], 0x88);
+        }
+    }
+
+    #[tokio::test]
+    async fn requests_that_run_their_course_are_not_cancelled() {
+        let head = b"\x02\x04HEAD\x86\x84\x01\x0bexample.com";
+        let elsewhere = b"\x82\x86\x84\x01\x0bexample.org";
+        let cut = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n";
+        for (reply, ask) in [
+            (OK, ASK),
+            (OK, head),
+            (OK, elsewhere),
+            ("HTTP/1.1 204 No Content\r\n\r\n", ASK),
+            // The app breaks it off.
+            (cut, ASK),
+        ] {
+            let app = serve_app(move |stream, _| async move {
+                let mut stream = BufReader::new(stream);
+                if read_head(&mut stream).await.is_some() {
+                    let _ = stream.get_mut().write_all(reply.as_bytes()).await;
+                }
+            })
+            .await;
+            let table = table_of(&[("example.com", "/", false, &[app.port])]);
+            let (client, _served) = serve(Some(table), Limits::STANDARD, 1024 * 1024);
+            let mut visitor = Frames::greet(client, &[]).await;
+            // Room for all the bodies together.
+            visitor
+                .send(&frame(WINDOW_UPDATE, 0, 0, &[0x40, 0, 0, 0]))
+                .await;
+
+            // Enough to tell, however many are forgotten meanwhile.
+            for number in 0..CANCELS_TO_CLOSE {
+                visitor
+                    .send(&frame(HEADERS, WHOLE, number * 2 + 1, ask))
+                    .await;
+                loop {
+                    let (kind, flags, stream, _) = soon(visitor.read()).await.unwrap();
+                    assert_ne!(kind, GOAWAY, "{reply}");
+                    // Its last frame, or its reset.
+                    if stream > 0 && (kind == RESET || flags & 1 == 1) {
+                        break;
+                    }
+                }
+            }
+
+            assert!(!visitor.is_told_goodbye().await, "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_body_that_breaks_off_cancels_its_request_whatever_the_answer() {
+        let cut = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n";
+        for (reply, breaks_off) in [(OK, false), (cut, true)] {
+            // An answer's body serves as a request's: hyper makes no others.
+            let app = each(move |mut stream, _| async move {
+                let _ = stream.get_mut().write_all(reply.as_bytes()).await;
+            })
+            .await;
+            let (mut visitor, _served) = visit(&app, Limits::STANDARD).await;
+            let answer = soon(visitor.send_request(get("http://example.com/")))
+                .await
+                .unwrap();
+            let (stream, _) = stream();
+            let working = Working::on(Arc::clone(&stream));
+            let (body, _upload) = Outgoing::new(answer.into_body(), Limits::STANDARD, working);
+
+            let read = soon(body.collect()).await;
+            stream.settle();
+
+            assert_eq!(read.is_err(), breaks_off);
+            assert_eq!(stream.was_cancelled(), breaks_off);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_requests_are_forgotten_one_after_the_other() {
+        let mut cancels = Cancels::new();
+        assert!(!cancels.reach(1));
+        cancels.add();
+        cancels.add();
+        assert!(cancels.reach(2));
+        assert!(!cancels.reach(3));
+
+        tokio::time::advance(FORGET.checked_sub(Duration::from_millis(1)).unwrap()).await;
+        assert!(cancels.reach(2));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(cancels.reach(1));
+        assert!(!cancels.reach(2));
+        tokio::time::advance(FORGET).await;
+        assert!(!cancels.reach(1));
+
+        // A quiet time is no credit for later.
+        tokio::time::advance(FORGET * 10).await;
+        cancels.add();
+        assert!(cancels.reach(1));
+        assert!(!cancels.reach(2));
+    }
+
+    #[test]
+    fn what_waits_for_visitors_is_counted_with_its_cost() {
+        let held = Held::new(2 * PIECE_COST + 10);
+        held.add(4);
+        held.add(5);
+        assert!(!held.is_full());
+        held.add(0);
+        assert!(held.is_full());
+        held.remove(5);
+        assert!(!held.is_full());
+        held.add(6);
+        assert!(held.is_full());
+        for length in [0, 4, 6] {
+            held.remove(length);
+        }
+        assert_eq!(held.bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn answers_past_the_limit_come_whole_one_piece_at_a_time() {
+        let app = big().await;
+        let table = table_of(&[("example.com", "/", false, &[app.port])]);
+        let limits = Limits {
+            held: 1,
+            ..Limits::STANDARD
+        };
+        let routes = Arc::new(Routes::new(Some(table)));
+        let forwarder = Arc::new(Forwarder::new(routes, None, limits));
+        let held = Arc::clone(forwarder.held());
+        let waits = || held.bytes.load(Ordering::Relaxed);
+        // Two connections share the limit, with an answer nobody reads each.
+        let (mut connections, mut unread, mut answers) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..2 {
+            let (client, served) = serve_by(Arc::clone(&forwarder), limits, 1024 * 1024);
+            let mut visitor = greet(client).await;
+            for number in 0..4 {
+                let answer = soon(visitor.send_request(get("http://example.com/big")))
+                    .await
+                    .unwrap();
+                if number == 0 {
+                    unread.push(answer);
+                } else {
+                    answers.push((answer.into_body(), 0));
+                }
+            }
+            connections.push((visitor, served));
+        }
+
+        let mut most = 0;
+        for _ in 0..1024 * 1024 {
+            // In turns, so that all of them have something waiting.
+            for (body, length) in &mut answers {
+                if let Some(frame) = soon(body.frame()).await {
+                    *length += frame.unwrap().into_data().unwrap().len();
+                }
+                most = most.max(waits());
+            }
+            if answers.iter().all(|(body, _)| body.is_end_stream()) {
+                break;
+            }
+        }
+
+        assert!(answers.iter().all(|(_, length)| *length == 1024 * 1024));
+        assert!(most > 0);
+        assert!(most <= 8 * (PIECE + PIECE_COST), "{most}");
+        assert!(waits() > 0, "what nobody reads");
+
+        // Leaving gives back what was never read.
+        drop((unread, connections));
+        soon(async {
+            while waits() > 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_visitor_that_takes_no_bytes_in_is_closed() {
         let app = big().await;
         let table = table_of(&[("example.com", "/", false, &[app.port])]);
@@ -1529,7 +2004,8 @@ mod tests {
     /// A stream of a connection whose only one it is.
     fn stream() -> (Arc<Stream>, Clock) {
         let clock = Clock::new(Limits::STANDARD);
-        let open = Open::new(clock.clone(), Limits::STANDARD.idle);
+        let held = Arc::new(Held::new(Limits::STANDARD.held));
+        let open = Open::new(held, clock.clone(), Limits::STANDARD.idle);
         let stream = Stream::new(Arc::new(open), Limits::STANDARD);
         (Arc::new(stream), clock)
     }
@@ -1739,7 +2215,8 @@ mod tests {
         others[0].sending(Sending::Nothing);
 
         // Renewed after one time and after two, and not after three.
-        eventually(served).await.unwrap();
+        let was_cancelled = eventually(served).await.unwrap();
+        assert!(!was_cancelled, "it was the proxy that ended it");
         assert_eq!(start.elapsed(), stall * 3);
     }
 
@@ -1767,9 +2244,10 @@ mod tests {
     async fn a_stream_that_ended_is_let_go_at_once() {
         let tasks = Mutex::new(JoinSet::new());
         lock(&tasks).spawn(std::future::pending());
-        lock(&tasks).spawn(async {});
+        lock(&tasks).spawn(async { true });
 
-        let mut clearing = pin!(clear(&tasks));
+        let mut cancels = Cancels::new();
+        let mut clearing = pin!(clear(&tasks, &mut cancels, 2));
         let cleared = poll_fn(|cx| {
             assert!(clearing.as_mut().poll(cx).is_pending());
             if lock(&tasks).len() == 1 {

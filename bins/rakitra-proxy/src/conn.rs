@@ -97,6 +97,9 @@ pub(crate) struct Limits {
     /// How many requests may run at once, over HTTP/1.1 and HTTP/2
     /// together. One address may have `per_address` of them.
     pub(crate) requests: usize,
+    /// How many bytes of answers over HTTP/2 may wait for their visitors,
+    /// over all connections together, before each has to do with less.
+    pub(crate) held: usize,
     /// How many of those connections may be tunnels at once, so plain
     /// requests always keep the rest.
     pub(crate) tunnels: usize,
@@ -119,6 +122,7 @@ impl Limits {
         connections: 1024,
         per_address: 256,
         requests: 1024,
+        held: 2 * 1024 * 1024,
         tunnels: 512,
         drain: Duration::from_secs(10),
     };
@@ -380,6 +384,14 @@ impl Working {
     pub(crate) fn body_dropped(&self) {
         if let Timed::Stream(stream) = &self.0.timed {
             stream.sending(Sending::Nothing);
+        }
+    }
+
+    /// The visitor broke the request's body off. Over HTTP/1.1 that ends
+    /// the connection as well.
+    pub(crate) fn broke_off(&self) {
+        if let Timed::Stream(stream) = &self.0.timed {
+            stream.broke_off();
         }
     }
 
