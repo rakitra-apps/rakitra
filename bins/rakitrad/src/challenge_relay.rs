@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rakitra_ipc::proxy::{ChallengeList, ProxyRequest, ProxyResponse};
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
 use tokio::time::{MissedTickBehavior, interval};
 use tracing::warn;
 
@@ -26,41 +26,76 @@ pub(crate) const RESEND: Duration = Duration::from_secs(30);
 pub(crate) struct ChallengeRelay {
     link: ProxyLink,
     current: Arc<watch::Sender<ChallengeList>>,
+    /// Held while a list is sent, so the keeper's send and a `put` reach
+    /// the proxy one after the other, and the keeper always sends the
+    /// newest list.
+    sending: Arc<Mutex<()>>,
 }
 
 impl ChallengeRelay {
     /// The relay, and the keeper that must run for as long as it is used.
     pub(crate) fn new(link: ProxyLink) -> (Self, impl Future<Output = ()> + Send + 'static) {
         let current = Arc::new(watch::Sender::new(ChallengeList::default()));
-        let keeper = keep(link.clone(), current.subscribe(), RESEND);
-        (Self { link, current }, keeper)
+        let sending = Arc::new(Mutex::new(()));
+        let keeper = keep(
+            link.clone(),
+            current.subscribe(),
+            Arc::clone(&sending),
+            RESEND,
+        );
+        (
+            Self {
+                link,
+                current,
+                sending,
+            },
+            keeper,
+        )
     }
 }
 
 impl Publisher for ChallengeRelay {
     async fn put(&self, list: ChallengeList) -> Result<(), String> {
         self.current.send_replace(list.clone());
-        match self.link.ask(ProxyRequest::Challenges(list)).await {
-            Ok(ProxyResponse::Stored) => Ok(()),
-            Ok(ProxyResponse::Refused) => Err("rakitra-proxy refused the challenges".to_owned()),
-            Ok(_) => Err("rakitra-proxy gave an unexpected answer".to_owned()),
-            Err(error) => Err(format!("rakitra-proxy was not reached: {error:#}")),
-        }
+        let _turn = self.sending.lock().await;
+        let outcome = self.link.ask(ProxyRequest::Challenges(list)).await;
+        problem(&outcome).map_or(Ok(()), Err)
     }
 
     fn clear(&self) {
-        self.current.send_replace(ChallengeList::default());
+        // Only a list that holds something wakes the keeper.
+        self.current.send_if_modified(|list| {
+            let held = !list.as_slice().is_empty();
+            if held {
+                *list = ChallengeList::default();
+            }
+            held
+        });
+    }
+}
+
+/// What is wrong with the proxy's answer to a list, if anything.
+fn problem(outcome: &anyhow::Result<ProxyResponse>) -> Option<String> {
+    match outcome {
+        Ok(ProxyResponse::Stored) => None,
+        Ok(ProxyResponse::Refused) => Some("rakitra-proxy refused the challenges".to_owned()),
+        Ok(_) => Some("rakitra-proxy gave an unexpected answer".to_owned()),
+        Err(error) => Some(format!("rakitra-proxy was not reached: {error:#}")),
     }
 }
 
 /// Sends an empty list once the list is emptied, and the list again every
 /// `period` while it holds anything.
-async fn keep(link: ProxyLink, mut list: watch::Receiver<ChallengeList>, period: Duration) {
+async fn keep(
+    link: ProxyLink,
+    mut list: watch::Receiver<ChallengeList>,
+    sending: Arc<Mutex<()>>,
+    period: Duration,
+) {
     let mut tick = interval(period);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     // The first tick is at once, and there is nothing to send yet.
     tick.tick().await;
-    let mut last_failed = false;
     loop {
         let send = tokio::select! {
             changed = list.changed() => {
@@ -75,20 +110,19 @@ async fn keep(link: ProxyLink, mut list: watch::Receiver<ChallengeList>, period:
         if !send {
             continue;
         }
+        let _turn = sending.lock().await;
+        // Read after the turn is won: a `put` that went first is the newest.
         let now = list.borrow().clone();
         let outcome = link.ask(ProxyRequest::Challenges(now)).await;
-        let failed = !matches!(outcome, Ok(ProxyResponse::Stored));
-        if failed && !last_failed {
-            warn!("rakitra-proxy did not take the ACME challenges");
+        if let Some(problem) = problem(&outcome) {
+            warn!(%problem, "rakitra-proxy did not take the ACME challenges");
         }
-        last_failed = failed;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::Mutex;
 
     use rakitra_core::Hostname;
     use rakitra_ipc::proxy::{AcmeToken, Challenge, KeyAuthorization, proxy_limits};
@@ -102,7 +136,8 @@ mod tests {
     struct FakeProxy {
         _dir: tempfile::TempDir,
         socket: PathBuf,
-        lists: Arc<Mutex<Vec<ChallengeList>>>,
+        lists: Arc<std::sync::Mutex<Vec<ChallengeList>>>,
+        arrivals: tokio::sync::mpsc::UnboundedReceiver<()>,
         task: tokio::task::JoinHandle<()>,
     }
 
@@ -111,8 +146,9 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let socket = dir.path().join("proxy.sock");
             let listener = UnixListener::bind(&socket).unwrap();
-            let lists = Arc::<Mutex<Vec<ChallengeList>>>::default();
+            let lists = Arc::<std::sync::Mutex<Vec<ChallengeList>>>::default();
             let kept = Arc::clone(&lists);
+            let (told, arrivals) = tokio::sync::mpsc::unbounded_channel();
             let task = tokio::spawn(async move {
                 loop {
                     let (mut stream, _) = listener.accept().await.unwrap();
@@ -122,6 +158,7 @@ mod tests {
                         panic!("only challenges are sent");
                     };
                     kept.lock().unwrap().push(list);
+                    told.send(()).unwrap();
                     let reply = Envelope::new(request.id(), answer.clone());
                     send(&mut stream, &reply, proxy_limits()).await.unwrap();
                 }
@@ -130,6 +167,7 @@ mod tests {
                 _dir: dir,
                 socket,
                 lists,
+                arrivals,
                 task,
             }
         }
@@ -139,6 +177,14 @@ mod tests {
                 socket: self.socket.clone(),
                 uid: own_uid().unwrap(),
             }
+        }
+
+        /// Waits until one more list has arrived.
+        async fn arrival(&mut self) {
+            tokio::time::timeout(Duration::from_secs(10), self.arrivals.recv())
+                .await
+                .expect("waited too long")
+                .unwrap();
         }
 
         fn received(&self) -> Vec<ChallengeList> {
@@ -206,31 +252,59 @@ mod tests {
         assert!(error.contains("not reached"), "{error}");
     }
 
+    #[test]
+    fn only_stored_is_a_good_answer() {
+        assert_eq!(problem(&Ok(ProxyResponse::Stored)), None);
+        let refused = problem(&Ok(ProxyResponse::Refused)).unwrap();
+        assert!(refused.contains("refused"), "{refused}");
+        let other = problem(&Ok(ProxyResponse::Failed)).unwrap();
+        assert!(other.contains("unexpected"), "{other}");
+        let down = problem(&Err(anyhow::anyhow!("no socket"))).unwrap();
+        assert!(
+            down.contains("not reached") && down.contains("no socket"),
+            "{down}"
+        );
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_empty_list_after_clear() {
-        let proxy = FakeProxy::start(ProxyResponse::Stored);
+        let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
         relay.put(one()).await.unwrap();
-        settle().await;
-        assert_eq!(proxy.received().len(), 1, "a put is not sent twice");
+        proxy.arrival().await;
         relay.clear();
-        settle().await;
+        proxy.arrival().await;
         assert_eq!(proxy.received(), vec![one(), ChallengeList::default()]);
         keeper.abort();
     }
 
     #[tokio::test(start_paused = true)]
+    async fn clear_of_an_empty_list_and_a_put_are_not_sent_by_the_keeper() {
+        let mut proxy = FakeProxy::start(ProxyResponse::Stored);
+        let (relay, keeper) = ChallengeRelay::new(proxy.link());
+        let keeper = tokio::spawn(keeper);
+        relay.clear();
+        settle().await;
+        relay.put(one()).await.unwrap();
+        proxy.arrival().await;
+        settle().await;
+        assert_eq!(proxy.received(), vec![one()]);
+        keeper.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_active_list_again_and_an_empty_one_never() {
-        let proxy = FakeProxy::start(ProxyResponse::Stored);
+        let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
         tokio::time::advance(RESEND * 2).await;
         settle().await;
         assert!(proxy.received().is_empty(), "nothing is active");
         relay.put(one()).await.unwrap();
+        proxy.arrival().await;
         tokio::time::advance(RESEND).await;
-        settle().await;
+        proxy.arrival().await;
         assert_eq!(proxy.received(), vec![one(), one()]);
         keeper.abort();
     }
@@ -244,9 +318,8 @@ mod tests {
         };
         let (relay, keeper) = ChallengeRelay::new(link);
         let keeper = tokio::spawn(keeper);
-        relay.clear();
-        settle().await;
-        relay.clear();
+        assert!(relay.put(one()).await.is_err());
+        tokio::time::advance(RESEND).await;
         settle().await;
         assert!(!keeper.is_finished());
         keeper.abort();

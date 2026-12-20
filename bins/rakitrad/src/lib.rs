@@ -147,7 +147,15 @@ fn acme_directory(text: &str) -> Result<String, &'static str> {
     let rest = text
         .strip_prefix("https://")
         .ok_or("the ACME directory must be an https:// URL")?;
-    if rest.is_empty() || !plain(text) {
+    // No userinfo, query or fragment: the URL is logged, and a credential
+    // in it would end up in the journal.
+    let host = rest.split('/').next().unwrap_or_default();
+    let usable = !host.is_empty()
+        && !host.starts_with(':')
+        && !host.contains('@')
+        && !rest.contains(['?', '#'])
+        && plain(text);
+    if !usable {
         return Err("not a usable ACME directory URL");
     }
     Ok(text.to_owned())
@@ -157,7 +165,17 @@ fn acme_directory(text: &str) -> Result<String, &'static str> {
 fn acme_email(text: &str) -> Result<String, &'static str> {
     let valid = plain(text)
         && text.split_once('@').is_some_and(|(name, host)| {
-            !name.is_empty() && !host.is_empty() && !host.contains('@')
+            let name_ok = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c));
+            let host_ok = host.contains('.')
+                && !host.starts_with(['.', '-'])
+                && !host.ends_with(['.', '-'])
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c));
+            name_ok && host_ok
         });
     if valid {
         Ok(text.to_owned())
@@ -551,6 +569,8 @@ async fn serve(
         routing.abort();
         let _ = routing.await;
     }
+    // Challenges still held by the proxy are dropped by it after 10
+    // minutes, so stopping mid-order needs no empty list.
     if let Some((_, keeper)) = ordering {
         keeper.abort();
         let _ = keeper.await;
@@ -583,7 +603,7 @@ fn order_certificates(
         directory = %acme.directory,
         contact = acme.email.is_some(),
         extra_root = acme.ca_file.is_some(),
-        "ordering certificates from an ACME CA"
+        "ACME settings accepted; orders start with the renewal scheduler (step 5.4d)"
     );
     let (relay, keeper) = challenge_relay::ChallengeRelay::new(proxy.clone());
     Some((relay, tokio::spawn(keeper)))
@@ -879,6 +899,11 @@ mod tests {
             ("--acme-directory", "http://ca.test/dir"),
             ("--acme-directory", "https://"),
             ("--acme-directory", "https://ca test/dir"),
+            ("--acme-directory", "https:///dir"),
+            ("--acme-directory", "https://:443/dir"),
+            ("--acme-directory", "https://user:secret@ca.test/dir"),
+            ("--acme-directory", "https://ca.test/dir?x=1"),
+            ("--acme-directory", "https://ca.test/dir#top"),
             ("--acme-directory", "https://ca.test/\ndir"),
             ("--acme-directory", long.as_str()),
             ("--acme-email", "nobody"),
@@ -886,6 +911,12 @@ mod tests {
             ("--acme-email", "me@"),
             ("--acme-email", "a@b@c"),
             ("--acme-email", "me @example.com"),
+            ("--acme-email", "me@localhost"),
+            ("--acme-email", "ops@example.com,evil@x.com"),
+            ("--acme-email", "a@b.com?cc=x@y.z"),
+            ("--acme-email", "me@.example.com"),
+            ("--acme-email", "me@example.com-"),
+            ("--acme-email", "m<e>@example.com"),
             ("--acme-ca-file", "ca.pem"),
             ("--acme-ca-file", "/etc/../ca.pem"),
         ];
