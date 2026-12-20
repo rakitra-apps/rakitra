@@ -5,6 +5,7 @@
 - **Pengusul**: Claude Code
 - **Disetujui oleh**: owner, 2026-12-10. Pilihan VM QEMU sendiri sudah disetujui owner sebagai keputusan K1 di [rencana Fase 1](../roadmap/fase-1.md#keputusan-owner); ADR ini mengatur rinciannya.
 - **Amandemen**: disetujui owner, 2026-12-10, setelah harness dibangun (PR #25). Lihat [Amandemen 2026-12-10](#amandemen-2026-12-10).
+- **Amandemen 2026-12-20**: diusulkan Claude Code, menunggu persetujuan owner. Lihat [Amandemen 2026-12-20](#amandemen-2026-12-20).
 
 ## Konteks
 
@@ -67,3 +68,11 @@ Membangun harness ([`tools/vm`](../../tools/vm/README.md), PR #25) memperlihatka
 4. **Cek cgroup.** OpenRC di Alpine memasang hierarki cgroup *hybrid* secara default. Karena itu skenario `smoke` mewajibkan kernel *mendukung* cgroup v2 (`/proc/filesystems`), dan mencatat apakah cgroup v2 sudah ter-mount di `/sys/fs/cgroup` sebagai fakta. Setup Rakitra di Alpine wajib menyetel `rc_cgroup_mode="unified"` ([langkah 9.4](../roadmap/fase-1.md#m9--alpineopenrc--rakitra-run)).
 5. **Cakupan awal.** Hanya x86_64 yang dipin. aarch64 menyusul di [langkah 11.1](../roadmap/fase-1.md#m11--uji-akhir-dokumentasi-rilis-v020). Untuk Alpine, hanya rilis terbaru (3.25) yang dipin. Image siap pakai dibangun bersama skenario pertama yang membutuhkannya, di [langkah 5.4](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01).
 6. **QEMU** memakai `-vga std` di samping `-nodefaults`: GRUB Debian 13 me-reboot terus tanpa perangkat VGA. `-no-reboot` ditambahkan agar reboot yang tak terduga langsung menggagalkan run, bukan menunggu timeout boot.
+
+## Amandemen 2026-12-20
+
+Skenario pertama yang butuh program tambahan adalah `acme` ([langkah 5.4e](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01)): ia butuh Pebble. Amandemen ini mengganti *image siap pakai* dengan jalur yang lebih sempit.
+
+1. **Tanpa image siap pakai.** Host mengunduh program tambahan dengan jalur yang sama seperti image: URL berversi, HTTPS, `--max-filesize`, dan SHA-512 yang dipin di kode ([`tools/vm/src/acme.rs`](../../tools/vm/src/acme.rs)), lalu mengirimnya ke VM lewat SSH. VM tetap `restrict=on` di setiap skenario: tidak ada langkah persiapan dengan jaringan, tidak ada cache image kedua, dan tidak ada skrip persiapan yang perlu di-hash.
+2. **Pebble v2.10.3** (`linux-amd64`) beserta sertifikat uji untuk listener-nya diunduh dari rilis dan tag resmi `letsencrypt/pebble`. SHA-256 rilis dicocokkan dengan digest yang diterbitkan GitHub, lalu SHA-512 yang dipin diambil dari file yang sama. Kunci listener itu materi uji publik (ada di repositori Pebble) dan hanya menjawab di dalam VM.
+3. **Berlaku untuk paket berikutnya.** Server DNS untuk RFC 2136 dan sejenisnya dipin dengan cara yang sama bila berupa satu binary. Kalau suatu saat butuh paket distro (dengan dependensi sendiri), image siap pakai dari keputusan awal tetap pilihan, dan amandemen ini diganti saat itu.
