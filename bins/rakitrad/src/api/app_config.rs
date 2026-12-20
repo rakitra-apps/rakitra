@@ -135,7 +135,7 @@ pub(super) async fn renew_domain(
     let now = app.now();
     let checked = app_config::renewable(
         &app.database,
-        permit,
+        &permit,
         id,
         app.ordering,
         now,
@@ -150,8 +150,7 @@ pub(super) async fn renew_domain(
     if let Err(secs) = app.renewals.claim(id, now) {
         return throttled(secs);
     }
-    if let Err(error) = app_config::end_the_wait(&app.database, id, certificate.as_ref(), now).await
-    {
+    if let Err(error) = app_config::end_the_wait(&app.database, permit, id, now).await {
         return refused(&error);
     }
     app.routes.notify();
@@ -811,6 +810,9 @@ mod tests {
         assert_eq!(second.header("retry-after"), Some("600"));
         assert_eq!(still.header("retry-after"), Some("1"));
         assert_eq!(later.status, 202, "{later:?}");
+        let audited = f.app.database.audit_events(0, 1000).await.unwrap();
+        let renewals = audited.iter().filter(|e| e.action == "domain.renew");
+        assert_eq!(renewals.count(), 2, "only accepted renewals are audited");
     }
 
     #[tokio::test]

@@ -176,7 +176,7 @@ pub async fn domain(
 /// the database fails.
 pub async fn renewable(
     database: &Database,
-    _permit: Authorized<'_, ops::Change>,
+    _permit: &Authorized<'_, ops::Change>,
     id: DomainId,
     ordering: bool,
     now_unix_ms: i64,
@@ -197,24 +197,21 @@ pub async fn renewable(
 }
 
 /// Ends the wait after the last failed order of `domain`, so the next
-/// round orders for it. The failures stay counted, so the next failure
-/// waits as long as it would have anyway.
+/// round orders for it, and audits it. The failures stay counted, so the
+/// next failure waits as long as it would have anyway.
 ///
 /// # Errors
 ///
 /// [`ConfigError::Internal`] when the database fails.
 pub async fn end_the_wait(
     database: &Database,
+    permit: Authorized<'_, ops::Change>,
     domain: DomainId,
-    certificate: Option<&DomainCertificate>,
     now_unix_ms: i64,
 ) -> Result<(), ConfigError> {
-    if let Some(attempt) = certificate.and_then(|shown| shown.attempt.as_ref()) {
-        database
-            .record_certificate_failure(domain, attempt.failures, now_unix_ms, &attempt.last_error)
-            .await?;
-    }
-    Ok(())
+    Ok(database
+        .end_certificate_wait(permit.actor(), domain, now_unix_ms)
+        .await?)
 }
 
 /// Adds the domain `typed` to the app `app`; with `redirect_to`, one that

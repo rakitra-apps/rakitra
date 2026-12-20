@@ -134,8 +134,8 @@ pub(crate) fn domain(
             }
             let asked: DomainInfo = decode(&raw)?;
             Ok(format!(
-                "Asked for a certificate for {} of app {app}; follow it with: \
-                 rakitra domain list {app}\n",
+                "Renewal of {} of app {app} requested; rakitrad orders it when the \
+                 server's order limit allows. Follow it with: rakitra domain list {app}\n",
                 sanitize(&asked.host)
             )
             .into_bytes())

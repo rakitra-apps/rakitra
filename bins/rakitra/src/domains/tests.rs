@@ -556,8 +556,8 @@ fn domain_renew_asks_for_an_order_by_host() {
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
     assert_eq!(
         outcome.stdout,
-        "Asked for a certificate for shop.example.com of app web; \
-         follow it with: rakitra domain list web\n"
+        "Renewal of shop.example.com of app web requested; rakitrad orders it when the \
+         server's order limit allows. Follow it with: rakitra domain list web\n"
     );
     assert_eq!(
         lines(&script.seen()),
