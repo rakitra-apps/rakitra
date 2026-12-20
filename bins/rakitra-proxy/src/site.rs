@@ -258,7 +258,10 @@ fn open(root: &Path, release: ReleaseId, lookup: &Lookup) -> Result<Opened, Refu
     let directory = openat(
         CWD,
         &release_dir,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::RDONLY
+            .union(OFlags::DIRECTORY)
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::CLOEXEC),
         Mode::empty(),
     )
     .map_err(|error| {
@@ -270,9 +273,14 @@ fn open(root: &Path, release: ReleaseId, lookup: &Lookup) -> Result<Opened, Refu
     let file = openat2(
         &directory,
         lookup.target(),
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY,
+        OFlags::RDONLY
+            .union(OFlags::CLOEXEC)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::NOCTTY),
         Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+        ResolveFlags::BENEATH
+            .union(ResolveFlags::NO_SYMLINKS)
+            .union(ResolveFlags::NO_MAGICLINKS),
     )
     .map_err(|error| absent(error, release))?;
     let status = fstat(&file).map_err(|error| absent(error, release))?;
@@ -313,7 +321,9 @@ pub(crate) fn require_openat2() -> anyhow::Result<()> {
     let probe = openat2(
         CWD,
         ".",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        OFlags::RDONLY
+            .union(OFlags::DIRECTORY)
+            .union(OFlags::CLOEXEC),
         Mode::empty(),
         ResolveFlags::BENEATH,
     );
@@ -502,6 +512,33 @@ mod tests {
             ("x.svg", "image/svg+xml"),
             ("x.woff2", "font/woff2"),
             ("x.wasm", "application/wasm"),
+            ("x.json", "application/json"),
+            ("x.map", "application/json"),
+            ("x.webmanifest", "application/manifest+json"),
+            ("x.md", "text/markdown; charset=utf-8"),
+            ("x.csv", "text/csv; charset=utf-8"),
+            ("x.xml", "application/xml"),
+            ("x.png", "image/png"),
+            ("x.jpg", "image/jpeg"),
+            ("x.jpeg", "image/jpeg"),
+            ("x.gif", "image/gif"),
+            ("x.webp", "image/webp"),
+            ("x.avif", "image/avif"),
+            ("x.ico", "image/x-icon"),
+            ("x.woff", "font/woff"),
+            ("x.ttf", "font/ttf"),
+            ("x.otf", "font/otf"),
+            ("x.pdf", "application/pdf"),
+            ("x.zip", "application/zip"),
+            ("x.gz", "application/gzip"),
+            ("x.mp4", "video/mp4"),
+            ("x.webm", "video/webm"),
+            ("x.mp3", "audio/mpeg"),
+            ("x.ogg", "audio/ogg"),
+            ("x.wav", "audio/wav"),
+            ("x.txt", "text/plain; charset=utf-8"),
+            ("x.mjs", "text/javascript; charset=utf-8"),
+            ("x.htm", "text/html; charset=utf-8"),
             ("x.unknown", "application/octet-stream"),
             ("noextension", "application/octet-stream"),
             ("x.", "application/octet-stream"),
@@ -537,7 +574,10 @@ mod tests {
     /// What a body gives, and the error that ended it, if one did.
     async fn read_some(mut body: FileBody) -> (Vec<u8>, Option<io::ErrorKind>) {
         let mut all = Vec::new();
+        let mut pieces = 0_u32;
         while let Some(piece) = poll_fn(|cx| body.poll_chunk(cx)).await {
+            pieces += 1;
+            assert!(pieces < 1_000, "a body that never ends");
             match piece {
                 Ok(piece) => all.extend_from_slice(&piece),
                 Err(error) => return (all, Some(error.kind())),
@@ -699,6 +739,26 @@ mod tests {
         assert_eq!(served.length, 20_000);
         assert_eq!(body.len(), 10_000);
         assert_eq!(error, Some(io::ErrorKind::UnexpectedEof));
+    }
+
+    #[tokio::test]
+    async fn a_body_is_read_in_pieces_of_the_chunk_size() {
+        let (dir, sites) = tree();
+        fs::write(dir.path().join(RELEASE).join("wide.bin"), vec![7; 200_000]).unwrap();
+        let served = sites.serve(release(), false, "/wide.bin").await.unwrap();
+        let mut body = served.body.unwrap();
+        let first = poll_fn(|cx| body.poll_chunk(cx)).await.unwrap().unwrap();
+        assert_eq!(u64::try_from(first.len()).unwrap(), CHUNK);
+    }
+
+    #[tokio::test]
+    async fn a_directory_that_is_named_like_the_index_is_not_found() {
+        let (dir, sites) = tree();
+        fs::create_dir_all(dir.path().join(RELEASE).join("odd/index.html")).unwrap();
+        assert_eq!(
+            sites.serve(release(), false, "/odd/").await.err(),
+            Some(Refused::NotFound)
+        );
     }
 
     #[tokio::test]
