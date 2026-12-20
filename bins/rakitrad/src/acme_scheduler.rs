@@ -5,6 +5,7 @@
 //! What talks to the CA is behind [`Orderer`], so the scheduling is tested
 //! without one.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -89,8 +90,10 @@ impl<O: Orderer> Scheduler<O> {
     pub(crate) async fn run(self, mut changed: watch::Receiver<()>, period: Duration) {
         loop {
             self.round().await;
-            // A closed channel only ends the early wake-up.
-            let _ = tokio::time::timeout(period, changed.changed()).await;
+            // A closed channel ends the early wake-up, not the pause.
+            if let Ok(Err(_)) = tokio::time::timeout(period, changed.changed()).await {
+                tokio::time::sleep(period).await;
+            }
         }
     }
 
@@ -103,6 +106,10 @@ impl<O: Orderer> Scheduler<O> {
     }
 
     async fn orders(&self) -> Result<(), DbError> {
+        // A domain is ordered once per round, whatever came of it: a
+        // certificate that is already due again, or a failure that could not
+        // be booked, must not make a loop of orders.
+        let mut done = HashSet::new();
         loop {
             let now = (self.clock)();
             let used = self
@@ -121,21 +128,22 @@ impl<O: Orderer> Scheduler<O> {
                 .database
                 .acme_candidates(now, RENEW_BEFORE_MS, room.min(BATCH))
                 .await?;
-            if list.is_empty() {
+            let fresh: Vec<_> = list
+                .into_iter()
+                .filter(|candidate| done.insert(candidate.domain_id))
+                .collect();
+            if fresh.is_empty() {
                 return Ok(());
             }
-            for candidate in list {
+            for candidate in fresh {
                 // `acme_candidates` never lists a wildcard.
                 self.order(candidate.domain_id, candidate.host.hostname())
-                    .await?;
+                    .await;
             }
         }
     }
 
-    async fn order(&self, domain: DomainId, host: &Hostname) -> Result<(), DbError> {
-        self.database
-            .record_acme_order((self.clock)(), CAP_WINDOW_MS)
-            .await?;
+    async fn order(&self, domain: DomainId, host: &Hostname) {
         let outcome = match self.orderer.order(host).await {
             Ok(issued) => self
                 .store(domain, issued)
@@ -147,15 +155,30 @@ impl<O: Orderer> Scheduler<O> {
                 }),
             Err(error) => Err(error),
         };
-        match outcome {
-            Ok(()) => {
-                info!(%host, "certificate stored");
-                Ok(())
+        // A CA that could not be reached has not seen an order, so it does
+        // not use up the cap.
+        let reached = outcome
+            .as_ref()
+            .err()
+            .is_none_or(|error| error.failure != Failure::Unreachable);
+        if reached {
+            let noted = (self.clock)();
+            if let Err(error) = self.database.record_acme_order(noted, CAP_WINDOW_MS).await {
+                warn!(%error, "an order could not be noted for the cap");
             }
-            Err(error) => self.book(domain, host, &error).await,
+        }
+        match outcome {
+            Ok(()) => info!(%host, "certificate stored"),
+            Err(error) => {
+                if let Err(error) = self.book(domain, host, &error).await {
+                    warn!(%host, %error, "a failed order could not be booked");
+                }
+            }
         }
     }
 
+    /// Stores the certificate, which also ends the failures booked for the
+    /// domain, and tells the proxy.
     async fn store(&self, domain: DomainId, issued: Issued) -> Result<(), DbError> {
         let new = NewCertificate {
             id: CertificateId::generate(),
@@ -168,7 +191,6 @@ impl<O: Orderer> Scheduler<O> {
         self.database
             .set_certificate(&actor, &self.keyring, domain, &new)
             .await?;
-        self.database.clear_certificate_attempt(domain).await?;
         self.routes.notify();
         Ok(())
     }
@@ -223,8 +245,17 @@ mod tests {
         static NOW: Cell<i64> = const { Cell::new(START) };
     }
 
+    thread_local! {
+        static LOOKS: Cell<u32> = const { Cell::new(0) };
+    }
+
     fn clock() -> i64 {
+        LOOKS.with(|looks| looks.set(looks.get().saturating_add(1)));
         NOW.with(Cell::get)
+    }
+
+    fn looks() -> u32 {
+        LOOKS.with(Cell::get)
     }
 
     fn set_now(at: i64) {
@@ -669,6 +700,9 @@ mod tests {
             f.domain(host).await;
         }
         fill_cap(&f, ORDER_CAP - 2, START - HOUR_MS).await;
+        for _ in 0..3 {
+            f.script.then(Err(failure(Failure::Rejected, 1)));
+        }
 
         f.scheduler.round().await;
 
@@ -744,6 +778,96 @@ mod tests {
             .unwrap();
         assert_eq!(script.asked(), ["first.test", "second.test"]);
 
+        task.abort();
+    }
+
+    // --- What the review found ---------------------------------------------------
+
+    #[tokio::test]
+    async fn a_certificate_that_is_already_due_again_is_not_ordered_twice_in_a_round() {
+        let f = fixture().await;
+        f.domain("shop.test").await;
+        // Valid for a day: inside the renewal window as soon as it is stored.
+        f.script.then(Ok(issued(START + DAY_MS)));
+        f.script.then(Ok(issued(START + DAY_MS)));
+
+        f.scheduler.round().await;
+
+        assert_eq!(f.script.asked(), ["shop.test"]);
+    }
+
+    #[tokio::test]
+    async fn only_an_order_that_reached_the_ca_uses_up_the_cap() {
+        let f = fixture().await;
+        f.domain("down.test").await;
+        f.script.then(Err(failure(Failure::Unreachable, 1)));
+        f.scheduler.round().await;
+        assert_eq!(f.orders().await, 0, "the CA never saw it");
+
+        let f = fixture().await;
+        f.domain("no.test").await;
+        f.script.then(Err(failure(Failure::Rejected, 1)));
+        f.scheduler.round().await;
+        assert_eq!(f.orders().await, 1, "a refusal is an order");
+
+        let f = fixture().await;
+        f.domain("yes.test").await;
+        f.script.then(Ok(issued(START + 90 * DAY_MS)));
+        f.scheduler.round().await;
+        assert_eq!(f.orders().await, 1);
+    }
+
+    /// Closes the database when asked, as a disk that fails would.
+    struct Closing(Database, Mutex<u32>);
+
+    impl Orderer for Closing {
+        fn order(&self, _: &Hostname) -> impl Future<Output = Result<Issued, IssueError>> + Send {
+            let mut count = self.1.lock().unwrap();
+            *count = count.saturating_add(1);
+            let database = self.0.clone();
+            async move {
+                database.close().await.unwrap();
+                Err(failure(Failure::Rejected, 1))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_database_that_fails_ends_the_round_and_does_not_order_again() {
+        let f = fixture().await;
+        f.domain("shop.test").await;
+        let asked = Mutex::new(0);
+        let closing = Scheduler {
+            database: f.scheduler.database.clone(),
+            keyring: ring(),
+            orderer: Closing(f.scheduler.database.clone(), asked),
+            routes: RoutesChanged::default(),
+            clock,
+        };
+
+        closing.round().await;
+
+        assert_eq!(*closing.orderer.1.lock().unwrap(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_wake_up_channel_does_not_make_the_scheduler_spin() {
+        let f = fixture().await;
+        f.domain("shop.test").await;
+        f.script.then(Ok(issued(START + 90 * DAY_MS)));
+        let (sender, changed) = watch::channel(());
+        drop(sender);
+        let script = Arc::clone(&f.script);
+        let task = tokio::spawn(f.scheduler.run(changed, Duration::from_secs(3600)));
+        tokio::time::timeout(Duration::from_secs(30), script.ordered.notified())
+            .await
+            .unwrap();
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let first = looks();
+        tokio::time::advance(Duration::from_secs(10)).await;
+
+        assert_eq!(looks(), first, "no round while the pause lasts");
         task.abort();
     }
 }
