@@ -46,8 +46,9 @@ use utoipa::openapi::{
 
 pub use app_config::{
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-    APP_GIT_WEBHOOK_PATH, DOMAIN_PATH, DomainInfo, Domains, EnvValue, EnvValueRequest, EnvVarInfo,
-    EnvVars, GitSourceInfo, GitSourceRequest, GitTokenRequest, GitWebhookSecret, NewDomainRequest,
+    APP_GIT_WEBHOOK_PATH, CertificateInfo, CertificateState, DOMAIN_PATH, DomainInfo, Domains,
+    EnvValue, EnvValueRequest, EnvVarInfo, EnvVars, GitSourceInfo, GitSourceRequest,
+    GitTokenRequest, GitWebhookSecret, NewDomainRequest,
 };
 pub use audit::{AUDIT_PATH, AuditEventInfo, AuditEvents, DEFAULT_AUDIT_LIMIT, MAX_AUDIT_LIMIT};
 pub use deployments::{
@@ -831,6 +832,8 @@ impl ErrorCode {
     ServerRole,
     Servers,
     DomainInfo,
+    CertificateInfo,
+    CertificateState,
     Domains,
     NewDomainRequest,
     EnvVarInfo,
