@@ -214,15 +214,15 @@ pub enum DeployError {
 }
 
 /// A daemon this scenario starts.
-struct Daemon {
+pub(crate) struct Daemon {
     /// Its binary in [`INSTALL_DIR`].
     binary: &'static str,
     /// The transient unit's name.
-    unit: &'static str,
+    pub(crate) unit: &'static str,
     /// The user it runs as; root without one.
     user: Option<&'static str>,
     /// The socket it creates once it serves.
-    socket: &'static str,
+    pub(crate) socket: &'static str,
 }
 
 const HELPER: Daemon = Daemon {
@@ -232,14 +232,14 @@ const HELPER: Daemon = Daemon {
     socket: "/run/rakitra/helper/helper.sock",
 };
 
-const PROXY: Daemon = Daemon {
+pub(crate) const PROXY: Daemon = Daemon {
     binary: "rakitra-proxy",
     unit: "rakitra-test-proxy",
     user: Some("rakitra-proxy"),
     socket: "/run/rakitra/proxy/proxy.sock",
 };
 
-const RAKITRAD: Daemon = Daemon {
+pub(crate) const RAKITRAD: Daemon = Daemon {
     binary: "rakitrad",
     unit: "rakitra-test-rakitrad",
     user: Some("rakitrad"),
@@ -247,11 +247,11 @@ const RAKITRAD: Daemon = Daemon {
 };
 
 /// `path` in [`INSTALL_DIR`].
-fn installed(binary: &str) -> String {
+pub(crate) fn installed(binary: &str) -> String {
     format!("{INSTALL_DIR}/{binary}")
 }
 
-fn write(path: PathBuf, text: &str) -> Result<PathBuf, DeployError> {
+pub(crate) fn write(path: PathBuf, text: &str) -> Result<PathBuf, DeployError> {
     fs::write(&path, text).map_err(|source| DeployError::File {
         path: path.clone(),
         source,
@@ -260,7 +260,7 @@ fn write(path: PathBuf, text: &str) -> Result<PathBuf, DeployError> {
 }
 
 /// The numeric id `id <flag> <user>` prints.
-fn id(vm: &mut Vm<'_>, flag: &str, user: &'static str) -> Result<String, DeployError> {
+pub(crate) fn id(vm: &mut Vm<'_>, flag: &str, user: &'static str) -> Result<String, DeployError> {
     let output = vm.check(&["id", flag, user])?;
     let id = output.trim();
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -270,7 +270,7 @@ fn id(vm: &mut Vm<'_>, flag: &str, user: &'static str) -> Result<String, DeployE
 }
 
 /// Starts `daemon` with `args` and waits for its socket.
-fn start(vm: &mut Vm<'_>, daemon: &Daemon, args: &[&str]) -> Result<(), DeployError> {
+pub(crate) fn start(vm: &mut Vm<'_>, daemon: &Daemon, args: &[&str]) -> Result<(), DeployError> {
     let unit = format!("--unit={}", daemon.unit);
     let mut line = vec!["systemd-run", "--quiet", unit.as_str()];
     let user = daemon
@@ -301,7 +301,7 @@ fn start(vm: &mut Vm<'_>, daemon: &Daemon, args: &[&str]) -> Result<(), DeployEr
 
 /// What the proxy answers for `host`: status code, then body, or why
 /// there is no answer.
-fn visit(vm: &mut Vm<'_>, host: &str) -> Result<String, DeployError> {
+pub(crate) fn visit(vm: &mut Vm<'_>, host: &str) -> Result<String, DeployError> {
     let output = vm.exec(
         &[&installed("rakitra-vm-app"), "get", PROXY_LISTEN, host],
         None,

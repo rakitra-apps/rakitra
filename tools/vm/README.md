@@ -6,7 +6,7 @@
 
 - `qemu-system-x86_64` dan `qemu-img` (Debian/Ubuntu: `apt install qemu-system-x86 qemu-utils`)
 - OpenSSH client: `ssh` dan `ssh-keygen`
-- `curl` dan `sha512sum` (coreutils)
+- `curl` dan `sha512sum` (coreutils); `curl` juga mengunduh Pebble untuk skenario `acme`
 - Akses baca-tulis ke `/dev/kvm`. Biasanya lewat grup `kvm`: `sudo usermod -aG kvm "$USER"`, lalu login ulang. Tanpa KVM, `--tcg` mengemulasi CPU, tetapi jauh lebih lambat dan hanya untuk keadaan darurat.
 
 Program dicari hanya di `/usr/local/bin`, `/usr/bin`, dan `/bin`, tidak lewat `PATH`.
@@ -14,7 +14,7 @@ Program dicari hanya di `/usr/local/bin`, `/usr/bin`, dan `/bin`, tidak lewat `P
 ## Pemakaian
 
 ```sh
-just system debian-12        # build musl x86_64, lalu skenario smoke dan deploy di Debian 12
+just system debian-12        # build musl x86_64, lalu skenario smoke, deploy, dan acme di Debian 12
 just system-all              # semua image tier 1, berhenti di kegagalan pertama
 
 cargo run -p rakitra-vm -- list            # image yang dipin
@@ -66,6 +66,17 @@ App uji `rakitra-vm-app` ([`src/app.rs`](src/app.rs)) hanya memakai std:
 - `get ADDR HOST` adalah client yang dipakai langkah 4 dan 6, sehingga image tidak butuh `curl`.
 
 Kalau sebuah daemon tidak membuat socket-nya, atau app tidak pernah menjawab, journal unit dan `rakitra deployment list` ditulis ke `session.log`.
+
+## Skenario `acme`
+
+Berjalan setelah `deploy` di VM yang sama (app `web` dan domain `web.test` sudah ada), hanya di image systemd. Skenario ini memastikan `rakitrad` memesan sertifikat dari CA ACME dan proxy memakainya ([ADR 0019](../../docs/adr/0019-acme.md)). CA-nya Pebble, bukan Let's Encrypt; VM tidak punya jaringan, jadi host mengunduh Pebble v2.10.3 dengan SHA-512 terpin (`src/acme.rs`, [amandemen ADR 0006](../../docs/adr/0006-system-test-vm.md#amandemen-2026-12-20)) ke `<work>/pebble/` sebelum VM menyala, lalu mengirimnya lewat SSH:
+
+1. Memasang Pebble di `/opt/pebble` dengan dua konfigurasi: instance `HTTP` (port `14000`, validasi HTTP-01 ke port proxy `8080`) dan instance `ALPN` (port `14001`, port HTTP-01 `8081` yang tidak didengarkan siapa pun). Keduanya memvalidasi TLS-ALPN-01 di port TLS proxy `8443`. `web.test` dan `alpn.test` diarahkan ke `127.0.0.1` di `/etc/hosts`.
+2. Menjalankan instance `HTTP`, lalu menjalankan ulang `rakitrad` dengan `--acme-terms-agreed --acme-directory https://localhost:14000/dir --acme-ca-file /opt/pebble/pebble.minica.pem`. Database tetap, jadi penjadwal langsung memesan untuk `web.test`.
+3. `rakitra domain list web` diulang sampai `web.test` punya `valid until` (HTTP-01), lalu `web.test` lewat proxy harus menjawab `308` (HTTP dialihkan ke HTTPS karena sertifikat sudah ada), dan `rakitra domain renew` harus ditolak karena sertifikat baru berlaku lebih dari 30 hari.
+4. Menjalankan instance `ALPN`, menambah domain `alpn.test`, dan menjalankan ulang `rakitrad` dengan directory `https://localhost:14001/dir` (akun ACME terikat pada directory, jadi akun baru dibuat). HTTP-01 ditolak di sana, jadi `alpn.test` hanya bisa mendapat sertifikat lewat TLS-ALPN-01 yang dijawab proxy saat handshake.
+
+Batas tunggu sama dengan `deploy`. Kalau gagal, journal `rakitrad` dan kedua Pebble ditulis ke `session.log`. Yang belum diuji di sini: koneksi TLS dari klien ke proxy (`rakitra-vm-app` tidak punya klien TLS), diuji di tingkat crate.
 
 ## Isolasi
 

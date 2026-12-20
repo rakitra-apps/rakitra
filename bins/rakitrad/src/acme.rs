@@ -236,10 +236,13 @@ async fn attempt<P: Publisher>(
         .map_err(other)?;
     answer_authorizations(&mut order, host, &kind, publisher).await?;
     let policy = timing.policy();
-    // Only the CA taking too long to validate is a failed validation; any
-    // other error of the poll says nothing about the challenge.
-    let status = order.poll_ready(&policy).await.map_err(|e| Miss {
-        validation: matches!(e, instant_acme::Error::Timeout(_)),
+    // The CA taking too long, or an order it has marked invalid (it then
+    // explains why in the order itself), is a failed validation; any other
+    // error of the poll says nothing about the challenge.
+    let polled = order.poll_ready(&policy).await;
+    let invalid = order.state().status == OrderStatus::Invalid;
+    let status = polled.map_err(|e| Miss {
+        validation: invalid || matches!(e, instant_acme::Error::Timeout(_)),
         error: classify(&e),
     })?;
     if status != OrderStatus::Ready {

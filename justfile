@@ -160,7 +160,8 @@ system-build: (build "x86_64")
 # System tests (ADR 0006): boots `image`'s pinned cloud image in QEMU (1 vCPU,
 # 512 MiB, KVM) and runs the smoke scenario on the x86_64 release builds,
 # then, on systemd images, the deploy scenario: an app deployed with the CLI
-# answers through rakitra-proxy.
+# answers through rakitra-proxy, and the acme scenario: rakitrad gets
+# certificates from Pebble (downloaded on the host, pinned by SHA-512).
 # Before merging a pull request that touches rakitra-helper, the runtime, the
 # proxy, the installer or rakitra-run, for the distros it affects. Downloads
 # and verifies the image on first use; logs go to target/vm/logs/<image>/.
