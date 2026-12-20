@@ -1749,10 +1749,12 @@ mod tests {
             }
 
             let mut count = 0;
-            while visitor
-                .cancel(count * 2 + 3, (WHOLE, ASK, 8), &mut app, &mut served)
-                .await
-                .is_some()
+            // Too many end it as well, so a proxy that never acts fails.
+            while count < 2 * allowed
+                && visitor
+                    .cancel(count * 2 + 3, (WHOLE, ASK, 8), &mut app, &mut served)
+                    .await
+                    .is_some()
             {
                 count += 1;
             }
@@ -1769,7 +1771,7 @@ mod tests {
         let head = b"\x02\x04HEAD\x86\x84\x01\x0bexample.com\x0f\x0d\x012";
         // Code 8 is "cancel", and 0 "no error".
         for (request, limits, allowed) in [
-            ((WHOLE, ASK, 8), Limits::STANDARD, 200),
+            ((WHOLE, ASK, 8), Limits::STANDARD, 200_u32),
             ((WHOLE, big, 8), FEW_CANCELS, 20),
             ((4, head, 8), FEW_CANCELS, 20),
             ((4, head, 0), FEW_CANCELS, 20),
@@ -1800,7 +1802,8 @@ mod tests {
             app.request().await;
 
             let mut count = 0_u32;
-            while !visitor.is_told_goodbye().await {
+            // Too many end it as well, so a proxy that never acts fails.
+            while count < allowed.saturating_mul(2) && !visitor.is_told_goodbye().await {
                 let stream = count.saturating_mul(2).saturating_add(3);
                 visitor
                     .cancel(stream, request, &mut app, &mut served)
@@ -1918,6 +1921,15 @@ mod tests {
         cancels.add();
         assert!(cancels.reach(1));
         assert!(!cancels.reach(2));
+    }
+
+    #[test]
+    fn two_mebibytes_of_answers_may_wait_by_default() {
+        let held = Held::new(Limits::STANDARD.held);
+        held.add(2_097_151 - PIECE_COST);
+        assert!(!held.is_full());
+        held.add(0);
+        assert!(held.is_full());
     }
 
     #[test]
