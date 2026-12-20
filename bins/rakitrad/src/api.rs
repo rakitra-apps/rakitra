@@ -81,12 +81,12 @@ use rakitra_api::{
     ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
     APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
     APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH,
-    APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
-    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, Health, JSON,
-    MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
-    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
-    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
-    VERSION_PATH, VersionInfo,
+    APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH,
+    ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH,
+    Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH,
+    TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH,
+    USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -151,6 +151,8 @@ pub(crate) struct App {
     routes: RoutesChanged,
     /// Whether certificates are ordered, which a domain without one shows.
     ordering: bool,
+    /// When each domain last asked for a certificate order.
+    renewals: Arc<crate::renewals::Renewals>,
     clock: Clock,
 }
 
@@ -168,6 +170,7 @@ impl App {
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             routes: RoutesChanged::default(),
             ordering: false,
+            renewals: Arc::default(),
             clock,
         }
     }
@@ -280,6 +283,7 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
             DOMAIN_PATH,
             get(app_config::domain).delete(app_config::remove_domain),
         )
+        .route(DOMAIN_RENEW_PATH, post(app_config::renew_domain))
         .route(APP_ENV_PATH, get(app_config::env_vars))
         .route(AUDIT_PATH, get(audit::events))
         .route(
@@ -685,7 +689,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 57);
+        assert_eq!(seen, 58);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

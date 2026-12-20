@@ -43,6 +43,7 @@ mod hooks;
 mod keys;
 pub mod login;
 mod proxy_routes;
+mod renewals;
 mod retention;
 mod server;
 pub mod session;

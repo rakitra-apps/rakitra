@@ -48,6 +48,10 @@ pub enum ConfigError {
     TooManyDomains,
     /// Another domain redirects to the one to remove.
     DomainRedirectTarget,
+    /// The domain's certificate is not due for renewal yet.
+    CertificateNotDue,
+    /// The server cannot order a certificate for the domain.
+    CertificateNotOrderable,
     /// The app has as many env vars as it may.
     TooManyEnvVars,
     /// The app's env vars would take more than 1 MiB.
@@ -73,6 +77,8 @@ impl std::fmt::Display for ConfigError {
             Self::DomainTaken => "another app has the domain",
             Self::TooManyDomains => "the server holds as many domains as it may",
             Self::DomainRedirectTarget => "another domain redirects to this one",
+            Self::CertificateNotDue => "the certificate is not due for renewal yet",
+            Self::CertificateNotOrderable => "no certificate can be ordered for the domain",
             Self::TooManyEnvVars => "the app has as many env vars as it may",
             Self::EnvTooLarge => "the app's env vars would take more than 1 MiB",
             Self::SudoEnded => "sudo mode ended before the change was written",
@@ -154,6 +160,58 @@ pub async fn domain(
     let domain = found(database.domain(id).await?)?;
     let certificate = database.domain_certificate(id).await?;
     Ok((domain, certificate))
+}
+
+/// Checks that a certificate may be ordered for the domain `id` now, and
+/// gives the domain with its certificate.
+///
+/// A domain may be ordered when the server orders certificates, the domain
+/// is not a wildcard, and it has no certificate or one in its last
+/// `renew_before_ms`.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`], [`ConfigError::CertificateNotOrderable`],
+/// [`ConfigError::CertificateNotDue`], and [`ConfigError::Internal`] when
+/// the database fails.
+pub async fn renewable(
+    database: &Database,
+    _permit: &Authorized<'_, ops::Change>,
+    id: DomainId,
+    ordering: bool,
+    now_unix_ms: i64,
+    renew_before_ms: i64,
+) -> Result<(Domain, Option<DomainCertificate>), ConfigError> {
+    let domain = found(database.domain(id).await?)?;
+    let certificate = database.domain_certificate(id).await?;
+    if !ordering || domain.host.is_wildcard() {
+        return Err(ConfigError::CertificateNotOrderable);
+    }
+    let ends = certificate
+        .as_ref()
+        .and_then(|shown| shown.not_after_unix_ms);
+    if ends.is_some_and(|end| end > now_unix_ms.saturating_add(renew_before_ms)) {
+        return Err(ConfigError::CertificateNotDue);
+    }
+    Ok((domain, certificate))
+}
+
+/// Ends the wait after the last failed order of `domain`, so the next
+/// round orders for it, and audits it. The failures stay counted, so the
+/// next failure waits as long as it would have anyway.
+///
+/// # Errors
+///
+/// [`ConfigError::Internal`] when the database fails.
+pub async fn end_the_wait(
+    database: &Database,
+    permit: Authorized<'_, ops::Change>,
+    domain: DomainId,
+    now_unix_ms: i64,
+) -> Result<(), ConfigError> {
+    Ok(database
+        .end_certificate_wait(permit.actor(), domain, now_unix_ms)
+        .await?)
 }
 
 /// Adds the domain `typed` to the app `app`; with `redirect_to`, one that

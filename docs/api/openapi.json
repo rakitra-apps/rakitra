@@ -2770,6 +2770,103 @@
         ]
       }
     },
+    "/v1/domains/{id}/renew": {
+      "post": {
+        "summary": "Asks for a certificate order for the domain now, ending the wait after its last failure. The order still counts against the cap on new orders, and a domain may ask once every 10 minutes",
+        "operationId": "renew_domain_certificate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The domain's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DomainInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, or forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "certificate_not_due or certificate_not_orderable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Asked less than 10 minutes ago; see Retry-After",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/environments/{id}": {
       "get": {
         "summary": "An environment",
@@ -5344,6 +5441,8 @@
           "domain_taken",
           "domain_limit_reached",
           "domain_redirect_target",
+          "certificate_not_due",
+          "certificate_not_orderable",
           "too_many_env_vars",
           "env_too_large",
           "deploy_queue_full",
