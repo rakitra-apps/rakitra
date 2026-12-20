@@ -1119,22 +1119,26 @@ pub(crate) mod tests {
             .unwrap()
             .pem();
         for host in &hosts {
+            // Not through `put`, which waits for the disk each time: so
+            // many waits take over a minute on a busy one.
             let put = of(host, chain.clone(), key.serialize_pem());
-            assert_eq!(f.certificates.put(&put), Put::Stored);
+            fs::write(f.file(host), serde_json::to_vec(&put).unwrap()).unwrap();
         }
+        let certificates = f.restarted();
+        assert_eq!(certificates.len(), hosts.len());
         let (last, others) = hosts.split_last().unwrap();
         for host in others {
-            found(&f.certificates, host).await.unwrap();
+            found(&certificates, host).await.unwrap();
         }
         // The first one is used again, so the second is the oldest.
-        found(&f.certificates, "h0.example").await.unwrap();
-        found(&f.certificates, last).await.unwrap();
+        found(&certificates, "h0.example").await.unwrap();
+        found(&certificates, last).await.unwrap();
         for file in f.files() {
             fs::remove_file(f.file(&file)).unwrap();
         }
 
         for host in &hosts {
-            let ready = found(&f.certificates, host).await.is_some();
+            let ready = found(&certificates, host).await.is_some();
             assert_eq!(ready, host != "h1.example", "{host}");
         }
     }
