@@ -239,6 +239,15 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - Menghapus domain ikut menghapus sertifikatnya di transaksi yang sama, tanpa entri audit terpisah.
 - Rotasi key mencakup private key sertifikat: `certificate_key_counts`, `certificate_keys_that_fail`, dan `rekey_certificates` bekerja seperti versi token Git, dengan entri audit `certificate.rekey`.
 
+### ACME (migrasi 0016)
+
+- `acme_accounts` (`directory`, `sealed`, `key_id`, `created_at`) menyimpan akun ACME satu per URL direktori CA ([ADR 0019](adr/0019-acme.md)). `directory` adalah URL `https://` ASCII tercetak, paling panjang 200 byte (juga target audit). Kredensial akun (JSON klien ACME, berisi kunci akun) hanya disimpan tersegel dengan key `rakitra acme-account v1`, dengan URL direktori di AAD; kredensial yang dipindah ke direktori lain tidak terbuka. CHECK menahan bentuknya seperti pada `certificates`.
+- `certificate_attempts` (`domain_id`, `failures`, `next_attempt`, `last_error`, `updated_at`) menyimpan sisa order yang gagal: berapa kali gagal berturut-turut, kapan percobaan berikutnya boleh mulai, dan pesan terakhir (paling panjang 512 byte, dipotong di batas karakter). Barisnya hilang bersama domainnya.
+- Operasi:
+  - `set_acme_account` mengganti akun sebuah direktori (audit `acme.account.set`, direktori sebagai target); `acme_account` membukanya, `Crypto` bila tidak terbuka. `rakitrad` membuat akun baru bila akun lama tidak terbuka, jadi akun tidak ikut rotasi key.
+  - `record_certificate_failure`, `certificate_attempt`, dan `clear_certificate_attempt` adalah pembukuan klien sendiri, tanpa entri audit.
+  - `acme_candidates` mendaftar hostname persis (tanpa wildcard) yang perlu order: tanpa sertifikat atau yang berakhir dalam jendela perpanjangan, dan yang waktu percobaan berikutnya sudah lewat. Yang tanpa sertifikat lebih dulu, lalu yang paling dekat kedaluwarsa.
+
 ### Redirect domain (migrasi 0015)
 
 - `domains.redirect_to` menunjuk domain yang menjadi tujuan pengunjung ([ADR 0018](adr/0018-proxy-tls.md#redirect)). NULL berarti domain dilayani app-nya sendiri; semua domain yang sudah ada sebelum migrasi ini bernilai NULL.

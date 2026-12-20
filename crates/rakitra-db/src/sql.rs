@@ -193,6 +193,42 @@ pub(crate) const CERTIFICATE_STALE: &str = "SELECT domain_id, sealed FROM certif
 pub(crate) const REKEY_CERTIFICATE: &str = "UPDATE certificates SET key_id = ?3, sealed = ?4 \
      WHERE domain_id = ?1 AND sealed = ?2";
 
+// The credentials of the ACME account at ?1, with the key that sealed them.
+pub(crate) const ACME_ACCOUNT: &str =
+    "SELECT key_id, sealed FROM acme_accounts WHERE directory = ?1";
+
+// Creates or replaces the account of a CA directory.
+pub(crate) const SET_ACME_ACCOUNT: &str = "INSERT INTO acme_accounts \
+     (directory, sealed, key_id, created_at) VALUES (?1, ?2, ?3, ?4) \
+     ON CONFLICT (directory) DO UPDATE SET sealed = excluded.sealed, \
+     key_id = excluded.key_id, created_at = excluded.created_at";
+
+pub(crate) const CERTIFICATE_ATTEMPT: &str = "SELECT failures, next_attempt, last_error \
+     FROM certificate_attempts WHERE domain_id = ?1";
+
+// Records a failed order of the domain ?1, if the domain still exists.
+pub(crate) const SET_CERTIFICATE_ATTEMPT: &str = "INSERT INTO certificate_attempts \
+     (domain_id, failures, next_attempt, last_error, updated_at) \
+     SELECT id, ?2, ?3, ?4, ?5 FROM domains WHERE id = ?1 \
+     ON CONFLICT (domain_id) DO UPDATE SET failures = excluded.failures, \
+     next_attempt = excluded.next_attempt, last_error = excluded.last_error, \
+     updated_at = excluded.updated_at";
+
+pub(crate) const DELETE_CERTIFICATE_ATTEMPT: &str =
+    "DELETE FROM certificate_attempts WHERE domain_id = ?1";
+
+// Hostnames (not wildcards) that need an order: no certificate, or one that
+// ends by ?1 (now plus the renewal window), and whose next attempt (?2, now)
+// has come. Those without a certificate first, then the soonest to expire.
+pub(crate) const ACME_CANDIDATES: &str = "SELECT d.id, d.host, c.not_after \
+     FROM domains d \
+     LEFT JOIN certificates c ON c.domain_id = d.id \
+     LEFT JOIN certificate_attempts a ON a.domain_id = d.id \
+     WHERE d.wildcard = 0 \
+       AND (c.not_after IS NULL OR c.not_after <= ?1) \
+       AND (a.next_attempt IS NULL OR a.next_attempt <= ?2) \
+     ORDER BY c.not_after IS NOT NULL, c.not_after, d.host LIMIT ?3";
+
 pub(crate) const DELETE_DOMAIN: &str = "DELETE FROM domains WHERE id = ?1";
 
 pub(crate) const DOMAIN_COUNT: &str = "SELECT COUNT(*) FROM domains";
@@ -771,6 +807,9 @@ pub(crate) const WRITES: &[&str] = &[
     SET_CERTIFICATE,
     DELETE_CERTIFICATE,
     REKEY_CERTIFICATE,
+    SET_ACME_ACCOUNT,
+    SET_CERTIFICATE_ATTEMPT,
+    DELETE_CERTIFICATE_ATTEMPT,
     DELETE_DOMAIN,
     DOMAIN_COUNT,
     APP_HAS_ENV_VARS,
@@ -850,6 +889,9 @@ pub(crate) const READS: &[&str] = &[
     CERTIFICATE_KEY_COUNTS,
     CERTIFICATE_KEY_SAMPLES,
     CERTIFICATE_STALE,
+    ACME_ACCOUNT,
+    CERTIFICATE_ATTEMPT,
+    ACME_CANDIDATES,
     ENV_VARS,
     ENV_VALUE,
     ENV_VALUES,

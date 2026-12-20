@@ -37,6 +37,10 @@ mod accounts;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod accounts_tests;
+mod acme;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod acme_tests;
 mod backups;
 mod certificates;
 #[cfg(test)]
@@ -87,6 +91,7 @@ mod webhooks_tests;
 mod workload;
 
 pub use accounts::{Role, SignInProof, StoredRecoveryCode, Totp, User};
+pub use acme::{AcmeCandidate, CertificateAttempt, MAX_ACME_DIRECTORY_LEN, MAX_ATTEMPT_ERROR_LEN};
 pub use certificates::{
     MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,
 };
