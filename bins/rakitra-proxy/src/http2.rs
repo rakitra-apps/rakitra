@@ -1098,7 +1098,9 @@ mod tests {
         };
         let (mut visitor, _served) = visit(&app, limits).await;
         let mut held = Vec::new();
-        for _ in 0..CROWD {
+        // Twice as many as fill the window if each takes all it may: what
+        // was passed on to the app already leaves room for a little more.
+        for _ in 0..CROWD * 2 {
             let (pieces, body) = upload();
             let request = Request::post("http://example.com/held").body(body).unwrap();
             held.push(tokio::spawn(visitor.send_request(request)));
@@ -1117,7 +1119,9 @@ mod tests {
             .unwrap();
         let answer = tokio::spawn(visitor.send_request(request));
 
-        tokio::time::sleep(SHORT * 3).await;
+        // Only a window that was full for this long excuses the body when
+        // the others make room again.
+        tokio::time::sleep(CROWDED_FOR).await;
         assert!(!answer.is_finished());
         go.send(true).unwrap();
 
