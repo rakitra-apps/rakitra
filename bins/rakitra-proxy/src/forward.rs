@@ -23,6 +23,7 @@ use tracing::{debug, warn};
 use crate::address::{Addresses, Place};
 use crate::certs::{self, Certificates};
 use crate::conn::{Limits, Working};
+use crate::http2::Held;
 use crate::route::{Found, request_host, request_port};
 use crate::screen;
 use crate::table::Routes;
@@ -132,6 +133,8 @@ pub(crate) struct Forwarder {
     tunnels_max: usize,
     /// How many bytes a request body may have.
     body_max: u64,
+    /// The bytes of answers over HTTP/2 that wait for their visitors.
+    held: Arc<Held>,
 }
 
 impl Forwarder {
@@ -150,12 +153,18 @@ impl Forwarder {
             requests: Requests::new(limits),
             tunnels_max: limits.tunnels,
             body_max: limits.body,
+            held: Arc::new(Held::new(limits.held)),
         }
     }
 
     /// The upstream connections kept for reuse.
     pub(crate) const fn pool(&self) -> &Pool {
         &self.pool
+    }
+
+    /// The bytes of answers over HTTP/2 that wait for their visitors.
+    pub(crate) const fn held(&self) -> &Arc<Held> {
+        &self.held
     }
 
     /// Answers `request` from `visitor`. `working` keeps the
@@ -242,7 +251,7 @@ impl Forwarder {
         working: Working,
     ) -> Response<Reply> {
         let Some(slot) = self.requests.enter(visitor.peer) else {
-            return page(StatusCode::SERVICE_UNAVAILABLE, working);
+            return overloaded(working);
         };
         working.hold(slot);
         let host = match screen::check(request.method(), request.uri(), request.headers()) {
@@ -566,6 +575,19 @@ fn refuse(status: StatusCode, working: Working) -> Response<Reply> {
     response
 }
 
+/// Refuses a request there is no place for. On an HTTP/2 stream without a
+/// page: a visitor who does not read it would keep the stream, and nothing
+/// bounds how many of those there are over all connections.
+fn overloaded(working: Working) -> Response<Reply> {
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    if !working.is_stream() {
+        return page(status, working);
+    }
+    let mut response = Response::new(Reply::empty(working));
+    *response.status_mut() = status;
+    response
+}
+
 /// The short page the proxy answers with itself: the same for every host,
 /// naming no route and no upstream.
 fn page(status: StatusCode, working: Working) -> Response<Reply> {
@@ -808,12 +830,19 @@ pub(crate) mod tests {
             request.push_str(&String::from_utf8_lossy(&body));
             let _ = requests.send(request).await;
             if reply.is_empty() {
-                std::future::pending::<()>().await;
+                return until_closed(&mut stream).await;
             }
             if stream.get_mut().write_all(reply.as_bytes()).await.is_err() {
                 return;
             }
         }
+    }
+
+    /// Waits until the proxy closes the connection, as an app that never
+    /// answers does. One that held on to it would use up the files this
+    /// process may open.
+    pub(crate) async fn until_closed<R: AsyncRead + Unpin>(stream: &mut R) {
+        let _ = tokio::io::copy(stream, &mut tokio::io::sink()).await;
     }
 
     /// A head up to its blank line, or `None` at the end of the stream.
