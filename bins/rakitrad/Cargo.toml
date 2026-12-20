@@ -14,6 +14,7 @@ axum.workspace = true
 clap.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+instant-acme.workspace = true
 rakitra-api.workspace = true
 rakitra-auth.workspace = true
 rakitra-build.workspace = true
@@ -22,12 +23,16 @@ rakitra-crypto.workspace = true
 rakitra-db.workspace = true
 rakitra-ipc.workspace = true
 rakitra-runtime.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-webpki.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+zeroize.workspace = true
 
 [features]
 # Hidden entry points for the fuzz targets in fuzz/. Never in a release build:
@@ -37,6 +42,8 @@ fuzzing = ["tokio/io-util"]
 failpoints = ["rakitra-auth/failpoints", "rakitra-core/failpoints", "rakitra-db/failpoints"]
 
 [dev-dependencies]
+bytes.workspace = true
+http.workspace = true
 rakitra-db = { workspace = true, features = ["testing"] }
 rakitra-testkit.workspace = true
 tempfile.workspace = true

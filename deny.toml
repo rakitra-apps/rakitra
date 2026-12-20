@@ -71,7 +71,17 @@ deny = [
     # Only the fuzz targets may link libFuzzer (see the licence exception).
     { crate = "libfuzzer-sys", wrappers = ["rakitra-fuzz"], reason = "fuzz/ only" },
 ]
-skip = []
+skip = [
+    # instant-acme 0.8 pulls base64 0.22, while pem 4 (rcgen 0.14) pulls 0.23.
+    # Both are tiny; the split goes away once instant-acme moves to pem 4.
+    { crate = "base64@0.22", reason = "instant-acme still on base64 0.22; rcgen's pem 4 uses 0.23" },
+    # async-trait (instant-acme) already uses syn 3; the rest of the tree uses
+    # syn 2. Proc-macro only: it adds build time, nothing to the binaries.
+    { crate = "syn@2", reason = "proc-macro duplicate; build time only, not linked into any binary" },
+    # aws-lc-rs 1.x (via instant-acme, rcgen and rustls) uses untrusted 0.7,
+    # rustls-webpki 0.103 uses 0.9. About 20 KiB.
+    { crate = "untrusted@0.7", reason = "aws-lc-rs on 0.7, rustls-webpki on 0.9; tiny crate" },
+]
 
 [sources]
 # crates.io only: no git dependencies, no other registries.
