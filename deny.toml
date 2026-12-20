@@ -78,9 +78,9 @@ skip = [
     # async-trait (instant-acme) already uses syn 3; the rest of the tree uses
     # syn 2. Proc-macro only: it adds build time, nothing to the binaries.
     { crate = "syn@2", reason = "proc-macro duplicate; build time only, not linked into any binary" },
-    # rustls-webpki 0.103 (via aws-lc-rs/rustls) uses untrusted 0.9; ring-based
-    # users in the tree still use 0.7. About 20 KiB.
-    { crate = "untrusted@0.7", reason = "older rustls-webpki/ring users; tiny crate" },
+    # aws-lc-rs 1.x (via instant-acme, rcgen and rustls) uses untrusted 0.7,
+    # rustls-webpki 0.103 uses 0.9. About 20 KiB.
+    { crate = "untrusted@0.7", reason = "aws-lc-rs on 0.7, rustls-webpki on 0.9; tiny crate" },
 ]
 
 [sources]

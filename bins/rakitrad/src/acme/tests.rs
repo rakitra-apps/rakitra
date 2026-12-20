@@ -2,6 +2,7 @@
 //! are rate limited, and a CA that is down; the answers it publishes; and
 //! the account it keeps.
 
+use std::future::Future;
 use std::time::Duration;
 
 use instant_acme::Account;
@@ -12,7 +13,9 @@ use rakitra_ipc::proxy::ChallengeList;
 use tokio::sync::watch;
 
 use super::fake::{DIRECTORY, FakeCa, Mode};
-use super::{Failure, Timing, alpn_certificate, issue, open_account, validity_ms};
+use super::{
+    AccountSpec, Failure, Publisher, Timing, alpn_certificate, issue, open_account, validity_ms,
+};
 
 /// 2026-12-01 and 2027-03-01, which is what the fake's certificate says.
 const FROM_MS: i64 = 1_796_083_200_000;
@@ -21,6 +24,7 @@ const UNTIL_MS: i64 = 1_803_859_200_000;
 const FAST: Timing = Timing {
     poll_start: Duration::from_millis(1),
     wait: Duration::from_secs(5),
+    attempt: Duration::from_secs(60),
 };
 
 fn host() -> Hostname {
@@ -35,21 +39,52 @@ fn certificate_for(name: &str) -> String {
     params.self_signed(&key).unwrap().pem()
 }
 
+/// The path to the proxy, as the fake CA looks at it.
+struct Wire {
+    sender: watch::Sender<ChallengeList>,
+    ca: FakeCa,
+    broken: bool,
+}
+
+impl Publisher for Wire {
+    fn put(&self, list: ChallengeList) -> impl Future<Output = Result<(), String>> + Send {
+        self.ca.note("put");
+        std::future::ready(if self.broken {
+            Err("the proxy is gone".to_owned())
+        } else {
+            self.sender.send_replace(list);
+            Ok(())
+        })
+    }
+
+    fn clear(&self) {
+        self.sender.send_replace(ChallengeList::default());
+    }
+}
+
 struct Setup {
     ca: FakeCa,
     account: Account,
-    published: watch::Sender<ChallengeList>,
+    published: Wire,
     watching: watch::Receiver<ChallengeList>,
 }
 
 async fn setup(mode: Mode) -> Setup {
-    let (published, watching) = watch::channel(ChallengeList::default());
+    setup_with(mode, false).await
+}
+
+async fn setup_with(mode: Mode, broken: bool) -> Setup {
+    let (sender, watching) = watch::channel(ChallengeList::default());
     let ca = FakeCa::new(mode, watching.clone(), certificate_for("example.com"));
     let account = new_account(&ca).await;
     Setup {
+        published: Wire {
+            sender,
+            ca: ca.clone(),
+            broken,
+        },
         ca,
         account,
-        published,
         watching,
     }
 }
@@ -186,7 +221,7 @@ async fn a_rate_limit_stops_at_once_and_is_one_failure() {
 }
 
 #[tokio::test]
-async fn another_refusal_of_an_order_counts_as_rejected_and_tries_the_next_kind() {
+async fn a_refused_order_is_one_failure_and_not_tried_with_another_kind() {
     let s = setup(Mode {
         order_problem: Some((403, "urn:ietf:params:acme:error:rejectedIdentifier")),
         ..Mode::default()
@@ -196,14 +231,146 @@ async fn another_refusal_of_an_order_counts_as_rejected_and_tries_the_next_kind(
     let error = run(&s).await.err().unwrap();
 
     assert_eq!(error.failure, Failure::Rejected);
-    assert_eq!(error.weight, 2);
-    assert_eq!(
-        s.ca.log()
-            .iter()
-            .filter(|l| *l == "POST /order/new")
-            .count(),
-        2
-    );
+    assert_eq!(error.weight, 1);
+    assert_eq!(new_orders(&s), 1, "no validation failed, so no second kind");
+}
+
+fn new_orders(s: &Setup) -> usize {
+    s.ca.log()
+        .iter()
+        .filter(|l| *l == "POST /order/new")
+        .count()
+}
+
+#[tokio::test]
+async fn a_ca_with_trouble_of_its_own_is_unreachable_not_rejecting() {
+    for (status, kind) in [
+        (503, "urn:ietf:params:acme:error:serverInternal"),
+        (400, "urn:ietf:params:acme:error:badNonce"),
+    ] {
+        let s = setup(Mode {
+            order_problem: Some((status, kind)),
+            ..Mode::default()
+        })
+        .await;
+
+        let error = run(&s).await.err().unwrap();
+
+        assert_eq!(error.failure, Failure::Unreachable, "{kind}");
+        // instant-acme itself retries a bad nonce up to three times; a second
+        // kind of challenge would show as more.
+        assert!((1..=3).contains(&new_orders(&s)), "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_the_ca_does_not_know_is_reported_as_gone() {
+    let s = setup(Mode {
+        order_problem: Some((400, "urn:ietf:params:acme:error:accountDoesNotExist")),
+        ..Mode::default()
+    })
+    .await;
+
+    let error = run(&s).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::AccountGone);
+    assert_eq!(new_orders(&s), 1);
+}
+
+#[tokio::test]
+async fn a_failure_after_the_validation_is_not_tried_again_with_the_other_kind() {
+    // The CA validates, then does not give a certificate it can be read from.
+    let (sender, watching) = watch::channel(ChallengeList::default());
+    let ca = FakeCa::new(Mode::default(), watching.clone(), "not a chain".to_owned());
+    let account = new_account(&ca).await;
+    let wire = Wire {
+        sender,
+        ca: ca.clone(),
+        broken: false,
+    };
+
+    let error = issue(&account, &host(), &wire, FAST).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(error.weight, 1);
+    assert_eq!(ca.orders(), 1);
+    assert_eq!(ca.finalized(), 1);
+}
+
+#[tokio::test]
+async fn the_answer_reaches_the_proxy_before_the_ca_is_asked_to_validate() {
+    let s = setup(Mode::default()).await;
+
+    run(&s).await.unwrap();
+
+    let log = s.ca.log();
+    let put = log.iter().position(|l| l == "put").unwrap();
+    let asked = log
+        .iter()
+        .position(|l| l == "POST /challenge/1/http-01")
+        .unwrap();
+    assert!(put < asked, "{log:?}");
+}
+
+#[tokio::test]
+async fn a_proxy_that_does_not_take_the_answer_is_unreachable_and_the_ca_is_not_asked() {
+    let s = setup_with(Mode::default(), true).await;
+
+    let error = run(&s).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Unreachable);
+    assert_eq!(error.weight, 1);
+    assert!(error.detail.contains("proxy"));
+    assert!(s.ca.log().iter().all(|l| !l.contains("/challenge/")));
+    assert_eq!(s.ca.validations().len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_order_that_hangs_is_cut_off_as_unreachable() {
+    let s = setup(Mode::default()).await;
+    s.ca.set_hang();
+    let timing = Timing {
+        attempt: Duration::from_secs(10),
+        ..FAST
+    };
+
+    let error = issue(&s.account, &host(), &s.published, timing)
+        .await
+        .err()
+        .unwrap();
+
+    assert_eq!(error.failure, Failure::Unreachable);
+    assert_eq!(error.weight, 1);
+    assert_eq!(s.ca.orders(), 0, "a hung CA gets no second order");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_order_takes_its_answers_back() {
+    let s = setup(Mode {
+        never_validates: true,
+        ..Mode::default()
+    })
+    .await;
+    let timing = Timing {
+        wait: Duration::from_secs(3600),
+        attempt: Duration::from_secs(7200),
+        ..FAST
+    };
+
+    let cut = tokio::time::timeout(
+        Duration::from_secs(30),
+        issue(&s.account, &host(), &s.published, timing),
+    )
+    .await;
+
+    assert!(cut.is_err(), "the order was still waiting");
+    assert_eq!(s.ca.validations().len(), 1, "the answer had been published");
+    assert_eq!(s.watching.borrow().as_slice().len(), 0);
+}
+
+#[test]
+fn a_wildcard_is_not_a_name_to_order_for() {
+    assert!("*.example.com".parse::<Hostname>().is_err());
 }
 
 #[tokio::test]
@@ -230,6 +397,7 @@ async fn a_validation_that_takes_too_long_is_rejected() {
     let timing = Timing {
         poll_start: Duration::from_millis(1),
         wait: Duration::from_millis(30),
+        attempt: Duration::from_secs(60),
     };
 
     let error = issue(&s.account, &host(), &s.published, timing)
@@ -296,6 +464,18 @@ fn the_validity_of_a_chain_is_read_from_its_first_certificate() {
 }
 
 #[test]
+fn the_validity_is_found_for_a_certificate_with_another_key_usage() {
+    let mut params = rcgen::CertificateParams::new(vec!["a.example".to_owned()]).unwrap();
+    params.not_before = rcgen::date_time_ymd(2026, 12, 1);
+    params.not_after = rcgen::date_time_ymd(2027, 3, 1);
+    params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+    let key = rcgen::KeyPair::generate().unwrap();
+    let chain = params.self_signed(&key).unwrap().pem();
+
+    assert_eq!(validity_ms(&chain), Some((FROM_MS, UNTIL_MS)));
+}
+
+#[test]
 fn a_chain_that_is_not_a_certificate_has_no_validity() {
     assert_eq!(validity_ms(""), None);
     assert_eq!(validity_ms("not pem"), None);
@@ -332,21 +512,32 @@ fn fresh_ca() -> FakeCa {
     FakeCa::new(Mode::default(), watching, certificate_for("example.com"))
 }
 
+fn spec(email: Option<&str>) -> AccountSpec<'_> {
+    AccountSpec {
+        directory: DIRECTORY,
+        email,
+        terms_agreed: true,
+        replace: false,
+    }
+}
+
+async fn open(
+    database: &Database,
+    keyring: &Keyring,
+    ca: &FakeCa,
+    spec: AccountSpec<'_>,
+) -> anyhow::Result<Account> {
+    open_account(database, keyring, &owner(), spec, builder(ca)).await
+}
+
 #[tokio::test]
 async fn a_new_account_is_registered_with_the_contact_and_stored() {
     let (_dir, database) = database();
     let ca = fresh_ca();
 
-    open_account(
-        &database,
-        &ring(1),
-        &owner(),
-        DIRECTORY,
-        Some("ops@example.com"),
-        builder(&ca),
-    )
-    .await
-    .unwrap();
+    open(&database, &ring(1), &ca, spec(Some("ops@example.com")))
+        .await
+        .unwrap();
 
     assert_eq!(ca.accounts(), 1);
     assert!(
@@ -362,11 +553,9 @@ async fn a_new_account_is_registered_with_the_contact_and_stored() {
 async fn a_stored_account_is_opened_again_and_not_registered_twice() {
     let (_dir, database) = database();
     let ca = fresh_ca();
-    let (keyring, actor) = (ring(1), owner());
-    let open = || open_account(&database, &keyring, &actor, DIRECTORY, None, builder(&ca));
 
-    open().await.unwrap();
-    open().await.unwrap();
+    open(&database, &ring(1), &ca, spec(None)).await.unwrap();
+    open(&database, &ring(1), &ca, spec(None)).await.unwrap();
 
     assert_eq!(ca.accounts(), 1);
 }
@@ -375,14 +564,10 @@ async fn a_stored_account_is_opened_again_and_not_registered_twice() {
 async fn an_account_whose_key_is_gone_is_replaced_by_a_new_one() {
     let (_dir, database) = database();
     let ca = fresh_ca();
-    open_account(&database, &ring(1), &owner(), DIRECTORY, None, builder(&ca))
-        .await
-        .unwrap();
+    open(&database, &ring(1), &ca, spec(None)).await.unwrap();
 
     // Key 2 only: what key 1 sealed does not open.
-    open_account(&database, &ring(2), &owner(), DIRECTORY, None, builder(&ca))
-        .await
-        .unwrap();
+    open(&database, &ring(2), &ca, spec(None)).await.unwrap();
 
     assert_eq!(ca.accounts(), 2);
     assert!(
@@ -395,12 +580,50 @@ async fn an_account_whose_key_is_gone_is_replaced_by_a_new_one() {
 }
 
 #[tokio::test]
+async fn an_account_the_ca_forgot_is_made_again_when_asked_to_replace_it() {
+    let (_dir, database) = database();
+    let ca = fresh_ca();
+    open(&database, &ring(1), &ca, spec(None)).await.unwrap();
+
+    let replace = AccountSpec {
+        replace: true,
+        ..spec(None)
+    };
+    open(&database, &ring(1), &ca, replace).await.unwrap();
+    open(&database, &ring(1), &ca, spec(None)).await.unwrap();
+
+    assert_eq!(ca.accounts(), 2, "replaced once, then the new one is kept");
+}
+
+#[tokio::test]
+async fn nothing_is_asked_of_the_ca_without_the_terms_agreed() {
+    let (_dir, database) = database();
+    let ca = fresh_ca();
+    let refused = AccountSpec {
+        terms_agreed: false,
+        ..spec(None)
+    };
+
+    let error = open(&database, &ring(1), &ca, refused).await.err().unwrap();
+
+    assert!(format!("{error:#}").contains("terms of service"));
+    assert_eq!(ca.log().len(), 0);
+    assert!(
+        database
+            .acme_account(&ring(1), DIRECTORY)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_ca_that_is_down_makes_no_account() {
     let (_dir, database) = database();
     let ca = fresh_ca();
     ca.set_down();
 
-    let error = open_account(&database, &ring(1), &owner(), DIRECTORY, None, builder(&ca))
+    let error = open(&database, &ring(1), &ca, spec(None))
         .await
         .err()
         .unwrap();
@@ -419,12 +642,10 @@ async fn a_ca_that_is_down_makes_no_account() {
 async fn a_ca_that_is_down_does_not_replace_a_stored_account() {
     let (_dir, database) = database();
     let ca = fresh_ca();
-    open_account(&database, &ring(1), &owner(), DIRECTORY, None, builder(&ca))
-        .await
-        .unwrap();
+    open(&database, &ring(1), &ca, spec(None)).await.unwrap();
     ca.set_down();
 
-    let error = open_account(&database, &ring(1), &owner(), DIRECTORY, None, builder(&ca))
+    let error = open(&database, &ring(1), &ca, spec(None))
         .await
         .err()
         .unwrap();
@@ -433,22 +654,30 @@ async fn a_ca_that_is_down_does_not_replace_a_stored_account() {
     assert_eq!(ca.accounts(), 1);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_ca_that_never_answers_ends_the_account_request() {
+    let (_dir, database) = database();
+    let ca = fresh_ca();
+    ca.set_hang();
+
+    let error = open(&database, &ring(1), &ca, spec(None))
+        .await
+        .err()
+        .unwrap();
+
+    assert!(format!("{error:#}").contains("took too long"));
+}
+
 #[tokio::test]
 async fn a_directory_that_is_not_https_is_refused_before_the_ca_is_asked() {
     let (_dir, database) = database();
     let ca = fresh_ca();
+    let plain = AccountSpec {
+        directory: "http://ca.test/directory",
+        ..spec(None)
+    };
 
-    let error = open_account(
-        &database,
-        &ring(1),
-        &owner(),
-        "http://ca.test/directory",
-        None,
-        builder(&ca),
-    )
-    .await
-    .err()
-    .unwrap();
+    let error = open(&database, &ring(1), &ca, plain).await.err().unwrap();
 
     assert!(format!("{error:#}").contains("reading the ACME account"));
     assert_eq!(ca.log().len(), 0);
@@ -458,7 +687,7 @@ async fn a_directory_that_is_not_https_is_refused_before_the_ca_is_asked() {
 async fn a_client_that_cannot_be_set_up_is_an_error() {
     let (_dir, database) = database();
 
-    let error = open_account(&database, &ring(1), &owner(), DIRECTORY, None, || {
+    let error = open_account(&database, &ring(1), &owner(), spec(None), || {
         Err(instant_acme::Error::Str("no roots"))
     })
     .await

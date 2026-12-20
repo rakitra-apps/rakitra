@@ -6,10 +6,15 @@
 //! `watch` channel; the task that talks to the proxy (step 5.4c-3) sends it
 //! on. The caller keeps the books of failures and waits ([`Failure`] says
 //! which kind of wait the failure asks for).
+//!
+//! `instant-acme` does not hand over the `Retry-After` header of a rate
+//! limit, so the wait for [`Failure::RateLimited`] is the base wait of the
+//! caller, not the CA's own figure.
 
+use std::future::Future;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use instant_acme::{
     Account, AccountBuilder, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier,
     NewAccount, NewOrder, OrderStatus, RetryPolicy,
@@ -22,7 +27,6 @@ use rcgen::{CertificateParams, CustomExtension, KeyPair};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::UnixTime;
 use rustls::pki_types::pem::PemObject;
-use tokio::sync::watch;
 use tracing::warn;
 use webpki::{EndEntityCert, KeyUsage};
 use zeroize::Zeroizing;
@@ -38,8 +42,43 @@ pub const VALIDATION_WAIT: Duration = Duration::from_secs(120);
 /// The first pause between two looks at an order.
 pub const POLL_START: Duration = Duration::from_millis(500);
 
+/// How long one order, with its one validation, may take in all.
+pub const ATTEMPT_WAIT: Duration = Duration::from_secs(300);
+
+/// How long finding or making the account may take.
+pub const ACCOUNT_WAIT: Duration = Duration::from_secs(60);
+
 /// The ACME error type for a rate limit (RFC 8555, section 6.7).
 const RATE_LIMITED: &str = "urn:ietf:params:acme:error:rateLimited";
+
+/// The ACME error types that say the CA has a problem of its own.
+const SERVER_TROUBLE: [&str; 2] = [
+    "urn:ietf:params:acme:error:serverInternal",
+    "urn:ietf:params:acme:error:badNonce",
+];
+
+/// The ACME error type for an account the CA does not know (RFC 8555, 7.3.1).
+const ACCOUNT_GONE: &str = "urn:ietf:params:acme:error:accountDoesNotExist";
+
+/// Where what the CA is to find goes: to the proxy that answers it.
+pub trait Publisher: Sync {
+    /// Makes `list` the answers of the proxy, and returns once the proxy
+    /// holds them, so the CA is asked to validate only after that.
+    fn put(&self, list: ChallengeList) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Takes every answer back. It must not wait, so it can run when a task
+    /// is cancelled.
+    fn clear(&self);
+}
+
+/// Takes the answers back when the order ends, however it ends.
+struct Clear<'a, P: Publisher>(&'a P);
+
+impl<P: Publisher> Drop for Clear<'_, P> {
+    fn drop(&mut self) {
+        self.0.clear();
+    }
+}
 
 /// What went wrong with an order, which decides how long to wait before the
 /// next one (ADR 0019, "Backoff").
@@ -51,6 +90,8 @@ pub enum Failure {
     Rejected,
     /// The CA asks for fewer orders.
     RateLimited,
+    /// The CA does not know the account: it has to be made again.
+    AccountGone,
 }
 
 /// An order that did not end in a certificate.
@@ -93,6 +134,8 @@ pub struct Timing {
     pub poll_start: Duration,
     /// How long to wait for the CA to validate and to issue.
     pub wait: Duration,
+    /// How long one whole order may take.
+    pub attempt: Duration,
 }
 
 impl Timing {
@@ -100,6 +143,7 @@ impl Timing {
     pub const STANDARD: Self = Self {
         poll_start: POLL_START,
         wait: VALIDATION_WAIT,
+        attempt: ATTEMPT_WAIT,
     };
 
     fn policy(self) -> RetryPolicy {
@@ -109,85 +153,138 @@ impl Timing {
     }
 }
 
-/// Asks for a certificate for `host`, publishing what the CA is to find in
-/// `challenges` while it looks. The list is empty again when this returns.
+/// A failed order, and whether it failed at the validation.
+struct Miss {
+    error: IssueError,
+    validation: bool,
+}
+
+impl Miss {
+    fn other(error: IssueError) -> Self {
+        Self {
+            error,
+            validation: false,
+        }
+    }
+
+    fn at_validation(error: IssueError) -> Self {
+        Self {
+            error,
+            validation: true,
+        }
+    }
+}
+
+/// Asks for a certificate for `host`, publishing what the CA is to find
+/// through `publisher` while it looks. Nothing stays published when this
+/// returns, or when the call is dropped.
+///
+/// The second kind of challenge is tried only after the CA turned down the
+/// first one at the validation; any other failure ends the call.
 ///
 /// # Errors
 ///
 /// An [`IssueError`] that tells which kind of failure it was.
-pub async fn issue(
+pub async fn issue<P: Publisher>(
     account: &Account,
     host: &Hostname,
-    challenges: &watch::Sender<ChallengeList>,
+    publisher: &P,
     timing: Timing,
 ) -> Result<Issued, IssueError> {
-    let mut rejected: Option<IssueError> = None;
+    let _clear = Clear(publisher);
+    let mut last = fail(Failure::Rejected, "no challenge was tried");
     for kind in [ChallengeType::Http01, ChallengeType::TlsAlpn01] {
-        let outcome = attempt(account, host, kind, challenges, timing).await;
-        challenges.send_replace(ChallengeList::default());
+        let outcome = tokio::time::timeout(
+            timing.attempt,
+            attempt(account, host, kind, publisher, timing),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(Miss::other(fail(
+                Failure::Unreachable,
+                "the order took too long",
+            )))
+        });
+        publisher.clear();
         match outcome {
             Ok(issued) => return Ok(issued),
-            Err(error) if error.failure == Failure::Rejected => {
-                rejected = Some(error);
-            }
-            Err(error) => return Err(error),
+            Err(Miss {
+                error,
+                validation: true,
+            }) if error.failure == Failure::Rejected => last = error,
+            Err(miss) => return Err(miss.error),
         }
     }
-    // Both challenges were rejected: the CA's second answer is the one kept.
-    Err(rejected.map_or_else(
-        || fail(Failure::Rejected, "no challenge was tried"),
-        |last| IssueError { weight: 2, ..last },
-    ))
+    // Both validations were rejected: the CA's second answer is the one kept.
+    Err(IssueError { weight: 2, ..last })
 }
 
 /// One order with one validation.
-async fn attempt(
+async fn attempt<P: Publisher>(
     account: &Account,
     host: &Hostname,
     kind: ChallengeType,
-    challenges: &watch::Sender<ChallengeList>,
+    publisher: &P,
     timing: Timing,
-) -> Result<Issued, IssueError> {
+) -> Result<Issued, Miss> {
+    let other = |e: instant_acme::Error| Miss::other(classify(&e));
     let identifiers = [Identifier::Dns(host.as_str().to_owned())];
     let mut order = account
         .new_order(&NewOrder::new(&identifiers))
         .await
-        .map_err(|e| classify(&e))?;
+        .map_err(other)?;
     {
         let mut authorizations = order.authorizations();
         while let Some(next) = authorizations.next().await {
-            let mut authorization = next.map_err(|e| classify(&e))?;
+            let mut authorization = next.map_err(other)?;
             match authorization.status {
                 AuthorizationStatus::Valid => continue,
                 AuthorizationStatus::Pending => {}
-                _ => return Err(fail(Failure::Rejected, "the authorization is not pending")),
+                _ => {
+                    return Err(Miss::at_validation(fail(
+                        Failure::Rejected,
+                        "the authorization is not pending",
+                    )));
+                }
             }
-            let mut challenge = authorization
-                .challenge(kind.clone())
-                .ok_or_else(|| fail(Failure::Rejected, "the CA offers no such challenge"))?;
+            let mut challenge = authorization.challenge(kind.clone()).ok_or_else(|| {
+                Miss::at_validation(fail(Failure::Rejected, "the CA offers no such challenge"))
+            })?;
             let answer = answer(
                 host,
                 &challenge.token,
                 &challenge.key_authorization(),
                 &kind,
-            )?;
-            let list = ChallengeList::try_from(vec![answer])
-                .map_err(|_| fail(Failure::Rejected, "the challenge cannot be published"))?;
-            challenges.send_replace(list);
-            challenge.set_ready().await.map_err(|e| classify(&e))?;
+            )
+            .map_err(Miss::other)?;
+            let list = ChallengeList::try_from(vec![answer]).map_err(|_| {
+                Miss::other(fail(Failure::Rejected, "the challenge cannot be published"))
+            })?;
+            publisher
+                .put(list)
+                .await
+                .map_err(|detail| Miss::other(fail(Failure::Unreachable, &detail)))?;
+            challenge.set_ready().await.map_err(other)?;
         }
     }
     let policy = timing.policy();
-    if order.poll_ready(&policy).await.map_err(|e| classify(&e))? != OrderStatus::Ready {
-        return Err(fail(Failure::Rejected, "the CA did not validate the name"));
+    let status = order.poll_ready(&policy).await.map_err(|e| {
+        let error = classify(&e);
+        Miss {
+            validation: error.failure == Failure::Rejected,
+            error,
+        }
+    })?;
+    if status != OrderStatus::Ready {
+        return Err(Miss::at_validation(fail(
+            Failure::Rejected,
+            "the CA did not validate the name",
+        )));
     }
-    let key = Zeroizing::new(order.finalize().await.map_err(|e| classify(&e))?);
-    let chain = order
-        .poll_certificate(&policy)
-        .await
-        .map_err(|e| classify(&e))?;
+    let key = Zeroizing::new(order.finalize().await.map_err(other)?);
+    let chain = order.poll_certificate(&policy).await.map_err(other)?;
     let (not_before_unix_ms, not_after_unix_ms) = validity_ms(&chain)
-        .ok_or_else(|| fail(Failure::Rejected, "the certificate cannot be read"))?;
+        .ok_or_else(|| Miss::other(fail(Failure::Rejected, "the certificate cannot be read")))?;
     Ok(Issued {
         chain,
         key,
@@ -252,6 +349,18 @@ fn classify(error: &instant_acme::Error) -> IssueError {
         Error::Api(problem) if problem.r#type.as_deref() == Some(RATE_LIMITED) => {
             Failure::RateLimited
         }
+        Error::Api(problem) if problem.r#type.as_deref() == Some(ACCOUNT_GONE) => {
+            Failure::AccountGone
+        }
+        Error::Api(problem)
+            if problem.status.is_some_and(|status| status >= 500)
+                || problem
+                    .r#type
+                    .as_deref()
+                    .is_some_and(|kind| SERVER_TROUBLE.contains(&kind)) =>
+        {
+            Failure::Unreachable
+        }
         Error::Api(_)
         | Error::Timeout(_)
         | Error::Json(_)
@@ -273,7 +382,8 @@ fn fail(failure: Failure, detail: &str) -> IssueError {
 
 /// When the first certificate of `chain` starts and stops being valid, in
 /// Unix milliseconds. webpki tells the two times only in the errors for a
-/// moment outside them, which it checks first of all.
+/// moment outside them. It checks the dates before the key usage and the
+/// chain, which the tests pin (a leaf with another usage still has dates).
 fn validity_ms(chain: &str) -> Option<(i64, i64)> {
     let der = CertificateDer::from_pem_slice(chain.as_bytes()).ok()?;
     let certificate = EndEntityCert::try_from(&der).ok()?;
@@ -300,26 +410,67 @@ fn millis(time: UnixTime) -> Option<i64> {
     i64::try_from(time.as_secs()).ok()?.checked_mul(1000)
 }
 
-/// The account for `directory`: the stored one, or a new one that is stored.
+/// Which account to open and how.
+#[derive(Debug, Clone, Copy)]
+pub struct AccountSpec<'a> {
+    /// The CA's directory URL.
+    pub directory: &'a str,
+    /// The contact address for the CA, if any.
+    pub email: Option<&'a str>,
+    /// Whether the owner agreed to the CA's terms of service.
+    pub terms_agreed: bool,
+    /// Make a new account even when one is stored, because the CA no longer
+    /// knows it ([`Failure::AccountGone`]).
+    pub replace: bool,
+}
+
+/// The account for `spec`: the stored one, or a new one that is stored.
 /// An account whose credentials do not open (their key is gone) is replaced
 /// by a new one; one the CA does not answer for is an error, so a CA that is
-/// down does not make accounts.
+/// down does not make accounts. Nothing is sent to the CA unless the terms
+/// are agreed.
 ///
 /// # Errors
 ///
-/// The CA cannot be reached, or the database fails.
+/// The terms are not agreed, the CA cannot be reached in time, or the
+/// database fails.
 pub async fn open_account<F>(
     database: &Database,
     keyring: &Keyring,
     actor: &Actor,
-    directory: &str,
-    email: Option<&str>,
+    spec: AccountSpec<'_>,
     builder: F,
 ) -> Result<Account>
 where
     F: Fn() -> Result<AccountBuilder, instant_acme::Error>,
 {
-    match database.acme_account(keyring, directory).await {
+    if !spec.terms_agreed {
+        bail!("the CA's terms of service are not agreed");
+    }
+    tokio::time::timeout(
+        ACCOUNT_WAIT,
+        open_or_make(database, keyring, actor, spec, builder),
+    )
+    .await
+    .context("the CA took too long to answer for the account")?
+}
+
+async fn open_or_make<F>(
+    database: &Database,
+    keyring: &Keyring,
+    actor: &Actor,
+    spec: AccountSpec<'_>,
+    builder: F,
+) -> Result<Account>
+where
+    F: Fn() -> Result<AccountBuilder, instant_acme::Error>,
+{
+    let stored = if spec.replace {
+        Ok(None)
+    } else {
+        database.acme_account(keyring, spec.directory).await
+    };
+    match stored {
         Ok(Some(stored)) => {
             let credentials: AccountCredentials =
                 serde_json::from_str(&stored).context("reading the stored ACME account")?;
@@ -335,7 +486,7 @@ where
         }
         Err(error) => return Err(error).context("reading the ACME account"),
     }
-    let contact = email.map(|address| format!("mailto:{address}"));
+    let contact = spec.email.map(|address| format!("mailto:{address}"));
     let contacts: Vec<&str> = contact.iter().map(String::as_str).collect();
     let new = NewAccount {
         contact: &contacts,
@@ -344,12 +495,12 @@ where
     };
     let (account, credentials) = builder()
         .context("setting up the ACME client")?
-        .create(&new, directory.to_owned(), None)
+        .create(&new, spec.directory.to_owned(), None)
         .await
         .context("registering the ACME account")?;
     let json = Zeroizing::new(serde_json::to_string(&credentials)?);
     database
-        .set_acme_account(actor, keyring, directory, &json)
+        .set_acme_account(actor, keyring, spec.directory, &json)
         .await
         .context("storing the ACME account")?;
     Ok(account)

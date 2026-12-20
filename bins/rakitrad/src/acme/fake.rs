@@ -20,12 +20,21 @@ pub(super) struct Mode {
     pub(super) rejects: Vec<&'static str>,
     /// The kind of problem it answers a new order with.
     pub(super) order_problem: Option<(u16, &'static str)>,
-    /// It is down: no request gets an answer.
-    pub(super) down: bool,
+    /// What is wrong with the connection, if anything.
+    pub(super) fault: Option<Fault>,
     /// A validation never finishes.
     pub(super) never_validates: bool,
     /// It offers no HTTP-01 challenge.
     pub(super) no_http: bool,
+}
+
+/// How the connection to the CA fails.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fault {
+    /// It is down: every request fails.
+    Down,
+    /// A request is taken and never answered.
+    Hang,
 }
 
 #[derive(Debug, Default)]
@@ -69,7 +78,17 @@ impl FakeCa {
 
     /// From now on the CA answers nothing.
     pub(super) fn set_down(&self) {
-        self.state().mode.down = true;
+        self.state().mode.fault = Some(Fault::Down);
+    }
+
+    /// From now on a request is taken and never answered.
+    pub(super) fn set_hang(&self) {
+        self.state().mode.fault = Some(Fault::Hang);
+    }
+
+    /// Writes `what` in the log, between the requests.
+    pub(super) fn note(&self, what: &str) {
+        self.state().log.push(what.to_owned());
     }
 
     pub(super) fn log(&self) -> Vec<String> {
@@ -103,7 +122,7 @@ impl FakeCa {
     fn answer(&self, method: &str, path: &str) -> Result<Reply, Error> {
         let mut state = self.state();
         state.log.push(format!("{method} {path}"));
-        if state.mode.down {
+        if state.mode.fault == Some(Fault::Down) {
             return Err(Error::Other(Box::new(std::io::Error::other(
                 "connection refused",
             ))));
@@ -260,8 +279,12 @@ impl HttpClient for FakeCa {
         &self,
         req: http::Request<BodyWrapper<bytes::Bytes>>,
     ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, Error>> + Send>> {
+        let hang = self.state().mode.fault == Some(Fault::Hang);
         let answer = self.answer(req.method().as_str(), req.uri().path());
         Box::pin(async move {
+            if hang {
+                std::future::pending::<()>().await;
+            }
             let (status, headers, body) = answer?;
             let mut builder = http::Response::builder().status(status);
             for (name, value) in headers {
