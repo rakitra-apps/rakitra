@@ -75,18 +75,6 @@ const MAX_ERROR_RESETS: usize = 1024;
 /// They are forgotten one after the other.
 const FORGET: Duration = Duration::from_secs(1);
 
-/// How many cancelled requests a connection may have to its name, until it
-/// is told goodbye, and until it is closed.
-///
-/// Each one costs the proxy and the app work, and leaves its place to the
-/// next at once, so [`MAX_STREAMS`] alone does not bound that work. The
-/// first is what a visitor needs to leave two full pages in a row. A
-/// goodbye does such a visitor no harm: what still runs is answered, and
-/// the next request goes out on a new connection. One who sends on
-/// regardless is closed.
-const CANCELS_TO_GOODBYE: u32 = 2 * MAX_STREAMS;
-const CANCELS_TO_CLOSE: u32 = 2 * CANCELS_TO_GOODBYE;
-
 tokio::task_local! {
     /// The stream the running task serves.
     static CURRENT: Arc<Stream>;
@@ -690,7 +678,8 @@ pub(crate) async fn converse<S>(
     let mut served = pin!(served);
     let mut closing = false;
     let mut cancels = Cancels::new();
-    let mut allowed = CANCELS_TO_GOODBYE;
+    let mut allowed = limits.cancels;
+    let last = limits.cancels.saturating_mul(2);
     loop {
         phases.borrow_and_update();
         let deadline = clock.deadline();
@@ -705,11 +694,11 @@ pub(crate) async fn converse<S>(
                 return;
             }
             () = clear(&tasks, &mut cancels, allowed) => {
-                if allowed == CANCELS_TO_CLOSE {
+                if allowed == last {
                     debug!("closing an HTTP/2 connection that keeps cancelling requests");
                     return;
                 }
-                allowed = CANCELS_TO_CLOSE;
+                allowed = last;
                 if !closing {
                     closing = true;
                     served.as_mut().graceful_shutdown();
@@ -761,7 +750,7 @@ mod tests {
 
     use super::*;
     use crate::forward::tests::{
-        App, OK, app, eventually, headers, read_head, serve_app, soon, values,
+        App, OK, app, eventually, headers, read_head, serve_app, soon, until_closed, values,
     };
     use crate::route::tests::table_of;
     use crate::table::Routes;
@@ -1613,6 +1602,13 @@ mod tests {
         }
     }
 
+    /// Few enough to reach again and again: each request takes a connection
+    /// to the app, and its port stays taken for a minute after.
+    const FEW_CANCELS: Limits = Limits {
+        cancels: 20,
+        ..Limits::STANDARD
+    };
+
     /// Asserts that the proxy acted after `count` cancelled requests when
     /// `allowed` are: one is forgotten each second since `start`, and the
     /// proxy may notice one a moment late.
@@ -1736,10 +1732,12 @@ mod tests {
     #[tokio::test]
     async fn a_visitor_that_cancels_request_after_request_is_closed() {
         // Whether it was told goodbye for another reason before.
-        for is_stopping in [false, true] {
+        for (is_stopping, limits, allowed) in
+            [(false, Limits::STANDARD, 400), (true, FEW_CANCELS, 40)]
+        {
             let mut app = app("").await;
             let table = table_of(&[("example.com", "/", false, &[app.port])]);
-            let (client, mut served) = serve(Some(table), Limits::STANDARD, 1024 * 1024);
+            let (client, mut served) = serve(Some(table), limits, 1024 * 1024);
             let mut visitor = Frames::greet(client, &[]).await;
             let start = Instant::now();
             if is_stopping {
@@ -1759,7 +1757,7 @@ mod tests {
                 count += 1;
             }
 
-            assert_acted_at(count, 400, start);
+            assert_acted_at(count, allowed, start);
         }
     }
 
@@ -1770,7 +1768,12 @@ mod tests {
         // to it has no body of its own to break off.
         let head = b"\x02\x04HEAD\x86\x84\x01\x0bexample.com\x0f\x0d\x012";
         // Code 8 is "cancel", and 0 "no error".
-        for request in [(WHOLE, ASK, 8), (WHOLE, big, 8), (4, head, 8), (4, head, 0)] {
+        for (request, limits, allowed) in [
+            ((WHOLE, ASK, 8), Limits::STANDARD, 200),
+            ((WHOLE, big, 8), FEW_CANCELS, 20),
+            ((4, head, 8), FEW_CANCELS, 20),
+            ((4, head, 0), FEW_CANCELS, 20),
+        ] {
             let (go, gone) = watch::channel(false);
             let mut app = each(move |mut stream, head| {
                 let mut gone = gone.clone();
@@ -1780,29 +1783,33 @@ mod tests {
                         let _ = stream.get_mut().write_all(head).await;
                         let _ = stream.get_mut().write_all(&vec![b'a'; 65_536]).await;
                     }
-                    gone.wait_for(|gone| *gone).await.unwrap();
+                    tokio::select! {
+                        () = until_closed(&mut stream) => return,
+                        gone = gone.wait_for(|gone| *gone) => drop(gone.unwrap()),
+                    }
                     let _ = stream.get_mut().write_all(OK.as_bytes()).await;
                 }
             })
             .await;
             let table = table_of(&[("example.com", "/", false, &[app.port])]);
-            let (client, mut served) = serve(Some(table), Limits::STANDARD, 1024 * 1024);
+            let (client, mut served) = serve(Some(table), limits, 1024 * 1024);
             // No room for any body yet.
             let mut visitor = Frames::greet(client, b"\x00\x04\x00\x00\x00\x00").await;
             let start = Instant::now();
             visitor.send(&frame(HEADERS, WHOLE, 1, ASK)).await;
             app.request().await;
 
-            let mut count = 0;
+            let mut count = 0_u32;
             while !visitor.is_told_goodbye().await {
+                let stream = count.saturating_mul(2).saturating_add(3);
                 visitor
-                    .cancel(count * 2 + 3, request, &mut app, &mut served)
+                    .cancel(stream, request, &mut app, &mut served)
                     .await
                     .unwrap();
-                count += 1;
+                count = count.saturating_add(1);
             }
 
-            assert_acted_at(count, 200, start);
+            assert_acted_at(count, allowed, start);
             go.send(true).unwrap();
             let stream_1 = async {
                 loop {
@@ -1838,7 +1845,7 @@ mod tests {
             })
             .await;
             let table = table_of(&[("example.com", "/", false, &[app.port])]);
-            let (client, _served) = serve(Some(table), Limits::STANDARD, 1024 * 1024);
+            let (client, _served) = serve(Some(table), FEW_CANCELS, 1024 * 1024);
             let mut visitor = Frames::greet(client, &[]).await;
             // Room for all the bodies together.
             visitor
@@ -1846,7 +1853,7 @@ mod tests {
                 .await;
 
             // Enough to tell, however many are forgotten meanwhile.
-            for number in 0..CANCELS_TO_CLOSE {
+            for number in 0..2 * FEW_CANCELS.cancels {
                 visitor
                     .send(&frame(HEADERS, WHOLE, number * 2 + 1, ask))
                     .await;

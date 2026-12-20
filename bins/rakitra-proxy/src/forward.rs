@@ -830,12 +830,19 @@ pub(crate) mod tests {
             request.push_str(&String::from_utf8_lossy(&body));
             let _ = requests.send(request).await;
             if reply.is_empty() {
-                std::future::pending::<()>().await;
+                return until_closed(&mut stream).await;
             }
             if stream.get_mut().write_all(reply.as_bytes()).await.is_err() {
                 return;
             }
         }
+    }
+
+    /// Waits until the proxy closes the connection, as an app that never
+    /// answers does. One that held on to it would use up the files this
+    /// process may open.
+    pub(crate) async fn until_closed<R: AsyncRead + Unpin>(stream: &mut R) {
+        let _ = tokio::io::copy(stream, &mut tokio::io::sink()).await;
     }
 
     /// A head up to its blank line, or `None` at the end of the stream.

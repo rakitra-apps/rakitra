@@ -100,6 +100,16 @@ pub(crate) struct Limits {
     /// How many bytes of answers over HTTP/2 may wait for their visitors,
     /// over all connections together, before each has to do with less.
     pub(crate) held: usize,
+    /// How many cancelled requests an HTTP/2 connection may have to its name
+    /// until it is told goodbye. At twice as many it is closed.
+    ///
+    /// Each one costs the proxy and the app work, and leaves its place to
+    /// the next at once, so the number of streams alone does not bound that
+    /// work. The standard is what a visitor needs to leave two full pages in
+    /// a row. A goodbye does such a visitor no harm: what still runs is
+    /// answered, and the next request goes out on a new connection. One who
+    /// sends on regardless is closed.
+    pub(crate) cancels: u32,
     /// How many of those connections may be tunnels at once, so plain
     /// requests always keep the rest.
     pub(crate) tunnels: usize,
@@ -123,6 +133,7 @@ impl Limits {
         per_address: 256,
         requests: 1024,
         held: 2 * 1024 * 1024,
+        cancels: 200,
         tunnels: 512,
         drain: Duration::from_secs(10),
     };
