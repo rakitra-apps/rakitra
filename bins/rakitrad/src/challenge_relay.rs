@@ -312,16 +312,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_keeper_survives_a_proxy_that_is_down() {
-        let dir = tempfile::tempdir().unwrap();
-        let link = ProxyLink {
-            socket: dir.path().join("none.sock"),
-            uid: own_uid().unwrap(),
-        };
-        let (relay, keeper) = ChallengeRelay::new(link);
+    async fn the_keeper_survives_a_proxy_that_refuses() {
+        let mut proxy = FakeProxy::start(ProxyResponse::Refused);
+        let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
         assert!(relay.put(one()).await.is_err());
+        proxy.arrival().await;
         tokio::time::advance(RESEND).await;
+        proxy.arrival().await;
         settle().await;
         assert!(!keeper.is_finished());
         keeper.abort();

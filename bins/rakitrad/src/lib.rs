@@ -567,16 +567,10 @@ async fn serve(
     deploying.abort();
     // The route table goes again at the next start; the proxy keeps the
     // last one it stored meanwhile.
-    if let Some(routing) = routing {
-        routing.abort();
-        let _ = routing.await;
-    }
+    stop(routing).await;
     // Challenges still held by the proxy are dropped by it after 10
     // minutes, so stopping mid-order needs no empty list.
-    if let Some((_, keeper)) = ordering {
-        keeper.abort();
-        let _ = keeper.await;
-    }
+    stop(ordering.map(|(_, keeper)| keeper)).await;
     // Retention and the deploy engine only end when cancelled. A panic in
     // either task aborts the whole process in a release build
     // (panic = "abort").
@@ -584,6 +578,15 @@ async fn serve(
     let _ = deploying.await;
     stop_resealing(resealing).await;
     bound.close()
+}
+
+/// Cancels `task`, if there is one, and waits until it is gone.
+async fn stop(task: Option<tokio::task::JoinHandle<()>>) {
+    let Some(task) = task else {
+        return;
+    };
+    task.abort();
+    let _ = task.await;
 }
 
 /// Starts the relay that hands ACME challenges to the proxy, or says why
@@ -897,6 +900,7 @@ mod tests {
     #[test]
     fn acme_refuses_what_is_not_a_directory_an_email_or_an_absolute_path() {
         let long = format!("https://{}", "a".repeat(MAX_ACME_TEXT));
+        let long_email = format!("{}@example.com", "a".repeat(MAX_ACME_TEXT));
         let bad = [
             ("--acme-directory", "http://ca.test/dir"),
             ("--acme-directory", "https://"),
@@ -909,6 +913,7 @@ mod tests {
             ("--acme-directory", "https://ca.test/\ndir"),
             ("--acme-directory", long.as_str()),
             ("--acme-email", "nobody"),
+            ("--acme-email", long_email.as_str()),
             ("--acme-email", "@example.com"),
             ("--acme-email", "me@"),
             ("--acme-email", "a@b@c"),
@@ -944,6 +949,13 @@ mod tests {
             uid: 997,
         });
         config
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_a_task_and_accepts_none() {
+        stop(None).await;
+        let task = tokio::spawn(std::future::pending());
+        stop(Some(task)).await;
     }
 
     #[tokio::test]
