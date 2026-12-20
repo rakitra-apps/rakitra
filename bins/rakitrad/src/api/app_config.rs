@@ -652,6 +652,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_that_orders_shows_none_and_the_failures_of_its_orders() {
+        let f = super::super::session::tests::fixture_shaped(
+            false,
+            crate::server::tests::settings(),
+            |app| app.with_ordering(true),
+        )
+        .await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let added = f
+            .send(
+                "POST",
+                &at(APP_DOMAINS_PATH, &web),
+                &auth,
+                Some(&json!({"host": "shop.example.com"})),
+            )
+            .await;
+        assert_eq!(
+            added.json()["certificate"],
+            json!({"state": "none", "failures": 0})
+        );
+        let id: DomainId = added.json()["id"].as_str().unwrap().parse().unwrap();
+        f.app
+            .database
+            .record_certificate_failure(id, 2, f.app.now() + 5, "refused")
+            .await
+            .unwrap();
+
+        let one = f
+            .send("GET", &at(DOMAIN_PATH, &id.to_string()), &auth, None)
+            .await;
+
+        assert_eq!(one.json()["certificate"]["state"], "none");
+        assert_eq!(one.json()["certificate"]["failures"], 2);
+        assert_eq!(one.json()["certificate"]["last_error"], "refused");
+    }
+
+    #[tokio::test]
     async fn a_domain_shows_its_certificate_in_the_list_and_on_its_own() {
         let f = fixture().await;
         let (web, _) = apps(&f).await;

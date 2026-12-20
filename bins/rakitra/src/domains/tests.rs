@@ -173,6 +173,27 @@ fn domain_list_says_where_each_certificate_stands() {
 }
 
 #[test]
+fn a_next_try_without_failures_is_not_shown() {
+    let certificate = r#"{"state":"none","failures":0,"next_attempt_unix_ms":1797504390000}"#;
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        (
+            "200 OK",
+            &format!(
+                r#"{{"domains":[{}]}}"#,
+                with_certificate(&format!("{:0>36}", 1), "a.example.com", certificate)
+            ),
+        ),
+    ]);
+
+    let outcome = rakitra(&["domain", "list", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(!outcome.stdout.contains("next try"), "{}", outcome.stdout);
+    script.seen();
+}
+
+#[test]
 fn domain_list_with_json_prints_the_answer() {
     let script = Script::new(&[("200 OK", &listings()), ("200 OK", &domains())]);
 
