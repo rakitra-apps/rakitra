@@ -24,12 +24,24 @@ pub(super) struct Mode {
     pub(super) fault: Option<Fault>,
     /// It refuses to say how a validation went, with this status.
     pub(super) poll_problem: Option<u16>,
-    /// It wants two authorizations for one name.
-    pub(super) two_authorizations: bool,
     /// A validation never finishes.
     pub(super) never_validates: bool,
-    /// It offers no HTTP-01 challenge.
-    pub(super) no_http: bool,
+    /// What it offers for the name.
+    pub(super) offer: Offer,
+}
+
+/// What the CA puts in an order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Offer {
+    /// A pending authorization with every challenge.
+    #[default]
+    Normal,
+    /// The same, without HTTP-01.
+    NoHttp,
+    /// Two authorizations for one name.
+    Two,
+    /// An authorization that is valid already.
+    AlreadyValid,
 }
 
 /// How the connection to the CA fails.
@@ -167,13 +179,21 @@ impl FakeCa {
                         state.orders,
                         "pending",
                         false,
-                        state.mode.two_authorizations,
+                        state.mode.offer == Offer::Two,
                     ),
                 ))
             }
             ("POST", p) if p.starts_with("/authz/") => {
                 let n = number(p);
-                body(200, authz_json(n, "pending", state.mode.no_http))
+                let status = if state.mode.offer == Offer::AlreadyValid {
+                    "valid"
+                } else {
+                    "pending"
+                };
+                body(
+                    200,
+                    authz_json(n, status, state.mode.offer == Offer::NoHttp),
+                )
             }
             ("POST", p) if p.starts_with("/challenge/") => {
                 // /challenge/<order>/<type>
@@ -198,13 +218,7 @@ impl FakeCa {
                 {
                     return Ok(problem(status, "about:blank", nonce));
                 }
-                let status = match state.validated.get(&n) {
-                    _ if state.mode.never_validates => "pending",
-                    None => "pending",
-                    Some((_, false)) => "invalid",
-                    Some((_, true)) if state.finalized.contains(&n) => "valid",
-                    Some((_, true)) => "ready",
-                };
+                let status = order_status(&state, n);
                 body(200, order_json(n, status, status == "valid", false))
             }
             ("POST", p) if p.starts_with("/finalize/") => {
@@ -221,6 +235,18 @@ impl FakeCa {
                 r#"{"type":"about:blank","detail":"no such page","status":404}"#.to_owned(),
             )),
         }
+    }
+}
+
+/// How the CA says order `n` stands.
+fn order_status(state: &State, n: u32) -> &'static str {
+    match state.validated.get(&n) {
+        _ if state.mode.never_validates => "pending",
+        None | Some((_, true)) if state.finalized.contains(&n) => "valid",
+        None if state.mode.offer == Offer::AlreadyValid => "ready",
+        None => "pending",
+        Some((_, false)) => "invalid",
+        Some((_, true)) => "ready",
     }
 }
 

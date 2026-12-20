@@ -12,7 +12,7 @@ use rakitra_db::{Actor, Database};
 use rakitra_ipc::proxy::ChallengeList;
 use tokio::sync::watch;
 
-use super::fake::{DIRECTORY, FakeCa, Mode};
+use super::fake::{DIRECTORY, FakeCa, Mode, Offer};
 use super::{
     AccountSpec, Failure, Publisher, Timing, alpn_certificate, issue, open_account, validity_ms,
 };
@@ -146,6 +146,17 @@ async fn the_answer_is_published_before_the_ca_looks_and_gone_afterwards() {
 }
 
 #[tokio::test]
+async fn the_issued_certificate_shows_its_dates_and_nothing_secret() {
+    let s = setup(Mode::default()).await;
+
+    let issued = run(&s).await.unwrap();
+    let shown = format!("{issued:?}");
+
+    assert!(shown.contains("not_after_unix_ms"));
+    assert!(!shown.contains("PRIVATE KEY") && !shown.contains("CERTIFICATE"));
+}
+
+#[tokio::test]
 async fn a_rejected_http_01_is_followed_by_tls_alpn_01_in_a_new_order() {
     let s = setup(Mode {
         rejects: vec!["http-01"],
@@ -169,7 +180,7 @@ async fn a_rejected_http_01_is_followed_by_tls_alpn_01_in_a_new_order() {
 #[tokio::test]
 async fn a_ca_without_http_01_goes_straight_to_tls_alpn_01() {
     let s = setup(Mode {
-        no_http: true,
+        offer: Offer::NoHttp,
         ..Mode::default()
     })
     .await;
@@ -384,9 +395,52 @@ async fn an_error_while_waiting_for_the_validation_is_not_a_failed_validation() 
 }
 
 #[tokio::test]
+async fn an_authorization_that_is_valid_already_needs_no_answer() {
+    let s = setup(Mode {
+        offer: Offer::AlreadyValid,
+        ..Mode::default()
+    })
+    .await;
+
+    let issued = run(&s).await.unwrap();
+
+    assert!(issued.chain.contains("BEGIN CERTIFICATE"));
+    assert_eq!(s.ca.validations().len(), 0);
+    assert!(s.ca.log().iter().all(|l| l != "put"));
+    assert_eq!(s.ca.orders(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_a_validation_is_the_one_the_caller_asked_for() {
+    let s = setup(Mode {
+        never_validates: true,
+        ..Mode::default()
+    })
+    .await;
+    let timing = Timing {
+        poll_start: Duration::from_millis(1),
+        wait: Duration::from_millis(30),
+        attempt: Duration::from_secs(3600),
+    };
+    let start = tokio::time::Instant::now();
+
+    issue(&s.account, &host(), &s.published, timing)
+        .await
+        .err()
+        .unwrap();
+
+    // Two orders, each cut off after 30 ms: nowhere near a default wait.
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test]
 async fn an_order_with_two_authorizations_is_refused_before_a_second_answer_replaces_the_first() {
     let s = setup(Mode {
-        two_authorizations: true,
+        offer: Offer::Two,
         ..Mode::default()
     })
     .await;

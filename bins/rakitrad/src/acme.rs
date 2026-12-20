@@ -211,7 +211,7 @@ pub async fn issue<P: Publisher>(
             Err(Miss {
                 error,
                 validation: true,
-            }) if error.failure == Failure::Rejected => last = error,
+            }) => last = error,
             Err(miss) => return Err(miss.error),
         }
     }
