@@ -242,7 +242,7 @@ async fn attempt<P: Publisher>(
     let polled = order.poll_ready(&policy).await;
     let invalid = order.state().status == OrderStatus::Invalid;
     let status = polled.map_err(|e| Miss {
-        validation: invalid | matches!(e, instant_acme::Error::Timeout(_)),
+        validation: invalid || matches!(e, instant_acme::Error::Timeout(_)),
         error: classify(&e),
     })?;
     if status != OrderStatus::Ready {
