@@ -279,6 +279,14 @@ fn order_json(n: u32, status: &str, with_certificate: bool, two: bool) -> String
         authorizations.push(format!(r#""https://ca.test/authz/{other}""#));
     }
     let authorizations = authorizations.join(",");
+    // A CA like Pebble explains an invalid order in the order itself.
+    let certificate = if status == "invalid" {
+        format!(
+            r#"{certificate},"error":{{"type":"urn:ietf:params:acme:error:unauthorized","detail":"validation failed","status":403}}"#
+        )
+    } else {
+        certificate
+    };
     format!(
         r#"{{"status":"{status}","identifiers":[{{"type":"dns","value":"example.com"}}],"authorizations":[{authorizations}],"finalize":"https://ca.test/finalize/{n}"{certificate}}}"#
     )
