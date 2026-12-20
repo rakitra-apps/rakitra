@@ -43,3 +43,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0017](0017-proxy-config.md) | `rakitra-proxy`: route table, `proxy.sock`, dan penerusan HTTP/1.1 | Diterima |
 | [0018](0018-proxy-tls.md) | `rakitra-proxy`: TLS, sertifikat, HTTP/2, redirect, dan security headers | Diterima |
 | [0019](0019-acme.md) | ACME: klien di `rakitrad`, tantangan lewat proxy, dan jadwal perpanjangan | Diterima |
+| [0020](0020-static-sites.md) | Static site: dilayani proxy dari salinan read-only | Diterima |
