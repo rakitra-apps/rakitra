@@ -419,3 +419,22 @@ async fn a_negative_start_counts_every_order() {
     f.db.record_acme_order(5, 1000).await.unwrap();
     assert_eq!(f.db.acme_orders_since(i64::MIN).await.unwrap(), 1);
 }
+
+#[tokio::test]
+async fn storing_a_certificate_ends_the_failed_orders_of_its_domain() {
+    let f = fixture().await;
+    let domain = f.domain("shop.test").await.id;
+    let other = f.domain("other.test").await.id;
+    for id in [domain, other] {
+        f.db.record_certificate_failure(id, 3, 10, "no")
+            .await
+            .unwrap();
+    }
+
+    f.db.set_certificate(&owner(), &ring(&[1]), domain, &certificate(1))
+        .await
+        .unwrap();
+
+    assert!(f.db.certificate_attempt(domain).await.unwrap().is_none());
+    assert!(f.db.certificate_attempt(other).await.unwrap().is_some());
+}

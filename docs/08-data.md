@@ -233,7 +233,7 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - `chain` adalah rantai PEM 1–65.536 byte dan tidak rahasia. `not_before` dan `not_after` adalah masa berlakunya. Isi PEM tidak diperiksa di database; proxy memeriksanya sebelum memakai sertifikat.
 - Private key hanya disimpan tersegel dengan key `rakitra certificate-key v1`, dengan id domain di AAD ([ADR 0008, amandemen 5.3d](adr/0008-secret-encryption.md#amandemen-53d)). CHECK menahan bentuknya: 46–16.429 byte, diawali `0x01`, dan `key_id` sama dengan key id di header.
 - Operasi:
-  - `set_certificate` membuat atau mengganti sertifikat sebuah domain (audit `certificate.set`, dengan host dan app sebagai target). Domain yang tidak ada menghasilkan `NotFound`. Siapa pun yang memanggilnya juga harus memberi tahu pengirim ke proxy, seperti perubahan domain.
+  - `set_certificate` membuat atau mengganti sertifikat sebuah domain (audit `certificate.set`, dengan host dan app sebagai target). Domain yang tidak ada menghasilkan `NotFound`. Siapa pun yang memanggilnya juga harus memberi tahu pengirim ke proxy, seperti perubahan domain. Ia juga mengakhiri percobaan gagal domain itu (baris `certificate_attempts`) dalam transaksi yang sama.
   - `certificates` mendaftar host dan id setiap sertifikat, termasuk yang sudah kedaluwarsa, tanpa membaca private key.
   - `certificate_key` membaca rantai dan membuka private key satu sertifikat. Sertifikat yang sudah diganti atau dihapus menghasilkan `None`; private key yang tidak bisa dibuka menghasilkan `Crypto`.
 - Menghapus domain ikut menghapus sertifikatnya di transaksi yang sama, tanpa entri audit terpisah.
