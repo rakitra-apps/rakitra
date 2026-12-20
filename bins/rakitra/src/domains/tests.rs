@@ -19,6 +19,12 @@ fn domain(id: &str, host: &str) -> String {
     format!(r#"{{"id":"{id}","app_id":"{APP}","host":"{host}","created_at_unix_ms":{AT}}}"#)
 }
 
+fn redirect(id: &str, host: &str, target: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","app_id":"{APP}","host":"{host}","redirect_to":"{target}","created_at_unix_ms":{AT}}}"#
+    )
+}
+
 fn domains() -> String {
     format!(
         r#"{{"domains":[{},{}]}}"#,
@@ -52,7 +58,7 @@ fn domain_list_prints_a_table() {
     assert_eq!(
         outcome.stdout,
         format!(
-            "HOST              ID                                    ADDED (UTC)\n\
+            "HOST              ID                                    ADDED (UTC)       REDIRECTS TO\n\
              shop.example.com  {SHOP}  2026-12-17 10:46\n\
              *.example.com     {WILD}  2026-12-17 10:46\n"
         )
@@ -64,6 +70,34 @@ fn domain_list_prints_a_table() {
             on_app("get /v1/apps/{id}/domains")
         ]
     );
+}
+
+#[test]
+fn domain_list_shows_where_a_domain_redirects() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        (
+            "200 OK",
+            &format!(
+                r#"{{"domains":[{},{}]}}"#,
+                domain(SHOP, "example.com"),
+                redirect(WILD, "www.example.com", r"example.com\u001b")
+            ),
+        ),
+    ]);
+
+    let outcome = rakitra(&["domain", "list", "web"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        format!(
+            "HOST             ID                                    ADDED (UTC)       REDIRECTS TO\n\
+             example.com      {SHOP}  2026-12-17 10:46\n\
+             www.example.com  {WILD}  2026-12-17 10:46  example.com\u{fffd}\n"
+        )
+    );
+    script.seen();
 }
 
 #[test]
@@ -150,6 +184,69 @@ fn domain_add_takes_a_wildcard_and_prints_json() {
         format!("{}\n", domain(WILD, "*.example.com"))
     );
     assert_eq!(script.seen()[1].body, r#"{"host":"*.example.com"}"#);
+}
+
+#[test]
+fn domain_add_sends_where_the_domain_redirects() {
+    let script = Script::new(&[
+        ("200 OK", &listings()),
+        (
+            "201 Created",
+            &redirect(SHOP, "www.example.com", r"example.com\u001b"),
+        ),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "domain",
+            "add",
+            "web",
+            "www.example.com",
+            "--redirect-to",
+            "Example.COM",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "Added domain www.example.com to app web; it redirects to example.com\u{fffd}.\n"
+    );
+    assert_eq!(
+        script.seen()[1].body,
+        r#"{"host":"www.example.com","redirect_to":"example.com"}"#
+    );
+}
+
+#[test]
+fn domain_add_refuses_a_bad_redirect_without_asking_rakitrad() {
+    let (_dir, context) = nowhere();
+
+    for target in ["*.example.com", "exa mple.com", "https://example.com", ""] {
+        let outcome = rakitra(
+            &[
+                "domain",
+                "add",
+                "web",
+                "www.example.com",
+                "--redirect-to",
+                target,
+            ],
+            &context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_USAGE, "{target}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.starts_with("rakitra: --redirect-to: "),
+            "{}",
+            outcome.stderr
+        );
+    }
 }
 
 #[test]
