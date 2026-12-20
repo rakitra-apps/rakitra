@@ -68,10 +68,7 @@ fn checked_directory(directory: &str) -> Result<(), DbError> {
 /// `text` cut to at most [`MAX_ATTEMPT_ERROR_LEN`] bytes on a character
 /// boundary.
 fn clipped(text: &str) -> &str {
-    let mut end = text.len().min(MAX_ATTEMPT_ERROR_LEN);
-    while !text.is_char_boundary(end) {
-        end = end.saturating_sub(1);
-    }
+    let end = text.floor_char_boundary(MAX_ATTEMPT_ERROR_LEN);
     text.get(..end).unwrap_or_default()
 }
 
