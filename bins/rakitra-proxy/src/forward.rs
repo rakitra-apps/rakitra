@@ -12,7 +12,7 @@ use http_body_util::Full;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::PathAndQuery;
-use hyper::{Request, Response, StatusCode, Uri, Version};
+use hyper::{Method, Request, Response, StatusCode, Uri, Version};
 use rakitra_core::{DomainHost, Hostname};
 use rakitra_ipc::proxy::{Route, Upstream};
 use rustls::pki_types::UnixTime;
@@ -22,6 +22,7 @@ use tracing::{debug, warn};
 
 use crate::address::{Addresses, Place};
 use crate::certs::{self, Certificates};
+use crate::challenges;
 use crate::conn::{Limits, Working};
 use crate::http2::Held;
 use crate::route::{Found, request_host, request_port};
@@ -261,6 +262,9 @@ impl Forwarder {
                 return refuse(refusal.status, working);
             }
         };
+        if let Some(answer) = self.validation(&request, &host, visitor, &working) {
+            return answer;
+        }
         // The length the visitor announced; a chunked body has none, and
         // is counted on its way to the app.
         if request.body().size_hint().lower() > self.body_max {
@@ -321,6 +325,34 @@ impl Forwarder {
                 response
             }
         }
+    }
+
+    /// The answer to an HTTP-01 validation (ADR 0019), if `request` is one
+    /// for a challenge in force. It is asked before routes and redirects, so
+    /// a domain that sends visitors to HTTPS or elsewhere can still be
+    /// validated. Only over plain HTTP, and only GET and HEAD.
+    fn validation(
+        &self,
+        request: &Request<Incoming>,
+        host: &HeaderValue,
+        visitor: &Visitor,
+        working: &Working,
+    ) -> Option<Response<Reply>> {
+        if visitor.secure.is_some() || !matches!(*request.method(), Method::GET | Method::HEAD) {
+            return None;
+        }
+        let token = request.uri().path().strip_prefix(challenges::HTTP_PATH)?;
+        let host = host.to_str().ok().and_then(request_host)?;
+        let page = self.https.as_ref()?.challenges().page(&host, token)?;
+        let mut response = Response::new(Reply::owned(page, working.clone()));
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/octet-stream"),
+        );
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        Some(response)
     }
 
     /// Warns that the WebSocket limit is reached, at most once a minute,
@@ -637,6 +669,14 @@ impl Reply {
         }
     }
 
+    /// A page made for one request.
+    fn owned(text: String, working: Working) -> Self {
+        Self {
+            inner: Inner::Page(Full::new(Bytes::from(text))),
+            working,
+        }
+    }
+
     /// No body: the switch to WebSocket.
     fn empty(working: Working) -> Self {
         Self {
@@ -718,6 +758,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::certs::Put;
     use crate::certs::tests::{Fixture, certificate, expired};
+    use crate::challenges::tests as challenges_tests;
     use crate::conn::{self, MAX_HEAD};
     use crate::route::tests::{Spec, redirecting, table_of};
 
@@ -1434,6 +1475,106 @@ pub(crate) mod tests {
         );
         let https = Some(Arc::clone(&f.certificates));
         proxy_on(Some(table), https, Limits::STANDARD, conn::Listener::plain).await
+    }
+
+    /// Puts a challenge page at `host` in force.
+    fn page_at(f: &Fixture, host: &str, token: &str) {
+        f.certificates
+            .challenges()
+            .replace(&challenges_tests::list(vec![challenges_tests::http(
+                host, token,
+            )]))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_http_01_validation_is_answered_before_the_redirect() {
+        let app = app(OK).await;
+        let f = Fixture::new();
+        let proxy = redirects(&app, &f).await;
+        assert_eq!(f.certificates.put(&certificate("example.com")), Put::Stored);
+        page_at(&f, "example.com", "tok");
+        let path = "/.well-known/acme-challenge/tok";
+
+        // Without the exception this is a 308 to HTTPS.
+        let answer = proxy.get("example.com", path).await;
+        assert_eq!((answer.status, answer.body.as_str()), (200, "tok.thumb"));
+        assert_eq!(
+            values(&answer.head, "content-type"),
+            ["application/octet-stream"]
+        );
+        assert_eq!(values(&answer.head, "cache-control"), ["no-store"]);
+        assert_eq!(values(&answer.head, "strict-transport-security").len(), 0);
+        assert_eq!(values(&answer.head, "x-content-type-options"), ["nosniff"]);
+        // A name written another way, and a query a validator may add.
+        let mut stream = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
+        let head = format!("HEAD {path}?x=1 HTTP/1.1\r\nHost: Example.com.\r\n\r\n");
+        stream.get_mut().write_all(head.as_bytes()).await.unwrap();
+        let head = soon(read_head(&mut stream)).await.unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 "), "{head}");
+        // HEAD says how long the page is and sends none of it.
+        assert_eq!(values(&head, "content-length"), ["9"]);
+        // The next answer on the connection starts right after the head.
+        let again = format!("HEAD {path} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        stream.get_mut().write_all(again.as_bytes()).await.unwrap();
+        let next = soon(read_head(&mut stream)).await.unwrap();
+        assert!(next.starts_with("HTTP/1.1 200 "), "{next}");
+        // The app never saw it.
+        assert_eq!(app.connections(), 0);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn only_a_challenge_in_force_is_answered() {
+        let app = app(OK).await;
+        let f = Fixture::new();
+        let proxy = redirects(&app, &f).await;
+        assert_eq!(f.certificates.put(&certificate("example.com")), Put::Stored);
+        page_at(&f, "example.com", "tok");
+
+        for (host, target) in [
+            // Another token, another name, the path without a token, and a
+            // look-alike path.
+            ("example.com", "/.well-known/acme-challenge/other"),
+            ("down.example", "/.well-known/acme-challenge/tok"),
+            ("example.com", "/.well-known/acme-challenge/"),
+            ("example.com", "/.well-known/acme-challenge/tok/x"),
+            ("example.com", "/x/.well-known/acme-challenge/tok"),
+        ] {
+            let answer = proxy.get(host, target).await;
+            assert_ne!(answer.body, "tok.thumb", "{host}{target}");
+        }
+        // Only GET and HEAD ask.
+        let raw = b"POST /.well-known/acme-challenge/tok HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\n\r\n";
+        assert_ne!(proxy.ask(raw).await.body, "tok.thumb");
+        proxy.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_http_01_challenge_that_was_not_renewed_is_not_answered() {
+        let app = app(OK).await;
+        let f = Fixture::new();
+        let proxy = redirects(&app, &f).await;
+        page_at(&f, "example.com", "tok");
+        tokio::time::advance(challenges::LIFETIME).await;
+
+        let answer = eventually(proxy.get("example.com", "/.well-known/acme-challenge/tok")).await;
+
+        assert_ne!(answer.body, "tok.thumb");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_proxy_without_https_answers_no_validation() {
+        let app = app(OK).await;
+        let proxy = proxy(&[("example.com", "/", false, &[app.port])]).await;
+
+        let answer = proxy
+            .get("example.com", "/.well-known/acme-challenge/tok")
+            .await;
+
+        assert_eq!(answer.body, "ok");
+        proxy.stop().await;
     }
 
     #[tokio::test]

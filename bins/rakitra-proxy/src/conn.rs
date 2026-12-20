@@ -588,7 +588,9 @@ pub(crate) async fn tls_connection<S>(
         _ = stopping.wait_for(|stop| *stop) => return,
     };
     let (stream, host) = match shaken {
-        Ok(Ok(shaken)) => shaken,
+        Ok(Ok(Some(shaken))) => shaken,
+        // An ACME validation: answered, and nothing more to say.
+        Ok(Ok(None)) => return,
         Ok(Err(error)) => {
             debug!(%error, "a TLS handshake failed");
             return;

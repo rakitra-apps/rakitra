@@ -18,6 +18,10 @@ pub use crate::certificate::{
     BadCertificateList, CertificateEntry, CertificateList, ChainPem, KeyPem, MAX_CERTIFICATES,
     MAX_CHAIN_PEM_LEN, MAX_KEY_PEM_LEN, PemTooLong, PutCertificate,
 };
+pub use crate::challenge::{
+    AcmeToken, BadChallengeList, BadChallengeText, Challenge, ChallengeList, KeyAuthorization,
+    MAX_CHALLENGES, MAX_KEY_AUTHORIZATION_LEN, MAX_TOKEN_LEN,
+};
 use crate::{Limits, MAX_FRAME_LEN};
 
 /// The largest frame on the proxy link: a whole route table must fit in it.
@@ -62,6 +66,8 @@ pub enum ProxyRequest {
     Certificates(CertificateList),
     /// Gives the proxy one certificate, in place of the domain's last one.
     PutCertificate(PutCertificate),
+    /// Replaces the ACME challenges the proxy answers (ADR 0019).
+    Challenges(ChallengeList),
 }
 
 /// The proxy's answers.

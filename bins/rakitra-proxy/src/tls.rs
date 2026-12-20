@@ -7,14 +7,17 @@ use std::sync::Arc;
 
 use rakitra_core::{DomainHost, Hostname};
 use rustls::server::Acceptor;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio_rustls::LazyConfigAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use crate::certs::Certificates;
+use crate::challenges::ALPN_PROTOCOL;
 
 /// Shakes hands with the visitor on `stream`. Returns the encrypted stream
-/// and the domain of the certificate it was made with.
+/// and the domain of the certificate it was made with. A TLS-ALPN-01
+/// validation of an ACME challenge in force (ADR 0019) is answered with its
+/// certificate and ended: the result is `None` then.
 ///
 /// # Errors
 ///
@@ -24,7 +27,7 @@ use crate::certs::Certificates;
 pub(crate) async fn shake_hands<S>(
     stream: S,
     certificates: &Arc<Certificates>,
-) -> io::Result<(TlsStream<S>, DomainHost)>
+) -> io::Result<Option<(TlsStream<S>, DomainHost)>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -33,6 +36,19 @@ where
         .client_hello()
         .server_name()
         .and_then(|name| name.parse::<Hostname>().ok());
+    if let Some(name) = &name
+        && hello
+            .client_hello()
+            .alpn()
+            .is_some_and(|mut offered| offered.any(|protocol| protocol == ALPN_PROTOCOL))
+        && let Some(config) = certificates.challenges().config(name)
+    {
+        let mut stream = hello.into_stream(config).await?;
+        // All the CA wants is the certificate; a failure to say goodbye
+        // changes nothing.
+        let _ = stream.shutdown().await;
+        return Ok(None);
+    }
     let ready = match name {
         Some(name) => certificates.find(&name).await,
         None => None,
@@ -47,7 +63,7 @@ where
     };
     let host = ready.host.clone();
     let stream = hello.into_stream(Arc::clone(&ready.config)).await?;
-    Ok((stream, host))
+    Ok(Some((stream, host)))
 }
 
 #[cfg(test)]
@@ -70,9 +86,12 @@ mod tests {
     use tokio_rustls::TlsConnector;
     use tokio_rustls::client;
 
+    use rakitra_ipc::proxy::Challenge;
+
     use super::*;
     use crate::certs::Put;
     use crate::certs::tests::{Fixture, certificate, expired, visitor, visitor_with};
+    use crate::challenges::tests as challenges_tests;
     use crate::conn::{Limits, Listener, tls_connection};
     use crate::forward::Forwarder;
     use crate::forward::tests::{
@@ -158,6 +177,102 @@ mod tests {
                 assert_eq!(values(&seen, "x-forwarded-for"), ["127.0.0.1"]);
             }
         }
+        proxy.stop().await;
+    }
+
+    /// A visitor that trusts `put` and asks for the ACME protocol only.
+    fn validator(put: &PutCertificate) -> Arc<ClientConfig> {
+        let mut config = visitor(&[put], 2026, rustls::DEFAULT_VERSIONS);
+        config.alpn_protocols = vec![ALPN_PROTOCOL.to_vec()];
+        Arc::new(config)
+    }
+
+    /// Puts `entries` in force, as rakitrad does.
+    fn challenge(f: &Fixture, entries: Vec<Challenge>) {
+        f.certificates
+            .challenges()
+            .replace(&challenges_tests::list(entries))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_tls_alpn_validation_gets_the_challenge_certificate_then_is_closed() {
+        // The name has no certificate of its own yet: that is the point.
+        let f = fixture(&[]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["new.example.com"]).await;
+        let put = certificate("new.example.com");
+        challenge(&f, vec![challenges_tests::alpn_with(&put)]);
+
+        let mut stream = connect(&proxy, &validator(&put), "new.example.com")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            stream.get_ref().get_ref().1.alpn_protocol(),
+            Some(ALPN_PROTOCOL)
+        );
+        let mut rest = Vec::new();
+        soon(stream.read_to_end(&mut rest)).await.unwrap();
+        assert_eq!(rest, Vec::<u8>::new());
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_validation_without_a_challenge_is_refused() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        let other = certificate("other.example");
+
+        // The name has a certificate, but no protocol the visitor offers.
+        let none = connect(&proxy, &validator(&put), "example.com").await;
+        assert_eq!(
+            alert(&none.err().unwrap()),
+            Some(AlertDescription::NoApplicationProtocol)
+        );
+
+        // A challenge for another name does not answer this one.
+        challenge(&f, vec![challenges_tests::alpn_with(&other)]);
+        let none = connect(&proxy, &validator(&put), "example.com").await;
+        assert!(none.is_err());
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_challenge_does_not_change_what_other_visitors_get() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let mut app = app(OK).await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+        challenge(&f, vec![challenges_tests::alpn_with(&put)]);
+
+        let config = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+        let mut stream = connect(&proxy, &config, "example.com").await.unwrap();
+        stream.write_all(REQUEST).await.unwrap();
+
+        assert_eq!(read_answer(&mut stream).await.status, 200);
+        assert_ne!(
+            stream.get_ref().get_ref().1.alpn_protocol(),
+            Some(ALPN_PROTOCOL)
+        );
+        app.request().await;
+        proxy.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_validation_after_the_challenges_expired_is_refused() {
+        let f = fixture(&[]);
+        let app = app(OK).await;
+        let proxy = serve(&f, &app, &["new.example.com"]).await;
+        let put = certificate("new.example.com");
+        challenge(&f, vec![challenges_tests::alpn_with(&put)]);
+        tokio::time::advance(crate::challenges::LIFETIME).await;
+
+        let refused = connect(&proxy, &validator(&put), "new.example.com").await;
+
+        assert!(refused.is_err());
         proxy.stop().await;
     }
 

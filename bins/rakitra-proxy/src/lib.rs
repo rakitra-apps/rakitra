@@ -27,6 +27,7 @@ use tracing::{error, info};
 
 mod address;
 mod certs;
+mod challenges;
 mod conn;
 mod control;
 mod files;
