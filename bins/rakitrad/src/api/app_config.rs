@@ -58,7 +58,14 @@ pub(super) async fn add_domain(
     let permit = permit!(caller, app, ops::Change);
     let id = id!(request.uri());
     let new = body!(request, NewDomainRequest);
-    let added = app_config::add_domain(&app.database, permit, id, &new.host).await;
+    let added = app_config::add_domain(
+        &app.database,
+        permit,
+        id,
+        &new.host,
+        new.redirect_to.as_deref(),
+    )
+    .await;
     if added.is_ok() {
         app.routes.notify();
     }
@@ -337,6 +344,7 @@ fn gone(result: Result<(), ConfigError>) -> Response {
 fn refused(error: &ConfigError) -> Response {
     failure(match error {
         ConfigError::DomainInvalid => ErrorCode::DomainInvalid,
+        ConfigError::RedirectInvalid => ErrorCode::RedirectInvalid,
         ConfigError::EnvNameInvalid => ErrorCode::EnvNameInvalid,
         ConfigError::EnvValueInvalid => ErrorCode::EnvValueInvalid,
         ConfigError::GitSourceInvalid => ErrorCode::GitSourceInvalid,
@@ -346,6 +354,7 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::GitSourceChanged => ErrorCode::GitSourceChanged,
         ConfigError::DomainTaken => ErrorCode::DomainTaken,
         ConfigError::TooManyDomains => ErrorCode::DomainLimitReached,
+        ConfigError::DomainRedirectTarget => ErrorCode::DomainRedirectTarget,
         ConfigError::TooManyEnvVars => ErrorCode::TooManyEnvVars,
         ConfigError::EnvTooLarge => ErrorCode::EnvTooLarge,
         ConfigError::SudoEnded => ErrorCode::ReauthRequired,
@@ -365,6 +374,7 @@ fn domain_info(domain: &Domain) -> DomainInfo {
         id: domain.id.to_string(),
         app_id: domain.app_id.to_string(),
         host: domain.host.to_string(),
+        redirect_to: domain.redirect_to.as_ref().map(ToString::to_string),
         created_at_unix_ms: domain.created_at_unix_ms,
     }
 }
@@ -509,6 +519,58 @@ mod tests {
                 ErrorCode::NotFound,
             );
         }
+    }
+
+    #[tokio::test]
+    async fn an_owner_redirects_a_domain_to_another_of_the_app() {
+        let f = fixture().await;
+        let (web, api) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let add = |app: &str, body: serde_json::Value| {
+            let (path, auth) = (at(APP_DOMAINS_PATH, app), auth.clone());
+            let f = &f;
+            async move { f.send("POST", &path, &auth, Some(&body)).await }
+        };
+        let redirect = |host: &str, to: &str| json!({"host": host, "redirect_to": to});
+
+        let target = add(&web, json!({"host": "example.com"})).await;
+        add(&api, json!({"host": "api.test"})).await;
+        add(&web, json!({"host": "*.example.org"})).await;
+        let www = add(&web, redirect("www.example.com", "Example.com")).await;
+        let mut refused = Vec::new();
+        for to in [
+            "",
+            "not a host",
+            "*.example.org",
+            "a.example.org",
+            "api.test",
+            "unknown.test",
+            "www.example.com",
+            "new.example.com",
+        ] {
+            refused.push((to, add(&web, redirect("new.example.com", to)).await));
+        }
+        let path = |answer: &Answer| at(DOMAIN_PATH, answer.json()["id"].as_str().unwrap());
+        let one = f.send("GET", &path(&www), &auth, None).await;
+        let in_use = f.send("DELETE", &path(&target), &auth, None).await;
+        let gone = f.send("DELETE", &path(&www), &auth, None).await;
+        let free = f.send("DELETE", &path(&target), &auth, None).await;
+
+        assert!(target.json().get("redirect_to").is_none(), "{target:?}");
+        assert_eq!(www.status, 201, "{www:?}");
+        assert_eq!(www.json()["redirect_to"], "example.com");
+        assert_eq!(one.json(), www.json());
+        for (to, answer) in refused {
+            assert_eq!(
+                answer.json()["error"]["code"],
+                "redirect_invalid",
+                "{to}: {answer:?}"
+            );
+            assert_error(&answer, ErrorCode::RedirectInvalid);
+        }
+        assert_error(&in_use, ErrorCode::DomainRedirectTarget);
+        assert_eq!((gone.status, free.status), (204, 204));
     }
 
     #[tokio::test]

@@ -128,7 +128,7 @@ mod support {
     /// as the fake needs.
     pub(crate) fn proxy_answer(body: &str) -> &'static [u8] {
         let payload =
-            format!(r#"{{"v":6,"id":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8c","body":{body}}}"#);
+            format!(r#"{{"v":7,"id":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8c","body":{body}}}"#);
         let mut frame = u32::try_from(payload.len()).unwrap().to_be_bytes().to_vec();
         frame.extend_from_slice(payload.as_bytes());
         frame.leak()
@@ -809,7 +809,7 @@ fn proxy_that_refuses_or_closes_fails_as_unanswered() {
     for reply in [
         &b""[..],
         &b"\0\0\0\x05ab"[..],
-        &b"\0\0\0\x24{\"v\":6,\"rejected\":\"invalid_message\"}"[..],
+        &b"\0\0\0\x24{\"v\":7,\"rejected\":\"invalid_message\"}"[..],
     ] {
         let fake = fake_proxy(reply);
 

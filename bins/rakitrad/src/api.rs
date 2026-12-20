@@ -644,8 +644,8 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
-                "ipc": 6,
-                "schema": 14,
+                "ipc": 7,
+                "schema": 15,
             })
         );
         assert_hardened(&answer);

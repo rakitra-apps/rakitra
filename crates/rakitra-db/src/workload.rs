@@ -136,6 +136,9 @@ pub struct Domain {
     pub app_id: AppId,
     /// The hostname or wildcard, unique in the installation.
     pub host: DomainHost,
+    /// The domain of the same app its visitors are sent to, when it only
+    /// redirects. That one does not redirect itself.
+    pub redirect_to: Option<Hostname>,
     /// When it was added, in Unix milliseconds.
     pub created_at_unix_ms: i64,
 }
@@ -177,9 +180,9 @@ pub(crate) type AppListingRow = (
     String,
 );
 
-/// The columns of `SELECT id, app_id, host, wildcard, created_at FROM
-/// domains`.
-pub(crate) type DomainRow = (String, String, String, i64, i64);
+/// A domain's id, app, host, whether it is a wildcard, the host it
+/// redirects to, and when it was added.
+pub(crate) type DomainRow = (String, String, String, i64, Option<String>, i64);
 
 /// Parses a stored text, reporting one that does not parse as
 /// [`DbError::Corrupt`].
@@ -281,17 +284,27 @@ pub(crate) fn app_listing(
     })
 }
 
-/// Decodes a stored domain host: the hostname and whether it is a wildcard.
-pub(crate) fn domain_host(host: &str, wildcard: i64) -> Result<DomainHost, DbError> {
+/// Decodes the hostname of a stored domain.
+fn hostname(host: &str) -> Result<Hostname, DbError> {
     let corrupt = || DbError::Corrupt {
         what: "domain host",
     };
     let hostname: Hostname = host.parse().map_err(|_| corrupt())?;
     // Parsing folds case and drops a trailing dot; what is stored must
     // already be the canonical form, or two rows could name one host.
-    if hostname.as_str() != host {
-        return Err(corrupt());
+    if hostname.as_str() == host {
+        Ok(hostname)
+    } else {
+        Err(corrupt())
     }
+}
+
+/// Decodes a stored domain host: the hostname and whether it is a wildcard.
+pub(crate) fn domain_host(host: &str, wildcard: i64) -> Result<DomainHost, DbError> {
+    let corrupt = || DbError::Corrupt {
+        what: "domain host",
+    };
+    let hostname = hostname(host)?;
     match wildcard {
         0 => Ok(DomainHost::Exact(hostname)),
         1 => WildcardHost::try_from(hostname)
@@ -302,11 +315,14 @@ pub(crate) fn domain_host(host: &str, wildcard: i64) -> Result<DomainHost, DbErr
 }
 
 /// Decodes a stored domain.
-pub(crate) fn domain((id, app_id, host, wildcard, created): DomainRow) -> Result<Domain, DbError> {
+pub(crate) fn domain(
+    (id, app_id, host, wildcard, target, created): DomainRow,
+) -> Result<Domain, DbError> {
     Ok(Domain {
         id: parse(&id, "domain id")?,
         app_id: parse(&app_id, "domain app id")?,
         host: domain_host(&host, wildcard)?,
+        redirect_to: target.as_deref().map(hostname).transpose()?,
         created_at_unix_ms: created,
     })
 }

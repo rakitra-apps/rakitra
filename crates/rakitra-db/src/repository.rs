@@ -9,8 +9,8 @@
 //! The database's UNIQUE and foreign-key constraints stay as the backstop.
 
 use rakitra_core::{
-    AppId, AppName, AuditEventId, DomainHost, DomainId, EnvironmentId, EnvironmentName, ProjectId,
-    ProjectName, ServerId, ServerName,
+    AppId, AppName, AuditEventId, DomainHost, DomainId, EnvironmentId, EnvironmentName, Hostname,
+    ProjectId, ProjectName, ServerId, ServerName,
 };
 use rusqlite::{Connection, Params, Row, params};
 
@@ -93,6 +93,20 @@ pub(crate) fn refuse_if(
 ) -> Result<(), DbError> {
     let found = rows(conn, sql, params, |(exists,): (bool,)| Ok(exists))?;
     if found == [true] { Err(error) } else { Ok(()) }
+}
+
+/// The id of the domain of `app` another may redirect to as `host`.
+fn redirect_target(conn: &Connection, host: &Hostname, app: &str) -> Result<String, DbError> {
+    let found = rows(
+        conn,
+        sql::REDIRECT_TARGET,
+        [host.as_str(), app],
+        |(id,): (String,)| Ok(id),
+    )?;
+    found.into_iter().next().ok_or(DbError::Invalid {
+        what: "redirect target",
+        rule: "a hostname of the same app that does not itself redirect",
+    })
 }
 
 /// Runs `work` and records its audit event in one transaction. `work`
@@ -580,10 +594,38 @@ impl Database {
         app_id: AppId,
         host: &DomainHost,
     ) -> Result<Domain, DbError> {
+        self.insert_domain(actor, app_id, host, None).await
+    }
+
+    /// Adds a domain that only redirects to the hostname `target` of the
+    /// same app.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Database::add_domain`], and [`DbError::Invalid`] unless
+    /// `target` is a hostname of the app that does not itself redirect.
+    pub async fn add_redirect(
+        &self,
+        actor: &Actor,
+        app_id: AppId,
+        host: &DomainHost,
+        target: &Hostname,
+    ) -> Result<Domain, DbError> {
+        self.insert_domain(actor, app_id, host, Some(target)).await
+    }
+
+    async fn insert_domain(
+        &self,
+        actor: &Actor,
+        app_id: AppId,
+        host: &DomainHost,
+        redirect_to: Option<&Hostname>,
+    ) -> Result<Domain, DbError> {
         let domain = Domain {
             id: DomainId::generate(),
             app_id,
             host: host.clone(),
+            redirect_to: redirect_to.cloned(),
             created_at_unix_ms: now_unix_ms(),
         };
         let actor = actor.clone();
@@ -604,8 +646,12 @@ impl Database {
                         max: MAX_DOMAINS,
                     });
                 }
+                let target = match &domain.redirect_to {
+                    Some(host) => Some(redirect_target(tx, host, &app)?),
+                    None => None,
+                };
                 let id = domain.id.to_string();
-                let row = params![id, app, hostname, wildcard, now];
+                let row = params![id, app, hostname, wildcard, now, target];
                 tx.execute(sql::INSERT_DOMAIN, row)?;
                 let target = domain_target(&domain.host, &owner.name);
                 Ok((domain, target))
@@ -648,8 +694,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// [`DbError::NotFound`] for an unknown domain, and the errors of
-    /// writing.
+    /// [`DbError::NotFound`] for an unknown domain, [`DbError::InUse`]
+    /// while another domain redirects to it, and the errors of writing.
     pub async fn remove_domain(&self, actor: &Actor, id: DomainId) -> Result<(), DbError> {
         let (actor, now) = (actor.clone(), now_unix_ms());
         self.write(move |conn| {
@@ -658,6 +704,11 @@ impl Database {
                 let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
                 let app = domain.app_id.to_string();
                 let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                let target = DbError::InUse {
+                    what: "domain",
+                    by: "redirects",
+                };
+                refuse_if(tx, sql::DOMAIN_IS_TARGET, [&key], target)?;
                 tx.execute(sql::DELETE_CERTIFICATE, [&key])?;
                 tx.execute(sql::DELETE_DOMAIN, [&key])?;
                 Ok(((), domain_target(&domain.host, &owner.name)))

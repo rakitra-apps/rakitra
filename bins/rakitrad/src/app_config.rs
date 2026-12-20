@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use rakitra_auth::WebhookSecret;
 use rakitra_core::{
-    AppId, DomainHost, DomainId, EnvVarName, GitBranch, GitToken, GitUrl, GitUsername,
+    AppId, DomainHost, DomainId, EnvVarName, GitBranch, GitToken, GitUrl, GitUsername, Hostname,
 };
 use rakitra_crypto::{Keyring, MAX_ENV_VALUE_LEN};
 use rakitra_db::{Database, DbError, Domain, EnvVar, GitSource};
@@ -26,6 +26,8 @@ use crate::access::{Authorized, ops};
 pub enum ConfigError {
     /// The domain is neither a hostname nor a wildcard.
     DomainInvalid,
+    /// The app cannot redirect to the hostname given.
+    RedirectInvalid,
     /// The env var name breaks the rules for env var names.
     EnvNameInvalid,
     /// The env var value is not one rakitrad can store.
@@ -44,6 +46,8 @@ pub enum ConfigError {
     DomainTaken,
     /// The server holds as many domains as it may.
     TooManyDomains,
+    /// Another domain redirects to the one to remove.
+    DomainRedirectTarget,
     /// The app has as many env vars as it may.
     TooManyEnvVars,
     /// The app's env vars would take more than 1 MiB.
@@ -58,6 +62,7 @@ impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::DomainInvalid => "the domain is neither a hostname nor a wildcard",
+            Self::RedirectInvalid => "the app cannot redirect to that hostname",
             Self::EnvNameInvalid => "the env var name breaks the rules",
             Self::EnvValueInvalid => "the env var value cannot be stored",
             Self::GitSourceInvalid => "the Git source's URL or branch breaks the rules",
@@ -67,6 +72,7 @@ impl std::fmt::Display for ConfigError {
             Self::GitSourceChanged => "the Git source now points to another server",
             Self::DomainTaken => "another app has the domain",
             Self::TooManyDomains => "the server holds as many domains as it may",
+            Self::DomainRedirectTarget => "another domain redirects to this one",
             Self::TooManyEnvVars => "the app has as many env vars as it may",
             Self::EnvTooLarge => "the app's env vars would take more than 1 MiB",
             Self::SudoEnded => "sudo mode ended before the change was written",
@@ -137,12 +143,14 @@ pub async fn domain(
     found(database.domain(id).await?)
 }
 
-/// Adds the domain `typed` to the app `app`.
+/// Adds the domain `typed` to the app `app`; with `redirect_to`, one that
+/// sends its visitors to that hostname of the app.
 ///
 /// # Errors
 ///
-/// [`ConfigError::DomainInvalid`], [`ConfigError::NotFound`] for an
-/// unknown app, [`ConfigError::DomainTaken`],
+/// [`ConfigError::DomainInvalid`], [`ConfigError::RedirectInvalid`] when
+/// `redirect_to` is not a hostname the app has or redirects itself,
+/// [`ConfigError::NotFound`] for an unknown app, [`ConfigError::DomainTaken`],
 /// [`ConfigError::TooManyDomains`] when the server holds
 /// [`rakitra_db::MAX_DOMAINS`], and [`ConfigError::Internal`] when the
 /// database fails.
@@ -151,29 +159,47 @@ pub async fn add_domain(
     permit: Authorized<'_, ops::Change>,
     app: AppId,
     typed: &str,
+    redirect_to: Option<&str>,
 ) -> Result<Domain, ConfigError> {
     let host: DomainHost = typed.parse().map_err(|_| ConfigError::DomainInvalid)?;
-    database
-        .add_domain(permit.actor(), app, &host)
-        .await
-        .map_err(|error| match error {
-            DbError::Full { .. } => ConfigError::TooManyDomains,
-            other => other.into(),
-        })
+    let target: Option<Hostname> = redirect_to
+        .map(str::parse)
+        .transpose()
+        .map_err(|_| ConfigError::RedirectInvalid)?;
+    let added = match target {
+        Some(target) => {
+            database
+                .add_redirect(permit.actor(), app, &host, &target)
+                .await
+        }
+        None => database.add_domain(permit.actor(), app, &host).await,
+    };
+    added.map_err(|error| match error {
+        DbError::Full { .. } => ConfigError::TooManyDomains,
+        DbError::Invalid { .. } => ConfigError::RedirectInvalid,
+        other => other.into(),
+    })
 }
 
 /// Removes the domain `id`.
 ///
 /// # Errors
 ///
-/// [`ConfigError::NotFound`], and [`ConfigError::Internal`] when the
+/// [`ConfigError::NotFound`], [`ConfigError::DomainRedirectTarget`] while
+/// another domain redirects to it, and [`ConfigError::Internal`] when the
 /// database fails.
 pub async fn remove_domain(
     database: &Database,
     permit: Authorized<'_, ops::Change>,
     id: DomainId,
 ) -> Result<(), ConfigError> {
-    Ok(database.remove_domain(permit.actor(), id).await?)
+    database
+        .remove_domain(permit.actor(), id)
+        .await
+        .map_err(|error| match error {
+            DbError::InUse { .. } => ConfigError::DomainRedirectTarget,
+            other => other.into(),
+        })
 }
 
 /// Every env var of the app `app`, by name, without values.
@@ -410,6 +436,10 @@ mod tests {
                 "the domain is neither a hostname nor a wildcard",
             ),
             (
+                ConfigError::RedirectInvalid,
+                "the app cannot redirect to that hostname",
+            ),
+            (
                 ConfigError::EnvNameInvalid,
                 "the env var name breaks the rules",
             ),
@@ -435,6 +465,10 @@ mod tests {
             (
                 ConfigError::TooManyDomains,
                 "the server holds as many domains as it may",
+            ),
+            (
+                ConfigError::DomainRedirectTarget,
+                "another domain redirects to this one",
             ),
             (
                 ConfigError::TooManyEnvVars,

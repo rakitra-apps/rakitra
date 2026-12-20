@@ -1162,6 +1162,32 @@ async fn served_domains_name_the_live_port_of_their_app_by_host() {
 }
 
 #[tokio::test]
+async fn served_domains_name_the_host_they_redirect_to() {
+    let f = fixture().await;
+    let target: rakitra_core::Hostname = "shop.test".parse().unwrap();
+    f.db.add_domain(&owner(), f.app.id, &"shop.test".parse().unwrap())
+        .await
+        .unwrap();
+    f.db.add_redirect(
+        &owner(),
+        f.app.id,
+        &"www.shop.test".parse().unwrap(),
+        &target,
+    )
+    .await
+    .unwrap();
+    live_release(&f.db, f.app.id).await;
+
+    let served = f.db.served_domains().await.unwrap();
+
+    let seen: Vec<_> = served
+        .iter()
+        .map(|served| (served.domain.redirect_to.as_ref(), served.live.is_some()))
+        .collect();
+    assert_eq!(seen, [(None, true), (Some(&target), true)]);
+}
+
+#[tokio::test]
 async fn served_domains_report_a_live_port_changed_outside_rakitra() {
     let f = fixture().await;
     f.db.add_domain(&owner(), f.app.id, &"shop.test".parse().unwrap())

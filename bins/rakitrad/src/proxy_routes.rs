@@ -13,13 +13,13 @@
 //! key and sent, one at a time, so a single private key is in memory at
 //! once. A route change goes before the certificates still to send.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rakitra_core::{CertificateId, RequestId};
+use rakitra_core::{CertificateId, DomainHost, Hostname, RequestId};
 use rakitra_crypto::{Keyring, MAX_CERTIFICATE_KEY_LEN};
 use rakitra_db::{
     Database, DbError, MAX_CERTIFICATE_CHAIN_LEN, MAX_DOMAINS, ServedDomain, StoredCertificate,
@@ -120,10 +120,41 @@ impl ProxyLink {
     }
 }
 
+/// One route for each domain, in the same order.
+fn routes(served: Vec<ServedDomain>) -> Result<Vec<Route>> {
+    let places: HashMap<&Hostname, usize> = served
+        .iter()
+        .enumerate()
+        .filter_map(|(place, served)| match &served.domain.host {
+            DomainHost::Exact(host) => Some((host, place)),
+            DomainHost::Wildcard(_) => None,
+        })
+        .collect();
+    // A redirect names the place of its target in the table, not its host,
+    // so the longest table still fits one message.
+    let targets: Vec<Option<u16>> = served
+        .iter()
+        .map(|served| {
+            let Some(target) = &served.domain.redirect_to else {
+                return Ok(None);
+            };
+            let place = places
+                .get(target)
+                .context("a domain redirects to one that is not there")?;
+            Ok(Some(u16::try_from(*place)?))
+        })
+        .collect::<Result<_>>()?;
+    Ok(served
+        .into_iter()
+        .zip(targets)
+        .map(|(served, redirect_to)| route(served, redirect_to))
+        .collect())
+}
+
 /// The route of one domain: the whole host to the app's live instance, or
 /// to nothing (503) without one. Domains have no path yet, so every
 /// route is under `/`.
-fn route(served: ServedDomain) -> Route {
+fn route(served: ServedDomain, redirect_to: Option<u16>) -> Route {
     Route {
         app_id: served.domain.app_id,
         host: served.domain.host,
@@ -132,6 +163,7 @@ fn route(served: ServedDomain) -> Route {
         upstreams: served
             .live
             .map_or_default(|port| Upstreams::from(Upstream::Loopback(port))),
+        redirect_to,
     }
 }
 
@@ -232,7 +264,7 @@ impl Sender {
             .await
             .context("reading the domains")?;
         let table = self
-            .table(served.into_iter().map(route).collect())
+            .table(routes(served)?)
             .context("building the route table")?;
         let (revision, routes) = (table.revision(), table.routes().len());
         match self.link.ask(ProxyRequest::ApplyRoutes(table)).await? {
@@ -718,6 +750,7 @@ mod tests {
             path_prefix: PathPrefix::root(),
             strip_prefix: false,
             upstreams: upstream.map_or_default(|p| Upstreams::from(Upstream::Loopback(port(p)))),
+            redirect_to: None,
         }
     }
 
@@ -800,11 +833,23 @@ mod tests {
     #[tokio::test]
     async fn the_most_domains_with_the_longest_hosts_fit_one_frame() {
         let label = "a".repeat(63);
-        let routes = (0..rakitra_db::MAX_DOMAINS)
+        let app_id = AppId::generate();
+        let last = u16::try_from(rakitra_db::MAX_DOMAINS - 1).unwrap();
+        let routes = (0..=last)
             .map(|n| {
-                // 253 bytes with the `*.`, the longest a wildcard may be.
-                let host = format!("*.{n:0>63}.{label}.{label}.{}", "a".repeat(59));
-                route_to(&host, Some(29_999))
+                // 253 bytes, the longest a host may be, with the `*.` too.
+                // All but the last redirect to the last.
+                let (first, redirect_to) = if n == last {
+                    (format!("{n:0>61}"), None)
+                } else {
+                    (format!("*.{n:0>59}"), Some(last))
+                };
+                let host = format!("{first}.{label}.{label}.{label}");
+                Route {
+                    app_id,
+                    redirect_to,
+                    ..route_to(&host, Some(29_999))
+                }
             })
             .collect();
         let table = RouteTable::new(u64::MAX, routes).unwrap();
@@ -842,6 +887,63 @@ mod tests {
             assert!(route.upstreams.as_slice().is_empty(), "no live instance");
         }
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_redirecting_domain_is_sent_with_the_place_of_its_target() {
+        let f = fixture().await;
+        f.add_domain("shop.test").await;
+        for host in ["*.old.test", "www.shop.test"] {
+            f.database
+                .add_redirect(
+                    &owner(),
+                    f.app,
+                    &host.parse().unwrap(),
+                    &"shop.test".parse().unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+
+        let built = routes(f.database.served_domains().await.unwrap()).unwrap();
+        let table = RouteTable::new(1, built).unwrap();
+
+        let seen: Vec<(String, Option<&str>)> = table
+            .routes()
+            .iter()
+            .map(|route| {
+                let target = table.redirect_target(route).map(Hostname::as_str);
+                (route.host.to_string(), target)
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("*.old.test".to_owned(), Some("shop.test")),
+                ("shop.test".to_owned(), None),
+                ("www.shop.test".to_owned(), Some("shop.test")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_without_its_target_is_no_table() {
+        let f = fixture().await;
+        f.add_domain("shop.test").await;
+        let target: Hostname = "shop.test".parse().unwrap();
+        f.database
+            .add_redirect(&owner(), f.app, &"www.test".parse().unwrap(), &target)
+            .await
+            .unwrap();
+        let mut served = f.database.served_domains().await.unwrap();
+        served.retain(|served| served.domain.redirect_to.is_some());
+
+        let refused = routes(served).unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "a domain redirects to one that is not there"
+        );
     }
 
     #[tokio::test]
