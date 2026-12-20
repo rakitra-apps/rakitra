@@ -29,6 +29,7 @@ use tracing::{error, info, warn};
 
 pub mod access;
 pub mod account;
+pub mod acme;
 mod api;
 pub mod app_config;
 mod deploy;

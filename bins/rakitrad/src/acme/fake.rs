@@ -1,0 +1,280 @@
+//! A CA that lives in the test process: it answers the requests of
+//! `instant-acme` with what RFC 8555 says, without signatures or a network.
+//! It checks that what the client published is what a real CA would look for.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use instant_acme::{BodyWrapper, BytesResponse, Error, HttpClient};
+use rakitra_ipc::proxy::{Challenge, ChallengeList};
+use tokio::sync::watch;
+
+pub(super) const DIRECTORY: &str = "https://ca.test/directory";
+
+/// How the CA behaves.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Mode {
+    /// Challenge types it refuses to validate, whatever is published.
+    pub(super) rejects: Vec<&'static str>,
+    /// The kind of problem it answers a new order with.
+    pub(super) order_problem: Option<(u16, &'static str)>,
+    /// It is down: no request gets an answer.
+    pub(super) down: bool,
+    /// A validation never finishes.
+    pub(super) never_validates: bool,
+    /// It offers no HTTP-01 challenge.
+    pub(super) no_http: bool,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    mode: Mode,
+    /// Every request as `METHOD path`.
+    log: Vec<String>,
+    accounts: u32,
+    orders: u32,
+    /// For each order, the challenge type asked for and whether it passed.
+    validated: HashMap<u32, (String, bool)>,
+    /// The orders that were finalized.
+    finalized: Vec<u32>,
+}
+
+/// Status, headers and body of one answer.
+type Reply = (u16, Vec<(&'static str, String)>, String);
+
+/// The fake, as `instant-acme` sees it, and its handle for the test.
+#[derive(Clone)]
+pub(super) struct FakeCa {
+    state: Arc<Mutex<State>>,
+    seen: watch::Receiver<ChallengeList>,
+    chain: Arc<String>,
+}
+
+impl FakeCa {
+    /// A CA that looks at `seen` for what a client published, and sends
+    /// `chain` as every certificate.
+    pub(super) fn new(mode: Mode, seen: watch::Receiver<ChallengeList>, chain: String) -> Self {
+        let state = State {
+            mode,
+            ..State::default()
+        };
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            seen,
+            chain: Arc::new(chain),
+        }
+    }
+
+    /// From now on the CA answers nothing.
+    pub(super) fn set_down(&self) {
+        self.state().mode.down = true;
+    }
+
+    pub(super) fn log(&self) -> Vec<String> {
+        self.state().log.clone()
+    }
+
+    pub(super) fn accounts(&self) -> u32 {
+        self.state().accounts
+    }
+
+    pub(super) fn orders(&self) -> u32 {
+        self.state().orders
+    }
+
+    /// The challenge types the CA validated, in order, with the verdicts.
+    pub(super) fn validations(&self) -> Vec<(String, bool)> {
+        let state = self.state();
+        let mut numbers: Vec<_> = state.validated.keys().copied().collect();
+        numbers.sort_unstable();
+        numbers.iter().map(|n| state.validated[n].clone()).collect()
+    }
+
+    pub(super) fn finalized(&self) -> usize {
+        self.state().finalized.len()
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn answer(&self, method: &str, path: &str) -> Result<Reply, Error> {
+        let mut state = self.state();
+        state.log.push(format!("{method} {path}"));
+        if state.mode.down {
+            return Err(Error::Other(Box::new(std::io::Error::other(
+                "connection refused",
+            ))));
+        }
+        let url = |tail: &str| format!("https://ca.test{tail}");
+        let nonce = ("Replay-Nonce", "nonce".to_owned());
+        let body = |status, json: String| Ok((status, vec![nonce.clone()], json));
+        match (method, path) {
+            ("GET", "/directory") => body(
+                200,
+                format!(
+                    r#"{{"newNonce":"{}","newAccount":"{}","newOrder":"{}"}}"#,
+                    url("/nonce"),
+                    url("/account/new"),
+                    url("/order/new")
+                ),
+            ),
+            ("HEAD", "/nonce") => body(200, String::new()),
+            ("POST", "/account/new") => {
+                state.accounts = state.accounts.saturating_add(1);
+                let location = url(&format!("/account/{}", state.accounts));
+                Ok((
+                    201,
+                    vec![nonce, ("Location", location)],
+                    r#"{"status":"valid"}"#.to_owned(),
+                ))
+            }
+            ("POST", "/order/new") => {
+                if let Some((status, kind)) = state.mode.order_problem {
+                    return Ok((
+                        status,
+                        vec![nonce],
+                        format!(r#"{{"type":"{kind}","detail":"too many","status":{status}}}"#),
+                    ));
+                }
+                state.orders = state.orders.saturating_add(1);
+                let location = url(&format!("/order/{}", state.orders));
+                Ok((
+                    201,
+                    vec![nonce, ("Location", location)],
+                    order_json(state.orders, "pending", false),
+                ))
+            }
+            ("POST", p) if p.starts_with("/authz/") => {
+                let n = number(p);
+                body(200, authz_json(n, "pending", state.mode.no_http))
+            }
+            ("POST", p) if p.starts_with("/challenge/") => {
+                // /challenge/<order>/<type>
+                let mut parts = p.trim_start_matches("/challenge/").split('/');
+                let n: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+                let kind = parts.next().unwrap_or_default().to_owned();
+                let published = published_for(&self.seen.borrow(), n, &kind);
+                let passes = published && !state.mode.rejects.iter().any(|r| *r == kind);
+                state.validated.insert(n, (kind.clone(), passes));
+                body(
+                    200,
+                    format!(
+                        r#"{{"type":"{kind}","url":"{}","token":"token-{n}","status":"processing"}}"#,
+                        url(p)
+                    ),
+                )
+            }
+            ("POST", p) if p.starts_with("/order/") => {
+                let n = number(p);
+                let status = match state.validated.get(&n) {
+                    _ if state.mode.never_validates => "pending",
+                    None => "pending",
+                    Some((_, false)) => "invalid",
+                    Some((_, true)) if state.finalized.contains(&n) => "valid",
+                    Some((_, true)) => "ready",
+                };
+                body(200, order_json(n, status, status == "valid"))
+            }
+            ("POST", p) if p.starts_with("/finalize/") => {
+                let n = number(p);
+                state.finalized.push(n);
+                body(200, order_json(n, "valid", true))
+            }
+            ("POST", p) if p.starts_with("/certificate/") => {
+                Ok((200, vec![nonce], self.chain.as_ref().clone()))
+            }
+            _ => Ok((
+                404,
+                vec![nonce],
+                r#"{"type":"about:blank","detail":"no such page","status":404}"#.to_owned(),
+            )),
+        }
+    }
+}
+
+/// The number at the end of a path.
+fn number(path: &str) -> u32 {
+    path.rsplit('/')
+        .next()
+        .and_then(|tail| tail.parse().ok())
+        .unwrap_or(0)
+}
+
+fn order_json(n: u32, status: &str, with_certificate: bool) -> String {
+    let certificate = if with_certificate {
+        format!(r#","certificate":"https://ca.test/certificate/{n}""#)
+    } else {
+        String::new()
+    };
+    format!(
+        r#"{{"status":"{status}","identifiers":[{{"type":"dns","value":"example.com"}}],"authorizations":["https://ca.test/authz/{n}"],"finalize":"https://ca.test/finalize/{n}"{certificate}}}"#
+    )
+}
+
+fn authz_json(n: u32, status: &str, no_http: bool) -> String {
+    let challenge = |kind: &str| {
+        format!(
+            r#"{{"type":"{kind}","url":"https://ca.test/challenge/{n}/{kind}","token":"token-{n}","status":"pending"}}"#
+        )
+    };
+    let mut challenges = vec![challenge("tls-alpn-01"), challenge("dns-01")];
+    if !no_http {
+        challenges.insert(0, challenge("http-01"));
+    }
+    format!(
+        r#"{{"identifier":{{"type":"dns","value":"example.com"}},"status":"{status}","challenges":[{}]}}"#,
+        challenges.join(",")
+    )
+}
+
+/// Whether the client published what a CA would look for, for order `n`.
+fn published_for(list: &ChallengeList, n: u32, kind: &str) -> bool {
+    list.as_slice()
+        .iter()
+        .any(|challenge| match (challenge, kind) {
+            (
+                Challenge::Http01 {
+                    host,
+                    key_authorization,
+                    ..
+                },
+                "http-01",
+            ) => {
+                host.as_str() == "example.com"
+                    && key_authorization
+                        .as_str()
+                        .starts_with(&format!("token-{n}."))
+            }
+            (Challenge::TlsAlpn01 { host, chain, .. }, "tls-alpn-01") => {
+                host.as_str() == "example.com" && chain.as_str().contains("BEGIN CERTIFICATE")
+            }
+            _ => false,
+        })
+}
+
+impl HttpClient for FakeCa {
+    fn request(
+        &self,
+        req: http::Request<BodyWrapper<bytes::Bytes>>,
+    ) -> Pin<Box<dyn Future<Output = Result<BytesResponse, Error>> + Send>> {
+        let answer = self.answer(req.method().as_str(), req.uri().path());
+        Box::pin(async move {
+            let (status, headers, body) = answer?;
+            let mut builder = http::Response::builder().status(status);
+            for (name, value) in headers {
+                builder = builder.header(name, value);
+            }
+            let (parts, ()) = builder
+                .body(())
+                .map_err(|e| Error::Other(Box::new(e)))?
+                .into_parts();
+            Ok(BytesResponse {
+                parts,
+                body: Box::new(bytes::Bytes::from(body)),
+            })
+        })
+    }
+}

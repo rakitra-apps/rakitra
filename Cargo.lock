@@ -1353,7 +1353,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "bytes",
  "clap",
+ "http",
  "hyper",
  "hyper-util",
  "instant-acme",
@@ -1367,6 +1369,8 @@ dependencies = [
  "rakitra-runtime",
  "rakitra-testkit",
  "rcgen",
+ "rustls",
+ "rustls-webpki",
  "secrecy",
  "serde",
  "serde_json",
@@ -1374,6 +1378,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]

@@ -67,6 +67,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # The ACME client in rakitrad (ADR 0019, approved by the owner 2026-12-20). Its
 # HTTP client verifies the CA with the operating system's roots.
+# Only the fake CA in rakitrad's tests builds HTTP responses by hand.
+bytes = { version = "1", default-features = false }
+http = { version = "1.6", default-features = false }
 instant-acme = { version = "0.8.6", default-features = false, features = ["aws-lc-rs", "hyper-rustls", "rcgen"] }
 # Bodies for rakitra-client's requests and the cap on its answers (ADR 0016,
 # approved by the owner 2026-12-16). Already in the graph through axum.
