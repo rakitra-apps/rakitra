@@ -79,6 +79,7 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 - `path_prefix` diawali `/`, paling panjang 256 byte, hanya berisi huruf, angka, `-`, `.`, `_`, `~`, dan `/`, tanpa `//`, tanpa segmen `.` atau `..`, dan tanpa `/` di akhir kecuali prefix `/` itu sendiri. Tabel `domains` belum punya kolom path, jadi `rakitrad` di 5.1 selalu mengirim `/`. Model ini menyiapkan routing path prefix di [03-proxy](../03-proxy.md).
 - `strip_prefix` membuang prefix dari path sebelum diteruskan. Path yang tersisa kosong menjadi `/`.
 - `upstreams` berisi 0 sampai 16 upstream `{"loopback": <AppPort>}` tanpa duplikat. Route tanpa upstream (app tanpa instance live) tetap dikirim, supaya pengunjung mendapat 503 dan bukan 404.
+- `redirect_to` (opsional, ditambahkan di 5.3e) adalah nomor route tujuan di table yang sama, dihitung dari 0 ([ADR 0018](0018-proxy-tls.md#redirect)).
 - Paling banyak 10.000 route, dan pasangan `(host, path_prefix)` harus unik. Table yang melanggar aturan apa pun ditolak utuh. Proxy tidak pernah memakai sebagian table.
 - Table harus muat dalam satu frame 1 MiB (kira-kira 5.000 route dengan host panjang). `rakitrad` yang membangun table lebih besar mencatat error yang jelas dan tetap memakai table sebelumnya (keputusan owner).
 - Semua struct memakai `deny_unknown_fields` dan aturan pesan di [ADR 0002](0002-ipc-wire-format.md#keputusan). Aturan validasi ditegakkan saat parsing (newtype `RouteTable`), sehingga table dari IPC dan dari disk lewat jalur yang sama.
