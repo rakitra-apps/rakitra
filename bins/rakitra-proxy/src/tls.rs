@@ -356,6 +356,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unchanged_page_keeps_how_long_its_host_stays_on_https() {
+        let put = certificate("example.com");
+        let f = fixture(&[&put]);
+        let app = app("HTTP/1.1 304 Not Modified\r\nETag: \"a\"\r\n\r\n").await;
+        let proxy = serve(&f, &app, &["example.com"]).await;
+
+        let answer = visit(&proxy, &put, 2026, ("example.com", "example.com", "/")).await;
+
+        assert_eq!(answer.status, 304);
+        let hsts = values(&answer.head, "strict-transport-security");
+        assert_eq!(hsts.len(), 0);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
     async fn a_redirecting_host_never_leaves_https() {
         let www = certificate("www.example.com");
         let f = fixture(&[&www]);
