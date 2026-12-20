@@ -22,6 +22,10 @@ pub(super) struct Mode {
     pub(super) order_problem: Option<(u16, &'static str)>,
     /// What is wrong with the connection, if anything.
     pub(super) fault: Option<Fault>,
+    /// It refuses to say how a validation went, with this status.
+    pub(super) poll_problem: Option<u16>,
+    /// It wants two authorizations for one name.
+    pub(super) two_authorizations: bool,
     /// A validation never finishes.
     pub(super) never_validates: bool,
     /// It offers no HTTP-01 challenge.
@@ -163,7 +167,12 @@ impl FakeCa {
                 Ok((
                     201,
                     vec![nonce, ("Location", location)],
-                    order_json(state.orders, "pending", false),
+                    order_json(
+                        state.orders,
+                        "pending",
+                        false,
+                        state.mode.two_authorizations,
+                    ),
                 ))
             }
             ("POST", p) if p.starts_with("/authz/") => {
@@ -188,6 +197,15 @@ impl FakeCa {
             }
             ("POST", p) if p.starts_with("/order/") => {
                 let n = number(p);
+                if let (Some(status), true) =
+                    (state.mode.poll_problem, state.validated.contains_key(&n))
+                {
+                    return Ok((
+                        status,
+                        vec![nonce],
+                        format!(r#"{{"type":"about:blank","detail":"no","status":{status}}}"#),
+                    ));
+                }
                 let status = match state.validated.get(&n) {
                     _ if state.mode.never_validates => "pending",
                     None => "pending",
@@ -195,12 +213,12 @@ impl FakeCa {
                     Some((_, true)) if state.finalized.contains(&n) => "valid",
                     Some((_, true)) => "ready",
                 };
-                body(200, order_json(n, status, status == "valid"))
+                body(200, order_json(n, status, status == "valid", false))
             }
             ("POST", p) if p.starts_with("/finalize/") => {
                 let n = number(p);
                 state.finalized.push(n);
-                body(200, order_json(n, "valid", true))
+                body(200, order_json(n, "valid", true, false))
             }
             ("POST", p) if p.starts_with("/certificate/") => {
                 Ok((200, vec![nonce], self.chain.as_ref().clone()))
@@ -222,14 +240,18 @@ fn number(path: &str) -> u32 {
         .unwrap_or(0)
 }
 
-fn order_json(n: u32, status: &str, with_certificate: bool) -> String {
+fn order_json(n: u32, status: &str, with_certificate: bool, two: bool) -> String {
     let certificate = if with_certificate {
         format!(r#","certificate":"https://ca.test/certificate/{n}""#)
     } else {
         String::new()
     };
+    let mut authorizations = format!(r#""https://ca.test/authz/{n}""#);
+    if two {
+        authorizations.push_str(&format!(r#","https://ca.test/authz/{}""#, n + 100));
+    }
     format!(
-        r#"{{"status":"{status}","identifiers":[{{"type":"dns","value":"example.com"}}],"authorizations":["https://ca.test/authz/{n}"],"finalize":"https://ca.test/finalize/{n}"{certificate}}}"#
+        r#"{{"status":"{status}","identifiers":[{{"type":"dns","value":"example.com"}}],"authorizations":[{authorizations}],"finalize":"https://ca.test/finalize/{n}"{certificate}}}"#
     )
 }
 

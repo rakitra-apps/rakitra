@@ -368,6 +368,37 @@ async fn a_cancelled_order_takes_its_answers_back() {
     assert_eq!(s.watching.borrow().as_slice().len(), 0);
 }
 
+#[tokio::test]
+async fn an_error_while_waiting_for_the_validation_is_not_a_failed_validation() {
+    let s = setup(Mode {
+        poll_problem: Some(403),
+        ..Mode::default()
+    })
+    .await;
+
+    let error = run(&s).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(error.weight, 1);
+    assert_eq!(new_orders(&s), 1, "no second kind after it");
+}
+
+#[tokio::test]
+async fn an_order_with_two_authorizations_is_refused_before_a_second_answer_replaces_the_first() {
+    let s = setup(Mode {
+        two_authorizations: true,
+        ..Mode::default()
+    })
+    .await;
+
+    let error = run(&s).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(error.weight, 1);
+    assert!(error.detail.contains("more than one authorization"));
+    assert_eq!(s.ca.log().iter().filter(|l| *l == "put").count(), 1);
+}
+
 #[test]
 fn a_wildcard_is_not_a_name_to_order_for() {
     assert!("*.example.com".parse::<Hostname>().is_err());

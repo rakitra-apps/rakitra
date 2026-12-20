@@ -235,8 +235,18 @@ async fn attempt<P: Publisher>(
         .map_err(other)?;
     {
         let mut authorizations = order.authorizations();
+        let mut seen = 0_u8;
         while let Some(next) = authorizations.next().await {
             let mut authorization = next.map_err(other)?;
+            // One name, one authorization: a second would need answers of its
+            // own, and what is published is replaced by each `put`.
+            seen = seen.saturating_add(1);
+            if seen > 1 {
+                return Err(Miss::other(fail(
+                    Failure::Rejected,
+                    "the order has more than one authorization",
+                )));
+            }
             match authorization.status {
                 AuthorizationStatus::Valid => continue,
                 AuthorizationStatus::Pending => {}
@@ -268,12 +278,11 @@ async fn attempt<P: Publisher>(
         }
     }
     let policy = timing.policy();
-    let status = order.poll_ready(&policy).await.map_err(|e| {
-        let error = classify(&e);
-        Miss {
-            validation: error.failure == Failure::Rejected,
-            error,
-        }
+    // Only the CA taking too long to validate is a failed validation; any
+    // other error of the poll says nothing about the challenge.
+    let status = order.poll_ready(&policy).await.map_err(|e| Miss {
+        validation: matches!(e, instant_acme::Error::Timeout(_)),
+        error: classify(&e),
     })?;
     if status != OrderStatus::Ready {
         return Err(Miss::at_validation(fail(
@@ -447,12 +456,20 @@ where
     if !spec.terms_agreed {
         bail!("the CA's terms of service are not agreed");
     }
-    tokio::time::timeout(
-        ACCOUNT_WAIT,
-        open_or_make(database, keyring, actor, spec, builder),
-    )
-    .await
-    .context("the CA took too long to answer for the account")?
+    open_or_make(database, keyring, actor, spec, builder).await
+}
+
+/// Waits for the CA, but only that: the credentials of a new account are
+/// stored outside the time limit, so a slow CA cannot lose them.
+async fn bounded<T>(
+    request: impl Future<Output = Result<T, instant_acme::Error>>,
+    what: &'static str,
+) -> Result<T> {
+    tokio::time::timeout(ACCOUNT_WAIT, request)
+        .await
+        .map_err(|_| anyhow::anyhow!("the CA took too long to answer"))
+        .context(what)?
+        .context(what)
 }
 
 async fn open_or_make<F>(
@@ -474,11 +491,12 @@ where
         Ok(Some(stored)) => {
             let credentials: AccountCredentials =
                 serde_json::from_str(&stored).context("reading the stored ACME account")?;
-            return builder()
-                .context("setting up the ACME client")?
-                .from_credentials(credentials)
-                .await
-                .context("opening the ACME account");
+            let client = builder().context("setting up the ACME client")?;
+            return bounded(
+                client.from_credentials(credentials),
+                "opening the ACME account",
+            )
+            .await;
         }
         Ok(None) => {}
         Err(DbError::Crypto(_)) => {
@@ -493,11 +511,12 @@ where
         terms_of_service_agreed: true,
         only_return_existing: false,
     };
-    let (account, credentials) = builder()
-        .context("setting up the ACME client")?
-        .create(&new, spec.directory.to_owned(), None)
-        .await
-        .context("registering the ACME account")?;
+    let client = builder().context("setting up the ACME client")?;
+    let (account, credentials) = bounded(
+        client.create(&new, spec.directory.to_owned(), None),
+        "registering the ACME account",
+    )
+    .await?;
     let json = Zeroizing::new(serde_json::to_string(&credentials)?);
     database
         .set_acme_account(actor, keyring, spec.directory, &json)
