@@ -26,6 +26,7 @@ PR tidak bisa di-merge kalau salah satu gagal. Untuk PR ke `develop`, gate ini d
 | Mutation | tidak ada mutant selamat di kode yang berubah |
 | Dependensi | `cargo deny check`, `cargo audit`, audit pnpm |
 | Anggaran resource | RSS & ukuran binary dalam batas |
+| HTTP/2 | `just h2spec` untuk PR yang menyentuh `rakitra-proxy`: h2spec mode ketat terhadap binary rilis. Di luar `just check` karena mengunduh h2spec (versi dan SHA-256 dikunci) |
 | Test sistem | `just system <image>` untuk PR yang menyentuh `rakitra-helper`, runtime, proxy, installer, atau `rakitra-run`, di distro yang terdampak ([test sistem](testing.md#test-sistem)). Di luar `just check` karena butuh KVM dan image distro |
 | Changelog | format `CHANGELOG.md` sesuai [kebijakan](changelog.md); entri bila perubahan perlu diketahui pengguna |
 | Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |

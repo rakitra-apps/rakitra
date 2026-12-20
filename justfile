@@ -123,6 +123,32 @@ budget:
     cargo build --locked --release -p rakitra --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- bridge target/x86_64-unknown-linux-musl/release/rakitra
 
+# For pull requests that touch rakitra-proxy. Outside `just check`, because
+# the first run downloads h2spec to target/h2spec/; every run checks its hash
+# before unpacking it. Needs what `budget` needs, curl and unshare.
+# h2spec in strict mode, over TLS, on the static musl release build (ADR 0018).
+h2spec:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=2.6.0
+    sha256=157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318
+    dir=target/h2spec
+    archive="$dir/h2spec-$version.tar.gz"
+    mkdir -p "$dir"
+    if ! [ -f "$archive" ]; then
+        curl --fail --silent --show-error --location --proto '=https' --max-time 300 \
+            --output "$archive.part" \
+            "https://github.com/summerwind/h2spec/releases/download/v$version/h2spec_linux_amd64.tar.gz"
+        mv "$archive.part" "$archive"
+    fi
+    if ! echo "$sha256  $archive" | sha256sum --check --status; then
+        echo "$archive is not the pinned h2spec $version; delete it to download it again" >&2
+        exit 1
+    fi
+    tar --extract --gzip --file "$archive" --directory "$dir" h2spec
+    cargo build --locked --release -p rakitra-proxy --target x86_64-unknown-linux-musl
+    cargo run --locked -p rakitra-budget -- h2spec --checker "$dir/h2spec" target/x86_64-unknown-linux-musl/release/rakitra-proxy
+
 # The binaries the system tests run in the VM: those that ship, and the
 # test app the deploy scenario deploys, also static.
 system-build: (build "x86_64")
