@@ -19,7 +19,7 @@ use secrecy::SecretString;
 use serde::Serialize;
 use tracing::error;
 
-use super::{App, Shown, answer, failure};
+use super::{App, Shown, answer, failure, throttled};
 use crate::access::{Peer, ops};
 use crate::acme_scheduler::RENEW_BEFORE_MS;
 use crate::app_config::{self, ConfigError};
@@ -118,6 +118,53 @@ pub(super) async fn remove_domain(
         app.routes.notify();
     }
     gone(removed)
+}
+
+/// `POST /v1/domains/{id}/renew`: orders a certificate for the domain at
+/// the scheduler's next look, which this wakes.
+pub(super) async fn renew_domain(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::Change);
+    let id = id!(&uri);
+    let now = app.now();
+    let checked = app_config::renewable(
+        &app.database,
+        permit,
+        id,
+        app.ordering,
+        now,
+        RENEW_BEFORE_MS,
+    )
+    .await;
+    let (domain, mut certificate) = match checked {
+        Ok(found) => found,
+        Err(error) => return refused(&error),
+    };
+    // Only a request that could be served uses up the domain's turn.
+    if let Err(secs) = app.renewals.claim(id, now) {
+        return throttled(secs);
+    }
+    if let Err(error) = app_config::end_the_wait(&app.database, id, certificate.as_ref(), now).await
+    {
+        return refused(&error);
+    }
+    app.routes.notify();
+    if let Some(attempt) = certificate
+        .as_mut()
+        .and_then(|shown| shown.attempt.as_mut())
+    {
+        attempt.next_attempt_unix_ms = now;
+    }
+    answer(
+        StatusCode::ACCEPTED,
+        &domain_info(&domain, certificate.as_ref(), now, app.ordering),
+    )
 }
 
 /// `GET /v1/apps/{id}/env`.
@@ -370,6 +417,8 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::DomainTaken => ErrorCode::DomainTaken,
         ConfigError::TooManyDomains => ErrorCode::DomainLimitReached,
         ConfigError::DomainRedirectTarget => ErrorCode::DomainRedirectTarget,
+        ConfigError::CertificateNotDue => ErrorCode::CertificateNotDue,
+        ConfigError::CertificateNotOrderable => ErrorCode::CertificateNotOrderable,
         ConfigError::TooManyEnvVars => ErrorCode::TooManyEnvVars,
         ConfigError::EnvTooLarge => ErrorCode::EnvTooLarge,
         ConfigError::SudoEnded => ErrorCode::ReauthRequired,
@@ -467,7 +516,7 @@ fn git_source_info(source: &GitSource) -> GitSourceInfo {
 mod tests {
     use rakitra_api::{
         APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-        APP_GIT_WEBHOOK_PATH, DOMAIN_PATH,
+        APP_GIT_WEBHOOK_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH,
     };
     use rakitra_core::{AppId, DomainId};
     use rakitra_db::{Actor, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, NewApp, env_bytes};
@@ -688,6 +737,168 @@ mod tests {
         assert_eq!(one.json()["certificate"]["state"], "none");
         assert_eq!(one.json()["certificate"]["failures"], 2);
         assert_eq!(one.json()["certificate"]["last_error"], "refused");
+    }
+
+    /// A fixture whose server orders certificates, with the app `web`
+    /// and a signed-in caller.
+    async fn ordering_fixture() -> (Fixture, String, [(&'static str, String); 1]) {
+        let f = super::super::session::tests::fixture_shaped(
+            false,
+            crate::server::tests::settings(),
+            |app| app.with_ordering(true),
+        )
+        .await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        (f, web, auth)
+    }
+
+    async fn add_host(
+        f: &Fixture,
+        web: &str,
+        auth: &[(&'static str, String)],
+        host: &str,
+    ) -> String {
+        let added = f
+            .send(
+                "POST",
+                &at(APP_DOMAINS_PATH, web),
+                auth,
+                Some(&json!({"host": host})),
+            )
+            .await;
+        added.json()["id"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_renewal_asks_for_an_order_now_once_per_ten_minutes() {
+        let (f, web, auth) = ordering_fixture().await;
+        let id = add_host(&f, &web, &auth, "shop.example.com").await;
+        let domain: DomainId = id.parse().unwrap();
+        let now = f.app.now();
+        f.app
+            .database
+            .record_certificate_failure(domain, 3, now + 3_600_000, "rate limited")
+            .await
+            .unwrap();
+        let mut routes = f.app.routes.subscribe();
+        routes.mark_unchanged();
+        let path = at(DOMAIN_RENEW_PATH, &id);
+
+        let first = f.send("POST", &path, &auth, None).await;
+        let woken = routes.has_changed().unwrap();
+        let kept = f
+            .app
+            .database
+            .certificate_attempt(domain)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((kept.failures, kept.next_attempt_unix_ms), (3, now));
+        let second = f.send("POST", &path, &auth, None).await;
+        f.at(now + 599_000);
+        let still = f.send("POST", &path, &auth, None).await;
+        f.at(now + 600_000);
+        let later = f.send("POST", &path, &auth, None).await;
+
+        assert_eq!(first.status, 202, "{first:?}");
+        assert_eq!(first.json()["certificate"]["failures"], 3);
+        assert_eq!(first.json()["certificate"]["next_attempt_unix_ms"], now);
+        assert_eq!(first.json()["certificate"]["last_error"], "rate limited");
+        assert!(woken, "the scheduler is woken");
+        assert_error(&second, ErrorCode::TooManyRequests);
+        assert_eq!(second.header("retry-after"), Some("600"));
+        assert_eq!(still.header("retry-after"), Some("1"));
+        assert_eq!(later.status, 202, "{later:?}");
+    }
+
+    #[tokio::test]
+    async fn a_renewal_without_failures_is_accepted_and_changes_nothing() {
+        let (f, web, auth) = ordering_fixture().await;
+        let id = add_host(&f, &web, &auth, "shop.example.com").await;
+
+        let answer = f
+            .send("POST", &at(DOMAIN_RENEW_PATH, &id), &auth, None)
+            .await;
+
+        assert_eq!(answer.status, 202, "{answer:?}");
+        assert_eq!(
+            answer.json()["certificate"],
+            json!({"state": "none", "failures": 0})
+        );
+        let attempt = f
+            .app
+            .database
+            .certificate_attempt(id.parse().unwrap())
+            .await;
+        assert_eq!(attempt.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_that_is_not_due_a_wildcard_or_no_ordering_is_refused() {
+        let (f, web, auth) = ordering_fixture().await;
+        let served = add_host(&f, &web, &auth, "served.example.com").await;
+        let expiring = add_host(&f, &web, &auth, "expiring.example.com").await;
+        let wildcard = add_host(&f, &web, &auth, "*.example.com").await;
+        let now = f.app.now();
+        let actor = Actor::new("owner", "socket").unwrap();
+        for (id, ends) in [(&served, now + 31 * DAY), (&expiring, now + 30 * DAY)] {
+            let new = rakitra_db::NewCertificate {
+                id: rakitra_core::CertificateId::generate(),
+                chain: "chain".to_owned(),
+                key: zeroize::Zeroizing::new("key".to_owned()),
+                not_before_unix_ms: now - DAY,
+                not_after_unix_ms: ends,
+            };
+            f.app
+                .database
+                .set_certificate(&actor, &f.app.keyring, id.parse().unwrap(), &new)
+                .await
+                .unwrap();
+        }
+        let renew = |id: &str| {
+            let (path, auth) = (at(DOMAIN_RENEW_PATH, id), auth.clone());
+            let f = &f;
+            async move { f.send("POST", &path, &auth, None).await }
+        };
+
+        let not_due = renew(&served).await;
+        let not_due_again = renew(&served).await;
+        let due = renew(&expiring).await;
+        let no_dns = renew(&wildcard).await;
+        let unknown = renew(&DomainId::generate().to_string()).await;
+
+        assert_error(&not_due, ErrorCode::CertificateNotDue);
+        assert_error(&not_due_again, ErrorCode::CertificateNotDue);
+        assert_eq!(due.status, 202, "{due:?}");
+        assert_error(&no_dns, ErrorCode::CertificateNotOrderable);
+        assert_error(&unknown, ErrorCode::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_does_not_order_refuses_a_renewal() {
+        let f = fixture().await;
+        let (web, _) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let id = add_host(&f, &web, &auth, "shop.example.com").await;
+
+        let answer = f
+            .send("POST", &at(DOMAIN_RENEW_PATH, &id), &auth, None)
+            .await;
+
+        assert_error(&answer, ErrorCode::CertificateNotOrderable);
+    }
+
+    #[tokio::test]
+    async fn a_renewal_needs_a_session() {
+        let (f, web, auth) = ordering_fixture().await;
+        let id = add_host(&f, &web, &auth, "shop.example.com").await;
+
+        let answer = f.send("POST", &at(DOMAIN_RENEW_PATH, &id), &[], None).await;
+
+        assert_error(&answer, ErrorCode::Unauthorized);
     }
 
     #[tokio::test]
