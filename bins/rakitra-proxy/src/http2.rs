@@ -648,7 +648,7 @@ mod tests {
     fn serve(table: Option<RouteTable>, limits: Limits, room: usize) -> (DuplexStream, Served) {
         let (client, server) = duplex(room);
         let (stop, stopping) = watch::channel(false);
-        let forwarder = Forwarder::new(Arc::new(Routes::new(table)), limits);
+        let forwarder = Forwarder::new(Arc::new(Routes::new(table)), None, limits);
         // Watched and timed from its start, as after a TLS handshake.
         let (stream, clock) = Clock::watch(server, limits);
         let visitor = Visitor {
@@ -751,7 +751,16 @@ mod tests {
             .keys()
             .map(hyper::header::HeaderName::as_str)
             .collect();
-        assert_eq!(names, ["content-length", "x-kept", "date"]);
+        assert_eq!(
+            names,
+            [
+                "content-length",
+                "x-kept",
+                "x-content-type-options",
+                "referrer-policy",
+                "date"
+            ]
+        );
         assert_eq!(body_of(answer).await, "ok");
         let request = app.request().await;
         assert!(

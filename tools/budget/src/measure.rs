@@ -1339,6 +1339,10 @@ mod tests {
 
     const PATIENCE: Duration = Duration::from_secs(2);
 
+    /// An address nobody can listen on. A port that was free a moment ago
+    /// would not do: another test may have been given it since.
+    const NOBODY: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+
     /// How a fake app behind a visitor misbehaves.
     #[derive(Clone, Copy)]
     enum Script {
@@ -1456,11 +1460,8 @@ mod tests {
 
     #[test]
     fn a_visit_with_nothing_listening_fails_to_connect() {
-        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .and_then(|listener| listener.local_addr())
-            .unwrap();
         assert_eq!(
-            failed_io(visit(&plain(closed, PATIENCE))),
+            failed_io(visit(&plain(NOBODY, PATIENCE))),
             "connecting to the proxy"
         );
     }
@@ -1584,12 +1585,9 @@ mod tests {
         let applied = proxy_message(r#"{"applied":{"revision":1,"changed":true}}"#);
         let mut frame = prefix_for(applied.len(), proxy_limits()).unwrap().to_vec();
         frame.extend_from_slice(applied.as_bytes());
-        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .and_then(|listener| listener.local_addr())
-            .unwrap();
 
         assert_eq!(
-            failed_io(forwarding(&answering(dir.path(), frame), closed, PATIENCE)),
+            failed_io(forwarding(&answering(dir.path(), frame), NOBODY, PATIENCE)),
             "connecting to the proxy"
         );
     }
@@ -1745,14 +1743,11 @@ mod tests {
         let stored = proxy_message(r#""stored""#);
         let mut frame = prefix_for(stored.len(), proxy_limits()).unwrap().to_vec();
         frame.extend_from_slice(stored.as_bytes());
-        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .and_then(|listener| listener.local_addr())
-            .unwrap();
 
         assert_eq!(
             failed_io(forwarding_tls(
                 &answering(dir.path(), frame),
-                closed,
+                NOBODY,
                 PATIENCE
             )),
             "connecting to the proxy"

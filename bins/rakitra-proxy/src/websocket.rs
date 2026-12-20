@@ -321,7 +321,14 @@ mod tests {
             ["s3pPLMBiTxaQ9kYGzzhZRbK+xOo="]
         );
         assert_eq!(values(&answer.head, "x-extra"), ["kept"]);
-        for name in ["keep-alive", "content-length", "transfer-encoding"] {
+        // What a page may do says nothing about a tunnel.
+        for name in [
+            "keep-alive",
+            "content-length",
+            "transfer-encoding",
+            "x-content-type-options",
+            "referrer-policy",
+        ] {
             assert!(values(&answer.head, name).is_empty(), "{}", answer.head);
         }
         assert_eq!(echoed(&mut visitor, b"ping").await, b"ping");

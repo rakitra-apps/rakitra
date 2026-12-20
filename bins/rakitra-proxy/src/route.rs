@@ -33,11 +33,12 @@ pub(crate) struct Router {
     wildcard: HashMap<Box<str>, Vec<Entry>>,
 }
 
-/// The route a request goes to, and the upstream picked for it: none when
-/// the app has no live instance.
+/// The route a request goes to, the host its visitors are sent to instead,
+/// and the upstream picked for it: none when the app has no live instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Found<'a> {
     pub(crate) route: &'a Route,
+    pub(crate) redirect_to: Option<&'a Hostname>,
     pub(crate) upstream: Option<Upstream>,
 }
 
@@ -102,7 +103,11 @@ impl Router {
             .checked_rem(upstreams.len())
             .and_then(|turn| upstreams.get(turn))
             .copied();
-        Some(Found { route, upstream })
+        Some(Found {
+            route,
+            redirect_to: self.table.redirect_target(route),
+            upstream,
+        })
     }
 }
 
@@ -118,6 +123,11 @@ pub(crate) fn request_host(raw: &str) -> Option<Hostname> {
     name.parse().ok()
 }
 
+/// The port in a `Host` header, if it names one that can exist.
+pub(crate) fn request_port(raw: &str) -> Option<u16> {
+    raw.rsplit_once(':')?.1.parse().ok()
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub(crate) mod tests {
@@ -127,6 +137,20 @@ pub(crate) mod tests {
 
     /// A route: host, prefix, whether the prefix is stripped, upstream ports.
     pub(crate) type Spec<'a> = (&'a str, &'a str, bool, &'a [u16]);
+
+    /// A table of `specs`, at revision 1, all of one app, where the routes
+    /// at the first places redirect to those at the second.
+    pub(crate) fn redirecting(specs: &[Spec<'_>], redirects: &[(usize, u16)]) -> RouteTable {
+        let mut table = serde_json::to_value(table_of(specs)).unwrap();
+        let routes = table["routes"].as_array_mut().unwrap();
+        for route in &mut *routes {
+            route["app_id"] = "01890a5d-ac96-774b-bcce-b302099a0000".into();
+        }
+        for (from, to) in redirects {
+            routes[*from]["redirect_to"] = (*to).into();
+        }
+        serde_json::from_str(&table.to_string()).unwrap()
+    }
 
     /// A table of `specs`, at revision 1.
     pub(crate) fn table_of(specs: &[Spec<'_>]) -> RouteTable {
@@ -188,6 +212,21 @@ pub(crate) mod tests {
             Some(pair("example.com", "/"))
         );
         assert_eq!(found(&router, "other.example", "/"), None);
+    }
+
+    #[test]
+    fn a_redirecting_route_is_found_with_the_host_it_redirects_to() {
+        let router = Router::new(Arc::new(redirecting(
+            &[
+                ("www.example.com", "/", false, &[20000]),
+                ("example.com", "/", false, &[20000]),
+            ],
+            &[(0, 1)],
+        )));
+        let to = |from: &str| router.find(&host(from), "/").unwrap().redirect_to.cloned();
+
+        assert_eq!(to("www.example.com"), Some(host("example.com")));
+        assert_eq!(to("example.com"), None);
     }
 
     #[test]
@@ -408,6 +447,20 @@ pub(crate) mod tests {
                     prop_assert_eq!(found(&first, asked, path), found(&second, asked, path));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_port_of_a_host_header_is_read_only_if_it_can_exist() {
+        for (raw, port) in [
+            ("example.com:8080", Some(8080)),
+            ("example.com:65535", Some(65535)),
+            ("example.com", None),
+            ("example.com:", None),
+            ("example.com:65536", None),
+            ("example.com:80x", None),
+        ] {
+            assert_eq!(request_port(raw), port, "{raw}");
         }
     }
 }
