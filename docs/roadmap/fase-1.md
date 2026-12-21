@@ -180,8 +180,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.5d**: 📦 dipecah tiga:
     - **5.5d-1** ✅ (#132): request helper `publish_site` dan `remove_site` (salinan tahan symlink), kode kegagalan baru, dan seed fuzz.
     - **5.5d-2a** ✅ (#133): `[static] dir` di `rakitra-build`, migrasi `0018` (`site_releases`, `sites`), dan `site_built`, `go_live_site` dan `served_domains` di `rakitra-db`.
-    - ✅ **5.5d-2b**: deploy static di `rakitrad` (`publish_site`, go live), dan route table dari `sites`.
-    - **5.5d-3**: rollback, retensi, pemulihan saat start, dan hapus app.
+    - ✅ **5.5d-2b** (#134): deploy static di `rakitrad` (`publish_site`, go live), dan route table dari `sites`.
+    - ✅ **5.5d-3**: rollback dan retensi sudah termasuk 5.5d-2b; request helper `prune_sites` (protokol IPC 11) dan pemulihan saat start yang menghapus file site tanpa pemilik, termasuk milik app yang dihapus (baru pada start berikutnya).
   - **5.5e**: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)).
