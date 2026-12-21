@@ -1262,6 +1262,7 @@ dependencies = [
  "rakitra-core",
  "rakitra-ipc",
  "rakitra-testkit",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -14,6 +14,7 @@ clap.workspace = true
 libc.workspace = true
 rakitra-core.workspace = true
 rakitra-ipc.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }

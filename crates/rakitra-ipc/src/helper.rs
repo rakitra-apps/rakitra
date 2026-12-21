@@ -10,7 +10,8 @@
 use std::time::Duration;
 
 use rakitra_core::{
-    AppName, AppPort, CommandArg, CpuQuota, LogCursor, LogLines, MemorySize, ReleaseId, ReleasePath,
+    AppName, AppPort, CommandArg, CpuQuota, DeploymentId, LogCursor, LogLines, MemorySize,
+    ReleaseId, ReleasePath,
 };
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +85,25 @@ pub fn helper_answer_limits() -> Limits {
 #[must_use]
 pub fn build_answer_limits() -> Limits {
     match Limits::new(HELPER_MAX_FRAME_LEN, BUILD_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
+/// How long `rakitrad` waits for the answer to
+/// [`HelperRequest::PublishSite`]: a copy of up to 2 GiB on a slow disk,
+/// plus the time of an ordinary request.
+pub const SITE_ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The limits for reading the answer to a site publish: as
+/// [`helper_answer_limits`], with [`SITE_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn site_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, SITE_ANSWER_TIMEOUT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
     }
@@ -211,6 +231,26 @@ pub enum HelperRequest {
         /// The most entries to read.
         max: LogLines,
     },
+    /// Copies the public folder of a source into `/srv/rakitra/sites` as the
+    /// files of a static release (ADR 0020). Idempotent: a release that is
+    /// already there counts as published.
+    PublishSite {
+        /// The app the source belongs to.
+        app: AppName,
+        /// The deployment whose source is copied.
+        deployment: DeploymentId,
+        /// The release the copy is named after.
+        release: ReleaseId,
+        /// The public folder inside the source, or the source's root.
+        #[serde(deserialize_with = "Option::deserialize")]
+        dir: Option<ReleasePath>,
+    },
+    /// Removes the files of a static release from `/srv/rakitra/sites`.
+    /// Removing one that is not there counts as done.
+    RemoveSite {
+        /// The release.
+        release: ReleaseId,
+    },
 }
 
 impl HelperRequest {
@@ -220,6 +260,7 @@ impl HelperRequest {
         match self {
             Self::RunBuild { .. } => build_answer_limits(),
             Self::FetchGit { .. } => fetch_answer_limits(),
+            Self::PublishSite { .. } => site_answer_limits(),
             Self::Ping
             | Self::Version
             | Self::CreateAppUser { .. }
@@ -229,7 +270,8 @@ impl HelperRequest {
             | Self::Service { .. }
             | Self::InstallEnvFile { .. }
             | Self::RemoveAppData { .. }
-            | Self::ReadLogs { .. } => helper_answer_limits(),
+            | Self::ReadLogs { .. }
+            | Self::RemoveSite { .. } => helper_answer_limits(),
         }
     }
 }
@@ -429,6 +471,12 @@ pub enum HelperFailure {
     /// Fetching a Git repository failed: the repository, the branch, the
     /// network, or the fetch's limits on time, memory and size.
     FetchFailed,
+    /// The folder to publish is not a site: it is missing, is not a
+    /// directory, or holds a file that is neither a regular file nor a
+    /// directory (ADR 0020).
+    SiteInvalid,
+    /// The folder to publish has more entries or bytes than a site may.
+    SiteTooLarge,
 }
 
 #[cfg(test)]
@@ -473,9 +521,20 @@ mod tests {
                 after: None,
                 max: LogLines::MIN,
             },
+            HelperRequest::RemoveSite {
+                release: RELEASE.parse().unwrap(),
+            },
         ] {
             assert_eq!(other.answer_limits().timeout(), Duration::from_secs(150));
         }
+        let publish = HelperRequest::PublishSite {
+            app: app(),
+            deployment: RELEASE.parse().unwrap(),
+            release: RELEASE.parse().unwrap(),
+            dir: None,
+        };
+        assert_eq!(publish.answer_limits().timeout(), Duration::from_secs(600));
+        assert_eq!(site_answer_limits().max_len(), 65_536);
     }
 
     #[test]
@@ -597,6 +656,34 @@ mod tests {
             (
                 HelperRequest::RemoveAppData { app: app() },
                 r#"{"remove_app_data":{"app":"web"}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::PublishSite {
+                    app: app(),
+                    deployment: RELEASE.parse().unwrap(),
+                    release: RELEASE.parse().unwrap(),
+                    dir: Some("dist".parse().unwrap()),
+                },
+                format!(
+                    r#"{{"publish_site":{{"app":"web","deployment":"{RELEASE}","release":"{RELEASE}","dir":"dist"}}}}"#
+                ),
+            ),
+            (
+                HelperRequest::PublishSite {
+                    app: app(),
+                    deployment: RELEASE.parse().unwrap(),
+                    release: RELEASE.parse().unwrap(),
+                    dir: None,
+                },
+                format!(
+                    r#"{{"publish_site":{{"app":"web","deployment":"{RELEASE}","release":"{RELEASE}","dir":null}}}}"#
+                ),
+            ),
+            (
+                HelperRequest::RemoveSite {
+                    release: RELEASE.parse().unwrap(),
+                },
+                format!(r#"{{"remove_site":{{"release":"{RELEASE}"}}}}"#),
             ),
             (
                 HelperRequest::ReadLogs {
@@ -895,6 +982,13 @@ b""#,
             r#"{"service":{"app":"web","port":20001,"action":"Start"}}"#,
             r#"{"install_env_file":{"app":"web","staging":"/etc/shadow"}}"#,
             r#"{"remove_app_data":{"app":"../etc"}}"#,
+            r#"{"publish_site":{"app":"web","deployment":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","release":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f"}}"#,
+            r#"{"publish_site":{"app":"web","deployment":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","release":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","dir":"../etc"}}"#,
+            r#"{"publish_site":{"app":"web","deployment":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","release":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","dir":"/etc"}}"#,
+            r#"{"publish_site":{"app":"web","deployment":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","release":"../x","dir":null}}"#,
+            r#"{"publish_site":{"app":"web","deployment":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","release":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","dir":null,"to":"/etc"}}"#,
+            r#"{"remove_site":{"release":"../../etc"}}"#,
+            r#"{"remove_site":{"release":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","path":"/"}}"#,
             r#"{"write_unit":{"spec":null}}"#,
             r#"{"write_unit":{"unit":"[Service]\nUser=root"}}"#,
         ];
