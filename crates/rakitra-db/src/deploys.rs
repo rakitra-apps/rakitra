@@ -175,6 +175,20 @@ pub struct WentLive {
     pub pruned: Vec<ReleaseId>,
 }
 
+/// What switching an app to a static site changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SiteLive {
+    /// The deployment, now live.
+    pub deployment: Deployment,
+    /// The instance that was live before, now out of the table: its unit
+    /// is to be removed.
+    pub replaced: Option<Instance>,
+    /// Releases retention removed from the table: their directories are
+    /// to be removed, by the helper for the static ones.
+    pub pruned: Vec<ReleaseId>,
+}
+
 /// What failing a deployment left to clean up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -231,6 +245,9 @@ impl InstanceRole {
     }
 }
 
+/// What a static release says it runs: the one file every site has.
+const SITE_PROGRAM: &str = "index.html";
+
 type ReleaseRow = (String, String, String, String, i64, Option<i64>);
 
 type DeploymentRow = (
@@ -256,6 +273,7 @@ type ServedRow = (
     Option<String>,
     i64,
     Option<i64>,
+    Option<String>,
 );
 
 /// A domain, and where its app's live instance listens: what the proxy
@@ -267,14 +285,17 @@ pub struct ServedDomain {
     pub domain: Domain,
     /// The port of the app's live instance, if it has one.
     pub live: Option<AppPort>,
+    /// The release of the app's static site, if it serves one.
+    pub site: Option<ReleaseId>,
 }
 
 fn served(
-    (id, app_id, host, wildcard, target, created, port): ServedRow,
+    (id, app_id, host, wildcard, target, created, port, site): ServedRow,
 ) -> Result<ServedDomain, DbError> {
     Ok(ServedDomain {
         domain: workload::domain((id, app_id, host, wildcard, target, created))?,
         live: port.map(instance_port).transpose()?,
+        site: site.map(|id| parse(&id, "site release id")).transpose()?,
     })
 }
 
@@ -469,6 +490,24 @@ fn insert_release(
         created_at_unix_ms: now,
         live_at_unix_ms: None,
     })
+}
+
+/// Removes the releases of an app that retention lets go, and names them.
+fn prune_releases(conn: &Connection, app_id: AppId) -> Result<Vec<ReleaseId>, DbError> {
+    let app = app_id.to_string();
+    let keep = i64::try_from(KEPT_RELEASES).unwrap_or(i64::MAX);
+    let pruned: Vec<String> = rows(
+        conn,
+        sql::RELEASES_TO_PRUNE,
+        params![app, keep],
+        |(id,): (String,)| Ok(id),
+    )?;
+    let mut gone = Vec::with_capacity(pruned.len());
+    for release in &pruned {
+        delete_release(conn, release)?;
+        gone.push(parse(release, "release id")?);
+    }
+    Ok(gone)
 }
 
 /// Removes a release's rows, arguments first.
@@ -815,6 +854,155 @@ impl Database {
         .await
     }
 
+    /// Stores the static release a building deployment built, with the
+    /// folder of the source it serves, and moves the deployment on to
+    /// starting: the release is never stored without its deployment.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that is not building, [`DbError::Duplicate`] for a taken
+    /// release id, and the errors of writing.
+    pub async fn site_built(
+        &self,
+        actor: &Actor,
+        id: DeploymentId,
+        release_id: ReleaseId,
+        dir: Option<ReleasePath>,
+    ) -> Result<(Deployment, Release), DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "release.add", now, |tx| {
+                let mut found = find_deployment(tx, id)?;
+                if found.state != DeploymentState::Building {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "only a building deployment gets a built release",
+                    });
+                }
+                let start = StartCommand {
+                    program: StartProgram::Release(parse(SITE_PROGRAM, "site program")?),
+                    args: Vec::new(),
+                };
+                let added = insert_release(tx, release_id, found.app_id, start, now)?;
+                let key = release_id.to_string();
+                let dir = dir.as_ref().map(ReleasePath::as_str);
+                tx.execute(sql::INSERT_SITE_RELEASE, params![key, dir])?;
+                tx.execute(sql::RELEASE_BUILT, params![id.to_string(), key])?;
+                found.release_id = Some(release_id);
+                found.state = DeploymentState::Starting;
+                let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
+                Ok(((found, added), target))
+            })
+        })
+        .await
+    }
+
+    /// Switches the app of a starting deployment to its static release: the
+    /// live instance leaves the table, the site takes its place, and
+    /// retention runs, all in one transaction.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that is not starting or whose release is not a static site,
+    /// and the errors of writing.
+    pub async fn go_live_site(&self, actor: &Actor, id: DeploymentId) -> Result<SiteLive, DbError> {
+        let (actor, now) = (actor.clone(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "deployment.live", now, |tx| {
+                let mut found = find_deployment(tx, id)?;
+                let (DeploymentState::Starting, Some(release_id)) = (found.state, found.release_id)
+                else {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "only a starting deployment with a release goes live",
+                    });
+                };
+                let key = release_id.to_string();
+                if one(
+                    tx,
+                    sql::SITE_RELEASE_DIR,
+                    [&key],
+                    |row: (Option<String>,)| Ok(row.0),
+                )?
+                .is_none()
+                {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "the release is not a static site",
+                    });
+                }
+                if app_instance(tx, found.app_id, InstanceRole::Next)?.is_some() {
+                    return Err(DbError::Invalid {
+                        what: "deployment",
+                        rule: "a static site has no next instance",
+                    });
+                }
+                let replaced = app_instance(tx, found.app_id, InstanceRole::Live)?;
+                if let Some(old) = &replaced {
+                    tx.execute(sql::DELETE_INSTANCE, [i64::from(old.port.get())])?;
+                }
+                let app = found.app_id.to_string();
+                tx.execute(sql::SET_SITE, params![app, key, now])?;
+                tx.execute(sql::RELEASE_WENT_LIVE, params![key, now])?;
+                let live = DeploymentState::Live.as_str();
+                let row = params![id.to_string(), live, None::<String>, now];
+                tx.execute(sql::FINISH_DEPLOYMENT, row)?;
+                found.state = DeploymentState::Live;
+                found.finished_at_unix_ms = Some(now);
+                let pruned = prune_releases(tx, found.app_id)?;
+                let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
+                Ok((
+                    SiteLive {
+                        deployment: found,
+                        replaced,
+                        pruned,
+                    },
+                    target,
+                ))
+            })
+        })
+        .await
+    }
+
+    /// The release an app's static site serves now, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for an id that does not decode, and the errors
+    /// of reading.
+    pub async fn app_site(&self, app_id: AppId) -> Result<Option<ReleaseId>, DbError> {
+        self.read(move |conn| {
+            one(
+                conn,
+                sql::APP_SITE,
+                [app_id.to_string()],
+                |row: (String,)| parse(&row.0, "site release id"),
+            )
+        })
+        .await
+    }
+
+    /// Whether a release is a static site, and the folder of the source it
+    /// serves: `None` for a program, `Some(None)` for the source itself.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a folder that does not decode, and the
+    /// errors of reading.
+    pub async fn site_dir(&self, id: ReleaseId) -> Result<Option<Option<ReleasePath>>, DbError> {
+        self.read(move |conn| {
+            one(
+                conn,
+                sql::SITE_RELEASE_DIR,
+                [id.to_string()],
+                |row: (Option<String>,)| row.0.map(|dir| parse(&dir, "site directory")).transpose(),
+            )
+        })
+        .await
+    }
+
     /// The deployments in `state`, oldest first.
     ///
     /// # Errors
@@ -905,6 +1093,7 @@ impl Database {
                 if let Some(old) = &replaced {
                     tx.execute(sql::DELETE_INSTANCE, [i64::from(old.port.get())])?;
                 }
+                tx.execute(sql::DELETE_SITE, [found.app_id.to_string()])?;
                 let port = i64::from(next.port.get());
                 tx.execute(
                     sql::SET_INSTANCE_ROLE,
@@ -918,19 +1107,7 @@ impl Database {
                 tx.execute(sql::FINISH_DEPLOYMENT, row)?;
                 found.state = DeploymentState::Live;
                 found.finished_at_unix_ms = Some(now);
-                let app = found.app_id.to_string();
-                let keep = i64::try_from(KEPT_RELEASES).unwrap_or(i64::MAX);
-                let pruned: Vec<String> = rows(
-                    tx,
-                    sql::RELEASES_TO_PRUNE,
-                    params![app, keep],
-                    |(id,): (String,)| Ok(id),
-                )?;
-                let mut gone = Vec::with_capacity(pruned.len());
-                for release in &pruned {
-                    delete_release(tx, release)?;
-                    gone.push(parse(release, "release id")?);
-                }
+                let gone = prune_releases(tx, found.app_id)?;
                 let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
                 let outcome = WentLive {
                     deployment: found,

@@ -95,6 +95,9 @@ pub struct Plan {
     /// How to start it, or `None` for a static site. The program of a
     /// binary is a file of the source, not of a build.
     pub start: Option<Start>,
+    /// For a static site, the folder of the source it serves, or `None`
+    /// for the source itself.
+    pub dir: Option<ReleasePath>,
 }
 
 /// Why no plan could be made for a source. The messages are shown to the
@@ -157,6 +160,13 @@ pub enum DetectError {
     /// which.
     #[error("rakitra.toml: {0}")]
     Config(&'static str),
+    /// The folder `[static] dir` names is not a folder of the source with an
+    /// `index.html` in it.
+    #[error("[static] dir {dir} must be a folder of the source with a regular index.html in it")]
+    StaticDir {
+        /// The folder, as `rakitra.toml` wrote it.
+        dir: String,
+    },
     /// `rakitra.toml` asks for a Node version none of the pinned ones is.
     #[error("rakitra.toml asks for a Node version Rakitra does not have; it has {pinned}")]
     NodeVersion {
@@ -184,7 +194,24 @@ pub fn detect(source: &Path) -> Result<Plan, DetectError> {
         Some(bytes) => config::parse(&bytes).map_err(config_error)?,
         None => Config::default(),
     };
+    let static_dir = config
+        .static_site
+        .as_ref()
+        .and_then(|table| table.dir.as_deref())
+        .map(|dir| {
+            dir.parse::<ReleasePath>().map_err(|_| {
+                DetectError::Config(
+                    "[static] dir must be a path inside the source, without a leading /, . or ..",
+                )
+            })
+        })
+        .transpose()?;
     let kind = match config.app.build {
+        BuildKind::Auto
+            if config.static_site.is_some() && has_index(source, static_dir.as_ref())? =>
+        {
+            Marker::Static
+        }
         BuildKind::Auto => detect_kind(source)?,
         BuildKind::Node => Marker::Node(
             read_marker(source, "package.json", MAX_PACKAGE_JSON)?.ok_or(DetectError::Config(
@@ -203,6 +230,9 @@ pub fn detect(source: &Path) -> Result<Plan, DetectError> {
     if config.go.is_some() && !matches!(kind, Marker::Go(_)) {
         return Err(DetectError::Config("[go] is only for a Go project"));
     }
+    if config.static_site.is_some() && !matches!(kind, Marker::Static) {
+        return Err(DetectError::Config("[static] is only for a static site"));
+    }
     let start = config
         .app
         .start
@@ -216,12 +246,22 @@ pub fn detect(source: &Path) -> Result<Plan, DetectError> {
         Marker::Static if start.is_some() => Err(DetectError::Config(
             "start is not allowed for a static site, which runs no process",
         )),
-        Marker::Static => Ok(Plan {
-            kind: ProjectKind::Static,
-            toolchain: None,
-            steps: Vec::new(),
-            start: None,
-        }),
+        Marker::Static => {
+            if let Some(dir) = &static_dir
+                && !has_index(source, Some(dir))?
+            {
+                return Err(DetectError::StaticDir {
+                    dir: dir.to_string(),
+                });
+            }
+            Ok(Plan {
+                kind: ProjectKind::Static,
+                toolchain: None,
+                steps: Vec::new(),
+                start: None,
+                dir: static_dir,
+            })
+        }
     }
 }
 
@@ -231,6 +271,30 @@ enum Marker {
     Node(Vec<u8>),
     Binary,
     Static,
+}
+
+/// Whether `dir` of the source, or the source itself, is a folder with a
+/// regular `index.html`, every folder on the way a real one and not a
+/// symlink.
+fn has_index(source: &Path, dir: Option<&ReleasePath>) -> Result<bool, DetectError> {
+    let read = |source| DetectError::Read {
+        file: "the static folder",
+        source,
+    };
+    let mut at = source.to_path_buf();
+    for part in dir.iter().flat_map(|dir| dir.as_str().split('/')) {
+        at.push(part);
+        match fs::symlink_metadata(&at) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(read(error)),
+        }
+    }
+    is_regular(&at, "index.html").or_else(|error| match error {
+        DetectError::NotRegular { .. } => Ok(false),
+        other => Err(other),
+    })
 }
 
 /// The kind of project from the files that mark one (ADR 0012).
@@ -321,6 +385,7 @@ fn binary(source: &Path, start: Option<Vec<&str>>) -> Result<Plan, DetectError> 
         toolchain: None,
         steps: Vec::new(),
         start: Some(start),
+        dir: None,
     })
 }
 
@@ -429,6 +494,7 @@ fn go(
         toolchain: Some(toolchain),
         steps: vec![Step::GoBuild { package }],
         start: Some(start),
+        dir: None,
     })
 }
 
@@ -648,6 +714,7 @@ fn node(
         toolchain: Some(toolchain),
         steps,
         start: Some(start),
+        dir: None,
     })
 }
 

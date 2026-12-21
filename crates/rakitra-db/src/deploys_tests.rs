@@ -1208,3 +1208,326 @@ async fn served_domains_report_a_live_port_changed_outside_rakitra() {
         "{error:?}"
     );
 }
+
+// Static sites (ADR 0020).
+
+/// Queues an upload, takes it and records a static release as built.
+async fn site_starting(
+    db: &Database,
+    app: AppId,
+    dir: Option<&str>,
+) -> (Release, crate::Deployment) {
+    let queued = db
+        .queue_deployment(&owner(), app, DeploymentKind::Upload, None)
+        .await
+        .unwrap();
+    db.take_queued_deployment(app).await.unwrap().unwrap();
+    db.site_built(
+        &engine(),
+        queued.id,
+        ReleaseId::generate(),
+        dir.map(|dir| dir.parse().unwrap()),
+    )
+    .await
+    .map(|(deployment, release)| (release, deployment))
+    .unwrap()
+}
+
+/// A static release that went live, and is the site now.
+async fn live_site(db: &Database, app: AppId) -> Release {
+    let (release, deployment) = site_starting(db, app, None).await;
+    db.go_live_site(&engine(), deployment.id).await.unwrap();
+    db.release(release.id).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_built_site_is_a_release_of_index_html_with_its_folder() {
+    let f = fixture().await;
+
+    let (release, deployment) = site_starting(&f.db, f.app.id, Some("public/dist")).await;
+    let (plain, _) = site_starting(&f.db, f.other.id, None).await;
+
+    assert_eq!(deployment.state, DeploymentState::Starting);
+    assert_eq!(deployment.release_id, Some(release.id));
+    assert_eq!(
+        release.start,
+        StartCommand {
+            program: StartProgram::Release("index.html".parse().unwrap()),
+            args: vec![],
+        }
+    );
+    assert_eq!(
+        f.db.site_dir(release.id).await.unwrap(),
+        Some(Some("public/dist".parse().unwrap()))
+    );
+    assert_eq!(f.db.site_dir(plain.id).await.unwrap(), Some(None));
+    let program = self::release(&f.db, f.app.id).await;
+    assert_eq!(f.db.site_dir(program.id).await.unwrap(), None);
+    assert_eq!(f.db.site_dir(ReleaseId::generate()).await.unwrap(), None);
+    assert!(actions(&f.db).await.contains(&"release.add".to_owned()));
+}
+
+#[tokio::test]
+async fn only_a_building_deployment_gets_a_built_site() {
+    let f = fixture().await;
+    let queued =
+        f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+
+    let waiting =
+        f.db.site_built(&engine(), queued.id, ReleaseId::generate(), None)
+            .await;
+    assert!(
+        matches!(waiting, Err(DbError::Invalid { .. })),
+        "{waiting:?}"
+    );
+    let unknown =
+        f.db.site_built(
+            &engine(),
+            DeploymentId::generate(),
+            ReleaseId::generate(),
+            None,
+        )
+        .await;
+    assert!(
+        matches!(unknown, Err(DbError::NotFound { .. })),
+        "{unknown:?}"
+    );
+
+    f.db.take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let id = ReleaseId::generate();
+    f.db.site_built(&engine(), queued.id, id, None)
+        .await
+        .unwrap();
+    let again = f.db.site_built(&engine(), queued.id, id, None).await;
+    assert!(matches!(again, Err(DbError::Invalid { .. })), "{again:?}");
+    assert_eq!(f.db.releases(f.app.id).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_taken_release_id_refuses_a_built_site_and_leaves_no_row() {
+    let f = fixture().await;
+    let taken = release(&f.db, f.other.id).await;
+    let queued =
+        f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+    f.db.take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let refused = f.db.site_built(&engine(), queued.id, taken.id, None).await;
+
+    assert!(
+        matches!(refused, Err(DbError::Duplicate { what: "release" })),
+        "{refused:?}"
+    );
+    assert_eq!(f.db.site_dir(taken.id).await.unwrap(), None);
+    let found = f.db.deployment(queued.id).await.unwrap().unwrap();
+    assert_eq!(found.state, DeploymentState::Building);
+}
+
+#[tokio::test]
+async fn going_live_with_a_site_serves_it_and_drops_the_live_instance() {
+    let f = fixture().await;
+    let before = live_release(&f.db, f.app.id).await;
+    let instance = f.db.instances().await.unwrap().pop().unwrap();
+    assert_eq!(instance.release_id, before.id);
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), None);
+    let (release, deployment) = site_starting(&f.db, f.app.id, None).await;
+
+    let went = f.db.go_live_site(&engine(), deployment.id).await.unwrap();
+
+    assert_eq!(went.deployment.state, DeploymentState::Live);
+    assert!(went.deployment.finished_at_unix_ms.is_some());
+    assert_eq!(went.replaced, Some(instance));
+    assert_eq!(went.pruned, []);
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), Some(release.id));
+    assert_eq!(f.db.app_site(f.other.id).await.unwrap(), None);
+    assert_eq!(f.db.instances().await.unwrap().len(), 0);
+    let stored = f.db.release(release.id).await.unwrap().unwrap();
+    assert!(stored.live_at_unix_ms.is_some());
+    assert_eq!(actions(&f.db).await.last().unwrap(), "deployment.live");
+}
+
+#[tokio::test]
+async fn a_second_site_replaces_the_first_and_a_program_replaces_the_site() {
+    let f = fixture().await;
+    let first = live_site(&f.db, f.app.id).await;
+    let second = live_site(&f.db, f.app.id).await;
+    assert_ne!(first.id, second.id);
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), Some(second.id));
+
+    let program = live_release(&f.db, f.app.id).await;
+
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), None);
+    let instances = f.db.instances().await.unwrap();
+    assert_eq!(instances.len(), 1);
+    assert_eq!(instances[0].release_id, program.id);
+}
+
+#[tokio::test]
+async fn going_live_as_a_site_needs_a_starting_static_release() {
+    let f = fixture().await;
+    let (_, program, _) = starting(&f.db, f.app.id).await;
+
+    let not_a_site = f.db.go_live_site(&engine(), program.id).await;
+    assert!(
+        matches!(not_a_site, Err(DbError::Invalid { .. })),
+        "{not_a_site:?}"
+    );
+    let unknown = f.db.go_live_site(&engine(), DeploymentId::generate()).await;
+    assert!(
+        matches!(unknown, Err(DbError::NotFound { .. })),
+        "{unknown:?}"
+    );
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), None);
+
+    let queued =
+        f.db.queue_deployment(&owner(), f.other.id, DeploymentKind::Upload, None)
+            .await
+            .unwrap();
+    let waiting = f.db.go_live_site(&engine(), queued.id).await;
+    assert!(
+        matches!(waiting, Err(DbError::Invalid { .. })),
+        "{waiting:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_site_with_a_next_instance_does_not_go_live() {
+    let f = fixture().await;
+    let (_, deployment) = site_starting(&f.db, f.app.id, None).await;
+    starting(&f.db, f.other.id).await;
+    tamper(
+        &f.db,
+        format!(
+            "UPDATE instances SET app_id = '{}' WHERE role = 'next'",
+            f.app.id
+        ),
+    )
+    .await;
+
+    let refused = f.db.go_live_site(&engine(), deployment.id).await;
+
+    assert!(
+        matches!(refused, Err(DbError::Invalid { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn retention_keeps_the_site_that_is_live_and_the_last_few() {
+    let f = fixture().await;
+    let mut ids = Vec::new();
+    for _ in 0..KEPT_RELEASES + 2 {
+        ids.push(live_site(&f.db, f.app.id).await.id);
+    }
+
+    let kept: Vec<_> =
+        f.db.releases(f.app.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+
+    // The site being served plus KEPT_RELEASES older ones.
+    assert_eq!(kept.len(), KEPT_RELEASES + 1);
+    assert_eq!(kept[0], *ids.last().unwrap());
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), ids.last().copied());
+    assert_eq!(f.db.site_dir(ids[0]).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_last_deploy_names_the_releases_retention_removed() {
+    let f = fixture().await;
+    let mut first = None;
+    for _ in 0..=KEPT_RELEASES {
+        first.get_or_insert(live_site(&f.db, f.app.id).await.id);
+    }
+    let (_, deployment) = site_starting(&f.db, f.app.id, None).await;
+
+    let went = f.db.go_live_site(&engine(), deployment.id).await.unwrap();
+
+    assert_eq!(went.pruned, [first.unwrap()]);
+}
+
+#[tokio::test]
+async fn failing_a_built_site_removes_its_release_and_folder_row() {
+    let f = fixture().await;
+    let (release, deployment) = site_starting(&f.db, f.app.id, Some("dist")).await;
+
+    f.db.fail_deployment(&engine(), deployment.id, DeploymentFailure::HelperFailed)
+        .await
+        .unwrap();
+
+    assert_eq!(f.db.release(release.id).await.unwrap(), None);
+    assert_eq!(f.db.site_dir(release.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn served_domains_name_the_site_release_of_their_app() {
+    let f = fixture().await;
+    let host: rakitra_core::DomainHost = "docs.test".parse().unwrap();
+    f.db.add_domain(&owner(), f.app.id, &host).await.unwrap();
+    assert_eq!(f.db.served_domains().await.unwrap()[0].site, None);
+    let site = live_site(&f.db, f.app.id).await;
+
+    let served = f.db.served_domains().await.unwrap();
+
+    assert_eq!(served.len(), 1);
+    assert_eq!(served[0].site, Some(site.id));
+    assert_eq!(served[0].live, None);
+}
+
+#[tokio::test]
+async fn deleting_an_app_takes_its_site_with_it() {
+    let f = fixture().await;
+    let site = live_site(&f.db, f.app.id).await;
+
+    f.db.delete_app(&owner(), f.app.id).await.unwrap();
+
+    assert_eq!(f.db.release(site.id).await.unwrap(), None);
+    assert_eq!(f.db.site_dir(site.id).await.unwrap(), None);
+    assert_eq!(f.db.app_site(f.app.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_schema_refuses_a_bad_folder_and_a_site_without_its_release() {
+    let f = fixture().await;
+    let (release, _) = site_starting(&f.db, f.app.id, None).await;
+    for dir in ["/abs", "a/", "..", "a/../b", "./a", "a//b", "a/.", ""] {
+        let bad = raw(
+            &f.db,
+            format!(
+                "INSERT INTO site_releases (release_id, dir) VALUES ('{}', '{dir}')",
+                ReleaseId::generate()
+            ),
+        )
+        .await;
+        assert!(bad.is_err(), "{dir:?} was accepted");
+    }
+    let program = self::release(&f.db, f.other.id).await;
+    let orphan = raw(
+        &f.db,
+        format!(
+            "INSERT INTO sites VALUES ('{}', '{}', 0)",
+            f.other.id, program.id
+        ),
+    )
+    .await;
+    assert!(orphan.is_err(), "a program release was served as a site");
+    let held = raw(
+        &f.db,
+        format!("DELETE FROM releases WHERE id = '{}'", release.id),
+    )
+    .await;
+    assert!(held.is_ok(), "a release with no site can go");
+}
