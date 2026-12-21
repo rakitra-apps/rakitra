@@ -170,7 +170,7 @@ Saat menulis kodenya ditemukan bahwa `AppName` tidak `Copy` (membungkus `Box<str
 - Tata letak menjadi datar: `sites/<release-id>`. Request `remove_site` hanya memuat `release`.
 - Upstream menjadi `{"site": "<release-id>"}`. Tidak ada path dari kawat, sama seperti sebelumnya.
 - Proxy menolak mulai bila kernel tidak punya `openat2` (Linux 5.6+), karena itulah satu-satunya cara membuka file tanpa mengikuti symlink dan tanpa keluar dari rilis.
-- Proxy memakai `rustix` (fitur `fs`) untuk `openat2`. Crate itu sudah ada di graf dependensi dan `unsafe` tetap dilarang, jadi ini cara membuat panggilan itu tanpa `unsafe`. Menambahkannya sebagai dependensi proxy dan menyalakan fitur `fs` **menunggu persetujuan owner**.
+- Proxy memakai `rustix` (fitur `fs`) untuk `openat2`. Crate itu sudah ada di graf dependensi dan `unsafe` tetap dilarang, jadi ini cara membuat panggilan itu tanpa `unsafe`. Menambahkannya sebagai dependensi proxy dan menyalakan fitur `fs` telah disetujui owner (2026-12-21), bersama entri fuzz `proxy_site_path` di CI dan dua pengecualian mutation di `.cargo/mutants.toml`.
 - Permintaan ke prefix route tanpa `/` di akhir (`/docs` untuk site di `/docs`) dan ke direktori tanpa `/` dijawab 308 ke alamat yang sama dengan `/`.
 
 ## Keputusan owner

@@ -100,7 +100,7 @@ libc = { version = "0.2", default-features = false }
 # The CLI's prompt without echo (ADR 0016, approved by the owner
 # 2026-12-16): termios only; already in the graph through tempfile. `event`
 # (approved by the owner 2026-12-17): `logs -f` polls stdout to see that its
-# reader went away. `fs` (owner approval pending, 2026-12-21): the proxy opens
+# reader went away. `fs` (owner approved, 2026-12-21): the proxy opens
 # static files with openat2, which only rustix offers without unsafe (ADR 0020).
 rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "std", "termios"] }
 
