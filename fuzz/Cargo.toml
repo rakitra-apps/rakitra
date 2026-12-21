@@ -203,6 +203,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "proxy_site_path"
+path = "fuzz_targets/proxy_site_path.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "proxy_certificates"
 path = "fuzz_targets/proxy_certificates.rs"
 test = false

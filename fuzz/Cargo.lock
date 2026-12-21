@@ -1305,6 +1305,7 @@ dependencies = [
  "hyper-util",
  "rakitra-core",
  "rakitra-ipc",
+ "rustix",
  "rustls",
  "rustls-webpki",
  "serde_json",

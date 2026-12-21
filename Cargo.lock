@@ -1300,6 +1300,7 @@ dependencies = [
  "rakitra-ipc",
  "rakitra-testkit",
  "rcgen",
+ "rustix",
  "rustls",
  "rustls-webpki",
  "serde_json",

@@ -40,6 +40,7 @@ mod pace;
 mod route;
 mod screen;
 mod sips;
+mod site;
 mod socket;
 mod state;
 #[cfg(any(test, feature = "fuzzing"))]
@@ -67,6 +68,9 @@ const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/proxy";
 /// Where the last route table and the certificates are kept unless `--state-dir` says otherwise.
 const DEFAULT_STATE_DIR: &str = "/var/lib/rakitra-proxy";
 
+/// Where the copies of static sites are unless `--sites-dir` says otherwise.
+const DEFAULT_SITES_DIR: &str = "/srv/rakitra/sites";
+
 /// Where visitors are served unless `--listen` says otherwise.
 const DEFAULT_LISTEN: &str = "0.0.0.0:80";
 
@@ -90,6 +94,8 @@ struct Config {
     socket_dir: CleanDir,
     /// The directory that holds `routes.json` and `certificates/`.
     state_dir: CleanDir,
+    /// The directory that holds the static sites, a directory for each release.
+    sites_dir: CleanDir,
     /// The uid of rakitrad, the only peer accepted.
     allowed_uid: u32,
     /// The addresses visitors are served on.
@@ -149,6 +155,11 @@ fn command() -> Command {
             "directory for the last route table and the certificates: absolute, without . or ..",
             DEFAULT_STATE_DIR,
         ))
+        .arg(dir_arg(
+            "sites-dir",
+            "directory of the static sites, read only: absolute, without . or ..",
+            DEFAULT_SITES_DIR,
+        ))
 }
 
 /// Reads the settings from command-line arguments (without the program name).
@@ -168,7 +179,7 @@ where
 }
 
 fn config_from(matches: &ArgMatches) -> Config {
-    // clap guarantees all five: one is required, four have a default.
+    // clap guarantees all six: one is required, five have a default.
     let dir = |name: &str| {
         matches
             .get_one::<CleanDir>(name)
@@ -183,6 +194,7 @@ fn config_from(matches: &ArgMatches) -> Config {
     Config {
         socket_dir: dir("socket-dir"),
         state_dir: dir("state-dir"),
+        sites_dir: dir("sites-dir"),
         allowed_uid: matches
             .get_one::<u32>("allowed-uid")
             .copied()
@@ -250,12 +262,13 @@ fn kept_table(state: &StateDir) -> Option<rakitra_ipc::proxy::RouteTable> {
 ///
 /// # Errors
 ///
-/// When the proxy runs as root, or the state directory, the socket
+/// When the proxy runs as root, the kernel has no `openat2`, or the state directory, the socket
 /// directory or the socket cannot be set up or removed. Connection problems
 /// are logged, not returned.
 async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Result<()> {
     let own = socket::own_uid()?;
     refuse_root(own)?;
+    site::require_openat2()?;
     let state = StateDir::prepare(&config.state_dir, own)?;
     let routes = Arc::new(Routes::new(kept_table(&state)));
     let certificates = Arc::new(Certificates::open(&state)?);
@@ -284,7 +297,10 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     let limits = Limits::STANDARD;
     // Without HTTPS here, certificates say nothing about what can be opened.
     let https = (!config.listen_tls.is_empty()).then(|| Arc::clone(&certificates));
-    let forwarder = Arc::new(Forwarder::new(Arc::clone(&routes), https, limits));
+    let forwarder = Arc::new(
+        Forwarder::new(Arc::clone(&routes), https, limits)
+            .with_sites(site::Sites::new(config.sites_dir.as_path())),
+    );
     let control = control::Control::new(config.allowed_uid, routes, state, certificates);
     let (stop, stopping) = watch::channel(false);
     let stopped = |mut stopping: watch::Receiver<bool>| async move {
@@ -390,6 +406,7 @@ mod tests {
             Config {
                 socket_dir: CleanDir::new(Path::new("/run/rakitra/proxy")).unwrap(),
                 state_dir: CleanDir::new(Path::new("/var/lib/rakitra-proxy")).unwrap(),
+                sites_dir: CleanDir::new(Path::new("/srv/rakitra/sites")).unwrap(),
                 allowed_uid: 998,
                 listen: vec!["0.0.0.0:80".parse().unwrap()],
                 listen_tls: vec!["0.0.0.0:443".parse().unwrap()],
@@ -510,6 +527,7 @@ mod tests {
         let config = Config {
             socket_dir: CleanDir::new(&parent.path().join("proxy")).unwrap(),
             state_dir: CleanDir::new(&parent.path().join("state")).unwrap(),
+            sites_dir: CleanDir::new(&parent.path().join("sites")).unwrap(),
             allowed_uid: parent.uid(),
             listen: vec!["127.0.0.1:0".parse().unwrap()],
             listen_tls: vec!["127.0.0.1:0".parse().unwrap()],

@@ -48,9 +48,8 @@ Pilihan **A2, B1, dan C1**. Rinciannya sebagai berikut.
 
 ```
 /srv/rakitra/sites/                     # root:rakitra-proxy, 0750, dibuat installer (6.1) dan helper bila belum ada
-  <app>/                                # root:rakitra-proxy, 0750
-    <release-id>/                       # root:rakitra-proxy, direktori 0750, file 0640, tidak berubah lagi
-    .<release-id>.part/                 # salinan yang sedang dibuat
+  <release-id>/                         # root:rakitra-proxy, direktori 0750, file 0640, tidak berubah lagi
+  .<release-id>.part/                   # salinan yang sedang dibuat
 ```
 
 - Hanya `root` dan grup `rakitra-proxy` yang bisa masuk. User `rk-<app>` dan `rakitrad` tidak bisa membaca atau mengubahnya. `rakitrad` hanya bisa mengubahnya lewat helper.
@@ -62,8 +61,8 @@ Allowlist helper bertambah dua request ([ADR 0010](0010-native-runtime-systemd.m
 
 | Request | Yang dilakukan helper |
 |---|---|
-| `publish_site { app, deployment, release, dir }` | Menyalin `/srv/rakitra/apps/<app>/sources/<deployment>/<dir>` ke `sites/<app>/.<release>.part`, mengatur pemilik dan mode, lalu `rename` ke `sites/<app>/<release>`. Idempoten: `.part` sisa dihapus dulu, dan rilis yang sudah ada dianggap berhasil. |
-| `remove_site { app, release }` | Menghapus `sites/<app>/<release>`. Tanpa `release`, menghapus seluruh `sites/<app>` (dipakai saat app dihapus). |
+| `publish_site { app, deployment, release, dir }` | Menyalin `/srv/rakitra/apps/<app>/sources/<deployment>/<dir>` ke `sites/.<release>.part`, mengatur pemilik dan mode, lalu `rename` ke `sites/<release>`. Idempoten: `.part` sisa dihapus dulu, dan rilis yang sudah ada dianggap berhasil. |
+| `remove_site { release }` | Menghapus `sites/<release>`. Saat app dihapus, `rakitrad` memanggilnya untuk setiap rilis static app itu yang tercatat di database. |
 
 - `app` adalah `AppName`, `deployment` dan `release` adalah id bertipe, dan `dir` adalah `ReleasePath` ([06-interfaces](../06-interfaces.md)). Helper membentuk path sendiri dari nilai bertipe itu.
 - **Penyalinan tahan symlink.** Sumber dibuka dari direktori app dengan `openat` dan `O_NOFOLLOW` di setiap komponen. Hanya file biasa dan direktori yang disalin. Symlink, hard link berlebih, device, FIFO, atau socket di sumber menggagalkan publish dengan `site_invalid`, tidak dilewati diam-diam. Sumber dibaca sebagai root, tetapi dimiliki `rakitrad`, jadi bentuk ini yang mencegah `rakitrad` yang dibobol menaruh symlink ke `/etc/shadow` di sana.
@@ -86,11 +85,11 @@ Allowlist helper bertambah dua request ([ADR 0010](0010-native-runtime-systemd.m
 State machine tetap ([ADR 0011](0011-deployments-and-releases.md)), tetapi `starting` dilewati: `queued → building → switching → live`.
 
 1. `building`: deteksi, baca `rakitra.toml`, periksa bahwa `<dir>/index.html` ada dan berupa file biasa, buat baris `releases` (dan `site_releases`), lalu minta helper `publish_site`. Gagal di sini berarti `build_failed` (isi site tidak sah) atau `helper_failed`. Salinan `.part` dibersihkan.
-2. `switching`: satu transaksi mengganti `sites` dan menandai deployment `live` ([ADR 0011](0011-deployments-and-releases.md#titik-switch)).
+2. `switching`: satu transaksi mengganti `sites` dan menandai deployment `live` ([ADR 0011](0011-deployments-and-releases.md#state-machine)).
 3. Sesudahnya: sinyal "table berubah" ke pengirim route table, dan retensi menghapus rilis lama.
 
 - **Retensi** sama dengan aplikasi biasa (5 rilis terakhir yang pernah live ditambah yang live). Untuk rilis static, helper `remove_site` menghapus direktori di `sites/`.
-- **Pemulihan saat start**: direktori di `sites/<app>/` yang tidak punya baris `releases`, dan semua `.part`, dihapus lewat helper. Baris `sites` yang direktorinya hilang dicatat sebagai error dan route-nya dikirim tanpa upstream (503), bukan 404 yang menyesatkan.
+- **Pemulihan saat start**: direktori di `sites/` yang tidak punya baris `releases`, dan semua `.part`, dihapus lewat helper. Baris `sites` yang direktorinya hilang dicatat sebagai error dan route-nya dikirim tanpa upstream (503), bukan 404 yang menyesatkan.
 - **`rakitra.toml`**: tabel baru `[static]` dengan satu key, `dir` (`ReleasePath`, default akar sumber). `[static]` hanya sah untuk tipe `static`, seperti `[node]` dan `[go]` untuk tipenya. `dir` bukan direktori, atau tanpa `index.html`, ditolak saat deteksi dengan pesan yang menyebut path-nya. Dengan `build = "auto"`, adanya `[static]` memilih tipe `static` bila `<dir>/index.html` ada.
 - Tidak ada build: sumber static adalah hasil jadi. Static site yang perlu build (bundler) memakai tipe `node` dan folder hasil build-nya, dan pemakaian `dir` untuk itu adalah usulan tersendiri di luar 5.5.
 
@@ -99,10 +98,10 @@ State machine tetap ([ADR 0011](0011-deployments-and-releases.md)), tetapi `star
 Jenis upstream baru di route table ([ADR 0017](0017-proxy-config.md#route-table)):
 
 ```json
-"upstreams": [{"site": {"app": "blog", "release": "0193…"}}]
+"upstreams": [{"site": "0193a0b8-7c00-7000-8000-0000000000aa"}]
 ```
 
-- `site` berisi `AppName` dan id rilis. Proxy membentuk path `<sites-dir>/<app>/<release>` sendiri, jadi tidak ada path dari kawat. `--sites-dir` (default `/srv/rakitra/sites`) dipakai proxy.
+- `site` berisi id rilis (`ReleaseId`, tipe `Copy` seperti `Upstream` lainnya). Proxy membentuk path `<sites-dir>/<release>` sendiri, jadi tidak ada path dari kawat. `--sites-dir` (default `/srv/rakitra/sites`) dipakai proxy.
 - Route dengan upstream `site` berisi tepat satu upstream itu, tidak dicampur dengan `loopback`. `strip_prefix` wajib `true` (path file dihitung dari prefix). Table yang melanggar ditolak utuh seperti aturan lain.
 - Route static tanpa rilis live tetap dikirim tanpa upstream, sehingga pengunjung mendapat 503 ([ADR 0017](0017-proxy-config.md#route-table)).
 - `PROTOCOL_VERSION` naik.
@@ -123,7 +122,7 @@ Jenis upstream baru di route table ([ADR 0017](0017-proxy-config.md#route-table)
 
 - File dibuka lewat `openat2` dari file descriptor direktori rilis dengan `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`, lalu diperiksa `fstat`: harus file biasa. Tidak ada jalur cadangan. Bila kernel menolak `openat2` (`ENOSYS`), proxy menolak start dengan pesan yang jelas, bukan jatuh ke pembukaan tanpa pengaman. Kernel 5.6 ke atas, yang dipenuhi semua distro tier 1.
 - Pemeriksaan ini berlapis di atas salinan yang memang tanpa symlink. Direktori `sites/` sendiri milik root, tetapi proxy tetap tidak mempercayainya.
-- Pembacaan file memakai pool thread blocking yang dibatasi (128 pembacaan bersamaan, buffer 8 KiB), supaya RAM proxy tidak bergantung pada jumlah koneksi. Angkanya dikunci di `just budget` pada 5.5b.
+- Pembacaan file dibatasi semafor (8 pembacaan bersamaan, buffer 64 KiB) di atas pool blocking milik runtime, supaya pembatas tidak merebut thread pool dari pemakai lain dan RAM proxy tidak bergantung pada jumlah koneksi. Angkanya dikunci di `just budget` pada 5.5b.
 
 **Header jawaban**
 
@@ -163,6 +162,16 @@ Jenis upstream baru di route table ([ADR 0017](0017-proxy-config.md#route-table)
 - Deploy static tidak menyentuh `releases/<id>`, `current`, atau unit systemd, jadi pemulihan 3.3 tidak berubah untuk app biasa.
 - Installer (6.1) harus membuat `/srv/rakitra/sites` dan grup `rakitra-proxy`. Sampai itu ada, helper membuat direktori `sites` bila belum ada dan gagal dengan pesan jelas bila grupnya tidak ada.
 - Dokumen yang diperbarui bersama kodenya (5.5b sampai 5.5e), bukan bersama ADR ini: [02-runtime](../02-runtime.md) (tata letak, alur deploy), [06-interfaces](../06-interfaces.md) (`[static]`, nama dan path), [08-data](../08-data.md) (tabel baru), [04-security](../04-security.md) (permukaan helper dan proxy).
+
+## Amandemen 5.5b
+
+Saat menulis kodenya ditemukan bahwa `AppName` tidak `Copy` (membungkus `Box<str>`), sedangkan `Upstream` harus `Copy` agar router memilihnya tanpa alokasi. Karena id rilis sudah unik di seluruh instalasi, nama app tidak perlu ada di path. Perubahannya:
+
+- Tata letak menjadi datar: `sites/<release-id>`. Request `remove_site` hanya memuat `release`.
+- Upstream menjadi `{"site": "<release-id>"}`. Tidak ada path dari kawat, sama seperti sebelumnya.
+- Proxy menolak mulai bila kernel tidak punya `openat2` (Linux 5.6+), karena itulah satu-satunya cara membuka file tanpa mengikuti symlink dan tanpa keluar dari rilis.
+- Proxy memakai `rustix` (fitur `fs`) untuk `openat2`. Crate itu sudah ada di graf dependensi dan `unsafe` tetap dilarang, jadi ini cara membuat panggilan itu tanpa `unsafe`. Menambahkannya sebagai dependensi proxy dan menyalakan fitur `fs` telah disetujui owner (2026-12-21), bersama entri fuzz `proxy_site_path` di CI dan dua pengecualian mutation di `.cargo/mutants.toml`.
+- Permintaan ke prefix route tanpa `/` di akhir (`/docs` untuk site di `/docs`) dan ke direktori tanpa `/` dijawab 308 ke alamat yang sama dengan `/`.
 
 ## Keputusan owner
 

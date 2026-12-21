@@ -11,7 +11,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use rakitra_core::{AppId, AppPort, DomainHost, Hostname};
+use rakitra_core::{AppId, AppPort, DomainHost, Hostname, ReleaseId};
 use serde::{Deserialize, Serialize};
 
 pub use crate::certificate::{
@@ -252,6 +252,10 @@ impl<'de> Deserialize<'de> for PathPrefix {
 pub enum Upstream {
     /// `127.0.0.1` and an app port.
     Loopback(AppPort),
+    /// The files of a static site's release, which the proxy serves itself
+    /// from its own copy (ADR 0020). Only the release is named: the proxy
+    /// makes the path, so none comes over the wire.
+    Site(ReleaseId),
 }
 
 /// A route's upstreams: none (the app has no live instance) up to
@@ -351,6 +355,10 @@ pub enum BadRouteTable {
         "a route redirects to something other than a hostname of the same app that does not redirect"
     )]
     BadRedirect,
+    /// A route with a site that has another upstream beside it, or that
+    /// does not strip its prefix.
+    #[error("a route to a site has that site as its only upstream and strips its prefix")]
+    BadSite,
 }
 
 impl RouteTable {
@@ -359,7 +367,8 @@ impl RouteTable {
     /// # Errors
     ///
     /// When there are too many routes, when two have the same host and path
-    /// prefix, or when one redirects where it may not.
+    /// prefix, when one redirects where it may not, or when a route to a
+    /// site has anything else to go to.
     pub fn new(revision: u64, routes: Vec<Route>) -> Result<Self, BadRouteTable> {
         if routes.len() > MAX_ROUTES {
             return Err(BadRouteTable::TooManyRoutes);
@@ -370,6 +379,9 @@ impl RouteTable {
             .all(|route| seen.insert((&route.host, &route.path_prefix)))
         {
             return Err(BadRouteTable::DuplicateRoute);
+        }
+        if !routes.iter().all(site_is_alone) {
+            return Err(BadRouteTable::BadSite);
         }
         let table = Self { revision, routes };
         if table
@@ -419,6 +431,16 @@ impl RouteTable {
     pub fn same_routes(&self, other: &Self) -> bool {
         self.routes == other.routes
     }
+}
+
+/// Whether a route that has a site has nothing else to go to, and strips
+/// its prefix: the file's path is counted from the prefix (ADR 0020).
+fn site_is_alone(route: &Route) -> bool {
+    let upstreams = route.upstreams.as_slice();
+    !upstreams
+        .iter()
+        .any(|upstream| matches!(upstream, Upstream::Site(_)))
+        || (upstreams.len() == 1 && route.strip_prefix)
 }
 
 /// The table as it is written, before its rules are checked.
@@ -799,6 +821,67 @@ mod tests {
         let c = RouteTable::new(1, vec![route("example.org", "/")]).unwrap();
         assert!(a.same_routes(&b));
         assert!(!a.same_routes(&c));
+    }
+
+    const RELEASE: &str = "0193a0b8-7c00-7000-8000-0000000000aa";
+
+    fn site() -> Upstream {
+        Upstream::Site(RELEASE.parse().unwrap())
+    }
+
+    fn site_route(host: &str, prefix: &str, strip: bool, upstreams: Vec<Upstream>) -> Route {
+        Route {
+            strip_prefix: strip,
+            upstreams: Upstreams::try_from(upstreams).unwrap(),
+            ..route(host, prefix)
+        }
+    }
+
+    #[test]
+    fn a_site_has_the_documented_json_form() {
+        let table =
+            RouteTable::new(1, vec![site_route("example.com", "/", true, vec![site()])]).unwrap();
+        let json = serde_json::to_string(&table).unwrap();
+        assert!(json.contains(&format!(r#""upstreams":[{{"site":"{RELEASE}"}}]"#)));
+        assert_eq!(serde_json::from_str::<RouteTable>(&json).unwrap(), table);
+    }
+
+    #[test]
+    fn a_site_is_the_only_upstream_of_its_route_and_strips_the_prefix() {
+        let good = site_route("a.example", "/docs", true, vec![site()]);
+        // A site next to a port, or next to another site: the proxy would
+        // have to choose between a directory and an app.
+        let other: Upstream =
+            Upstream::Site("0193a0b8-7c00-7000-8000-0000000000ab".parse().unwrap());
+        for upstreams in [
+            vec![site(), port(20001)],
+            vec![port(20001), site()],
+            vec![site(), other],
+        ] {
+            let bad = site_route("b.example", "/", true, upstreams);
+            assert_eq!(
+                RouteTable::new(1, vec![bad]).unwrap_err(),
+                BadRouteTable::BadSite
+            );
+        }
+        // The path of a file is counted from the prefix.
+        let unstripped = site_route("c.example", "/", false, vec![site()]);
+        assert_eq!(
+            RouteTable::new(1, vec![good.clone(), unstripped]).unwrap_err(),
+            BadRouteTable::BadSite
+        );
+        // A route to ports is free to keep its prefix, and a route without
+        // upstreams has no site.
+        let ports = site_route("d.example", "/", false, vec![port(20001), port(20002)]);
+        let none = site_route("e.example", "/", false, vec![]);
+        assert!(RouteTable::new(1, vec![good, ports, none]).is_ok());
+    }
+
+    #[test]
+    fn a_site_that_is_not_a_release_id_is_refused() {
+        for text in [r#"{"site":"x"}"#, r#"{"site":20001}"#, r#"{"site":""}"#] {
+            assert!(serde_json::from_str::<Upstream>(text).is_err(), "{text}");
+        }
     }
 
     #[test]
