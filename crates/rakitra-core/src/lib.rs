@@ -13,6 +13,7 @@ mod env;
 pub mod failpoint;
 mod git;
 mod git_auth;
+mod health;
 mod host;
 mod id;
 mod log;
@@ -33,6 +34,7 @@ pub use git_auth::{
     DEFAULT_GIT_USERNAME, GitToken, GitUsername, MAX_GIT_TOKEN_LEN, MAX_GIT_USERNAME_LEN,
     ParseGitTokenError, ParseGitUsernameError,
 };
+pub use health::{HealthPath, ParseHealthPathError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{
     AppId, AuditEventId, CertificateId, DeploymentId, DomainId, EnvironmentId, ParseIdError,

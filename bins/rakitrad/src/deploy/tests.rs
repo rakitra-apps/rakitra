@@ -394,7 +394,7 @@ impl Fixture {
             args: vec!["server.js".parse().unwrap()],
         };
         let (_, release) = db
-            .release_built(&owner(), queued.id, ReleaseId::generate(), &start)
+            .release_built(&owner(), queued.id, ReleaseId::generate(), &start, None)
             .await
             .unwrap();
         db.open_next_instance(queued.id).await.unwrap();

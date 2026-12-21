@@ -12,7 +12,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use rakitra_core::{CommandArg, ReleasePath};
+use rakitra_core::{CommandArg, HealthPath, ReleasePath};
 use serde::Deserialize;
 
 use crate::config::{self, BuildKind, CONFIG_FILE, Config, ConfigError, MAX_CONFIG};
@@ -98,6 +98,9 @@ pub struct Plan {
     /// For a static site, the folder of the source it serves, or `None`
     /// for the source itself.
     pub dir: Option<ReleasePath>,
+    /// The path the deploy's HTTP health check asks for, or `None` to only
+    /// connect (ADR 0021). Always `None` for a static site.
+    pub health: Option<HealthPath>,
 }
 
 /// Why no plan could be made for a source. The messages are shown to the
@@ -206,6 +209,18 @@ pub fn detect(source: &Path) -> Result<Plan, DetectError> {
             })
         })
         .transpose()?;
+    let health = config
+        .healthcheck
+        .as_ref()
+        .and_then(|table| table.path.as_deref())
+        .map(|path| {
+            path.parse::<HealthPath>().map_err(|_| {
+                DetectError::Config(
+                    "[healthcheck] path starts with / and has at most 256 letters, digits or / . _ - ~",
+                )
+            })
+        })
+        .transpose()?;
     let kind = match config.app.build {
         BuildKind::Auto
             if config.static_site.is_some() && has_index(source, static_dir.as_ref())? =>
@@ -233,13 +248,18 @@ pub fn detect(source: &Path) -> Result<Plan, DetectError> {
     if config.static_site.is_some() && !matches!(kind, Marker::Static) {
         return Err(DetectError::Config("[static] is only for a static site"));
     }
+    if config.healthcheck.is_some() && matches!(kind, Marker::Static) {
+        return Err(DetectError::Config(
+            "[healthcheck] is only for a project that runs a process",
+        ));
+    }
     let start = config
         .app
         .start
         .as_ref()
         .map(|start| start.words().map_err(config_error))
         .transpose()?;
-    match kind {
+    let plan = match kind {
         Marker::Go(go_mod) => go(source, &go_mod, config.go.unwrap_or_default(), start),
         Marker::Node(package) => node(source, &package, config.node.unwrap_or_default(), start),
         Marker::Binary => binary(source, start),
@@ -260,9 +280,11 @@ pub fn detect(source: &Path) -> Result<Plan, DetectError> {
                 steps: Vec::new(),
                 start: None,
                 dir: static_dir,
+                health: None,
             })
         }
-    }
+    };
+    plan.map(|plan| Plan { health, ..plan })
 }
 
 /// What the source is, with the file that says so.
@@ -386,6 +408,7 @@ fn binary(source: &Path, start: Option<Vec<&str>>) -> Result<Plan, DetectError> 
         steps: Vec::new(),
         start: Some(start),
         dir: None,
+        health: None,
     })
 }
 
@@ -495,6 +518,7 @@ fn go(
         steps: vec![Step::GoBuild { package }],
         start: Some(start),
         dir: None,
+        health: None,
     })
 }
 
@@ -715,6 +739,7 @@ fn node(
         steps,
         start: Some(start),
         dir: None,
+        health: None,
     })
 }
 

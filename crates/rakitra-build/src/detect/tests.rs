@@ -1032,3 +1032,40 @@ fn a_static_dir_the_system_cannot_look_at_is_a_read_error_not_a_missing_site() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn a_health_check_path_goes_into_the_plan_of_a_program() {
+    for (toml, expected) in [
+        ("", None),
+        ("[healthcheck]\n", None),
+        ("[healthcheck]\npath = \"/health\"\n", Some("/health")),
+    ] {
+        let toml = format!("[app]\nbuild = \"binary\"\nstart = \"app\"\n{toml}");
+        let source = tempfile::tempdir().unwrap();
+        fs::write(source.path().join("rakitra.toml"), toml).unwrap();
+        fs::write(source.path().join("app"), "x").unwrap();
+        fs::set_permissions(
+            source.path().join("app"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        let plan = detect(source.path()).unwrap();
+        assert_eq!(plan.health.as_ref().map(HealthPath::as_str), expected);
+    }
+}
+
+#[test]
+fn a_bad_health_check_path_and_a_static_health_check_are_refused() {
+    for (toml, said) in [
+        ("[healthcheck]\npath = \"health\"\n", "starts with /"),
+        ("[healthcheck]\npath = \"/a b\"\n", "starts with /"),
+        ("[healthcheck]\n", "only for a project that runs a process"),
+        (
+            "[healthcheck]\npath = \"/health\"\n",
+            "only for a project that runs a process",
+        ),
+    ] {
+        let error = static_plan(toml, &[("index.html", "x")]).unwrap_err();
+        assert!(error.to_string().contains(said), "{toml:?}: {error}");
+    }
+}

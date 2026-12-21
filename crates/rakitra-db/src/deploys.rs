@@ -12,7 +12,7 @@
 //! failed, a release added or pruned) are audited; the steps in between
 //! are not.
 
-use rakitra_core::{AppId, AppPort, CommandArg, DeploymentId, ReleaseId, ReleasePath};
+use rakitra_core::{AppId, AppPort, CommandArg, DeploymentId, HealthPath, ReleaseId, ReleasePath};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::database::now_unix_ms;
@@ -828,9 +828,11 @@ impl Database {
         id: DeploymentId,
         release_id: ReleaseId,
         start: &StartCommand,
+        health: Option<&HealthPath>,
     ) -> Result<(Deployment, Release), DbError> {
         check_args(start)?;
         let (actor, start, now) = (actor.clone(), start.clone(), now_unix_ms());
+        let health = health.cloned();
         self.write(move |conn| {
             change(conn, &actor, "release.add", now, |tx| {
                 let mut found = find_deployment(tx, id)?;
@@ -841,6 +843,12 @@ impl Database {
                     });
                 }
                 let added = insert_release(tx, release_id, found.app_id, start, now)?;
+                if let Some(path) = health {
+                    tx.execute(
+                        sql::INSERT_RELEASE_HEALTH,
+                        params![release_id.to_string(), path.as_str()],
+                    )?;
+                }
                 tx.execute(
                     sql::RELEASE_BUILT,
                     params![id.to_string(), release_id.to_string()],
@@ -998,6 +1006,25 @@ impl Database {
                 sql::SITE_RELEASE_DIR,
                 [id.to_string()],
                 |row: (Option<String>,)| row.0.map(|dir| parse(&dir, "site directory")).transpose(),
+            )
+        })
+        .await
+    }
+
+    /// The path of release `id`'s HTTP health check, or `None` when a
+    /// connection is enough, or for a release that is not there.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a path that does not decode, and the errors
+    /// of reading.
+    pub async fn release_health(&self, id: ReleaseId) -> Result<Option<HealthPath>, DbError> {
+        self.read(move |conn| {
+            one(
+                conn,
+                sql::RELEASE_HEALTH,
+                [id.to_string()],
+                |row: (String,)| parse(&row.0, "health check path"),
             )
         })
         .await

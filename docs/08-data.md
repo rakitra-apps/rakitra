@@ -171,6 +171,7 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 |---|---|---|
 | `releases` | `id`, `app_id`, `program_kind`, `program`, `created_at`, `live_at` | `program_kind` berisi `release` atau `toolchain`. `program` adalah path relatif tanpa komponen kosong, `.`, `..`, atau NUL, paling panjang 1024 byte. `live_at` berisi saat terakhir rilis itu live. |
 | `release_args` | `release_id`, `position`, `arg` | Argumen perintah start, berurutan dari posisi 0, paling banyak 64. Setiap argumen 1–4096 byte tanpa NUL. |
+| `release_health` | `release_id`, `path` | Path health check HTTP sebuah rilis ([ADR 0021](adr/0021-zero-downtime-deploy.md)). Rilis tanpa baris cukup diperiksa lewat koneksi TCP. Ikut terhapus bersama rilisnya. |
 | `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind`: `rollback`, `upload`, `git`. `state`: `queued`, `building`, `starting`, `switching`, `live`, `failed`. Hanya deployment `failed` yang punya `failure`, dan hanya yang selesai yang punya `finished_at`. `release_id` menjadi `NULL` bila retensi menghapus rilisnya. |
 | `instances` | `port`, `app_id`, `release_id`, `role`, `created_at` | `port` (20000–29999) adalah kuncinya, jadi satu port hanya milik satu instance. `role` berisi `live` atau `next`, paling banyak satu dari masing-masing per app. |
 

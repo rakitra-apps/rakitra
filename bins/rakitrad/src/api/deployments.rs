@@ -325,7 +325,7 @@ mod tests {
             args: vec!["--port=$PORT".parse().unwrap()],
         };
         let (_, release) = db
-            .release_built(&owner(), queued.id, ReleaseId::generate(), &start)
+            .release_built(&owner(), queued.id, ReleaseId::generate(), &start, None)
             .await
             .unwrap();
         if live {
@@ -781,7 +781,7 @@ mod tests {
             program: StartProgram::Toolchain("node@22/bin/node".parse().unwrap()),
             args: Vec::new(),
         };
-        db.release_built(&engine, building.id, ReleaseId::generate(), &start)
+        db.release_built(&engine, building.id, ReleaseId::generate(), &start, None)
             .await
             .unwrap();
 
