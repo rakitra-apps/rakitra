@@ -1131,6 +1131,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_compressed_file_asked_for_by_name_has_no_variants_of_its_own() {
+        let (dir, sites) = tree();
+        let base = dir.path().join(RELEASE);
+        for name in ["a.br", "a.br.br", "a.br.gz", "b.gz", "b.gz.br", "b.gz.gz"] {
+            fs::write(base.join(name), "x").unwrap();
+        }
+        let wants = Wants {
+            accept_encoding: Some("br, gzip".to_owned()),
+            ..Wants::default()
+        };
+        for target in ["/a.br", "/b.gz"] {
+            let served = sites.serve(release(), true, target, &wants).await.unwrap();
+            assert_eq!((served.encoding, served.varies), (None, false), "{target}");
+        }
+    }
+
+    #[tokio::test]
     async fn the_tag_and_the_date_follow_the_file_that_is_sent() {
         let (dir, sites) = tree();
         let base = dir.path().join(RELEASE);

@@ -11,7 +11,7 @@ const MONTHS: [&str; 12] = [
 pub(crate) fn http_date(seconds: u64) -> String {
     // At most `u64::MAX / DAY`, which `i64` holds, so nothing here comes
     // near wrapping.
-    let days = i64::try_from(seconds / DAY).unwrap_or(i64::MAX / 2);
+    let days = i64::try_from(seconds / DAY).unwrap_or_default();
     let (year, month, day) = civil(days);
     // 1970-01-01 was a Thursday.
     let weekday = usize::try_from(days.wrapping_add(4).rem_euclid(7)).unwrap_or(0);
