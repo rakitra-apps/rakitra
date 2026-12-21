@@ -86,6 +86,10 @@ pub(crate) struct System<R> {
     /// Whether a build is running: one at a time on the whole server
     /// (ADR 0012), so a build never takes more than one connection slot.
     pub(crate) building: AtomicBool,
+    /// Whether a site is being published or removed: one at a time, so a
+    /// publish that `rakitrad` gave up on and asked for again never shares
+    /// its copy with the retry.
+    pub(crate) publishing: AtomicBool,
     /// How many reads of the journal are running: at most
     /// [`logs::MAX_LOG_READS`], so they never take every connection slot.
     pub(crate) log_reads: AtomicUsize,
@@ -399,6 +403,7 @@ pub(crate) mod tests {
                 helper_uid: own().uid,
                 runner: FakeRunner::default(),
                 building: AtomicBool::new(false),
+                publishing: AtomicBool::new(false),
                 log_reads: AtomicUsize::new(0),
             };
             Self { dir, system }

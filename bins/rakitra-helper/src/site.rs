@@ -15,17 +15,42 @@ use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rakitra_core::{AppName, DeploymentId, ReleaseId, ReleasePath};
 use rakitra_ipc::helper::HelperFailure;
 use rustix::fs::{
-    AtFlags, Dir, FileType, Gid, Mode, OFlags, Timestamps, Uid, fchmod, fchown, fstat, futimens,
-    mkdirat, openat, renameat, statat,
+    AtFlags, Dir, FileType, Gid, Mode, OFlags, Timestamps, Uid, fchmod, fchown, fstat, fsync,
+    futimens, mkdirat, openat, renameat, statat, syncfs,
 };
 use rustix::io::Errno;
 
 use crate::runner::Runner;
 use crate::system::{Failure, System, blocking};
+
+/// Holds the publish slot for as long as it lives.
+struct Slot<'a>(&'a AtomicBool);
+
+impl<'a> Slot<'a> {
+    /// Takes the slot, or refuses with `in_use` while it is held.
+    fn take(publishing: &'a AtomicBool) -> Result<Self, Failure> {
+        publishing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map(|_| Self(publishing))
+            .map_err(|_| {
+                Failure::new(
+                    HelperFailure::InUse,
+                    "another site is being published or removed",
+                )
+            })
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 /// The folder the sites are published in.
 pub(crate) const SITES_DIR: &str = "/srv/rakitra/sites";
@@ -64,6 +89,7 @@ pub(crate) async fn publish<R: Runner>(
     release: &ReleaseId,
     dir: Option<&ReleasePath>,
 ) -> Result<(), Failure> {
+    let slot = Slot::take(&system.publishing)?;
     let plan = Plan {
         sites: system.paths.sites.clone(),
         group: system.paths.group.clone(),
@@ -72,7 +98,9 @@ pub(crate) async fn publish<R: Runner>(
         release: release.to_string(),
         owner: system.helper_uid,
     };
-    blocking(move || plan.carry_out()).await
+    let outcome = blocking(move || plan.carry_out()).await;
+    drop(slot);
+    outcome
 }
 
 /// `remove_site`: removes the files of `release`, and a copy that was never
@@ -81,9 +109,12 @@ pub(crate) async fn remove<R: Runner>(
     system: &System<R>,
     release: &ReleaseId,
 ) -> Result<(), Failure> {
+    let slot = Slot::take(&system.publishing)?;
     let sites = system.paths.sites.clone();
     let release = release.to_string();
-    blocking(move || remove_release(&sites, &release)).await
+    let outcome = blocking(move || remove_release(&sites, &release)).await;
+    drop(slot);
+    outcome
 }
 
 /// The folders under the apps' directory that lead to the public folder.
@@ -142,14 +173,14 @@ impl Plan {
         let part = format!(".{}.part", self.release);
         remove_in(&sites, &self.sites, &part)?;
 
-        let mut source = open_dir(None, &self.apps)?;
+        let mut source = open_own(&self.apps)?;
         for name in &self.source {
             source = open_below(&source, name)?;
         }
 
         let result = self.copy_into(&sites, &part, &source, owner);
         match result {
-            Ok(()) => rename(&sites, &self.sites, &part, final_name),
+            Ok(()) => self.settle_down(&sites, &part, final_name),
             Err(failure) => {
                 // The copy is useless: what stays would only be in the way
                 // of the next try, and it was never published.
@@ -157,6 +188,15 @@ impl Plan {
                 Err(failure)
             }
         }
+    }
+
+    /// Makes the copy durable, then gives it its name, so a crash never
+    /// leaves a release that looks whole but is not.
+    fn settle_down(&self, sites: &OwnedFd, part: &str, name: &str) -> Result<(), Failure> {
+        let failed = |what: &str, errno: Errno| Failure::io(what, &self.sites, &errno.into());
+        syncfs(sites).map_err(|errno| failed("syncing", errno))?;
+        rename(sites, &self.sites, part, name)?;
+        fsync(sites).map_err(|errno| failed("syncing", errno))
     }
 
     fn copy_into(
@@ -168,7 +208,7 @@ impl Plan {
     ) -> Result<(), Failure> {
         let path = self.sites.join(part);
         make_dir(sites, part, &path)?;
-        let target = open_below(sites, part)?;
+        let target = open_own_below(sites, part)?;
         settle(&target, &path, owner, None)?;
         let mut used = Used::default();
         copy_dir(source, &target, &path, owner, 0, &mut used)
@@ -200,20 +240,30 @@ fn proxy_gid(group: &Path) -> Result<u32, Failure> {
         })
 }
 
-/// Opens a directory by `path`, which is one of the helper's fixed places.
-fn open_dir(from: Option<&OwnedFd>, path: &Path) -> Result<OwnedFd, Failure> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = match from {
-        Some(dir) => openat(dir, path, flags, Mode::empty()),
-        None => rustix::fs::open(path, flags, Mode::empty()),
-    };
-    opened.map_err(|errno| source_error("opening", path, errno))
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// Opens one of the helper's own folders by `path`, without following a
+/// symlink. A folder that is missing or is a symlink is the host's fault,
+/// not the site's, so every failure here is an `io` one.
+fn open_own(path: &Path) -> Result<OwnedFd, Failure> {
+    rustix::fs::open(path, DIR_FLAGS, Mode::empty())
+        .map_err(|errno| Failure::io("opening", path, &errno.into()))
 }
 
-/// Opens the directory `name` inside `dir`, without following a symlink.
+/// Opens the folder `name` inside `dir`, one of the helper's own, in the
+/// way of [`open_own`].
+fn open_own_below(dir: &OwnedFd, name: &str) -> Result<OwnedFd, Failure> {
+    openat(dir, name, DIR_FLAGS, Mode::empty())
+        .map_err(|errno| Failure::io("opening", Path::new(name), &errno.into()))
+}
+
+/// Opens the folder `name` inside `dir`, a part of the source, without
+/// following a symlink.
 fn open_below(dir: &OwnedFd, name: &str) -> Result<OwnedFd, Failure> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    openat(dir, name, flags, Mode::empty())
+    openat(dir, name, DIR_FLAGS, Mode::empty())
         .map_err(|errno| source_error("opening", Path::new(name), errno))
 }
 
@@ -236,7 +286,7 @@ fn open_sites(path: &Path, owner: Owner) -> Result<OwnedFd, Failure> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(Failure::io("making", path, &error)),
     }
-    let dir = open_dir(None, path)?;
+    let dir = open_own(path)?;
     let metadata = fstat(&dir).map_err(|errno| Failure::io("reading", path, &errno.into()))?;
     if metadata.st_uid != owner.uid.as_raw() {
         return Err(Failure::new(
@@ -309,7 +359,7 @@ fn remove_release(sites: &Path, release: &str) -> Result<(), Failure> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(Failure::io("reading", sites, &error)),
     }
-    let dir = open_dir(None, sites)?;
+    let dir = open_own(sites)?;
     remove_in(&dir, sites, release)?;
     remove_in(&dir, sites, &format!(".{release}.part"))
 }
@@ -323,22 +373,19 @@ fn copy_dir(
     depth: u32,
     used: &mut Used,
 ) -> Result<(), Failure> {
-    let mut names = Vec::new();
     let reader = Dir::read_from(from).map_err(|errno| source_error("listing", path, errno))?;
     for entry in reader {
         let entry = entry.map_err(|errno| source_error("listing", path, errno))?;
-        let name = entry.file_name().to_bytes();
-        if name == b"." || name == b".." {
+        let raw = entry.file_name().to_bytes();
+        if raw == b"." || raw == b".." {
             continue;
         }
-        names.push(name.to_vec());
-    }
-    for raw in names {
-        let name = valid_name(&raw, path)?;
+        // Counted as each one is read, so a huge folder is refused early.
         used.entries = used.entries.saturating_add(1);
         if used.entries > MAX_ENTRIES {
             return Err(too_large(path, "too many files"));
         }
+        let name = valid_name(raw, path)?;
         copy_entry(from, to, name, path, owner, depth, used)?;
     }
     Ok(())
@@ -865,8 +912,8 @@ mod tests {
     fn copy_with(fixture: &Fixture, source: &Path, used: &mut Used) -> Result<(), Failure> {
         let target = fixture.dir.path().join("target");
         std::fs::create_dir(&target).unwrap();
-        let from = open_dir(None, source).unwrap();
-        let to = open_dir(None, &target).unwrap();
+        let from = open_own(source).unwrap();
+        let to = open_own(&target).unwrap();
         let owner = Owner {
             uid: Uid::from_raw(own().uid),
             gid: Gid::from_raw(own().gid),
@@ -984,12 +1031,12 @@ mod tests {
 
         assert_eq!(
             fixture.ask(publish_dir(None)).await,
-            failed(HelperFailure::SiteInvalid)
+            failed(HelperFailure::Io)
         );
         assert_eq!(names(outside.path()), Vec::<String>::new());
         assert_eq!(
             fixture.ask(remove_request()).await,
-            failed(HelperFailure::SiteInvalid)
+            failed(HelperFailure::Io)
         );
     }
 
@@ -1021,6 +1068,37 @@ mod tests {
             names(&sites(&fixture)),
             ["0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8eff"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_publish_or_remove_while_one_runs_is_in_use() {
+        let (fixture, _source) = fixture();
+        fixture
+            .system
+            .publishing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(
+            fixture.ask(publish_dir(None)).await,
+            failed(HelperFailure::InUse)
+        );
+        assert_eq!(
+            fixture.ask(remove_request()).await,
+            failed(HelperFailure::InUse)
+        );
+        assert!(!sites(&fixture).join(RELEASE).exists());
+    }
+
+    #[tokio::test]
+    async fn the_slot_is_free_again_after_a_publish_even_a_failed_one() {
+        let (fixture, _source) = fixture();
+
+        assert_eq!(
+            fixture.ask(publish_dir(Some("missing"))).await,
+            failed(HelperFailure::SiteInvalid)
+        );
+        assert_eq!(fixture.ask(publish_dir(None)).await, HelperResponse::Done);
+        assert_eq!(fixture.ask(remove_request()).await, HelperResponse::Done);
     }
 
     #[tokio::test]

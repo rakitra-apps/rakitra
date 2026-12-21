@@ -70,7 +70,7 @@ Allowlist helper bertambah dua request ([ADR 0010](0010-native-runtime-systemd.m
 - Waktu modifikasi file ikut disalin (dipakai ETag dan `Last-Modified`). `dir` yang tidak ada atau bukan direktori menggagalkan publish.
 - `dir` adalah `null` bila folder publiknya akar sumber. Hasilnya `Done`, atau `Failed` dengan `site_invalid`, `site_too_large`, `not_rakitra` (folder `sites` bukan milik helper), atau `io`. Grup `rakitra-proxy` dibaca dari `/etc/group` pada setiap publish; tanpa grup itu publish gagal dengan `io`.
 - Nama file harus UTF-8, paling panjang 255 byte, tanpa karakter kontrol. File dengan hard link lain ditolak (`site_invalid`), begitu juga socket dan FIFO. FIFO dibuka dengan `O_NONBLOCK` supaya tidak ditunggu.
-- `PROTOCOL_VERSION` tetap 9: 5.5b sudah menaikkannya dan belum ada rilis di antaranya. Setiap request punya fuzz target untuk parsing pesannya ([ADR 0010](0010-native-runtime-systemd.md)).
+- `PROTOCOL_VERSION` naik ke 10; `publish_site` memakai batas jawaban 600 detik dan satu slot (`in_use` bila sedang dipakai): 5.5b sudah menaikkannya dan belum ada rilis di antaranya. Setiap request punya fuzz target untuk parsing pesannya ([ADR 0010](0010-native-runtime-systemd.md)).
 
 ### Data (migrasi `0018`)
 

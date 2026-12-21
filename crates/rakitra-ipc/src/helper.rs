@@ -90,6 +90,25 @@ pub fn build_answer_limits() -> Limits {
     }
 }
 
+/// How long `rakitrad` waits for the answer to
+/// [`HelperRequest::PublishSite`]: a copy of up to 2 GiB on a slow disk,
+/// plus the time of an ordinary request.
+pub const SITE_ANSWER_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The limits for reading the answer to a site publish: as
+/// [`helper_answer_limits`], with [`SITE_ANSWER_TIMEOUT`].
+///
+/// # Panics
+///
+/// Never: the constants above are valid limits, which a test checks.
+#[must_use]
+pub fn site_answer_limits() -> Limits {
+    match Limits::new(HELPER_MAX_FRAME_LEN, SITE_ANSWER_TIMEOUT) {
+        Ok(limits) => limits,
+        Err(_) => unreachable!("the helper limits are within MAX_FRAME_LEN"),
+    }
+}
+
 /// The limits for reading the answer to a Git fetch: as
 /// [`helper_answer_limits`], with [`FETCH_ANSWER_TIMEOUT`].
 ///
@@ -241,6 +260,7 @@ impl HelperRequest {
         match self {
             Self::RunBuild { .. } => build_answer_limits(),
             Self::FetchGit { .. } => fetch_answer_limits(),
+            Self::PublishSite { .. } => site_answer_limits(),
             Self::Ping
             | Self::Version
             | Self::CreateAppUser { .. }
@@ -251,7 +271,6 @@ impl HelperRequest {
             | Self::InstallEnvFile { .. }
             | Self::RemoveAppData { .. }
             | Self::ReadLogs { .. }
-            | Self::PublishSite { .. }
             | Self::RemoveSite { .. } => helper_answer_limits(),
         }
     }
@@ -505,15 +524,17 @@ mod tests {
             HelperRequest::RemoveSite {
                 release: RELEASE.parse().unwrap(),
             },
-            HelperRequest::PublishSite {
-                app: app(),
-                deployment: RELEASE.parse().unwrap(),
-                release: RELEASE.parse().unwrap(),
-                dir: None,
-            },
         ] {
             assert_eq!(other.answer_limits().timeout(), Duration::from_secs(150));
         }
+        let publish = HelperRequest::PublishSite {
+            app: app(),
+            deployment: RELEASE.parse().unwrap(),
+            release: RELEASE.parse().unwrap(),
+            dir: None,
+        };
+        assert_eq!(publish.answer_limits().timeout(), Duration::from_secs(600));
+        assert_eq!(site_answer_limits().max_len(), 65_536);
     }
 
     #[test]
