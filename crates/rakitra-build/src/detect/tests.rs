@@ -1009,3 +1009,26 @@ fn static_refuses_unknown_keys() {
         "{result:?}"
     );
 }
+
+#[test]
+fn a_static_dir_the_system_cannot_look_at_is_a_read_error_not_a_missing_site() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tree = source(&[
+        (
+            "rakitra.toml",
+            "[app]\nbuild = \"static\"\n[static]\ndir = \"locked/site\"\n",
+        ),
+        ("locked/site/index.html", ""),
+    ]);
+    let locked = tree.path().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let refused = detect(tree.path());
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(refused, Err(DetectError::Read { .. })),
+        "{refused:?}"
+    );
+}
