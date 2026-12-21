@@ -24,7 +24,7 @@ use rakitra_db::{
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
-    UnitSpec,
+    SiteKeep, UnitSpec,
 };
 use rakitra_runtime::{
     AppLog, InstanceState, InstanceStatus, NativeDriver, RuntimeDriver, RuntimeError,
@@ -205,6 +205,14 @@ impl Driver {
             Self::Native(driver) => driver.remove_site(release).await,
             #[cfg(test)]
             Self::Fake(driver) => driver.remove_site(release).await,
+        }
+    }
+
+    async fn prune_sites(&self, keep: SiteKeep) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.prune_sites(keep).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.prune_sites(keep).await,
         }
     }
 
@@ -1108,6 +1116,36 @@ impl Deployer {
         };
         self.recover_units(&apps).await;
         self.recover_directories(&apps).await;
+        self.recover_sites().await;
+    }
+
+    /// Has the helper remove the static release files no release in the
+    /// database owns: what a crash between the copy and its record left,
+    /// and what apps removed since the last start had.
+    ///
+    /// Nothing is removed when the list to keep cannot be read, does not
+    /// fit one request, or is empty: removing on a guess would take live
+    /// sites, and a database that is new or another installation's knows
+    /// none. The files of the last site are reclaimed once another exists.
+    async fn recover_sites(&self) {
+        let keep = match self.database.site_release_ids().await {
+            Ok(ids) => ids,
+            Err(error) => {
+                warn!(%error, "reading the static releases failed; their files are left");
+                return;
+            }
+        };
+        if keep.is_empty() {
+            return;
+        }
+        let Ok(keep) = SiteKeep::try_from(keep) else {
+            warn!("too many static releases to list; their files are left");
+            return;
+        };
+        log_failure(
+            "removing the files of unknown sites",
+            self.driver.prune_sites(keep).await,
+        );
     }
 
     /// Asks the helper with `ask`, asking again while it is busy, for as

@@ -1003,6 +1003,21 @@ impl Database {
         .await
     }
 
+    /// The ids of every static release, whose files the server keeps.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for an id that does not decode, and the errors
+    /// of reading.
+    pub async fn site_release_ids(&self) -> Result<Vec<ReleaseId>, DbError> {
+        self.read(move |conn| {
+            rows(conn, sql::SITE_RELEASE_IDS, [], |row: (String,)| {
+                parse(&row.0, "site release id")
+            })
+        })
+        .await
+    }
+
     /// The deployments in `state`, oldest first.
     ///
     /// # Errors

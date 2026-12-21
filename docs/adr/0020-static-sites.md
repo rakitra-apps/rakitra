@@ -183,6 +183,13 @@ Saat menulis lapisan datanya ditemukan dua hal yang membuat sketsa di atas diuba
 - State `switching` tidak ditambahkan. Menambah nilai ke `CHECK` pada `deployments.state` berarti membangun ulang tabel yang dirujuk tabel lain. Deploy static memakai `starting` untuk jeda antara rilisnya tersimpan (`site_built`) dan switch (`go_live_site`): `queued → building → starting → live`. Perilakunya sama, hanya namanya yang lebih sedikit.
 - Retensi tidak pernah menghapus rilis yang sedang dilayani `sites`, sama seperti rilis yang dijalankan instance. `go_live_site` melaporkan rilis yang dipangkas supaya `rakitrad` memintanya dihapus lewat helper.
 
+## Amandemen 5.5d-3
+
+- Baris `site_releases` ikut hilang saat app dihapus (`ON DELETE CASCADE`), jadi `rakitrad` tidak lagi tahu rilis mana yang filenya harus dihapus. Request ketiga menutup celah itu: `prune_sites { keep }` menghapus semua isi `sites` yang tidak ada di `keep` (paling banyak 1024 id, selebihnya ditolak saat parsing), termasuk sisa `.<rilis>.part` dan entri yang bukan direktori rilis. Symlink dihapus tanpa diikuti. Helper memakai slot yang sama dengan `publish_site` dan `remove_site` (`in_use` bila sedang dipakai); folder `sites` yang belum ada dianggap selesai. `PROTOCOL_VERSION` naik ke 11.
+- `rakitrad` memanggilnya sekali di akhir pemulihan saat start, dengan semua id di `site_releases` sebagai daftar simpan. Itu mengembalikan file yang tertinggal karena crash antara penyalinan dan pencatatan, dan file app yang dihapus sejak start terakhir. Saat berjalan, `prune_sites` tidak dipanggil: sebuah publish yang sudah selesai tetapi belum tercatat akan ikut terhapus. Akibatnya file site app yang dihapus baru dibebaskan pada start berikutnya.
+- Tidak ada yang dihapus bila daftar simpan tidak terbaca, melebihi 1024, atau kosong: database yang baru atau milik instalasi lain tidak tahu site apa pun, dan menghapus berdasarkan dugaan akan mengambil site yang hidup. File site terakhir baru dibebaskan setelah ada site lain.
+- Kalimat "route dikirim tanpa upstream bila folder hilang" di atas tidak bisa dipenuhi `rakitrad`, karena folder `sites` tidak terbaca olehnya. Route tetap dikirim dan `rakitra-proxy` yang menjawab 503 untuk folder rilis yang hilang.
+
 ## Keputusan owner
 
 - 2026-12-21: file disalin helper ke `/srv/rakitra/sites` (bukan dibaca dari `releases/`), folder publik adalah akar sumber dengan `[static] dir` opsional, dan cakupan 5.5 adalah inti, ETag/304, dan `404.html` milik site. Range dan SPA fallback ditunda.

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 use rakitra_core::{AppId, LogCursor, LogLines, ReleaseId};
 use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRole, StartCommand};
-use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure};
+use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, SiteKeep};
 use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError, StatusError};
 
 use super::*;
@@ -245,6 +245,11 @@ impl RuntimeDriver for FakeDriver {
         release: ReleaseId,
     ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
         self.record("remove-site", &release.to_string())
+    }
+
+    fn prune_sites(&self, keep: SiteKeep) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let keep: Vec<String> = keep.as_slice().iter().map(ToString::to_string).collect();
+        self.record("prune-sites", &keep.join(","))
     }
 
     fn status(
@@ -1336,6 +1341,61 @@ async fn recovery_leaves_apps_the_database_does_not_know() {
 
     assert_eq!(f.driver().calls(), Vec::<String>::new());
     assert!(theirs.exists());
+}
+
+#[tokio::test]
+async fn recovery_prunes_the_site_files_no_release_owns() {
+    let f = fixture().await;
+    let mut releases = Vec::new();
+    for _ in 0..2 {
+        let deployment = f.upload().await;
+        f.source(&deployment, SITE);
+        f.deployer.drain().await;
+        releases.push(f.stored(&deployment).await.release_id.unwrap());
+    }
+
+    f.deployer.recover().await;
+
+    let kept: Vec<String> = f
+        .driver()
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("prune-sites "))
+        .collect();
+    let mut ids: Vec<String> = releases.iter().map(ToString::to_string).collect();
+    ids.sort();
+    assert_eq!(kept, [format!("prune-sites {}", ids.join(","))]);
+}
+
+#[tokio::test]
+async fn recovery_prunes_nothing_when_the_database_knows_no_site() {
+    let f = fixture().await;
+    f.live_release(f.app.id).await;
+
+    f.deployer.recover().await;
+
+    let calls = f.driver().calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("prune-sites")),
+        "{calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn recovery_goes_on_when_the_helper_cannot_prune() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, SITE);
+    f.deployer.drain().await;
+    f.driver().failing.lock().unwrap().push("prune-sites");
+
+    f.deployer.recover().await;
+
+    let calls = f.driver().calls();
+    assert!(
+        calls.iter().any(|c| c.starts_with("prune-sites ")),
+        "{calls:?}"
+    );
 }
 
 #[tokio::test]

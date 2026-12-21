@@ -126,6 +126,10 @@ pub fn fetch_answer_limits() -> Limits {
 /// The most arguments an app's start command may have.
 pub const MAX_UNIT_ARGS: usize = 64;
 
+/// The most static releases one [`HelperRequest::PruneSites`] keeps: 1,024
+/// ids of 36 bytes fit well inside [`HELPER_MAX_FRAME_LEN`].
+pub const MAX_SITE_KEEP: usize = 1024;
+
 /// The largest env file the helper installs: 2 MiB, about what the kernel
 /// lets a process start with in arguments and environment together.
 pub const MAX_ENV_FILE_LEN: u64 = 2 * 1024 * 1024;
@@ -251,6 +255,13 @@ pub enum HelperRequest {
         /// The release.
         release: ReleaseId,
     },
+    /// Removes everything in `/srv/rakitra/sites` that is not the files of
+    /// one of the releases named, unfinished copies and leftovers of
+    /// deleted apps included (ADR 0020).
+    PruneSites {
+        /// The static releases the database keeps.
+        keep: SiteKeep,
+    },
 }
 
 impl HelperRequest {
@@ -271,7 +282,8 @@ impl HelperRequest {
             | Self::InstallEnvFile { .. }
             | Self::RemoveAppData { .. }
             | Self::ReadLogs { .. }
-            | Self::RemoveSite { .. } => helper_answer_limits(),
+            | Self::RemoveSite { .. }
+            | Self::PruneSites { .. } => helper_answer_limits(),
         }
     }
 }
@@ -379,6 +391,44 @@ impl<'de> Deserialize<'de> for UnitArgs {
         // The frame limit bounds the list before it is counted.
         let args = Vec::<CommandArg>::deserialize(deserializer)?;
         Self::try_from(args).map_err(serde::de::Error::custom)
+    }
+}
+
+/// The static releases [`HelperRequest::PruneSites`] keeps: at most
+/// [`MAX_SITE_KEEP`], so the request fits one frame.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SiteKeep(Vec<ReleaseId>);
+
+impl SiteKeep {
+    /// The releases.
+    #[must_use]
+    pub fn as_slice(&self) -> &[ReleaseId] {
+        &self.0
+    }
+}
+
+/// More than [`MAX_SITE_KEEP`] releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("at most 1024 static releases can be kept at once")]
+pub struct TooManySites;
+
+impl TryFrom<Vec<ReleaseId>> for SiteKeep {
+    type Error = TooManySites;
+
+    fn try_from(releases: Vec<ReleaseId>) -> Result<Self, Self::Error> {
+        if releases.len() > MAX_SITE_KEEP {
+            return Err(TooManySites);
+        }
+        Ok(Self(releases))
+    }
+}
+
+impl<'de> Deserialize<'de> for SiteKeep {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The frame limit bounds the list before it is counted.
+        let releases = Vec::<ReleaseId>::deserialize(deserializer)?;
+        Self::try_from(releases).map_err(serde::de::Error::custom)
     }
 }
 
@@ -523,6 +573,9 @@ mod tests {
             },
             HelperRequest::RemoveSite {
                 release: RELEASE.parse().unwrap(),
+            },
+            HelperRequest::PruneSites {
+                keep: SiteKeep::default(),
             },
         ] {
             assert_eq!(other.answer_limits().timeout(), Duration::from_secs(150));
@@ -736,6 +789,42 @@ mod tests {
             serde_json::to_string(&release).unwrap(),
             r#"{"release":"bin/server"}"#
         );
+    }
+
+    #[test]
+    fn a_prune_keeps_up_to_1024_releases_and_fits_a_frame() {
+        let release: ReleaseId = RELEASE.parse().unwrap();
+        let most = SiteKeep::try_from(vec![release; MAX_SITE_KEEP]).unwrap();
+        assert_eq!(most.as_slice().len(), 1024);
+        assert_eq!(
+            SiteKeep::try_from(vec![release; MAX_SITE_KEEP + 1]),
+            Err(TooManySites)
+        );
+
+        let one = HelperRequest::PruneSites {
+            keep: SiteKeep::try_from(vec![release]).unwrap(),
+        };
+        assert_eq!(
+            serde_json::to_string(&one).unwrap(),
+            format!(r#"{{"prune_sites":{{"keep":["{RELEASE}"]}}}}"#)
+        );
+        let none = HelperRequest::PruneSites {
+            keep: SiteKeep::default(),
+        };
+        assert_eq!(
+            serde_json::to_string(&none).unwrap(),
+            r#"{"prune_sites":{"keep":[]}}"#
+        );
+
+        let json = |count: usize| {
+            let ids = vec![format!(r#""{RELEASE}""#); count].join(",");
+            format!(r#"{{"keep":[{ids}]}}"#)
+        };
+        let request = |count: usize| format!(r#"{{"prune_sites":{}}}"#, json(count));
+        assert!(serde_json::from_str::<HelperRequest>(&request(1024)).is_ok());
+        assert!(request(1024).len() < HELPER_MAX_FRAME_LEN);
+        let error = serde_json::from_str::<HelperRequest>(&request(1025)).unwrap_err();
+        assert!(error.to_string().contains("at most 1024"), "{error}");
     }
 
     #[test]
