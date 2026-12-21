@@ -210,6 +210,43 @@ impl RuntimeDriver for FakeDriver {
         }
     }
 
+    fn publish_site(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        release: ReleaseId,
+        dir: Option<&ReleasePath>,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        let refused = {
+            let mut failing = self.failing.lock().unwrap();
+            let found = failing
+                .iter()
+                .position(|name| matches!(*name, "site-invalid" | "site-too-large"));
+            found.map(|index| match failing.remove(index) {
+                "site-invalid" => HelperFailure::SiteInvalid,
+                _ => HelperFailure::SiteTooLarge,
+            })
+        };
+        let detail = format!(
+            "{app} {deployment} {release} {}",
+            dir.map_or("-", ReleasePath::as_str)
+        );
+        let recorded = self.record("publish", &detail);
+        async move {
+            if let Some(reason) = refused {
+                return Err(RuntimeError::Refused(reason));
+            }
+            recorded.await
+        }
+    }
+
+    fn remove_site(
+        &self,
+        release: ReleaseId,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send {
+        self.record("remove-site", &release.to_string())
+    }
+
     fn status(
         &self,
         _app: &AppName,
@@ -757,7 +794,9 @@ impl Fixture {
 fn write_files(dir: &Path, files: &[(&str, &str)]) {
     fs::create_dir_all(dir).unwrap();
     for (name, content) in files {
-        fs::write(dir.join(name), content).unwrap();
+        let path = dir.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
     }
 }
 
@@ -841,13 +880,8 @@ async fn a_go_upload_builds_its_module_and_runs_what_it_built() {
 
 #[tokio::test]
 async fn a_source_that_cannot_be_built_fails_before_the_helper() {
-    let static_site: &[(&str, &str)] = &[("index.html", "<p>hi</p>")];
     let unknown: &[(&str, &str)] = &[("README", "hi")];
-    for (case, files) in [
-        ("no source", None),
-        ("static site", Some(static_site)),
-        ("unrecognized", Some(unknown)),
-    ] {
+    for (case, files) in [("no source", None), ("unrecognized", Some(unknown))] {
         let f = fixture().await;
         let deployment = f.upload().await;
         if let Some(files) = files {
@@ -1875,3 +1909,202 @@ mod git;
 mod upload;
 
 pub(crate) use upload::app_go;
+
+const SITE: &[(&str, &str)] = &[("index.html", "<p>hi</p>")];
+const SITE_DIR_TOML: &str = "[static]\ndir = \"public\"\n";
+
+#[tokio::test]
+async fn a_static_upload_is_published_and_goes_live_without_an_instance() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, SITE);
+    let routes = f.deployer.routes.subscribe();
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(f.db().app_site(f.app.id).await.unwrap(), Some(release));
+    assert_eq!(f.db().site_dir(release).await.unwrap(), Some(None));
+    assert_eq!(
+        f.driver().calls(),
+        [format!("publish web {} {release} -", deployment.id)]
+    );
+    assert!(routes.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn a_static_dir_is_published_by_its_name() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(
+        &deployment,
+        &[
+            ("rakitra.toml", SITE_DIR_TOML),
+            ("public/index.html", "<p>hi</p>"),
+        ],
+    );
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    let release = stored.release_id.unwrap();
+    assert_eq!(
+        f.driver().calls(),
+        [format!("publish web {} {release} public", deployment.id)]
+    );
+}
+
+#[tokio::test]
+async fn a_static_folder_without_an_index_is_refused_at_detection() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(
+        &deployment,
+        &[
+            ("rakitra.toml", SITE_DIR_TOML),
+            ("public/other.html", "x"),
+            ("index.html", "<p>hi</p>"),
+        ],
+    );
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::BuildFailed));
+    assert_eq!(f.driver().calls(), Vec::<String>::new());
+    assert_eq!(f.db().app_site(f.app.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_helper_refusing_a_site_fails_the_build_and_other_errors_the_helper() {
+    for (failing, expected) in [
+        ("site-invalid", DeploymentFailure::BuildFailed),
+        ("site-too-large", DeploymentFailure::BuildFailed),
+        ("publish", DeploymentFailure::HelperFailed),
+    ] {
+        let f = fixture().await;
+        let deployment = f.upload().await;
+        f.source(&deployment, SITE);
+        f.driver().failing.lock().unwrap().push(failing);
+
+        f.deployer.drain().await;
+
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.failure, Some(expected), "{failing}");
+        assert_eq!(f.db().app_site(f.app.id).await.unwrap(), None, "{failing}");
+    }
+}
+
+#[tokio::test]
+async fn retention_removes_the_sites_it_prunes_and_keeps_the_served_one() {
+    let f = fixture().await;
+    let mut releases = Vec::new();
+    for _ in 0..8 {
+        let deployment = f.upload().await;
+        f.source(&deployment, SITE);
+        f.deployer.drain().await;
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+        releases.push(stored.release_id.unwrap());
+    }
+
+    let live = *releases.last().unwrap();
+    assert_eq!(f.db().app_site(f.app.id).await.unwrap(), Some(live));
+    let removed: Vec<String> = f
+        .driver()
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("remove-site "))
+        .collect();
+    assert_ne!(removed, Vec::<String>::new());
+    assert!(!removed.contains(&format!("remove-site {live}")));
+}
+
+#[tokio::test]
+async fn a_site_replaces_a_program_and_its_instance_is_removed() {
+    let f = fixture().await;
+    f.live_release(f.app.id).await;
+    assert_eq!(f.db().instances().await.unwrap().len(), 1);
+    let deployment = f.upload().await;
+    f.source(&deployment, SITE);
+
+    f.deployer.drain().await;
+
+    let site = f.stored(&deployment).await.release_id.unwrap();
+    assert_eq!(f.db().app_site(f.app.id).await.unwrap(), Some(site));
+    assert_eq!(f.db().instances().await.unwrap(), []);
+    assert!(
+        f.driver()
+            .calls()
+            .iter()
+            .any(|c| c.starts_with("remove web")),
+        "{:?}",
+        f.driver().calls()
+    );
+}
+
+#[tokio::test]
+async fn a_program_going_live_removes_the_sites_retention_prunes() {
+    let f = fixture().await;
+    for _ in 0..8 {
+        let deployment = f.upload().await;
+        f.source(&deployment, SITE);
+        f.deployer.drain().await;
+    }
+    let before = f.removed_sites();
+    let deployment = f.binary_upload().await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    assert!(f.removed_sites().len() > before.len(), "{before:?}");
+}
+
+#[tokio::test]
+async fn a_failed_publish_removes_what_the_copy_may_have_left() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, SITE);
+    f.driver().failing.lock().unwrap().push("publish");
+
+    f.deployer.drain().await;
+
+    let published = f.driver().calls();
+    let release = published[0].split(' ').nth(3).unwrap().to_owned();
+    assert_eq!(published[1], format!("remove-site {release}"));
+}
+
+#[tokio::test]
+async fn a_rollback_to_a_site_serves_it_again_and_removes_no_files() {
+    let f = fixture().await;
+    let mut sites = Vec::new();
+    for _ in 0..2 {
+        let deployment = f.upload().await;
+        f.source(&deployment, SITE);
+        f.deployer.drain().await;
+        sites.push(f.stored(&deployment).await.release_id.unwrap());
+    }
+    let rollback = f.rollback(sites[0]).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&rollback).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    assert_eq!(f.db().app_site(f.app.id).await.unwrap(), Some(sites[0]));
+    assert_eq!(f.removed_sites(), Vec::<String>::new());
+}
+
+impl Fixture {
+    /// The `remove-site` calls the helper has had.
+    fn removed_sites(&self) -> Vec<String> {
+        self.driver()
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("remove-site "))
+            .collect()
+    }
+}

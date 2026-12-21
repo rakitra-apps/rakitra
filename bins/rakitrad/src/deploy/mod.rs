@@ -14,11 +14,13 @@ use std::time::Duration;
 use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
-use rakitra_core::{AppId, AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId};
+use rakitra_core::{
+    AppId, AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath,
+};
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState,
-    Failed, InstanceRole, StartCommand, StartProgram, WentLive,
+    Failed, InstanceRole, SiteLive, StartCommand, StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
@@ -93,6 +95,21 @@ const RELEASE_LIMITS: CopyLimits = CopyLimits {
 /// A step that failed, with what the log says about it.
 type Failure = (DeploymentFailure, String);
 
+/// What building a deployment's source made.
+enum Built {
+    /// A program: its release and how to start it.
+    Program(ReleaseId, StartCommand),
+    /// A static site the helper published, and the folder of the source it
+    /// serves.
+    Site(ReleaseId, Option<ReleasePath>),
+}
+
+/// What going live changed.
+enum Live {
+    Program(WentLive),
+    Site(SiteLive),
+}
+
 /// The runtime a [`Deployer`] drives: one type, so the engine's code is
 /// built once, and the tests run the same code production does.
 #[derive(Debug)]
@@ -166,6 +183,28 @@ impl Driver {
             Self::Native(driver) => driver.fetch_git(spec).await,
             #[cfg(test)]
             Self::Fake(driver) => driver.fetch_git(spec).await,
+        }
+    }
+
+    async fn publish_site(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        release: ReleaseId,
+        dir: Option<&ReleasePath>,
+    ) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.publish_site(app, deployment, release, dir).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.publish_site(app, deployment, release, dir).await,
+        }
+    }
+
+    async fn remove_site(&self, release: ReleaseId) -> Result<(), RuntimeError> {
+        match self {
+            Self::Native(driver) => driver.remove_site(release).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.remove_site(release).await,
         }
     }
 
@@ -475,10 +514,15 @@ impl Deployer {
             )),
         };
         match outcome {
-            Ok((app, went)) => {
+            Ok((app, Live::Program(went))) => {
                 info!(deployment = %deployment.id, port = went.live.port.get(), "live");
                 self.routes.notify();
                 self.after_live(&app.name, &went).await;
+            }
+            Ok((app, Live::Site(site))) => {
+                info!(deployment = %deployment.id, "live as a static site");
+                self.routes.notify();
+                self.after_site_live(&app.name, &site).await;
             }
             Err(failure) => self.fail(deployment, failure).await,
         }
@@ -500,18 +544,29 @@ impl Deployer {
             _ => self.build_source(&app, deployment.id).await,
         };
         self.remove_source(&app.name, deployment.id).await;
-        let release = built?;
-        let start = release.1;
-        match self
-            .database
-            .release_built(&self.actor, deployment.id, release.0, &start)
-            .await
-        {
-            Ok((starting, _)) => Ok(starting),
-            Err(error) => {
-                self.remove_releases(&app.name, vec![release.0]).await;
-                Err(build_failed("recording the release", &error))
-            }
+        match built? {
+            Built::Program(release, start) => match self
+                .database
+                .release_built(&self.actor, deployment.id, release, &start)
+                .await
+            {
+                Ok((starting, _)) => Ok(starting),
+                Err(error) => {
+                    self.remove_releases(&app.name, vec![release]).await;
+                    Err(build_failed("recording the release", &error))
+                }
+            },
+            Built::Site(release, dir) => match self
+                .database
+                .site_built(&self.actor, deployment.id, release, dir)
+                .await
+            {
+                Ok((starting, _)) => Ok(starting),
+                Err(error) => {
+                    self.remove_sites(&[release]).await;
+                    Err(build_failed("recording the release", &error))
+                }
+            },
         }
     }
 
@@ -570,11 +625,7 @@ impl Deployer {
     /// Detects the project in the source, installs its toolchain, has the
     /// helper build it, and copies the build into a new release: its id
     /// and how to start it.
-    async fn build_source(
-        &self,
-        app: &App,
-        deployment: DeploymentId,
-    ) -> Result<(ReleaseId, StartCommand), Failure> {
+    async fn build_source(&self, app: &App, deployment: DeploymentId) -> Result<Built, Failure> {
         let name = app.name.clone();
         let plan = on_disk(&self.layout, move |layout| {
             if !layout.has_source(&name, deployment)? {
@@ -591,14 +642,14 @@ impl Deployer {
             )
         })?;
         let Some(start) = plan.start else {
-            return Err(build_failed(
-                "detecting the project",
-                &"static sites are served by rakitra-proxy, which comes in M5",
-            ));
+            return self.publish_site(app, deployment, plan.dir).await;
         };
         let start = start_command(start).map_err(|e| build_failed("planning the start", &e))?;
         if plan.kind == ProjectKind::Binary {
-            return self.copy_binary(&app.name, deployment, start).await;
+            return self
+                .copy_binary(&app.name, deployment, start)
+                .await
+                .map(|(release, start)| Built::Program(release, start));
         }
         let Some(toolchain) = plan.toolchain else {
             return Err(build_failed(
@@ -646,7 +697,38 @@ impl Deployer {
         })
         .await
         .map_err(|e| build_failed("copying the build", &format!("{e:#}")))?;
-        Ok((release, start))
+        Ok(Built::Program(release, start))
+    }
+
+    /// Has the helper copy a static site's public folder to where the proxy
+    /// serves it (ADR 0020): no build, no toolchain, no process.
+    async fn publish_site(
+        &self,
+        app: &App,
+        deployment: DeploymentId,
+        dir: Option<ReleasePath>,
+    ) -> Result<Built, Failure> {
+        let release = ReleaseId::generate();
+        info!(app = %app.name, %deployment, %release, "publishing a static site");
+        let published = self
+            .driver
+            .publish_site(&app.name, deployment, release, dir.as_ref())
+            .await;
+        if published.is_err() {
+            // A copy that timed out may still have left its folder.
+            self.remove_sites(&[release]).await;
+        }
+        published.map_err(|error| match error {
+            RuntimeError::Refused(HelperFailure::SiteInvalid) => build_failed(
+                "publishing the site",
+                &"it holds something a site may not: a link, a device or a hard link",
+            ),
+            RuntimeError::Refused(HelperFailure::SiteTooLarge) => {
+                build_failed("publishing the site", &"it is too large")
+            }
+            error => helper_failed("publishing the site", &error),
+        })?;
+        Ok(Built::Site(release, dir))
     }
 
     /// Copies a finished program's source into a new release, with no build
@@ -682,7 +764,7 @@ impl Deployer {
     }
 
     /// Starts the next instance and switches to it.
-    async fn start(&self, deployment: &Deployment) -> Result<(App, WentLive), Failure> {
+    async fn start(&self, deployment: &Deployment) -> Result<(App, Live), Failure> {
         let start_failed = |what: &str, error: &dyn std::fmt::Display| {
             (DeploymentFailure::StartFailed, format!("{what}: {error}"))
         };
@@ -702,6 +784,21 @@ impl Deployer {
             Ok(None) => return Err(start_failed("reading the release", &"it is gone")),
             Err(error) => return Err(start_failed("reading the release", &error)),
         };
+        let site = self
+            .database
+            .site_dir(release.id)
+            .await
+            .map_err(|e| start_failed("reading the release", &e))?;
+        if site.is_some() {
+            // Nothing to start: the proxy serves the files already there.
+            let went = self.database.go_live_site(&self.actor, deployment.id).await;
+            return match went {
+                Ok(site) => Ok((app, Live::Site(site))),
+                // The failure removes the release's files, a rollback's
+                // excepted: its release is kept (see `fail`).
+                Err(error) => Err(start_failed("going live", &error)),
+            };
+        }
         self.driver
             .prepare_app(&app.name)
             .await
@@ -760,7 +857,7 @@ impl Deployer {
             .go_live(&self.actor, deployment.id)
             .await
             .map_err(|e| start_failed("going live", &e))?;
-        Ok((app, went))
+        Ok((app, Live::Program(went)))
     }
 
     /// Waits until the instance is active and then stays active, without a
@@ -819,6 +916,29 @@ impl Deployer {
             self.remove_instance(app, old.port).await;
         }
         self.remove_releases(app, went.pruned.clone()).await;
+        // Retention prunes sites and programs alike.
+        self.remove_sites(&went.pruned).await;
+    }
+
+    /// The work after an app went live as a static site: its old instance
+    /// goes, and so do the releases retention let go.
+    async fn after_site_live(&self, app: &AppName, site: &SiteLive) {
+        if let Some(old) = &site.replaced {
+            self.remove_instance(app, old.port).await;
+        }
+        self.remove_releases(app, site.pruned.clone()).await;
+        self.remove_sites(&site.pruned).await;
+    }
+
+    /// Has the helper remove the files of static releases, logging a
+    /// failure; one that is not a site counts as done there.
+    async fn remove_sites(&self, releases: &[ReleaseId]) {
+        for release in releases {
+            log_failure(
+                &format!("removing the files of site {release}"),
+                self.driver.remove_site(*release).await,
+            );
+        }
     }
 
     /// Records a failure, trying again for a while, and removes what the
@@ -836,8 +956,9 @@ impl Deployer {
         if let Some(next) = failed.next {
             self.remove_instance(&app.name, next.port).await;
         }
-        self.remove_releases(&app.name, failed.pruned.into_iter().collect())
-            .await;
+        let pruned: Vec<ReleaseId> = failed.pruned.into_iter().collect();
+        self.remove_releases(&app.name, pruned.clone()).await;
+        self.remove_sites(&pruned).await;
     }
 
     /// Removes the next instance of a deployment whose failure could not be

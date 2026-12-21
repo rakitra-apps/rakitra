@@ -151,18 +151,22 @@ fn routes(served: Vec<ServedDomain>) -> Result<Vec<Route>> {
         .collect())
 }
 
-/// The route of one domain: the whole host to the app's live instance, or
-/// to nothing (503) without one. Domains have no path yet, so every
-/// route is under `/`.
+/// The route of one domain: the whole host to the app's live instance or
+/// static site, or to nothing (503) without one. Domains have no path yet,
+/// so every route is under `/`. A site's files are counted from the prefix,
+/// so its route strips it (ADR 0020).
 fn route(served: ServedDomain, redirect_to: Option<u16>) -> Route {
+    let (upstreams, strip_prefix) = match (served.site, served.live) {
+        (Some(release), _) => (Upstreams::from(Upstream::Site(release)), true),
+        (None, Some(port)) => (Upstreams::from(Upstream::Loopback(port)), false),
+        (None, None) => (Upstreams::default(), false),
+    };
     Route {
         app_id: served.domain.app_id,
         host: served.domain.host,
         path_prefix: PathPrefix::root(),
-        strip_prefix: false,
-        upstreams: served
-            .live
-            .map_or_default(|port| Upstreams::from(Upstream::Loopback(port))),
+        strip_prefix,
+        upstreams,
         redirect_to,
     }
 }
@@ -925,6 +929,39 @@ mod tests {
                 ("www.shop.test".to_owned(), Some("shop.test")),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_site_wins_the_route_and_strips_the_prefix_a_live_instance_does_not() {
+        let f = fixture().await;
+        f.add_domain("shop.test").await;
+        let served = f.database.served_domains().await.unwrap().remove(0);
+        let release = rakitra_core::ReleaseId::generate();
+        let cases = [
+            (
+                Some(release),
+                Some(port(20005)),
+                vec![Upstream::Site(release)],
+                true,
+            ),
+            (Some(release), None, vec![Upstream::Site(release)], true),
+            (
+                None,
+                Some(port(20005)),
+                vec![Upstream::Loopback(port(20005))],
+                false,
+            ),
+            (None, None, Vec::new(), false),
+        ];
+        for (site, live, upstreams, strips) in cases {
+            let mut served = served.clone();
+            served.live = live;
+            served.site = site;
+            let built = route(served, None);
+
+            assert_eq!(built.upstreams.as_slice().to_vec(), upstreams);
+            assert_eq!(built.strip_prefix, strips);
+        }
     }
 
     #[tokio::test]
