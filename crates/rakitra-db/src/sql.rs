@@ -656,6 +656,20 @@ pub(crate) const RELEASES: &str = "SELECT id, app_id, program_kind, program, cre
 pub(crate) const RELEASE_ARGS: &str =
     "SELECT position, arg FROM release_args WHERE release_id = ?1 ORDER BY position";
 
+pub(crate) const INSERT_SITE_RELEASE: &str =
+    "INSERT INTO site_releases (release_id, dir) VALUES (?1, ?2)";
+
+// The folder of a static release: no row when the release is a program.
+pub(crate) const SITE_RELEASE_DIR: &str = "SELECT dir FROM site_releases WHERE release_id = ?1";
+
+pub(crate) const SET_SITE: &str = "INSERT INTO sites (app_id, release_id, switched_at) \
+     VALUES (?1, ?2, ?3) \
+     ON CONFLICT (app_id) DO UPDATE SET release_id = ?2, switched_at = ?3";
+
+pub(crate) const DELETE_SITE: &str = "DELETE FROM sites WHERE app_id = ?1";
+
+pub(crate) const APP_SITE: &str = "SELECT release_id FROM sites WHERE app_id = ?1";
+
 pub(crate) const RELEASE_WENT_LIVE: &str = "UPDATE releases SET live_at = ?2 WHERE id = ?1";
 
 // The releases of an app that retention removes: they went live once, are
@@ -664,10 +678,12 @@ pub(crate) const RELEASE_WENT_LIVE: &str = "UPDATE releases SET live_at = ?2 WHE
 pub(crate) const RELEASES_TO_PRUNE: &str = "WITH kept AS ( \
          SELECT id FROM releases r WHERE app_id = ?1 AND live_at IS NOT NULL \
          AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.release_id = r.id) \
+         AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.release_id = r.id) \
          ORDER BY live_at DESC, id DESC LIMIT ?2) \
      SELECT id FROM releases r WHERE app_id = ?1 AND live_at IS NOT NULL \
      AND id NOT IN (SELECT id FROM kept) \
      AND NOT EXISTS (SELECT 1 FROM instances i WHERE i.release_id = r.id) \
+     AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.release_id = r.id) \
      AND NOT EXISTS (SELECT 1 FROM deployments d WHERE d.release_id = r.id \
                      AND d.state NOT IN ('live', 'failed')) \
      ORDER BY id";
@@ -740,9 +756,10 @@ pub(crate) const FREE_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
 pub(crate) const INSTANCES: &str =
     "SELECT port, app_id, release_id, role, created_at FROM instances ORDER BY port";
 
-pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at, i.port \
+pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at, i.port, s.release_id \
      FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to \
      LEFT JOIN instances i ON i.app_id = d.app_id AND i.role = 'live' \
+     LEFT JOIN sites s ON s.app_id = d.app_id \
      ORDER BY d.host, d.wildcard";
 
 pub(crate) const APP_INSTANCE: &str = "SELECT port, app_id, release_id, role, created_at \
@@ -751,6 +768,8 @@ pub(crate) const APP_INSTANCE: &str = "SELECT port, app_id, release_id, role, cr
 pub(crate) const SET_INSTANCE_ROLE: &str = "UPDATE instances SET role = ?2 WHERE port = ?1";
 
 pub(crate) const DELETE_INSTANCE: &str = "DELETE FROM instances WHERE port = ?1";
+
+pub(crate) const DELETE_APP_SITE: &str = "DELETE FROM sites WHERE app_id = ?1";
 
 pub(crate) const DELETE_APP_DEPLOYMENTS: &str = "DELETE FROM deployments WHERE app_id = ?1";
 
@@ -792,6 +811,12 @@ pub(crate) const WRITES: &[&str] = &[
     INSERT_RELEASE_ARG,
     RELEASE,
     RELEASE_ARGS,
+    INSERT_SITE_RELEASE,
+    SITE_RELEASE_DIR,
+    SET_SITE,
+    DELETE_SITE,
+    APP_SITE,
+    DELETE_APP_SITE,
     RELEASE_WENT_LIVE,
     APP_HAS_UNFINISHED_DEPLOYMENTS,
     RELEASES_TO_PRUNE,
