@@ -113,7 +113,7 @@ Route dengan upstream `{"site": "<release-id>"}` dilayani langsung oleh proxy da
 - **Kompresi.** Proxy tidak mengompresi saat jalan. Bila di samping `x` ada `x.br` atau `x.gz` dan `Accept-Encoding` menyebut `br` (atau `gzip`) tanpa `q=0`, file itu yang dikirim dengan `Content-Encoding` dan `Content-Type` milik `x`; `br` didahulukan. `*` dan urutan kualitas tidak dibaca. File `x` harus ada: `x.br` saja tidak dilayani. `Vary: Accept-Encoding` dikirim bila ada varian terkompresi, juga saat klien tidak memintanya. File yang diminta dengan namanya sendiri (`/x.br`) dilayani apa adanya.
 - **Validasi ulang.** Setiap jawaban membawa `ETag` kuat (`"<ukuran>-<mtime>"`, dengan `-br` atau `-gz` untuk varian terkompresi) dan `Last-Modified`. `If-None-Match` (cocok lemah, `*` diterima) atau, bila tidak ada, `If-Modified-Since` yang sama persis dengan tanggal kami dijawab 304 tanpa body, dengan `ETag`, `Cache-Control`, dan `Vary`.
 - **Cache-Control.** `public, max-age=31536000, immutable` bila nama file punya bagian heksadesimal 8 karakter atau lebih di antara `.` atau `-` sebelum ekstensi (`app.3f9a1c2e.js`); selain itu `no-cache`.
-- **404.html.** Bila rilis punya `404.html` di akarnya (paling besar 256 KiB), ia menjadi jawaban 404 untuk semua path yang tidak ditemukan, dengan aturan kompresi yang sama, tanpa `ETag` dan dengan `no-cache`. Selain itu halaman bawaan proxy.
+- **404.html.** Bila rilis punya `404.html` di akarnya (paling besar 256 KiB; yang diukur file yang dikirim, jadi varian `.br`/`.gz` dihitung dengan ukurannya sendiri), ia menjadi jawaban 404 untuk semua path yang tidak ditemukan, dengan aturan kompresi yang sama, tanpa `ETag` dan dengan `no-cache`. Selain itu halaman bawaan proxy.
 
 ## ACME & sertifikat
 

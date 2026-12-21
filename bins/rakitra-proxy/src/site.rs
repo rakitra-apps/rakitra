@@ -285,8 +285,13 @@ fn is_compressed(name: &str) -> bool {
 /// more between `.` or `-`, before the extension (`app.3f9a1c2e.js`).
 fn is_hashed(name: &str) -> bool {
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    stem.split(['.', '-'])
-        .any(|part| part.len() >= 8 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    stem.split(['.', '-']).any(|part| {
+        part.len() >= 8
+                && part.bytes().all(|byte| byte.is_ascii_hexdigit())
+                // A date or an id is all digits, a word all letters: neither is a hash.
+                && part.bytes().any(|byte| byte.is_ascii_digit())
+                && part.bytes().any(|byte| byte.is_ascii_alphabetic())
+    })
 }
 
 /// A file found for a request.
@@ -1067,7 +1072,7 @@ mod tests {
             "chunk.ABCDEF012345.js",
             "vendor-3f9a1c2e.min.js",
             "a.b-0123456789abcdef.woff2",
-            "deadbeef",
+            "deadbe3f",
         ] {
             assert!(is_hashed(hashed), "{hashed}");
         }
@@ -1077,6 +1082,9 @@ mod tests {
             "app.3f9a1c2.js",
             "app.3f9a1c2g.js",
             "app-1234567.js",
+            "20241231.json",
+            "report-20240101.pdf",
+            "deadbeef.js",
             // The extension is not a part of the name.
             "app.3f9a1c2e",
             "",
