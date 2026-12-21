@@ -9,7 +9,10 @@
 //! environment and an app, adds a domain, and deploys a directory holding
 //! the test app (`rakitra-vm-app`) with `build = "binary"`. The scenario
 //! passes once a request for that domain to the proxy's listener returns
-//! the app's answer.
+//! the app's answer. A second app is then deployed as a static site, which
+//! the proxy serves from files: the page, a precompressed file, the site's
+//! own `404.html`, and nothing outside the site for a path that climbs out of
+//! it (roadmap step 5.5e).
 //!
 //! It needs systemd: on `OpenRC` images the native runtime does not exist
 //! yet (M9), so the caller skips it there.
@@ -38,6 +41,25 @@ pub const UNKNOWN: &str = "other.test";
 
 /// The app's name.
 pub const APP: &str = "web";
+
+/// The static site's app, and the domain it is reached at.
+pub const SITE_APP: &str = "docs";
+
+/// The domain of the static site.
+pub const SITE_DOMAIN: &str = "docs.test";
+
+/// The directory of the static site, deployed with `rakitra deploy --dir`.
+pub const SITE_DIR: &str = "/root/docs";
+
+/// The files of the static site: name, then content. `app.css.gz` is not
+/// gzip: the proxy sends the file as it is, so its content tells which
+/// file answered.
+pub const SITE_FILES: &[(&str, &str)] = &[
+    ("index.html", "<h1>docs index</h1>\n"),
+    ("app.css", "body { margin: 0 }\n"),
+    ("app.css.gz", "stand-in for the gzip file\n"),
+    ("404.html", "<h1>docs not found</h1>\n"),
+];
 
 /// Where the master key is kept, as `--key-dir`.
 pub const KEY_DIR: &str = "/etc/rakitra-test/keys";
@@ -201,6 +223,16 @@ pub enum DeployError {
         /// The socket looked for.
         socket: &'static str,
     },
+    /// A page of the static site was not served as expected.
+    #[error("{path} of the static site answered {found:?}, not {expected:?}")]
+    Page {
+        /// The path asked for.
+        path: String,
+        /// The answer expected.
+        expected: String,
+        /// The last answer, or why there was none.
+        found: String,
+    },
     /// A domain did not answer as expected in time.
     #[error("{host} through rakitra-proxy answered {found:?}, not {expected:?}")]
     Answer {
@@ -327,6 +359,98 @@ fn expect_status(vm: &mut Vm<'_>, host: &'static str, status: &str) -> Result<()
     })
 }
 
+/// What the proxy answers for `path` of `host`, sent as it is, with
+/// `Accept-Encoding` when `encoding` is given: status code, then body.
+fn visit_path(
+    vm: &mut Vm<'_>,
+    host: &str,
+    path: &str,
+    encoding: Option<&str>,
+) -> Result<String, DeployError> {
+    let app = installed("rakitra-vm-app");
+    let mut line = vec![app.as_str(), "get", PROXY_LISTEN, host, path];
+    line.extend(encoding);
+    Ok(vm.exec(&line, None)?.stdout_text())
+}
+
+/// Waits until `host` answers `path` with `expected` (status code, then
+/// body). The table reaches the proxy in the background, after the CLI
+/// returns.
+fn expect_page(
+    vm: &mut Vm<'_>,
+    path: &str,
+    encoding: Option<&str>,
+    expected: &str,
+) -> Result<(), DeployError> {
+    let mut found = String::new();
+    for _ in 0..vm.wait_attempts() {
+        found = visit_path(vm, SITE_DOMAIN, path, encoding)?;
+        if found == expected {
+            return Ok(());
+        }
+        vm.pause();
+    }
+    Err(DeployError::Page {
+        path: path.to_owned(),
+        expected: expected.to_owned(),
+        found,
+    })
+}
+
+/// Deploys the static site and checks what the proxy serves from it.
+fn static_site(vm: &mut Vm<'_>, local: &Path, cli: &str) -> Result<Vec<String>, DeployError> {
+    for line in [
+        &["app", "create", SITE_APP, "-p", "demo", "-e", "prod"][..],
+        &["domain", "add", SITE_APP, SITE_DOMAIN],
+    ] {
+        let mut full = vec![cli, "--no-input"];
+        full.extend_from_slice(line);
+        vm.check(&full)?;
+    }
+    vm.check(&["install", "-d", "-m", "0755", SITE_DIR])?;
+    for (name, content) in SITE_FILES {
+        let file = write(local.join(format!("site-{name}")), content)?;
+        vm.put(&file, &format!("{SITE_DIR}/{name}"), "0644")?;
+    }
+    vm.check(&[cli, "--no-input", "deploy", SITE_APP, "--dir", SITE_DIR])?;
+
+    let file = |name: &str| {
+        SITE_FILES
+            .iter()
+            .find(|(file, _)| *file == name)
+            .map_or("", |(_, content)| *content)
+    };
+    expect_page(vm, "/", None, &format!("200\n{}", file("index.html")))?;
+    let mut report = vec![format!("{SITE_DOMAIN}: the index page served from files")];
+    expect_page(vm, "/app.css", None, &format!("200\n{}", file("app.css")))?;
+    expect_page(
+        vm,
+        "/app.css",
+        Some("gzip"),
+        &format!("200\n{}", file("app.css.gz")),
+    )?;
+    report.push(format!(
+        "{SITE_DOMAIN}: app.css plain, and app.css.gz for a browser that takes gzip"
+    ));
+    expect_page(vm, "/missing", None, &format!("404\n{}", file("404.html")))?;
+    report.push(format!("{SITE_DOMAIN}: 404 with the site's own 404.html"));
+    // Paths that climb out of the site: the proxy answers a refusal or a
+    // 404, and never a file of the VM.
+    for path in ["/../../../etc/passwd", "/%2e%2e/%2e%2e/%2e%2e/etc/passwd"] {
+        let found = visit_path(vm, SITE_DOMAIN, path, None)?;
+        let status = found.split_once('\n').map(|(code, _)| code);
+        if !matches!(status, Some("400" | "404")) || found.contains("root:") {
+            return Err(DeployError::Page {
+                path: path.to_owned(),
+                expected: "400 or 404, and nothing of /etc/passwd".to_owned(),
+                found,
+            });
+        }
+    }
+    report.push(format!("{SITE_DOMAIN}: a path out of the site is refused"));
+    Ok(report)
+}
+
 /// Uploads the binaries and makes the users, the directories and the
 /// master key.
 fn install(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<(), DeployError> {
@@ -445,6 +569,7 @@ pub fn run(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<Vec<String>, Deplo
         found = visit(vm, DOMAIN)?;
         if found == expected {
             report.push(format!("{DOMAIN} through rakitra-proxy: 200 from the app"));
+            report.extend(static_site(vm, files.path(), &cli)?);
             return Ok(report);
         }
         vm.pause();
@@ -490,6 +615,14 @@ mod tests {
     const GET_UNKNOWN: &str =
         "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'get' '127.0.0.1:8080' 'other.test'";
 
+    const APP_BIN: &str =
+        "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'get' '127.0.0.1:8080' 'docs.test'";
+
+    fn site_get(path: &str, encoding: Option<&str>) -> String {
+        let encoding = encoding.map_or_else(String::new, |list| format!(" '{list}'"));
+        format!("{APP_BIN} '{path}'{encoding}")
+    }
+
     /// How the fake VM answers, by command line: each line's answers in
     /// turn, the last one repeating; any other line succeeds silently.
     struct Host {
@@ -522,6 +655,30 @@ mod tests {
             ],
         );
         host.set(GET_UNKNOWN, vec![ok("404\n404 Not Found\n")]);
+        host.set(
+            &site_get("/", None),
+            vec![ok("404\n"), ok(&format!("200\n{}", SITE_FILES[0].1))],
+        );
+        host.set(
+            &site_get("/app.css", None),
+            vec![ok(&format!("200\n{}", SITE_FILES[1].1))],
+        );
+        host.set(
+            &site_get("/app.css", Some("gzip")),
+            vec![ok(&format!("200\n{}", SITE_FILES[2].1))],
+        );
+        host.set(
+            &site_get("/missing", None),
+            vec![ok(&format!("404\n{}", SITE_FILES[3].1))],
+        );
+        host.set(
+            &site_get("/../../../etc/passwd", None),
+            vec![ok("400\nbad request\n")],
+        );
+        host.set(
+            &site_get("/%2e%2e/%2e%2e/%2e%2e/etc/passwd", None),
+            vec![ok("404\nnot found\n")],
+        );
         host
     }
 
@@ -619,6 +776,10 @@ mod tests {
                 "owner, project, environment, app web, domain web.test: created",
                 "before deploying: other.test 404, web.test 503",
                 "web.test through rakitra-proxy: 200 from the app",
+                "docs.test: the index page served from files",
+                "docs.test: app.css plain, and app.css.gz for a browser that takes gzip",
+                "docs.test: 404 with the site's own 404.html",
+                "docs.test: a path out of the site is refused",
             ]
         );
         let order = [
@@ -645,6 +806,12 @@ mod tests {
             "'dd' 'of=/root/web/rakitra.toml' 'bs=65536'",
             "'chmod' '0644' '/root/web/rakitra.toml'",
             "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deploy' 'web' '--dir' '/root/web'",
+            "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'app' 'create' 'docs' '-p' 'demo' '-e' 'prod'",
+            "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'domain' 'add' 'docs' 'docs.test'",
+            "'dd' 'of=/root/docs/index.html' 'bs=65536'",
+            "'dd' 'of=/root/docs/404.html' 'bs=65536'",
+            "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deploy' 'docs' '--dir' '/root/docs'",
+            "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'get' '127.0.0.1:8080' 'docs.test' '/'",
         ];
         let places: Vec<usize> = order
             .iter()
@@ -653,7 +820,8 @@ mod tests {
         assert!(places.is_sorted(), "{places:?}");
         // One visit before deploying, then three until the app answers.
         assert_eq!(run.lines.iter().filter(|line| *line == GET).count(), 4);
-        assert_eq!(run.pauses, 2);
+        // The site's first visit is early: the table has not arrived.
+        assert_eq!(run.pauses, 3);
         let password = run
             .stdins
             .iter()
@@ -670,6 +838,109 @@ mod tests {
                 .iter()
                 .any(|(line, text)| line == order[20] && text == RAKITRA_TOML)
         );
+    }
+
+    #[test]
+    fn the_static_site_has_a_page_a_precompressed_file_and_a_404_page() {
+        let names: Vec<&str> = SITE_FILES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, ["index.html", "app.css", "app.css.gz", "404.html"]);
+        let contents: Vec<&str> = SITE_FILES.iter().map(|(_, content)| *content).collect();
+        for (at, content) in contents.iter().enumerate() {
+            assert_eq!(
+                contents.iter().filter(|other| *other == content).count(),
+                1,
+                "{at}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_fails_when_the_site_serves_the_plain_file_to_a_gzip_browser() {
+        let mut host = healthy();
+        host.set(
+            &site_get("/app.css", Some("gzip")),
+            vec![ok(&format!("200\n{}", SITE_FILES[1].1))],
+        );
+        let run = scenario(host);
+        assert!(matches!(
+            run.result,
+            Err(DeployError::Page { ref path, ref expected, ref found })
+                if path == "/app.css"
+                    && *expected == format!("200\n{}", SITE_FILES[2].1)
+                    && *found == format!("200\n{}", SITE_FILES[1].1)
+        ));
+        let tries = run
+            .lines
+            .iter()
+            .filter(|line| **line == site_get("/app.css", Some("gzip")))
+            .count();
+        assert_eq!(tries, ATTEMPTS);
+    }
+
+    #[test]
+    fn run_fails_when_a_path_out_of_the_site_is_answered_with_a_file() {
+        for answer in ["200\nroot:x:0:0:\n", "404\nroot:x:0:0:\n", "", "200\n"] {
+            let mut host = healthy();
+            host.set(&site_get("/../../../etc/passwd", None), vec![ok(answer)]);
+            let run = scenario(host);
+            assert!(
+                matches!(
+                    run.result,
+                    Err(DeployError::Page { ref path, ref found, .. })
+                        if path == "/../../../etc/passwd" && found == answer
+                ),
+                "{answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_fails_when_the_second_climbing_path_is_served() {
+        let mut host = healthy();
+        host.set(
+            &site_get("/%2e%2e/%2e%2e/%2e%2e/etc/passwd", None),
+            vec![ok("200\nroot:x:0:0:\n")],
+        );
+        let run = scenario(host);
+        assert!(matches!(
+            run.result,
+            Err(DeployError::Page { ref path, .. }) if path == "/%2e%2e/%2e%2e/%2e%2e/etc/passwd"
+        ));
+    }
+
+    #[test]
+    fn run_fails_on_a_site_cli_step_that_fails() {
+        let line = "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deploy' 'docs' '--dir' '/root/docs'";
+        let mut host = healthy();
+        host.set(line, vec![failed(1, "error: not a site\n")]);
+        let run = scenario(host);
+        assert!(matches!(
+            run.result,
+            Err(DeployError::Vm(VmError::Remote { code: Some(1), .. }))
+        ));
+        assert_eq!(run.lines.last().unwrap(), line);
+    }
+
+    #[test]
+    fn run_fails_on_each_site_setup_step_that_fails() {
+        let cli = "'/usr/local/libexec/rakitra-test/rakitra' '--no-input'";
+        for line in [
+            format!("{cli} 'app' 'create' 'docs' '-p' 'demo' '-e' 'prod'"),
+            format!("{cli} 'domain' 'add' 'docs' 'docs.test'"),
+            "'install' '-d' '-m' '0755' '/root/docs'".to_owned(),
+        ] {
+            let mut host = healthy();
+            host.set(&line, vec![failed(1, "error: refused\n")]);
+            let run = scenario(host);
+            assert!(
+                matches!(
+                    run.result,
+                    Err(DeployError::Vm(VmError::Remote { code: Some(1), .. }))
+                ),
+                "{line}"
+            );
+            assert_eq!(run.lines.last().unwrap(), &line);
+        }
     }
 
     #[test]
@@ -814,8 +1085,8 @@ mod tests {
         let run = scenario(host);
         assert!(run.result.is_ok());
         assert_eq!(run.lines.iter().filter(|found| *found == line).count(), 3);
-        // Two for the socket, two for the app.
-        assert_eq!(run.pauses, 4);
+        // Two for the socket, two for the app, one for the site.
+        assert_eq!(run.pauses, 5);
         assert!(
             !run.lines
                 .iter()

@@ -880,6 +880,18 @@ mod tests {
                         } else {
                             "503\n"
                         })
+                    } else if line.contains("'get' '127.0.0.1:8080' 'docs.test'") {
+                        ok(if line.ends_with("'/'") {
+                            "200\n<h1>docs index</h1>\n"
+                        } else if line.ends_with("'/app.css'") {
+                            "200\nbody { margin: 0 }\n"
+                        } else if line.ends_with("'/app.css' 'gzip'") {
+                            "200\nstand-in for the gzip file\n"
+                        } else if line.ends_with("'/missing'") {
+                            "404\n<h1>docs not found</h1>\n"
+                        } else {
+                            "404\nnot found\n"
+                        })
                     } else {
                         deployed |= line.contains("'deploy' 'web'");
                         issued |= line.contains("'--acme-terms-agreed'");
@@ -950,7 +962,7 @@ mod tests {
         );
         assert!(
             out.ends_with(
-                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\n"
+                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: docs.test: the index page served from files\ndebian-12: docs.test: app.css plain, and app.css.gz for a browser that takes gzip\ndebian-12: docs.test: 404 with the site's own 404.html\ndebian-12: docs.test: a path out of the site is refused\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\n"
             ),
             "{out}"
         );
