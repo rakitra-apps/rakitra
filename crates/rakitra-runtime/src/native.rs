@@ -2,7 +2,8 @@
 
 use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
 use rakitra_ipc::helper::{
-    BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, UnitSpec, unit_name,
+    BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, SiteKeep, UnitSpec,
+    unit_name,
 };
 
 use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
@@ -120,6 +121,12 @@ impl RuntimeDriver for NativeDriver {
     async fn remove_site(&self, release: ReleaseId) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::RemoveSite { release })
+            .await
+    }
+
+    async fn prune_sites(&self, keep: SiteKeep) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::PruneSites { keep })
             .await
     }
 

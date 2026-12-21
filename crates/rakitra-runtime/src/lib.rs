@@ -17,7 +17,7 @@ use std::future::Future;
 
 use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
 use rakitra_ipc::IpcError;
-use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, LogEntry, UnitSpec};
+use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, LogEntry, SiteKeep, UnitSpec};
 
 mod client;
 mod native;
@@ -133,6 +133,10 @@ pub trait RuntimeDriver: Send + Sync {
         &self,
         release: ReleaseId,
     ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Removes every static release the helper holds that is not in
+    /// `keep`, and what a copy cut short left.
+    fn prune_sites(&self, keep: SiteKeep) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
     /// What an instance is doing.
     fn status(

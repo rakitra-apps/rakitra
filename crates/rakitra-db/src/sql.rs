@@ -662,6 +662,10 @@ pub(crate) const INSERT_SITE_RELEASE: &str =
 // The folder of a static release: no row when the release is a program.
 pub(crate) const SITE_RELEASE_DIR: &str = "SELECT dir FROM site_releases WHERE release_id = ?1";
 
+// Every static release the database knows.
+pub(crate) const SITE_RELEASE_IDS: &str =
+    "SELECT release_id FROM site_releases ORDER BY release_id";
+
 pub(crate) const SET_SITE: &str = "INSERT INTO sites (app_id, release_id, switched_at) \
      VALUES (?1, ?2, ?3) \
      ON CONFLICT (app_id) DO UPDATE SET release_id = ?2, switched_at = ?3";
