@@ -177,7 +177,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.5a** ✅ (#129): 📝 ADR 0020: salinan di `/srv/rakitra/sites`, request helper, tabel `sites`, upstream `site`, dan aturan penyajian.
   - **5.5b** ✅ (#130): 📦 upstream `site` di IPC dan route table, serta inti penyajian di proxy (`openat2`, path, index, MIME) dengan target fuzz path.
   - **5.5c** ✅ (#131): 📦 file `.br`/`.gz`, ETag/304, Cache-Control, dan `404.html` milik site.
-  - **5.5d**: 📦 request helper `publish_site` dan `remove_site`, migrasi `0018`, deploy static tanpa instance, rollback, retensi, dan `[static] dir`.
+  - **5.5d**: 📦 dipecah tiga:
+    - **5.5d-1**: request helper `publish_site` dan `remove_site` (salinan tahan symlink), kode kegagalan baru, dan seed fuzz.
+    - **5.5d-2**: migrasi `0018`, `[static] dir`, deteksi dan deploy static tanpa instance, dan route table dari `sites`.
+    - **5.5d-3**: rollback, retensi, pemulihan saat start, dan hapus app.
   - **5.5e**: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)).

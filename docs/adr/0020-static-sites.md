@@ -68,7 +68,9 @@ Allowlist helper bertambah dua request ([ADR 0010](0010-native-runtime-systemd.m
 - **Penyalinan tahan symlink.** Sumber dibuka dari direktori app dengan `openat` dan `O_NOFOLLOW` di setiap komponen. Hanya file biasa dan direktori yang disalin. Symlink, hard link berlebih, device, FIFO, atau socket di sumber menggagalkan publish dengan `site_invalid`, tidak dilewati diam-diam. Sumber dibaca sebagai root, tetapi dimiliki `rakitrad`, jadi bentuk ini yang mencegah `rakitrad` yang dibobol menaruh symlink ke `/etc/shadow` di sana.
 - **Batas**: 2 GiB dan 200.000 entri seperti salinan rilis ([ADR 0012](0012-builds-and-toolchains.md)), nama file paling panjang 255 byte, kedalaman paling banyak 32, dan nama tanpa karakter kontrol. Pelanggaran menggagalkan publish dengan `site_too_large` atau `site_invalid`.
 - Waktu modifikasi file ikut disalin (dipakai ETag dan `Last-Modified`). `dir` yang tidak ada atau bukan direktori menggagalkan publish.
-- `PROTOCOL_VERSION` naik, dan setiap request punya fuzz target untuk parsing pesannya ([ADR 0010](0010-native-runtime-systemd.md)).
+- `dir` adalah `null` bila folder publiknya akar sumber. Hasilnya `Done`, atau `Failed` dengan `site_invalid`, `site_too_large`, `not_rakitra` (folder `sites` bukan milik helper), atau `io`. Grup `rakitra-proxy` dibaca dari `/etc/group` pada setiap publish; tanpa grup itu publish gagal dengan `io`.
+- Nama file harus UTF-8, paling panjang 255 byte, tanpa karakter kontrol. File dengan hard link lain ditolak (`site_invalid`), begitu juga socket dan FIFO. FIFO dibuka dengan `O_NONBLOCK` supaya tidak ditunggu.
+- `PROTOCOL_VERSION` tetap 9: 5.5b sudah menaikkannya dan belum ada rilis di antaranya. Setiap request punya fuzz target untuk parsing pesannya ([ADR 0010](0010-native-runtime-systemd.md)).
 
 ### Data (migrasi `0018`)
 
