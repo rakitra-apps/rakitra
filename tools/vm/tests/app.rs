@@ -54,7 +54,7 @@ mod app {
         assert_eq!(output.status.code(), Some(1));
         assert_eq!(
             output.stdout,
-            b"error: usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST\n"
+            b"error: usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST [PATH [ENCODING]]\n"
         );
     }
 }

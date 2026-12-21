@@ -173,7 +173,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.4d-2** ✅ (#125): penjadwal di `rakitrad` (kandidat, batas order, backoff, simpan sertifikat, kabari proxy); batas binary `rakitrad` naik ke 12 MiB.
   - **5.4d-3** ✅ (#126, #127): objek `certificate` di API, tampilan `rakitra domain`, dan `rakitra domain renew`.
   - **5.4e** ✅: skenario `acme` di `just system`: Pebble diunduh di host dengan hash terpin dan dikirim ke VM (tanpa image siap pakai, lihat [amandemen ADR 0006](../adr/0006-system-test-vm.md#amandemen-2026-12-20)). HTTP-01 dan, lewat CA kedua yang port HTTP-01-nya tertutup, TLS-ALPN-01 diuji terhadap Pebble sungguhan. (#128)
-- [ ] **5.5** 🔒 📦 Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error. Rancangannya di [ADR 0020](../adr/0020-static-sites.md). Deploy static belum jalan sebelum langkah ini, jadi sisi `rakitrad` dan helper ikut.
+- [x] **5.5** 🔒 📦 Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error. Rancangannya di [ADR 0020](../adr/0020-static-sites.md). Deploy static belum jalan sebelum langkah ini, jadi sisi `rakitrad` dan helper ikut.
   - **5.5a** ✅ (#129): 📝 ADR 0020: salinan di `/srv/rakitra/sites`, request helper, tabel `sites`, upstream `site`, dan aturan penyajian.
   - **5.5b** ✅ (#130): 📦 upstream `site` di IPC dan route table, serta inti penyajian di proxy (`openat2`, path, index, MIME) dengan target fuzz path.
   - **5.5c** ✅ (#131): 📦 file `.br`/`.gz`, ETag/304, Cache-Control, dan `404.html` milik site.
@@ -182,7 +182,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - **5.5d-2a** ✅ (#133): `[static] dir` di `rakitra-build`, migrasi `0018` (`site_releases`, `sites`), dan `site_built`, `go_live_site` dan `served_domains` di `rakitra-db`.
     - ✅ **5.5d-2b** (#134): deploy static di `rakitrad` (`publish_site`, go live), dan route table dari `sites`.
     - ✅ **5.5d-3**: rollback dan retensi sudah termasuk 5.5d-2b; request helper `prune_sites` (protokol IPC 11) dan pemulihan saat start yang menghapus file site tanpa pemilik, termasuk milik app yang dihapus (baru pada start berikutnya).
-  - **5.5e**: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
+  - **5.5e** ✅: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)).
 
