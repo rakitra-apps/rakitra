@@ -193,10 +193,9 @@ impl Plan {
     /// Makes the copy durable, then gives it its name, so a crash never
     /// leaves a release that looks whole but is not.
     fn settle_down(&self, sites: &OwnedFd, part: &str, name: &str) -> Result<(), Failure> {
-        let failed = |what: &str, errno: Errno| Failure::io(what, &self.sites, &errno.into());
-        syncfs(sites).map_err(|errno| failed("syncing", errno))?;
+        syncfs(sites).map_err(os("syncing", &self.sites))?;
         rename(sites, &self.sites, part, name)?;
-        fsync(sites).map_err(|errno| failed("syncing", errno))
+        fsync(sites).map_err(os("syncing", &self.sites))
     }
 
     fn copy_into(
@@ -240,6 +239,16 @@ fn proxy_gid(group: &Path) -> Result<u32, Failure> {
         })
 }
 
+/// The mapping of an error of the helper's own places: always `io`.
+fn os<'a>(what: &'a str, path: &'a Path) -> impl FnOnce(Errno) -> Failure + 'a {
+    move |errno| Failure::io(what, path, &errno.into())
+}
+
+/// The mapping of an error on the source: see [`source_error`].
+fn src<'a>(what: &'a str, path: &'a Path) -> impl FnOnce(Errno) -> Failure + 'a {
+    move |errno| source_error(what, path, errno)
+}
+
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -249,22 +258,19 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
 /// symlink. A folder that is missing or is a symlink is the host's fault,
 /// not the site's, so every failure here is an `io` one.
 fn open_own(path: &Path) -> Result<OwnedFd, Failure> {
-    rustix::fs::open(path, DIR_FLAGS, Mode::empty())
-        .map_err(|errno| Failure::io("opening", path, &errno.into()))
+    rustix::fs::open(path, DIR_FLAGS, Mode::empty()).map_err(os("opening", path))
 }
 
 /// Opens the folder `name` inside `dir`, one of the helper's own, in the
 /// way of [`open_own`].
 fn open_own_below(dir: &OwnedFd, name: &str) -> Result<OwnedFd, Failure> {
-    openat(dir, name, DIR_FLAGS, Mode::empty())
-        .map_err(|errno| Failure::io("opening", Path::new(name), &errno.into()))
+    openat(dir, name, DIR_FLAGS, Mode::empty()).map_err(os("opening", Path::new(name)))
 }
 
 /// Opens the folder `name` inside `dir`, a part of the source, without
 /// following a symlink.
 fn open_below(dir: &OwnedFd, name: &str) -> Result<OwnedFd, Failure> {
-    openat(dir, name, DIR_FLAGS, Mode::empty())
-        .map_err(|errno| source_error("opening", Path::new(name), errno))
+    openat(dir, name, DIR_FLAGS, Mode::empty()).map_err(src("opening", Path::new(name)))
 }
 
 /// A failed open of a source: a name that is missing, is not a directory or
@@ -287,7 +293,7 @@ fn open_sites(path: &Path, owner: Owner) -> Result<OwnedFd, Failure> {
         Err(error) => return Err(Failure::io("making", path, &error)),
     }
     let dir = open_own(path)?;
-    let metadata = fstat(&dir).map_err(|errno| Failure::io("reading", path, &errno.into()))?;
+    let metadata = fstat(&dir).map_err(os("reading", path))?;
     if metadata.st_uid != owner.uid.as_raw() {
         return Err(Failure::new(
             HelperFailure::NotRakitra,
@@ -305,25 +311,22 @@ fn settle(
     owner: Owner,
     times: Option<Timestamps>,
 ) -> Result<(), Failure> {
-    let stat = fstat(fd).map_err(|errno| Failure::io("reading", path, &errno.into()))?;
+    let stat = fstat(fd).map_err(os("reading", path))?;
     let mode = if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
         DIR_MODE
     } else {
         FILE_MODE
     };
-    fchown(fd, Some(owner.uid), Some(owner.gid))
-        .map_err(|errno| Failure::io("giving", path, &errno.into()))?;
-    fchmod(fd, Mode::from_raw_mode(mode))
-        .map_err(|errno| Failure::io("closing", path, &errno.into()))?;
+    fchown(fd, Some(owner.uid), Some(owner.gid)).map_err(os("giving", path))?;
+    fchmod(fd, Mode::from_raw_mode(mode)).map_err(os("closing", path))?;
     if let Some(times) = times {
-        futimens(fd, &times).map_err(|errno| Failure::io("dating", path, &errno.into()))?;
+        futimens(fd, &times).map_err(os("dating", path))?;
     }
     Ok(())
 }
 
 fn make_dir(dir: &OwnedFd, name: &str, path: &Path) -> Result<(), Failure> {
-    mkdirat(dir, name, Mode::from_raw_mode(DIR_MODE))
-        .map_err(|errno| Failure::io("making", path, &errno.into()))
+    mkdirat(dir, name, Mode::from_raw_mode(DIR_MODE)).map_err(os("making", path))
 }
 
 /// Whether `name` is in `dir`, which it is when it is anything, even a
@@ -337,8 +340,7 @@ fn exists_in(dir: &OwnedFd, name: &str) -> Result<bool, Failure> {
 }
 
 fn rename(dir: &OwnedFd, sites: &Path, from: &str, to: &str) -> Result<(), Failure> {
-    renameat(dir, from, dir, to)
-        .map_err(|errno| Failure::io("renaming", &sites.join(to), &errno.into()))
+    renameat(dir, from, dir, to).map_err(os("renaming", &sites.join(to)))
 }
 
 /// Removes `name` from `dir` with everything in it, never following a
@@ -373,9 +375,9 @@ fn copy_dir(
     depth: u32,
     used: &mut Used,
 ) -> Result<(), Failure> {
-    let reader = Dir::read_from(from).map_err(|errno| source_error("listing", path, errno))?;
+    let reader = Dir::read_from(from).map_err(src("listing", path))?;
     for entry in reader {
-        let entry = entry.map_err(|errno| source_error("listing", path, errno))?;
+        let entry = entry.map_err(src("listing", path))?;
         let raw = entry.file_name().to_bytes();
         if raw == b"." || raw == b".." {
             continue;
@@ -430,9 +432,8 @@ fn copy_entry(
     // O_NONBLOCK so that a FIFO is judged, not waited on; O_NOFOLLOW so that
     // a symlink is refused, whatever it was a moment ago.
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let opened = openat(from, name, flags, Mode::empty())
-        .map_err(|errno| source_error("opening", &here, errno))?;
-    let stat = fstat(&opened).map_err(|errno| Failure::io("reading", &here, &errno.into()))?;
+    let opened = openat(from, name, flags, Mode::empty()).map_err(src("opening", &here))?;
+    let stat = fstat(&opened).map_err(os("reading", &here))?;
     let times = Timestamps {
         last_access: stat_time(&stat),
         last_modification: stat_time(&stat),
@@ -480,8 +481,8 @@ fn copy_file(
     used: &mut Used,
 ) -> Result<(), Failure> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let made = openat(to, name, flags, Mode::from_raw_mode(FILE_MODE))
-        .map_err(|errno| Failure::io("making", path, &errno.into()))?;
+    let made =
+        openat(to, name, flags, Mode::from_raw_mode(FILE_MODE)).map_err(os("making", path))?;
     let mut made = File::from(made);
     let room = MAX_BYTES.saturating_sub(used.bytes);
     // One byte past the room says that there was more.
