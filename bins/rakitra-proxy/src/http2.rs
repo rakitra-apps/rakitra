@@ -33,7 +33,7 @@ use tokio::time::{Instant, sleep_until};
 use tracing::debug;
 
 use crate::conn::{Clock, Limits, MAX_HEAD, Working};
-use crate::forward::{Forwarder, Reply, Visitor};
+use crate::forward::{Broken, Forwarder, Reply, Visitor};
 use crate::pace::{Allowance, MIN_DOWNLOAD};
 use crate::screen;
 
@@ -449,12 +449,12 @@ struct Answer {
 
 impl Body for Answer {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = Broken;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, Broken>>> {
         // First, so nothing more is read from the app meanwhile.
         ready!(self.stream.poll_room(cx));
         while self.rest.is_empty() {

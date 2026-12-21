@@ -13,6 +13,7 @@ use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::http::uri::PathAndQuery;
 use hyper::{Method, Request, Response, StatusCode, Uri, Version};
+use rakitra_core::ReleaseId;
 use rakitra_core::{DomainHost, Hostname};
 use rakitra_ipc::proxy::{Route, Upstream};
 use rustls::pki_types::UnixTime;
@@ -27,6 +28,7 @@ use crate::conn::{Limits, Working};
 use crate::http2::Held;
 use crate::route::{Found, request_host, request_port};
 use crate::screen;
+use crate::site::{FileBody, Refused, Sites};
 use crate::table::Routes;
 use crate::upstream::{Cut, Failure, Lease, Pool};
 use crate::websocket;
@@ -89,6 +91,15 @@ impl From<StatusCode> for Turned {
     }
 }
 
+/// What a request is answered with, before the proxy's own headers.
+enum Forwarded {
+    /// What an app answered, and the lease on its connection.
+    App(Response<Incoming>, Lease),
+    /// A file of a static site: the release, what the target holds after the
+    /// route's prefix, the method, and the target itself.
+    Site(ReleaseId, String, Method, String),
+}
+
 /// Who sends the requests on one connection.
 #[derive(Debug, Clone)]
 pub(crate) struct Visitor {
@@ -136,6 +147,10 @@ pub(crate) struct Forwarder {
     body_max: u64,
     /// The bytes of answers over HTTP/2 that wait for their visitors.
     held: Arc<Held>,
+    /// The static sites. Without them a route to one is a 503.
+    sites: Option<Sites>,
+    /// Warns that a site cannot be read.
+    sites_unavailable: Sparingly,
 }
 
 impl Forwarder {
@@ -155,7 +170,15 @@ impl Forwarder {
             tunnels_max: limits.tunnels,
             body_max: limits.body,
             held: Arc::new(Held::new(limits.held)),
+            sites: None,
+            sites_unavailable: Sparingly::default(),
         }
+    }
+
+    /// Serves the static sites of `sites`.
+    pub(crate) fn with_sites(mut self, sites: Sites) -> Self {
+        self.sites = Some(sites);
+        self
     }
 
     /// The upstream connections kept for reuse.
@@ -284,7 +307,14 @@ impl Forwarder {
             .forward(request, &host, visitor, upgrade.is_some(), &working)
             .await
         {
-            Ok((mut response, lease)) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
+            Ok(Forwarded::Site(release, rest, method, target)) => {
+                let mut response = self.site(release, &rest, &method, &target, working).await;
+                self.stay_on_https(&mut response, &host, visitor);
+                response
+            }
+            Ok(Forwarded::App(mut response, lease))
+                if response.status() == StatusCode::SWITCHING_PROTOCOLS =>
+            {
                 let Some((visitor, place)) =
                     upgrade.filter(|_| websocket::accepted(response.headers()))
                 else {
@@ -298,7 +328,7 @@ impl Forwarder {
                 working.tunnel(websocket::tunnel(visitor, app, lease, place));
                 Response::from_parts(parts, Reply::empty(working))
             }
-            Ok((response, lease)) => {
+            Ok(Forwarded::App(response, lease)) => {
                 let (parts, body) = response.into_parts();
                 let mut response =
                     Response::from_parts(parts, Reply::upstream(body, lease, working));
@@ -355,6 +385,69 @@ impl Forwarder {
         Some(response)
     }
 
+    /// The answer for a file of a static site (ADR 0020): GET and HEAD
+    /// only, a file or a page of the proxy.
+    async fn site(
+        &self,
+        release: ReleaseId,
+        rest: &str,
+        method: &Method,
+        target: &str,
+        working: Working,
+    ) -> Response<Reply> {
+        let head = match *method {
+            Method::GET => false,
+            Method::HEAD => true,
+            _ => {
+                let mut response = page(StatusCode::METHOD_NOT_ALLOWED, working);
+                response
+                    .headers_mut()
+                    .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
+                return response;
+            }
+        };
+        let Some(sites) = &self.sites else {
+            return page(StatusCode::SERVICE_UNAVAILABLE, working);
+        };
+        match sites.serve(release, head, rest).await {
+            Ok(served) => {
+                let mut response = Response::new(Reply::file(served.body, working));
+                let headers = response.headers_mut();
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static(served.content_type),
+                );
+                headers.insert(header::CONTENT_LENGTH, HeaderValue::from(served.length));
+                headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
+                // Nothing says how long a file stays as it is (5.5c does).
+                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                response
+            }
+            Err(Refused::NotFound) => page(StatusCode::NOT_FOUND, working),
+            Err(Refused::Unavailable) => {
+                if self.sites_unavailable.may() {
+                    warn!(%release, "a static site cannot be read; it is answered with 503");
+                }
+                page(StatusCode::SERVICE_UNAVAILABLE, working)
+            }
+            Err(Refused::Slash) => {
+                let path = target.split_once('?').map_or(target, |(path, _)| path);
+                let query = target.get(path.len()..).unwrap_or_default();
+                // A target hyper accepted is a valid header value; one that
+                // is not has nowhere to send the visitor.
+                let Ok(location) = HeaderValue::try_from(format!("{path}/{query}")) else {
+                    return page(StatusCode::NOT_FOUND, working);
+                };
+                let mut response = page(StatusCode::PERMANENT_REDIRECT, working);
+                response.headers_mut().insert(header::LOCATION, location);
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                response
+            }
+        }
+    }
+
     /// Warns that the WebSocket limit is reached, at most once a minute,
     /// so a flood of upgrades does not become a flood of log lines.
     fn warn_full(&self) {
@@ -375,7 +468,7 @@ impl Forwarder {
         visitor: &Visitor,
         websocket: bool,
         working: &Working,
-    ) -> Result<(Response<Incoming>, Lease), Turned> {
+    ) -> Result<Forwarded, Turned> {
         let hostname = host.to_str().ok().and_then(request_host);
         if !visitor.may_ask_for(hostname.as_ref()) {
             return Err(StatusCode::MISDIRECTED_REQUEST.into());
@@ -400,11 +493,23 @@ impl Forwarder {
                 HeaderValue::try_from(location).map_or(StatusCode::BAD_REQUEST.into(), Turned::To)
             );
         }
-        let Upstream::Loopback(port) = found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        let port = match found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)? {
+            Upstream::Loopback(port) => port,
+            Upstream::Site(release) => {
+                let rest = found.route.path_prefix.rest_of(target).unwrap_or_default();
+                return Ok(Forwarded::Site(
+                    release,
+                    rest.to_owned(),
+                    request.method().clone(),
+                    target.to_owned(),
+                ));
+            }
+        };
         let outgoing = outgoing(request, found.route, host, visitor, websocket)?;
         self.pool
             .send(port.get(), outgoing, working)
             .await
+            .map(|(response, lease)| Forwarded::App(response, lease))
             .map_err(|failure| {
                 let port = port.get();
                 let status = match failure {
@@ -659,7 +764,29 @@ pub(crate) struct Reply {
 enum Inner {
     Page(Full<Bytes>),
     Upstream(Incoming, Lease),
+    /// A file; `None` for HEAD, which has its length and no body.
+    File(Option<FileBody>),
 }
+
+/// Why a body ends before it should.
+#[derive(Debug)]
+pub(crate) enum Broken {
+    /// The app's answer came apart.
+    Upstream(hyper::Error),
+    /// A file could not be read to its end.
+    File(std::io::Error),
+}
+
+impl std::fmt::Display for Broken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Upstream(error) => write!(f, "the app's answer broke off: {error}"),
+            Self::File(error) => write!(f, "a file could not be read to its end: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Broken {}
 
 impl Reply {
     fn page(text: &'static str, working: Working) -> Self {
@@ -685,6 +812,14 @@ impl Reply {
         }
     }
 
+    /// A file's answer: its body, or none for HEAD.
+    fn file(body: Option<FileBody>, working: Working) -> Self {
+        Self {
+            inner: Inner::File(body),
+            working,
+        }
+    }
+
     fn upstream(body: Incoming, mut lease: Lease, working: Working) -> Self {
         // An empty body (HEAD, 204, 304) is never polled.
         if body.is_end_stream() {
@@ -699,12 +834,12 @@ impl Reply {
 
 impl Body for Reply {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = Broken;
 
     fn poll_frame(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+    ) -> Poll<Option<Result<Frame<Bytes>, Broken>>> {
         let this = self.get_mut();
         match &mut this.inner {
             Inner::Page(page) => Pin::new(page)
@@ -722,7 +857,17 @@ impl Body for Reply {
                 } else {
                     this.working.answered();
                 }
-                frame
+                frame.map(|frame| frame.map(|result| result.map_err(Broken::Upstream)))
+            }
+            Inner::File(body) => {
+                let Some(file) = body else {
+                    return Poll::Ready(None);
+                };
+                // A disk read is quick and has no peer to wait for: the
+                // connection is not idle meanwhile.
+                this.working.answered();
+                file.poll_chunk(cx)
+                    .map(|piece| piece.map(|piece| piece.map(Frame::data).map_err(Broken::File)))
             }
         }
     }
@@ -731,6 +876,7 @@ impl Body for Reply {
         match &self.inner {
             Inner::Page(page) => page.is_end_stream(),
             Inner::Upstream(body, _) => body.is_end_stream(),
+            Inner::File(body) => body.as_ref().is_none_or(|file| file.remaining() == 0),
         }
     }
 
@@ -738,6 +884,11 @@ impl Body for Reply {
         match &self.inner {
             Inner::Page(page) => page.size_hint(),
             Inner::Upstream(body, _) => body.size_hint(),
+            Inner::File(body) => {
+                let mut hint = SizeHint::new();
+                hint.set_exact(body.as_ref().map_or(0, FileBody::remaining));
+                hint
+            }
         }
     }
 }
@@ -973,7 +1124,7 @@ pub(crate) mod tests {
         pub(crate) async fn ask(&self, raw: &[u8]) -> Answer {
             let mut stream = BufReader::new(TcpStream::connect(self.address).await.unwrap());
             stream.get_mut().write_all(raw).await.unwrap();
-            read_answer(&mut stream).await
+            soon(read_answer(&mut stream)).await
         }
 
         pub(crate) async fn get(&self, host: &str, target: &str) -> Answer {
@@ -994,9 +1145,19 @@ pub(crate) mod tests {
         limits: Limits,
         open: impl FnOnce(TcpListener) -> conn::Listener,
     ) -> Proxy {
+        let forwarder = Forwarder::new(Arc::new(Routes::new(table)), https, limits);
+        proxy_for(forwarder, limits, open).await
+    }
+
+    /// Like [`proxy_on`], for a forwarder made by the test.
+    async fn proxy_for(
+        forwarder: Forwarder,
+        limits: Limits,
+        open: impl FnOnce(TcpListener) -> conn::Listener,
+    ) -> Proxy {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let forwarder = Arc::new(Forwarder::new(Arc::new(Routes::new(table)), https, limits));
+        let forwarder = Arc::new(forwarder);
         let (stop, stopped) = oneshot::channel::<()>();
         let served = tokio::spawn(conn::serve(
             vec![open(listener)],
@@ -1359,6 +1520,193 @@ pub(crate) mod tests {
             assert_eq!(answer.body, "400 Bad Request\n");
         }
         assert_eq!(app.connections(), 0);
+        proxy.stop().await;
+    }
+
+    const RELEASE: &str = "0193a0b8-7c00-7000-8000-0000000000aa";
+
+    /// A proxy that serves the release in a sites directory on `/`, and
+    /// another on `/docs`, from files it makes.
+    async fn sites_proxy(with_sites: bool) -> (tempfile::TempDir, Proxy) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join(RELEASE);
+        std::fs::create_dir_all(base.join("guide")).unwrap();
+        std::fs::write(base.join("index.html"), "<h1>home</h1>").unwrap();
+        std::fs::write(base.join("guide/index.html"), "guide").unwrap();
+        std::fs::write(base.join("app.css"), "body{}").unwrap();
+        std::fs::write(base.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(dir.path().join("outside.txt"), "outside").unwrap();
+        let routes = |host: &str, prefix: &str| {
+            format!(
+                r#"{{"app_id":"01890a5d-ac96-774b-bcce-b302099a0001","host":"{host}","path_prefix":"{prefix}","strip_prefix":true,"upstreams":[{{"site":"{RELEASE}"}}]}}"#
+            )
+        };
+        let table: RouteTable = serde_json::from_str(&format!(
+            r#"{{"revision":1,"routes":[{},{}]}}"#,
+            routes("example.com", "/docs"),
+            routes("site.example", "/")
+        ))
+        .unwrap();
+        let mut forwarder =
+            Forwarder::new(Arc::new(Routes::new(Some(table))), None, Limits::STANDARD);
+        if with_sites {
+            forwarder = forwarder.with_sites(Sites::new(dir.path()));
+        }
+        let proxy = proxy_for(forwarder, Limits::STANDARD, conn::Listener::plain).await;
+        (dir, proxy)
+    }
+
+    #[tokio::test]
+    async fn a_site_answers_with_its_files() {
+        let (_dir, proxy) = sites_proxy(true).await;
+
+        let answer = proxy.get("site.example", "/").await;
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (200, "<h1>home</h1>")
+        );
+        assert_eq!(
+            values(&answer.head, "content-type"),
+            ["text/html; charset=utf-8"]
+        );
+        assert_eq!(values(&answer.head, "content-length"), ["13"]);
+        assert_eq!(values(&answer.head, "accept-ranges"), ["none"]);
+        assert_eq!(values(&answer.head, "cache-control"), ["no-cache"]);
+        // The headers the proxy gives every answer.
+        assert_eq!(values(&answer.head, "x-content-type-options"), ["nosniff"]);
+
+        let answer = proxy.get("site.example", "/app.css?v=3").await;
+        assert_eq!((answer.status, answer.body.as_str()), (200, "body{}"));
+        assert_eq!(
+            values(&answer.head, "content-type"),
+            ["text/css; charset=utf-8"]
+        );
+
+        let answer = proxy.get("example.com", "/docs/guide/").await;
+        assert_eq!((answer.status, answer.body.as_str()), (200, "guide"));
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_head_request_has_the_length_and_no_body() {
+        let (_dir, proxy) = sites_proxy(true).await;
+        let mut stream = BufReader::new(TcpStream::connect(proxy.address).await.unwrap());
+        stream
+            .get_mut()
+            .write_all(b"HEAD /app.css HTTP/1.1\r\nHost: site.example\r\n\r\n")
+            .await
+            .unwrap();
+        let head = soon(read_head(&mut stream)).await.unwrap();
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert_eq!(values(&head, "content-length"), ["6"]);
+        // The connection is still good for the next request.
+        stream
+            .get_mut()
+            .write_all(b"GET / HTTP/1.1\r\nHost: site.example\r\n\r\n")
+            .await
+            .unwrap();
+        assert_eq!(read_answer(&mut stream).await.body, "<h1>home</h1>");
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_site_does_not_give_what_is_not_a_file_of_it() {
+        let (_dir, proxy) = sites_proxy(true).await;
+        for target in [
+            "/missing",
+            "/.env",
+            "/guide/.env",
+            "/%2e%2e/outside.txt",
+            "/../outside.txt",
+            "/a/../app.css",
+            "/%00",
+            "//app.css",
+            "/app.css/",
+            "/index.html/x",
+        ] {
+            let answer = proxy
+                .ask(format!("GET {target} HTTP/1.1\r\nHost: site.example\r\n\r\n").as_bytes())
+                .await;
+            assert_eq!(answer.status, 404, "{target}");
+            assert_eq!(answer.body, "404 Not Found\n", "{target}");
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_directory_without_a_slash_is_sent_to_the_slash() {
+        let (_dir, proxy) = sites_proxy(true).await;
+        for (host, target, to) in [
+            ("site.example", "/guide", "/guide/"),
+            ("site.example", "/guide?x=1", "/guide/?x=1"),
+            ("example.com", "/docs", "/docs/"),
+            ("example.com", "/docs?x=1", "/docs/?x=1"),
+            ("example.com", "/docs/guide", "/docs/guide/"),
+        ] {
+            let answer = proxy.get(host, target).await;
+            assert_eq!(answer.status, 308, "{target}");
+            assert_eq!(values(&answer.head, "location"), [to], "{target}");
+            assert_eq!(values(&answer.head, "cache-control"), ["no-cache"]);
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_directory_whose_address_is_no_header_value_is_not_found() {
+        let (dir, _proxy) = sites_proxy(true).await;
+        let forwarder = Forwarder::new(Arc::new(Routes::new(None)), None, Limits::STANDARD)
+            .with_sites(Sites::new(dir.path()));
+        let release = RELEASE.parse().unwrap();
+
+        let response = forwarder
+            .site(
+                release,
+                "/guide",
+                &Method::GET,
+                "/guide\u{7f}",
+                Working::alone(),
+            )
+            .await;
+
+        assert_eq!(response.status(), 404);
+    }
+
+    #[test]
+    fn a_broken_body_says_what_broke() {
+        let file = Broken::File(std::io::ErrorKind::UnexpectedEof.into());
+        assert!(file.to_string().starts_with("a file could not be read"));
+    }
+
+    #[tokio::test]
+    async fn a_site_takes_get_and_head_only() {
+        let (_dir, proxy) = sites_proxy(true).await;
+        for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
+            let answer = proxy
+                .ask(
+                    format!(
+                        "{method} / HTTP/1.1\r\nHost: site.example\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            assert_eq!(answer.status, 405, "{method}");
+            assert_eq!(values(&answer.head, "allow"), ["GET, HEAD"], "{method}");
+        }
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_site_without_a_sites_directory_is_unavailable() {
+        let (_dir, proxy) = sites_proxy(false).await;
+        assert_eq!(proxy.get("site.example", "/").await.status, 503);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_site_whose_files_are_gone_is_unavailable() {
+        let (dir, proxy) = sites_proxy(true).await;
+        std::fs::remove_dir_all(dir.path().join(RELEASE)).unwrap();
+        assert_eq!(proxy.get("site.example", "/").await.status, 503);
         proxy.stop().await;
     }
 
