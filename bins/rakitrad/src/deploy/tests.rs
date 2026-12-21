@@ -2302,14 +2302,19 @@ async fn the_old_instance_stays_until_the_proxy_takes_the_new_table() {
 async fn a_replaced_instance_is_drained_before_it_is_removed() {
     let mut f = fixture().await;
     let release = f.live_release(f.app.id).await;
-    f.rollback(release.id).await;
+    let deployment = f.rollback(release.id).await;
     f.listen();
-    f.deployer.drain = Duration::from_millis(200);
-    let started = tokio::time::Instant::now();
+    f.deployer.drain = Duration::from_secs(3600);
 
-    f.deployer.drain().await;
+    // The drain outlasts the wait, so the engine is still in it.
+    let ended = tokio::time::timeout(Duration::from_secs(2), f.deployer.drain()).await;
 
-    assert!(started.elapsed() >= f.deployer.accept + f.deployer.drain);
+    assert!(ended.is_err());
+    assert_eq!(removals(&f.driver().calls()), Vec::<&String>::new());
+    assert_eq!(
+        f.stored(&deployment).await.state,
+        DeploymentState::Switching
+    );
 }
 
 #[tokio::test]

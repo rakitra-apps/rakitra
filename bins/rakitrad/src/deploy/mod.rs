@@ -59,7 +59,7 @@ const POLL: Duration = Duration::from_millis(500);
 /// the engine is woken sooner.
 const CLEANUP_RETRY: Duration = Duration::from_secs(60);
 
-/// How often recording a failure is tried before the app's queue is left
+/// How often recording a deployment's outcome is tried before the app's queue is left
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
 
@@ -1133,7 +1133,7 @@ impl Deployer {
         }
     }
 
-    /// Records a failure of the deployment `id` with `record`, trying
+    /// Records the outcome of the deployment `id` with `record`, trying
     /// again with a doubling pause, `RECORD_TRIES` times in all, unless
     /// the database says it cannot fail now.
     async fn with_tries<T, F, Fut>(&self, id: DeploymentId, mut record: F) -> Tried<T>
@@ -1150,7 +1150,7 @@ impl Deployer {
                     return Tried::Refused(error);
                 }
                 Err(error) => {
-                    warn!(%error, deployment = %id, "recording the failure failed");
+                    warn!(%error, deployment = %id, "recording the deployment's outcome failed");
                     if attempt < RECORD_TRIES {
                         tokio::time::sleep(pause).await;
                         pause = pause.saturating_mul(2);
