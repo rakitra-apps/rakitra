@@ -1958,7 +1958,7 @@ async fn a_static_dir_is_published_by_its_name() {
 }
 
 #[tokio::test]
-async fn a_static_folder_without_an_index_fails_before_the_helper() {
+async fn a_static_folder_without_an_index_is_refused_at_detection() {
     let f = fixture().await;
     let deployment = f.upload().await;
     f.source(

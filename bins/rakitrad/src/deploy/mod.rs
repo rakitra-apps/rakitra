@@ -708,22 +708,6 @@ impl Deployer {
         deployment: DeploymentId,
         dir: Option<ReleasePath>,
     ) -> Result<Built, Failure> {
-        let name = app.name.clone();
-        let folder = dir.clone();
-        let has_index = on_disk(&self.layout, move |layout| {
-            Ok(rakitra_build::has_index(
-                &layout.source(&name, deployment),
-                folder.as_ref(),
-            )?)
-        })
-        .await
-        .map_err(|e| build_failed("reading the source", &format!("{e:#}")))?;
-        if !has_index {
-            return Err(build_failed(
-                "checking the static site",
-                &"the folder to serve has no regular index.html",
-            ));
-        }
         let release = ReleaseId::generate();
         info!(app = %app.name, %deployment, %release, "publishing a static site");
         let published = self

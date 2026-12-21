@@ -41,9 +41,7 @@ fn fixed<T: std::str::FromStr>(text: &str) -> T {
 
 pub use archive::{ArchiveError, Extract, Extracted, Symlinks, extract_tar_gz};
 pub use copy::{Copied, CopyError, CopyLimits, copy_release};
-pub use detect::{
-    DetectError, GO_OUTPUT, Plan, Program, ProjectKind, Start, Step, detect, has_index,
-};
+pub use detect::{DetectError, GO_OUTPUT, Plan, Program, ProjectKind, Start, Step, detect};
 pub use fetch::{CURL, Curl, FetchError};
 pub use store::{TOOLCHAINS_DIR, ToolchainError, Toolchains};
 pub use toolchain::{Arch, Artifact, Toolchain, ToolchainKind, Version};
