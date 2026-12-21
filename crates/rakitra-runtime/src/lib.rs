@@ -15,7 +15,7 @@
 
 use std::future::Future;
 
-use rakitra_core::{AppName, AppPort, LogCursor, LogLines};
+use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
 use rakitra_ipc::IpcError;
 use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, LogEntry, UnitSpec};
 
@@ -114,6 +114,25 @@ pub trait RuntimeDriver: Send + Sync {
     /// the app's user (ADR 0011, amendment 3.5b). Waits for the whole
     /// fetch: up to 10 minutes.
     fn fetch_git(&self, spec: &FetchSpec) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Copies the public folder of a deployment's source into the files the
+    /// proxy serves as a static release (ADR 0020). A release already
+    /// published counts as done. Waits for the whole copy: up to 10
+    /// minutes.
+    fn publish_site(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        release: ReleaseId,
+        dir: Option<&ReleasePath>,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
+
+    /// Removes the files of a static release. One that is not there counts
+    /// as done.
+    fn remove_site(
+        &self,
+        release: ReleaseId,
+    ) -> impl Future<Output = Result<(), RuntimeError>> + Send;
 
     /// What an instance is doing.
     fn status(
