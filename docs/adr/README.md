@@ -45,3 +45,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0019](0019-acme.md) | ACME: klien di `rakitrad`, tantangan lewat proxy, dan jadwal perpanjangan | Diterima |
 | [0020](0020-static-sites.md) | Static site: dilayani proxy dari salinan read-only | Diterima |
 | [0021](0021-zero-downtime-deploy.md) | Zero-downtime deploy: health check, perpindahan upstream, dan drain | Diterima |
+| [0022](0022-panel-mode.md) | Mode panel: public dan private | Diterima |

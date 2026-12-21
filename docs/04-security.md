@@ -211,6 +211,8 @@ Juga tersedia di TUI dan Web UI (Settings → Akses Panel).
 - **Konfirmasi dengan auto-revert**: setelah pindah mode, pengguna harus membuka panel lewat jalur baru dalam 5 menit. Kalau tidak ada konfirmasi, mode otomatis kembali ke sebelumnya (mirip konfirmasi ganti resolusi layar).
 - **Jalur darurat**: `sudo rakitra panel mode public` di server (lewat konsol VPS) selalu bisa dijalankan, karena memakai socket lokal tanpa melewati jaringan.
 
+Rinciannya di [ADR 0022](adr/0022-panel-mode.md). Di mode private, webhook dari internet tidak sampai, karena seluruh domain panel tidak menjawab.
+
 **Ketersediaan per fase**: di MVP, mode private memakai SSH tunnel. Akses lewat WireGuard (`rakitra-vpn`) ditambahkan di Fase 3.
 
 ## Pelaporan kerentanan
