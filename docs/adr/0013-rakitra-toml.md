@@ -84,3 +84,16 @@ package = "cmd/api"                   # package main; default: deteksi seperti A
 - **Key lain dari sketsa** (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) ditambahkan lewat amandemen ADR ini di milestone fiturnya.
 - **Perintah build bebas** butuh ADR baru.
 - **Dokumen**: 06-interfaces (skema), 02-runtime (builder), ADR 0012 (amandemen 3.4a tentang `rakitra.toml`), testing (fuzz target baru).
+
+## Amandemen 5.6
+
+Disetujui owner 2026-12-21 bersama [ADR 0021](0021-zero-downtime-deploy.md).
+
+```toml
+[healthcheck]                         # hanya untuk tipe yang punya proses
+path = "/health"                      # GET harus 2xx atau 3xx; tanpa tabel ini: cukup port bisa disambung
+```
+
+- `path` diawali `/`, paling panjang 256 byte, dan hanya berisi huruf, angka, serta `/ . _ - ~`. Query, fragment, dan percent-encoding ditolak, sehingga nilainya tidak bisa menyisipkan apa pun ke baris request.
+- Tabel `[healthcheck]` tanpa `path` sama dengan tanpa tabel. Untuk tipe `static` tabel ini ditolak, karena tidak ada proses yang diperiksa.
+- Key lain di tabel ini ditolak (`deny_unknown_fields`).
