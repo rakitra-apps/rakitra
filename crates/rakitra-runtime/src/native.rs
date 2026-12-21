@@ -295,6 +295,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pruning_sites_is_one_helper_request() {
+        let helper = FakeHelper::start(vec![HelperResponse::Done]);
+        let release: ReleaseId = "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8e".parse().unwrap();
+        let keep = SiteKeep::try_from(vec![release]).unwrap();
+
+        driver(&helper).prune_sites(keep.clone()).await.unwrap();
+
+        assert_eq!(helper.asked(), [HelperRequest::PruneSites { keep }]);
+    }
+
+    #[tokio::test]
     async fn a_fetch_is_one_helper_request() {
         let helper = FakeHelper::start(vec![
             HelperResponse::Failed {
