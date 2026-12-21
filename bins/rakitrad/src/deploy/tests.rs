@@ -15,7 +15,21 @@ use rakitra_db::{Actor, App, Database, DeploymentKind, NewApp, Release, ServerRo
 use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, SiteKeep};
 use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError, StatusError};
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use tokio::sync::watch;
+
 use super::*;
+use crate::proxy_routes::RoutesChanged;
+
+/// What health checks find and what they were asked.
+#[derive(Debug, Default)]
+struct Health {
+    /// How many of the next checks fail.
+    unhealthy: AtomicUsize,
+    /// The checks made: port and path, `-` for TCP alone.
+    checked: Mutex<Vec<String>>,
+}
 
 /// A runtime that records what it is asked and fails as scripted.
 #[derive(Debug, Default)]
@@ -36,6 +50,7 @@ pub(crate) struct FakeDriver {
     /// What reads of the log find, in turn: a failure is the helper's.
     /// Nothing new after the read's cursor once empty.
     logs: Mutex<VecDeque<Result<AppLog, HelperFailure>>>,
+    health: Health,
 }
 
 impl FakeDriver {
@@ -51,6 +66,27 @@ impl FakeDriver {
 
     pub(crate) fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
+    }
+
+    pub(super) fn check(&self, port: AppPort, path: Option<&HealthPath>) -> Result<(), String> {
+        let path = path.map_or("-", HealthPath::as_str);
+        self.health
+            .checked
+            .lock()
+            .unwrap()
+            .push(format!("{} {path}", port.get()));
+        let left = self.health.unhealthy.load(Ordering::SeqCst);
+        if left > 0 {
+            self.health
+                .unhealthy
+                .store(left.saturating_sub(1), Ordering::SeqCst);
+            return Err("scripted".to_owned());
+        }
+        Ok(())
+    }
+
+    fn checked(&self) -> Vec<String> {
+        self.health.checked.lock().unwrap().clone()
     }
 
     fn installed_env(&self) -> Vec<String> {
@@ -327,14 +363,16 @@ pub(crate) fn fake_engine(database: Database, root: &Path) -> Deployer {
     };
     fs::create_dir_all(layout.apps.join("web").join("releases")).unwrap();
     fs::create_dir_all(&layout.units).unwrap();
-    let fake = Driver::Fake(FakeDriver {
+    let fake = Driver::Fake(Box::new(FakeDriver {
         env_staging: layout.env_staging.clone(),
         ..FakeDriver::default()
-    });
+    }));
     let mut deployer = Deployer::new(database, Arc::new(test_keyring(1)), fake, layout).unwrap();
     deployer.patience = Duration::from_millis(500);
     deployer.settle = Duration::from_millis(5);
     deployer.poll = Duration::from_millis(1);
+    deployer.accept = Duration::from_millis(100);
+    deployer.drain = Duration::from_millis(1);
     // Only a wake retries a cleanup within a test, unless it says so.
     deployer.retry = Duration::from_secs(3600);
     deployer
@@ -383,6 +421,11 @@ impl Fixture {
     /// A release built and gone live through the database alone, with its
     /// directory, as an earlier deployment would have left it.
     async fn live_release(&self, app: AppId) -> Release {
+        self.live_release_checked(app, None).await
+    }
+
+    async fn live_release_checked(&self, app: AppId, health: Option<&str>) -> Release {
+        let health = health.map(|path| path.parse::<HealthPath>().unwrap());
         let db = self.db();
         let queued = db
             .queue_deployment(&owner(), app, DeploymentKind::Upload, None)
@@ -394,11 +437,18 @@ impl Fixture {
             args: vec!["server.js".parse().unwrap()],
         };
         let (_, release) = db
-            .release_built(&owner(), queued.id, ReleaseId::generate(), &start, None)
+            .release_built(
+                &owner(),
+                queued.id,
+                ReleaseId::generate(),
+                &start,
+                health.as_ref(),
+            )
             .await
             .unwrap();
         db.open_next_instance(queued.id).await.unwrap();
         db.go_live(&owner(), queued.id).await.unwrap();
+        db.finish_switch(queued.id).await.unwrap();
         fs::create_dir_all(self.release_dir(release.id)).unwrap();
         release
     }
@@ -424,6 +474,14 @@ impl Fixture {
 
     async fn stored(&self, deployment: &Deployment) -> Deployment {
         self.db().deployment(deployment.id).await.unwrap().unwrap()
+    }
+
+    /// Gives the engine a proxy to tell, which never takes a table.
+    fn listen(&mut self) -> watch::Receiver<u64> {
+        let routes = RoutesChanged::default();
+        let told = routes.subscribe();
+        self.deployer.routes = Some(routes);
+        told
     }
 
     fn current(&self) -> Option<std::path::PathBuf> {
@@ -473,7 +531,7 @@ async fn the_routes_given_are_the_ones_told_on_going_live() {
     let release = f.live_release(f.app.id).await;
     let routes = crate::proxy_routes::RoutesChanged::default();
     let told = routes.subscribe();
-    let deployer = fake_engine(f.db().clone(), f.dir.path()).with_routes(routes);
+    let deployer = fake_engine(f.db().clone(), f.dir.path()).with_routes(Some(routes));
     f.rollback(release.id).await;
 
     deployer.drain().await;
@@ -483,9 +541,9 @@ async fn the_routes_given_are_the_ones_told_on_going_live() {
 
 #[tokio::test]
 async fn going_live_tells_the_route_table_and_failing_does_not() {
-    let f = fixture().await;
+    let mut f = fixture().await;
     let release = f.live_release(f.app.id).await;
-    let routes = f.deployer.routes.subscribe();
+    let routes = f.listen();
     f.driver().failing.lock().unwrap().push("start");
     f.rollback(release.id).await;
 
@@ -1975,10 +2033,10 @@ const SITE_DIR_TOML: &str = "[static]\ndir = \"public\"\n";
 
 #[tokio::test]
 async fn a_static_upload_is_published_and_goes_live_without_an_instance() {
-    let f = fixture().await;
+    let mut f = fixture().await;
     let deployment = f.upload().await;
     f.source(&deployment, SITE);
-    let routes = f.deployer.routes.subscribe();
+    let routes = f.listen();
 
     f.deployer.drain().await;
 
@@ -2167,4 +2225,204 @@ impl Fixture {
             .filter(|c| c.starts_with("remove-site "))
             .collect()
     }
+}
+
+// Switching over (ADR 0021).
+
+fn removals(calls: &[String]) -> Vec<&String> {
+    calls.iter().filter(|c| c.starts_with("remove ")).collect()
+}
+
+#[tokio::test]
+async fn the_releases_health_path_is_asked_of_the_new_instance() {
+    let f = fixture().await;
+    let release = f.live_release_checked(f.app.id, Some("/healthz")).await;
+    f.rollback(release.id).await;
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.driver().checked(), ["20001 /healthz"]);
+}
+
+#[tokio::test]
+async fn a_failing_health_check_leaves_the_old_instance_serving() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let deployment = f.rollback(release.id).await;
+    f.driver()
+        .health
+        .unhealthy
+        .store(usize::MAX, Ordering::SeqCst);
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.failure, Some(DeploymentFailure::StartFailed));
+    let calls = f.driver().calls();
+    // Only the new instance went.
+    assert_eq!(removals(&calls), ["remove web 20001"]);
+}
+
+#[tokio::test]
+async fn a_health_check_that_fails_at_first_is_asked_again() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let deployment = f.rollback(release.id).await;
+    f.driver().health.unhealthy.store(2, Ordering::SeqCst);
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
+    assert_eq!(f.driver().checked(), ["20001 -", "20001 -", "20001 -"]);
+}
+
+#[tokio::test]
+async fn the_old_instance_stays_until_the_proxy_takes_the_new_table() {
+    let mut f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let deployment = f.rollback(release.id).await;
+    let mut told = f.listen();
+    f.deployer.accept = Duration::from_secs(3600);
+    let routes = f.deployer.routes.clone().unwrap();
+
+    tokio::join!(f.deployer.drain(), async {
+        told.changed().await.unwrap();
+        let stored = f.stored(&deployment).await;
+        assert_eq!(stored.state, DeploymentState::Switching);
+        assert_eq!(removals(&f.driver().calls()), Vec::<&String>::new());
+        let number = *told.borrow();
+        routes.accept(number);
+    });
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
+    assert_eq!(removals(&f.driver().calls()), ["remove web 20000"]);
+}
+
+#[tokio::test]
+async fn a_replaced_instance_is_drained_before_it_is_removed() {
+    let mut f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.rollback(release.id).await;
+    f.listen();
+    f.deployer.drain = Duration::from_millis(200);
+    let started = tokio::time::Instant::now();
+
+    f.deployer.drain().await;
+
+    assert!(started.elapsed() >= f.deployer.accept + f.deployer.drain);
+}
+
+#[tokio::test]
+async fn a_first_deploy_has_nothing_to_drain() {
+    let mut f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, SITE);
+    f.listen();
+    f.deployer.drain = Duration::from_secs(3600);
+
+    tokio::time::timeout(Duration::from_secs(60), f.deployer.drain())
+        .await
+        .unwrap();
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
+}
+
+#[tokio::test]
+async fn a_static_site_replacing_a_program_drops_current() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.deployer
+        .layout
+        .point_current(&f.app.name, release.id)
+        .unwrap();
+    let deployment = f.upload().await;
+    f.source(&deployment, SITE);
+
+    f.deployer.drain().await;
+
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
+    assert_eq!(f.current(), None);
+    assert_eq!(removals(&f.driver().calls()), ["remove web 20000"]);
+}
+
+/// A deployment whose switch a stop cut short.
+async fn cut_switching(f: &Fixture, release: ReleaseId) -> Deployment {
+    let cut = f.rollback(release).await;
+    f.db().take_queued_deployment(f.app.id).await.unwrap();
+    f.db().open_next_instance(cut.id).await.unwrap();
+    f.db().go_live(&owner(), cut.id).await.unwrap();
+    cut
+}
+
+#[tokio::test]
+async fn recovery_finishes_a_switch_cut_short() {
+    let mut f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let cut = cut_switching(&f, release.id).await;
+    let units = f.dir.path().join("units");
+    for port in [20000, 20001] {
+        fs::write(units.join(format!("rakitra-web--{port}.service")), "").unwrap();
+    }
+    let told = f.listen();
+
+    f.deployer.recover().await;
+
+    assert!(told.has_changed().unwrap());
+    assert_eq!(f.stored(&cut).await.state, DeploymentState::Live);
+    assert_eq!(removals(&f.driver().calls()), ["remove web 20000"]);
+    assert_eq!(
+        f.current(),
+        Some(Path::new(&format!("releases/{}", release.id)).to_path_buf())
+    );
+}
+
+#[tokio::test]
+async fn recovery_tells_no_proxy_when_no_switch_was_cut_short() {
+    let mut f = fixture().await;
+    f.live_release(f.app.id).await;
+    let told = f.listen();
+
+    f.deployer.finish_switches().await;
+
+    assert!(!told.has_changed().unwrap());
+}
+
+#[tokio::test]
+async fn recovery_drops_current_of_an_app_that_runs_no_program() {
+    let f = fixture().await;
+    f.deployer
+        .layout
+        .point_current(&f.app.name, ReleaseId::generate())
+        .unwrap();
+
+    f.deployer.recover().await;
+
+    assert_eq!(f.current(), None);
+}
+
+#[tokio::test]
+async fn a_switch_that_is_over_is_not_finished_again() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let done = f.rollback(release.id).await;
+    f.deployer.drain().await;
+    let before = f.stored(&done).await;
+
+    f.deployer.finish(done.id).await;
+
+    assert_eq!(f.stored(&done).await, before);
+}
+
+#[tokio::test]
+async fn a_switch_is_left_to_the_next_start_without_the_database() {
+    let mut f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    let cut = cut_switching(&f, release.id).await;
+    let told = f.listen();
+    f.db().clone().close().await.unwrap();
+
+    f.deployer.finish_switches().await;
+    f.deployer.finish(cut.id).await;
+
+    assert!(!told.has_changed().unwrap());
 }

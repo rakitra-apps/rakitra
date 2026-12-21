@@ -87,7 +87,7 @@ pub(crate) struct Scheduler<O> {
 impl<O: Orderer> Scheduler<O> {
     /// Looks for work now, and again when `changed` fires or `period` has
     /// passed. It only ends when cancelled.
-    pub(crate) async fn run(self, mut changed: watch::Receiver<()>, period: Duration) {
+    pub(crate) async fn run(self, mut changed: watch::Receiver<u64>, period: Duration) {
         loop {
             self.round().await;
             // A closed channel ends the early wake-up, not the pause.
@@ -862,7 +862,7 @@ mod tests {
         let f = fixture().await;
         f.domain("shop.test").await;
         f.script.then(Ok(issued(START + 90 * DAY_MS)));
-        let (sender, changed) = watch::channel(());
+        let (sender, changed) = watch::channel(0_u64);
         drop(sender);
         let script = Arc::clone(&f.script);
         let task = tokio::spawn(f.scheduler.run(changed, Duration::from_secs(3600)));

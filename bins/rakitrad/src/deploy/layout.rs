@@ -82,6 +82,17 @@ impl Layout {
         })
     }
 
+    /// Removes `current`, for an app that runs no release as a process.
+    pub(crate) fn remove_current(&self, app: &AppName) -> Result<()> {
+        let current = self.app(app).join("current");
+        match fs::remove_file(&current) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                Err(e).with_context(|| format!("removing {}", current.display()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Removes a release's directory, if it is there.
     pub(crate) fn remove_release(&self, app: &AppName, release: ReleaseId) -> Result<()> {
         let path = self.app(app).join("releases").join(release.to_string());
@@ -425,6 +436,25 @@ mod tests {
 
     fn web() -> AppName {
         "web".parse().unwrap()
+    }
+
+    #[test]
+    fn current_is_removed_when_it_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout(dir.path());
+        fs::create_dir_all(layout.app(&web()).join("releases")).unwrap();
+        let current = layout.app(&web()).join("current");
+
+        // Nothing to remove is no failure.
+        layout.remove_current(&web()).unwrap();
+        layout.point_current(&web(), ReleaseId::generate()).unwrap();
+        layout.remove_current(&web()).unwrap();
+        assert!(fs::symlink_metadata(&current).is_err());
+
+        // A directory in its place is left, and said.
+        fs::create_dir(&current).unwrap();
+        assert!(layout.remove_current(&web()).is_err());
+        assert!(current.is_dir());
     }
 
     #[test]
