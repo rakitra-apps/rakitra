@@ -176,7 +176,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **5.5** 🔒 📦 Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error. Rancangannya di [ADR 0020](../adr/0020-static-sites.md). Deploy static belum jalan sebelum langkah ini, jadi sisi `rakitrad` dan helper ikut.
   - **5.5a** ✅ (#129): 📝 ADR 0020: salinan di `/srv/rakitra/sites`, request helper, tabel `sites`, upstream `site`, dan aturan penyajian.
   - **5.5b** ✅ (#130): 📦 upstream `site` di IPC dan route table, serta inti penyajian di proxy (`openat2`, path, index, MIME) dengan target fuzz path.
-  - **5.5c** ✅: 📦 file `.br`/`.gz`, ETag/304, Cache-Control, dan `404.html` milik site.
+  - **5.5c** ✅ (#131): 📦 file `.br`/`.gz`, ETag/304, Cache-Control, dan `404.html` milik site.
   - **5.5d**: 📦 request helper `publish_site` dan `remove_site`, migrasi `0018`, deploy static tanpa instance, rollback, retensi, dan `[static] dir`.
   - **5.5e**: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
