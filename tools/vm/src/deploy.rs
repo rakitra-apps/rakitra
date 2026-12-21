@@ -844,6 +844,35 @@ mod tests {
     }
 
     #[test]
+    fn run_fails_on_each_source_step_that_fails() {
+        let cli = "'/usr/local/libexec/rakitra-test/rakitra' '--no-input'";
+        let upload = "'dd' 'of=/root/web/rakitra-vm-app' 'bs=65536'";
+        let manifest = "'dd' 'of=/root/web/rakitra.toml' 'bs=65536'";
+        // The manifest is put twice: the second time for the redeploy.
+        for (line, earlier) in [
+            ("'install' '-d' '-m' '0755' '/root/web'".to_owned(), 0),
+            (upload.to_owned(), 0),
+            (manifest.to_owned(), 0),
+            (manifest.to_owned(), 1),
+            (format!("{cli} 'deploy' 'web' '--dir' '/root/web'"), 0),
+        ] {
+            let mut host = healthy();
+            let mut answers = vec![ok(""); earlier];
+            answers.push(failed(1, "error: refused\n"));
+            host.set(&line, answers);
+            let run = scenario(host);
+            assert!(
+                matches!(
+                    run.result,
+                    Err(DeployError::Vm(VmError::Remote { code: Some(1), .. }))
+                ),
+                "{line} after {earlier}"
+            );
+            assert_eq!(run.lines.last().unwrap(), &line, "after {earlier}");
+        }
+    }
+
+    #[test]
     fn the_second_version_names_itself() {
         assert_eq!(
             RAKITRA_TOML_V2,
