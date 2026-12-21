@@ -248,6 +248,16 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
   - `record_certificate_failure`, `certificate_attempt`, dan `clear_certificate_attempt` adalah pembukuan klien sendiri, tanpa entri audit.
   - `acme_candidates` mendaftar hostname persis (tanpa wildcard) yang perlu order: tanpa sertifikat atau yang berakhir dalam jendela perpanjangan, dan yang waktu percobaan berikutnya sudah lewat. Yang tanpa sertifikat lebih dulu, lalu yang paling dekat kedaluwarsa.
 
+### Static site (migrasi 0018)
+
+Desainnya di [ADR 0020](adr/0020-static-sites.md).
+
+- `site_releases` (`release_id`, `dir`) menandai rilis yang berupa folder untuk proxy. `release_id` merujuk `releases` dengan `ON DELETE CASCADE`. `dir` adalah folder sumber yang dilayani (NULL: akar sumber), dengan `CHECK` path yang sama dengan `releases.program`. Baris `releases` memuat program `index.html` tanpa argumen.
+- `sites` (`app_id`, `release_id`, `switched_at`) adalah pengganti instance `live` untuk app static. Foreign key `RESTRICT` ke `site_releases` menahan penghapusan rilis yang sedang dilayani. Satu app punya baris `sites` atau instance `live`, tidak keduanya: `go_live` menghapus baris `sites`, dan `go_live_site` menghapus instance `live`.
+- `site_built` menyimpan rilis static dan memindahkan deployment dari `building` ke `starting`. `go_live_site` dari `starting` menukar instance `live` dengan `sites`, menandai deployment `live`, dan menjalankan retensi dalam satu transaksi. Hasilnya menyebut instance yang diganti dan rilis yang dipangkas.
+- `served_domains` memuat `site` (rilis yang dilayani app domain itu) di samping `live`. `app_site` dan `site_dir` membaca keduanya.
+- Menghapus app menghapus baris `sites`-nya lebih dulu.
+
 ### Log order ACME (migrasi 0017)
 
 - `acme_orders` (`started_at`) mencatat kapan setiap order ACME dimulai, untuk batas 200 order baru per 3 jam di seluruh `rakitrad` ([ADR 0019](adr/0019-acme.md)). Tanpa kunci dan tanpa entri audit: ini pembukuan server sendiri.

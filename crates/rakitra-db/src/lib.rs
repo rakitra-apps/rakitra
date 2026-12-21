@@ -101,7 +101,7 @@ pub use certificates::{
 pub use database::{Database, MAX_AUDIT_PAGE};
 pub use deploys::{
     Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance, InstanceRole,
-    KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ServedDomain,
+    KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ServedDomain, SiteLive,
     StartCommand, StartProgram, WentLive,
 };
 pub use env::{EnvVar, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, Rekeyed, env_bytes};

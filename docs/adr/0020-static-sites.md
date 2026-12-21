@@ -76,8 +76,8 @@ Allowlist helper bertambah dua request ([ADR 0010](0010-native-runtime-systemd.m
 
 | Tabel | Kolom | Aturan |
 |---|---|---|
-| `site_releases` | `release_id` | Penanda bahwa rilis itu static. Kunci utama, merujuk `releases` dengan `ON DELETE CASCADE`. `releases.program` berisi `index.html` (file penanda deteksi), tanpa `args`. Tabel `releases` tidak diubah, karena `CHECK` pada `program_kind` hanya bisa diubah dengan membangun ulang tabel yang dirujuk tabel lain. |
-| `sites` | `app_id`, `release_id`, `dir`, `switched_at` | Pengganti `instances` untuk app static: rilis yang sedang live. `app_id` unik. `dir` adalah folder publik rilis itu, untuk ditampilkan. |
+| `site_releases` | `release_id`, `dir` | Penanda bahwa rilis itu static. Kunci utama, merujuk `releases` dengan `ON DELETE CASCADE`. `releases.program` berisi `index.html` (file penanda deteksi), tanpa `args`. Tabel `releases` tidak diubah, karena `CHECK` pada `program_kind` hanya bisa diubah dengan membangun ulang tabel yang dirujuk tabel lain. |
+| `sites` | `app_id`, `release_id`, `switched_at` | Pengganti `instances` untuk app static: rilis yang sedang live. `app_id` adalah kunci utama. Folder publik ada di `site_releases.dir` ([amandemen 5.5d-2](#amandemen-55d-2)). |
 
 - Satu app tidak punya `sites` dan instance `live` sekaligus. Transaksi switch ([ADR 0011](0011-deployments-and-releases.md)) menggantinya: deploy static yang live menghapus baris instance `live` (instance-nya dihentikan sesudah switch, seperti instance lama biasa), dan deploy berproses menghapus baris `sites`. Jadi satu app boleh berganti tipe antar deploy.
 - Rollback ke rilis static yang pernah live memperbarui `sites` dalam satu transaksi, tanpa menyalin apa pun, karena direktorinya masih ada. Rollback lintas tipe memakai jalur tipe tujuan.
@@ -174,6 +174,14 @@ Saat menulis kodenya ditemukan bahwa `AppName` tidak `Copy` (membungkus `Box<str
 - Proxy menolak mulai bila kernel tidak punya `openat2` (Linux 5.6+), karena itulah satu-satunya cara membuka file tanpa mengikuti symlink dan tanpa keluar dari rilis.
 - Proxy memakai `rustix` (fitur `fs`) untuk `openat2`. Crate itu sudah ada di graf dependensi dan `unsafe` tetap dilarang, jadi ini cara membuat panggilan itu tanpa `unsafe`. Menambahkannya sebagai dependensi proxy dan menyalakan fitur `fs` telah disetujui owner (2026-12-21), bersama entri fuzz `proxy_site_path` di CI dan dua pengecualian mutation di `.cargo/mutants.toml`.
 - Permintaan ke prefix route tanpa `/` di akhir (`/docs` untuk site di `/docs`) dan ke direktori tanpa `/` dijawab 308 ke alamat yang sama dengan `/`.
+
+## Amandemen 5.5d-2
+
+Saat menulis lapisan datanya ditemukan dua hal yang membuat sketsa di atas diubah:
+
+- `dir` tinggal di `site_releases`, bukan di `sites`. Rollback ke rilis lama harus tahu folder tiap rilis, sedangkan `sites` hanya menunjuk rilis yang sedang live. `sites` berisi `app_id`, `release_id`, `switched_at`. `dir` bernilai NULL bila folder publiknya akar sumber, dan memakai `CHECK` path yang sama dengan `releases.program`. Foreign key `sites.release_id` merujuk `site_releases` dengan `RESTRICT`, jadi rilis program tidak bisa dilayani sebagai site.
+- State `switching` tidak ditambahkan. Menambah nilai ke `CHECK` pada `deployments.state` berarti membangun ulang tabel yang dirujuk tabel lain. Deploy static memakai `starting` untuk jeda antara rilisnya tersimpan (`site_built`) dan switch (`go_live_site`): `queued → building → starting → live`. Perilakunya sama, hanya namanya yang lebih sedikit.
+- Retensi tidak pernah menghapus rilis yang sedang dilayani `sites`, sama seperti rilis yang dijalankan instance. `go_live_site` melaporkan rilis yang dipangkas supaya `rakitrad` memintanya dihapus lewat helper.
 
 ## Keputusan owner
 

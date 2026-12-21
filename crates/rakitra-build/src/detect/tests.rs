@@ -881,3 +881,154 @@ fn the_new_error_messages_are_lowercase_and_name_no_content() {
             .contains("rakitra.toml")
     );
 }
+
+fn static_plan(toml: &str, files: &[(&str, &str)]) -> Result<Plan, DetectError> {
+    let mut all = vec![("rakitra.toml", toml)];
+    all.extend_from_slice(files);
+    plan(&all)
+}
+
+#[test]
+fn a_static_site_serves_the_source_unless_dir_says_otherwise() {
+    let root = plan(&[("index.html", "")]).unwrap();
+    assert_eq!(root.dir, None);
+
+    let nested = static_plan(
+        "[static]\ndir = \"public/site\"\n",
+        &[("public/site/index.html", "")],
+    )
+    .unwrap();
+    assert_eq!(nested.kind, ProjectKind::Static);
+    assert_eq!(
+        nested.dir.as_ref().map(ReleasePath::as_str),
+        Some("public/site")
+    );
+
+    // An empty table is the source itself.
+    let table = static_plan("[static]\n", &[("index.html", "")]).unwrap();
+    assert_eq!((table.kind, table.dir), (ProjectKind::Static, None));
+}
+
+#[test]
+fn static_picks_the_site_over_the_other_markers_when_its_index_is_there() {
+    let plan = static_plan(
+        "[static]\ndir = \"dist\"\n",
+        &[("dist/index.html", ""), ("package.json", "{}")],
+    )
+    .unwrap();
+    assert_eq!(plan.kind, ProjectKind::Static);
+}
+
+#[test]
+fn a_static_dir_without_an_index_is_refused_naming_the_path() {
+    let missing = static_plan("[app]\nbuild = \"static\"\n[static]\ndir = \"dist\"\n", &[]);
+    assert!(
+        matches!(missing, Err(DetectError::StaticDir { ref dir }) if dir == "dist"),
+        "{missing:?}"
+    );
+    let message = missing.unwrap_err().to_string();
+    assert!(message.contains("[static] dir dist"), "{message}");
+
+    // A file, a symlinked folder, a symlinked index, and an index that is
+    // a folder are not a site either.
+    let file = static_plan(
+        "[app]\nbuild = \"static\"\n[static]\ndir = \"dist\"\n",
+        &[("dist", "x")],
+    );
+    assert!(
+        matches!(file, Err(DetectError::StaticDir { .. })),
+        "{file:?}"
+    );
+
+    let tree = source(&[
+        (
+            "rakitra.toml",
+            "[app]\nbuild = \"static\"\n[static]\ndir = \"dist\"\n",
+        ),
+        ("real/index.html", ""),
+    ]);
+    std::os::unix::fs::symlink("real", tree.path().join("dist")).unwrap();
+    assert!(matches!(
+        detect(tree.path()),
+        Err(DetectError::StaticDir { .. })
+    ));
+
+    let tree = source(&[
+        (
+            "rakitra.toml",
+            "[app]\nbuild = \"static\"\n[static]\ndir = \"dist\"\n",
+        ),
+        ("dist/other.html", ""),
+    ]);
+    std::os::unix::fs::symlink("other.html", tree.path().join("dist/index.html")).unwrap();
+    assert!(matches!(
+        detect(tree.path()),
+        Err(DetectError::StaticDir { .. })
+    ));
+
+    let tree = source(&[(
+        "rakitra.toml",
+        "[app]\nbuild = \"static\"\n[static]\ndir = \"dist\"\n",
+    )]);
+    fs::create_dir_all(tree.path().join("dist/index.html")).unwrap();
+    assert!(matches!(
+        detect(tree.path()),
+        Err(DetectError::StaticDir { .. })
+    ));
+}
+
+#[test]
+fn a_static_dir_must_be_a_path_inside_the_source() {
+    let rule = "[static] dir must be a path inside the source, without a leading /, . or ..";
+    for dir in ["/etc", "..", "../x", "a/../b", "", "a//b"] {
+        let toml = format!("[static]\ndir = \"{dir}\"\n");
+        assert_eq!(
+            config_rule(static_plan(&toml, &[("index.html", "")])),
+            rule,
+            "{dir:?}"
+        );
+    }
+}
+
+#[test]
+fn static_is_only_for_a_static_site() {
+    let rule = "[static] is only for a static site";
+    let go = [("go.mod", "module m\n"), ("main.go", "package main\n")];
+    assert_eq!(config_rule(static_plan("[static]\n", &go)), rule);
+    assert_eq!(
+        config_rule(static_plan("[app]\nbuild = \"go\"\n[static]\n", &go)),
+        rule
+    );
+}
+
+#[test]
+fn static_refuses_unknown_keys() {
+    let result = static_plan("[static]\nroot = \"x\"\n", &[("index.html", "")]);
+    assert!(
+        matches!(result, Err(DetectError::Invalid { .. })),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_static_dir_the_system_cannot_look_at_is_a_read_error_not_a_missing_site() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tree = source(&[
+        (
+            "rakitra.toml",
+            "[app]\nbuild = \"static\"\n[static]\ndir = \"locked/site\"\n",
+        ),
+        ("locked/site/index.html", ""),
+    ]);
+    let locked = tree.path().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let refused = detect(tree.path());
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(refused, Err(DetectError::Read { .. })),
+        "{refused:?}"
+    );
+}
