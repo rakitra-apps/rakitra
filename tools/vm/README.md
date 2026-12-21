@@ -59,7 +59,8 @@ Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (Ope
 4. Sebelum deploy, lewat proxy, `other.test` harus menjawab `404` (proxy sudah menerima table dari `rakitrad`) dan `web.test` harus menjawab `503` (route ada, instance live belum ada). `rakitrad` mengirim table di latar belakang, jadi setiap cek diulang dengan batas yang sama seperti langkah 6.
 5. Men-deploy `/root/web` dengan `rakitra deploy --dir`. Isinya app uji `rakitra-vm-app` dan `rakitra.toml` dengan `build = "binary"`.
 6. Request `GET /` dengan `Host: web.test` ke `127.0.0.1:8080` diulang sampai menjawab `200` dengan isi dari app, paling banyak 60 kali dengan jeda 2 detik (600 kali dengan `--tcg`). Batas yang sama berlaku saat menunggu socket setiap daemon.
-7. Situs statis ([ADR 0020](../../docs/adr/0020-static-sites.md)): membuat app `docs` dengan domain `docs.test`, mengisi `/root/docs` (`index.html`, `app.css`, `app.css.gz` berisi penanda, `404.html`), lalu `rakitra deploy docs --dir /root/docs`. Lewat proxy, diulang seperti langkah 6:
+7. Deploy tanpa downtime ([ADR 0021](../../docs/adr/0021-zero-downtime-deploy.md)): `rakitra.toml` diganti agar app menyebut dirinya `v2` (`serve v2`), lalu `rakitra deploy web` dan `rakitra rollback web` masing-masing dijalankan lewat `rakitra-vm-app watch`. `watch` mengirim request ke `web.test` tanpa henti sejak perintahnya jalan sampai 15 detik setelah versi baru pertama menjawab, sehingga drain dan penghentian instance lama ikut teruji. Satu jawaban selain versi lama atau baru, atau versi lama sesudah versi baru, menggagalkan skenario.
+8. Situs statis ([ADR 0020](../../docs/adr/0020-static-sites.md)): membuat app `docs` dengan domain `docs.test`, mengisi `/root/docs` (`index.html`, `app.css`, `app.css.gz` berisi penanda, `404.html`), lalu `rakitra deploy docs --dir /root/docs`. Lewat proxy, diulang seperti langkah 6:
    - `/` menjawab `200` dengan `index.html`; `/app.css` menjawab `200` dengan file polos;
    - `/app.css` dengan `Accept-Encoding: gzip` menjawab isi `app.css.gz`;
    - `/missing` menjawab `404` dengan isi `404.html` situs;
@@ -67,8 +68,9 @@ Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (Ope
 
 App uji `rakitra-vm-app` ([`src/app.rs`](src/app.rs)) hanya memakai std:
 
-- `serve` mendengarkan di `127.0.0.1:$PORT` dan menjawab setiap request dengan `200`;
-- `get ADDR HOST [PATH [ENCODING]]` adalah client yang dipakai langkah 4, 6, dan 7, sehingga image tidak butuh `curl`. `PATH` bawaannya `/`; `ENCODING` mengisi `Accept-Encoding`.
+- `serve [VERSION]` mendengarkan di `127.0.0.1:$PORT` dan menjawab setiap request dengan `200`, ditambah baris `VERSION` bila diberikan;
+- `get ADDR HOST [PATH [ENCODING]]` adalah client yang dipakai langkah 4, 6, dan 8, sehingga image tidak butuh `curl`. `PATH` bawaannya `/`; `ENCODING` mengisi `Accept-Encoding`;
+- `watch ADDR HOST FROM TO -- COMMAND...` dipakai langkah 7. `-` berarti versi tanpa nama. Ia menyerah setelah 3 menit.
 
 Kalau sebuah daemon tidak membuat socket-nya, atau app tidak pernah menjawab, journal unit dan `rakitra deployment list` ditulis ke `session.log`.
 
