@@ -33,6 +33,9 @@ pub(crate) struct Config {
     pub(crate) node: Option<NodeTable>,
     /// `[go]`, only for a Go project.
     pub(crate) go: Option<GoTable>,
+    /// `[static]`, only for a static site.
+    #[serde(rename = "static")]
+    pub(crate) static_site: Option<StaticTable>,
 }
 
 /// `[app]`.
@@ -90,6 +93,15 @@ pub(crate) struct NodeTable {
 pub(crate) struct GoTable {
     /// The main package, such as `cmd/api`.
     pub(crate) package: Option<String>,
+}
+
+/// `[static]`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StaticTable {
+    /// The folder served, a path inside the source; the source itself by
+    /// default.
+    pub(crate) dir: Option<String>,
 }
 
 /// Why `rakitra.toml` was refused.
