@@ -276,7 +276,12 @@ enum Marker {
 /// Whether `dir` of the source, or the source itself, is a folder with a
 /// regular `index.html`, every folder on the way a real one and not a
 /// symlink.
-fn has_index(source: &Path, dir: Option<&ReleasePath>) -> Result<bool, DetectError> {
+///
+/// # Errors
+///
+/// [`DetectError::Read`] for a folder the system cannot look at, other than
+/// one that is not there.
+pub fn has_index(source: &Path, dir: Option<&ReleasePath>) -> Result<bool, DetectError> {
     let read = |source| DetectError::Read {
         file: "the static folder",
         source,

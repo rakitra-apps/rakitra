@@ -1,6 +1,6 @@
 //! The native runtime: apps as systemd services under their own user.
 
-use rakitra_core::{AppName, AppPort, LogCursor, LogLines};
+use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
 use rakitra_ipc::helper::{
     BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, UnitSpec, unit_name,
 };
@@ -97,6 +97,29 @@ impl RuntimeDriver for NativeDriver {
     async fn fetch_git(&self, spec: &FetchSpec) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::FetchGit { spec: spec.clone() })
+            .await
+    }
+
+    async fn publish_site(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        release: ReleaseId,
+        dir: Option<&ReleasePath>,
+    ) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::PublishSite {
+                app: app.clone(),
+                deployment,
+                release,
+                dir: dir.cloned(),
+            })
+            .await
+    }
+
+    async fn remove_site(&self, release: ReleaseId) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::RemoveSite { release })
             .await
     }
 
@@ -219,6 +242,49 @@ mod tests {
             RuntimeError::Refused(HelperFailure::BuildFailed)
         ));
         assert_eq!(helper.asked(), [HelperRequest::RunBuild { spec }]);
+    }
+
+    #[tokio::test]
+    async fn publishing_and_removing_a_site_are_one_helper_request_each() {
+        let helper = FakeHelper::start(vec![
+            HelperResponse::Failed {
+                reason: HelperFailure::SiteInvalid,
+            },
+            HelperResponse::Done,
+            HelperResponse::Done,
+        ]);
+        let deployment: DeploymentId = "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8d".parse().unwrap();
+        let release: ReleaseId = "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8e".parse().unwrap();
+        let dir: ReleasePath = "dist".parse().unwrap();
+
+        let error = driver(&helper)
+            .publish_site(&app(), deployment, release, Some(&dir))
+            .await
+            .unwrap_err();
+        driver(&helper)
+            .publish_site(&app(), deployment, release, None)
+            .await
+            .unwrap();
+        driver(&helper).remove_site(release).await.unwrap();
+
+        assert!(matches!(
+            error,
+            RuntimeError::Refused(HelperFailure::SiteInvalid)
+        ));
+        let publish = |dir| HelperRequest::PublishSite {
+            app: app(),
+            deployment,
+            release,
+            dir,
+        };
+        assert_eq!(
+            helper.asked(),
+            [
+                publish(Some(dir)),
+                publish(None),
+                HelperRequest::RemoveSite { release },
+            ]
+        );
     }
 
     #[tokio::test]
