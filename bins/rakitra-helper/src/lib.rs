@@ -29,6 +29,7 @@ mod git_auth;
 mod logs;
 mod runner;
 mod server;
+mod site;
 mod socket;
 mod system;
 mod unit;

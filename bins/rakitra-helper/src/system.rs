@@ -17,7 +17,7 @@ use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
 use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, git_auth, logs, unit, users};
+use crate::{build, env_file, fetch, git_auth, logs, site, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,11 @@ pub(crate) struct Paths {
     /// Where the credentials of a clone are written for systemd to read,
     /// `/run/rakitra-helper/git`: root's, as is its parent.
     pub(crate) git_auth: PathBuf,
+    /// Where the files of static sites are published for the proxy,
+    /// `/srv/rakitra/sites`.
+    pub(crate) sites: PathBuf,
+    /// The group database, `/etc/group`, which names the proxy's group.
+    pub(crate) group: PathBuf,
 }
 
 impl Paths {
@@ -60,6 +65,8 @@ impl Paths {
             toolchains: PathBuf::from(unit::TOOLCHAINS_DIR),
             build_cache: Path::new("/var/cache").join(build::CACHE_DIR),
             git_auth: PathBuf::from(git_auth::DIR),
+            sites: PathBuf::from(site::SITES_DIR),
+            group: PathBuf::from("/etc/group"),
         }
     }
 }
@@ -159,6 +166,13 @@ impl<R: Runner> System<R> {
             HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
             HelperRequest::RunBuild { spec } => build::run(self, spec).await,
             HelperRequest::FetchGit { spec } => fetch::run(self, spec).await,
+            HelperRequest::PublishSite {
+                app,
+                deployment,
+                release,
+                dir,
+            } => site::publish(self, app, deployment, release, dir.as_ref()).await,
+            HelperRequest::RemoveSite { release } => site::remove(self, release).await,
             HelperRequest::ReadLogs { app, after, max } => {
                 return logs::read(self, app, after.as_ref(), *max)
                     .await
@@ -367,6 +381,8 @@ pub(crate) mod tests {
                 toolchains: root.join("toolchains"),
                 build_cache: root.join("build-cache"),
                 git_auth: root.join("run-helper/git"),
+                sites: root.join("sites"),
+                group: root.join("group"),
             };
             for made in [
                 &paths.units,
@@ -443,6 +459,8 @@ pub(crate) mod tests {
                 toolchains: PathBuf::from("/srv/rakitra/toolchains"),
                 build_cache: PathBuf::from("/var/cache/rakitra-build"),
                 git_auth: PathBuf::from("/run/rakitra-helper/git"),
+                sites: PathBuf::from("/srv/rakitra/sites"),
+                group: PathBuf::from("/etc/group"),
             }
         );
     }
