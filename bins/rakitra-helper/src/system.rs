@@ -177,6 +177,7 @@ impl<R: Runner> System<R> {
                 dir,
             } => site::publish(self, app, deployment, release, dir.as_ref()).await,
             HelperRequest::RemoveSite { release } => site::remove(self, release).await,
+            HelperRequest::PruneSites { keep } => site::prune(self, keep).await,
             HelperRequest::ReadLogs { app, after, max } => {
                 return logs::read(self, app, after.as_ref(), *max)
                     .await
