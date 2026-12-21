@@ -12,7 +12,7 @@ publish.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 clap.workspace = true
-hyper.workspace = true
+hyper = { workspace = true, features = ["client"] }
 hyper-util.workspace = true
 instant-acme.workspace = true
 rakitra-api.workspace = true

@@ -954,11 +954,9 @@ impl Database {
                 let app = found.app_id.to_string();
                 tx.execute(sql::SET_SITE, params![app, key, now])?;
                 tx.execute(sql::RELEASE_WENT_LIVE, params![key, now])?;
-                let live = DeploymentState::Live.as_str();
-                let row = params![id.to_string(), live, None::<String>, now];
-                tx.execute(sql::FINISH_DEPLOYMENT, row)?;
-                found.state = DeploymentState::Live;
-                found.finished_at_unix_ms = Some(now);
+                let row = params![id.to_string(), DeploymentState::Switching.as_str()];
+                tx.execute(sql::SET_DEPLOYMENT_STATE, row)?;
+                found.state = DeploymentState::Switching;
                 let pruned = prune_releases(tx, found.app_id)?;
                 let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
                 Ok((
@@ -1101,8 +1099,8 @@ impl Database {
         .await
     }
 
-    /// Makes a starting deployment live, in one transaction: its next
-    /// instance becomes the live one, the old live instance leaves the
+    /// Switches a starting deployment's app over, in one transaction: its
+    /// next instance becomes the live one, the old live instance leaves the
     /// table, its release is marked live, and releases beyond the
     /// [`KEPT_RELEASES`] last to have gone live are pruned.
     ///
@@ -1144,11 +1142,9 @@ impl Database {
                 next.role = InstanceRole::Live;
                 let key = release_id.to_string();
                 tx.execute(sql::RELEASE_WENT_LIVE, params![key, now])?;
-                let live = DeploymentState::Live.as_str();
-                let row = params![id.to_string(), live, None::<String>, now];
-                tx.execute(sql::FINISH_DEPLOYMENT, row)?;
-                found.state = DeploymentState::Live;
-                found.finished_at_unix_ms = Some(now);
+                let row = params![id.to_string(), DeploymentState::Switching.as_str()];
+                tx.execute(sql::SET_DEPLOYMENT_STATE, row)?;
+                found.state = DeploymentState::Switching;
                 let gone = prune_releases(tx, found.app_id)?;
                 let target = format!("{}, release {release_id}", deployment_target(tx, &found)?);
                 let outcome = WentLive {
@@ -1159,6 +1155,36 @@ impl Database {
                 };
                 Ok((outcome, target))
             })
+        })
+        .await
+    }
+
+    /// Marks a switching deployment live, once the proxy follows the switch
+    /// and what it replaced has stopped (ADR 0021). The switch itself is in
+    /// the audit log already.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] for an unknown deployment, [`DbError::Invalid`]
+    /// for one that is not switching, and the errors of writing.
+    pub async fn finish_switch(&self, id: DeploymentId) -> Result<Deployment, DbError> {
+        let now = now_unix_ms();
+        self.write(move |conn| {
+            let tx = conn.transaction()?;
+            let mut found = find_deployment(&tx, id)?;
+            if found.state != DeploymentState::Switching {
+                return Err(DbError::Invalid {
+                    what: "deployment",
+                    rule: "only a switching deployment finishes its switch",
+                });
+            }
+            let live = DeploymentState::Live.as_str();
+            let row = params![id.to_string(), live, None::<String>, now];
+            tx.execute(sql::FINISH_DEPLOYMENT, row)?;
+            found.state = DeploymentState::Live;
+            found.finished_at_unix_ms = Some(now);
+            tx.commit()?;
+            Ok(found)
         })
         .await
     }
@@ -1181,8 +1207,8 @@ impl Database {
         self.write(move |conn| {
             change(conn, &actor, "deployment.fail", now, |tx| {
                 let mut found = find_deployment(tx, id)?;
-                // A switching deployment is step 5.6's to recover: the proxy
-                // may already point at its next instance.
+                // A switching deployment only goes on to live: the database
+                // serves its release already, and the proxy may too.
                 if !matches!(
                     found.state,
                     DeploymentState::Building | DeploymentState::Starting

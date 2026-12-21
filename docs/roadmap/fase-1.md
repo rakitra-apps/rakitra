@@ -185,8 +185,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.5e** ✅: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya. Rancangannya di [ADR 0021](../adr/0021-zero-downtime-deploy.md).
   - **5.6a** ✅: 📝 ADR 0021 dan amandemen ADR 0013 (`[healthcheck]`). (#137)
-  - **5.6b** ✅: `[healthcheck]` di `rakitra-build` dan penyimpanannya per rilis.
-  - **5.6c**: `rakitrad`: health check, state `switching`, menunggu proxy, drain, pemulihan, dan `current` saat app menjadi static.
+  - **5.6b** ✅: `[healthcheck]` di `rakitra-build` dan penyimpanannya per rilis. (#138)
+  - **5.6c** ✅: `rakitrad`: health check, state `switching`, menunggu proxy, drain, pemulihan, dan `current` saat app menjadi static.
   - **5.6d**: skenario `just system`: request terus-menerus selama deploy tanpa satu pun gagal.
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)).
 

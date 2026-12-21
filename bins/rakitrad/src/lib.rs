@@ -498,7 +498,7 @@ async fn serve(
             deploy::Driver::Native(NativeDriver::default()),
             config.layout.clone(),
         )?
-        .with_routes(routes.clone()),
+        .with_routes(config.proxy.as_ref().map(|_| routes.clone())),
     );
     // Before the API opens: no upload of this run is under way yet.
     deployer
@@ -657,7 +657,7 @@ fn route_proxy(
         database.clone(),
         Arc::clone(keyring),
         proxy.clone(),
-        routes.subscribe(),
+        routes.clone(),
         proxy_routes::PACE,
     )))
 }
