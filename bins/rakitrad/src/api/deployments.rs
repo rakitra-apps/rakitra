@@ -331,6 +331,7 @@ mod tests {
         if live {
             db.open_next_instance(queued.id).await.unwrap();
             db.go_live(&owner(), queued.id).await.unwrap();
+            db.finish_switch(queued.id).await.unwrap();
         }
         release.id
     }

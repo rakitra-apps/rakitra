@@ -428,7 +428,9 @@ async fn recording_a_failed_upload_is_tried_again_then_left_to_the_next_start() 
             .receive_in(&deployment, Body::from(app_go()), slot),
         async {
             let _slot = slots.acquire().await.unwrap();
-            log.text().matches("recording the failure failed").count()
+            log.text()
+                .matches("recording the deployment's outcome failed")
+                .count()
         },
     );
 
@@ -439,7 +441,8 @@ async fn recording_a_failed_upload_is_tried_again_then_left_to_the_next_start() 
     assert!(tries_when_freed < 5, "{tries_when_freed}");
     let text = log.text();
     assert_eq!(
-        text.matches("recording the failure failed").count(),
+        text.matches("recording the deployment's outcome failed")
+            .count(),
         5,
         "{text}"
     );

@@ -89,6 +89,7 @@ async fn live_release(db: &Database, app: AppId) -> ReleaseId {
         .unwrap();
     db.open_next_instance(taken.id).await.unwrap();
     db.go_live(&engine(), taken.id).await.unwrap();
+    db.finish_switch(taken.id).await.unwrap();
     release
 }
 

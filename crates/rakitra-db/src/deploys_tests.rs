@@ -135,6 +135,7 @@ async fn starting(db: &Database, app: AppId) -> (Release, crate::Deployment, cra
 async fn live_release(db: &Database, app: AppId) -> Release {
     let (release, deployment, _) = starting(db, app).await;
     db.go_live(&engine(), deployment.id).await.unwrap();
+    db.finish_switch(deployment.id).await.unwrap();
     db.release(release.id).await.unwrap().unwrap()
 }
 
@@ -470,16 +471,18 @@ async fn going_live_swaps_the_instances_in_one_step() {
     let f = fixture().await;
     let (first_release, first, first_next) = starting(&f.db, f.app.id).await;
     let went = f.db.go_live(&engine(), first.id).await.unwrap();
+    f.db.finish_switch(first.id).await.unwrap();
     assert_eq!(went.replaced, None);
     assert_eq!(went.live.port, first_next.port);
     assert_eq!(went.live.role, InstanceRole::Live);
-    assert_eq!(went.deployment.state, DeploymentState::Live);
-    assert!(went.deployment.finished_at_unix_ms.is_some());
+    assert_eq!(went.deployment.state, DeploymentState::Switching);
+    assert_eq!(went.deployment.finished_at_unix_ms, None);
     let stored = f.db.release(first_release.id).await.unwrap().unwrap();
     assert!(stored.live_at_unix_ms.is_some());
 
     let (_, second, second_next) = starting(&f.db, f.app.id).await;
     let went = f.db.go_live(&engine(), second.id).await.unwrap();
+    f.db.finish_switch(second.id).await.unwrap();
 
     assert_eq!(went.replaced.map(|old| old.port), Some(first_next.port));
     assert_eq!(went.live.port, second_next.port);
@@ -525,6 +528,7 @@ async fn going_live_keeps_5_releases_besides_the_live_one() {
     for _ in 0..KEPT_RELEASES + 2 {
         let (release, deployment, _) = starting(&f.db, f.app.id).await;
         let went = f.db.go_live(&engine(), deployment.id).await.unwrap();
+        f.db.finish_switch(deployment.id).await.unwrap();
         live.push((release.id, went.pruned));
     }
 
@@ -573,10 +577,12 @@ async fn a_release_rolled_back_to_counts_as_live_just_now() {
     }
     let (rollback, _) = rolling_back(&f.db, f.app.id, live[0]).await;
     let back = f.db.go_live(&engine(), rollback.id).await.unwrap();
+    f.db.finish_switch(rollback.id).await.unwrap();
     assert_eq!(back.pruned, []);
 
     let (_, newer, _) = starting(&f.db, f.app.id).await;
     let went = f.db.go_live(&engine(), newer.id).await.unwrap();
+    f.db.finish_switch(newer.id).await.unwrap();
 
     // The first release went live last but one, so the second goes.
     assert_eq!(went.pruned, [live[1]]);
@@ -596,6 +602,7 @@ async fn a_release_a_waiting_rollback_names_is_not_pruned() {
             .unwrap();
 
     let went = f.db.go_live(&engine(), newer.id).await.unwrap();
+    f.db.finish_switch(newer.id).await.unwrap();
 
     assert_eq!(went.pruned, []);
     let named = f.db.deployment(waiting.id).await.unwrap().unwrap();
@@ -1023,6 +1030,7 @@ async fn deployment_events_name_the_app() {
     let f = fixture().await;
     let (_, deployment, _) = starting(&f.db, f.app.id).await;
     f.db.go_live(&engine(), deployment.id).await.unwrap();
+    f.db.finish_switch(deployment.id).await.unwrap();
 
     let events = f.db.audit_events(0, 1000).await.unwrap();
     let live = events
@@ -1244,6 +1252,7 @@ async fn site_starting(
 async fn live_site(db: &Database, app: AppId) -> Release {
     let (release, deployment) = site_starting(db, app, None).await;
     db.go_live_site(&engine(), deployment.id).await.unwrap();
+    db.finish_switch(deployment.id).await.unwrap();
     db.release(release.id).await.unwrap().unwrap()
 }
 
@@ -1366,9 +1375,10 @@ async fn going_live_with_a_site_serves_it_and_drops_the_live_instance() {
     let (release, deployment) = site_starting(&f.db, f.app.id, None).await;
 
     let went = f.db.go_live_site(&engine(), deployment.id).await.unwrap();
+    f.db.finish_switch(deployment.id).await.unwrap();
 
-    assert_eq!(went.deployment.state, DeploymentState::Live);
-    assert!(went.deployment.finished_at_unix_ms.is_some());
+    assert_eq!(went.deployment.state, DeploymentState::Switching);
+    assert_eq!(went.deployment.finished_at_unix_ms, None);
     assert_eq!(went.replaced, Some(instance));
     assert_eq!(went.pruned, []);
     assert_eq!(f.db.app_site(f.app.id).await.unwrap(), Some(release.id));
@@ -1479,6 +1489,7 @@ async fn the_last_deploy_names_the_releases_retention_removed() {
     let (_, deployment) = site_starting(&f.db, f.app.id, None).await;
 
     let went = f.db.go_live_site(&engine(), deployment.id).await.unwrap();
+    f.db.finish_switch(deployment.id).await.unwrap();
 
     assert_eq!(went.pruned, [first.unwrap()]);
 }
@@ -1586,5 +1597,49 @@ async fn a_release_keeps_the_health_check_path_it_was_built_with() {
     assert_eq!(
         f.db.release_health(ReleaseId::generate()).await.unwrap(),
         None
+    );
+}
+
+#[tokio::test]
+async fn a_switch_finishes_once_and_only_from_switching() {
+    let f = fixture().await;
+    let (_, deployment, next) = starting(&f.db, f.app.id).await;
+    let early = f.db.finish_switch(deployment.id).await;
+    assert!(matches!(early, Err(DbError::Invalid { .. })), "{early:?}");
+    f.db.go_live(&engine(), deployment.id).await.unwrap();
+    // Switching: the database serves the new instance already, the app's
+    // queue still waits, and it cannot fail any more.
+    assert_eq!(f.db.instances().await.unwrap()[0].port, next.port);
+    let failed =
+        f.db.fail_deployment(&engine(), deployment.id, DeploymentFailure::Interrupted)
+            .await;
+    assert!(matches!(failed, Err(DbError::Invalid { .. })), "{failed:?}");
+    f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
+        .await
+        .unwrap();
+    assert_eq!(f.db.take_queued_deployment(f.app.id).await.unwrap(), None);
+    let audited = actions(&f.db).await.len();
+
+    let finished = f.db.finish_switch(deployment.id).await.unwrap();
+
+    assert_eq!(finished.state, DeploymentState::Live);
+    assert!(finished.finished_at_unix_ms.is_some());
+    assert_eq!(
+        f.db.deployment(deployment.id).await.unwrap(),
+        Some(finished)
+    );
+    assert_eq!(actions(&f.db).await.len(), audited);
+    assert!(
+        f.db.take_queued_deployment(f.app.id)
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let again = f.db.finish_switch(deployment.id).await;
+    assert!(matches!(again, Err(DbError::Invalid { .. })), "{again:?}");
+    let unknown = f.db.finish_switch(DeploymentId::generate()).await;
+    assert!(
+        matches!(unknown, Err(DbError::NotFound { .. })),
+        "{unknown:?}"
     );
 }

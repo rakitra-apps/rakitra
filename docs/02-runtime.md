@@ -47,7 +47,7 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   File penanda dibaca hanya bila berupa file biasa (symlink ditolak, tidak diikuti) dan dengan batas ukuran. Versi Node diambil dari `engines.node` bila cocok dengan versi yang di-pin, selain itu versi terbaru yang di-pin. Go selalu memakai versi terbaru yang di-pin, karena Go menjaga kompatibilitas ke belakang; `go.mod` yang meminta versi lebih baru ditolak dengan pesan yang menyebut kedua versi.
   Build berjalan sebagai `rk-<app>` lewat request helper `run_build`: setiap langkah adalah unit sementara `rakitra-build-<app>` (`systemd-run --wait`) dengan sandbox yang sama seperti unit app, `MemoryMax=1G`, `CPUQuota` sebanyak core server, dan sisa dari 30 menit untuk seluruh build. Satu build berjalan sekaligus di seluruh server. Helper menghentikan unit build yang tertinggal dan menghapus `work/` build sebelumnya, lalu langkah pertama menyalin sumber ke sana sebagai user app, sehingga root tidak pernah menyalin isi sumber. Menghapus app ikut menghapus direktori build-nya, dan ditolak selama sebuah build berjalan. Yang bisa ditulis build hanya direktori cache-nya dan `/tmp` privatnya; jaringan tetap terbuka untuk `npm ci` dan `go mod download`. Sumber dari repo Git diambil lewat request helper `fetch_git` dengan unit dan slot yang sama: `git clone --depth=1` sebagai `rk-<app>` ke `fetch/` di cache, paling lama 10 menit, paling besar 1 GiB, tanpa `.git` ([ADR 0011](adr/0011-deployments-and-releases.md#amandemen-35b)).
   Toolchain yang di-pin (Node 22, 24, 26 dan Go 1.26, 1.27, untuk x86_64 dan aarch64) diunduh `rakitrad` dengan `curl` sistem, dicek SHA-256-nya, diekstrak, lalu di-`rename` ke tempatnya. Arsip diekstrak tanpa path absolut atau `..`, tanpa hard link, device, atau FIFO, dengan symlink yang hanya boleh menunjuk ke dalam, dan dengan batas ukuran dan jumlah entri.
-- **Static site** tidak butuh proses sama sekali. File langsung dilayani oleh `rakitra-proxy`, jadi biayanya 0 MB RAM. Deploy memeriksa dulu bahwa folder yang dilayani (akar sumber, atau `[static] dir` di `rakitra.toml`) punya `index.html` berupa file biasa, lalu `rakitrad` meminta helper menyalinnya ke `/srv/rakitra/sites/<rilis>` (`publish_site`). Saat go live, `sites` menunjuk rilis itu, instance lama app (bila ada) dihapus, dan route table dikirim ulang; retensi menghapus salinan rilis yang terpangkas lewat `remove_site`. Saat start, `rakitrad` meminta helper menghapus salinan yang tidak dimiliki rilis mana pun (`prune_sites`), termasuk milik app yang sudah dihapus.
+- **Static site** tidak butuh proses sama sekali. File langsung dilayani oleh `rakitra-proxy`, jadi biayanya 0 MB RAM. Deploy memeriksa dulu bahwa folder yang dilayani (akar sumber, atau `[static] dir` di `rakitra.toml`) punya `index.html` berupa file biasa, lalu `rakitrad` meminta helper menyalinnya ke `/srv/rakitra/sites/<rilis>` (`publish_site`). Saat go live, `sites` menunjuk rilis itu, route table dikirim ulang, lalu instance lama app (bila ada) dihapus setelah drain ([zero-downtime deploy](#zero-downtime-deploy)); retensi menghapus salinan rilis yang terpangkas lewat `remove_site`. Saat start, `rakitrad` meminta helper menghapus salinan yang tidak dimiliki rilis mana pun (`prune_sites`), termasuk milik app yang sudah dihapus.
 
 ## Container (opsional)
 
@@ -65,29 +65,29 @@ PostgreSQL, MySQL/MariaDB, Redis/Valkey, MongoDB (container saja). Mode native m
 
 ## Zero-downtime deploy
 
-1. Build ke `releases/<id>` (atau build image).
-2. Jalankan instance baru di port baru.
-3. Health check (`/health` atau TCP).
-4. Proxy pindah upstream secara atomik.
-5. Drain koneksi lama, lalu stop instance lama.
-6. Rollback = arahkan `current` ke rilis sebelumnya. Hasilnya instan, tanpa build ulang.
+Rancangannya di [ADR 0021](adr/0021-zero-downtime-deploy.md): instance baru jalan di port baru dan diperiksa lebih dulu, proxy dipindah dengan satu table, dan instance lama baru dihentikan setelah request-nya diberi waktu selesai. Rollback = deploy tanpa build ke rilis sebelumnya.
 
-Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `rakitrad` start, deploy yang belum selesai dideteksi dan dibereskan: dilanjutkan atau di-rollback, tidak pernah dibiarkan setengah jadi.
+Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `rakitrad` start, deploy yang belum selesai dideteksi dan dibereskan: dilanjutkan atau digagalkan, tidak pernah dibiarkan setengah jadi.
 
 Sejak langkah 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), deploy dikerjakan mesin deploy di `rakitrad`, satu deploy per app, berurutan menurut antrean. Deploy dari sumber (upload atau Git) dimulai dengan tahap build ([amandemen 3.4c](adr/0012-builds-and-toolchains.md#amandemen-34c)):
 
 0. Deteksi tipe proyek di `sources/<deployment-id>`, pastikan toolchain-nya terpasang (diunduh bila belum), lalu minta helper menjalankan build. Hasilnya, `/var/cache/rakitra-build/<app>/work`, disalin ke `releases/<id>` baru (paling besar 2 GiB dan 200 000 entri), dan rilis beserta perintah start-nya dicatat di database. Sumber dihapus setelah tahap ini, berhasil atau tidak. Langkah yang gagal di sini berarti `build_failed`, kecuali helper yang tidak bisa menjalankan request (`helper_failed`); log langkah build ada di journal unit `rakitra-build-<app>`.
 1. Siapkan user `rk-<app>`, pasang env file berisi env var app saat itu (juga untuk rollback; [ADR 0015](adr/0015-env-file-and-app-logs.md#env-file)), dan buka instance `next` di port terkecil yang bebas. Env var yang tidak bisa dibuka berarti `start_failed`.
-2. Tulis dan start unit-nya lewat helper. Unit app yang sama yang tertinggal di port itu dihapus dulu. Instance harus `active` menurut `systemctl show`, lalu tetap `active` tanpa restart selama 3 detik, semuanya dalam 30 detik. Service `Type=simple` sudah `active` begitu prosesnya dibuat, walaupun langsung crash saat boot. `failed`, `inactive`, unit yang tidak bisa dimuat, restart berulang, atau waktu habis berarti `start_failed`.
-3. Satu transaksi database membuatnya live. Setelah itu, `current` diarahkan ke rilisnya, instance lama dihapus, dan direktori rilis yang dipangkas retensi dihapus.
+2. Tulis dan start unit-nya lewat helper. Unit app yang sama yang tertinggal di port itu dihapus dulu. Instance harus `active` menurut `systemctl show`, lalu tetap `active` tanpa restart selama 3 detik, semuanya dalam 30 detik, dengan health check yang lulus: koneksi TCP ke port-nya, atau `GET <path>` yang dijawab 2xx/3xx bila rilisnya punya `[healthcheck] path`. Paling lama 5 detik per percobaan. Service `Type=simple` sudah `active` begitu prosesnya dibuat, walaupun langsung crash saat boot. `failed`, `inactive`, unit yang tidak bisa dimuat, restart berulang, atau waktu habis berarti `start_failed`.
+3. Satu transaksi database memindahkan app: instance `next` menjadi `live`, baris instance lama dihapus, dan deployment masuk state `switching`.
+4. `current` diarahkan ke rilisnya (dihapus bila rilisnya site statis), route table dikirim, dan `rakitrad` menunggu proxy menerimanya, paling lama 30 detik. Proxy yang tidak menjawab, atau tidak bisa memakai table itu (misalnya disknya penuh), tidak menahan deploy: ia mendapat table itu nanti, dan sampai saat itu domain app bisa menjawab 502.
+5. Bila ada instance lama, request yang masih berjalan diberi 10 detik, lalu instance itu dihentikan dan dihapus. Direktori rilis yang dipangkas retensi dihapus, dan deployment menjadi `live`.
+
+Tanpa `--proxy-uid`, tidak ada proxy yang ditunggu dan tidak ada drain. Request yang lebih lama dari 10 detik dan WebSocket ke instance lama terputus.
 
 Gagal sebelum langkah 3 berarti deploy `failed`, dan instance `next` dihapus. Pekerjaan disk (menghapus rilis, mengganti `current`) berjalan di thread terpisah, sehingga direktori besar tidak menahan API.
 
 Saat start, sebelum antrean dikerjakan, `rakitrad` memulihkan diri:
 
+- deploy di `switching` diselesaikan lebih dulu: table dikirim, proxy ditunggu, drain, lalu ditandai `live`;
 - deploy di `building` atau `starting` digagalkan (`interrupted`);
 - unit app yang tidak punya baris instance dihapus;
-- `current` diarahkan ke rilis yang live;
+- `current` diarahkan ke rilis yang live, atau dihapus bila app tidak menjalankan program;
 - direktori rilis yang tidak tercatat dihapus;
 - sumber dan upload setengah jadi (`.part`) milik deploy yang tidak lagi `queued` (termasuk id yang tidak dikenal) dihapus.
 

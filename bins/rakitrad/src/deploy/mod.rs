@@ -8,6 +8,7 @@
 //! runs on the blocking pool, so a large release tree never stalls the API.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
 mod env_file;
+mod health;
 mod layout;
 pub(crate) mod upload;
 
@@ -45,6 +47,10 @@ const PATIENCE: Duration = Duration::from_secs(30);
 /// `Type=simple` service is active as soon as it is forked, even one that
 /// crashes while it boots.
 const SETTLE: Duration = Duration::from_secs(3);
+/// How long to wait for the proxy to take the table with a switch.
+const ACCEPT: Duration = Duration::from_secs(30);
+/// How long the replaced instance stays up for the requests it still has.
+const DRAIN: Duration = Duration::from_secs(10);
 
 /// How often its status is read while it starts.
 const POLL: Duration = Duration::from_millis(500);
@@ -53,7 +59,7 @@ const POLL: Duration = Duration::from_millis(500);
 /// the engine is woken sooner.
 const CLEANUP_RETRY: Duration = Duration::from_secs(60);
 
-/// How often recording a failure is tried before the app's queue is left
+/// How often recording a deployment's outcome is tried before the app's queue is left
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
 
@@ -118,7 +124,7 @@ pub(crate) enum Driver {
     Native(NativeDriver),
     /// A fake that records what it is asked.
     #[cfg(test)]
-    Fake(tests::FakeDriver),
+    Fake(Box<tests::FakeDriver>),
 }
 
 impl Driver {
@@ -221,6 +227,15 @@ impl Driver {
             Self::Native(driver) => driver.status(app, port).await,
             #[cfg(test)]
             Self::Fake(driver) => driver.status(app, port).await,
+        }
+    }
+
+    /// One health check of the instance on `port` (ADR 0021).
+    async fn check(&self, port: AppPort, path: Option<&HealthPath>) -> Result<(), String> {
+        match self {
+            Self::Native(_) => health::check((Ipv4Addr::LOCALHOST, port.get()).into(), path).await,
+            #[cfg(test)]
+            Self::Fake(driver) => driver.check(port, path),
         }
     }
 
@@ -344,10 +359,13 @@ pub(crate) struct Deployer {
     settle: Duration,
     poll: Duration,
     retry: Duration,
+    accept: Duration,
+    drain: Duration,
     /// The upload slots every handle shares.
     uploads: Arc<Semaphore>,
-    /// Told whenever an instance goes live, so the proxy follows.
-    routes: RoutesChanged,
+    /// Told whenever an app switches, so the proxy follows; `None` without
+    /// a proxy to send tables to, and then there is nothing to wait for.
+    routes: Option<RoutesChanged>,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -383,13 +401,15 @@ impl Deployer {
             settle: SETTLE,
             poll: POLL,
             retry: CLEANUP_RETRY,
+            accept: ACCEPT,
+            drain: DRAIN,
             uploads: upload::upload_slots(),
-            routes: RoutesChanged::default(),
+            routes: None,
         })
     }
 
-    /// The same engine, telling `routes` whenever an instance goes live.
-    pub(crate) fn with_routes(self, routes: RoutesChanged) -> Self {
+    /// The same engine, telling `routes` whenever an app switches.
+    pub(crate) fn with_routes(self, routes: Option<RoutesChanged>) -> Self {
         Self { routes, ..self }
     }
 
@@ -523,13 +543,11 @@ impl Deployer {
         };
         match outcome {
             Ok((app, Live::Program(went))) => {
-                info!(deployment = %deployment.id, port = went.live.port.get(), "live");
-                self.routes.notify();
+                info!(deployment = %deployment.id, port = went.live.port.get(), "switching");
                 self.after_live(&app.name, &went).await;
             }
             Ok((app, Live::Site(site))) => {
-                info!(deployment = %deployment.id, "live as a static site");
-                self.routes.notify();
+                info!(deployment = %deployment.id, "switching to a static site");
                 self.after_site_live(&app.name, &site).await;
             }
             Err(failure) => self.fail(deployment, failure).await,
@@ -807,6 +825,11 @@ impl Deployer {
                 Err(error) => Err(start_failed("going live", &error)),
             };
         }
+        let health = self
+            .database
+            .release_health(release.id)
+            .await
+            .map_err(|e| start_failed("reading the release", &e))?;
         self.driver
             .prepare_app(&app.name)
             .await
@@ -859,7 +882,8 @@ impl Deployer {
             .start(&app.name, next.port)
             .await
             .map_err(|e| helper_failed("starting the instance", &e))?;
-        self.wait_settled(&app.name, next.port).await?;
+        self.wait_settled(&app.name, next.port, health.as_ref())
+            .await?;
         let went = self
             .database
             .go_live(&self.actor, deployment.id)
@@ -869,8 +893,14 @@ impl Deployer {
     }
 
     /// Waits until the instance is active and then stays active, without a
-    /// restart, for the settle time; all within the patience.
-    async fn wait_settled(&self, app: &AppName, port: AppPort) -> Result<(), Failure> {
+    /// restart, for the settle time, and passes its health check; all
+    /// within the patience.
+    async fn wait_settled(
+        &self,
+        app: &AppName,
+        port: AppPort,
+        health: Option<&HealthPath>,
+    ) -> Result<(), Failure> {
         let mut last = String::from("not read yet");
         let waited = tokio::time::timeout(self.patience, async {
             let mut active_since: Option<(tokio::time::Instant, u32)> = None;
@@ -881,7 +911,10 @@ impl Deployer {
                             if status.restarts == restarts =>
                         {
                             if since.elapsed() >= self.settle {
-                                return Ok(());
+                                match self.driver.check(port, health).await {
+                                    Ok(()) => return Ok(()),
+                                    Err(error) => last = error,
+                                }
                             }
                         }
                         (InstanceState::Active, _) => {
@@ -916,26 +949,77 @@ impl Deployer {
         })
     }
 
-    /// What follows the switch: `current`, the old instance, pruned
-    /// releases. Each step that fails is done again by recovery.
+    /// What follows the switch (ADR 0021): `current`, the proxy, the
+    /// drain, the old instance, pruned releases. Each step that fails is
+    /// done again by recovery.
     async fn after_live(&self, app: &AppName, went: &WentLive) {
         self.point_current(app, went.live.release_id).await;
+        self.follow_switch(went.replaced.is_some()).await;
         if let Some(old) = &went.replaced {
             self.remove_instance(app, old.port).await;
         }
         self.remove_releases(app, went.pruned.clone()).await;
         // Retention prunes sites and programs alike.
         self.remove_sites(&went.pruned).await;
+        self.finish(went.deployment.id).await;
     }
 
-    /// The work after an app went live as a static site: its old instance
-    /// goes, and so do the releases retention let go.
+    /// The same after a switch to a static site, which has no `current`.
     async fn after_site_live(&self, app: &AppName, site: &SiteLive) {
+        self.remove_current(app).await;
+        self.follow_switch(site.replaced.is_some()).await;
         if let Some(old) = &site.replaced {
             self.remove_instance(app, old.port).await;
         }
         self.remove_releases(app, site.pruned.clone()).await;
         self.remove_sites(&site.pruned).await;
+        self.finish(site.deployment.id).await;
+    }
+
+    /// Waits for the proxy to take the table with the switch, then, when
+    /// there is an instance to stop, for its requests to drain. A proxy
+    /// that does not answer holds the deploy up no longer than that: it
+    /// gets the table when it is back.
+    async fn follow_switch(&self, replaces: bool) {
+        let Some(routes) = &self.routes else {
+            return;
+        };
+        let number = routes.notify();
+        if tokio::time::timeout(self.accept, routes.accepted(number))
+            .await
+            .is_err()
+        {
+            warn!("rakitra-proxy has not taken the new route table; going on without it");
+        }
+        if replaces {
+            tokio::time::sleep(self.drain).await;
+        }
+    }
+
+    /// Records that the switch of `id` is over.
+    async fn finish(&self, id: DeploymentId) {
+        match self
+            .with_tries(id, || self.database.finish_switch(id))
+            .await
+        {
+            Tried::Done(_) => info!(deployment = %id, "live"),
+            Tried::Refused(error) => {
+                warn!(%error, deployment = %id, "the switch cannot finish now");
+            }
+            Tried::GaveUp => warn!(
+                deployment = %id,
+                "the app's queue waits until the next start finishes this switch"
+            ),
+        }
+    }
+
+    /// Removes an app's `current`, logging a failure.
+    async fn remove_current(&self, app: &AppName) {
+        let name = app.clone();
+        log_failure(
+            &format!("removing {app}'s current"),
+            on_disk(&self.layout, move |l| l.remove_current(&name)).await,
+        );
     }
 
     /// Has the helper remove the files of static releases, logging a
@@ -1049,7 +1133,7 @@ impl Deployer {
         }
     }
 
-    /// Records a failure of the deployment `id` with `record`, trying
+    /// Records the outcome of the deployment `id` with `record`, trying
     /// again with a doubling pause, `RECORD_TRIES` times in all, unless
     /// the database says it cannot fail now.
     async fn with_tries<T, F, Fut>(&self, id: DeploymentId, mut record: F) -> Tried<T>
@@ -1066,7 +1150,7 @@ impl Deployer {
                     return Tried::Refused(error);
                 }
                 Err(error) => {
-                    warn!(%error, deployment = %id, "recording the failure failed");
+                    warn!(%error, deployment = %id, "recording the deployment's outcome failed");
                     if attempt < RECORD_TRIES {
                         tokio::time::sleep(pause).await;
                         pause = pause.saturating_mul(2);
@@ -1092,6 +1176,9 @@ impl Deployer {
             "clearing the env staging directory",
             on_disk(&self.layout, Layout::clear_env_staging).await,
         );
+        // Before anything removes a unit: the proxy may still send requests
+        // to an instance the database has let go.
+        self.finish_switches().await;
         for state in [DeploymentState::Building, DeploymentState::Starting] {
             match self.database.deployments_in(state).await {
                 Ok(cut_short) => {
@@ -1117,6 +1204,24 @@ impl Deployer {
         self.recover_units(&apps).await;
         self.recover_directories(&apps).await;
         self.recover_sites().await;
+    }
+
+    /// Finishes the switches a stop cut short (ADR 0021).
+    async fn finish_switches(&self) {
+        match self
+            .database
+            .deployments_in(DeploymentState::Switching)
+            .await
+        {
+            Ok(cut_short) if cut_short.is_empty() => {}
+            Ok(cut_short) => {
+                self.follow_switch(true).await;
+                for deployment in cut_short {
+                    self.finish(deployment.id).await;
+                }
+            }
+            Err(error) => warn!(%error, "reading switching deployments failed"),
+        }
     }
 
     /// Has the helper remove the static release files no release in the
@@ -1301,8 +1406,9 @@ impl Deployer {
                 warn!(app = %name, "leaving the directory of an app this database does not know");
                 continue;
             };
-            if let Some(live) = known.live {
-                self.point_current(&name, live).await;
+            match known.live {
+                Some(live) => self.point_current(&name, live).await,
+                None => self.remove_current(&name).await,
             }
             self.recover_sources(&name, known.app.id).await;
             match self.stray_releases(&name, known).await {

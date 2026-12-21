@@ -71,25 +71,55 @@ fn backoff(retry: Duration, pace: Pace) -> Duration {
 const FAILED_PUTS: usize = 8;
 
 /// Says that the table may have changed. Saying it again before the task
-/// has looked is the same as saying it once.
+/// has looked is the same as saying it once. Each time has a number, and
+/// [`RoutesChanged::accepted`] waits for the proxy to take a table read
+/// after it.
 #[derive(Debug, Clone)]
-pub(crate) struct RoutesChanged(Arc<watch::Sender<()>>);
+pub(crate) struct RoutesChanged {
+    changes: Arc<watch::Sender<u64>>,
+    taken: Arc<watch::Sender<u64>>,
+}
 
 impl Default for RoutesChanged {
     fn default() -> Self {
-        Self(Arc::new(watch::Sender::new(())))
+        Self {
+            changes: Arc::new(watch::Sender::new(0)),
+            taken: Arc::new(watch::Sender::new(0)),
+        }
     }
 }
 
 impl RoutesChanged {
-    /// Tells the task to build and send the table now.
-    pub(crate) fn notify(&self) {
-        self.0.send_replace(());
+    /// Tells the task to build and send the table now; the number of this
+    /// change.
+    pub(crate) fn notify(&self) -> u64 {
+        let mut number = 0;
+        self.changes.send_modify(|last| {
+            *last = last.saturating_add(1);
+            number = *last;
+        });
+        number
+    }
+
+    /// Waits until the proxy has taken a table that holds change `number`.
+    /// Without a task sending tables this never ends: bound it.
+    pub(crate) async fn accepted(&self, number: u64) {
+        // The sender is this value's, so waiting cannot fail.
+        let _ = self
+            .taken
+            .subscribe()
+            .wait_for(|taken| *taken >= number)
+            .await;
+    }
+
+    /// The proxy took a table read after change `number`.
+    pub(crate) fn accept(&self, number: u64) {
+        self.taken.send_replace(number);
     }
 
     /// What the task waits on.
-    pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
-        self.0.subscribe()
+    pub(crate) fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 }
 
@@ -233,6 +263,8 @@ struct Sender {
     /// Neither changes until the domain has a new one, so each is warned
     /// about once and not tried again before the next start.
     unusable: HashSet<CertificateId>,
+    /// Told which changes the proxy has taken.
+    changes: RoutesChanged,
 }
 
 impl Sender {
@@ -245,6 +277,7 @@ impl Sender {
             routes: Sent::new("the route table", pace),
             certificates: Sent::new("the certificates", pace),
             unusable: HashSet::new(),
+            changes: RoutesChanged::default(),
         }
     }
 
@@ -295,7 +328,7 @@ impl Sender {
     async fn send_certificates(
         &mut self,
         database: &Database,
-        changed: &watch::Receiver<()>,
+        changed: &watch::Receiver<u64>,
     ) -> Result<()> {
         let stored = database
             .certificates()
@@ -400,8 +433,13 @@ impl Sender {
 
     /// One attempt at the table, then at the certificates, each logged; how
     /// long to wait before the next round.
-    async fn round(&mut self, database: &Database, changed: &watch::Receiver<()>) -> Duration {
+    async fn round(&mut self, database: &Database, changed: &watch::Receiver<u64>) -> Duration {
+        // Read before the domains are: the table holds every change up to it.
+        let number = *changed.borrow();
         let routes = self.send_routes(database).await;
+        if routes.is_ok() {
+            self.changes.accept(number);
+        }
         if let Some(wait) = self.routes.report(&routes, self.pace) {
             return wait;
         }
@@ -419,21 +457,19 @@ pub(crate) async fn keep_in_step(
     database: Database,
     keyring: Arc<Keyring>,
     link: ProxyLink,
-    mut changed: watch::Receiver<()>,
+    routes: RoutesChanged,
     pace: Pace,
 ) {
+    let mut changed = routes.subscribe();
     let mut sender = Sender::new(link, keyring, pace);
+    sender.changes = routes;
     loop {
         // A change while this round runs starts the next one at once.
         changed.mark_unchanged();
         let wait = sender.round(&database, &changed).await;
         tokio::select! {
-            outcome = changed.changed() => {
-                // Every `RoutesChanged` is gone: only the period is left.
-                if outcome.is_err() {
-                    tokio::time::sleep(wait).await;
-                }
-            }
+            // Cannot fail: `sender` holds the channel's other end.
+            _ = changed.changed() => {}
             () = tokio::time::sleep(wait) => {}
         }
     }
@@ -640,7 +676,7 @@ mod tests {
             &mut self,
             sender: &mut Sender,
             database: &Database,
-            changed: &watch::Receiver<()>,
+            changed: &watch::Receiver<u64>,
         ) -> Duration {
             let wait = sender.round(database, changed).await;
             self.table().await;
@@ -877,7 +913,7 @@ mod tests {
             f.database.clone(),
             ring(&[1]),
             proxy.link(),
-            routes.subscribe(),
+            routes.clone(),
             TOLD,
         ));
 
@@ -985,6 +1021,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_is_accepted_once_a_table_with_it_is_taken() {
+        let routes = RoutesChanged::default();
+        let waits = async |number| {
+            tokio::time::timeout(Duration::from_millis(10), routes.accepted(number))
+                .await
+                .is_err()
+        };
+        let first = routes.notify();
+        let second = routes.notify();
+        assert!(second > first);
+
+        assert!(waits(first).await);
+        routes.accept(first);
+        assert!(!waits(first).await);
+        assert!(waits(second).await);
+        // A later table holds every earlier change.
+        routes.accept(second);
+        assert!(!waits(first).await);
+        assert!(!waits(second).await);
+    }
+
+    #[tokio::test]
     async fn a_change_sends_the_table_again_with_the_next_revision() {
         let f = fixture().await;
         let mut proxy = FakeProxy::start(Vec::new());
@@ -993,7 +1051,7 @@ mod tests {
             f.database.clone(),
             ring(&[1]),
             proxy.link(),
-            routes.subscribe(),
+            routes.clone(),
             TOLD,
         ));
         assert_eq!(proxy.table().await.routes(), []);
@@ -1025,12 +1083,11 @@ mod tests {
             f.database.clone(),
             ring(&[1]),
             proxy.link(),
-            routes.subscribe(),
+            routes,
             pace,
         ));
 
-        // Nobody says anything changed, and every RoutesChanged is gone.
-        drop(routes);
+        // Nobody says anything changed.
         let revisions = [
             proxy.table().await.revision(),
             proxy.table().await.revision(),
@@ -1059,7 +1116,7 @@ mod tests {
             f.database.clone(),
             ring(&[1]),
             proxy.link(),
-            routes.subscribe(),
+            routes.clone(),
             TOLD,
         ));
 
