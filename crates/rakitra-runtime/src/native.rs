@@ -2,7 +2,8 @@
 
 use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
 use rakitra_ipc::helper::{
-    BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, UnitSpec, unit_name,
+    BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, SiteKeep, UnitSpec,
+    unit_name,
 };
 
 use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
@@ -120,6 +121,12 @@ impl RuntimeDriver for NativeDriver {
     async fn remove_site(&self, release: ReleaseId) -> Result<(), RuntimeError> {
         self.helper
             .carry_out(HelperRequest::RemoveSite { release })
+            .await
+    }
+
+    async fn prune_sites(&self, keep: SiteKeep) -> Result<(), RuntimeError> {
+        self.helper
+            .carry_out(HelperRequest::PruneSites { keep })
             .await
     }
 
@@ -285,6 +292,17 @@ mod tests {
                 HelperRequest::RemoveSite { release },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn pruning_sites_is_one_helper_request() {
+        let helper = FakeHelper::start(vec![HelperResponse::Done]);
+        let release: ReleaseId = "0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8e".parse().unwrap();
+        let keep = SiteKeep::try_from(vec![release]).unwrap();
+
+        driver(&helper).prune_sites(keep.clone()).await.unwrap();
+
+        assert_eq!(helper.asked(), [HelperRequest::PruneSites { keep }]);
     }
 
     #[tokio::test]

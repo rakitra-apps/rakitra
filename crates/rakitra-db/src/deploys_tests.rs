@@ -1241,6 +1241,23 @@ async fn live_site(db: &Database, app: AppId) -> Release {
 }
 
 #[tokio::test]
+async fn the_site_release_ids_are_those_of_static_releases_only() {
+    let f = fixture().await;
+    assert_eq!(
+        f.db.site_release_ids().await.unwrap(),
+        Vec::<ReleaseId>::new()
+    );
+    let (first, _) = site_starting(&f.db, f.app.id, Some("dist")).await;
+    let (second, _) = site_starting(&f.db, f.other.id, None).await;
+    self::release(&f.db, f.app.id).await;
+
+    let mut expected = vec![first.id, second.id];
+    expected.sort_by_key(ToString::to_string);
+
+    assert_eq!(f.db.site_release_ids().await.unwrap(), expected);
+}
+
+#[tokio::test]
 async fn a_built_site_is_a_release_of_index_html_with_its_folder() {
     let f = fixture().await;
 

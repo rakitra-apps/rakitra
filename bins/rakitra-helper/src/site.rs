@@ -11,14 +11,16 @@
 //! The copy is made in `.<release>.part` and renamed, so the proxy never
 //! sees half a site, and a copy that is already there counts as published.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rakitra_core::{AppName, DeploymentId, ReleaseId, ReleasePath};
-use rakitra_ipc::helper::HelperFailure;
+use rakitra_ipc::helper::{HelperFailure, SiteKeep};
 use rustix::fs::{
     AtFlags, Dir, FileType, Gid, Mode, OFlags, Timestamps, Uid, fchmod, fchown, fstat, fsync,
     futimens, lstat, mkdir, mkdirat, openat, renameat, statat, syncfs,
@@ -113,6 +115,18 @@ pub(crate) async fn remove<R: Runner>(
     let sites = system.paths.sites.clone();
     let release = release.to_string();
     let outcome = blocking(move || remove_release(&sites, &release)).await;
+    drop(slot);
+    outcome
+}
+
+/// `prune_sites`: removes whatever is in the folder of sites besides the
+/// files of the releases to keep: unfinished copies, and the files of
+/// releases the database no longer knows, such as an app's that was deleted.
+pub(crate) async fn prune<R: Runner>(system: &System<R>, keep: &SiteKeep) -> Result<(), Failure> {
+    let slot = Slot::take(&system.publishing)?;
+    let sites = system.paths.sites.clone();
+    let keep: BTreeSet<String> = keep.as_slice().iter().map(ToString::to_string).collect();
+    let outcome = blocking(move || prune_sites(&sites, &keep)).await;
     drop(slot);
     outcome
 }
@@ -379,6 +393,43 @@ fn remove_release(sites: &Path, release: &str) -> Result<(), Failure> {
     remove_in(&dir, sites, &format!(".{release}.part"))
 }
 
+/// Removes every entry of `sites` whose name is not in `keep`: folders with
+/// what is in them, anything else (which the helper never makes) by itself,
+/// and never through a link. The first failure stops the pass; the rest is
+/// left for the next.
+fn prune_sites(sites: &Path, keep: &BTreeSet<String>) -> Result<(), Failure> {
+    match lstat(sites) {
+        Ok(_) => {}
+        Err(Errno::NOENT) => return Ok(()),
+        Err(errno) => return Err(os("reading", sites)(errno)),
+    }
+    let dir = open_own(sites)?;
+    let reader = Dir::read_from(&dir).map_err(os("listing", sites))?;
+    let mut strays = Vec::new();
+    for entry in reader {
+        let entry = entry.map_err(os("listing", sites))?;
+        let raw = entry.file_name().to_bytes();
+        if raw == b"." || raw == b".." {
+            continue;
+        }
+        let kept = std::str::from_utf8(raw).is_ok_and(|name| keep.contains(name));
+        if !kept {
+            strays.push(std::ffi::OsStr::from_bytes(raw).to_owned());
+        }
+    }
+    for name in strays {
+        let path = sites.join(name);
+        let stray = std::fs::symlink_metadata(&path).map_err(Failure::io_with("reading", &path))?;
+        let gone = if stray.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        gone.map_err(Failure::io_with("removing", &path))?;
+    }
+    Ok(())
+}
+
 /// Copies the files and folders of `from` into `to`.
 fn copy_dir(
     from: &OwnedFd,
@@ -514,7 +565,6 @@ fn copy_file(
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 
     use rakitra_ipc::helper::{HelperRequest, HelperResponse};
@@ -535,6 +585,16 @@ mod tests {
             deployment: DEPLOYMENT.parse().unwrap(),
             release: RELEASE.parse().unwrap(),
             dir: dir.map(|dir| dir.parse().unwrap()),
+        }
+    }
+
+    fn prune_request(keep: &[&str]) -> HelperRequest {
+        let keep = keep
+            .iter()
+            .map(|id| id.parse().unwrap())
+            .collect::<Vec<_>>();
+        HelperRequest::PruneSites {
+            keep: SiteKeep::try_from(keep).unwrap(),
         }
     }
 
@@ -1130,6 +1190,91 @@ mod tests {
             fixture.ask(publish_dir(None)).await,
             failed(HelperFailure::Io)
         );
+    }
+
+    #[tokio::test]
+    async fn pruning_keeps_the_named_releases_and_removes_everything_else() {
+        let (fixture, source) = fixture();
+        std::fs::write(source.join("index.html"), "x").unwrap();
+        assert_eq!(fixture.ask(publish_dir(None)).await, HelperResponse::Done);
+        let folder = sites(&fixture);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep-me"), "x").unwrap();
+        std::fs::create_dir_all(folder.join("0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8eff/sub")).unwrap();
+        std::fs::create_dir(folder.join(".0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8eff.part")).unwrap();
+        std::fs::write(folder.join("a-file"), "x").unwrap();
+        symlink(outside.path(), folder.join("a-link")).unwrap();
+        std::fs::write(folder.join(OsStr::from_bytes(b"not-utf8-\xff")), "x").unwrap();
+
+        assert_eq!(
+            fixture.ask(prune_request(&[RELEASE])).await,
+            HelperResponse::Done
+        );
+
+        assert_eq!(names(&folder), [RELEASE]);
+        assert!(outside.path().join("keep-me").exists());
+    }
+
+    #[tokio::test]
+    async fn pruning_with_nothing_to_keep_empties_the_folder() {
+        let (fixture, source) = fixture();
+        std::fs::write(source.join("index.html"), "x").unwrap();
+        assert_eq!(fixture.ask(publish_dir(None)).await, HelperResponse::Done);
+
+        assert_eq!(fixture.ask(prune_request(&[])).await, HelperResponse::Done);
+
+        assert_eq!(names(&sites(&fixture)), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn pruning_without_a_sites_folder_is_done() {
+        let (fixture, _source) = fixture();
+
+        assert_eq!(fixture.ask(prune_request(&[])).await, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn pruning_while_a_publish_runs_is_in_use() {
+        let (fixture, _source) = fixture();
+        fixture
+            .system
+            .publishing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+
+        assert_eq!(
+            fixture.ask(prune_request(&[])).await,
+            failed(HelperFailure::InUse)
+        );
+    }
+
+    #[tokio::test]
+    async fn pruning_never_follows_a_symlink_for_the_sites_folder() {
+        let (fixture, _source) = fixture();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep-me"), "x").unwrap();
+        symlink(outside.path(), sites(&fixture)).unwrap();
+
+        assert_eq!(
+            fixture.ask(prune_request(&[])).await,
+            failed(HelperFailure::Io)
+        );
+        assert_eq!(names(outside.path()), ["keep-me"]);
+    }
+
+    #[tokio::test]
+    async fn a_stray_that_cannot_be_removed_is_an_io_failure() {
+        let (fixture, _source) = fixture();
+        let stray = sites(&fixture).join("stray");
+        std::fs::create_dir_all(stray.join("locked/inner")).unwrap();
+        std::fs::set_permissions(stray.join("locked"), std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+
+        let answer = fixture.ask(prune_request(&[])).await;
+
+        std::fs::set_permissions(stray.join("locked"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        assert_eq!(answer, failed(HelperFailure::Io));
+        assert!(stray.exists());
     }
 
     #[tokio::test]
