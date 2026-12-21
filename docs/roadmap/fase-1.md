@@ -180,7 +180,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.5d**: 📦 dipecah tiga:
     - **5.5d-1** ✅ (#132): request helper `publish_site` dan `remove_site` (salinan tahan symlink), kode kegagalan baru, dan seed fuzz.
     - **5.5d-2a** ✅ (#133): `[static] dir` di `rakitra-build`, migrasi `0018` (`site_releases`, `sites`), dan `site_built`, `go_live_site` dan `served_domains` di `rakitra-db`.
-    - **5.5d-2b**: deploy static di `rakitrad` (`publish_site`, switch), dan route table dari `sites`.
+    - ✅ **5.5d-2b**: deploy static di `rakitrad` (`publish_site`, go live), dan route table dari `sites`.
     - **5.5d-3**: rollback, retensi, pemulihan saat start, dan hapus app.
   - **5.5e**: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
 - [ ] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya.
