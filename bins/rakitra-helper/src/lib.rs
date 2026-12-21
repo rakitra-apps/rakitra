@@ -29,6 +29,7 @@ mod git_auth;
 mod logs;
 mod runner;
 mod server;
+mod site;
 mod socket;
 mod system;
 mod unit;
@@ -193,6 +194,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         helper_uid: socket::own_uid()?,
         runner: ProcessRunner::default(),
         building: std::sync::atomic::AtomicBool::new(false),
+        publishing: std::sync::atomic::AtomicBool::new(false),
         log_reads: std::sync::atomic::AtomicUsize::new(0),
     });
     if let Err(failure) = system.tidy().await {

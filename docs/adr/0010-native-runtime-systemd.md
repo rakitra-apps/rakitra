@@ -155,6 +155,10 @@ Allowlist helper bertambah satu request, `run_build`, yang menjalankan langkah b
 
 Allowlist helper bertambah satu request, `read_logs { app, after, max }`, yang membaca log app dengan `/usr/bin/journalctl` dan hanya mengembalikan entri unit instance app itu ([ADR 0015](0015-env-file-and-app-logs.md#request-helper-read_logs)). `rakitrad` tetap bukan anggota grup `systemd-journal`. Unit instance kini membawa `LogExtraFields=RAKITRA_APP=<app>`, sehingga helper mencocokkan `_UID` dan `RAKITRA_APP` dan entri build milik user yang sama tidak ikut terbaca. Request ini menaikkan protokol IPC ke versi 4, dan mendapat fuzz target `helper_logs` untuk pembaca output `journalctl`.
 
+## Amandemen 5.5d: `publish_site` dan `remove_site`
+
+Allowlist helper bertambah dua request untuk static site: `publish_site { app, deployment, release, dir }` dan `remove_site { release }`. Rinciannya, termasuk penyalinan tahan symlink dan batasnya, ada di [ADR 0020](0020-static-sites.md#request-helper). Dua kode kegagalan baru: `site_invalid` dan `site_too_large`.
+
 ## Amandemen isolasi direktori app
 
 Disetujui owner (2026-12-13). Ini mengubah D2: direktori app tidak lagi terbuka untuk user app lain.
