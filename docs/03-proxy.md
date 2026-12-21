@@ -99,7 +99,7 @@ Rancangannya ada di [ADR 0018](adr/0018-proxy-tls.md#redirect). Detail yang dipi
 - `X-Content-Type-Options: nosniff` dan `Referrer-Policy: strict-origin-when-cross-origin` ditambahkan ke setiap jawaban yang belum membawanya, kecuali jawaban `101` dan `304`. `Strict-Transport-Security: max-age=31536000` hanya ditambahkan lewat HTTPS, untuk domain yang sertifikatnya berlaku, pada jawaban app dan redirect. Halaman error dari proxy tidak membawanya. Nilai dari app selalu dipakai, termasuk `max-age=0` untuk mematikan HSTS. Domain yang dialihkan tidak punya jawaban app, jadi untuk mematikan HSTS di sana cabut dulu redirect-nya.
 - Request yang tidak bisa dibaca sebagai HTTP dijawab langsung oleh hyper (400 atau 431, tanpa isi) dan tidak membawa header ini.
 
-### Static site (5.5b)
+### Static site (5.5b, 5.5c)
 
 Route dengan upstream `{"site": "<release-id>"}` dilayani langsung oleh proxy dari `--sites-dir` (default `/srv/rakitra/sites`), satu direktori per rilis ([ADR 0020](adr/0020-static-sites.md)). Yang berjalan di 5.5b:
 
@@ -110,7 +110,10 @@ Route dengan upstream `{"site": "<release-id>"}` dilayani langsung oleh proxy da
 - `Content-Type` dari tabel ekstensi tetap; `Accept-Ranges: none`; `Cache-Control: no-cache`. File dibaca 64 KiB sekali baca di thread terpisah (paling banyak 8 pembacaan sekaligus, dibatasi semafor), jadi RAM tidak tumbuh dengan ukuran file. File yang menyusut saat dibaca memutus koneksi, bukan berakhir seolah lengkap.
 - Tanpa `--sites-dir` yang bisa dibuka, atau rilis yang direktorinya hilang: 503.
 
-Belum ada (5.5c): negosiasi `.br`/`.gz`, ETag dan 304, `Cache-Control` untuk nama ber-hash, dan `404.html` milik site.
+- **Kompresi.** Proxy tidak mengompresi saat jalan. Bila di samping `x` ada `x.br` atau `x.gz` dan `Accept-Encoding` menyebut `br` (atau `gzip`) tanpa `q=0`, file itu yang dikirim dengan `Content-Encoding` dan `Content-Type` milik `x`; `br` didahulukan. `*` dan urutan kualitas tidak dibaca. File `x` harus ada: `x.br` saja tidak dilayani. `Vary: Accept-Encoding` dikirim bila ada varian terkompresi, juga saat klien tidak memintanya. File yang diminta dengan namanya sendiri (`/x.br`) dilayani apa adanya.
+- **Validasi ulang.** Setiap jawaban membawa `ETag` kuat (`"<ukuran>-<mtime>"`, dengan `-br` atau `-gz` untuk varian terkompresi) dan `Last-Modified`. `If-None-Match` (cocok lemah, `*` diterima) atau, bila tidak ada, `If-Modified-Since` yang sama persis dengan tanggal kami dijawab 304 tanpa body, dengan `ETag`, `Cache-Control`, dan `Vary`.
+- **Cache-Control.** `public, max-age=31536000, immutable` bila nama file punya bagian heksadesimal 8 karakter atau lebih di antara `.` atau `-` sebelum ekstensi (`app.3f9a1c2e.js`); selain itu `no-cache`.
+- **404.html.** Bila rilis punya `404.html` di akarnya (paling besar 256 KiB), ia menjadi jawaban 404 untuk semua path yang tidak ditemukan, dengan aturan kompresi yang sama, tanpa `ETag` dan dengan `no-cache`. Selain itu halaman bawaan proxy.
 
 ## ACME & sertifikat
 
