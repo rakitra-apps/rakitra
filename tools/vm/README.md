@@ -59,11 +59,16 @@ Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (Ope
 4. Sebelum deploy, lewat proxy, `other.test` harus menjawab `404` (proxy sudah menerima table dari `rakitrad`) dan `web.test` harus menjawab `503` (route ada, instance live belum ada). `rakitrad` mengirim table di latar belakang, jadi setiap cek diulang dengan batas yang sama seperti langkah 6.
 5. Men-deploy `/root/web` dengan `rakitra deploy --dir`. Isinya app uji `rakitra-vm-app` dan `rakitra.toml` dengan `build = "binary"`.
 6. Request `GET /` dengan `Host: web.test` ke `127.0.0.1:8080` diulang sampai menjawab `200` dengan isi dari app, paling banyak 60 kali dengan jeda 2 detik (600 kali dengan `--tcg`). Batas yang sama berlaku saat menunggu socket setiap daemon.
+7. Situs statis ([ADR 0020](../../docs/adr/0020-static-sites.md)): membuat app `docs` dengan domain `docs.test`, mengisi `/root/docs` (`index.html`, `app.css`, `app.css.gz` berisi penanda, `404.html`), lalu `rakitra deploy docs --dir /root/docs`. Lewat proxy, diulang seperti langkah 6:
+   - `/` menjawab `200` dengan `index.html`; `/app.css` menjawab `200` dengan file polos;
+   - `/app.css` dengan `Accept-Encoding: gzip` menjawab isi `app.css.gz`;
+   - `/missing` menjawab `404` dengan isi `404.html` situs;
+   - `/../../../etc/passwd` dan `/%2e%2e/%2e%2e/%2e%2e/etc/passwd` ditolak (`400` atau `404`) tanpa isi `/etc/passwd`.
 
 App uji `rakitra-vm-app` ([`src/app.rs`](src/app.rs)) hanya memakai std:
 
 - `serve` mendengarkan di `127.0.0.1:$PORT` dan menjawab setiap request dengan `200`;
-- `get ADDR HOST` adalah client yang dipakai langkah 4 dan 6, sehingga image tidak butuh `curl`.
+- `get ADDR HOST [PATH [ENCODING]]` adalah client yang dipakai langkah 4, 6, dan 7, sehingga image tidak butuh `curl`. `PATH` bawaannya `/`; `ENCODING` mengisi `Accept-Encoding`.
 
 Kalau sebuah daemon tidak membuat socket-nya, atau app tidak pernah menjawab, journal unit dan `rakitra deployment list` ditulis ke `session.log`.
 

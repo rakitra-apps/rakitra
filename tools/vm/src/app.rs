@@ -3,8 +3,9 @@
 //!
 //! - `rakitra-vm-app serve` listens on `127.0.0.1:$PORT`, as Rakitra starts
 //!   an app, and answers every request with `200` and [`BODY`].
-//! - `rakitra-vm-app get ADDR HOST` sends `GET /` with `Host: HOST` to
-//!   `ADDR` and prints the status code on the first line, then the body.
+//! - `rakitra-vm-app get ADDR HOST [PATH [ENCODING]]` sends `GET PATH` (`/`
+//!   by default) with `Host: HOST` to `ADDR`, and `Accept-Encoding: ENCODING`
+//!   when given, and prints the status code on the first line, then the body.
 //!
 //! Both are std only, so the image needs neither curl nor a toolchain.
 
@@ -30,12 +31,16 @@ pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
 pub enum Mode {
     /// Serve on `127.0.0.1` at this port.
     Serve(u16),
-    /// Request `/` from `addr` with this `Host`.
+    /// Request `path` from `addr` with this `Host`.
     Get {
         /// Where to connect.
         addr: SocketAddr,
         /// The `Host` header.
         host: String,
+        /// The request target, sent as it is.
+        path: String,
+        /// The `Accept-Encoding` header, if any.
+        encoding: Option<String>,
     },
 }
 
@@ -54,19 +59,35 @@ pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
                 .map(Mode::Serve)
                 .ok_or_else(|| format!("PORT {port:?} is not a port"))
         }
-        [get, addr, host] if get == "get" => {
+        [get, addr, host, rest @ ..] if get == "get" && rest.len() <= 2 => {
             let addr = addr
                 .parse()
                 .map_err(|_| format!("{addr:?} is not an address such as 127.0.0.1:8080"))?;
-            if host.is_empty() || host.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+            let plain = |text: &str| !text.bytes().any(|b| b.is_ascii_control() || b == b' ');
+            if host.is_empty() || !plain(host) {
                 return Err(format!("{host:?} is not a host"));
+            }
+            let path = rest.first().map_or("/", String::as_str);
+            if !path.starts_with('/') || !plain(path) {
+                return Err(format!("{path:?} is not a request target"));
+            }
+            let encoding = rest.get(1).cloned();
+            if let Some(encoding) = &encoding
+                && (encoding.is_empty() || encoding.bytes().any(|b| b.is_ascii_control()))
+            {
+                return Err(format!("{encoding:?} is not an encoding list"));
             }
             Ok(Mode::Get {
                 addr,
                 host: host.clone(),
+                path: path.to_owned(),
+                encoding,
             })
         }
-        _ => Err("usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST".to_owned()),
+        _ => Err(
+            "usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST [PATH [ENCODING]]"
+                .to_owned(),
+        ),
     }
 }
 
@@ -113,19 +134,21 @@ pub fn serve(listener: &TcpListener) -> ! {
     }
 }
 
-/// Sends `GET /` with `Host: host` to `addr`; the status code on the first
-/// line, then the body.
+/// Sends `GET path` with `Host: host` to `addr`, with `Accept-Encoding`
+/// when `encoding` is given; the status code on the first line, then the
+/// body.
 ///
 /// # Errors
 ///
 /// When the connection fails or times out, or the answer is not HTTP.
-pub fn get(addr: SocketAddr, host: &str) -> io::Result<String> {
+pub fn get(addr: SocketAddr, host: &str, path: &str, encoding: Option<&str>) -> io::Result<String> {
     let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
+    let accept = encoding.map_or_else(String::new, |list| format!("Accept-Encoding: {list}\r\n"));
     write!(
         stream,
-        "GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\n{accept}Connection: close\r\n\r\n"
     )?;
     let mut response = Vec::new();
     stream.take(MAX_RESPONSE).read_to_end(&mut response)?;
@@ -153,8 +176,13 @@ pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) 
             Ok(listener) => serve(&listener),
             Err(error) => Err(format!("cannot listen on 127.0.0.1:{port}: {error}")),
         },
-        Ok(Mode::Get { addr, host }) => get(addr, &host)
-            .map_err(|error| format!("GET http://{host}/ through {addr}: {error}"))
+        Ok(Mode::Get {
+            addr,
+            host,
+            path,
+            encoding,
+        }) => get(addr, &host, &path, encoding.as_deref())
+            .map_err(|error| format!("GET http://{host}{path} through {addr}: {error}"))
             .and_then(|text| {
                 out.write_all(text.as_bytes())
                     .map_err(|error| format!("cannot print the answer: {error}"))
@@ -249,8 +277,57 @@ mod tests {
             Ok(Mode::Get {
                 addr: "127.0.0.1:8080".parse().unwrap(),
                 host: "web.test".to_owned(),
+                path: "/".to_owned(),
+                encoding: None,
             })
         );
+    }
+
+    #[test]
+    fn mode_reads_get_with_a_path_and_an_encoding() {
+        let list = [
+            "get",
+            "127.0.0.1:8080",
+            "web.test",
+            "/a/../b?c=d",
+            "br, gzip",
+        ];
+        assert_eq!(
+            mode(&args(&list[..4]), None),
+            Ok(Mode::Get {
+                addr: "127.0.0.1:8080".parse().unwrap(),
+                host: "web.test".to_owned(),
+                path: "/a/../b?c=d".to_owned(),
+                encoding: None,
+            })
+        );
+        assert_eq!(
+            mode(&args(&list), None),
+            Ok(Mode::Get {
+                addr: "127.0.0.1:8080".parse().unwrap(),
+                host: "web.test".to_owned(),
+                path: "/a/../b?c=d".to_owned(),
+                encoding: Some("br, gzip".to_owned()),
+            })
+        );
+    }
+
+    #[test]
+    fn mode_refuses_a_bad_path_or_encoding() {
+        for path in ["", "a", "/a b", "/a\r\nX: y", "/a\0"] {
+            assert_eq!(
+                mode(&args(&["get", "127.0.0.1:80", "a", path]), None),
+                Err(format!("{path:?} is not a request target")),
+                "{path:?}"
+            );
+        }
+        for encoding in ["", "gzip\r\nX: y", "\0"] {
+            assert_eq!(
+                mode(&args(&["get", "127.0.0.1:80", "a", "/", encoding]), None),
+                Err(format!("{encoding:?} is not an encoding list")),
+                "{encoding:?}"
+            );
+        }
     }
 
     #[test]
@@ -275,7 +352,7 @@ mod tests {
             &[][..],
             &["serve", "extra"],
             &["get", "127.0.0.1:80"],
-            &["get", "127.0.0.1:80", "a", "b"],
+            &["get", "127.0.0.1:80", "a", "/", "gzip", "extra"],
             &["post", "127.0.0.1:80", "a"],
             &["Serve"],
         ] {
@@ -350,14 +427,42 @@ mod tests {
 
     #[test]
     fn get_reads_the_app_answer() {
-        assert_eq!(get(app(), "web.test").unwrap(), format!("200\n{BODY}"));
+        assert_eq!(
+            get(app(), "web.test", "/", None).unwrap(),
+            format!("200\n{BODY}")
+        );
     }
 
     #[test]
     fn serve_goes_on_after_a_client_leaves_early() {
         let addr = app();
         drop(TcpStream::connect(addr).unwrap());
-        assert_eq!(get(addr, "web.test").unwrap(), format!("200\n{BODY}"));
+        assert_eq!(
+            get(addr, "web.test", "/", None).unwrap(),
+            format!("200\n{BODY}")
+        );
+    }
+
+    #[test]
+    fn get_sends_the_path_and_the_encoding_as_given() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let head = read_head(&mut stream).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\ngone")
+                .unwrap();
+            String::from_utf8(head).unwrap()
+        });
+
+        let answer = get(addr, "web.test", "/../etc/passwd", Some("gzip")).unwrap();
+
+        assert_eq!(answer, "404\ngone");
+        assert_eq!(
+            server.join().unwrap(),
+            "GET /../etc/passwd HTTP/1.1\r\nHost: web.test\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
+        );
     }
 
     #[test]
@@ -365,7 +470,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        assert!(get(addr, "web.test").is_err());
+        assert!(get(addr, "web.test", "/", None).is_err());
     }
 
     #[test]
@@ -383,11 +488,11 @@ mod tests {
         let addr = listener.local_addr().unwrap().to_string();
         drop(listener);
         let mut out = Vec::new();
-        let code = main_with_args(&args(&["get", &addr, "web.test"]), None, &mut out);
+        let code = main_with_args(&args(&["get", &addr, "web.test", "/x"]), None, &mut out);
         assert_eq!(code, ExitCode::FAILURE);
         let text = String::from_utf8(out).unwrap();
         assert!(
-            text.starts_with(&format!("error: GET http://web.test/ through {addr}: ")),
+            text.starts_with(&format!("error: GET http://web.test/x through {addr}: ")),
             "{text}"
         );
     }
@@ -418,7 +523,7 @@ mod tests {
         assert_eq!(main_with_args(&[], None, &mut out), ExitCode::FAILURE);
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "error: usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST\n"
+            "error: usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST [PATH [ENCODING]]\n"
         );
     }
 
