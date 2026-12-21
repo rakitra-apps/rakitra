@@ -21,7 +21,7 @@ use rakitra_core::{AppName, DeploymentId, ReleaseId, ReleasePath};
 use rakitra_ipc::helper::HelperFailure;
 use rustix::fs::{
     AtFlags, Dir, FileType, Gid, Mode, OFlags, Timestamps, Uid, fchmod, fchown, fstat, fsync,
-    futimens, mkdirat, openat, renameat, statat, syncfs,
+    futimens, lstat, mkdir, mkdirat, openat, renameat, statat, syncfs,
 };
 use rustix::io::Errno;
 
@@ -60,7 +60,7 @@ pub(crate) const PROXY_GROUP: &str = "rakitra-proxy";
 
 /// The most bytes of files a site may have: as much as a release copy
 /// (ADR 0012).
-pub(crate) const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub(crate) const MAX_BYTES: u64 = 2_147_483_648;
 
 /// The most files and folders a site may have, as for a release copy.
 pub(crate) const MAX_ENTRIES: u64 = 200_000;
@@ -72,7 +72,7 @@ pub(crate) const MAX_DEPTH: u32 = 32;
 pub(crate) const MAX_NAME_LEN: usize = 255;
 
 /// The most of `/etc/group` read: far more than any real one.
-const MAX_GROUP_LEN: u64 = 8 * 1024 * 1024;
+const MAX_GROUP_LEN: u64 = 8_388_608;
 
 /// Folders of a site are readable by root and the proxy's group only.
 const DIR_MODE: u32 = 0o750;
@@ -249,6 +249,20 @@ fn src<'a>(what: &'a str, path: &'a Path) -> impl FnOnce(Errno) -> Failure + 'a 
     move |errno| source_error(what, path, errno)
 }
 
+/// A file of the source: never a symlink, and a FIFO is judged, not waited
+/// on.
+const SOURCE_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+
+/// A file of the copy: new, and never through a symlink.
+const COPY_FLAGS: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
 const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -287,10 +301,9 @@ fn source_error(what: &str, path: &Path, errno: Errno) -> Failure {
 /// Opens `/srv/rakitra/sites`, making it when it is not there: root's, and
 /// closed to everyone but the proxy's group.
 fn open_sites(path: &Path, owner: Owner) -> Result<OwnedFd, Failure> {
-    match std::fs::DirBuilder::new().create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(Failure::io("making", path, &error)),
+    match mkdir(path, Mode::from_raw_mode(DIR_MODE)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(errno) => return Err(os("making", path)(errno)),
     }
     let dir = open_own(path)?;
     let metadata = fstat(&dir).map_err(os("reading", path))?;
@@ -355,11 +368,11 @@ fn remove_in(dir: &OwnedFd, sites: &Path, name: &str) -> Result<(), Failure> {
 
 /// Removes `<sites>/<release>`, and its unfinished copy.
 fn remove_release(sites: &Path, release: &str) -> Result<(), Failure> {
-    match std::fs::symlink_metadata(sites) {
+    match lstat(sites) {
         Ok(_) => {}
         // No folder of sites: nothing was ever published.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(Failure::io("reading", sites, &error)),
+        Err(Errno::NOENT) => return Ok(()),
+        Err(errno) => return Err(os("reading", sites)(errno)),
     }
     let dir = open_own(sites)?;
     remove_in(&dir, sites, release)?;
@@ -431,7 +444,7 @@ fn copy_entry(
     let here = path.join(name);
     // O_NONBLOCK so that a FIFO is judged, not waited on; O_NOFOLLOW so that
     // a symlink is refused, whatever it was a moment ago.
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let flags = SOURCE_FLAGS;
     let opened = openat(from, name, flags, Mode::empty()).map_err(src("opening", &here))?;
     let stat = fstat(&opened).map_err(os("reading", &here))?;
     let times = Timestamps {
@@ -480,7 +493,7 @@ fn copy_file(
     times: Timestamps,
     used: &mut Used,
 ) -> Result<(), Failure> {
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let flags = COPY_FLAGS;
     let made =
         openat(to, name, flags, Mode::from_raw_mode(FILE_MODE)).map_err(os("making", path))?;
     let mut made = File::from(made);
@@ -1100,6 +1113,23 @@ mod tests {
         );
         assert_eq!(fixture.ask(publish_dir(None)).await, HelperResponse::Done);
         assert_eq!(fixture.ask(remove_request()).await, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn a_sites_path_under_a_file_is_an_io_failure() {
+        let (mut fixture, _source) = fixture();
+        let file = sites(&fixture).with_file_name("a-file");
+        std::fs::write(&file, "x").unwrap();
+        fixture.system.paths.sites = file.join("sites");
+
+        assert_eq!(
+            fixture.ask(remove_request()).await,
+            failed(HelperFailure::Io)
+        );
+        assert_eq!(
+            fixture.ask(publish_dir(None)).await,
+            failed(HelperFailure::Io)
+        );
     }
 
     #[tokio::test]
