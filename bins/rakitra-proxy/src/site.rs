@@ -10,6 +10,7 @@
 use std::fs::File;
 use std::future::Future;
 use std::io::{self, Read};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,6 +23,8 @@ use rustix::io::Errno;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use tracing::debug;
+
+use crate::date;
 
 /// The longest path a request may name, after its percent-encoding is read.
 const MAX_PATH: usize = 1024;
@@ -179,14 +182,135 @@ pub(crate) enum Refused {
     Unavailable,
 }
 
+/// What the headers of a request say about the answer wanted.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Wants {
+    /// `Accept-Encoding`: the files that are already compressed that may be
+    /// sent.
+    pub(crate) accept_encoding: Option<String>,
+    /// `If-None-Match`: the versions the visitor has.
+    pub(crate) if_none_match: Option<String>,
+    /// `If-Modified-Since`: the date of the version the visitor has.
+    pub(crate) if_modified_since: Option<String>,
+}
+
+/// The ways a file is compressed ahead of time, best first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Coding {
+    Brotli,
+    Gzip,
+}
+
+impl Coding {
+    /// The `Content-Encoding` of the file.
+    const fn token(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gzip",
+        }
+    }
+
+    /// The extension of the compressed file next to the file itself.
+    const fn extension(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gz",
+        }
+    }
+}
+
+/// The codings a visitor takes: those named in `Accept-Encoding` without a
+/// quality of zero. `*` and the order of the qualities are not read: the
+/// best coding that is named wins.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Accepts {
+    brotli: bool,
+    gzip: bool,
+}
+
+impl Accepts {
+    fn read(header: Option<&str>) -> Self {
+        let mut accepts = Self::default();
+        for item in header.unwrap_or_default().split(',') {
+            let mut parts = item.split(';');
+            let name = parts.next().unwrap_or_default().trim();
+            if parts.any(refuses) {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("br") {
+                accepts.brotli = true;
+            } else if name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("x-gzip") {
+                accepts.gzip = true;
+            }
+        }
+        accepts
+    }
+}
+
+/// Whether a parameter of an `Accept-Encoding` item is `q=0` (`q=0.0` and
+/// the like): the coding is refused.
+fn refuses(parameter: &str) -> bool {
+    let parameter = parameter.trim();
+    let Some(quality) = parameter
+        .strip_prefix("q=")
+        .or_else(|| parameter.strip_prefix("Q="))
+    else {
+        return false;
+    };
+    let quality = quality.trim();
+    !quality.is_empty()
+        && quality.bytes().all(|byte| matches!(byte, b'0' | b'.'))
+        && quality.bytes().filter(|byte| *byte == b'.').count() <= 1
+}
+
+/// The longest `404.html` that is served; a longer one is left for the page
+/// of the proxy.
+const MAX_ERROR_PAGE: u64 = 256 * 1024;
+
+/// `Cache-Control` of a file that never changes under its name.
+const IMMUTABLE: &str = "public, max-age=31536000, immutable";
+
+/// `Cache-Control` of the other files: kept, but asked about every time.
+const REVALIDATE: &str = "no-cache";
+
+/// Whether `name` is one of a file compressed ahead of time.
+fn is_compressed(name: &str) -> bool {
+    Path::new(name).extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("br") || extension.eq_ignore_ascii_case("gz")
+    })
+}
+
+/// Whether `name` has a part that is a hash, which a build puts in the name
+/// of a file so that it changes with the file: eight hexadecimal digits or
+/// more between `.` or `-`, before the extension (`app.3f9a1c2e.js`).
+fn is_hashed(name: &str) -> bool {
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    stem.split(['.', '-'])
+        .any(|part| part.len() >= 8 && part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// A file found for a request.
 #[derive(Debug)]
 pub(crate) struct Served {
     /// The `Content-Type` of the file.
     pub(crate) content_type: &'static str,
-    /// How many bytes the file has.
+    /// How many bytes the file has (the compressed file, when it is that).
     pub(crate) length: u64,
-    /// The body; `None` for HEAD.
+    /// The `Content-Encoding`, when the file is one compressed ahead of
+    /// time.
+    pub(crate) encoding: Option<&'static str>,
+    /// There is a compressed file for this one, so the answer depends on
+    /// `Accept-Encoding`.
+    pub(crate) varies: bool,
+    /// The `ETag`, with its quotes.
+    pub(crate) etag: String,
+    /// The `Last-Modified`.
+    pub(crate) last_modified: String,
+    /// The `Cache-Control`.
+    pub(crate) cache_control: &'static str,
+    /// The visitor has this version already: the answer is 304.
+    pub(crate) not_modified: bool,
+    /// The body; `None` for HEAD and for 304.
     pub(crate) body: Option<FileBody>,
 }
 
@@ -218,6 +342,7 @@ impl Sites {
         release: ReleaseId,
         head: bool,
         rest: &str,
+        wants: &Wants,
     ) -> Result<Served, Refused> {
         // `/docs` for a site at `/docs`: it is asked for again with the
         // slash, so that the links of its pages are counted from there.
@@ -225,35 +350,116 @@ impl Sites {
             return Err(Refused::Slash);
         }
         let lookup = Lookup::read(rest).ok_or(Refused::NotFound)?;
+        self.fetch(release, head, lookup, wants).await
+    }
+
+    /// The `404.html` of the release, for a visitor who asked for what is
+    /// not there; `None` when it has none or it is too long.
+    pub(crate) async fn not_found(
+        &self,
+        release: ReleaseId,
+        head: bool,
+        wants: &Wants,
+    ) -> Option<Served> {
+        let lookup = Lookup::read("/404.html")?;
+        // A page for an error is not a version to be kept: no conditions.
+        let wants = Wants {
+            accept_encoding: wants.accept_encoding.clone(),
+            ..Wants::default()
+        };
+        let served = self.fetch(release, head, lookup, &wants).await.ok()?;
+        (served.length <= MAX_ERROR_PAGE).then_some(served)
+    }
+
+    async fn fetch(
+        &self,
+        release: ReleaseId,
+        head: bool,
+        lookup: Lookup,
+        wants: &Wants,
+    ) -> Result<Served, Refused> {
+        let accepts = Accepts::read(wants.accept_encoding.as_deref());
         let root = self.root.clone();
         let _place = Arc::clone(&self.readers)
             .acquire_owned()
             .await
             .map_err(|_| Refused::Unavailable)?;
-        let opened = tokio::task::spawn_blocking({
+        let found = tokio::task::spawn_blocking({
             let lookup = lookup.clone();
-            move || open(&root, release, &lookup)
+            move || find(&root, release, &lookup, accepts)
         })
         .await
         .map_err(|_| Refused::Unavailable)??;
-        let length = opened.length;
+        let opened = found.opened;
+        let suffix = match found.coding {
+            Some(Coding::Brotli) => "-br",
+            Some(Coding::Gzip) => "-gz",
+            None => "",
+        };
+        let etag = format!("\"{:x}-{:x}{suffix}\"", opened.length, opened.modified);
+        let last_modified = date::http_date(opened.modified);
+        let not_modified = unchanged(wants, &etag, &last_modified);
         Ok(Served {
             content_type: content_type(lookup.name()),
-            length,
-            body: (!head).then(|| FileBody::new(opened.file, length, Arc::clone(&self.readers))),
+            length: opened.length,
+            encoding: found.coding.map(Coding::token),
+            varies: found.varies,
+            etag,
+            last_modified,
+            cache_control: if is_hashed(lookup.name()) {
+                IMMUTABLE
+            } else {
+                REVALIDATE
+            },
+            not_modified,
+            body: (!head && !not_modified)
+                .then(|| FileBody::new(opened.file, opened.length, Arc::clone(&self.readers))),
         })
     }
 }
 
-/// An open regular file and its length.
+/// Whether the visitor has the version already: `If-None-Match` names its
+/// `ETag` (weakly, as for GET), or else `If-Modified-Since` is its date
+/// exactly. A date that is not ours is not compared: the file is sent.
+fn unchanged(wants: &Wants, etag: &str, last_modified: &str) -> bool {
+    if let Some(tags) = &wants.if_none_match {
+        return tags
+            .split(',')
+            .map(str::trim)
+            .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag);
+    }
+    wants
+        .if_modified_since
+        .as_deref()
+        .is_some_and(|date| date.trim() == last_modified)
+}
+
+/// An open regular file, its length and when it was last changed.
 #[derive(Debug)]
 struct Opened {
     file: File,
     length: u64,
+    /// Seconds after the epoch.
+    modified: u64,
 }
 
-/// Opens the place `lookup` names in `release` of `root`.
-fn open(root: &Path, release: ReleaseId, lookup: &Lookup) -> Result<Opened, Refused> {
+/// A file opened for a request: perhaps the compressed one.
+struct Found {
+    opened: Opened,
+    coding: Option<Coding>,
+    /// A compressed file exists for it, whatever the visitor takes.
+    varies: bool,
+}
+
+/// Opens the place `lookup` names in `release` of `root`: the file
+/// compressed ahead of time next to it, if the visitor takes it, and else
+/// the file.
+fn find(
+    root: &Path,
+    release: ReleaseId,
+    lookup: &Lookup,
+    accepts: Accepts,
+) -> Result<Found, Refused> {
     let release_dir = root.join(release.to_string());
     let directory = openat(
         CWD,
@@ -268,11 +474,51 @@ fn open(root: &Path, release: ReleaseId, lookup: &Lookup) -> Result<Opened, Refu
         debug!(%release, %error, "a site's files cannot be opened");
         Refused::Unavailable
     })?;
+    let target = lookup.target();
+    let opened = open_at(&directory, &target, release, lookup.directory)?;
+    // Asked for by its own name, a compressed file is a file like any.
+    if is_compressed(lookup.name()) {
+        return Ok(Found {
+            opened,
+            coding: None,
+            varies: false,
+        });
+    }
+    let beside = |coding: Coding| {
+        let name = format!("{target}.{}", coding.extension());
+        open_at(&directory, &name, release, true).ok()
+    };
+    let brotli = beside(Coding::Brotli);
+    let gzip = beside(Coding::Gzip);
+    let varies = brotli.is_some() || gzip.is_some();
+    let (opened, coding) = match (
+        brotli.filter(|_| accepts.brotli),
+        gzip.filter(|_| accepts.gzip),
+    ) {
+        (Some(brotli), _) => (brotli, Some(Coding::Brotli)),
+        (None, Some(gzip)) => (gzip, Some(Coding::Gzip)),
+        (None, None) => (opened, None),
+    };
+    Ok(Found {
+        opened,
+        coding,
+        varies,
+    })
+}
+
+/// Opens `target` in `directory`, a file in the release. `asked_for_a_directory`:
+/// the request ended in `/`, so that a directory is no answer.
+fn open_at(
+    directory: &impl AsFd,
+    target: &str,
+    release: ReleaseId,
+    asked_for_a_directory: bool,
+) -> Result<Opened, Refused> {
     // Under the release and nowhere else, whatever the tree holds: no
     // link is followed, `..` and absolute names cannot lead out of it.
     let file = openat2(
-        &directory,
-        lookup.target(),
+        directory,
+        target,
         OFlags::RDONLY
             .union(OFlags::CLOEXEC)
             .union(OFlags::NONBLOCK)
@@ -288,10 +534,11 @@ fn open(root: &Path, release: ReleaseId, lookup: &Lookup) -> Result<Opened, Refu
         FileType::RegularFile => Ok(Opened {
             file: File::from(file),
             length: u64::try_from(status.st_size).unwrap_or(0),
+            modified: u64::try_from(status.st_mtime).unwrap_or(0),
         }),
         // `/dir` for a directory with an index: the visitor is sent to
         // `/dir/`, so that what the page links to is counted from there.
-        FileType::Directory if !lookup.directory => Err(Refused::Slash),
+        FileType::Directory if !asked_for_a_directory => Err(Refused::Slash),
         _ => Err(Refused::NotFound),
     }
 }
@@ -593,7 +840,9 @@ mod tests {
     }
 
     async fn contents(sites: &Sites, rest: &str) -> Result<(String, u64, Vec<u8>), Refused> {
-        let served = sites.serve(release(), false, rest).await?;
+        let served = sites
+            .serve(release(), false, rest, &Wants::default())
+            .await?;
         let body = read_all(served.body.unwrap()).await;
         Ok((served.content_type.to_owned(), served.length, body))
     }
@@ -629,7 +878,7 @@ mod tests {
     async fn head_has_the_length_and_no_body() {
         let (_dir, sites) = tree();
         let served = sites
-            .serve(release(), true, "/docs/page.txt")
+            .serve(release(), true, "/docs/page.txt", &Wants::default())
             .await
             .unwrap();
         assert_eq!((served.length, served.body.is_none()), (4, true));
@@ -652,7 +901,7 @@ mod tests {
             "/.well-known/",
             "/.well-known",
         ] {
-            let outcome = sites.serve(release(), false, rest).await;
+            let outcome = sites.serve(release(), false, rest, &Wants::default()).await;
             assert!(
                 matches!(outcome, Err(Refused::NotFound | Refused::Slash)),
                 "{rest}: {outcome:?}"
@@ -667,7 +916,7 @@ mod tests {
     async fn a_directory_without_a_slash_is_sent_to_the_slash() {
         let (_dir, sites) = tree();
         for rest in ["/docs", "", "?q=1"] {
-            let outcome = sites.serve(release(), false, rest).await;
+            let outcome = sites.serve(release(), false, rest, &Wants::default()).await;
             assert!(matches!(outcome, Err(Refused::Slash)), "{rest}");
         }
     }
@@ -677,7 +926,7 @@ mod tests {
         let (dir, sites) = tree();
         let other: ReleaseId = "0193a0b8-7c00-7000-8000-0000000000bb".parse().unwrap();
         assert!(matches!(
-            sites.serve(other, false, "/").await,
+            sites.serve(other, false, "/", &Wants::default()).await,
             Err(Refused::Unavailable)
         ));
         // A release that is a link is not followed either.
@@ -687,7 +936,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            sites.serve(other, false, "/").await,
+            sites.serve(other, false, "/", &Wants::default()).await,
             Err(Refused::Unavailable)
         ));
     }
@@ -705,7 +954,9 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            sites.serve(release(), false, "/fifo").await,
+            sites
+                .serve(release(), false, "/fifo", &Wants::default())
+                .await,
             Err(Refused::NotFound)
         ));
     }
@@ -728,7 +979,10 @@ mod tests {
         let (dir, sites) = tree();
         let path = dir.path().join(RELEASE).join("cut.bin");
         fs::write(&path, vec![1; 20_000]).unwrap();
-        let served = sites.serve(release(), false, "/cut.bin").await.unwrap();
+        let served = sites
+            .serve(release(), false, "/cut.bin", &Wants::default())
+            .await
+            .unwrap();
         fs::OpenOptions::new()
             .write(true)
             .open(&path)
@@ -745,7 +999,10 @@ mod tests {
     async fn a_body_is_read_in_pieces_of_the_chunk_size() {
         let (dir, sites) = tree();
         fs::write(dir.path().join(RELEASE).join("wide.bin"), vec![7; 200_000]).unwrap();
-        let served = sites.serve(release(), false, "/wide.bin").await.unwrap();
+        let served = sites
+            .serve(release(), false, "/wide.bin", &Wants::default())
+            .await
+            .unwrap();
         let mut body = served.body.unwrap();
         let first = poll_fn(|cx| body.poll_chunk(cx)).await.unwrap().unwrap();
         assert_eq!(first.len(), 65_536);
@@ -756,7 +1013,10 @@ mod tests {
         let (dir, sites) = tree();
         fs::create_dir_all(dir.path().join(RELEASE).join("odd/index.html")).unwrap();
         assert_eq!(
-            sites.serve(release(), false, "/odd/").await.err(),
+            sites
+                .serve(release(), false, "/odd/", &Wants::default())
+                .await
+                .err(),
             Some(Refused::NotFound)
         );
     }
@@ -768,6 +1028,183 @@ mod tests {
         let body = FileBody::new(file, 2, Arc::new(Semaphore::new(1)));
         assert_eq!(body.remaining(), 2);
         assert_eq!(read_all(body).await, b"ho");
+    }
+
+    #[test]
+    fn the_codings_a_visitor_takes_are_those_named_with_a_quality() {
+        let accepts = |header: Option<&str>| {
+            let accepts = Accepts::read(header);
+            (accepts.brotli, accepts.gzip)
+        };
+        assert_eq!(accepts(None), (false, false));
+        assert_eq!(accepts(Some("")), (false, false));
+        assert_eq!(accepts(Some("br")), (true, false));
+        assert_eq!(accepts(Some("gzip")), (false, true));
+        assert_eq!(accepts(Some("x-gzip")), (false, true));
+        assert_eq!(accepts(Some("gzip, deflate, br")), (true, true));
+        assert_eq!(accepts(Some(" BR ; q=0.8 ,GZip")), (true, true));
+        assert_eq!(accepts(Some("br;q=0")), (false, false));
+        assert_eq!(accepts(Some("br;q=0.0, gzip;q=0.000")), (false, false));
+        assert_eq!(accepts(Some("br;Q=0")), (false, false));
+        // No space is allowed around the `=`: the weight is not read.
+        assert_eq!(accepts(Some("br; q = 0")), (true, false));
+        assert_eq!(accepts(Some("br;q=0.1")), (true, false));
+        assert_eq!(accepts(Some("br;q=1")), (true, false));
+        assert_eq!(accepts(Some("br;q=0.0.0")), (true, false));
+        assert_eq!(accepts(Some("br;q=")), (true, false));
+        assert_eq!(accepts(Some("br;level=1")), (true, false));
+        assert_eq!(accepts(Some("*")), (false, false));
+        assert_eq!(accepts(Some("identity")), (false, false));
+        assert_eq!(accepts(Some("brotli, gzipped")), (false, false));
+    }
+
+    #[test]
+    fn a_hash_in_the_name_is_eight_hex_digits_or_more_between_separators() {
+        for hashed in [
+            "app.3f9a1c2e.js",
+            "main-3f9a1c2e.css",
+            "3f9a1c2e.js",
+            "chunk.ABCDEF012345.js",
+            "vendor-3f9a1c2e.min.js",
+            "a.b-0123456789abcdef.woff2",
+            "deadbeef",
+        ] {
+            assert!(is_hashed(hashed), "{hashed}");
+        }
+        for plain in [
+            "app.js",
+            "index.html",
+            "app.3f9a1c2.js",
+            "app.3f9a1c2g.js",
+            "app-1234567.js",
+            // The extension is not a part of the name.
+            "app.3f9a1c2e",
+            "",
+        ] {
+            assert!(!is_hashed(plain), "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_visitor_has_the_version_when_it_names_the_tag_or_the_date() {
+        let wants = |tags: Option<&str>, date: Option<&str>| Wants {
+            accept_encoding: None,
+            if_none_match: tags.map(str::to_owned),
+            if_modified_since: date.map(str::to_owned),
+        };
+        let etag = "\"1f-3\"";
+        let date = "Thu, 01 Jan 1970 00:00:00 GMT";
+        assert!(!unchanged(&wants(None, None), etag, date));
+        assert!(unchanged(&wants(Some(etag), None), etag, date));
+        assert!(unchanged(&wants(Some("W/\"1f-3\""), None), etag, date));
+        assert!(unchanged(
+            &wants(Some("\"x\" , \"1f-3\""), None),
+            etag,
+            date
+        ));
+        assert!(unchanged(&wants(Some("*"), None), etag, date));
+        assert!(!unchanged(&wants(Some("\"1f-4\""), None), etag, date));
+        assert!(!unchanged(&wants(Some("1f-3"), None), etag, date));
+        assert!(!unchanged(&wants(Some(""), None), etag, date));
+        assert!(unchanged(&wants(None, Some(date)), etag, date));
+        assert!(unchanged(
+            &wants(None, Some(&format!(" {date} "))),
+            etag,
+            date
+        ));
+        assert!(!unchanged(
+            &wants(None, Some("Fri, 02 Jan 1970 00:00:00 GMT")),
+            etag,
+            date
+        ));
+        // The tag decides when there is one.
+        assert!(!unchanged(&wants(Some("\"x\""), Some(date)), etag, date));
+        assert!(unchanged(&wants(Some(etag), Some("late")), etag, date));
+    }
+
+    #[tokio::test]
+    async fn the_tag_and_the_date_follow_the_file_that_is_sent() {
+        let (dir, sites) = tree();
+        let base = dir.path().join(RELEASE);
+        fs::write(base.join("page.js"), "12345").unwrap();
+        fs::write(base.join("page.js.br"), "123").unwrap();
+        let wants = |encoding: &str| Wants {
+            accept_encoding: Some(encoding.to_owned()),
+            ..Wants::default()
+        };
+
+        let plain = sites
+            .serve(release(), true, "/page.js", &wants(""))
+            .await
+            .unwrap();
+        let packed = sites
+            .serve(release(), true, "/page.js", &wants("br"))
+            .await
+            .unwrap();
+        assert_eq!(
+            (plain.length, plain.encoding, plain.varies),
+            (5, None, true)
+        );
+        assert_eq!(
+            (packed.length, packed.encoding, packed.varies),
+            (3, Some("br"), true)
+        );
+        assert!(
+            plain.etag.starts_with("\"5-") && plain.etag.ends_with('"'),
+            "{}",
+            plain.etag
+        );
+        assert!(
+            packed.etag.starts_with("\"3-") && packed.etag.ends_with("-br\""),
+            "{}",
+            packed.etag
+        );
+        assert!(plain.last_modified.ends_with(" GMT"));
+        assert_eq!(plain.cache_control, "no-cache");
+        assert!(plain.body.is_none() && !plain.not_modified);
+
+        let again = Wants {
+            if_none_match: Some(plain.etag.clone()),
+            ..Wants::default()
+        };
+        let served = sites
+            .serve(release(), false, "/page.js", &again)
+            .await
+            .unwrap();
+        assert!(served.not_modified && served.body.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_page_for_what_is_not_there_is_the_file_called_404_html() {
+        let (dir, sites) = tree();
+        let wants = Wants::default();
+        assert!(sites.not_found(release(), false, &wants).await.is_none());
+
+        let base = dir.path().join(RELEASE);
+        fs::write(base.join("404.html"), "gone").unwrap();
+        let served = sites.not_found(release(), false, &wants).await.unwrap();
+        assert_eq!(served.length, 4);
+        assert_eq!(read_all(served.body.unwrap()).await, b"gone");
+        let served = sites.not_found(release(), true, &wants).await.unwrap();
+        assert!(served.body.is_none());
+
+        // No tag makes it a 304.
+        let wants = Wants {
+            if_none_match: Some("*".to_owned()),
+            ..Wants::default()
+        };
+        let served = sites.not_found(release(), false, &wants).await.unwrap();
+        assert!(!served.not_modified && served.body.is_some());
+
+        // A directory of that name is no page.
+        fs::remove_file(base.join("404.html")).unwrap();
+        fs::create_dir(base.join("404.html")).unwrap();
+        assert!(
+            sites
+                .not_found(release(), false, &Wants::default())
+                .await
+                .is_none()
+        );
     }
 
     #[test]

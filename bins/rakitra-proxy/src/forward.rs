@@ -28,7 +28,7 @@ use crate::conn::{Limits, Working};
 use crate::http2::Held;
 use crate::route::{Found, request_host, request_port};
 use crate::screen;
-use crate::site::{FileBody, Refused, Sites};
+use crate::site::{FileBody, Refused, Served, Sites, Wants};
 use crate::table::Routes;
 use crate::upstream::{Cut, Failure, Lease, Pool};
 use crate::websocket;
@@ -97,7 +97,7 @@ enum Forwarded {
     App(Response<Incoming>, Lease),
     /// A file of a static site: the release, what the target holds after the
     /// route's prefix, the method, and the target itself.
-    Site(ReleaseId, String, Method, String),
+    Site(ReleaseId, String, Method, String, Wants),
 }
 
 /// Who sends the requests on one connection.
@@ -307,8 +307,10 @@ impl Forwarder {
             .forward(request, &host, visitor, upgrade.is_some(), &working)
             .await
         {
-            Ok(Forwarded::Site(release, rest, method, target)) => {
-                let mut response = self.site(release, &rest, &method, &target, working).await;
+            Ok(Forwarded::Site(release, rest, method, target, wants)) => {
+                let mut response = self
+                    .site(release, &rest, &method, &target, &wants, working)
+                    .await;
                 self.stay_on_https(&mut response, &host, visitor);
                 response
             }
@@ -393,6 +395,7 @@ impl Forwarder {
         rest: &str,
         method: &Method,
         target: &str,
+        wants: &Wants,
         working: Working,
     ) -> Response<Reply> {
         let head = match *method {
@@ -409,21 +412,21 @@ impl Forwarder {
         let Some(sites) = &self.sites else {
             return page(StatusCode::SERVICE_UNAVAILABLE, working);
         };
-        match sites.serve(release, head, rest).await {
-            Ok(served) => {
-                let mut response = Response::new(Reply::file(served.body, working));
-                let headers = response.headers_mut();
-                headers.insert(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_static(served.content_type),
-                );
-                headers.insert(header::CONTENT_LENGTH, HeaderValue::from(served.length));
-                headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
-                // Nothing says how long a file stays as it is (5.5c does).
-                headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-                response
-            }
-            Err(Refused::NotFound) => page(StatusCode::NOT_FOUND, working),
+        match sites.serve(release, head, rest, wants).await {
+            Ok(served) => answer_with(served, StatusCode::OK, working),
+            Err(Refused::NotFound) => match sites.not_found(release, head, wants).await {
+                // The site's own page, which is never kept: it is for a
+                // path that may be there tomorrow.
+                Some(served) => {
+                    let mut response = answer_with(served, StatusCode::NOT_FOUND, working);
+                    let headers = response.headers_mut();
+                    headers.remove(header::ETAG);
+                    headers.remove(header::LAST_MODIFIED);
+                    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+                    response
+                }
+                None => page(StatusCode::NOT_FOUND, working),
+            },
             Err(Refused::Unavailable) => {
                 if self.sites_unavailable.may() {
                     warn!(%release, "a static site cannot be read; it is answered with 503");
@@ -502,6 +505,7 @@ impl Forwarder {
                     rest.to_owned(),
                     request.method().clone(),
                     target.to_owned(),
+                    wants(request.headers()),
                 ));
             }
         };
@@ -732,6 +736,7 @@ fn page(status: StatusCode, working: Working) -> Response<Reply> {
         StatusCode::PERMANENT_REDIRECT => "308 Permanent Redirect\n",
         StatusCode::BAD_REQUEST => "400 Bad Request\n",
         StatusCode::NOT_FOUND => "404 Not Found\n",
+        StatusCode::METHOD_NOT_ALLOWED => "405 Method Not Allowed\n",
         StatusCode::REQUEST_TIMEOUT => "408 Request Timeout\n",
         StatusCode::PAYLOAD_TOO_LARGE => "413 Content Too Large\n",
         StatusCode::MISDIRECTED_REQUEST => "421 Misdirected Request\n",
@@ -746,6 +751,59 @@ fn page(status: StatusCode, working: Working) -> Response<Reply> {
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
+    response
+}
+
+/// What the headers of a request say about the file wanted. Lines that
+/// come twice are read as one list.
+fn wants(headers: &HeaderMap) -> Wants {
+    let read = |name: HeaderName| {
+        let mut lines = headers.get_all(name).iter().filter_map(|v| v.to_str().ok());
+        let first = lines.next()?;
+        Some(lines.fold(first.to_owned(), |all, line| format!("{all}, {line}")))
+    };
+    Wants {
+        accept_encoding: read(header::ACCEPT_ENCODING),
+        if_none_match: read(header::IF_NONE_MATCH),
+        if_modified_since: read(header::IF_MODIFIED_SINCE),
+    }
+}
+
+/// The answer for a file of a site: the file, or 304 when the visitor has
+/// it already.
+fn answer_with(served: Served, status: StatusCode, working: Working) -> Response<Reply> {
+    let mut response = Response::new(Reply::file(served.body, working));
+    *response.status_mut() = if served.not_modified {
+        StatusCode::NOT_MODIFIED
+    } else {
+        status
+    };
+    let headers = response.headers_mut();
+    if !served.not_modified {
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static(served.content_type),
+        );
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(served.length));
+        headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
+        if let Some(encoding) = served.encoding {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
+        }
+    }
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(served.cache_control),
+    );
+    if served.varies {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    // Both are made of digits, letters, `,`, `-`, `:` and spaces.
+    if let Ok(etag) = HeaderValue::try_from(served.etag) {
+        headers.insert(header::ETAG, etag);
+    }
+    if let Ok(date) = HeaderValue::try_from(served.last_modified) {
+        headers.insert(header::LAST_MODIFIED, date);
+    }
     response
 }
 
@@ -1528,6 +1586,14 @@ pub(crate) mod tests {
     /// A proxy that serves the release in a sites directory on `/`, and
     /// another on `/docs`, from files it makes.
     async fn sites_proxy(with_sites: bool) -> (tempfile::TempDir, Proxy) {
+        sites_proxy_with(with_sites, |_| {}).await
+    }
+
+    /// Like [`sites_proxy`], with the files that `more` adds to the release.
+    async fn sites_proxy_with(
+        with_sites: bool,
+        more: impl FnOnce(&std::path::Path),
+    ) -> (tempfile::TempDir, Proxy) {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join(RELEASE);
         std::fs::create_dir_all(base.join("guide")).unwrap();
@@ -1536,6 +1602,7 @@ pub(crate) mod tests {
         std::fs::write(base.join("app.css"), "body{}").unwrap();
         std::fs::write(base.join(".env"), "SECRET=1").unwrap();
         std::fs::write(dir.path().join("outside.txt"), "outside").unwrap();
+        more(&base);
         let routes = |host: &str, prefix: &str| {
             format!(
                 r#"{{"app_id":"01890a5d-ac96-774b-bcce-b302099a0001","host":"{host}","path_prefix":"{prefix}","strip_prefix":true,"upstreams":[{{"site":"{RELEASE}"}}]}}"#
@@ -1584,6 +1651,262 @@ pub(crate) mod tests {
 
         let answer = proxy.get("example.com", "/docs/guide/").await;
         assert_eq!((answer.status, answer.body.as_str()), (200, "guide"));
+        proxy.stop().await;
+    }
+
+    /// A request for `target` with the lines `extra` (each ends in CRLF).
+    async fn site_get(proxy: &Proxy, target: &str, extra: &str) -> Answer {
+        proxy
+            .ask(format!("GET {target} HTTP/1.1\r\nHost: site.example\r\n{extra}\r\n").as_bytes())
+            .await
+    }
+
+    fn compressed_files(base: &std::path::Path) {
+        std::fs::write(base.join("big.js"), "console.log(1)").unwrap();
+        std::fs::write(base.join("big.js.br"), "BR").unwrap();
+        std::fs::write(base.join("big.js.gz"), "GZIP").unwrap();
+        std::fs::write(base.join("only.css.gz"), "GZ").unwrap();
+        std::fs::write(base.join("only.css"), "a{}").unwrap();
+        std::fs::write(base.join("app.3f9a1c2e.js"), "hashed").unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_file_compressed_ahead_of_time_is_sent_when_it_is_taken() {
+        let (_dir, proxy) = sites_proxy_with(true, compressed_files).await;
+
+        for (accept, body, encoding, length) in [
+            ("br, gzip", "BR", Some("br"), "2"),
+            ("gzip, br;q=0", "GZIP", Some("gzip"), "4"),
+            ("GZIP", "GZIP", Some("gzip"), "4"),
+            ("br;q=0, gzip;q=0.5", "GZIP", Some("gzip"), "4"),
+            ("identity", "console.log(1)", None, "14"),
+            ("br;q=0.0, gzip;q=0", "console.log(1)", None, "14"),
+            ("deflate", "console.log(1)", None, "14"),
+        ] {
+            let answer =
+                site_get(&proxy, "/big.js", &format!("Accept-Encoding: {accept}\r\n")).await;
+            assert_eq!(
+                (answer.status, answer.body.as_str()),
+                (200, body),
+                "{accept}"
+            );
+            assert_eq!(
+                values(&answer.head, "content-encoding"),
+                encoding.map(str::to_owned).into_iter().collect::<Vec<_>>(),
+                "{accept}"
+            );
+            assert_eq!(values(&answer.head, "content-length"), [length], "{accept}");
+            assert_eq!(
+                values(&answer.head, "vary"),
+                ["accept-encoding"],
+                "{accept}"
+            );
+            // The type is that of the file, not of its compression.
+            assert_eq!(
+                values(&answer.head, "content-type"),
+                ["text/javascript; charset=utf-8"]
+            );
+        }
+
+        // Without a header it is the file itself, and the answer still varies.
+        let answer = site_get(&proxy, "/big.js", "").await;
+        assert_eq!(answer.body, "console.log(1)");
+        assert_eq!(values(&answer.head, "vary"), ["accept-encoding"]);
+
+        // A file with nothing beside it does not vary.
+        let answer = site_get(&proxy, "/app.css", "Accept-Encoding: br, gzip\r\n").await;
+        assert_eq!(answer.body, "body{}");
+        assert_eq!(values(&answer.head, "vary"), [""; 0]);
+        assert_eq!(values(&answer.head, "content-encoding"), [""; 0]);
+
+        // Only the gzip file is there, and the visitor takes it.
+        let answer = site_get(&proxy, "/only.css", "Accept-Encoding: br, gzip\r\n").await;
+        assert_eq!(answer.body, "GZ");
+        assert_eq!(values(&answer.head, "content-encoding"), ["gzip"]);
+
+        // Two lines of the header are one list.
+        let answer = site_get(
+            &proxy,
+            "/big.js",
+            "Accept-Encoding: deflate\r\nAccept-Encoding: br\r\n",
+        )
+        .await;
+        assert_eq!(answer.body, "BR");
+
+        // A compressed file asked for by its own name is a file like any.
+        let answer = site_get(&proxy, "/big.js.br", "Accept-Encoding: br\r\n").await;
+        assert_eq!(answer.body, "BR");
+        assert_eq!(values(&answer.head, "content-encoding"), [""; 0]);
+        assert_eq!(values(&answer.head, "vary"), [""; 0]);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_file_that_is_there_only_compressed_is_not_found() {
+        let (_dir, proxy) = sites_proxy_with(true, |base| {
+            std::fs::write(base.join("lonely.js.br"), "BR").unwrap();
+        })
+        .await;
+        let answer = site_get(&proxy, "/lonely.js", "Accept-Encoding: br\r\n").await;
+        assert_eq!(answer.status, 404);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_file_the_visitor_has_is_answered_with_304() {
+        let (_dir, proxy) = sites_proxy_with(true, compressed_files).await;
+        let first = site_get(&proxy, "/app.css", "").await;
+        let etag = values(&first.head, "etag")[0].clone();
+        let date = values(&first.head, "last-modified")[0].clone();
+        assert!(etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+        assert!(date.ends_with(" GMT"), "{date}");
+
+        for conditions in [
+            format!("If-None-Match: {etag}\r\n"),
+            format!("If-None-Match: \"other\", {etag}\r\n"),
+            format!("If-None-Match: W/{etag}\r\n"),
+            "If-None-Match: *\r\n".to_owned(),
+            format!("If-Modified-Since: {date}\r\n"),
+            // The tag is read first: a date that matches does not matter.
+            format!(
+                "If-None-Match: {etag}\r\nIf-Modified-Since: Thu, 01 Jan 1970 00:00:00 GMT\r\n"
+            ),
+        ] {
+            let answer = site_get(&proxy, "/app.css", &conditions).await;
+            assert_eq!(answer.status, 304, "{conditions}");
+            assert_eq!(answer.body, "");
+            assert_eq!(values(&answer.head, "etag"), std::slice::from_ref(&etag));
+            assert_eq!(values(&answer.head, "cache-control"), ["no-cache"]);
+            assert_eq!(values(&answer.head, "content-length"), [""; 0]);
+            assert_eq!(values(&answer.head, "content-type"), [""; 0]);
+        }
+        for conditions in [
+            "If-None-Match: \"other\"\r\n".to_owned(),
+            format!("If-None-Match: {etag}x\r\n"),
+            "If-Modified-Since: Thu, 01 Jan 1970 00:00:00 GMT\r\n".to_owned(),
+            // A tag that does not match wins over a date that does.
+            format!("If-None-Match: \"other\"\r\nIf-Modified-Since: {date}\r\n"),
+        ] {
+            let answer = site_get(&proxy, "/app.css", &conditions).await;
+            assert_eq!(answer.status, 200, "{conditions}");
+            assert_eq!(answer.body, "body{}");
+        }
+
+        // Each version has its tag: the compressed file is another one.
+        let plain = site_get(&proxy, "/big.js", "").await;
+        let packed = site_get(&proxy, "/big.js", "Accept-Encoding: br\r\n").await;
+        let zipped = site_get(&proxy, "/big.js", "Accept-Encoding: gzip\r\n").await;
+        let tags = [&plain, &packed, &zipped].map(|a| values(&a.head, "etag")[0].clone());
+        assert!(tags[1].ends_with("-br\""), "{tags:?}");
+        assert!(tags[2].ends_with("-gz\""), "{tags:?}");
+        assert!(
+            !tags[0].contains("-br") && !tags[0].contains("-gz"),
+            "{tags:?}"
+        );
+        let answer = site_get(
+            &proxy,
+            "/big.js",
+            &format!("Accept-Encoding: br\r\nIf-None-Match: {}\r\n", tags[1]),
+        )
+        .await;
+        assert_eq!(answer.status, 304);
+        assert_eq!(values(&answer.head, "vary"), ["accept-encoding"]);
+        let answer = site_get(
+            &proxy,
+            "/big.js",
+            &format!("Accept-Encoding: br\r\nIf-None-Match: {}\r\n", tags[0]),
+        )
+        .await;
+        assert_eq!(answer.status, 200);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_file_with_a_hash_in_its_name_is_kept_for_good() {
+        let (_dir, proxy) = sites_proxy_with(true, compressed_files).await;
+        let answer = site_get(&proxy, "/app.3f9a1c2e.js", "").await;
+        assert_eq!(
+            values(&answer.head, "cache-control"),
+            ["public, max-age=31536000, immutable"]
+        );
+        let answer = site_get(&proxy, "/app.js", "").await;
+        assert_eq!(answer.status, 404);
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn the_page_of_a_site_for_what_is_not_there_is_its_own() {
+        let (_dir, proxy) = sites_proxy_with(true, |base| {
+            std::fs::write(base.join("404.html"), "<h1>gone</h1>").unwrap();
+            std::fs::write(base.join("404.html.br"), "BR404").unwrap();
+        })
+        .await;
+
+        for target in ["/nothing", "/.env", "/a/../b", "/%2e%2e/x"] {
+            let answer = site_get(&proxy, target, "").await;
+            assert_eq!(
+                (answer.status, answer.body.as_str()),
+                (404, "<h1>gone</h1>"),
+                "{target}"
+            );
+            assert_eq!(
+                values(&answer.head, "content-type"),
+                ["text/html; charset=utf-8"]
+            );
+            assert_eq!(values(&answer.head, "cache-control"), ["no-cache"]);
+            assert_eq!(values(&answer.head, "etag"), [""; 0]);
+            assert_eq!(values(&answer.head, "last-modified"), [""; 0]);
+        }
+        // It is compressed like any file, and a visitor's tag does not make
+        // it a 304.
+        let answer = site_get(
+            &proxy,
+            "/nothing",
+            "Accept-Encoding: br\r\nIf-None-Match: *\r\n",
+        )
+        .await;
+        assert_eq!((answer.status, answer.body.as_str()), (404, "BR404"));
+        assert_eq!(values(&answer.head, "content-encoding"), ["br"]);
+        assert_eq!(values(&answer.head, "vary"), ["accept-encoding"]);
+
+        // A page is not an answer to a method that is not served.
+        let answer = proxy
+            .ask(b"POST /x HTTP/1.1\r\nHost: site.example\r\nContent-Length: 0\r\n\r\n")
+            .await;
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (405, "405 Method Not Allowed\n")
+        );
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn without_a_page_of_its_own_a_site_gets_the_proxys() {
+        let (_dir, proxy) = sites_proxy(true).await;
+        let answer = site_get(&proxy, "/nothing", "").await;
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (404, "404 Not Found\n")
+        );
+
+        let (_dir, proxy) = sites_proxy_with(true, |base| {
+            // One byte over what is served.
+            std::fs::write(base.join("404.html"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+        })
+        .await;
+        let answer = site_get(&proxy, "/nothing", "").await;
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (404, "404 Not Found\n")
+        );
+
+        let (_dir, proxy) = sites_proxy_with(true, |base| {
+            // The largest page is served.
+            std::fs::write(base.join("404.html"), vec![b'x'; 256 * 1024]).unwrap();
+        })
+        .await;
+        let answer = site_get(&proxy, "/nothing", "").await;
+        assert_eq!((answer.status, answer.body.len()), (404, 256 * 1024));
         proxy.stop().await;
     }
 
@@ -1664,6 +1987,7 @@ pub(crate) mod tests {
                 "/guide",
                 &Method::GET,
                 "/guide\u{7f}",
+                &Wants::default(),
                 Working::alone(),
             )
             .await;
