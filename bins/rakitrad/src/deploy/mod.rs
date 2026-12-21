@@ -726,19 +726,24 @@ impl Deployer {
         }
         let release = ReleaseId::generate();
         info!(app = %app.name, %deployment, %release, "publishing a static site");
-        self.driver
+        let published = self
+            .driver
             .publish_site(&app.name, deployment, release, dir.as_ref())
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Refused(HelperFailure::SiteInvalid) => build_failed(
-                    "publishing the site",
-                    &"it holds something a site may not: a link, a device or a hard link",
-                ),
-                RuntimeError::Refused(HelperFailure::SiteTooLarge) => {
-                    build_failed("publishing the site", &"it is too large")
-                }
-                error => helper_failed("publishing the site", &error),
-            })?;
+            .await;
+        if published.is_err() {
+            // A copy that timed out may still have left its folder.
+            self.remove_sites(&[release]).await;
+        }
+        published.map_err(|error| match error {
+            RuntimeError::Refused(HelperFailure::SiteInvalid) => build_failed(
+                "publishing the site",
+                &"it holds something a site may not: a link, a device or a hard link",
+            ),
+            RuntimeError::Refused(HelperFailure::SiteTooLarge) => {
+                build_failed("publishing the site", &"it is too large")
+            }
+            error => helper_failed("publishing the site", &error),
+        })?;
         Ok(Built::Site(release, dir))
     }
 
@@ -805,10 +810,9 @@ impl Deployer {
             let went = self.database.go_live_site(&self.actor, deployment.id).await;
             return match went {
                 Ok(site) => Ok((app, Live::Site(site))),
-                Err(error) => {
-                    self.remove_sites(&[release.id]).await;
-                    Err(start_failed("going live", &error))
-                }
+                // The failure removes the release's files, a rollback's
+                // excepted: its release is kept (see `fail`).
+                Err(error) => Err(start_failed("going live", &error)),
             };
         }
         self.driver
@@ -928,6 +932,8 @@ impl Deployer {
             self.remove_instance(app, old.port).await;
         }
         self.remove_releases(app, went.pruned.clone()).await;
+        // Retention prunes sites and programs alike.
+        self.remove_sites(&went.pruned).await;
     }
 
     /// The work after an app went live as a static site: its old instance
@@ -966,8 +972,9 @@ impl Deployer {
         if let Some(next) = failed.next {
             self.remove_instance(&app.name, next.port).await;
         }
-        self.remove_releases(&app.name, failed.pruned.into_iter().collect())
-            .await;
+        let pruned: Vec<ReleaseId> = failed.pruned.into_iter().collect();
+        self.remove_releases(&app.name, pruned.clone()).await;
+        self.remove_sites(&pruned).await;
     }
 
     /// Removes the next instance of a deployment whose failure could not be

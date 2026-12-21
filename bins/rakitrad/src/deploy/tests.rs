@@ -2045,3 +2045,66 @@ async fn a_site_replaces_a_program_and_its_instance_is_removed() {
         f.driver().calls()
     );
 }
+
+#[tokio::test]
+async fn a_program_going_live_removes_the_sites_retention_prunes() {
+    let f = fixture().await;
+    for _ in 0..8 {
+        let deployment = f.upload().await;
+        f.source(&deployment, SITE);
+        f.deployer.drain().await;
+    }
+    let before = f.removed_sites();
+    let deployment = f.binary_upload().await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&deployment).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    assert!(f.removed_sites().len() > before.len(), "{before:?}");
+}
+
+#[tokio::test]
+async fn a_failed_publish_removes_what_the_copy_may_have_left() {
+    let f = fixture().await;
+    let deployment = f.upload().await;
+    f.source(&deployment, SITE);
+    f.driver().failing.lock().unwrap().push("publish");
+
+    f.deployer.drain().await;
+
+    let published = f.driver().calls();
+    let release = published[0].split(' ').nth(3).unwrap().to_owned();
+    assert_eq!(published[1], format!("remove-site {release}"));
+}
+
+#[tokio::test]
+async fn a_rollback_to_a_site_serves_it_again_and_removes_no_files() {
+    let f = fixture().await;
+    let mut sites = Vec::new();
+    for _ in 0..2 {
+        let deployment = f.upload().await;
+        f.source(&deployment, SITE);
+        f.deployer.drain().await;
+        sites.push(f.stored(&deployment).await.release_id.unwrap());
+    }
+    let rollback = f.rollback(sites[0]).await;
+
+    f.deployer.drain().await;
+
+    let stored = f.stored(&rollback).await;
+    assert_eq!(stored.state, DeploymentState::Live, "{stored:?}");
+    assert_eq!(f.db().app_site(f.app.id).await.unwrap(), Some(sites[0]));
+    assert_eq!(f.removed_sites(), Vec::<String>::new());
+}
+
+impl Fixture {
+    /// The `remove-site` calls the helper has had.
+    fn removed_sites(&self) -> Vec<String> {
+        self.driver()
+            .calls()
+            .into_iter()
+            .filter(|c| c.starts_with("remove-site "))
+            .collect()
+    }
+}
