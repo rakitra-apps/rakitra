@@ -922,6 +922,28 @@ mod tests {
     }
 
     #[test]
+    fn run_fails_on_each_site_setup_step_that_fails() {
+        let cli = "'/usr/local/libexec/rakitra-test/rakitra' '--no-input'";
+        for line in [
+            format!("{cli} 'app' 'create' 'docs' '-p' 'demo' '-e' 'prod'"),
+            format!("{cli} 'domain' 'add' 'docs' 'docs.test'"),
+            "'install' '-d' '-m' '0755' '/root/docs'".to_owned(),
+        ] {
+            let mut host = healthy();
+            host.set(&line, vec![failed(1, "error: refused\n")]);
+            let run = scenario(host);
+            assert!(
+                matches!(
+                    run.result,
+                    Err(DeployError::Vm(VmError::Remote { code: Some(1), .. }))
+                ),
+                "{line}"
+            );
+            assert_eq!(run.lines.last().unwrap(), &line);
+        }
+    }
+
+    #[test]
     fn rakitra_toml_starts_the_app_by_its_relative_path() {
         assert_eq!(
             RAKITRA_TOML,
