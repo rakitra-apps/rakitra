@@ -1021,6 +1021,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_is_accepted_once_a_table_with_it_is_taken() {
+        let routes = RoutesChanged::default();
+        let waits = async |number| {
+            tokio::time::timeout(Duration::from_millis(10), routes.accepted(number))
+                .await
+                .is_err()
+        };
+        let first = routes.notify();
+        let second = routes.notify();
+        assert!(second > first);
+
+        assert!(waits(first).await);
+        routes.accept(first);
+        assert!(!waits(first).await);
+        assert!(waits(second).await);
+        // A later table holds every earlier change.
+        routes.accept(second);
+        assert!(!waits(first).await);
+        assert!(!waits(second).await);
+    }
+
+    #[tokio::test]
     async fn a_change_sends_the_table_again_with_the_next_revision() {
         let f = fixture().await;
         let mut proxy = FakeProxy::start(Vec::new());

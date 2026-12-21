@@ -2285,14 +2285,20 @@ async fn the_old_instance_stays_until_the_proxy_takes_the_new_table() {
     f.deployer.accept = Duration::from_secs(3600);
     let routes = f.deployer.routes.clone().unwrap();
 
-    tokio::join!(f.deployer.drain(), async {
+    let proxy = async {
         told.changed().await.unwrap();
         let stored = f.stored(&deployment).await;
         assert_eq!(stored.state, DeploymentState::Switching);
         assert_eq!(removals(&f.driver().calls()), Vec::<&String>::new());
         let number = *told.borrow();
         routes.accept(number);
-    });
+    };
+    // Bounded: an engine that tells nobody, or never stops waiting, fails.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(f.deployer.drain(), proxy);
+    })
+    .await
+    .unwrap();
 
     assert_eq!(f.stored(&deployment).await.state, DeploymentState::Live);
     assert_eq!(removals(&f.driver().calls()), ["remove web 20000"]);

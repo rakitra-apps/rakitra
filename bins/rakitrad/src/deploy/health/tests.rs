@@ -26,7 +26,11 @@ async fn asked(response: &'static str) -> (String, Result<(), String>) {
     });
     let path: HealthPath = "/healthz".parse().unwrap();
     let found = check(address, Some(&path)).await;
-    let request = app.await.unwrap();
+    // Bounded: a check that never connects leaves the app waiting.
+    let request = tokio::time::timeout(Duration::from_secs(10), app)
+        .await
+        .unwrap()
+        .unwrap();
     let host = format!("host: {address}\r\n");
     assert!(request.contains(&host), "{request}");
     (request, found)
