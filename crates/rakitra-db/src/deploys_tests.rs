@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rakitra_core::{AppId, DeploymentId, ReleaseId};
+use rakitra_core::{AppId, DeploymentId, HealthPath, ReleaseId};
 
 use crate::{
     Actor, App, Database, DbError, DeploymentFailure, DeploymentKind, DeploymentState,
@@ -123,6 +123,7 @@ async fn starting(db: &Database, app: AppId) -> (Release, crate::Deployment, cra
             queued.id,
             ReleaseId::generate(),
             &start(&["server.js"]),
+            None,
         )
         .await
         .unwrap();
@@ -976,7 +977,7 @@ async fn a_built_release_is_stored_with_its_deployment() {
             .unwrap();
     let (actor, command) = (engine(), start(&["a"]));
     let built = |id| {
-        f.db.release_built(&actor, id, ReleaseId::generate(), &command)
+        f.db.release_built(&actor, id, ReleaseId::generate(), &command, None)
     };
     // Still queued: not building yet.
     let early = built(queued.id).await;
@@ -989,7 +990,7 @@ async fn a_built_release_is_stored_with_its_deployment() {
     );
     let taken = release(&f.db, f.app.id).await;
     let duplicate =
-        f.db.release_built(&engine(), queued.id, taken.id, &start(&[]))
+        f.db.release_built(&engine(), queued.id, taken.id, &start(&[]), None)
             .await;
     assert!(
         matches!(duplicate, Err(DbError::Duplicate { .. })),
@@ -997,8 +998,14 @@ async fn a_built_release_is_stored_with_its_deployment() {
     );
     let over = vec!["a"; 65];
     let long =
-        f.db.release_built(&engine(), queued.id, ReleaseId::generate(), &start(&over))
-            .await;
+        f.db.release_built(
+            &engine(),
+            queued.id,
+            ReleaseId::generate(),
+            &start(&over),
+            None,
+        )
+        .await;
     assert!(matches!(long, Err(DbError::Invalid { .. })), "{long:?}");
 
     let (started, release) = built(queued.id).await.unwrap();
@@ -1547,4 +1554,37 @@ async fn the_schema_refuses_a_bad_folder_and_a_site_without_its_release() {
     )
     .await;
     assert!(held.is_ok(), "a release with no site can go");
+}
+
+#[tokio::test]
+async fn a_release_keeps_the_health_check_path_it_was_built_with() {
+    let f = fixture().await;
+    let plain = release(&f.db, f.app.id).await;
+    f.db.queue_deployment(&owner(), f.app.id, DeploymentKind::Upload, None)
+        .await
+        .unwrap();
+    let building =
+        f.db.take_queued_deployment(f.app.id)
+            .await
+            .unwrap()
+            .unwrap();
+    let path: HealthPath = "/health".parse().unwrap();
+
+    let (_, built) =
+        f.db.release_built(
+            &engine(),
+            building.id,
+            ReleaseId::generate(),
+            &start(&[]),
+            Some(&path),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(f.db.release_health(built.id).await.unwrap(), Some(path));
+    assert_eq!(f.db.release_health(plain.id).await.unwrap(), None);
+    assert_eq!(
+        f.db.release_health(ReleaseId::generate()).await.unwrap(),
+        None
+    );
 }

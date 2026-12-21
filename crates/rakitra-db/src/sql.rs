@@ -662,6 +662,12 @@ pub(crate) const INSERT_SITE_RELEASE: &str =
 // The folder of a static release: no row when the release is a program.
 pub(crate) const SITE_RELEASE_DIR: &str = "SELECT dir FROM site_releases WHERE release_id = ?1";
 
+pub(crate) const INSERT_RELEASE_HEALTH: &str =
+    "INSERT INTO release_health (release_id, path) VALUES (?1, ?2)";
+
+// The HTTP health check of a release: no row when a connection is enough.
+pub(crate) const RELEASE_HEALTH: &str = "SELECT path FROM release_health WHERE release_id = ?1";
+
 // Every static release the database knows.
 pub(crate) const SITE_RELEASE_IDS: &str =
     "SELECT release_id FROM site_releases ORDER BY release_id";
@@ -817,6 +823,8 @@ pub(crate) const WRITES: &[&str] = &[
     RELEASE_ARGS,
     INSERT_SITE_RELEASE,
     SITE_RELEASE_DIR,
+    INSERT_RELEASE_HEALTH,
+    RELEASE_HEALTH,
     SET_SITE,
     DELETE_SITE,
     APP_SITE,

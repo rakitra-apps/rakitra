@@ -224,4 +224,6 @@ package = "cmd/api"                   # package main; setiap nama diawali huruf/
 - `start` tanpa shell: string dipecah di spasi (kutip dan backslash ditolak; pakai array untuk argumen berspasi), program `node`/`npm` adalah milik toolchain Node, program lain adalah path di dalam rilis (program rilis bernama `node` ditaruh di direktori, mis. `bin/node`). Paling banyak 64 argumen dan 8 KiB.
 - Tipe `binary` hanya lewat file ini: sumber berisi program jadi yang disalin ke rilis tanpa build, dan `start` wajib menunjuk file eksekusi biasa di sumber.
 
-File ini di-parse dengan `deny_unknown_fields`: key yang salah ketik menghasilkan error yang menunjuk baris dan kolomnya, bukan diabaikan diam-diam. Key lain dari rancangan awal (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) ditambahkan lewat amandemen ADR 0013 di milestone fiturnya; sampai saat itu key tersebut ditolak.
+- `[healthcheck] path = "/health"` membuat deploy memeriksa app lewat `GET` ke path itu, bukan hanya menyambung ke portnya ([ADR 0021](adr/0021-zero-downtime-deploy.md)). Path diawali `/`, paling panjang 256 byte, hanya huruf, angka, dan `/ . _ - ~`. Tidak berlaku untuk tipe `static`.
+
+File ini di-parse dengan `deny_unknown_fields`: key yang salah ketik menghasilkan error yang menunjuk baris dan kolomnya, bukan diabaikan diam-diam. Key lain dari rancangan awal (`runtime`, `port`, `[resources]`, `[[domains]]`) ditambahkan lewat amandemen ADR 0013 di milestone fiturnya; sampai saat itu key tersebut ditolak.

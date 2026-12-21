@@ -15,7 +15,7 @@ use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
 use rakitra_core::{
-    AppId, AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath,
+    AppId, AppName, AppPort, DeploymentId, HealthPath, LogCursor, LogLines, ReleaseId, ReleasePath,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
@@ -98,7 +98,7 @@ type Failure = (DeploymentFailure, String);
 /// What building a deployment's source made.
 enum Built {
     /// A program: its release and how to start it.
-    Program(ReleaseId, StartCommand),
+    Program(ReleaseId, StartCommand, Option<HealthPath>),
     /// A static site the helper published, and the folder of the source it
     /// serves.
     Site(ReleaseId, Option<ReleasePath>),
@@ -553,9 +553,9 @@ impl Deployer {
         };
         self.remove_source(&app.name, deployment.id).await;
         match built? {
-            Built::Program(release, start) => match self
+            Built::Program(release, start, health) => match self
                 .database
-                .release_built(&self.actor, deployment.id, release, &start)
+                .release_built(&self.actor, deployment.id, release, &start, health.as_ref())
                 .await
             {
                 Ok((starting, _)) => Ok(starting),
@@ -657,7 +657,7 @@ impl Deployer {
             return self
                 .copy_binary(&app.name, deployment, start)
                 .await
-                .map(|(release, start)| Built::Program(release, start));
+                .map(|(release, start)| Built::Program(release, start, plan.health));
         }
         let Some(toolchain) = plan.toolchain else {
             return Err(build_failed(
@@ -705,7 +705,7 @@ impl Deployer {
         })
         .await
         .map_err(|e| build_failed("copying the build", &format!("{e:#}")))?;
-        Ok(Built::Program(release, start))
+        Ok(Built::Program(release, start, plan.health))
     }
 
     /// Has the helper copy a static site's public folder to where the proxy
