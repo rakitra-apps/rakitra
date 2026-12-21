@@ -9,7 +9,9 @@
 //! environment and an app, adds a domain, and deploys a directory holding
 //! the test app (`rakitra-vm-app`) with `build = "binary"`. The scenario
 //! passes once a request for that domain to the proxy's listener returns
-//! the app's answer. A second app is then deployed as a static site, which
+//! the app's answer. A second version is then deployed and rolled back,
+//! each while requests go on without pause: none may fail (roadmap step
+//! 5.6d). A second app is then deployed as a static site, which
 //! the proxy serves from files: the page, a precompressed file, the site's
 //! own `404.html`, and nothing outside the site for a path that climbs out of
 //! it (roadmap step 5.5e).
@@ -72,6 +74,10 @@ const PASSWORD: &str = "rakitra-vm owner password\n";
 
 /// The `rakitra.toml` of the deployed directory.
 const RAKITRA_TOML: &str = "[app]\nbuild = \"binary\"\nstart = [\"rakitra-vm-app\", \"serve\"]\n";
+
+/// The same for the second version, which names itself in its answers.
+const RAKITRA_TOML_V2: &str =
+    "[app]\nbuild = \"binary\"\nstart = [\"rakitra-vm-app\", \"serve\", \"v2\"]\n";
 
 /// The users, the group and the directories, as the installer makes them.
 const SETUP: &[&[&str]] = &[
@@ -231,6 +237,14 @@ pub enum DeployError {
         /// The answer expected.
         expected: String,
         /// The last answer, or why there was none.
+        found: String,
+    },
+    /// A request failed while the app switched releases.
+    #[error("requests during the {what} of {APP}: {found:?}")]
+    Dropped {
+        /// The `redeploy` or the `rollback`.
+        what: &'static str,
+        /// What `rakitra-vm-app watch` printed.
         found: String,
     },
     /// A domain did not answer as expected in time.
@@ -395,6 +409,39 @@ fn expect_page(
         expected: expected.to_owned(),
         found,
     })
+}
+
+/// Runs `action` while requests to [`DOMAIN`] go on, from version `from`
+/// to version `to`; the report line.
+fn switch(
+    vm: &mut Vm<'_>,
+    what: &'static str,
+    (from, to): (&str, &str),
+    action: &[&str],
+) -> Result<String, DeployError> {
+    let app = installed("rakitra-vm-app");
+    let cli = installed("rakitra");
+    let mut line = vec![
+        app.as_str(),
+        "watch",
+        PROXY_LISTEN,
+        DOMAIN,
+        from,
+        to,
+        "--",
+        cli.as_str(),
+        "--no-input",
+    ];
+    line.extend_from_slice(action);
+    let output = vm.exec(&line, None)?;
+    let printed = output.stdout_text();
+    if !output.success() {
+        return Err(DeployError::Dropped {
+            what,
+            found: printed,
+        });
+    }
+    Ok(format!("{what} of {APP}: {}", printed.trim_end()))
 }
 
 /// Deploys the static site and checks what the proxy serves from it.
@@ -569,6 +616,15 @@ pub fn run(vm: &mut Vm<'_>, binaries: Binaries<'_>) -> Result<Vec<String>, Deplo
         found = visit(vm, DOMAIN)?;
         if found == expected {
             report.push(format!("{DOMAIN} through rakitra-proxy: 200 from the app"));
+            let second = write(files.path().join("rakitra-v2.toml"), RAKITRA_TOML_V2)?;
+            vm.put(&second, &format!("{SOURCE_DIR}/rakitra.toml"), "0644")?;
+            report.push(switch(
+                vm,
+                "redeploy",
+                ("-", "v2"),
+                &["deploy", APP, "--dir", SOURCE_DIR],
+            )?);
+            report.push(switch(vm, "rollback", ("v2", "-"), &["rollback", APP])?);
             report.extend(static_site(vm, files.path(), &cli)?);
             return Ok(report);
         }
@@ -655,6 +711,8 @@ mod tests {
             ],
         );
         host.set(GET_UNKNOWN, vec![ok("404\n404 Not Found\n")]);
+        host.set(REDEPLOY, vec![ok("900 requests, none failed\n")]);
+        host.set(ROLLBACK, vec![ok("800 requests, none failed\n")]);
         host.set(
             &site_get("/", None),
             vec![ok("404\n"), ok(&format!("200\n{}", SITE_FILES[0].1))],
@@ -765,6 +823,34 @@ mod tests {
             .unwrap_or_else(|| panic!("{line} was not run:\n{}", lines.join("\n")))
     }
 
+    const REDEPLOY: &str = "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'watch' '127.0.0.1:8080' 'web.test' '-' 'v2' '--' '/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deploy' 'web' '--dir' '/root/web'";
+    const ROLLBACK: &str = "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'watch' '127.0.0.1:8080' 'web.test' 'v2' '-' '--' '/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'rollback' 'web'";
+
+    #[test]
+    fn run_fails_when_a_request_is_lost_during_a_switch() {
+        for (line, switch) in [(REDEPLOY, "redeploy"), (ROLLBACK, "rollback")] {
+            let mut host = healthy();
+            host.set(line, vec![failed(1, "")]);
+            let run = scenario(host);
+            assert!(
+                matches!(
+                    run.result,
+                    Err(DeployError::Dropped { what, ref found }) if what == switch && found.is_empty()
+                ),
+                "{switch}"
+            );
+            assert_eq!(run.lines.last().unwrap(), line);
+        }
+    }
+
+    #[test]
+    fn the_second_version_names_itself() {
+        assert_eq!(
+            RAKITRA_TOML_V2,
+            RAKITRA_TOML.replace("\"serve\"]", "\"serve\", \"v2\"]")
+        );
+    }
+
     #[test]
     fn run_deploys_the_app_and_reaches_it_through_the_proxy() {
         let run = scenario(healthy());
@@ -776,6 +862,8 @@ mod tests {
                 "owner, project, environment, app web, domain web.test: created",
                 "before deploying: other.test 404, web.test 503",
                 "web.test through rakitra-proxy: 200 from the app",
+                "redeploy of web: 900 requests, none failed",
+                "rollback of web: 800 requests, none failed",
                 "docs.test: the index page served from files",
                 "docs.test: app.css plain, and app.css.gz for a browser that takes gzip",
                 "docs.test: 404 with the site's own 404.html",
@@ -813,6 +901,11 @@ mod tests {
             "'/usr/local/libexec/rakitra-test/rakitra' '--no-input' 'deploy' 'docs' '--dir' '/root/docs'",
             "'/usr/local/libexec/rakitra-test/rakitra-vm-app' 'get' '127.0.0.1:8080' 'docs.test' '/'",
         ];
+        let switches = [
+            position(&run.lines, REDEPLOY),
+            position(&run.lines, ROLLBACK),
+        ];
+        assert!(switches.is_sorted(), "{switches:?}");
         let places: Vec<usize> = order
             .iter()
             .map(|line| position(&run.lines, line))

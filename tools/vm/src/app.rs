@@ -1,18 +1,25 @@
 //! The app the `deploy` scenario deploys, and the client it checks the app
 //! with through `rakitra-proxy`: the `rakitra-vm-app` binary.
 //!
-//! - `rakitra-vm-app serve` listens on `127.0.0.1:$PORT`, as Rakitra starts
-//!   an app, and answers every request with `200` and [`BODY`].
+//! - `rakitra-vm-app serve [VERSION]` listens on `127.0.0.1:$PORT`, as
+//!   Rakitra starts an app, and answers every request with `200` and
+//!   [`BODY`], followed by a `VERSION` line when given.
 //! - `rakitra-vm-app get ADDR HOST [PATH [ENCODING]]` sends `GET PATH` (`/`
 //!   by default) with `Host: HOST` to `ADDR`, and `Accept-Encoding: ENCODING`
 //!   when given, and prints the status code on the first line, then the body.
+//! - `rakitra-vm-app watch ADDR HOST FROM TO -- COMMAND...` runs `COMMAND`
+//!   and requests `HOST` without pause while it takes effect: every answer
+//!   must be version `FROM` until version `TO` answers, and `TO` from then
+//!   on (`-` is the version without a name). It ends [`WINDOW`]`.settle`
+//!   after `TO` first answered.
 //!
-//! Both are std only, so the image needs neither curl nor a toolchain.
+//! All are std only, so the image needs neither curl nor a toolchain.
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::ExitCode;
-use std::time::Duration;
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// What the app answers to every request.
 pub const BODY: &str = "hello from the deployed app\n";
@@ -26,11 +33,56 @@ pub const MAX_RESPONSE: u64 = 64 * 1024;
 /// How long one read, write or connect may take.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The pause between two requests of `watch`.
+const PAUSE: Duration = Duration::from_millis(20);
+
+/// How long `watch` goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// After the new version first answered.
+    pub settle: Duration,
+    /// In total, before it gives up.
+    pub limit: Duration,
+}
+
+/// The window of the binary: `settle` outlasts the drain of the old
+/// instance and its removal.
+pub const WINDOW: Window = Window {
+    settle: Duration::from_secs(15),
+    limit: Duration::from_mins(3),
+};
+
+/// What the app of version `version` answers.
+#[must_use]
+pub fn body(version: Option<&str>) -> String {
+    version.map_or_else(|| BODY.to_owned(), |version| format!("{BODY}{version}\n"))
+}
+
 /// What the binary was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
-    /// Serve on `127.0.0.1` at this port.
-    Serve(u16),
+    /// Serve on `127.0.0.1`.
+    Serve {
+        /// The port.
+        port: u16,
+        /// The version answered, if named.
+        version: Option<String>,
+    },
+    /// Request `host` while `command` switches it to another version.
+    Watch {
+        /// Where to connect.
+        addr: SocketAddr,
+        /// The `Host` header.
+        host: String,
+        /// The version that answers before the switch.
+        from: Option<String>,
+        /// The version that answers after it.
+        to: Option<String>,
+        /// The program that asks for the switch.
+        program: String,
+        /// Its arguments.
+        args: Vec<String>,
+    },
     /// Request `path` from `addr` with this `Host`.
     Get {
         /// Where to connect.
@@ -51,22 +103,20 @@ pub enum Mode {
 /// The usage line, or what is wrong with `$PORT` or the address.
 pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
     match args {
-        [serve] if serve == "serve" => {
+        [serve, rest @ ..] if serve == "serve" && rest.len() <= 1 => {
             let port = port.ok_or("PORT is not set")?;
-            port.parse::<u16>()
+            let port = port
+                .parse::<u16>()
                 .ok()
                 .filter(|port| *port != 0)
-                .map(Mode::Serve)
-                .ok_or_else(|| format!("PORT {port:?} is not a port"))
+                .ok_or_else(|| format!("PORT {port:?} is not a port"))?;
+            Ok(Mode::Serve {
+                port,
+                version: rest.first().cloned(),
+            })
         }
         [get, addr, host, rest @ ..] if get == "get" && rest.len() <= 2 => {
-            let addr = addr
-                .parse()
-                .map_err(|_| format!("{addr:?} is not an address such as 127.0.0.1:8080"))?;
-            let plain = |text: &str| !text.bytes().any(|b| b.is_ascii_control() || b == b' ');
-            if host.is_empty() || !plain(host) {
-                return Err(format!("{host:?} is not a host"));
-            }
+            let (addr, host) = target(addr, host)?;
             let path = rest.first().map_or("/", String::as_str);
             if !path.starts_with('/') || !plain(path) {
                 return Err(format!("{path:?} is not a request target"));
@@ -79,16 +129,99 @@ pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
             }
             Ok(Mode::Get {
                 addr,
-                host: host.clone(),
+                host,
                 path: path.to_owned(),
                 encoding,
             })
         }
-        _ => Err(
-            "usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST [PATH [ENCODING]]"
-                .to_owned(),
-        ),
+        [watch, addr, host, from, to, dashes, program, rest @ ..]
+            if watch == "watch" && dashes == "--" =>
+        {
+            let (addr, host) = target(addr, host)?;
+            let version = |name: &String| (name != "-").then(|| name.clone());
+            Ok(Mode::Watch {
+                addr,
+                host,
+                from: version(from),
+                to: version(to),
+                program: program.clone(),
+                args: rest.to_vec(),
+            })
+        }
+        _ => Err(USAGE.to_owned()),
     }
+}
+
+/// The usage line.
+const USAGE: &str = "usage: rakitra-vm-app serve [VERSION] | get ADDR HOST [PATH [ENCODING]] \
+                     | watch ADDR HOST FROM TO -- COMMAND...";
+
+/// Whether `text` fits in a request line or a header.
+fn plain(text: &str) -> bool {
+    !text.bytes().any(|b| b.is_ascii_control() || b == b' ')
+}
+
+/// The address and `Host` to request.
+fn target(addr: &str, host: &str) -> Result<(SocketAddr, String), String> {
+    let addr = addr
+        .parse()
+        .map_err(|_| format!("{addr:?} is not an address such as 127.0.0.1:8080"))?;
+    if host.is_empty() || !plain(host) {
+        return Err(format!("{host:?} is not a host"));
+    }
+    Ok((addr, host.to_owned()))
+}
+
+/// Runs `command` and calls `ask` without pause while it takes effect.
+/// Every answer must be `from` until `to` comes, and `to` from then on.
+/// Returns how many requests were made, `window.settle` after the first
+/// `to` and once the command has ended.
+///
+/// # Errors
+///
+/// The first other answer; a command that cannot run or fails; or
+/// `window.limit` passing first.
+pub fn watch(
+    ask: &mut dyn FnMut() -> io::Result<String>,
+    from: &str,
+    to: &str,
+    window: Window,
+    command: &mut Command,
+) -> Result<u64, String> {
+    let cannot_run = |error: io::Error| format!("cannot run the command: {error}");
+    let mut child = command.stdout(Stdio::null()).spawn().map_err(cannot_run)?;
+    let started = Instant::now();
+    let mut switched: Option<Instant> = None;
+    let mut requests = 0u64;
+    let outcome = loop {
+        requests = requests.saturating_add(1);
+        let answer = ask().unwrap_or_else(|error| format!("no answer: {error}"));
+        if answer == to {
+            switched.get_or_insert_with(Instant::now);
+        } else if answer != from || switched.is_some() {
+            break Err(format!("request {requests} answered {answer:?}"));
+        }
+        let ended = match child.try_wait() {
+            Ok(ended) => ended,
+            Err(error) => break Err(cannot_run(error)),
+        };
+        if let Some(status) = ended
+            && !status.success()
+        {
+            break Err(format!("the command failed: {status}"));
+        }
+        if ended.is_some() && switched.is_some_and(|at| at.elapsed() >= window.settle) {
+            break Ok(requests);
+        }
+        if started.elapsed() >= window.limit {
+            break Err(format!("the switch did not finish in {:?}", window.limit));
+        }
+        thread::sleep(PAUSE);
+    };
+    // Nothing is left behind when the watch gives up early.
+    let _ = child.kill();
+    let _ = child.wait();
+    outcome
 }
 
 /// Reads up to the end of a head (`\r\n\r\n`), [`MAX_HEAD`] bytes or the
@@ -105,31 +238,31 @@ fn read_head(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     Ok(head)
 }
 
-/// Answers one request on `stream` with `200` and [`BODY`].
+/// Answers one request on `stream` with `200` and `body`.
 ///
 /// # Errors
 ///
 /// When the request cannot be read or the answer written.
-pub fn answer(stream: &mut (impl Read + Write)) -> io::Result<()> {
+pub fn answer(stream: &mut (impl Read + Write), body: &str) -> io::Result<()> {
     read_head(stream)?;
     write!(
         stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{BODY}",
-        BODY.len()
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
     )?;
     stream.flush()
 }
 
 /// Answers every connection to `listener`, one at a time, for ever. A
 /// connection that fails is dropped; the next one is served.
-pub fn serve(listener: &TcpListener) -> ! {
+pub fn serve(listener: &TcpListener, body: &str) -> ! {
     loop {
         if let Ok((mut stream, _)) = listener.accept() {
             // A client that stalls or goes away only loses its own answer.
             let _ = stream
                 .set_read_timeout(Some(IO_TIMEOUT))
                 .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)))
-                .and_then(|()| answer(&mut stream));
+                .and_then(|()| answer(&mut stream, body));
         }
     }
 }
@@ -169,11 +302,15 @@ fn parse(response: &[u8]) -> io::Result<String> {
 }
 
 /// The whole program: `args` without the program name, `port` from
-/// `$PORT`; `get` prints to `out`.
+/// `$PORT`; `get` and `watch` print to `out`.
 pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) -> ExitCode {
+    let mut print = |text: &str| {
+        out.write_all(text.as_bytes())
+            .map_err(|error| format!("cannot print the answer: {error}"))
+    };
     let result = match mode(args, port) {
-        Ok(Mode::Serve(port)) => match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(listener) => serve(&listener),
+        Ok(Mode::Serve { port, version }) => match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => serve(&listener, &body(version.as_deref())),
             Err(error) => Err(format!("cannot listen on 127.0.0.1:{port}: {error}")),
         },
         Ok(Mode::Get {
@@ -183,10 +320,25 @@ pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) 
             encoding,
         }) => get(addr, &host, &path, encoding.as_deref())
             .map_err(|error| format!("GET http://{host}{path} through {addr}: {error}"))
-            .and_then(|text| {
-                out.write_all(text.as_bytes())
-                    .map_err(|error| format!("cannot print the answer: {error}"))
-            }),
+            .and_then(|text| print(&text)),
+        Ok(Mode::Watch {
+            addr,
+            host,
+            from,
+            to,
+            program,
+            args,
+        }) => {
+            let ok = |version: Option<String>| format!("200\n{}", body(version.as_deref()));
+            watch(
+                &mut || get(addr, &host, "/", None),
+                &ok(from),
+                &ok(to),
+                WINDOW,
+                Command::new(program).args(args),
+            )
+            .and_then(|requests| print(&format!("{requests} requests, none failed\n")))
+        }
         Err(usage) => Err(usage),
     };
     match result {
@@ -241,18 +393,157 @@ mod tests {
     fn app() -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        thread::spawn(move || serve(&listener));
+        thread::spawn(move || serve(&listener, BODY));
         addr
     }
 
     #[test]
     fn mode_reads_serve_with_its_port() {
-        assert_eq!(mode(&args(&["serve"]), Some("8080")), Ok(Mode::Serve(8080)));
-        assert_eq!(mode(&args(&["serve"]), Some("1")), Ok(Mode::Serve(1)));
+        assert_eq!(
+            mode(&args(&["serve"]), Some("8080")),
+            Ok(serve_at(8080, None))
+        );
+        assert_eq!(mode(&args(&["serve"]), Some("1")), Ok(serve_at(1, None)));
         assert_eq!(
             mode(&args(&["serve"]), Some("65535")),
-            Ok(Mode::Serve(65535))
+            Ok(serve_at(65535, None))
         );
+        assert_eq!(
+            mode(&args(&["serve", "v2"]), Some("80")),
+            Ok(serve_at(80, Some("v2")))
+        );
+    }
+
+    fn serve_at(port: u16, version: Option<&str>) -> Mode {
+        Mode::Serve {
+            port,
+            version: version.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn mode_reads_watch_with_its_versions_and_command() {
+        let list = [
+            "watch",
+            "127.0.0.1:8080",
+            "web.test",
+            "-",
+            "v2",
+            "--",
+            "rakitra",
+            "deploy",
+        ];
+        assert_eq!(
+            mode(&args(&list), None),
+            Ok(Mode::Watch {
+                addr: "127.0.0.1:8080".parse().unwrap(),
+                host: "web.test".to_owned(),
+                from: None,
+                to: Some("v2".to_owned()),
+                program: "rakitra".to_owned(),
+                args: args(&["deploy"]),
+            })
+        );
+    }
+
+    #[test]
+    fn mode_refuses_a_watch_without_a_command_or_target() {
+        for list in [
+            &["watch", "127.0.0.1:80", "a", "-", "v2", "--"][..],
+            &["watch", "127.0.0.1:80", "a", "-", "v2", "true", "x"],
+        ] {
+            assert_eq!(mode(&args(list), None), Err(USAGE.to_owned()), "{list:?}");
+        }
+        assert_eq!(
+            mode(
+                &args(&["watch", "127.0.0.1:80", "a b", "-", "-", "--", "true"]),
+                None
+            ),
+            Err("\"a b\" is not a host".to_owned())
+        );
+    }
+
+    #[test]
+    fn body_names_the_version_on_its_own_line() {
+        assert_eq!(body(None), BODY);
+        assert_eq!(body(Some("v2")), format!("{BODY}v2\n"));
+    }
+
+    const NOW: Window = Window {
+        settle: Duration::ZERO,
+        limit: Duration::from_secs(30),
+    };
+
+    /// Watches a switch whose requests get `answers`, the last one for ever.
+    fn watched(answers: &[&str], window: Window, program: &str) -> Result<u64, String> {
+        let mut asked = 0;
+        let mut ask = || {
+            let answer = answers.get(asked).or(answers.last()).unwrap();
+            asked = asked.saturating_add(1);
+            if *answer == "lost" {
+                return Err(io::Error::other("reset"));
+            }
+            Ok((*answer).to_owned())
+        };
+        watch(&mut ask, "old", "new", window, &mut Command::new(program))
+    }
+
+    #[test]
+    fn watch_counts_the_requests_of_a_switch() {
+        // The command may still run after the first requests.
+        let window = Window {
+            settle: Duration::from_millis(200),
+            ..NOW
+        };
+        let started = Instant::now();
+        let requests = watched(&["old", "old", "new"], window, "true").unwrap();
+        assert!(requests > 3, "{requests}");
+        assert!(started.elapsed() >= window.settle);
+    }
+
+    #[test]
+    fn watch_fails_on_the_first_other_answer() {
+        for (answers, failed) in [
+            (&["old", "502\n"][..], "request 2 answered \"502\\n\""),
+            (&["lost"], "request 1 answered \"no answer: reset\""),
+            (&["new", "old"], "request 2 answered \"old\""),
+        ] {
+            let window = Window {
+                settle: Duration::from_secs(30),
+                ..NOW
+            };
+            assert_eq!(
+                watched(answers, window, "true"),
+                Err(failed.to_owned()),
+                "{answers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn watch_fails_with_a_command_that_fails_or_cannot_run() {
+        let failed = watched(&["old"], NOW, "false").unwrap_err();
+        assert!(failed.starts_with("the command failed: "), "{failed}");
+        let missing = watched(&["old"], NOW, "/nonexistent/command").unwrap_err();
+        assert!(missing.starts_with("cannot run the command: "), "{missing}");
+    }
+
+    #[test]
+    fn watch_gives_up_when_the_new_version_never_answers() {
+        let window = Window {
+            limit: Duration::from_millis(50),
+            ..NOW
+        };
+        assert_eq!(
+            watched(&["old"], window, "true"),
+            Err("the switch did not finish in 50ms".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_window_outlasts_the_drain() {
+        assert!(WINDOW.settle > Duration::from_secs(10));
+        assert!(WINDOW.limit > WINDOW.settle);
     }
 
     #[test]
@@ -350,7 +641,7 @@ mod tests {
     fn mode_refuses_anything_else() {
         for list in [
             &[][..],
-            &["serve", "extra"],
+            &["serve", "v2", "extra"],
             &["get", "127.0.0.1:80"],
             &["get", "127.0.0.1:80", "a", "/", "gzip", "extra"],
             &["post", "127.0.0.1:80", "a"],
@@ -368,7 +659,7 @@ mod tests {
     #[test]
     fn answer_replies_200_with_the_body() {
         let mut stream = duplex(b"GET / HTTP/1.1\r\nHost: web.test\r\n\r\n");
-        answer(&mut stream).unwrap();
+        answer(&mut stream, BODY).unwrap();
         assert_eq!(
             String::from_utf8(stream.output).unwrap(),
             format!(
@@ -521,10 +812,7 @@ mod tests {
     fn main_reports_bad_usage() {
         let mut out = Vec::new();
         assert_eq!(main_with_args(&[], None, &mut out), ExitCode::FAILURE);
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "error: usage: rakitra-vm-app serve | rakitra-vm-app get ADDR HOST [PATH [ENCODING]]\n"
-        );
+        assert_eq!(String::from_utf8(out).unwrap(), format!("error: {USAGE}\n"));
     }
 
     #[test]

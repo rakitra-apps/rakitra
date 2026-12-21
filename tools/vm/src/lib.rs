@@ -859,6 +859,8 @@ mod tests {
                         ok(&format!("{name} {VERSION}\n"))
                     } else if line.starts_with("'id' ") {
                         ok("990\n")
+                    } else if line.contains("'watch' '127.0.0.1:8080' 'web.test'") {
+                        ok("900 requests, none failed\n")
                     } else if line.ends_with("'get' '127.0.0.1:8080' 'other.test'") {
                         ok("404\n")
                     } else if line.ends_with("'domain' 'list' 'web'") {
@@ -962,7 +964,7 @@ mod tests {
         );
         assert!(
             out.ends_with(
-                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: docs.test: the index page served from files\ndebian-12: docs.test: app.css plain, and app.css.gz for a browser that takes gzip\ndebian-12: docs.test: 404 with the site's own 404.html\ndebian-12: docs.test: a path out of the site is refused\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\n"
+                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: redeploy of web: 900 requests, none failed\ndebian-12: rollback of web: 900 requests, none failed\ndebian-12: docs.test: the index page served from files\ndebian-12: docs.test: app.css plain, and app.css.gz for a browser that takes gzip\ndebian-12: docs.test: 404 with the site's own 404.html\ndebian-12: docs.test: a path out of the site is refused\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\n"
             ),
             "{out}"
         );
