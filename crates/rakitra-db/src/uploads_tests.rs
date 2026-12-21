@@ -84,7 +84,7 @@ async fn live_release(db: &Database, app: AppId) -> ReleaseId {
         program: StartProgram::Release("app".parse().unwrap()),
         args: Vec::new(),
     };
-    db.release_built(&engine(), taken.id, release, &start)
+    db.release_built(&engine(), taken.id, release, &start, None)
         .await
         .unwrap();
     db.open_next_instance(taken.id).await.unwrap();

@@ -36,6 +36,8 @@ pub(crate) struct Config {
     /// `[static]`, only for a static site.
     #[serde(rename = "static")]
     pub(crate) static_site: Option<StaticTable>,
+    /// `[healthcheck]`, only for a project that runs a process.
+    pub(crate) healthcheck: Option<HealthTable>,
 }
 
 /// `[app]`.
@@ -102,6 +104,14 @@ pub(crate) struct StaticTable {
     /// The folder served, a path inside the source; the source itself by
     /// default.
     pub(crate) dir: Option<String>,
+}
+
+/// `[healthcheck]` (ADR 0021).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HealthTable {
+    /// The path asked for over HTTP; without one, a connection is enough.
+    pub(crate) path: Option<String>,
 }
 
 /// Why `rakitra.toml` was refused.
@@ -204,6 +214,9 @@ run_build = false
 
 [go]
 package = "cmd/api"
+
+[healthcheck]
+path = "/health"
 "#,
         );
         assert_eq!(config.app.build, BuildKind::Node);
@@ -215,6 +228,7 @@ package = "cmd/api"
         assert_eq!(node.version.as_deref(), Some("22"));
         assert_eq!(node.run_build, Some(false));
         assert_eq!(config.go.unwrap().package.as_deref(), Some("cmd/api"));
+        assert_eq!(config.healthcheck.unwrap().path.as_deref(), Some("/health"));
     }
 
     #[test]
@@ -261,6 +275,10 @@ package = "cmd/api"
         ));
         assert!(matches!(
             refused("[go]\npkg = \"x\"\n"),
+            ConfigError::Invalid { line: 2, .. }
+        ));
+        assert!(matches!(
+            refused("[healthcheck]\ninterval = 5\n"),
             ConfigError::Invalid { line: 2, .. }
         ));
     }
