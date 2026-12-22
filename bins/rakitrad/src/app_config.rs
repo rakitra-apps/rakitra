@@ -121,6 +121,17 @@ fn existing(text: &str) -> Result<EnvVarName, ConfigError> {
     text.parse().map_err(|_| ConfigError::NotFound)
 }
 
+/// The domain `id` of an app. The panel's own domain has none, so it is
+/// not found here: `rakitra panel domain` is its only way in.
+async fn app_domain(database: &Database, id: DomainId) -> Result<Domain, ConfigError> {
+    found(
+        database
+            .domain(id)
+            .await?
+            .filter(|domain| domain.app_id.is_some()),
+    )
+}
+
 /// Every domain of the app `app`.
 ///
 /// # Errors
@@ -157,7 +168,7 @@ pub async fn domain(
     _permit: Authorized<'_, ops::Read>,
     id: DomainId,
 ) -> Result<(Domain, Option<DomainCertificate>), ConfigError> {
-    let domain = found(database.domain(id).await?)?;
+    let domain = app_domain(database, id).await?;
     let certificate = database.domain_certificate(id).await?;
     Ok((domain, certificate))
 }
@@ -182,7 +193,7 @@ pub async fn renewable(
     now_unix_ms: i64,
     renew_before_ms: i64,
 ) -> Result<(Domain, Option<DomainCertificate>), ConfigError> {
-    let domain = found(database.domain(id).await?)?;
+    let domain = app_domain(database, id).await?;
     let certificate = database.domain_certificate(id).await?;
     if !ordering || domain.host.is_wildcard() {
         return Err(ConfigError::CertificateNotOrderable);
@@ -264,6 +275,7 @@ pub async fn remove_domain(
     permit: Authorized<'_, ops::Change>,
     id: DomainId,
 ) -> Result<(), ConfigError> {
+    app_domain(database, id).await?;
     database
         .remove_domain(permit.actor(), id)
         .await

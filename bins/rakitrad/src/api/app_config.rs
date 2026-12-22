@@ -440,7 +440,8 @@ fn domain_info(
 ) -> DomainInfo {
     DomainInfo {
         id: domain.id.to_string(),
-        app_id: domain.app_id.to_string(),
+        // The panel's own domain never gets here: it has no app.
+        app_id: domain.app_id.map_or_else(String::new, |id| id.to_string()),
         host: domain.host.to_string(),
         redirect_to: domain.redirect_to.as_ref().map(ToString::to_string),
         created_at_unix_ms: domain.created_at_unix_ms,
@@ -625,6 +626,35 @@ mod tests {
                 ErrorCode::NotFound,
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_panel_domain_is_not_reached_through_the_app_domain_paths() {
+        let f = fixture().await;
+        let (web, _api) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let panel = f
+            .app
+            .database
+            .set_panel_domain(
+                &Actor::new("owner", "socket").unwrap(),
+                &"panel.example.com".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+        let path = at(DOMAIN_PATH, &panel.id.to_string());
+
+        let one = f.send("GET", &path, &auth, None).await;
+        let removed = f.send("DELETE", &path, &auth, None).await;
+        let listed = f
+            .send("GET", &at(APP_DOMAINS_PATH, &web), &auth, None)
+            .await;
+
+        assert_error(&one, ErrorCode::NotFound);
+        assert_error(&removed, ErrorCode::NotFound);
+        assert!(listed.json()["domains"].as_array().unwrap().is_empty());
+        assert!(f.app.database.panel_domain().await.unwrap().is_some());
     }
 
     const AT: i64 = 1_000 * 86_400_000;
