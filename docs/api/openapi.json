@@ -3498,6 +3498,166 @@
         }
       }
     },
+    "/v1/panel/domain": {
+      "get": {
+        "summary": "The panel's domain",
+        "operationId": "panel_domain",
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PanelDomain"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No domain was set for the panel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "put": {
+        "summary": "Sets the panel's domain, replacing the one it had with its certificate. Only while the panel is private, and in sudo mode",
+        "operationId": "set_panel_domain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelDomainRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PanelDomain"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "domain_taken, domain_limit_reached or panel_is_public",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "domain_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/projects": {
       "get": {
         "summary": "Every project, by name",
@@ -5448,6 +5608,7 @@
           "deploy_queue_full",
           "no_git_source",
           "git_source_changed",
+          "panel_is_public",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",
@@ -5829,6 +5990,38 @@
           "username": {
             "type": "string",
             "description": "The name to sign in with: 1 to 32 lowercase letters, digits and\nsingle hyphens, starting with a letter and not ending with a hyphen.\n`root` and `rakitrad` are kept for Rakitra."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PanelDomain": {
+        "type": "object",
+        "description": "The domain the panel is served on once it is public.",
+        "required": [
+          "host",
+          "certificate"
+        ],
+        "properties": {
+          "certificate": {
+            "$ref": "#/components/schemas/CertificateInfo",
+            "description": "Its certificate, ordered also while the panel is private so that\ngoing public does not wait for one."
+          },
+          "host": {
+            "type": "string",
+            "description": "The hostname, such as `panel.example.com`: one exact host."
+          }
+        }
+      },
+      "PanelDomainRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/panel/domain`.",
+        "required": [
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "description": "One hostname, such as `panel.example.com`; not a wildcard.\nUppercase letters are read as lowercase."
           }
         },
         "additionalProperties": false
