@@ -189,6 +189,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_panel_that_cannot_read_its_mode_answers_internal() {
+        let p = panel().await;
+        p.app.database.clone().close().await.unwrap();
+
+        let health = send(&p.public, "GET", HEALTH_PATH, &[CLIENT], None).await;
+
+        assert_error(&health, ErrorCode::Internal);
+    }
+
+    #[test]
+    fn a_client_header_that_is_not_text_names_no_one() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CLIENT_HEADER,
+            axum::http::HeaderValue::from_bytes(&[0xff, 0xfe]).unwrap(),
+        );
+
+        assert_eq!(client(&headers), None);
+    }
+
+    #[tokio::test]
     async fn a_panel_request_names_exactly_one_client_address() {
         let p = panel().await;
 
