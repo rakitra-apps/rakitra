@@ -107,6 +107,10 @@ impl From<DbError> for ConfigError {
             DbError::Full { .. } => Self::TooManyEnvVars,
             DbError::TooLarge { .. } => Self::EnvTooLarge,
             DbError::SudoEnded => Self::SudoEnded,
+            DbError::InUse {
+                what: "panel domain",
+                ..
+            } => Self::PanelIsPublic,
             DbError::GitOriginChanged => Self::GitSourceChanged,
             other => Self::Internal(other.into()),
         }
@@ -319,9 +323,6 @@ pub async fn set_panel_domain(
     typed: &str,
 ) -> Result<Domain, ConfigError> {
     let host: Hostname = typed.parse().map_err(|_| ConfigError::DomainInvalid)?;
-    if crate::panel::mode(database).await? == crate::panel::Mode::Public {
-        return Err(ConfigError::PanelIsPublic);
-    }
     database
         .set_panel_domain(permit.actor(), &host)
         .await

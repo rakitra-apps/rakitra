@@ -553,6 +553,14 @@ async fn serve(
         config.audit_retention,
         retention::after_a_period,
     ));
+    // A switch of the panel's mode that nobody confirmed is undone, also
+    // after a restart: its deadline is in the database.
+    let reverting = tokio::spawn(panel::keep_to_the_deadline(
+        database.clone(),
+        routes.clone(),
+        now_unix_ms,
+        panel::REVERT_CHECK_EVERY,
+    ));
     let resealing = keys.stale.then(|| {
         let database = database.clone();
         let keyring = Arc::clone(&keys.keyring);
@@ -583,6 +591,7 @@ async fn serve(
     // transaction, so a rotation cut short leaves no row half done, and the
     // next start goes on with the rest.
     retaining.abort();
+    reverting.abort();
     // A deployment cut short here is failed and cleaned up by the next
     // start's recovery.
     deploying.abort();
@@ -596,6 +605,7 @@ async fn serve(
     // either task aborts the whole process in a release build
     // (panic = "abort").
     let _ = retaining.await;
+    let _ = reverting.await;
     let _ = deploying.await;
     stop_resealing(resealing).await;
     // Both are closed even when the first fails to be.
