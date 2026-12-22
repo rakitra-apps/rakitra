@@ -1008,16 +1008,52 @@ mod tests {
         )
         .unwrap();
 
-        let error = run_until(
+        let run = run_until(
             &config,
             own_uid(),
             nothing(),
             Box::pin(std::future::pending()),
-        )
-        .await;
+        );
+        let error = tokio::time::timeout(PATIENCE, run).await.unwrap();
 
         assert!(error.is_err());
         assert!(!config.socket_dir.as_path().join("api.sock").exists());
+    }
+
+    #[tokio::test]
+    async fn the_panel_socket_serves_the_proxys_uid_and_no_other() {
+        let (_parent, config) = fixture();
+        let others = tempfile::tempdir().unwrap();
+        let database = Database::open(&others.path().join("data")).unwrap();
+        let app = api::App::with_test_key(database.clone()).unwrap();
+        socket::prepare_dir(&config.socket_dir, own_uid(), || Ok(None)).unwrap();
+        socket::prepare_dir_for(&config.panel_dir, own_uid(), "x", || Ok(None)).unwrap();
+        let api_socket = socket::bind(&config.socket_dir).unwrap();
+        let panel = socket::bind_as(&config.panel_dir, socket::PANEL_SOCKET_NAME).unwrap();
+        let path = panel.path().to_path_buf();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let panel = (panel, own_uid() + 1);
+        let serving = serve_sockets(
+            app,
+            &api_socket,
+            Some(&panel),
+            Box::pin(async {
+                let _ = stopped.await;
+            }),
+        );
+        let asking = async {
+            let answer =
+                server::tests::exchange(&path, b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n").await;
+            stop.send(()).unwrap();
+            answer
+        };
+
+        let ((), answer) = tokio::time::timeout(PATIENCE, async { tokio::join!(serving, asking) })
+            .await
+            .unwrap();
+
+        assert!(answer.is_none(), "{answer:?}");
+        database.close().await.unwrap();
     }
 
     #[tokio::test]
