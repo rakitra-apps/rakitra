@@ -259,7 +259,7 @@ mod tests {
             answer.into_body(),
             HelperResponse::Version {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol: 11
+                protocol: 12
             }
         );
     }
