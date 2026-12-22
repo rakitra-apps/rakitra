@@ -67,6 +67,10 @@ mod git_tests;
 mod git_token_tests;
 mod migrate;
 mod model;
+mod panel_mode;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod panel_mode_tests;
 mod repository;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -112,6 +116,7 @@ pub use model::{
     Actor, AuditEvent, MAX_AUDIT_TEXT_LEN, MAX_SETTING_KEY_LEN, MAX_SETTING_VALUE_LEN,
     NewAuditEvent, SettingKey,
 };
+pub use panel_mode::PanelRevert;
 pub use repository::MAX_DOMAINS;
 pub use retention::{AuditRetention, ParseAuditRetentionError};
 pub use sessions::{

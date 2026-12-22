@@ -9,6 +9,10 @@ pub(crate) const SET_SETTING: &str = "INSERT INTO settings (key, value, updated_
 
 pub(crate) const GET_SETTING: &str = "SELECT value FROM settings WHERE key = ?1";
 
+pub(crate) const DELETE_SETTING: &str = "DELETE FROM settings WHERE key = ?1";
+
+pub(crate) const PANEL_DOMAIN_COUNT: &str = "SELECT COUNT(*) FROM domains WHERE app_id IS NULL";
+
 pub(crate) const APPEND_AUDIT: &str = "INSERT INTO audit_log (id, at, actor, action, target, source) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 
@@ -796,6 +800,8 @@ pub(crate) const DELETE_APP_RELEASES: &str = "DELETE FROM releases WHERE app_id 
 #[cfg(test)]
 pub(crate) const WRITES: &[&str] = &[
     SET_SETTING,
+    DELETE_SETTING,
+    PANEL_DOMAIN_COUNT,
     APPEND_AUDIT,
     AUDIT_PURGE_RANGE,
     AUDIT_PURGE,
