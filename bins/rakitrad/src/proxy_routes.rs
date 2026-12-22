@@ -192,7 +192,7 @@ fn route(served: ServedDomain, redirect_to: Option<u16>) -> Route {
         (None, None) => (Upstreams::default(), false),
     };
     Route {
-        app_id: served.domain.app_id,
+        app_id: Some(served.domain.app_id),
         host: served.domain.host,
         path_prefix: PathPrefix::root(),
         strip_prefix,
