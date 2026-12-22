@@ -780,9 +780,6 @@ impl ErrorCode {
             Self::GitSourceChanged => {
                 "the app's Git source now points to another server; read it and try again"
             }
-            Self::PanelIsPublic => {
-                "the panel is public; make it private before changing its domain"
-            }
             Self::PayloadTooLarge => "the request body is too large for this endpoint",
             Self::UnsupportedMediaType => "send the body as application/json",
             Self::PasswordTooShort => "the password needs at least 12 characters",

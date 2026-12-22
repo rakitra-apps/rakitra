@@ -566,5 +566,5 @@ async fn the_panel_domain_has_a_certificate_like_any_other_and_loses_it_with_the
     f.db.set_panel_domain(&owner(), &"other.example.com".parse().unwrap())
         .await
         .unwrap();
-    assert!(f.db.certificates().await.unwrap().is_empty());
+    assert_eq!(f.db.certificates().await.unwrap(), []);
 }

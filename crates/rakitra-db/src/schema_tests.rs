@@ -742,6 +742,25 @@ proptest! {
     }
 }
 
+/// No table's foreign key still points at the table the rebuild copied from.
+fn foreign_keys_name_domains(conn: &Connection) {
+    for table in ["domains", "certificate_attempts", "certificates"] {
+        let targets: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT \"table\" FROM pragma_foreign_key_list('{table}')"
+            ))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            targets.iter().all(|target| target != "domains_new"),
+            "{table}: {targets:?}"
+        );
+    }
+}
+
 #[test]
 fn the_panel_domain_migration_keeps_every_row_and_rule() {
     let dir = tempfile::tempdir().unwrap();
@@ -798,21 +817,7 @@ fn the_panel_domain_migration_keeps_every_row_and_rule() {
         .pragma_query_value(None, "foreign_keys", |row| row.get(0))
         .unwrap();
     assert_eq!(on, 1);
-    for table in ["domains", "certificate_attempts", "certificates"] {
-        let targets: Vec<String> = conn
-            .prepare(&format!(
-                "SELECT \"table\" FROM pragma_foreign_key_list('{table}')"
-            ))
-            .unwrap()
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            targets.iter().all(|target| target != "domains_new"),
-            "{table}: {targets:?}"
-        );
-    }
+    foreign_keys_name_domains(&conn);
     assert_eq!(
         probe(&conn, "DELETE FROM domains WHERE id = ?1", [first]),
         Answer::InUse,
