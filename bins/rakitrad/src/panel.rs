@@ -3,12 +3,13 @@
 
 use std::time::Duration;
 
-use rakitra_db::{Actor, Database, DbError, PanelRevert, Role, SettingKey};
+use rakitra_db::{Actor, Database, DbError, PanelRevert, Role};
 
 use crate::access::{Authorized, ops};
 use crate::proxy_routes::RoutesChanged;
 
-/// The setting that holds the mode.
+/// The setting that holds the mode, for tests that set it directly.
+#[cfg(test)]
 pub(crate) const MODE_KEY: &str = "panel.mode";
 
 /// Whether the panel domain reaches the API.
@@ -26,10 +27,10 @@ pub(crate) enum Mode {
 ///
 /// The errors of reading.
 pub(crate) async fn mode(database: &Database) -> Result<Mode, DbError> {
-    let key: SettingKey = MODE_KEY.parse()?;
-    Ok(match database.setting(&key).await?.as_deref() {
-        Some("public") => Mode::Public,
-        _ => Mode::Private,
+    Ok(if database.panel_is_public().await? {
+        Mode::Public
+    } else {
+        Mode::Private
     })
 }
 
@@ -229,5 +230,23 @@ pub(crate) async fn keep_to_the_deadline(
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "could not look for a panel mode revert"),
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_error_becomes_what_the_caller_can_act_on() {
+        assert!(matches!(
+            PanelError::from(DbError::SudoEnded),
+            PanelError::SudoEnded
+        ));
+        assert!(matches!(
+            PanelError::from(DbError::WriterStopped),
+            PanelError::Internal(_)
+        ));
     }
 }

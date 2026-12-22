@@ -601,6 +601,18 @@ mod tests {
                 "another domain redirects to this one",
             ),
             (
+                ConfigError::CertificateNotDue,
+                "the certificate is not due for renewal yet",
+            ),
+            (
+                ConfigError::CertificateNotOrderable,
+                "no certificate can be ordered for the domain",
+            ),
+            (
+                ConfigError::PanelIsPublic,
+                "the panel is public, so its domain cannot change",
+            ),
+            (
                 ConfigError::TooManyEnvVars,
                 "the app has as many env vars as it may",
             ),
