@@ -112,7 +112,7 @@ async fn confirming_makes_the_switch_stand() {
     assert!(f.db.panel_is_public().await.unwrap());
     assert!(
         !f.db
-            .revert_panel_mode_if_due(&owner(), DEADLINE * 2)
+            .revert_panel_mode_if_due(&owner(), DEADLINE * 2, true)
             .await
             .unwrap()
     );
@@ -142,14 +142,14 @@ async fn a_switch_is_undone_at_its_deadline_and_not_before() {
         .unwrap();
     assert!(
         !f.db
-            .revert_panel_mode_if_due(&owner(), DEADLINE - 1)
+            .revert_panel_mode_if_due(&owner(), DEADLINE - 1, true)
             .await
             .unwrap()
     );
     assert!(f.db.panel_is_public().await.unwrap());
 
     assert!(
-        f.db.revert_panel_mode_if_due(&owner(), DEADLINE)
+        f.db.revert_panel_mode_if_due(&owner(), DEADLINE, true)
             .await
             .unwrap()
     );
@@ -157,7 +157,7 @@ async fn a_switch_is_undone_at_its_deadline_and_not_before() {
     assert_eq!(f.db.panel_revert().await.unwrap(), None);
     assert!(
         !f.db
-            .revert_panel_mode_if_due(&owner(), DEADLINE)
+            .revert_panel_mode_if_due(&owner(), DEADLINE, true)
             .await
             .unwrap()
     );
@@ -175,7 +175,7 @@ async fn a_private_switch_that_is_not_confirmed_goes_back_to_public() {
         .await
         .unwrap();
     assert!(
-        f.db.revert_panel_mode_if_due(&owner(), DEADLINE)
+        f.db.revert_panel_mode_if_due(&owner(), DEADLINE, true)
             .await
             .unwrap()
     );
@@ -198,7 +198,7 @@ async fn the_pending_revert_survives_a_reopen() {
     }
     let db = Database::open(&path).unwrap();
     assert!(
-        db.revert_panel_mode_if_due(&owner(), DEADLINE)
+        db.revert_panel_mode_if_due(&owner(), DEADLINE, true)
             .await
             .unwrap()
     );
@@ -214,7 +214,7 @@ async fn a_damaged_pending_value_is_no_revert() {
         assert_eq!(f.db.panel_revert().await.unwrap(), None, "{damaged:?}");
         assert!(
             !f.db
-                .revert_panel_mode_if_due(&owner(), i64::MAX)
+                .revert_panel_mode_if_due(&owner(), i64::MAX, true)
                 .await
                 .unwrap()
         );
@@ -249,4 +249,38 @@ async fn the_panel_domain_cannot_change_while_the_panel_is_public() {
         f.db.set_panel_domain(&owner(), &"panel.example.com".parse().unwrap())
             .await;
     assert!(matches!(same, Err(DbError::InUse { .. })));
+}
+
+#[tokio::test]
+async fn a_way_back_to_public_is_dropped_when_the_panel_may_not_be_public() {
+    let f = with_panel_domain().await;
+    f.db.set_panel_mode(&owner(), true, None).await.unwrap();
+    f.db.set_panel_mode(&owner(), false, Some(DEADLINE))
+        .await
+        .unwrap();
+
+    let done =
+        f.db.revert_panel_mode_if_due(&owner(), DEADLINE, false)
+            .await
+            .unwrap();
+
+    assert!(done);
+    assert!(!f.db.panel_is_public().await.unwrap());
+    assert_eq!(f.db.panel_revert().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn asking_again_for_the_mode_already_set_keeps_the_deadline() {
+    let f = with_panel_domain().await;
+    f.db.set_panel_mode(&owner(), true, Some(DEADLINE))
+        .await
+        .unwrap();
+
+    f.db.set_panel_mode(&owner(), true, Some(DEADLINE * 10))
+        .await
+        .unwrap();
+
+    let waiting = f.db.panel_revert().await.unwrap().unwrap();
+    assert_eq!(waiting.deadline_unix_ms, DEADLINE);
+    assert!(!waiting.back_to_public);
 }

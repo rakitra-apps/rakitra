@@ -121,6 +121,12 @@ impl Database {
                 match revert_at {
                     Some(deadline_unix_ms) => {
                         let back_to_public = waiting.map_or(before, |w| w.back_to_public);
+                        // Asking again for the mode already set must not push
+                        // the deadline out: the switch would never be proven.
+                        let deadline_unix_ms = match waiting {
+                            Some(w) if before == public => w.deadline_unix_ms,
+                            _ => deadline_unix_ms,
+                        };
                         let revert = PanelRevert {
                             back_to_public,
                             deadline_unix_ms,
@@ -162,12 +168,20 @@ impl Database {
     }
 
     /// Undoes the waiting switch when its deadline is `now` or past.
-    /// Returns whether it did.
+    /// Returns whether it did. A way back to public is taken only when
+    /// `may_be_public`; otherwise the panel stays private and the switch is
+    /// dropped, so a panel that is no longer fit to be public never opens
+    /// by itself.
     ///
     /// # Errors
     ///
     /// The errors of writing.
-    pub async fn revert_panel_mode_if_due(&self, actor: &Actor, now: i64) -> Result<bool, DbError> {
+    pub async fn revert_panel_mode_if_due(
+        &self,
+        actor: &Actor,
+        now: i64,
+        may_be_public: bool,
+    ) -> Result<bool, DbError> {
         let actor = actor.clone();
         self.write(move |conn| {
             let due = get(conn, REVERT_KEY)?
@@ -178,9 +192,10 @@ impl Database {
                 return Ok(false);
             };
             change(conn, &actor, "panel.revert", now, |tx| {
-                put(tx, MODE_KEY, word(revert.back_to_public), now)?;
+                let public = revert.back_to_public && may_be_public;
+                put(tx, MODE_KEY, word(public), now)?;
                 tx.execute(sql::DELETE_SETTING, [REVERT_KEY])?;
-                Ok(((), word(revert.back_to_public).to_owned()))
+                Ok(((), word(public).to_owned()))
             })?;
             Ok(true)
         })

@@ -394,6 +394,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unconfirmed_close_does_not_reopen_a_panel_that_is_no_longer_fit() {
+        let (f, codes) = ready().await;
+        f.app
+            .database
+            .set_panel_mode(&owner(), true, None)
+            .await
+            .unwrap();
+        let token = sign_in(&f, Some(&codes[0])).await;
+        ask(
+            &f,
+            Call::Set,
+            local(),
+            Some(&token),
+            Some(switch("private")),
+        )
+        .await;
+        // The certificate lapses while the switch waits.
+        let deadline = NOW + panel::CONFIRM_WITHIN_MS + 100 * 24 * 60 * MINUTE_MS;
+
+        let undone = panel::revert_if_due(&f.app.database, deadline).await;
+
+        assert!(undone.unwrap());
+        assert!(!f.app.database.panel_is_public().await.unwrap());
+        assert_eq!(f.app.database.panel_revert().await.unwrap(), None);
+    }
+
+    #[tokio::test]
     async fn the_status_shows_the_domain_and_what_waits() {
         let (f, codes) = ready().await;
         let token = sign_in(&f, Some(&codes[0])).await;

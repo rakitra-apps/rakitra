@@ -198,7 +198,15 @@ pub(crate) async fn confirm(
 /// The errors of writing.
 pub(crate) async fn revert_if_due(database: &Database, now: i64) -> Result<bool, DbError> {
     let actor = Actor::new("rakitrad", "timer")?;
-    database.revert_panel_mode_if_due(&actor, now).await
+    let may_be_public = match database.panel_revert().await? {
+        Some(revert) if revert.back_to_public && revert.deadline_unix_ms <= now => {
+            ready(database, now).await?
+        }
+        _ => true,
+    };
+    database
+        .revert_panel_mode_if_due(&actor, now, may_be_public)
+        .await
 }
 
 /// Looks for a due revert every `period` until cancelled, and tells the
