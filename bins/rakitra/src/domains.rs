@@ -192,7 +192,7 @@ async fn find(client: &mut Client, app: &AppName, wanted: &str) -> Result<Domain
 
 /// Where a certificate stands, in a few words: what the server calls its
 /// state, the end when there is one, and how the last orders went.
-fn certificate_cell(certificate: &CertificateInfo) -> String {
+pub(crate) fn certificate_cell(certificate: &CertificateInfo) -> String {
     let ends = certificate.not_after_unix_ms.map_or_else(String::new, utc);
     let mut cell = match certificate.state {
         CertificateState::None => "none".to_owned(),
