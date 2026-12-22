@@ -75,7 +75,7 @@ impl Database {
     ///
     /// The errors of reading.
     pub async fn panel_is_public(&self) -> Result<bool, DbError> {
-        self.read(|conn| is_public(conn)).await
+        self.read(is_public).await
     }
 
     /// The switch waiting to be confirmed, if any.
