@@ -25,6 +25,7 @@ use std::sync::Arc;
 use axum::http::{HeaderMap, Method};
 use rakitra_db::{Actor, Clock, Database, Keep, Role};
 
+use crate::panel::{self, Mode};
 pub use crate::server::Peer;
 use crate::session::{AuthError, Authenticated, authenticate, time};
 
@@ -47,6 +48,8 @@ pub struct Caller {
     /// their session, which must still be in sudo mode when each change is
     /// written.
     sudo_actor: Actor,
+    /// Whether the request came over `panel.sock`.
+    on_panel: bool,
 }
 
 /// What a caller asks to do.
@@ -231,6 +234,17 @@ impl Caller {
             Err(AuthError::Missing) if peer.is_root() => Principal::Root,
             Err(error) => return Err(error),
         };
+        // Through the panel, only an account with a second factor is served,
+        // however its session was opened (ADR 0022).
+        if let Principal::User(found) = &principal
+            && peer.on_panel_socket()
+            && !database
+                .has_totp(found.session.user.id)
+                .await
+                .map_err(AuthError::Database)?
+        {
+            return Err(AuthError::Invalid);
+        }
         let name = match &principal {
             Principal::User(found) => found.session.user.username.as_str(),
             Principal::Root => "root",
@@ -247,6 +261,7 @@ impl Caller {
             principal,
             actor,
             sudo_actor,
+            on_panel: peer.on_panel_socket(),
         })
     }
 
@@ -273,6 +288,19 @@ impl Caller {
             .await
             .map_err(AuthError::Database)?
             .ok_or(AuthError::Invalid)?;
+        // An answer under way through the panel ends once the panel is
+        // closed or the account lost its second factor.
+        if self.on_panel {
+            let public = panel::mode(database).await.map_err(AuthError::Database)? == Mode::Public;
+            if !public
+                || !database
+                    .has_totp(found.session.user.id)
+                    .await
+                    .map_err(AuthError::Database)?
+            {
+                return Err(AuthError::Invalid);
+            }
+        }
         Ok(())
     }
 

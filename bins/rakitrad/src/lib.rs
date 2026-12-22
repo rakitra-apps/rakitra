@@ -42,6 +42,7 @@ pub mod fuzzing;
 mod hooks;
 mod keys;
 pub mod login;
+mod panel;
 mod proxy_routes;
 mod renewals;
 mod retention;
@@ -66,6 +67,9 @@ const DEFAULT_DATA_DIR: &str = "/var/lib/rakitra";
 
 /// Where the socket directory lives unless `--socket-dir` says otherwise.
 const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/rakitrad";
+
+/// The directory that holds `panel.sock` (ADR 0022).
+const DEFAULT_PANEL_DIR: &str = "/run/rakitra/panel";
 
 /// Connections served at once; more are closed straight away.
 const MAX_CONNECTIONS: usize = 64;
@@ -109,6 +113,8 @@ struct Config {
     data_dir: PathBuf,
     /// The directory that holds `api.sock`.
     socket_dir: SocketDir,
+    /// The directory that holds `panel.sock`, served only with a proxy.
+    panel_dir: SocketDir,
     /// How long the audit log keeps an event.
     audit_retention: AuditRetention,
     /// The directory that holds `master-<id>.key`.
@@ -208,6 +214,7 @@ fn command() -> Command {
                 .default_value(DEFAULT_SOCKET_DIR)
                 .value_parser(|text: &str| SocketDir::new(Path::new(text))),
         )
+        .arg(panel_dir_arg())
         .arg(
             Arg::new("audit-retention-days")
                 .long("audit-retention-days")
@@ -321,10 +328,24 @@ where
     Ok(config_from(&matches, key_dir))
 }
 
+/// `--panel-dir`.
+fn panel_dir_arg() -> Arg {
+    Arg::new("panel-dir")
+        .long("panel-dir")
+        .value_name("DIR")
+        .help(
+            "directory for panel.sock, which only rakitra-proxy may use \
+             (needs --proxy-uid): absolute, without . or ..",
+        )
+        .default_value(DEFAULT_PANEL_DIR)
+        .value_parser(|text: &str| SocketDir::new(Path::new(text)))
+}
+
 fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
     // clap guarantees all three: each has a default.
     let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
     let socket_dir = matches.get_one::<SocketDir>("socket-dir").cloned();
+    let panel_dir = matches.get_one::<SocketDir>("panel-dir").cloned();
     let audit_retention = matches
         .get_one::<AuditRetention>("audit-retention-days")
         .copied();
@@ -350,6 +371,8 @@ fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
         layout: deploy::Layout::installed(&data_dir),
         data_dir,
         socket_dir: socket_dir.unwrap_or_default(),
+        panel_dir: panel_dir
+            .unwrap_or_else(|| SocketDir::new(Path::new(DEFAULT_PANEL_DIR)).unwrap_or_default()),
         audit_retention: audit_retention.unwrap_or_default(),
         key_dir,
         proxy,
@@ -511,6 +534,18 @@ async fn serve(
     })?;
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
+    // Only with a proxy to reach it: nothing else is given this socket.
+    let panel = match config.proxy.as_ref() {
+        Some(proxy) => {
+            socket::prepare_dir_for(&config.panel_dir, uid, socket::PANEL_GROUP, || {
+                socket::group_id(socket::PANEL_GROUP, Path::new(GROUP_FILE))
+            })?;
+            let panel = socket::bind_as(&config.panel_dir, socket::PANEL_SOCKET_NAME)?;
+            info!(socket = %panel.path().display(), "rakitrad listening for the panel");
+            Some((panel, proxy.uid))
+        }
+        None => None,
+    };
     retention::purge(&database, config.audit_retention).await;
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
@@ -541,25 +576,11 @@ async fn serve(
             }
         })
     });
-    let settings = server::Settings {
-        max_connections: MAX_CONNECTIONS,
-        header_timeout: HEADER_TIMEOUT,
-        connection_timeout: CONNECTION_TIMEOUT,
-        drain_timeout: DRAIN_TIMEOUT,
-    };
-    server::serve(
-        bound.listener(),
-        api::router(
-            api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
-                .with_deploys(deploys)
-                .with_routes(routes)
-                .with_ordering(ordering.is_some()),
-            REQUEST_TIMEOUT,
-        ),
-        settings,
-        shutdown,
-    )
-    .await;
+    let app = api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
+        .with_deploys(deploys)
+        .with_routes(routes)
+        .with_ordering(ordering.is_some());
+    serve_sockets(app, &bound, panel.as_ref(), shutdown).await;
     // A purge or a rotation batch already handed to the writer still
     // finishes; closing the database waits for it. A batch is one
     // transaction, so a rotation cut short leaves no row half done, and the
@@ -580,7 +601,58 @@ async fn serve(
     let _ = retaining.await;
     let _ = deploying.await;
     stop_resealing(resealing).await;
+    if let Some((panel, _)) = panel {
+        panel.close()?;
+    }
     bound.close()
+}
+
+/// Serves the API on `bound`, and the panel's on its socket if there is
+/// one, until `shutdown` completes. The panel's slots are its own, so the
+/// internet cannot use up the local and emergency path.
+async fn serve_sockets(
+    app: api::App,
+    bound: &socket::Bound,
+    panel: Option<&(socket::Bound, u32)>,
+    shutdown: Shutdown,
+) {
+    let settings = server::Settings {
+        only_uid: None,
+        max_connections: MAX_CONNECTIONS,
+        header_timeout: HEADER_TIMEOUT,
+        connection_timeout: CONNECTION_TIMEOUT,
+        drain_timeout: DRAIN_TIMEOUT,
+    };
+    // Both sockets stop together.
+    let (halt, stopped) = tokio::sync::watch::channel(false);
+    let public = panel.map(|(bound, proxy_uid)| {
+        let mut stopped = stopped.clone();
+        server::serve(
+            bound.listener(),
+            api::panel_router(app.clone(), REQUEST_TIMEOUT),
+            server::Settings {
+                only_uid: Some(*proxy_uid),
+                ..settings.clone()
+            },
+            Box::pin(async move {
+                let _ = stopped.wait_for(|stop| *stop).await;
+            }),
+        )
+    });
+    let local = server::serve(
+        bound.listener(),
+        api::router(app, REQUEST_TIMEOUT),
+        settings,
+        Box::pin(async move {
+            shutdown.await;
+            let _ = halt.send(true);
+        }),
+    );
+    if let Some(public) = public {
+        tokio::join!(local, public);
+    } else {
+        local.await;
+    }
 }
 
 /// Cancels `task`, if there is one, and waits until it is gone.
@@ -763,6 +835,7 @@ mod tests {
         let config = Config {
             data_dir: parent.path().join("data"),
             socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
+            panel_dir: SocketDir::new(&parent.path().join("panel")).unwrap(),
             audit_retention: AuditRetention::default(),
             key_dir: given(&key_dir(parent.path(), &[1])),
             layout: deploy::Layout {
@@ -787,6 +860,7 @@ mod tests {
             Config {
                 data_dir: PathBuf::from("/var/lib/rakitra"),
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
+                panel_dir: SocketDir::new(Path::new("/run/rakitra/panel")).unwrap(),
                 audit_retention: AuditRetention::default(),
                 key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
                 layout: deploy::Layout::installed(Path::new("/var/lib/rakitra")),
@@ -847,6 +921,93 @@ mod tests {
                 "{value:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_panel_dir_is_absolute_and_clean() {
+        let moved = parse(args(&["--panel-dir=/srv/panel"])).unwrap();
+
+        assert_eq!(moved.panel_dir.as_path(), Path::new("/srv/panel"));
+        for value in ["relative", "/run/../etc", "/", ""] {
+            let error = parse(args(&[&format!("--panel-dir={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_panel_socket_exists_only_with_a_proxy_and_only_it_is_served() {
+        let (parent, mut config) = fixture();
+        let socket = parent.path().join("proxy.sock");
+        let _proxy = tokio::net::UnixListener::bind(&socket).unwrap();
+        config.proxy = Some(proxy_routes::ProxyLink {
+            socket,
+            uid: own_uid(),
+        });
+        let panel = config.panel_dir.as_path().join("panel.sock");
+        let (ready, listening) = oneshot::channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(
+                    &config,
+                    own_uid(),
+                    Box::new(move || ready.send(()).unwrap()),
+                    Box::pin(async {
+                        let _ = stopped.await;
+                    }),
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(PATIENCE, listening)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let mode = fs::metadata(&panel).unwrap().permissions().mode() & 0o777;
+        // The mode starts private: the socket answers, with a refusal.
+        let answer = get(&panel, "/v1/health").await;
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+
+        assert_eq!(mode, 0o660);
+        assert_eq!(answer.status, 403, "{answer:?}");
+        assert!(!panel.exists());
+    }
+
+    #[tokio::test]
+    async fn there_is_no_panel_socket_without_a_proxy() {
+        let (_parent, config) = fixture();
+        let (ready, listening) = oneshot::channel();
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn({
+            let config = config.clone();
+            async move {
+                run_until(
+                    &config,
+                    own_uid(),
+                    Box::new(move || ready.send(()).unwrap()),
+                    Box::pin(async {
+                        let _ = stopped.await;
+                    }),
+                )
+                .await
+            }
+        });
+        tokio::time::timeout(PATIENCE, listening)
+            .await
+            .unwrap()
+            .unwrap();
+
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+
+        assert!(!config.panel_dir.as_path().exists());
     }
 
     #[test]

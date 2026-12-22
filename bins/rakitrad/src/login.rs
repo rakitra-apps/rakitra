@@ -95,6 +95,9 @@ pub struct Attempt<'a> {
     pub now_unix_ms: i64,
     /// Where it comes from, such as `socket` or an IP address.
     pub source: &'a str,
+    /// Whether an account without TOTP is refused, as through the panel
+    /// domain (ADR 0022).
+    pub require_totp: bool,
     /// The client's `User-Agent`, if it sent one.
     pub user_agent: Option<&'a str>,
 }
@@ -152,6 +155,7 @@ pub async fn sign_in(
         second,
         now_unix_ms: now,
         source,
+        require_totp,
         user_agent,
     } = attempt;
     // Checked first, the same for every input: a bad source or clock must
@@ -182,6 +186,9 @@ pub async fn sign_in(
             source,
         )
         .await?;
+        // The same answer as a wrong password, and counted as one, so the
+        // public domain cannot be used to try passwords of such accounts.
+        let proof = proof.filter(|proof| !(require_totp && matches!(proof, SignInProof::Password)));
         proven = proof.is_some();
         let actor = Actor::new(user.username.as_str(), source).map_err(internal)?;
         let token = SessionToken::generate().map_err(internal)?;
@@ -582,6 +589,7 @@ pub(crate) mod tests {
             second,
             now_unix_ms: 59_000,
             source: "socket",
+            require_totp: false,
             user_agent: None,
         };
         sign_in(&f.db, keys, &f.throttle, attempt)
@@ -598,6 +606,7 @@ pub(crate) mod tests {
             second: None,
             now_unix_ms,
             source,
+            require_totp: false,
             user_agent: Some("rakitra-cli/0.1\n"),
         }
     }

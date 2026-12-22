@@ -64,6 +64,7 @@ pub(super) async fn sign_in(
         second: request.second_factor.map(second_factor),
         now_unix_ms: now,
         source: &source,
+        require_totp: peer.on_panel_socket(),
         user_agent: headers
             .get(USER_AGENT)
             .and_then(|agent| agent.to_str().ok()),
@@ -444,15 +445,23 @@ pub(super) mod tests {
     /// Gives `ops` RFC 6238's secret, which shows 287082 at second 59, and
     /// returns its recovery codes.
     pub(crate) async fn enroll(f: &Fixture) -> Vec<String> {
+        enroll_at(&f.running.database, &f.keyring, &f.user).await
+    }
+
+    /// Gives `user` a TOTP secret and recovery codes; the codes.
+    pub(crate) async fn enroll_at(
+        db: &rakitra_db::Database,
+        keyring: &Keyring,
+        user: &User,
+    ) -> Vec<String> {
         let actor = Actor::new("owner", "socket").unwrap();
         let totp = TotpSecret::from_bytes(b"12345678901234567890").unwrap();
-        let db = &f.running.database;
-        db.set_totp(&actor, &f.keyring, f.user.id, &totp, None, None)
+        db.set_totp(&actor, keyring, user.id, &totp, None, None)
             .await
             .unwrap();
         let codes = generate_recovery_codes().unwrap();
         let hashes = std::array::from_fn(|at| codes[at].1.clone());
-        db.set_recovery_codes(&actor, f.user.id, &hashes, None)
+        db.set_recovery_codes(&actor, user.id, &hashes, None)
             .await
             .unwrap();
         codes
