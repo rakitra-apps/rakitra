@@ -83,6 +83,8 @@ pub enum Operation {
     SetPanelMode,
     /// Create the first owner, while there is no user. Root only.
     CreateFirstOwner,
+    /// Set the panel's domain.
+    SetPanelDomain,
 }
 
 impl Operation {
@@ -100,6 +102,7 @@ impl Operation {
                 | Self::ResetSecondFactor
                 | Self::RevokeSessions
                 | Self::SetPanelMode
+                | Self::SetPanelDomain
         )
     }
 
@@ -163,6 +166,7 @@ ops!(
     RevokeSessions,
     SetPanelMode,
     CreateFirstOwner,
+    SetPanelDomain,
 );
 
 /// A caller's permission for the operation `O`, and the actor to audit it
@@ -373,7 +377,7 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 1_796_947_200_000;
-    const ALL: [Operation; 13] = [
+    const ALL: [Operation; 14] = [
         Operation::Read,
         Operation::Change,
         Operation::DeleteProject,
@@ -387,6 +391,7 @@ mod tests {
         Operation::RevokeSessions,
         Operation::SetPanelMode,
         Operation::CreateFirstOwner,
+        Operation::SetPanelDomain,
     ];
 
     struct Fixture {
@@ -595,6 +600,7 @@ mod tests {
             ops::RevokeSessions::OPERATION,
             ops::SetPanelMode::OPERATION,
             ops::CreateFirstOwner::OPERATION,
+            ops::SetPanelDomain::OPERATION,
         ];
         assert_eq!(typed, ALL);
     }
@@ -616,6 +622,7 @@ mod tests {
                 Operation::ResetSecondFactor,
                 Operation::RevokeSessions,
                 Operation::SetPanelMode,
+                Operation::SetPanelDomain,
             ]
         );
         assert_eq!(

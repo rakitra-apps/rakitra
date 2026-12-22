@@ -12,7 +12,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
     CertificateInfo, CertificateState, DomainInfo, Domains, EnvValueRequest, EnvVarInfo, EnvVars,
-    ErrorCode, GitSourceInfo, GitSourceRequest, GitTokenRequest, NewDomainRequest,
+    ErrorCode, GitSourceInfo, GitSourceRequest, GitTokenRequest, NewDomainRequest, PanelDomain,
+    PanelDomainRequest,
 };
 use rakitra_db::{Domain, DomainCertificate, EnvVar, GitSource};
 use secrecy::SecretString;
@@ -80,6 +81,61 @@ pub(super) async fn add_domain(
         StatusCode::CREATED,
         added.map(|added| domain_info(&added, None, app.now(), app.ordering)),
     )
+}
+
+/// `GET /v1/panel/domain`.
+pub(super) async fn panel_domain(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::Read);
+    let found = app_config::panel_domain(&app.database, permit).await;
+    respond(
+        StatusCode::OK,
+        found.map(|(domain, certificate)| panel_domain_info(&domain, certificate.as_ref(), &app)),
+    )
+}
+
+/// `PUT /v1/panel/domain`.
+pub(super) async fn set_panel_domain(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::SetPanelDomain);
+    let new = body!(request, PanelDomainRequest);
+    let set = app_config::set_panel_domain(&app.database, permit, &new.host).await;
+    if set.is_ok() {
+        app.routes.notify();
+    }
+    let certificate = match &set {
+        Ok(domain) => app
+            .database
+            .domain_certificate(domain.id)
+            .await
+            .ok()
+            .flatten(),
+        Err(_) => None,
+    };
+    respond(
+        StatusCode::OK,
+        set.map(|domain| panel_domain_info(&domain, certificate.as_ref(), &app)),
+    )
+}
+
+/// The panel's domain as the API shows it.
+fn panel_domain_info(
+    domain: &Domain,
+    certificate: Option<&DomainCertificate>,
+    app: &App,
+) -> PanelDomain {
+    PanelDomain {
+        host: domain.host.to_string(),
+        certificate: certificate_info(false, certificate, app.now(), app.ordering),
+    }
 }
 
 /// `GET /v1/domains/{id}`.
@@ -420,6 +476,7 @@ fn refused(error: &ConfigError) -> Response {
         ConfigError::CertificateNotOrderable => ErrorCode::CertificateNotOrderable,
         ConfigError::TooManyEnvVars => ErrorCode::TooManyEnvVars,
         ConfigError::EnvTooLarge => ErrorCode::EnvTooLarge,
+        ConfigError::PanelIsPublic => ErrorCode::PanelIsPublic,
         ConfigError::SudoEnded => ErrorCode::ReauthRequired,
         ConfigError::Internal(cause) => {
             error!(
@@ -516,7 +573,7 @@ fn git_source_info(source: &GitSource) -> GitSourceInfo {
 mod tests {
     use rakitra_api::{
         APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-        APP_GIT_WEBHOOK_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH,
+        APP_GIT_WEBHOOK_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, PANEL_DOMAIN_PATH,
     };
     use rakitra_core::{AppId, DomainId};
     use rakitra_db::{Actor, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, NewApp, env_bytes};
@@ -653,8 +710,51 @@ mod tests {
 
         assert_error(&one, ErrorCode::NotFound);
         assert_error(&removed, ErrorCode::NotFound);
-        assert!(listed.json()["domains"].as_array().unwrap().is_empty());
+        assert_eq!(listed.json()["domains"], json!([]));
         assert!(f.app.database.panel_domain().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn an_owner_sets_and_shows_the_panel_domain_while_the_panel_is_private() {
+        let f = fixture().await;
+        let (web, _api) = apps(&f).await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let set = |host: &str| {
+            let (auth, body, f) = (auth.clone(), json!({"host": host}), &f);
+            async move { f.send("PUT", PANEL_DOMAIN_PATH, &auth, Some(&body)).await }
+        };
+        let none = f.send("GET", PANEL_DOMAIN_PATH, &auth, None).await;
+        f.send(
+            "POST",
+            &at(APP_DOMAINS_PATH, &web),
+            &auth,
+            Some(&json!({"host": "shop.example.com"})),
+        )
+        .await;
+
+        let first = set("Panel.Example.com").await;
+        let again = set("panel.example.com").await;
+        let wildcard = set("*.example.com").await;
+        let invalid = set("not a host").await;
+        let taken = set("shop.example.com").await;
+        let shown = f.send("GET", PANEL_DOMAIN_PATH, &auth, None).await;
+        let key = crate::panel::MODE_KEY.parse().unwrap();
+        f.app.database.set_setting(&key, "public").await.unwrap();
+        let public = set("other.example.com").await;
+        let still = f.send("GET", PANEL_DOMAIN_PATH, &auth, None).await;
+
+        assert_error(&none, ErrorCode::NotFound);
+        assert_eq!(first.status, 200, "{first:?}");
+        assert_eq!(first.json()["host"], "panel.example.com");
+        assert_eq!(first.json()["certificate"]["state"], "disabled");
+        assert_eq!(again.json(), first.json());
+        assert_error(&wildcard, ErrorCode::DomainInvalid);
+        assert_error(&invalid, ErrorCode::DomainInvalid);
+        assert_error(&taken, ErrorCode::DomainTaken);
+        assert_eq!(shown.json()["host"], "panel.example.com");
+        assert_error(&public, ErrorCode::PanelIsPublic);
+        assert_eq!(still.json()["host"], "panel.example.com");
     }
 
     const AT: i64 = 1_000 * 86_400_000;

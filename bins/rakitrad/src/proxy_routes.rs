@@ -361,14 +361,12 @@ impl Sender {
             .await
             .context("reading the panel mode")?
             == Mode::Private
-        {
-            if let Some(panel) = database
+            && let Some(panel) = database
                 .panel_domain()
                 .await
                 .context("reading the panel domain")?
-            {
-                stored.retain(|certificate| certificate.host != panel.host);
-            }
+        {
+            stored.retain(|certificate| certificate.host != panel.host);
         }
         // Those replaced or removed are not worth remembering.
         self.unusable = stored
