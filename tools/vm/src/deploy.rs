@@ -70,7 +70,7 @@ pub const KEY_DIR: &str = "/etc/rakitra-test/keys";
 pub const SOURCE_DIR: &str = "/root/web";
 
 /// The owner's password: this VM lives for one run only.
-const PASSWORD: &str = "rakitra-vm owner password\n";
+pub(crate) const PASSWORD: &str = "rakitra-vm owner password\n";
 
 /// The `rakitra.toml` of the deployed directory.
 const RAKITRA_TOML: &str = "[app]\nbuild = \"binary\"\nstart = [\"rakitra-vm-app\", \"serve\"]\n";

@@ -194,7 +194,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.7c** ✅: upstream `panel` di IPC dan proxy, `rakitra panel domain`.
   - **5.7d** ✅: `rakitra panel mode|status|confirm`, pengembalian otomatis, dan jalur darurat.
   - **5.7e** ✅: CLI lewat HTTPS.
-  - **5.7f**: skenario `just system`.
+  - **5.7f** ✅: skenario `just system`.
 
 ## M6 · Installer & `rakitra setup` (Debian/Ubuntu)
 

@@ -24,6 +24,7 @@ pub mod deploy;
 pub mod exec;
 pub mod guest;
 pub mod image;
+pub mod panel;
 pub mod smoke;
 pub mod tools;
 
@@ -46,6 +47,7 @@ use deploy::DeployError;
 use exec::{Runner, System};
 use guest::{Accel, Boot, Spec, Timeouts, Vm, VmError};
 use image::{IMAGES, Image, ImageError};
+use panel::PanelError;
 use smoke::{Binaries, SmokeError};
 use tools::Tools;
 
@@ -100,6 +102,9 @@ pub enum Error {
     /// The `acme` scenario failed.
     #[error(transparent)]
     Acme(#[from] AcmeError),
+    /// The `panel` scenario failed.
+    #[error(transparent)]
+    Panel(#[from] PanelError),
 }
 
 /// What `smoke` was asked to do.
@@ -457,6 +462,10 @@ pub fn smoke(
                 let _ = writeln!(out, "{name}: {line}");
             }
             let _ = writeln!(out, "{name}: acme passed");
+            for line in panel::run(&mut vm)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: panel passed");
         }
     } else {
         let _ = writeln!(
@@ -814,12 +823,61 @@ mod tests {
 
     /// A healthy fake host for `image`: the cache holds the pinned image,
     /// the VM boots and the scenario passes. `ssh` may override answers.
+    /// What the panel's mode looks like to the fake VM.
+    #[derive(Default)]
+    struct PanelState {
+        public: bool,
+        waiting: bool,
+    }
+
+    /// The fake VM's answer to a `rakitra panel` or HTTPS sign-in line.
+    fn panel_answer(line: &str, state: &mut PanelState) -> Option<Output> {
+        Some(if line.ends_with("'panel' 'domain' 'panel.test'") {
+            ok("panel.test  none\n")
+        } else if line.ends_with("'panel' 'domain'") {
+            ok("panel.test  valid until 2027-03-20 12:00 UTC\n")
+        } else if line.contains("'panel' 'mode' 'public'") {
+            if line.contains("panel-no-session") {
+                state.public = true;
+                ok("public\n")
+            } else {
+                failed(1, "rakitra: no owner has a second factor\n")
+            }
+        } else if line.contains("'panel' 'mode' 'private'") {
+            state.public = false;
+            state.waiting = true;
+            ok("private\n")
+        } else if line.ends_with("'panel' 'confirm'") {
+            state.waiting = false;
+            ok("confirmed\n")
+        } else if line.ends_with("'panel' 'status'") {
+            ok(&format!(
+                "mode: {}\n{}",
+                if state.public { "public" } else { "private" },
+                if state.waiting {
+                    "waiting: goes back to public\n"
+                } else {
+                    ""
+                }
+            ))
+        } else if line.contains("'login' 'https://panel.test:8443'") {
+            if line.contains("SSL_CERT_FILE") {
+                failed(1, "rakitra: invalid credentials\n")
+            } else {
+                failed(1, "rakitra: the certificate is not trusted\n")
+            }
+        } else {
+            return None;
+        })
+    }
+
     fn healthy(
         image: &'static Image,
         mut ssh: impl FnMut(&str) -> Option<Output> + 'static,
     ) -> FakeRunner {
         let mut deployed = false;
         let mut issued = false;
+        let mut panel = PanelState::default();
         FakeRunner::new(move |cmd: &Cmd| {
             let program = cmd
                 .program()
@@ -894,6 +952,8 @@ mod tests {
                         } else {
                             "404\nnot found\n"
                         })
+                    } else if let Some(answer) = panel_answer(&line, &mut panel) {
+                        answer
                     } else {
                         deployed |= line.contains("'deploy' 'web'");
                         issued |= line.contains("'--acme-terms-agreed'");
@@ -964,7 +1024,7 @@ mod tests {
         );
         assert!(
             out.ends_with(
-                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: redeploy of web: 900 requests, none failed\ndebian-12: rollback of web: 900 requests, none failed\ndebian-12: docs.test: the index page served from files\ndebian-12: docs.test: app.css plain, and app.css.gz for a browser that takes gzip\ndebian-12: docs.test: 404 with the site's own 404.html\ndebian-12: docs.test: a path out of the site is refused\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\n"
+                "debian-12: web.test through rakitra-proxy: 200 from the app\ndebian-12: redeploy of web: 900 requests, none failed\ndebian-12: rollback of web: 900 requests, none failed\ndebian-12: docs.test: the index page served from files\ndebian-12: docs.test: app.css plain, and app.css.gz for a browser that takes gzip\ndebian-12: docs.test: 404 with the site's own 404.html\ndebian-12: docs.test: a path out of the site is refused\ndebian-12: deploy passed\ndebian-12: pebble: started\ndebian-12: rakitrad: restarted with the ACME flags\ndebian-12: web.test: certificate issued by pebble (HTTP-01)\ndebian-12: web.test through rakitra-proxy: 308 to HTTPS on 127.0.0.1:8443\ndebian-12: renewing a fresh certificate: refused as too early\ndebian-12: alpn.test: certificate issued by pebble (HTTP-01 refused, TLS-ALPN-01)\ndebian-12: acme passed\ndebian-12: panel.test: set as the panel's domain, certificate issued\ndebian-12: public: refused while no owner has a second factor\ndebian-12: public: set by root without a session, nothing to confirm\ndebian-12: https://panel.test:8443: trusted through https://127.0.0.1:15001/roots/0, sign-in refused without a second factor\ndebian-12: https://panel.test:8443: refused when its root is not trusted (127.0.0.1:8443)\ndebian-12: private: set by the owner, confirmed on the server's own socket\ndebian-12: panel passed\n"
             ),
             "{out}"
         );
