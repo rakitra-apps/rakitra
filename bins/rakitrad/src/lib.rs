@@ -535,16 +535,13 @@ async fn serve(
     let bound = socket::bind(&config.socket_dir)?;
     info!(socket = %bound.path().display(), "rakitrad listening");
     // Only with a proxy to reach it: nothing else is given this socket.
-    let panel = match config.proxy.as_ref() {
-        Some(proxy) => {
-            socket::prepare_dir_for(&config.panel_dir, uid, socket::PANEL_GROUP, || {
-                socket::group_id(socket::PANEL_GROUP, Path::new(GROUP_FILE))
-            })?;
-            let panel = socket::bind_as(&config.panel_dir, socket::PANEL_SOCKET_NAME)?;
-            info!(socket = %panel.path().display(), "rakitrad listening for the panel");
-            Some((panel, proxy.uid))
+    let panel = match bind_panel(config, uid) {
+        Ok(panel) => panel,
+        Err(error) => {
+            // The socket just bound is not left behind.
+            let _ = bound.close();
+            return Err(error);
         }
-        None => None,
     };
     retention::purge(&database, config.audit_retention).await;
     ready();
@@ -601,10 +598,24 @@ async fn serve(
     let _ = retaining.await;
     let _ = deploying.await;
     stop_resealing(resealing).await;
-    if let Some((panel, _)) = panel {
-        panel.close()?;
-    }
-    bound.close()
+    // Both are closed even when the first fails to be.
+    let panel = panel.map_or(Ok(()), |(panel, _)| panel.close());
+    let api = bound.close();
+    panel.and(api)
+}
+
+/// Binds `panel.sock` when there is a proxy to reach it, with the proxy's
+/// uid, the only one served.
+fn bind_panel(config: &Config, uid: u32) -> Result<Option<(socket::Bound, u32)>> {
+    let Some(proxy) = config.proxy.as_ref() else {
+        return Ok(None);
+    };
+    socket::prepare_dir_for(&config.panel_dir, uid, socket::PANEL_GROUP, || {
+        socket::group_id(socket::PANEL_GROUP, Path::new(GROUP_FILE))
+    })?;
+    let panel = socket::bind_as(&config.panel_dir, socket::PANEL_SOCKET_NAME)?;
+    info!(socket = %panel.path().display(), "rakitrad listening for the panel");
+    Ok(Some((panel, proxy.uid)))
 }
 
 /// Serves the API on `bound`, and the panel's on its socket if there is

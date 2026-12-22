@@ -239,6 +239,12 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
 /// [`router`] as `panel.sock` serves it: behind the gate of the panel's
 /// mode and client address (ADR 0022).
 pub(crate) fn panel_router(app: App, timeout: Duration) -> Router {
+    // Its own sign-in throttle: the internet cannot make the local socket,
+    // the way back in after a lockout, wait.
+    let app = App {
+        throttle: Arc::new(Throttle::new(app.now())),
+        ..app
+    };
     routes()
         .with_state(app.clone())
         .layer(middleware::from_fn_with_state(app, panel::gate))

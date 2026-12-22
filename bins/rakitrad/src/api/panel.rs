@@ -259,6 +259,9 @@ mod tests {
         }
 
         assert_eq!(statuses, [401, 401, 401, 401, 401, 429, 429]);
+        // The panel's lockout is not the local socket's.
+        let local = sign_in(&p.local, &login(PASSWORD, None)).await;
+        assert_eq!(local.status, 200, "{local:?}");
     }
 
     #[tokio::test]
