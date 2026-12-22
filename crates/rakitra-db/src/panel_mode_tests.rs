@@ -284,3 +284,105 @@ async fn asking_again_for_the_mode_already_set_keeps_the_deadline() {
     assert_eq!(waiting.deadline_unix_ms, DEADLINE);
     assert!(!waiting.back_to_public);
 }
+
+/// Makes statements that match `trigger` fail, on the writer.
+async fn make_fail(f: &crate::certificates_tests::Fixture, sql: &'static str) {
+    f.db.write(move |conn| Ok(conn.execute_batch(sql)?))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_mode_that_cannot_be_written_leaves_the_panel_as_it_was() {
+    let f = with_panel_domain().await;
+    make_fail(
+        &f,
+        "CREATE TRIGGER no_mode BEFORE INSERT ON settings WHEN NEW.key = 'panel.mode' \
+         BEGIN SELECT RAISE(ABORT, 'no'); END;",
+    )
+    .await;
+
+    let refused = f.db.set_panel_mode(&owner(), true, Some(DEADLINE)).await;
+
+    assert!(refused.is_err());
+    assert!(!f.db.panel_is_public().await.unwrap());
+    assert_eq!(f.db.panel_revert().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_revert_that_cannot_be_written_fails_the_switch() {
+    let f = with_panel_domain().await;
+    make_fail(
+        &f,
+        "CREATE TRIGGER no_revert BEFORE INSERT ON settings WHEN NEW.key = 'panel.revert' \
+         BEGIN SELECT RAISE(ABORT, 'no'); END;",
+    )
+    .await;
+    assert!(
+        f.db.set_panel_mode(&owner(), true, Some(DEADLINE))
+            .await
+            .is_err()
+    );
+    assert!(!f.db.panel_is_public().await.unwrap());
+}
+
+#[tokio::test]
+async fn a_revert_that_cannot_be_dropped_fails_confirm_switch_and_revert() {
+    let f = with_panel_domain().await;
+    f.db.set_panel_mode(&owner(), true, Some(DEADLINE))
+        .await
+        .unwrap();
+    make_fail(
+        &f,
+        "CREATE TRIGGER keep_revert BEFORE DELETE ON settings WHEN OLD.key = 'panel.revert' \
+         BEGIN SELECT RAISE(ABORT, 'no'); END;",
+    )
+    .await;
+
+    assert!(f.db.confirm_panel_mode(&owner()).await.is_err());
+    assert!(f.db.set_panel_mode(&owner(), true, None).await.is_err());
+    assert!(
+        f.db.revert_panel_mode_if_due(&owner(), DEADLINE, true)
+            .await
+            .is_err()
+    );
+    assert!(f.db.panel_is_public().await.unwrap());
+    assert!(f.db.panel_revert().await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_revert_that_cannot_be_put_back_fails_the_timer() {
+    let f = with_panel_domain().await;
+    f.db.set_panel_mode(&owner(), true, Some(DEADLINE))
+        .await
+        .unwrap();
+    make_fail(
+        &f,
+        "CREATE TRIGGER no_mode BEFORE UPDATE ON settings WHEN NEW.key = 'panel.mode' \
+         BEGIN SELECT RAISE(ABORT, 'no'); END;",
+    )
+    .await;
+
+    let failed =
+        f.db.revert_panel_mode_if_due(&owner(), DEADLINE, true)
+            .await;
+
+    assert!(failed.is_err());
+    assert!(f.db.panel_is_public().await.unwrap());
+}
+
+#[tokio::test]
+async fn a_database_without_settings_fails_every_panel_mode_call() {
+    let f = with_panel_domain().await;
+    make_fail(&f, "DROP TABLE settings").await;
+
+    assert!(f.db.panel_is_public().await.is_err());
+    assert!(f.db.panel_revert().await.is_err());
+    assert!(f.db.set_panel_mode(&owner(), true, None).await.is_err());
+    assert!(f.db.confirm_panel_mode(&owner()).await.is_err());
+    assert!(
+        f.db.revert_panel_mode_if_due(&owner(), DEADLINE, true)
+            .await
+            .is_err()
+    );
+}

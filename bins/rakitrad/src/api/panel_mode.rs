@@ -421,6 +421,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn every_refusal_has_its_answer() {
+        let cases = [
+            (PanelError::NotReady, 409, "panel_not_ready"),
+            (PanelError::WrongPath, 403, "panel_wrong_path"),
+            (PanelError::NothingPending, 404, "not_found"),
+            (PanelError::SudoEnded, 403, "reauth_required"),
+            (
+                PanelError::Internal(anyhow::anyhow!("boom")),
+                500,
+                "internal",
+            ),
+        ];
+        for (refusal, status, code) in cases {
+            let answer = parts(respond::<()>(Err(refusal))).await;
+
+            assert_eq!(answer.0, status, "{code}");
+            assert_eq!(answer.2["error"]["code"], code);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_database_is_an_internal_error_everywhere() {
+        let (f, codes) = ready().await;
+        let token = sign_in(&f, Some(&codes[0])).await;
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        let user = super::super::caller_of(&f.app, local(), &Method::POST, &headers)
+            .await
+            .unwrap();
+        let database = f.app.database.clone();
+        database.clone().close().await.unwrap();
+        let now = NOW + 1;
+        let on_server = Via {
+            on_panel: false,
+            root: false,
+        };
+
+        let status = panel::status(&database, user.authorize(now).unwrap()).await;
+        let public = panel::set_mode(
+            &database,
+            user.authorize(now).unwrap(),
+            on_server,
+            true,
+            now,
+        )
+        .await;
+        let private = panel::set_mode(
+            &database,
+            user.authorize(now).unwrap(),
+            on_server,
+            false,
+            now,
+        )
+        .await;
+        let confirmed = panel::confirm(&database, user.authorize(now).unwrap(), on_server).await;
+        let timed = panel::revert_if_due(&database, now).await;
+        let mode = panel::mode(&database).await;
+
+        for result in [status, public, private, confirmed] {
+            assert!(matches!(result, Err(PanelError::Internal(_))), "{result:?}");
+        }
+        assert!(timed.is_err());
+        assert!(mode.is_err());
+    }
+
+    #[tokio::test]
+    async fn the_timer_goes_on_after_a_failed_look() {
+        let f = fixture().await;
+        let database = f.app.database.clone();
+        database.clone().close().await.unwrap();
+        let looked = std::sync::Arc::new(tokio::sync::Notify::new());
+        let ticks = std::sync::Arc::clone(&looked);
+        let timer = tokio::spawn(panel::keep_to_the_deadline(
+            database,
+            crate::proxy_routes::RoutesChanged::default(),
+            move || {
+                ticks.notify_one();
+                NOW
+            },
+            Duration::from_millis(10),
+        ));
+
+        // The second look starts after the first one failed and was logged.
+        let seen = tokio::time::timeout(Duration::from_secs(20), async {
+            looked.notified().await;
+            looked.notified().await;
+        })
+        .await;
+        timer.abort();
+
+        assert!(seen.is_ok());
+    }
+
+    #[tokio::test]
     async fn the_status_shows_the_domain_and_what_waits() {
         let (f, codes) = ready().await;
         let token = sign_in(&f, Some(&codes[0])).await;
