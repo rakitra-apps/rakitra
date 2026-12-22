@@ -862,7 +862,7 @@ mod tests {
             ))
         } else if line.contains("'login' 'https://panel.test:8443'") {
             if line.contains("SSL_CERT_FILE") {
-                failed(1, "rakitra: invalid credentials\n")
+                failed(3, "rakitra: the username, password or code is wrong\n")
             } else {
                 failed(1, "rakitra: the certificate is not trusted\n")
             }

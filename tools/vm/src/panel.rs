@@ -29,7 +29,7 @@ use crate::exec::Output;
 use crate::guest::{Vm, VmError};
 
 /// The panel's domain: the VM itself.
-const DOMAIN: &str = "panel.test";
+pub(crate) const DOMAIN: &str = "panel.test";
 
 /// Where the CLI reaches the panel: the domain, on the proxy's TLS port.
 const ADDRESS: &str = "https://panel.test:8443";
@@ -162,6 +162,8 @@ fn wait_for_certificate(vm: &mut Vm<'_>) -> Result<(), PanelError> {
             deploy::RAKITRAD.unit,
             "-u",
             deploy::PROXY.unit,
+            "-u",
+            "rakitra-test-pebble-alpn",
         ],
         None,
     );
@@ -180,11 +182,6 @@ pub fn run(vm: &mut Vm<'_>) -> Result<Vec<String>, PanelError> {
         source,
     })?;
     let password = deploy::write(files.path().join("password"), PASSWORD)?;
-    vm.check(&[
-        "sh",
-        "-c",
-        &format!("echo '127.0.0.1 {DOMAIN}' >> /etc/hosts"),
-    ])?;
 
     // The sign-in of `deploy` is long past its sudo window.
     let output = cli(vm, &[], &["login", "--username", "owner"], Some(&password))?;
@@ -269,7 +266,7 @@ fn over_https(
         &[HTTPS_CONFIG, TRUST],
         &["login", ADDRESS, "--username", "owner"],
         Some(password),
-        "invalid",
+        "password or code is wrong",
     )?;
     report.push(format!(
         "{ADDRESS}: trusted through {ROOT_URL}, sign-in refused without a second factor"
@@ -387,7 +384,10 @@ mod tests {
                 &[HTTPS_CONFIG, TRUST],
                 &["login", ADDRESS, "--username", "owner"],
             ),
-            vec![failed(1, "invalid credentials\n")],
+            vec![failed(
+                3,
+                "rakitra: the username, password or code is wrong\n",
+            )],
         );
         h.insert(
             line(&[HTTPS_CONFIG], &["login", ADDRESS, "--username", "owner"]),
