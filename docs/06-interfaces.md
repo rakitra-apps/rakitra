@@ -113,6 +113,9 @@ rakitra tui                                     # dashboard interaktif
 
 **Panel** ([ADR 0022](adr/0022-panel-mode.md), [ADR 0023](adr/0023-panel-domain-row.md))
 - `rakitra panel domain` menampilkan domain panel dan keadaan sertifikatnya (kode 3 bila belum ada). `rakitra panel domain <host>` menetapkannya: satu hostname persis, bukan wildcard, diperiksa sebelum dikirim. Perintah ini butuh mode sudo dan hanya diterima selama panel private (`panel_is_public`, kode 1); host yang dipakai app ditolak (`domain_taken`).
+- `rakitra panel status` menampilkan mode (`private` atau `public`), domain panel, dan peralihan yang menunggu konfirmasi beserta batas waktunya (UTC).
+- `rakitra panel mode public|private` beralih mode (`PUT /v1/panel/mode`). Butuh mode sudo. Menjadi public butuh domain panel dengan sertifikat yang masih berlaku dan minimal satu owner ber-TOTP (`panel_not_ready`, kode 1). Menjadi private hanya diterima lewat `api.sock` (`panel_wrong_path`, kode 1). Peralihan lalu harus dikonfirmasi dalam 5 menit.
+- `rakitra panel confirm` mengonfirmasi peralihan (`POST /v1/panel/confirm`) dan hanya diterima lewat jalur baru: domain panel setelah menjadi public, `api.sock` setelah menjadi private. Tanpa konfirmasi mode kembali sendiri; batas waktunya tersimpan di database, jadi restart `rakitrad` tidak membatalkannya. Root tanpa sesi di `api.sock` beralih tanpa sudo dan tanpa konfirmasi (jalur darurat); menjadi public tetap butuh domain panel.
 
 **Log** ([ADR 0015](adr/0015-env-file-and-app-logs.md#api-log))
 - `rakitra logs <app> [--lines N]` menampilkan entri log terakhir app, dari yang terlama (`--lines` 1 sampai 200, default 100). Satu baris per entri: waktu UTC sampai detik, port instance yang menulisnya, lalu pesannya dengan karakter kontrol diganti. `--json` mencetak jawaban API apa adanya.
