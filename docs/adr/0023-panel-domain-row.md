@@ -24,7 +24,7 @@ Pilihan 1.
 - `CHECK (app_id IS NOT NULL OR (wildcard = 0 AND redirect_to IS NULL))`: domain panel adalah host persis dan tidak mengalihkan.
 - Indeks unik `domains_one_panel ON domains ((1)) WHERE app_id IS NULL`: paling banyak satu domain panel.
 - Domain panel menghitung terhadap `MAX_DOMAINS`, dan keunikan `(host, wildcard)` melarang app memakai host yang sama, dan sebaliknya.
-- Mengganti domain panel menghapus baris lama beserta sertifikatnya, dalam satu transaksi dengan entri audit `panel.domain`. Menetapkan domain yang sama tidak mengubah apa pun.
+- Mengganti domain panel menghapus baris lama beserta sertifikatnya, dalam satu transaksi dengan entri audit `panel.domain`. Menetapkan domain yang sama tidak mengubah baris maupun sertifikatnya, tetapi tetap tercatat di audit.
 - Jalur domain app (`GET`/`DELETE /v1/domains/{id}`, perpanjangan, daftar domain app) menjawab `404` untuk baris panel. Domain panel hanya lewat `/v1/panel/domain` dan `rakitra panel domain`.
 - Domain panel hanya bisa diubah selama mode private (`409 panel_is_public`), dan perubahannya butuh mode sudo. Tidak ada jalur darurat root untuk ini.
 - Route dan sertifikat panel hanya dikirim ke proxy selama mode public. Sertifikatnya tetap diterbitkan selama private, seperti di ADR 0022.
