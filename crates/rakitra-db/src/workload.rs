@@ -132,8 +132,8 @@ pub struct AppListing {
 pub struct Domain {
     /// Its id.
     pub id: DomainId,
-    /// The app it belongs to.
-    pub app_id: AppId,
+    /// The app it belongs to; `None` for the panel's own domain.
+    pub app_id: Option<AppId>,
     /// The hostname or wildcard, unique in the installation.
     pub host: DomainHost,
     /// The domain of the same app its visitors are sent to, when it only
@@ -182,7 +182,7 @@ pub(crate) type AppListingRow = (
 
 /// A domain's id, app, host, whether it is a wildcard, the host it
 /// redirects to, and when it was added.
-pub(crate) type DomainRow = (String, String, String, i64, Option<String>, i64);
+pub(crate) type DomainRow = (String, Option<String>, String, i64, Option<String>, i64);
 
 /// Parses a stored text, reporting one that does not parse as
 /// [`DbError::Corrupt`].
@@ -320,7 +320,10 @@ pub(crate) fn domain(
 ) -> Result<Domain, DbError> {
     Ok(Domain {
         id: parse(&id, "domain id")?,
-        app_id: parse(&app_id, "domain app id")?,
+        app_id: app_id
+            .as_deref()
+            .map(|id| parse(id, "domain app id"))
+            .transpose()?,
         host: domain_host(&host, wildcard)?,
         redirect_to: target.as_deref().map(hostname).transpose()?,
         created_at_unix_ms: created,
@@ -331,7 +334,7 @@ pub(crate) fn domain(
 /// beside the app name in [`MAX_AUDIT_TEXT_LEN`] bytes loses its leftmost
 /// characters to `…`; the app and the end of the host, which names the
 /// zone it belongs to, always stay.
-pub(crate) fn domain_target(host: &DomainHost, app: &AppName) -> String {
+pub(crate) fn domain_target(host: &DomainHost, app: &impl std::fmt::Display) -> String {
     let host = host.to_string();
     let app = format!(" ({app})");
     let room = MAX_AUDIT_TEXT_LEN.saturating_sub(app.len());

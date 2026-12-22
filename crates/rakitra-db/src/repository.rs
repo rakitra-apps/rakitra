@@ -624,7 +624,7 @@ impl Database {
     ) -> Result<Domain, DbError> {
         let domain = Domain {
             id: DomainId::generate(),
-            app_id,
+            app_id: Some(app_id),
             host: host.clone(),
             redirect_to: redirect_to.cloned(),
             created_at_unix_ms: now_unix_ms(),
@@ -652,10 +652,77 @@ impl Database {
                     None => None,
                 };
                 let id = domain.id.to_string();
-                let row = params![id, app, hostname, wildcard, now, target];
+                let row = params![id, Some(&app), hostname, wildcard, now, target];
                 tx.execute(sql::INSERT_DOMAIN, row)?;
                 let target = domain_target(&domain.host, &owner.name);
                 Ok((domain, target))
+            })
+        })
+        .await
+    }
+
+    /// The panel's own domain, if one is set.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode, and the errors
+    /// of reading.
+    pub async fn panel_domain(&self) -> Result<Option<Domain>, DbError> {
+        self.read(|conn| one(conn, sql::PANEL_DOMAIN, [], workload::domain))
+            .await
+    }
+
+    /// Sets the panel's domain to the exact hostname `host`, replacing the
+    /// one it had, with its certificate. Setting the one it has changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Duplicate`] when an app already has the host,
+    /// [`DbError::Full`] when the server already holds [`MAX_DOMAINS`], and
+    /// the errors of writing.
+    pub async fn set_panel_domain(
+        &self,
+        actor: &Actor,
+        host: &Hostname,
+    ) -> Result<Domain, DbError> {
+        let domain = Domain {
+            id: DomainId::generate(),
+            app_id: None,
+            host: DomainHost::Exact(host.clone()),
+            redirect_to: None,
+            created_at_unix_ms: now_unix_ms(),
+        };
+        let actor = actor.clone();
+        self.write(move |conn| {
+            let now = domain.created_at_unix_ms;
+            change(conn, &actor, "panel.domain", now, |tx| {
+                let current = one(tx, sql::PANEL_DOMAIN, [], workload::domain)?;
+                if let Some(current) = current {
+                    if current.host == domain.host {
+                        let label = domain_target(&current.host, &PANEL_LABEL);
+                        return Ok((current, label));
+                    }
+                    let key = current.id.to_string();
+                    tx.execute(sql::DELETE_CERTIFICATE, [&key])?;
+                    tx.execute(sql::DELETE_DOMAIN, [&key])?;
+                }
+                let hostname = domain.host.hostname().as_str();
+                let taken = DbError::Duplicate { what: "domain" };
+                refuse_if(tx, sql::DOMAIN_TAKEN, params![hostname, false], taken)?;
+                let count: i64 = tx.query_row(sql::DOMAIN_COUNT, [], |row| row.get(0))?;
+                if usize::try_from(count).map_or(true, |count| count >= MAX_DOMAINS) {
+                    return Err(DbError::Full {
+                        what: "server",
+                        of: "domains",
+                        max: MAX_DOMAINS,
+                    });
+                }
+                let id = domain.id.to_string();
+                let row = params![id, None::<String>, hostname, false, now, None::<String>];
+                tx.execute(sql::INSERT_DOMAIN, row)?;
+                let label = domain_target(&domain.host, &PANEL_LABEL);
+                Ok((domain, label))
             })
         })
         .await
@@ -713,10 +780,9 @@ impl Database {
             change(conn, &actor, "domain.renew", now, |tx| {
                 let key = id.to_string();
                 let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
-                let app = domain.app_id.to_string();
-                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                let owner = domain_owner(tx, &domain)?;
                 tx.execute(sql::END_CERTIFICATE_WAIT, params![key, now])?;
-                Ok(((), domain_target(&domain.host, &owner.name)))
+                Ok(((), domain_target(&domain.host, &owner)))
             })
         })
         .await
@@ -734,8 +800,7 @@ impl Database {
             change(conn, &actor, "domain.remove", now, |tx| {
                 let key = id.to_string();
                 let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
-                let app = domain.app_id.to_string();
-                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                let owner = domain_owner(tx, &domain)?;
                 let target = DbError::InUse {
                     what: "domain",
                     by: "redirects",
@@ -743,9 +808,22 @@ impl Database {
                 refuse_if(tx, sql::DOMAIN_IS_TARGET, [&key], target)?;
                 tx.execute(sql::DELETE_CERTIFICATE, [&key])?;
                 tx.execute(sql::DELETE_DOMAIN, [&key])?;
-                Ok(((), domain_target(&domain.host, &owner.name)))
+                Ok(((), domain_target(&domain.host, &owner)))
             })
         })
         .await
     }
+}
+
+/// What the audit trail names as the owner of the panel's domain.
+pub(crate) const PANEL_LABEL: &str = "panel";
+
+/// The audit name of what owns `domain`: its app, or the panel.
+pub(crate) fn domain_owner(tx: &rusqlite::Connection, domain: &Domain) -> Result<String, DbError> {
+    let Some(app_id) = domain.app_id else {
+        return Ok(PANEL_LABEL.to_owned());
+    };
+    let key = app_id.to_string();
+    let owner = find(tx, sql::APP, [&key], workload::app, "app")?;
+    Ok(owner.name.to_string())
 }

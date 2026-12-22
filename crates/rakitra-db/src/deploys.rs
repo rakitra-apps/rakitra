@@ -267,7 +267,7 @@ type InstanceRow = (i64, String, String, String, i64);
 /// The columns of a domain, then the port of its app's live instance.
 type ServedRow = (
     String,
-    String,
+    Option<String>,
     String,
     i64,
     Option<String>,
