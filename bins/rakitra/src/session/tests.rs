@@ -1038,6 +1038,8 @@ fn login_at_local_signs_in_to_the_socket() {
     assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
     assert_eq!(outcome.stdout, "Signed in to local as ana.\n");
     assert_eq!(script.kept().as_deref(), Some(TOKEN));
+    // The socket is not a remote of its own: nothing is added for it.
+    assert_eq!(load_config(&script.context).remotes().len(), 1);
 }
 
 #[test]

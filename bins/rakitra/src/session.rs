@@ -64,7 +64,8 @@ pub(crate) fn login(
         other => other?,
     };
     let (signed, token) = session_of(&raw)?;
-    if config.remote(name.as_str()).is_none() && remote.address != Address::Local {
+    // `local` always exists, so only a new remote is ever added here.
+    if config.remote(name.as_str()).is_none() {
         config.add(name.clone(), remote.address.clone());
     }
     config.set_token(name.as_str(), Some(token));
