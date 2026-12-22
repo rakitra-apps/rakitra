@@ -673,8 +673,8 @@ impl Database {
     }
 
     /// Sets the panel's domain to the exact hostname `host`, replacing the
-    /// one it had, with its certificate. Setting the one it has changes
-    /// nothing.
+    /// one it had, with its certificate. Setting the one it has keeps the
+    /// row and its certificate, and still goes in the audit log.
     ///
     /// # Errors
     ///

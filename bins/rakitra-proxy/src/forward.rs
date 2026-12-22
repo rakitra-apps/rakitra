@@ -2860,12 +2860,11 @@ pub(crate) mod tests {
             values(&answer.head, "location"),
             ["https://panel.example/a%20b?c=d"]
         );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(50), listener.accept())
-                .await
-                .is_err(),
-            "the panel was asked"
-        );
+        // Once the proxy is stopped, a connection it had made is queued.
         proxy.stop().await;
+        let asked =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(listener.poll_accept(cx).is_ready()))
+                .await;
+        assert!(!asked, "the panel was asked");
     }
 }
