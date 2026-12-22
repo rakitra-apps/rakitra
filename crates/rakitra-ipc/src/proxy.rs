@@ -256,6 +256,9 @@ pub enum Upstream {
     /// from its own copy (ADR 0020). Only the release is named: the proxy
     /// makes the path, so none comes over the wire.
     Site(ReleaseId),
+    /// The panel: `rakitrad`'s `panel.sock`, which the proxy reaches by the
+    /// path of its own flag, so none comes over the wire (ADR 0022).
+    Panel,
 }
 
 /// A route's upstreams: none (the app has no live instance) up to
@@ -310,8 +313,10 @@ impl<'de> Deserialize<'de> for Upstreams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Route {
-    /// The app the route belongs to, for the log.
-    pub app_id: AppId,
+    /// The app the route belongs to, for the log. The panel's route has
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<AppId>,
     /// The host, exact or wildcard.
     pub host: DomainHost,
     /// The path prefix.
@@ -359,6 +364,13 @@ pub enum BadRouteTable {
     /// does not strip its prefix.
     #[error("a route to a site has that site as its only upstream and strips its prefix")]
     BadSite,
+    /// A route to the panel that has an app, another upstream beside it,
+    /// a prefix to strip or a redirect; a route without an app that does
+    /// not go to the panel; or a second route to the panel.
+    #[error(
+        "the panel has one route, with no app, no redirect, and the panel as its only upstream"
+    )]
+    BadPanel,
 }
 
 impl RouteTable {
@@ -382,6 +394,9 @@ impl RouteTable {
         }
         if !routes.iter().all(site_is_alone) {
             return Err(BadRouteTable::BadSite);
+        }
+        if !panel_is_alone(&routes) {
+            return Err(BadRouteTable::BadPanel);
         }
         let table = Self { revision, routes };
         if table
@@ -443,6 +458,22 @@ fn site_is_alone(route: &Route) -> bool {
         || (upstreams.len() == 1 && route.strip_prefix)
 }
 
+/// Whether the panel has at most one route, and that route is the panel
+/// alone: no app, no redirect, nothing stripped. A route without an app is
+/// no other kind (ADR 0022).
+fn panel_is_alone(routes: &[Route]) -> bool {
+    let goes_to_panel = |route: &Route| route.upstreams.as_slice().contains(&Upstream::Panel);
+    routes.iter().filter(|route| goes_to_panel(route)).count() <= 1
+        && routes.iter().all(|route| {
+            let panel = goes_to_panel(route);
+            let only = route.upstreams.as_slice() == [Upstream::Panel]
+                && route.app_id.is_none()
+                && route.redirect_to.is_none()
+                && !route.strip_prefix;
+            panel == route.app_id.is_none() && (!panel || only)
+        })
+}
+
 /// The table as it is written, before its rules are checked.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -476,7 +507,7 @@ mod tests {
 
     fn route(host: &str, prefix: &str) -> Route {
         Route {
-            app_id: app(),
+            app_id: Some(app()),
             host: host.parse().unwrap(),
             path_prefix: prefix.parse().unwrap(),
             strip_prefix: false,
@@ -723,7 +754,7 @@ mod tests {
     #[test]
     fn a_route_redirects_nowhere_else() {
         let other_app = Route {
-            app_id: "0193a0b8-7c00-7000-8000-000000000002".parse().unwrap(),
+            app_id: Some("0193a0b8-7c00-7000-8000-000000000002".parse().unwrap()),
             ..route("b.test", "/")
         };
         for (what, routes) in [
@@ -835,6 +866,82 @@ mod tests {
             upstreams: Upstreams::try_from(upstreams).unwrap(),
             ..route(host, prefix)
         }
+    }
+
+    fn panel_route(host: &str) -> Route {
+        Route {
+            app_id: None,
+            upstreams: Upstreams::from(Upstream::Panel),
+            ..route(host, "/")
+        }
+    }
+
+    #[test]
+    fn the_panel_route_has_no_app_and_the_documented_json_form() {
+        let table = RouteTable::new(1, vec![panel_route("panel.example")]).unwrap();
+        let json = serde_json::to_string(&table).unwrap();
+        assert!(json.contains(r#""upstreams":["panel"]"#), "{json}");
+        assert!(!json.contains("app_id"), "{json}");
+        assert_eq!(serde_json::from_str::<RouteTable>(&json).unwrap(), table);
+    }
+
+    #[test]
+    fn the_panel_has_one_route_that_is_the_panel_alone() {
+        let with_app = Route {
+            app_id: Some(app()),
+            ..panel_route("panel.example")
+        };
+        let beside_port = Route {
+            upstreams: Upstreams::try_from(vec![Upstream::Panel, port(20001)]).unwrap(),
+            ..panel_route("panel.example")
+        };
+        let stripped = Route {
+            strip_prefix: true,
+            ..panel_route("panel.example")
+        };
+        let redirecting = Route {
+            redirect_to: Some(1),
+            ..panel_route("panel.example")
+        };
+        // No app and not the panel: nothing to log it under.
+        let appless_port = Route {
+            app_id: None,
+            ..route("a.example", "/")
+        };
+        let apps_panel = Route {
+            upstreams: Upstreams::from(Upstream::Panel),
+            ..route("a.example", "/")
+        };
+        for routes in [
+            vec![with_app],
+            vec![beside_port],
+            vec![stripped],
+            vec![redirecting, route("a.example", "/")],
+            vec![appless_port],
+            vec![apps_panel],
+            vec![panel_route("panel.example"), panel_route("other.example")],
+        ] {
+            assert_eq!(
+                RouteTable::new(1, routes).unwrap_err(),
+                BadRouteTable::BadPanel
+            );
+        }
+        assert!(
+            RouteTable::new(
+                1,
+                vec![panel_route("panel.example"), route("a.example", "/")]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_redirect_never_leads_to_the_panel() {
+        let routes = vec![panel_route("panel.example"), redirect("www.example.com", 0)];
+        assert_eq!(
+            RouteTable::new(1, routes).unwrap_err(),
+            BadRouteTable::BadRedirect
+        );
     }
 
     #[test]

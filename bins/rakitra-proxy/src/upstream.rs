@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -15,7 +16,8 @@ use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Method, Request, Response};
 use hyper_util::rt::TokioIo;
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::Notify;
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, sleep, timeout};
@@ -339,11 +341,33 @@ impl Kept {
     }
 }
 
+/// Where a request goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// An app, on this loopback port.
+    App(u16),
+    /// The panel, on `rakitrad`'s `panel.sock` (ADR 0022).
+    Panel,
+}
+
+impl Target {
+    /// The port, for the log: 0 for the panel.
+    pub(crate) const fn port(self) -> u16 {
+        match self {
+            Self::App(port) => port,
+            Self::Panel => 0,
+        }
+    }
+}
+
 /// The connections to apps that wait for a request.
 #[derive(Debug)]
 pub(crate) struct Pool {
     kept: Arc<Kept>,
     limits: Limits,
+    /// The panel's socket. `rakitrad` answers one request on a connection,
+    /// so a panel connection is never kept.
+    panel: Option<PathBuf>,
 }
 
 impl Pool {
@@ -351,7 +375,14 @@ impl Pool {
         Self {
             kept: Arc::default(),
             limits,
+            panel: None,
         }
+    }
+
+    /// Sends the panel's requests to the socket at `path`.
+    pub(crate) fn with_panel(mut self, path: PathBuf) -> Self {
+        self.panel = Some(path);
+        self
     }
 
     /// Sends `request` to the app on `port`, over a kept connection when
@@ -367,18 +398,23 @@ impl Pool {
     /// comes too slowly.
     pub(crate) async fn send(
         &self,
-        port: u16,
+        target: Target,
         request: Request<Incoming>,
         working: &Working,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
         let (parts, body) = request.into_parts();
-        let reusable = body.is_end_stream() || expects_body(&parts.method);
+        let reusable =
+            target != Target::Panel && (body.is_end_stream() || expects_body(&parts.method));
         let (body, upload) = Outgoing::new(body, self.limits, working.clone());
         let mut request = Request::from_parts(parts, body);
         let (link, leftover, answer) = loop {
-            let (mut link, kept) = match self.reuse(port).await {
+            let reused = match target {
+                Target::App(port) => self.reuse(port).await,
+                Target::Panel => None,
+            };
+            let (mut link, kept) = match reused {
                 Some(link) => (link, true),
-                None => (self.connect(port).await?, false),
+                None => (self.connect(target).await?, false),
             };
             // From here on: the visitor may leave before there is an answer.
             let leftover = Leftover {
@@ -401,7 +437,7 @@ impl Pool {
         Ok((
             answer,
             Lease {
-                port,
+                port: target.port(),
                 link: Some(link),
                 reusable,
                 done: false,
@@ -461,33 +497,34 @@ impl Pool {
         }
     }
 
-    async fn connect(&self, port: u16) -> Result<Link, Failure> {
-        let stream = timeout(
-            self.limits.connect,
-            TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
-        )
-        .await
-        .map_err(|_| Failure::Timeout("connecting"))?
-        .map_err(Failure::Connect)?;
-        // Failing only costs latency.
-        let _ = stream.set_nodelay(true);
-        // The HTTP/1.1 handshake sends nothing, so it cannot stall.
-        let (sender, connection) = http1::Builder::new()
-            .max_buf_size(MAX_HEAD)
-            .max_header_size(MAX_HEAD)
-            .handshake(TokioIo::new(Sips::new(stream)))
-            .await
-            .map_err(Failure::Exchange)?;
-        let task = tokio::spawn(async move {
-            // A WebSocket takes the connection over once the app switches.
-            if let Err(error) = connection.with_upgrades().await {
-                debug!(%error, "an upstream connection ended with an error");
+    async fn connect(&self, target: Target) -> Result<Link, Failure> {
+        match target {
+            Target::App(port) => {
+                let stream = timeout(
+                    self.limits.connect,
+                    TcpStream::connect((Ipv4Addr::LOCALHOST, port)),
+                )
+                .await
+                .map_err(|_| Failure::Timeout("connecting"))?
+                .map_err(Failure::Connect)?;
+                // Failing only costs latency.
+                let _ = stream.set_nodelay(true);
+                handshake(stream).await
             }
-        });
-        Ok(Link {
-            sender,
-            task: task.abort_handle(),
-        })
+            Target::Panel => {
+                let path = self.panel.as_deref().ok_or_else(|| {
+                    Failure::Connect(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "the panel has no socket",
+                    ))
+                })?;
+                let stream = timeout(self.limits.connect, UnixStream::connect(path))
+                    .await
+                    .map_err(|_| Failure::Timeout("connecting"))?
+                    .map_err(Failure::Connect)?;
+                handshake(stream).await
+            }
+        }
     }
 
     /// Drops the idle connections kept too long or closed by the app.
@@ -503,6 +540,30 @@ impl Pool {
     pub(crate) fn idle(&self) -> usize {
         self.kept.lock().values().map(Vec::len).sum()
     }
+}
+
+/// The HTTP/1.1 exchange over `stream`, run by a task.
+async fn handshake<S>(stream: S) -> Result<Link, Failure>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    // The HTTP/1.1 handshake sends nothing, so it cannot stall.
+    let (sender, connection) = http1::Builder::new()
+        .max_buf_size(MAX_HEAD)
+        .max_header_size(MAX_HEAD)
+        .handshake(TokioIo::new(Sips::new(stream)))
+        .await
+        .map_err(Failure::Exchange)?;
+    let task = tokio::spawn(async move {
+        // A WebSocket takes the connection over once the app switches.
+        if let Err(error) = connection.with_upgrades().await {
+            debug!(%error, "an upstream connection ended with an error");
+        }
+    });
+    Ok(Link {
+        sender,
+        task: task.abort_handle(),
+    })
 }
 
 /// Why one try gave no response head.
@@ -765,7 +826,7 @@ pub(crate) mod tests {
     /// Sends `request` to the connection kept for port 20 000 in a task of
     /// its own.
     fn send(pool: Arc<Pool>, request: Request<Incoming>, working: Working) -> Answering {
-        tokio::spawn(async move { pool.send(20_000, request, &working).await })
+        tokio::spawn(async move { pool.send(Target::App(20_000), request, &working).await })
     }
 
     #[tokio::test(start_paused = true)]
@@ -882,7 +943,7 @@ pub(crate) mod tests {
         // Closed, and sent to before its connection task can notice.
         drop(keep_one(&pool, 20_000).await);
 
-        let (sent, ()) = tokio::join!(pool.send(20_000, request, &working), async {
+        let (sent, ()) = tokio::join!(pool.send(Target::App(20_000), request, &working), async {
             read_head(&mut open).await;
             open.write_all(ANSWER).await.unwrap();
         });
