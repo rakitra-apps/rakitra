@@ -680,6 +680,77 @@ mod tests {
         assert!(matches!(error, AuthError::Database(_)), "{error:?}");
     }
 
+    /// `ops` with a TOTP secret, and the panel's mode set to `mode`.
+    async fn on_the_panel(f: &Fixture, mode: Option<&str>) -> Result<Caller, AuthError> {
+        use rakitra_crypto::{KeyId, Keyring, MasterKey};
+        let local = caller(f, 1000, &bearer(&f.token)).await.unwrap();
+        let Principal::User(found) = &local.principal else {
+            panic!("a session was sent");
+        };
+        let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
+        let keyring = Keyring::new([key]).unwrap();
+        let totp = rakitra_auth::TotpSecret::from_bytes(b"12345678901234567890").unwrap();
+        f.db.set_totp(
+            &actor("owner", "socket"),
+            &keyring,
+            found.session.user.id,
+            &totp,
+            None,
+            Some(Keep {
+                session: found.session.id,
+                clock: Arc::new(|| NOW + 1),
+            }),
+        )
+        .await
+        .unwrap();
+        if let Some(mode) = mode {
+            f.db.set_setting(&panel::MODE_KEY.parse().unwrap(), mode)
+                .await
+                .unwrap();
+        }
+        let clock: Clock = Arc::new(|| NOW + 1);
+        let peer = Peer::new(1000).on_panel("203.0.113.7".parse().unwrap());
+        Caller::of(&f.db, peer, &Method::POST, &bearer(&f.token), &clock).await
+    }
+
+    #[tokio::test]
+    async fn a_panel_caller_without_totp_is_refused() {
+        let f = fixture().await;
+        let clock: Clock = Arc::new(|| NOW + 1);
+        let peer = Peer::new(1000).on_panel("203.0.113.7".parse().unwrap());
+
+        let error = Caller::of(&f.db, peer, &Method::POST, &bearer(&f.token), &clock)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, AuthError::Invalid), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_panel_caller_is_kept_only_while_the_panel_is_public() {
+        let f = fixture().await;
+        let mut user = on_the_panel(&f, Some("public")).await.unwrap();
+
+        user.refresh(&f.db, NOW + 2).await.unwrap();
+        f.db.set_setting(&panel::MODE_KEY.parse().unwrap(), "private")
+            .await
+            .unwrap();
+        let closed = user.refresh(&f.db, NOW + 3).await.unwrap_err();
+
+        assert!(matches!(closed, AuthError::Invalid), "{closed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_panel_caller_sees_a_failed_database() {
+        let f = fixture().await;
+        let mut user = on_the_panel(&f, Some("public")).await.unwrap();
+        f.db.clone().close().await.unwrap();
+
+        let error = user.refresh(&f.db, NOW + 2).await.unwrap_err();
+
+        assert!(matches!(error, AuthError::Database(_)), "{error:?}");
+    }
+
     #[tokio::test]
     async fn root_without_a_session_has_nothing_to_refresh() {
         let f = fixture().await;

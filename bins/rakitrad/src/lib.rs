@@ -992,6 +992,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_panel_dir_that_cannot_be_used_stops_the_start_and_leaves_no_socket() {
+        let (parent, mut config) = fixture();
+        let socket = parent.path().join("proxy.sock");
+        let _proxy = tokio::net::UnixListener::bind(&socket).unwrap();
+        config.proxy = Some(proxy_routes::ProxyLink {
+            socket,
+            uid: own_uid(),
+        });
+        // Others may use it: refused.
+        fs::create_dir(config.panel_dir.as_path()).unwrap();
+        fs::set_permissions(
+            config.panel_dir.as_path(),
+            fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+
+        let error = run_until(
+            &config,
+            own_uid(),
+            nothing(),
+            Box::pin(std::future::pending()),
+        )
+        .await;
+
+        assert!(error.is_err());
+        assert!(!config.socket_dir.as_path().join("api.sock").exists());
+    }
+
+    #[tokio::test]
     async fn there_is_no_panel_socket_without_a_proxy() {
         let (_parent, config) = fixture();
         let (ready, listening) = oneshot::channel();
