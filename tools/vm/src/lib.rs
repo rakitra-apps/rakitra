@@ -821,8 +821,6 @@ mod tests {
         }
     }
 
-    /// A healthy fake host for `image`: the cache holds the pinned image,
-    /// the VM boots and the scenario passes. `ssh` may override answers.
     /// What the panel's mode looks like to the fake VM.
     #[derive(Default)]
     struct PanelState {
@@ -871,6 +869,8 @@ mod tests {
         })
     }
 
+    /// A healthy fake host for `image`: the cache holds the pinned image,
+    /// the VM boots and the scenario passes. `ssh` may override answers.
     fn healthy(
         image: &'static Image,
         mut ssh: impl FnMut(&str) -> Option<Output> + 'static,
