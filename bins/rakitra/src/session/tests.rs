@@ -754,10 +754,7 @@ fn two_remotes(context: &Context) {
         ("prod", "ssh://prod.example"),
         ("staging", "ssh://ana@staging.example:2222"),
     ] {
-        let Ok(crate::remote::Address::Ssh(ssh)) = address.parse() else {
-            panic!("{address}");
-        };
-        config.add(name.parse().unwrap(), ssh);
+        config.add(name.parse().unwrap(), address.parse().unwrap());
     }
     config.set_token(
         "prod",
@@ -987,7 +984,7 @@ fn login_at_an_address_that_cannot_be_a_remote_is_a_usage_error() {
         ),
         (
             &["login", "local", "--as", "home"][..],
-            "rakitra: --as names an ssh:// remote; `local` keeps its name\n",
+            "rakitra: --as names an ssh:// or https:// remote; `local` keeps its name\n",
         ),
         (
             &["login", "ssh://10.0.0.1"][..],
@@ -1005,7 +1002,14 @@ fn login_at_an_address_that_cannot_be_a_remote_is_a_usage_error() {
             &["login", "ssh://other.example", "--as", "prod"][..],
             "rakitra: the remote `prod` is at ssh://prod.example; remove it first with `rakitra remote remove prod`, or give this one another name with --as\n",
         ),
-        (&["login", "https://prod.example"][..], "rakitra: "),
+        (
+            &["login", "http://prod.example"][..],
+            "rakitra: http:// is refused",
+        ),
+        (
+            &["login", "https://10.0.0.1"][..],
+            "rakitra: this address needs a name for the remote: add --as <name>\n",
+        ),
         (&["login", "--as", "prod"][..], ""),
     ] {
         let outcome = rakitra(args, &context, Some("pw\n"), None);
@@ -1161,9 +1165,7 @@ fn a_reauthed_token_is_kept_only_for_the_same_remote() {
     // Pointed elsewhere meanwhile: the token is not the new address's.
     let mut moved = config;
     moved.remove("prod");
-    let Ok(crate::remote::Address::Ssh(elsewhere)) = "ssh://other.example".parse() else {
-        panic!("address");
-    };
+    let elsewhere = "ssh://other.example".parse().unwrap();
     moved.add("prod".parse().unwrap(), elsewhere);
     assert!(!keep_reauthed(&mut moved, &prod, &new));
     assert!(moved.token("prod").is_none());
@@ -1179,9 +1181,7 @@ fn a_session_is_forgotten_only_for_the_same_remote() {
     // Pointed elsewhere meanwhile: the token there is not the one ended.
     let mut moved = load_config(&context);
     moved.remove("prod");
-    let Ok(crate::remote::Address::Ssh(elsewhere)) = "ssh://other.example".parse() else {
-        panic!("address");
-    };
+    let elsewhere = "ssh://other.example".parse().unwrap();
     moved.add("prod".parse().unwrap(), elsewhere);
     moved.set_token(
         "prod",

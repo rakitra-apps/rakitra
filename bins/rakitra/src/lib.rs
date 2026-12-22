@@ -11,8 +11,8 @@
 //! - Secrets are asked without echo when stdin and stderr are terminals,
 //!   else read from stdin; never taken from an argument ([`prompt`]).
 //! - Session tokens and remotes are kept in a `0600` file ([`config`]).
-//! - A remote is the local socket or an `ssh://` address ([`remote`]),
-//!   reached through `ssh <host> rakitra bridge`.
+//! - A remote is the local socket, an `ssh://` or an `https://` address ([`remote`]),
+//!   reached through `ssh <host> rakitra bridge` or over TLS.
 //! - `rakitra bridge` joins stdin and stdout to the socket, for `ssh`.
 //!
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md
@@ -57,8 +57,8 @@ use serde::Serialize;
 use crate::config::{Config, LOCAL, Remote};
 use crate::prompt::{Prompt, Terminal};
 use crate::remote::RemoteName;
-pub use crate::transport::Ssh;
 use crate::transport::request;
+pub use crate::transport::{Ssh, Tls};
 
 /// Exit code: the command did what it was asked.
 pub const EXIT_OK: u8 = 0;
@@ -98,6 +98,8 @@ pub struct Context {
     /// How often `logs -f` looks whether the reader of stdout went away
     /// while the stream is quiet.
     pub stdout_check: Duration,
+    /// What an `https://` remote is trusted with.
+    pub tls: Tls,
 }
 
 /// [`Context::stdout_check`] by default.
@@ -124,6 +126,7 @@ impl Default for Context {
             bridge_input: None,
             log_reopen: LOG_REOPEN,
             stdout_check: STDOUT_CHECK,
+            tls: Tls::default(),
         }
     }
 }
@@ -352,13 +355,13 @@ fn command() -> Command {
                      The password, and the TOTP or recovery code when the account has \
                      one, are asked without echo on a terminal; otherwise they are read \
                      from stdin, one line each.\n\n\
-                     With an ssh:// address, the server is kept as a new remote, named \
+                     With an ssh:// or https:// address, the server is kept as a new remote, named \
                      after its host or --as, once the sign-in succeeds.",
                 )
                 .arg(
                     Arg::new("address")
                         .value_name("ADDRESS")
-                        .help("A new remote: ssh://[user@]host[:port] [default: --remote]"),
+                        .help("A new remote: ssh://[user@]host[:port] or https://host[:port] [default: --remote]"),
                 )
                 .arg(
                     Arg::new("as")

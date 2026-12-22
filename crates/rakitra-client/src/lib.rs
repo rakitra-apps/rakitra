@@ -222,6 +222,9 @@ pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
+/// The connection of one request, once it is open.
+pub type Dial<'a> = Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send + 'a>>;
+
 /// Opens the byte stream of each request, for a server that is not at a
 /// Unix socket of this machine: a TLS connection to the panel's domain.
 /// A connector does its own deadline for what it does after the dial; the
@@ -231,7 +234,7 @@ pub trait Connector: Send + Sync {
     fn host(&self) -> String;
 
     /// A new connection to the server.
-    fn connect(&self) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send + '_>>;
+    fn connect(&self) -> Dial<'_>;
 }
 
 /// Where the connection of each request goes.

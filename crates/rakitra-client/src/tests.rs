@@ -1373,7 +1373,7 @@ impl Connector for Pipes {
         "panel.example.com".to_owned()
     }
 
-    fn connect(&self) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send + '_>> {
+    fn connect(&self) -> Dial<'_> {
         Box::pin(async move {
             let Some(answer) = self.answers.lock().unwrap().pop() else {
                 return Err(io::Error::other("no more connections"));
@@ -1417,7 +1417,10 @@ async fn a_dialing_client_gets_a_new_connection_for_every_request() {
         let head = finished(head).await;
         assert!(head.starts_with("GET /v1/version HTTP/1.1\r\n"), "{head}");
         assert!(head.contains(&format!("Bearer {TOKEN}")), "{head}");
-        assert!(head.to_lowercase().contains("host: panel.example.com\r\n"), "{head}");
+        assert!(
+            head.to_lowercase().contains("host: panel.example.com\r\n"),
+            "{head}"
+        );
     }
 }
 
@@ -1429,7 +1432,7 @@ async fn a_connector_that_never_answers_times_out() {
             "never".to_owned()
         }
 
-        fn connect(&self) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send + '_>> {
+        fn connect(&self) -> Dial<'_> {
             Box::pin(std::future::pending())
         }
     }

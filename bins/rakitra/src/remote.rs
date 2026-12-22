@@ -9,7 +9,11 @@
 //!   address in `[...]`, so it never starts with `-`; the user follows
 //!   Linux's rules for user names; the port is 1 to 65535. Anything else in
 //!   the address is refused.
-//! - `https://` is refused until the proxy brings TLS (M5).
+//! - [`Address::Https`], written `https://host[:port]`, is the panel's
+//!   domain, reached over TLS with the operating system's trust roots. The
+//!   host is checked as for `ssh://`, with no user, path, query or
+//!   fragment. `http://` is refused: a password and a token never go over a
+//!   connection that is not encrypted.
 //!
 //! The messages never repeat the refused text: it comes from the person
 //! or from the config file.
@@ -127,6 +131,8 @@ pub enum Address {
     Local,
     /// A server reached through `ssh`.
     Ssh(SshAddress),
+    /// The panel's domain, reached over TLS.
+    Https(HttpsAddress),
 }
 
 impl fmt::Display for Address {
@@ -134,6 +140,7 @@ impl fmt::Display for Address {
         match self {
             Self::Local => f.write_str(LOCAL),
             Self::Ssh(ssh) => ssh.fmt(f),
+            Self::Https(https) => https.fmt(f),
         }
     }
 }
@@ -142,8 +149,11 @@ impl fmt::Display for Address {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ParseAddressError {
-    /// `https://` or `http://`: not until the proxy (M5).
-    Https,
+    /// `http://`: nothing secret goes over a connection that is not
+    /// encrypted.
+    Insecure,
+    /// A user or password before the host of an `https://` address.
+    Credentials,
     /// Not `local`, and not `ssh://`.
     Scheme,
     /// A path, query or fragment after the host.
@@ -160,26 +170,41 @@ pub enum ParseAddressError {
 impl fmt::Display for ParseAddressError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Https => {
-                "https:// addresses come with the proxy in a later release; \
-                 use ssh://[user@]host[:port] for now"
+            Self::Insecure => {
+                "http:// is refused: a password and a session never go over an unencrypted \
+                 connection; use https://host[:port]"
             }
-            Self::Scheme => "an address is `local` or ssh://[user@]host[:port]",
-            Self::Path => "an ssh:// address has no path, query or fragment",
+            Self::Credentials => "an https:// address has no user or password",
+            Self::Scheme => {
+                "an address is `local`, ssh://[user@]host[:port] or https://host[:port]"
+            }
+            Self::Path => "an address has no path, query or fragment",
             Self::User => {
                 "the user of an ssh:// address has 1 to 32 lowercase letters, digits, _ and -, \
                  starting with a letter or _"
             }
             Self::Host => {
-                "the host of an ssh:// address is a hostname, an IPv4 address, \
+                "the host of an address is a hostname, an IPv4 address, \
                  or an IPv6 address in [...]"
             }
-            Self::Port => "the port of an ssh:// address is a number from 1 to 65535",
+            Self::Port => "the port of an address is a number from 1 to 65535",
         })
     }
 }
 
 impl std::error::Error for ParseAddressError {}
+
+impl Address {
+    /// The name a remote at this address gets when none is given.
+    #[must_use]
+    pub fn default_name(&self) -> Option<RemoteName> {
+        match self {
+            Self::Local => None,
+            Self::Ssh(ssh) => ssh.default_name(),
+            Self::Https(https) => https.default_name(),
+        }
+    }
+}
 
 impl FromStr for Address {
     type Err = ParseAddressError;
@@ -193,7 +218,8 @@ impl FromStr for Address {
         };
         match scheme.to_ascii_lowercase().as_str() {
             "ssh" => rest.parse().map(Self::Ssh),
-            "https" | "http" => Err(ParseAddressError::Https),
+            "https" => rest.parse().map(Self::Https),
+            "http" => Err(ParseAddressError::Insecure),
             _ => Err(ParseAddressError::Scheme),
         }
     }
@@ -288,24 +314,100 @@ impl FromStr for SshAddress {
             Some((user, rest)) => (Some(parse_user(user)?), rest),
             None => (None, text),
         };
-        let (host, port) = if let Some(bracketed) = rest.strip_prefix('[') {
-            let (ip, after) = bracketed.split_once(']').ok_or(ParseAddressError::Host)?;
-            let ip = ip.parse().map_err(|_| ParseAddressError::Host)?;
-            let port = match after {
-                "" => None,
-                after => Some(after.strip_prefix(':').ok_or(ParseAddressError::Host)?),
-            };
-            (Host::V6(ip), port)
-        } else {
-            let (host, port) = match rest.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (rest, None),
-            };
-            (parse_host(host)?, port)
-        };
-        let port = port.map(parse_port).transpose()?;
+        let (host, port) = parse_host_port(rest)?;
         Ok(Self { user, host, port })
     }
+}
+
+/// The panel's domain: `https://host[:port]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpsAddress {
+    host: Host,
+    port: Option<u16>,
+}
+
+/// The port of an `https://` address without one.
+const HTTPS_PORT: u16 = 443;
+
+impl HttpsAddress {
+    /// The host as TLS names it: the name to verify the certificate for.
+    #[must_use]
+    pub fn host(&self) -> String {
+        match &self.host {
+            Host::Name(name) => (**name).to_owned(),
+            Host::V4(ip) => ip.to_string(),
+            Host::V6(ip) => ip.to_string(),
+        }
+    }
+
+    /// The port to connect to.
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port.unwrap_or(HTTPS_PORT)
+    }
+
+    /// The name a remote at this address gets when none is given.
+    #[must_use]
+    pub fn default_name(&self) -> Option<RemoteName> {
+        match &self.host {
+            Host::Name(name) => name
+                .parse()
+                .ok()
+                .filter(|name: &RemoteName| !name.is_local()),
+            Host::V4(_) | Host::V6(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for HttpsAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("https://")?;
+        match &self.host {
+            Host::Name(name) => f.write_str(name)?,
+            Host::V4(ip) => write!(f, "{ip}")?,
+            Host::V6(ip) => write!(f, "[{ip}]")?,
+        }
+        if let Some(port) = self.port {
+            write!(f, ":{port}")?;
+        }
+        Ok(())
+    }
+}
+
+impl FromStr for HttpsAddress {
+    type Err = ParseAddressError;
+
+    /// Parses what follows `https://`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.contains(['/', '?', '#']) {
+            return Err(ParseAddressError::Path);
+        }
+        if text.contains('@') {
+            return Err(ParseAddressError::Credentials);
+        }
+        let (host, port) = parse_host_port(text)?;
+        Ok(Self { host, port })
+    }
+}
+
+/// `host[:port]`, with an IPv6 host in `[...]`.
+fn parse_host_port(rest: &str) -> Result<(Host, Option<u16>), ParseAddressError> {
+    let (host, port) = if let Some(bracketed) = rest.strip_prefix('[') {
+        let (ip, after) = bracketed.split_once(']').ok_or(ParseAddressError::Host)?;
+        let ip = ip.parse().map_err(|_| ParseAddressError::Host)?;
+        let port = match after {
+            "" => None,
+            after => Some(after.strip_prefix(':').ok_or(ParseAddressError::Host)?),
+        };
+        (Host::V6(ip), port)
+    } else {
+        let (host, port) = match rest.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (rest, None),
+        };
+        (parse_host(host)?, port)
+    };
+    Ok((host, port.map(parse_port).transpose()?))
 }
 
 /// A Linux user name: 1 to 32 lowercase letters, digits, `_` and `-`,

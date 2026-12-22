@@ -64,10 +64,8 @@ pub(crate) fn login(
         other => other?,
     };
     let (signed, token) = session_of(&raw)?;
-    if let Address::Ssh(ssh) = &remote.address
-        && config.remote(name.as_str()).is_none()
-    {
-        config.add(name.clone(), ssh.clone());
+    if config.remote(name.as_str()).is_none() && remote.address != Address::Local {
+        config.add(name.clone(), remote.address.clone());
     }
     config.set_token(name.as_str(), Some(token));
     config::save(&path, &config).map_err(|error| config_failure(&error))?;
@@ -218,12 +216,12 @@ fn login_target(
         return Err(usage("give an address or --remote, not both".to_owned()));
     }
     let named = matches.get_one::<String>("as");
-    let ssh = match text.parse::<Address>() {
-        Ok(Address::Ssh(ssh)) => ssh,
+    let address = match text.parse::<Address>() {
+        Ok(address @ (Address::Ssh(_) | Address::Https(_))) => address,
         Ok(Address::Local) if named.is_none() => return target(config, Some(LOCAL)),
         Ok(Address::Local) => {
             return Err(usage(format!(
-                "--as names an ssh:// remote; `{LOCAL}` keeps its name"
+                "--as names an ssh:// or https:// remote; `{LOCAL}` keeps its name"
             )));
         }
         Err(error) => return Err(usage(error.to_string())),
@@ -232,7 +230,7 @@ fn login_target(
         Some(name) => name
             .parse::<RemoteName>()
             .map_err(|error| usage(format!("--as: {error}")))?,
-        None => ssh.default_name().ok_or_else(|| {
+        None => address.default_name().ok_or_else(|| {
             usage("this address needs a name for the remote: add --as <name>".to_owned())
         })?,
     };
@@ -241,7 +239,6 @@ fn login_target(
             "`{LOCAL}` is this machine's socket; give the remote another name with --as"
         )));
     }
-    let address = Address::Ssh(ssh);
     match config.remote(name.as_str()) {
         // Signing in again: the session it had is ended after the new one.
         Some(remote) if remote.address == address => Ok(Target { name, remote }),

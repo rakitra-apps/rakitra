@@ -512,6 +512,7 @@ fn logs_follow_stops_on_a_quiet_stream_once_the_reader_of_stdout_is_gone() {
     let context = Context {
         socket,
         stdout_check: Duration::from_millis(10),
+        tls: crate::Tls::default(),
         ..script.context.clone()
     };
     let wrote = Arc::new(AtomicBool::new(false));
