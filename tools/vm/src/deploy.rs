@@ -137,6 +137,19 @@ const SETUP: &[&[&str]] = &[
         "rakitrad",
         "/run/rakitra/proxy",
     ],
+    // What the installer makes for `panel.sock` (ADR 0022): only the proxy's
+    // group may reach it.
+    &[
+        "install",
+        "-d",
+        "-m",
+        "2750",
+        "-o",
+        "rakitrad",
+        "-g",
+        "rakitra-proxy",
+        "/run/rakitra/panel",
+    ],
     &[
         "install",
         "-d",
