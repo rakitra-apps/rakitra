@@ -1360,3 +1360,83 @@ async fn a_lent_stream_flushes_on_shutdown_and_stays_open() {
 }
 
 mod stream;
+
+/// A connector whose connections are pipes to fake servers, one per
+/// request, or a refusal.
+struct Pipes {
+    answers: Mutex<Vec<Vec<u8>>>,
+    heads: Arc<Mutex<Vec<JoinHandle<String>>>>,
+}
+
+impl Connector for Pipes {
+    fn host(&self) -> String {
+        "panel.example.com".to_owned()
+    }
+
+    fn connect(&self) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send + '_>> {
+        Box::pin(async move {
+            let Some(answer) = self.answers.lock().unwrap().pop() else {
+                return Err(io::Error::other("no more connections"));
+            };
+            let (near, mut far) = tokio::io::duplex(64 * 1024);
+            let server = tokio::spawn(async move {
+                let head = read_head(&mut far).await;
+                far.write_all(&answer).await.unwrap();
+                far.flush().await.unwrap();
+                let mut rest = Vec::new();
+                let _ = far.read_to_end(&mut rest).await;
+                head
+            });
+            self.heads.lock().unwrap().push(server);
+            let near: Box<dyn Io> = Box::new(near);
+            Ok(near)
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_dialing_client_gets_a_new_connection_for_every_request() {
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let version = answer("200 OK", VERSION_BODY.as_bytes());
+    let mut client = Client::dialing(Pipes {
+        answers: Mutex::new(vec![version.clone(), version]),
+        heads: Arc::clone(&heads),
+    });
+    client.set_token(SessionToken::new(SecretString::from(TOKEN)).unwrap());
+
+    let first: VersionInfo = soon(client.get("/v1/version")).await.unwrap();
+    let second: VersionInfo = soon(client.get("/v1/version")).await.unwrap();
+    let refused = soon(client.get::<VersionInfo>("/v1/version")).await;
+
+    assert_eq!(first.api, 1);
+    assert_eq!(second.api, 1);
+    assert!(matches!(refused, Err(Error::Connect(_))), "{refused:?}");
+    let sent: Vec<_> = heads.lock().unwrap().drain(..).collect();
+    assert_eq!(sent.len(), 2);
+    for head in sent {
+        let head = finished(head).await;
+        assert!(head.starts_with("GET /v1/version HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains(&format!("Bearer {TOKEN}")), "{head}");
+        assert!(head.to_lowercase().contains("host: panel.example.com\r\n"), "{head}");
+    }
+}
+
+#[tokio::test]
+async fn a_connector_that_never_answers_times_out() {
+    struct Never;
+    impl Connector for Never {
+        fn host(&self) -> String {
+            "never".to_owned()
+        }
+
+        fn connect(&self) -> Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send + '_>> {
+            Box::pin(std::future::pending())
+        }
+    }
+    tokio::time::pause();
+    let mut client = Client::dialing(Never);
+
+    let result = client.get::<VersionInfo>("/v1/version").await;
+
+    assert!(matches!(result, Err(Error::Timeout)), "{result:?}");
+}
