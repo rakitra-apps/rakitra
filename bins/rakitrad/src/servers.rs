@@ -20,7 +20,7 @@ const JOINER: &str = "agent";
 
 /// A worker that was added, and the token it joins with.
 #[derive(Debug)]
-pub struct Invite {
+pub(crate) struct Invite {
     /// The worker, not joined yet.
     pub server: Server,
     /// The token, to show once.
@@ -31,7 +31,7 @@ pub struct Invite {
 
 /// What a join gives the worker.
 #[derive(Debug)]
-pub struct Joined {
+pub(crate) struct Joined {
     /// Its client certificate, PEM.
     pub certificate_pem: String,
     /// The CA's certificate, PEM.
@@ -41,7 +41,7 @@ pub struct Joined {
 /// Why a join did not go through.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum JoinError {
+pub(crate) enum JoinError {
     /// The token is unknown, spent or expired.
     Refused,
     /// The certificate request is not one the CA signs.
@@ -89,7 +89,7 @@ async fn ensure_ca(
 ///
 /// [`WorkloadError::NameInvalid`], [`WorkloadError::NameTaken`],
 /// [`WorkloadError::SudoEnded`] and [`WorkloadError::Internal`].
-pub async fn add_worker(
+pub(crate) async fn add_worker(
     database: &Database,
     keyring: &Keyring,
     permit: Authorized<'_, ops::ManageServers>,
@@ -129,7 +129,7 @@ pub async fn add_worker(
 /// [`WorkloadError::NotFound`], [`WorkloadError::InUse`] while apps run on
 /// it and for the main server,
 /// [`WorkloadError::SudoEnded`] and [`WorkloadError::Internal`].
-pub async fn remove_server(
+pub(crate) async fn remove_server(
     database: &Database,
     permit: Authorized<'_, ops::ManageServers>,
     id: ServerId,
@@ -149,7 +149,7 @@ pub async fn remove_server(
 /// [`JoinError::Refused`] for a token that is not valid,
 /// [`JoinError::BadRequest`] for a request the CA does not sign (the token
 /// is not spent), and [`JoinError::Internal`].
-pub async fn join(
+pub(crate) async fn join(
     database: &Database,
     keyring: &Keyring,
     token: &str,

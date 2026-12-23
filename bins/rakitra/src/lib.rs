@@ -33,6 +33,7 @@ mod pack;
 mod panel;
 pub mod prompt;
 pub mod remote;
+mod server;
 mod session;
 mod setup;
 mod table;
@@ -287,6 +288,7 @@ where
         Some(("login", sub)) => session::login(context, &options, sub, &mut io),
         Some(("logout", _)) => session::logout(context, &options),
         Some(("remote", sub)) => session::remote(context, &options, sub),
+        Some(("server", sub)) => server::server(context, &options, sub, &mut io),
         Some(("project", sub)) => workloads::project(context, &options, sub, &mut io),
         Some(("environment", sub)) => workloads::environment(context, &options, sub, &mut io),
         Some(("app", sub)) => workloads::app(context, &options, sub, &mut io),
@@ -402,6 +404,7 @@ fn command() -> Command {
         .subcommand(logs::command())
         .subcommand(domains::command())
         .subcommand(panel::command())
+        .subcommand(server::command())
         .subcommand(setup::command())
         .subcommand(users::command())
         .subcommand(account::session_command())
