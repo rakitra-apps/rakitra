@@ -393,4 +393,90 @@ mod tests {
         let worker = named(&listed, "edge-1");
         assert!(worker["token_expires_at_unix_ms"].is_i64());
     }
+
+    /// The most database calls any of the walks below makes.
+    const WALK_LIMIT: u64 = 60;
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_leaves_a_worker_without_a_token() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..WALK_LIMIT {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            let auth = [bearer(&signed)];
+            f.app.database.fail_call(n);
+
+            let added = add(&f, &auth, "edge-1").await;
+
+            let made = added.status == 201;
+            if !made {
+                // A refused call is not a half-made worker.
+                let workers = f.app.database.workers().await.unwrap();
+                assert!(workers.is_empty(), "{n}: {added:?} {workers:?}");
+            }
+            if f.app.database.calls_made() <= n {
+                assert!(made, "{n}: {added:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_spends_a_token_for_nothing() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..WALK_LIMIT {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            let auth = [bearer(&signed)];
+            let token = token_of(&add(&f, &auth, "edge-1").await);
+            f.app.database.fail_call(n);
+
+            let joined = join(&f, &token, &csr("edge-1")).await;
+
+            if f.app.database.calls_made() > n {
+                assert_ne!(joined.status, 200, "{n}: {joined:?}");
+                // The same token still opens the door once the database
+                // is back.
+                let again = join(&f, &token, &csr("edge-1")).await;
+                assert_eq!(again.status, 200, "{n}: {again:?}");
+            } else {
+                assert_eq!(joined.status, 200, "{n}: {joined:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_half_removes_a_worker() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..WALK_LIMIT {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            let auth = [bearer(&signed)];
+            let added = add(&f, &auth, "edge-1").await;
+            let id = added.json()["server"]["id"].as_str().unwrap().to_owned();
+            let path = SERVER_PATH.replace("{id}", &id);
+            f.app.database.fail_call(n);
+
+            let removed = f.send("DELETE", &path, &auth, None).await;
+
+            if f.app.database.calls_made() > n {
+                assert_ne!(removed.status, 204, "{n}: {removed:?}");
+                let again = f.send("DELETE", &path, &auth, None).await;
+                assert_eq!(again.status, 204, "{n}: {again:?}");
+            } else {
+                assert_eq!(removed.status, 204, "{n}: {removed:?}");
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked);
+    }
 }
