@@ -298,6 +298,9 @@ async fn outcome(server: &Server, (method, path): &Operation, caller: Caller) ->
             let body: ErrorBody = serde_json::from_str(&answer.body).unwrap();
             body.error.code.as_str().to_owned()
         }
+        // The helper is not running in this fixture: the host routes that
+        // ask it answer that the service is unavailable.
+        503 => "unavailable".to_owned(),
         405 | 500.. => answer.status.to_string(),
         _ => "ok".to_owned(),
     }
@@ -358,6 +361,7 @@ fn the_table_has_one_row_per_operation_and_only_known_cells() {
         "csrf_failed",
         "reauth_required",
         "forbidden",
+        "unavailable",
     ];
     let rows = rows().len();
 

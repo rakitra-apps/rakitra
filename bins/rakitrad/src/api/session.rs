@@ -306,7 +306,7 @@ pub(super) mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, AuthError, SUDO_WINDOW_MS};
     use crate::throttle::RetryAfter;
 
-    pub(crate) const NOW: i64 = 1_796_947_200_000;
+    pub(crate) const NOW: i64 = 4_102_444_800_000;
     pub(crate) const MINUTE_MS: i64 = 60_000;
 
     pub(crate) struct Fixture {

@@ -719,8 +719,8 @@ mod tests {
             json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
-                "ipc": 12,
-                "schema": 20,
+                "ipc": 13,
+                "schema": 23,
             })
         );
         assert_hardened(&answer);
@@ -752,7 +752,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 63);
+        assert_eq!(seen, 72);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

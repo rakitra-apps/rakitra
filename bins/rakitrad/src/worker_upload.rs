@@ -283,6 +283,9 @@ mod tests {
     use crate::deploy::tests::upload::app_go;
 
     fn layout_in(root: &Path) -> Layout {
+        // The helper makes an app's directory when the app is created, so
+        // an upload always finds it.
+        std::fs::create_dir_all(root.join("apps").join("web")).unwrap();
         Layout {
             apps: root.join("apps"),
             units: root.join("units"),

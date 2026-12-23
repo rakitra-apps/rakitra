@@ -276,8 +276,9 @@ mod tests {
             .await,
         ];
 
-        for (status, body) in seen {
-            assert_eq!(status, 400, "{body}");
+        // The third has no body and no content type: not JSON at all.
+        for ((status, body), expected) in seen.into_iter().zip([400, 400, 415, 400]) {
+            assert_eq!(status, expected, "{body}");
         }
     }
 

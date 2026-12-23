@@ -15,7 +15,6 @@ pub(crate) mod linode;
 pub(crate) mod route53;
 pub(crate) mod vultr;
 
-use serde::Deserialize;
 use serde_json::Value;
 use zeroize::Zeroizing;
 

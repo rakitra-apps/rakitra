@@ -224,7 +224,8 @@ mod tests {
 
         let answer = add(&f, &auth, &extra).await;
 
-        assert_eq!(answer.status, 422, "{answer:?}");
+        // Not the documented body at all, as for every other endpoint.
+        assert_eq!(answer.status, 400, "{answer:?}");
     }
 
     #[tokio::test]

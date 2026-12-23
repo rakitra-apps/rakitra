@@ -522,6 +522,17 @@ mod tests {
             }
         }
         .await;
+        // The welcome goes out before the worker is registered in the
+        // fleet: let the serving task get there, so a call made at once
+        // does not find the worker away.
+        if opened.is_ok() {
+            for _ in 0..1000 {
+                if !f.endpoint.fleet.connected().is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
         (opened, halt, served)
     }
 

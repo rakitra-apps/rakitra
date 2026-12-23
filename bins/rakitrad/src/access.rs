@@ -654,8 +654,8 @@ mod tests {
                 Operation::ResetSecondFactor,
                 Operation::RevokeSessions,
                 Operation::SetPanelMode,
-                Operation::SetPanelDomain,
                 Operation::CreateFirstOwner,
+                Operation::SetPanelDomain,
                 Operation::HardenHost,
             ]
         );

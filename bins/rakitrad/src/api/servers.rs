@@ -309,6 +309,12 @@ mod tests {
     #[tokio::test]
     async fn the_main_server_cannot_be_removed() {
         let f = fixture().await;
+        // The fixture starts without a server, as before the first start.
+        assert!(
+            crate::workloads::register_main(&f.app.database)
+                .await
+                .unwrap()
+        );
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
         let listed = f.send("GET", SERVERS_PATH, &auth, None).await;
