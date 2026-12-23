@@ -240,7 +240,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **8.1** 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
   ([ADR 0039](../adr/0039-rakitra-run.md)), dipecah:
   - [x] **8.1a** 📝 Kerangka `rakitra-run`: berkas spec (`UnitSpec`) dibaca aman, rencana penguncian murni, `--check`. Peluncuran ditolak sampai 8.1d.
-  - [ ] **8.1b** 🔒 Cgroup v2, pindah user, `no_new_privs`, buang capability, env file.
+  - [x] **8.1b** 🔒 Cgroup v2 (batas ditulis ke direktori uji), akun `rk-<app>` dari `/etc/passwd`, env file, `no_new_privs`, buang bounding set dan capability, lalu diperiksa ulang.
   - [ ] **8.1c** 🔒 Mount namespace dan Landlock.
   - [ ] **8.1d** 🔒 Seccomp, target fuzz, anggaran RAM.
 - [ ] **8.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
