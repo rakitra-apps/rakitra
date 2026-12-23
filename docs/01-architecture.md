@@ -84,7 +84,7 @@ Satu server menjadi **main** (punya SQLite, Web UI, API). Server lain menjadi **
        └─────────────┘    └─────────────┘
 ```
 
-- **Join**: di main, `rakitra server add worker-a` menghasilkan token sekali pakai (berlaku singkat). Di worker: `curl -fsSL https://get.rakitra.app | sh -s -- join https://panel.example.com --token <token>`.
+- **Join**: di main, `rakitra server add worker-a` menghasilkan token sekali pakai (berlaku singkat). Di worker, sebagai user agent: `rakitra join https://panel.example.com --name worker-a` (token ditempel di prompt atau lewat stdin; lihat [ADR 0036](adr/0036-worker-join-client.md)).
   Worker membuat keypair sendiri, main menandatangani sertifikat client (CA internal Rakitra). Selanjutnya koneksi memakai **mTLS** ([ADR 0027](adr/0027-agent-channel.md)): proxy di main meneruskan koneksi ber-ALPN `rakitra-agent/1` apa adanya ke `rakitrad`, yang memeriksa sertifikat worker terhadap CA internal dan database.
 - **Arah koneksi**: worker yang menghubungi main (outbound, lewat 443, WebSocket/HTTP2 persisten). Worker tidak perlu membuka port tambahan; port 80/443-nya tetap hanya untuk aplikasi.
 - **Desired state**: main mengirim spesifikasi (app, domain, env terenkripsi untuk worker tsb). Agent menyimpan salinan terakhir ke disk, jadi app & proxy di worker tetap jalan saat main mati atau koneksi putus. Agent mengirim balik status, metrik, dan log.

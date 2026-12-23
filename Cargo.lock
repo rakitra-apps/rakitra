@@ -1119,6 +1119,8 @@ dependencies = [
  "rakitra-build",
  "rakitra-client",
  "rakitra-core",
+ "rakitra-crypto",
+ "rakitra-pki",
  "rakitra-testkit",
  "rcgen",
  "rustix",
@@ -1130,6 +1132,7 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]

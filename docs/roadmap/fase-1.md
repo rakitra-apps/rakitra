@@ -230,7 +230,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - [x] **7.5c-3** 🔒 📝 Unggahan sumber dialirkan per potongan ke worker.
     - [x] **7.5c-4** 🔒 📝 Route dan sertifikat proxy di worker, satu proxy per server ([ADR 0034](../adr/0034-worker-proxy.md)): tabel dan sertifikat dibatasi per server, relay `proxy`/`proxied` di kanal (protokol 6), pengirim per worker, tantangan ACME ke semua worker.
   - [x] **7.5d** 🔒 📝 Status dan log app di worker dibaca lewat kanal ([ADR 0035](../adr/0035-worker-status-logs.md), protokol 7). Metrik menunggu fitur metrik di main.
-  - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat.
+  - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat, dipecah:
+    - [x] **7.5e-1** 🔒 📝 Klien join di worker: `rakitra join` ([ADR 0036](../adr/0036-worker-join-client.md)).
+    - [ ] **7.5e-2** Unit systemd agent, user dan direktori, subperintah `join` di installer.
+    - [ ] **7.5e-3** 🔒 📝 Pembaruan sertifikat worker.
 
 ## M8 · Alpine/OpenRC + `rakitra-run`
 

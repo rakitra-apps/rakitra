@@ -110,7 +110,7 @@ libc = { version = "0.2", default-features = false }
 # (approved by the owner 2026-12-17): `logs -f` polls stdout to see that its
 # reader went away. `fs` (owner approved, 2026-12-21): the proxy opens
 # static files with openat2, which only rustix offers without unsafe (ADR 0020).
-rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "std", "termios"] }
+rustix = { version = "1.1.6", default-features = false, features = ["event", "fs", "process", "std", "termios"] }
 
 # Archives (ADR 0012, approved by the owner 2026-12-13): toolchains and, from
 # step 3.5, uploaded artifacts. gzip in pure Rust (miniz_oxide); tar without
