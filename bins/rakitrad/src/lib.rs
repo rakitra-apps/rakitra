@@ -614,6 +614,7 @@ async fn serve(
         .await
         .context("registering the main server")?;
     let routes = proxy_routes::RoutesChanged::default();
+    let fleet = fleet::Fleet::new();
     let deployer = Arc::new(
         deploy::Deployer::new(
             database.clone(),
@@ -621,7 +622,8 @@ async fn serve(
             deploy::Driver::Native(NativeDriver::default()),
             config.layout.clone(),
         )?
-        .with_routes(config.proxy.as_ref().map(|_| routes.clone())),
+        .with_routes(config.proxy.as_ref().map(|_| routes.clone()))
+        .with_fleet(Some(Arc::clone(&fleet))),
     );
     // Before the API opens: no upload of this run is under way yet.
     deployer
@@ -692,7 +694,6 @@ async fn serve(
         })
     });
     let (link_halt, link_stopped) = tokio::sync::watch::channel(false);
-    let fleet = fleet::Fleet::new();
     let linking = agent.map(|(bound, proxy_uid)| {
         let endpoint = Arc::new(agent_endpoint::Endpoint::new(
             database.clone(),

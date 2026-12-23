@@ -230,7 +230,11 @@ async fn a_token_no_key_here_opens_fails_the_build_before_the_helper() {
     // What the log says: how to mend it, never the token.
     let (failure, detail) = f
         .deployer
-        .fetch_source(&f.app, deployment.id)
+        .fetch_source(
+            &f.deployer.seat_named(&f.app.name).await,
+            &f.app,
+            deployment.id,
+        )
         .await
         .unwrap_err();
     assert_eq!(failure, DeploymentFailure::BuildFailed);

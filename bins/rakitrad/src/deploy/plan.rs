@@ -125,10 +125,6 @@ fn wire_start(start: &StartCommand) -> WireStart {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "main reads a worker's plan from step 7.5c-2")
-)]
 fn parsed_start(start: &WireStart) -> Result<StartCommand, String> {
     let path: ReleasePath = start
         .program
@@ -150,10 +146,6 @@ fn parsed_start(start: &WireStart) -> Result<StartCommand, String> {
     })
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "main reads a worker's plan from step 7.5c-2")
-)]
 fn parsed_health(health: Option<&str>) -> Result<Option<HealthPath>, String> {
     health
         .map(|h| {
@@ -187,10 +179,6 @@ impl Planned {
     }
 
     /// The plan a worker sent, parsed again: main trusts no text.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "main reads a worker's plan from step 7.5c-2")
-    )]
     pub(crate) fn from_wire(plan: &WirePlan) -> Result<Self, String> {
         Ok(match plan {
             WirePlan::Site { dir } => Self::Site {

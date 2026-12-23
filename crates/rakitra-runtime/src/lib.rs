@@ -44,6 +44,10 @@ pub enum RuntimeError {
     /// Reading an instance's status failed.
     #[error("reading the instance's status failed")]
     Status(#[source] StatusError),
+    /// A worker's `rakitra-helper` could not be asked: the worker is away,
+    /// busy, or did not answer, or the request is one it does not take.
+    #[error("the worker could not be asked: {0}")]
+    Remote(String),
 }
 
 /// What one read of an app's log found.

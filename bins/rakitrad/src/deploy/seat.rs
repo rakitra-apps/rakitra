@@ -1,0 +1,608 @@
+//! Where an app's deployment works: at home, or on a worker (step 7.5c-2,
+//! ADR 0032).
+//!
+//! The engine runs on main. For an app on main every operation is the one
+//! it always was, on main's layout and through main's driver. For an app
+//! on a worker the same operations go over the agent channel: helper
+//! requests through [`Fleet::ask`] and disk work through [`Fleet::work`],
+//! so the worker's own helper and disk do them.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use rakitra_core::{
+    AppName, AppPort, DeploymentId, EnvVarName, HealthPath, LogCursor, LogLines, ReleaseId,
+    ReleasePath, ServerId, ServerName,
+};
+use rakitra_crypto::{WorkerPublicKey, secret_context};
+use rakitra_db::DeploymentFailure;
+use rakitra_ipc::helper::{
+    BUILD_ANSWER_TIMEOUT, BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction,
+    UnitSpec,
+};
+use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar};
+use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError};
+use secrecy::SecretString;
+
+use super::plan::{Planned, plan_source};
+use super::{Deployer, Failure, Layout, build_failed, env_file, on_disk};
+use crate::fleet::Fleet;
+
+/// How long a worker has for a helper request that is not a build or a
+/// fetch.
+const QUICK: Duration = Duration::from_secs(30);
+
+/// How long a worker has for a build or a fetch: what its helper takes,
+/// and a little more for the channel.
+const LONG: Duration = Duration::from_secs(BUILD_ANSWER_TIMEOUT.as_secs() + 15);
+
+/// How long a copy on a worker's disk may take.
+const COPY: Duration = Duration::from_mins(10);
+
+/// Where an app lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Place {
+    /// On main.
+    Home,
+    /// On a worker.
+    Worker {
+        /// Its id.
+        id: ServerId,
+        /// Its name.
+        name: ServerName,
+    },
+}
+
+/// The engine's hands at one place.
+pub(super) struct Seat<'a> {
+    engine: &'a Deployer,
+    place: Place,
+    fleet: Option<&'a Arc<Fleet>>,
+}
+
+fn remote(error: impl std::fmt::Display) -> RuntimeError {
+    RuntimeError::Remote(error.to_string())
+}
+
+impl<'a> Seat<'a> {
+    pub(super) const fn new(
+        engine: &'a Deployer,
+        place: Place,
+        fleet: Option<&'a Arc<Fleet>>,
+    ) -> Self {
+        Self {
+            engine,
+            place,
+            fleet,
+        }
+    }
+
+    /// The worker, and the fleet that reaches it; `None` at home.
+    fn far(&self) -> Option<Result<(&ServerName, &Fleet), RuntimeError>> {
+        match &self.place {
+            Place::Home => None,
+            Place::Worker { name, .. } => Some(
+                self.fleet
+                    .map(|fleet| (name, &**fleet))
+                    .ok_or_else(|| remote("this installation has no channel to workers")),
+            ),
+        }
+    }
+
+    async fn carry_out(
+        &self,
+        request: HelperRequest,
+        timeout: Duration,
+    ) -> Result<(), RuntimeError> {
+        let Some(far) = self.far() else {
+            unreachable!("only a worker's requests are carried out through the channel");
+        };
+        let (name, fleet) = far?;
+        match fleet.ask(name, request, timeout).await.map_err(remote)? {
+            HelperResponse::Done => Ok(()),
+            HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
+            _ => Err(RuntimeError::UnexpectedAnswer),
+        }
+    }
+
+    async fn work(&self, request: DiskRequest, timeout: Duration) -> anyhow::Result<DiskOutcome> {
+        let Some(far) = self.far() else {
+            unreachable!("only a worker's disk work goes through the channel");
+        };
+        let (name, fleet) = far.map_err(anyhow::Error::new)?;
+        let outcome = fleet
+            .work(name, request, timeout)
+            .await
+            .map_err(anyhow::Error::new)?;
+        match outcome {
+            DiskOutcome::Failed { reason } => Err(anyhow::anyhow!(reason)),
+            DiskOutcome::Busy => Err(anyhow::anyhow!("the worker is busy")),
+            outcome => Ok(outcome),
+        }
+    }
+
+    async fn done(&self, request: DiskRequest, timeout: Duration) -> anyhow::Result<()> {
+        match self.work(request, timeout).await? {
+            DiskOutcome::Done => Ok(()),
+            _ => Err(anyhow::anyhow!("the worker answered with something else")),
+        }
+    }
+
+    pub(super) async fn prepare_app(&self, app: &AppName) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.prepare_app(app).await;
+        }
+        self.carry_out(HelperRequest::CreateAppUser { app: app.clone() }, QUICK)
+            .await
+    }
+
+    pub(super) async fn install_env(&self, app: &AppName) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.install_env(app).await;
+        }
+        self.carry_out(HelperRequest::InstallEnvFile { app: app.clone() }, QUICK)
+            .await
+    }
+
+    pub(super) async fn write_instance(&self, spec: &UnitSpec) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.write_instance(spec).await;
+        }
+        self.carry_out(HelperRequest::WriteUnit { spec: spec.clone() }, QUICK)
+            .await
+    }
+
+    pub(super) async fn start(&self, app: &AppName, port: AppPort) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.start(app, port).await;
+        }
+        let request = HelperRequest::Service {
+            app: app.clone(),
+            port,
+            action: ServiceAction::Start,
+        };
+        self.carry_out(request, QUICK).await
+    }
+
+    pub(super) async fn remove_instance(
+        &self,
+        app: &AppName,
+        port: AppPort,
+    ) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.remove_instance(app, port).await;
+        }
+        let request = HelperRequest::RemoveUnit {
+            app: app.clone(),
+            port,
+        };
+        self.carry_out(request, QUICK).await
+    }
+
+    pub(super) async fn remove_app(&self, app: &AppName) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.remove_app(app).await;
+        }
+        // Data first, as at home: the user must outlive its files.
+        self.carry_out(HelperRequest::RemoveAppData { app: app.clone() }, QUICK)
+            .await?;
+        self.carry_out(HelperRequest::DeleteAppUser { app: app.clone() }, QUICK)
+            .await
+    }
+
+    pub(super) async fn build(&self, spec: &BuildSpec) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.build(spec).await;
+        }
+        self.carry_out(HelperRequest::RunBuild { spec: spec.clone() }, LONG)
+            .await
+    }
+
+    pub(super) async fn fetch_git(&self, spec: &FetchSpec) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.fetch_git(spec).await;
+        }
+        self.carry_out(HelperRequest::FetchGit { spec: spec.clone() }, LONG)
+            .await
+    }
+
+    /// Static sites are published by main's helper only: a worker's are
+    /// not supported yet (ADR 0032).
+    pub(super) async fn publish_site(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        release: ReleaseId,
+        dir: Option<&ReleasePath>,
+    ) -> Result<(), RuntimeError> {
+        if self.place == Place::Home {
+            return self
+                .engine
+                .driver
+                .publish_site(app, deployment, release, dir)
+                .await;
+        }
+        Err(remote("static sites on a worker are not supported yet"))
+    }
+
+    pub(super) async fn status(
+        &self,
+        app: &AppName,
+        port: AppPort,
+    ) -> Result<InstanceStatus, RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.status(app, port).await;
+        }
+        Err(remote("reading a worker's status arrives in step 7.5d"))
+    }
+
+    /// One health check of the instance on `port`, where it runs.
+    pub(super) async fn check(
+        &self,
+        port: AppPort,
+        path: Option<&HealthPath>,
+    ) -> Result<(), String> {
+        if self.place == Place::Home {
+            return self.engine.driver.check(port, path).await;
+        }
+        let request = DiskRequest::Probe {
+            port: port.get(),
+            path: path.map(|p| p.as_str().to_owned()),
+        };
+        self.done(request, QUICK)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    }
+
+    pub(super) async fn logs(
+        &self,
+        app: &AppName,
+        after: Option<LogCursor>,
+        max: LogLines,
+    ) -> Result<AppLog, RuntimeError> {
+        if self.place == Place::Home {
+            return self.engine.driver.logs(app, after, max).await;
+        }
+        Err(remote("reading a worker's log arrives in step 7.5d"))
+    }
+
+    /// Detects the project in a deployment's source, where the source is.
+    pub(super) async fn plan(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> Result<Planned, Failure> {
+        if self.place == Place::Home {
+            return plan_source(
+                &self.engine.layout,
+                self.engine.toolchains.as_ref(),
+                app,
+                deployment,
+            )
+            .await;
+        }
+        let request = DiskRequest::Plan {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+        };
+        match self.work(request, COPY).await {
+            Ok(DiskOutcome::Planned { plan }) => {
+                Planned::from_wire(&plan).map_err(|e| build_failed("reading the worker's plan", &e))
+            }
+            Ok(_) => Err(build_failed(
+                "planning the build",
+                &"the worker answered with something else",
+            )),
+            Err(error) => Err((
+                DeploymentFailure::BuildFailed,
+                format!("planning the build: {error:#}"),
+            )),
+        }
+    }
+
+    pub(super) async fn point_current(
+        &self,
+        app: &AppName,
+        release: ReleaseId,
+    ) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |l| {
+                l.point_current(&name, release)
+            })
+            .await;
+        }
+        let request = DiskRequest::PointCurrent {
+            app: app.to_string(),
+            release: release.to_string(),
+        };
+        self.done(request, QUICK).await
+    }
+
+    pub(super) async fn remove_current(&self, app: &AppName) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |l| l.remove_current(&name)).await;
+        }
+        let request = DiskRequest::RemoveCurrent {
+            app: app.to_string(),
+        };
+        self.done(request, QUICK).await
+    }
+
+    /// Removes release directories, logging each one that fails.
+    pub(super) async fn remove_releases(
+        &self,
+        app: &AppName,
+        releases: Vec<ReleaseId>,
+    ) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |layout| {
+                for release in releases {
+                    tracing::info!(app = %name, %release, "removing a release directory");
+                    super::log_failure(
+                        &format!("removing release {release}"),
+                        layout.remove_release(&name, release),
+                    );
+                }
+                Ok(())
+            })
+            .await;
+        }
+        for release in releases {
+            tracing::info!(%app, %release, "removing a release directory");
+            let request = DiskRequest::RemoveRelease {
+                app: app.to_string(),
+                release: release.to_string(),
+            };
+            super::log_failure(
+                &format!("removing release {release}"),
+                self.done(request, QUICK).await,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) async fn remove_source(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |l| {
+                l.remove_source(&name, deployment)
+            })
+            .await;
+        }
+        let request = DiskRequest::RemoveSource {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+        };
+        self.done(request, QUICK).await
+    }
+
+    pub(super) async fn units(&self) -> anyhow::Result<Vec<(AppName, AppPort)>> {
+        if self.place == Place::Home {
+            return on_disk(&self.engine.layout, Layout::units).await;
+        }
+        let DiskOutcome::Units { units } = self.work(DiskRequest::Units, QUICK).await? else {
+            anyhow::bail!("the worker answered with something else");
+        };
+        units
+            .into_iter()
+            .map(|(app, port)| {
+                let app = app
+                    .parse()
+                    .map_err(|_| anyhow::anyhow!("a unit's app is not valid"))?;
+                let port = AppPort::try_from(port)
+                    .map_err(|_| anyhow::anyhow!("a unit's port is not valid"))?;
+                Ok((app, port))
+            })
+            .collect()
+    }
+
+    pub(super) async fn copy_fetch(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        bounds: &rakitra_build::CopyLimits,
+    ) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let (name, bounds) = (app.clone(), *bounds);
+            return on_disk(&self.engine.layout, move |l| {
+                l.copy_fetch(&name, deployment, &bounds)
+            })
+            .await;
+        }
+        let request = DiskRequest::CopyFetch {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+            bounds: bounds_of(bounds),
+        };
+        self.done(request, COPY).await
+    }
+
+    pub(super) async fn copy_build(
+        &self,
+        app: &AppName,
+        release: ReleaseId,
+        bounds: &rakitra_build::CopyLimits,
+    ) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let (name, bounds) = (app.clone(), *bounds);
+            return on_disk(&self.engine.layout, move |l| {
+                l.copy_build(&name, release, &bounds)
+            })
+            .await;
+        }
+        let request = DiskRequest::CopyBuild {
+            app: app.to_string(),
+            release: release.to_string(),
+            bounds: bounds_of(bounds),
+        };
+        self.done(request, COPY).await
+    }
+
+    pub(super) async fn copy_source(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        release: ReleaseId,
+        bounds: &rakitra_build::CopyLimits,
+    ) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let (name, bounds) = (app.clone(), *bounds);
+            return on_disk(&self.engine.layout, move |l| {
+                l.copy_source(&name, deployment, release, &bounds)
+            })
+            .await;
+        }
+        let request = DiskRequest::CopySource {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+            release: release.to_string(),
+            bounds: bounds_of(bounds),
+        };
+        self.done(request, COPY).await
+    }
+
+    /// Removes an app's directories and its staged env file.
+    pub(super) async fn remove_app_dirs(&self, app: &AppName) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |layout| {
+                layout.remove_app(&name)?;
+                layout.remove_env(&name)
+            })
+            .await;
+        }
+        let one = DiskRequest::RemoveApp {
+            app: app.to_string(),
+        };
+        let two = DiskRequest::RemoveEnv {
+            app: app.to_string(),
+        };
+        self.done(one, QUICK).await?;
+        self.done(two, QUICK).await
+    }
+
+    pub(super) async fn remove_env(&self, app: &AppName) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |l| l.remove_env(&name)).await;
+        }
+        let request = DiskRequest::RemoveEnv {
+            app: app.to_string(),
+        };
+        self.done(request, QUICK).await
+    }
+
+    /// Stages the app's env file for the helper to install: written
+    /// plainly at home; sealed to the worker's key, which alone opens it,
+    /// on a worker (ADR 0029).
+    pub(super) async fn stage_env(
+        &self,
+        app: &AppName,
+        vars: Vec<(EnvVarName, SecretString)>,
+    ) -> anyhow::Result<()> {
+        let Place::Worker { id, name } = &self.place else {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |layout| {
+                let contents = env_file::render(&vars)?;
+                layout.stage_env(&name, &contents)
+            })
+            .await;
+        };
+        let bytes = self
+            .engine
+            .database
+            .worker_box_key(*id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the worker has no key to seal secrets to"))?;
+        let key = WorkerPublicKey::from_bytes(&bytes)?;
+        let sealed = vars
+            .iter()
+            .map(|(var, value)| {
+                let context = secret_context(name.as_str(), app.as_str(), var.as_str());
+                Ok(SealedVar {
+                    name: var.to_string(),
+                    sealed: key.seal(value, &context)?,
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        let request = DiskRequest::StageEnv {
+            server: name.to_string(),
+            app: app.to_string(),
+            vars: sealed,
+        };
+        self.done(request, QUICK).await
+    }
+}
+
+fn bounds_of(limits: &rakitra_build::CopyLimits) -> CopyBounds {
+    CopyBounds {
+        max_bytes: limits.max_bytes,
+        max_entries: limits.max_entries,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::deploy::tests::fake_engine;
+    use rakitra_db::Database;
+
+    fn engine() -> (Deployer, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        (fake_engine(database, dir.path()), dir)
+    }
+
+    fn worker() -> Place {
+        Place::Worker {
+            id: ServerId::generate(),
+            name: "edge-1".parse().unwrap(),
+        }
+    }
+
+    #[test]
+    fn bounds_carry_both_limits_unchanged() {
+        let bounds = bounds_of(&rakitra_build::CopyLimits {
+            max_bytes: 7,
+            max_entries: 3,
+        });
+        assert_eq!((bounds.max_bytes, bounds.max_entries), (7, 3));
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_a_fleet_refuses_instead_of_acting_at_home() {
+        let (engine, _dir) = engine();
+        let seat = Seat::new(&engine, worker(), None);
+        let app: AppName = "web".parse().unwrap();
+        let error = seat.prepare_app(&app).await.unwrap_err();
+        assert!(matches!(error, RuntimeError::Remote(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_a_fleet_fails_disk_work_with_a_reason() {
+        let (engine, _dir) = engine();
+        let seat = Seat::new(&engine, worker(), None);
+        let app: AppName = "web".parse().unwrap();
+        let reason = seat.remove_app_dirs(&app).await;
+        assert!(reason.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_worker_log_waits_for_step_7_5d() {
+        let (engine, _dir) = engine();
+        let seat = Seat::new(&engine, worker(), None);
+        let app: AppName = "web".parse().unwrap();
+        let error = seat
+            .logs(&app, None, rakitra_core::LogLines::DEFAULT)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RuntimeError::Remote(_)));
+    }
+}
