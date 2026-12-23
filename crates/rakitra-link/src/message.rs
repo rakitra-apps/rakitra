@@ -15,7 +15,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -68,6 +68,21 @@ pub enum Message {
         /// What to ask the helper.
         request: HelperRequest,
     },
+    /// Main asks the worker to do something on its disk (ADR 0031). The
+    /// worker answers with a [`Message::Worked`] of the same `id`.
+    Work {
+        /// Chosen by main, unique on this channel while the call is open.
+        id: u64,
+        /// What to do.
+        request: DiskRequest,
+    },
+    /// The worker's answer to a [`Message::Work`].
+    Worked {
+        /// The `id` of the call.
+        id: u64,
+        /// What came of it.
+        outcome: DiskOutcome,
+    },
     /// The worker's answer to a [`Message::Call`].
     Reply {
         /// The `id` of the call.
@@ -75,6 +90,167 @@ pub enum Message {
         /// What came of it.
         outcome: Outcome,
     },
+}
+
+/// How much a copy on the worker may write; the worker never copies more
+/// than its own ceiling, whatever main asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyBounds {
+    /// The most bytes of file content.
+    pub max_bytes: u64,
+    /// The most entries of every kind.
+    pub max_entries: u64,
+}
+
+/// One env var of an app, sealed to the worker's key (ADR 0029).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedVar {
+    /// The variable's name.
+    pub name: String,
+    /// `WorkerPublicKey::seal`'s bytes: only the worker opens them.
+    pub sealed: Vec<u8>,
+}
+
+/// What main asks the worker to do on its own disk (ADR 0031). Names are
+/// the text forms of the validated types; the worker parses them again and
+/// refuses what does not parse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "op", rename_all = "snake_case")]
+pub enum DiskRequest {
+    /// Points `<app>/current` at a release.
+    PointCurrent {
+        /// The app.
+        app: String,
+        /// The release.
+        release: String,
+    },
+    /// Removes `<app>/current`.
+    RemoveCurrent {
+        /// The app.
+        app: String,
+    },
+    /// Removes a release directory.
+    RemoveRelease {
+        /// The app.
+        app: String,
+        /// The release.
+        release: String,
+    },
+    /// Whether a deployment's source is there.
+    HasSource {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+    },
+    /// Removes a deployment's source.
+    RemoveSource {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+    },
+    /// The deployments an app has a source for.
+    Sources {
+        /// The app.
+        app: String,
+    },
+    /// The deployments an app has an unfinished upload for.
+    PartialSources {
+        /// The app.
+        app: String,
+    },
+    /// The releases an app has.
+    Releases {
+        /// The app.
+        app: String,
+    },
+    /// The apps that have a directory.
+    Apps,
+    /// The instances that have a unit.
+    Units,
+    /// Copies the repository the helper fetched into a deployment's source.
+    CopyFetch {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+        /// How much the copy may write.
+        bounds: CopyBounds,
+    },
+    /// Copies the last build into a release.
+    CopyBuild {
+        /// The app.
+        app: String,
+        /// The release.
+        release: String,
+        /// How much the copy may write.
+        bounds: CopyBounds,
+    },
+    /// Copies a source that needs no build into a release.
+    CopySource {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+        /// The release.
+        release: String,
+        /// How much the copy may write.
+        bounds: CopyBounds,
+    },
+    /// Removes an app's whole directory.
+    RemoveApp {
+        /// The app.
+        app: String,
+    },
+    /// Removes an app's staged env file.
+    RemoveEnv {
+        /// The app.
+        app: String,
+    },
+    /// Removes every staged env file.
+    ClearEnvStaging,
+    /// Opens the sealed vars and stages them as the app's env file.
+    StageEnv {
+        /// The worker's name, which the vars were sealed under.
+        server: String,
+        /// The app.
+        app: String,
+        /// The sealed vars.
+        vars: Vec<SealedVar>,
+    },
+}
+
+/// What came of a [`DiskRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
+pub enum DiskOutcome {
+    /// Done, with nothing to tell.
+    Done,
+    /// Yes or no.
+    Present {
+        /// Whether it is.
+        present: bool,
+    },
+    /// Names: deployments, releases or apps.
+    Names {
+        /// The names.
+        names: Vec<String>,
+    },
+    /// Instances, as the app and its port.
+    Units {
+        /// The app of each instance and its port.
+        units: Vec<(String, u16)>,
+    },
+    /// It failed; `reason` says in a line, never with a secret in it.
+    Failed {
+        /// Why, in a line.
+        reason: String,
+    },
+    /// The worker is already doing as much as it takes on at once.
+    Busy,
 }
 
 /// What came of a [`Message::Call`].
@@ -262,6 +438,74 @@ mod tests {
             send(&mut a, &reply).await.unwrap();
             assert_eq!(receive(&mut b).await.unwrap(), reply);
         }
+    }
+
+    #[tokio::test]
+    async fn a_disk_request_and_its_outcome_travel_and_come_out_the_same() {
+        let (mut a, mut b) = duplex(8192);
+        let bounds = CopyBounds {
+            max_bytes: 10,
+            max_entries: 2,
+        };
+        let requests = [
+            DiskRequest::Apps,
+            DiskRequest::PointCurrent {
+                app: "shop".to_owned(),
+                release: "3".to_owned(),
+            },
+            DiskRequest::CopyBuild {
+                app: "shop".to_owned(),
+                release: "3".to_owned(),
+                bounds,
+            },
+            DiskRequest::StageEnv {
+                server: "w1".to_owned(),
+                app: "shop".to_owned(),
+                vars: vec![SealedVar {
+                    name: "KEY".to_owned(),
+                    sealed: vec![1, 2, 3],
+                }],
+            },
+        ];
+        let outcomes = [
+            DiskOutcome::Done,
+            DiskOutcome::Present { present: true },
+            DiskOutcome::Names {
+                names: vec!["a".to_owned()],
+            },
+            DiskOutcome::Units {
+                units: vec![("shop".to_owned(), 3000)],
+            },
+            DiskOutcome::Failed {
+                reason: "no".to_owned(),
+            },
+            DiskOutcome::Busy,
+        ];
+
+        for request in requests {
+            let work = Message::Work { id: 4, request };
+            send(&mut a, &work).await.unwrap();
+            assert_eq!(receive(&mut b).await.unwrap(), work);
+        }
+        for outcome in outcomes {
+            let worked = Message::Worked { id: 4, outcome };
+            send(&mut a, &worked).await.unwrap();
+            assert_eq!(receive(&mut b).await.unwrap(), worked);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disk_request_with_an_unknown_operation_is_malformed() {
+        let (mut a, mut b) = duplex(1024);
+        write_frame(
+            &mut a,
+            br#"{"type":"work","id":1,"request":{"op":"format_disk"}}"#,
+            limits(),
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(receive(&mut b).await, Err(LinkError::Malformed)));
     }
 
     #[test]

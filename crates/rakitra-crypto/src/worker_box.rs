@@ -105,6 +105,20 @@ pub fn secret_context(server: &str, app: &str, name: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+fn decode_hex(text: &str) -> Result<[u8; BOX_KEY_LEN], CryptoError> {
+    if text.len() != BOX_KEY_LEN.saturating_mul(2)
+        || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(CryptoError::KeyLength);
+    }
+    let mut bytes = [0_u8; BOX_KEY_LEN];
+    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
+        let digits = std::str::from_utf8(pair).map_err(|_| CryptoError::KeyLength)?;
+        *byte = u8::from_str_radix(digits, 16).map_err(|_| CryptoError::KeyLength)?;
+    }
+    Ok(bytes)
+}
+
 fn aad(context: &[u8]) -> Vec<u8> {
     [&[VERSION][..], context].concat()
 }
@@ -131,16 +145,7 @@ impl WorkerPublicKey {
     /// [`CryptoError::KeyLength`] for anything but 64 lowercase hex digits,
     /// and [`CryptoError::WeakKey`] for all zeros.
     pub fn from_hex(text: &str) -> Result<Self, CryptoError> {
-        if text.len() != BOX_KEY_LEN.saturating_mul(2)
-            || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(CryptoError::KeyLength);
-        }
-        let mut bytes = [0_u8; BOX_KEY_LEN];
-        for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
-            let digits = std::str::from_utf8(pair).map_err(|_| CryptoError::KeyLength)?;
-            *byte = u8::from_str_radix(digits, 16).map_err(|_| CryptoError::KeyLength)?;
-        }
+        let bytes = decode_hex(text)?;
         Self::from_bytes(&bytes)
     }
 
@@ -202,6 +207,18 @@ impl WorkerSecretKey {
     fn from_private(private: &PrivateKey) -> Result<Self, CryptoError> {
         let seed: Curve25519SeedBin<'_> = private.as_be_bytes().map_err(|_| CryptoError::Derive)?;
         Self::from_bytes(seed.as_ref())
+    }
+
+    /// A key from 64 lowercase hex digits, as stored in the worker's
+    /// `box.key` file. The decoded bytes are wiped when dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::KeyLength`] for anything but 64 lowercase hex digits,
+    /// and [`CryptoError::WeakKey`] for all zeros.
+    pub fn from_hex(text: &str) -> Result<Self, CryptoError> {
+        let bytes = Zeroizing::new(decode_hex(text)?);
+        Self::from_bytes(bytes.as_slice())
     }
 
     /// A key from its 32 bytes, as [`WorkerSecretKey::to_bytes`] gave them.
@@ -481,5 +498,25 @@ mod tests {
         let key = WorkerSecretKey::generate().unwrap();
 
         assert_eq!(format!("{key:?}"), "WorkerSecretKey(..)");
+    }
+
+    #[test]
+    fn a_secret_key_reads_back_from_hex() {
+        let key = WorkerSecretKey::generate().unwrap();
+        let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let again = WorkerSecretKey::from_hex(&hex).unwrap();
+        assert_eq!(again.to_bytes().as_slice(), key.to_bytes().as_slice());
+        assert!(matches!(
+            WorkerSecretKey::from_hex(&hex[1..]),
+            Err(CryptoError::KeyLength)
+        ));
+        assert!(matches!(
+            WorkerSecretKey::from_hex(&hex.to_uppercase()),
+            Err(CryptoError::KeyLength)
+        ));
+        assert!(matches!(
+            WorkerSecretKey::from_hex(&"0".repeat(64)),
+            Err(CryptoError::WeakKey)
+        ));
     }
 }

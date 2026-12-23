@@ -33,9 +33,9 @@ use rakitra_runtime::{
 use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
-mod env_file;
+pub(crate) mod env_file;
 mod health;
-mod layout;
+pub(crate) mod layout;
 pub(crate) mod upload;
 
 pub(crate) use layout::Layout;

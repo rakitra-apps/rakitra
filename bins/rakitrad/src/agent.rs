@@ -23,14 +23,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use rakitra_crypto::WorkerSecretKey;
 use rakitra_ipc::helper::{BUILD_ANSWER_TIMEOUT, HelperRequest, HelperResponse};
-use rakitra_link::{Backoff, IDLE_LIMIT, LinkError, Message, Outcome, may_relay, receive, send};
+use rakitra_link::{
+    Backoff, DiskOutcome, IDLE_LIMIT, LinkError, Message, Outcome, may_relay, receive, send,
+};
 use rakitra_runtime::HelperClient;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::sleep;
 use tracing::{info, warn};
 
+use crate::deploy::layout::Layout;
 use crate::desired::Store;
+use crate::worker_disk::Disks;
 use crate::{Ready, Shutdown};
 
 /// The largest credential file read.
@@ -126,6 +131,7 @@ impl Credentials {
 /// When the credentials or the desired-state directory cannot be used.
 /// A main that cannot be reached is not an error: it is retried.
 pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown) -> Result<()> {
+    let state_dir = dir.to_owned();
     let (dir, store_dir): (PathBuf, PathBuf) = (dir.to_owned(), dir.join("desired"));
     let (credentials, store) = tokio::task::spawn_blocking(move || {
         let credentials = Credentials::load(&dir, owner)?;
@@ -140,6 +146,13 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
         credentials.key_pem.expose_secret(),
     )
     .context("the agent's credentials do not fit together")?;
+    let key = {
+        let dir = state_dir.clone();
+        tokio::task::spawn_blocking(move || load_box_key(&dir, owner))
+            .await
+            .context("reading the agent's box key")??
+    };
+    let disks = Arc::new(Disks::new(Layout::installed(&state_dir), key));
     let kept = store.latest()?.map(|desired| desired.version);
     info!(main = %credentials.main, desired = ?kept, "rakitrad agent started");
     ready();
@@ -160,7 +173,7 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
                 Ok(channel) => {
                     backoff.reset();
                     info!("connected to main");
-                    let ended = answer(channel, Arc::clone(&helper)).await;
+                    let ended = answer(channel, Arc::clone(&helper), Arc::clone(&disks)).await;
                     warn!(reason = %ended, "the channel to main ended");
                 }
                 Err(error) => warn!(%error, "connecting to main failed"),
@@ -174,6 +187,20 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
     }
     info!("rakitrad agent stopping");
     Ok(())
+}
+
+/// Reads `box.key`, the worker's private key for secrets (ADR 0029): 64
+/// lowercase hex digits, readable by the user of `rakitrad` alone. `None`
+/// when the file is not there: a worker without it refuses every secret.
+fn load_box_key(dir: &Path, owner: u32) -> Result<Option<WorkerSecretKey>> {
+    let path = dir.join("box.key");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = SecretString::from(read_file(&path, true, owner)?);
+    let key = WorkerSecretKey::from_hex(text.expose_secret().trim())
+        .map_err(|_| anyhow::anyhow!("{} is not a key", path.display()))?;
+    Ok(Some(key))
 }
 
 /// How many of main's calls the agent works on at once.
@@ -208,7 +235,7 @@ where
 /// Pings are answered at once. A call is passed on to the helper unless
 /// [`may_relay`] says no; up to [`RELAYED_AT_ONCE`] run together and the
 /// next is answered `busy`, so a slow build never holds up the heartbeat.
-async fn answer<S, H>(channel: S, helper: Arc<H>) -> LinkError
+async fn answer<S, H>(channel: S, helper: Arc<H>, disks: Arc<Disks>) -> LinkError
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     H: Helper,
@@ -271,6 +298,25 @@ where
                 match outcome {
                     Some(outcome) => Message::Reply { id, outcome },
                     None => continue,
+                }
+            }
+            Message::Work { id, request } => {
+                if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
+                    let (disks, answers) = (Arc::clone(&disks), answers.clone());
+                    tokio::spawn(async move {
+                        let outcome = tokio::task::spawn_blocking(move || disks.run(request))
+                            .await
+                            .unwrap_or_else(|_| DiskOutcome::Failed {
+                                reason: "the work on the disk stopped".to_owned(),
+                            });
+                        drop(permit);
+                        let _ = answers.send(Message::Worked { id, outcome }).await;
+                    });
+                    continue;
+                }
+                Message::Worked {
+                    id,
+                    outcome: DiskOutcome::Busy,
                 }
             }
             _ => break LinkError::Unexpected,
@@ -499,6 +545,21 @@ mod tests {
         })
     }
 
+    fn layout_in(root: &Path) -> Layout {
+        Layout {
+            apps: root.join("apps"),
+            units: root.join("units"),
+            env_staging: root.join("env-staging"),
+            toolchains: root.join("toolchains"),
+            build_cache: root.join("cache"),
+        }
+    }
+
+    /// Disks that are not there: for tests that never touch the disk.
+    fn nowhere() -> Arc<Disks> {
+        Arc::new(Disks::new(layout_in(Path::new("/nonexistent")), None))
+    }
+
     async fn call(main: &mut tokio::io::DuplexStream, id: u64, request: HelperRequest) {
         send(main, &Message::Call { id, request }).await.unwrap();
     }
@@ -507,7 +568,7 @@ mod tests {
     async fn a_call_is_passed_to_the_helper_and_answered() {
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
-        tokio::spawn(answer(worker, Arc::clone(&helper)));
+        tokio::spawn(answer(worker, Arc::clone(&helper), nowhere()));
 
         call(&mut main, 5, HelperRequest::Version).await;
 
@@ -527,7 +588,7 @@ mod tests {
     async fn the_firewall_never_travels_the_channel() {
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
-        tokio::spawn(answer(worker, Arc::clone(&helper)));
+        tokio::spawn(answer(worker, Arc::clone(&helper), nowhere()));
 
         call(&mut main, 1, HelperRequest::ConfirmFirewall).await;
 
@@ -544,7 +605,7 @@ mod tests {
     #[tokio::test]
     async fn a_helper_that_cannot_be_reached_is_unavailable() {
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
-        tokio::spawn(answer(worker, fake(Duration::ZERO, true)));
+        tokio::spawn(answer(worker, fake(Duration::ZERO, true), nowhere()));
 
         call(&mut main, 2, HelperRequest::Ping).await;
 
@@ -560,7 +621,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn too_many_calls_at_once_are_busy_and_pings_still_get_answered() {
         let (mut main, worker) = tokio::io::duplex(64 * 1024);
-        tokio::spawn(answer(worker, fake(Duration::from_secs(60), false)));
+        tokio::spawn(answer(
+            worker,
+            fake(Duration::from_secs(60), false),
+            nowhere(),
+        ));
         for id in 0..=RELAYED_AT_ONCE as u64 {
             call(&mut main, id, HelperRequest::Ping).await;
         }
@@ -590,11 +655,85 @@ mod tests {
             },
         ] {
             let (mut main, worker) = tokio::io::duplex(16 * 1024);
-            let ended = tokio::spawn(answer(worker, fake(Duration::ZERO, false)));
+            let ended = tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere()));
 
             send(&mut main, &message).await.unwrap();
 
             assert!(matches!(ended.await.unwrap(), LinkError::Unexpected));
         }
+    }
+
+    #[tokio::test]
+    async fn disk_work_is_done_on_the_workers_own_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("apps/shop")).unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(answer(worker, fake(Duration::ZERO, false), disks));
+
+        send(
+            &mut main,
+            &Message::Work {
+                id: 9,
+                request: rakitra_link::DiskRequest::Apps,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Worked {
+                id: 9,
+                outcome: DiskOutcome::Names {
+                    names: vec!["shop".to_owned()]
+                }
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_work_that_cannot_be_done_says_so_without_ending_the_channel() {
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere()));
+
+        send(
+            &mut main,
+            &Message::Work {
+                id: 1,
+                request: rakitra_link::DiskRequest::RemoveCurrent {
+                    app: "Not An App!".to_owned(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        let first = receive(&mut main).await.unwrap();
+        send(&mut main, &Message::Ping { seq: 4 }).await.unwrap();
+
+        assert!(matches!(
+            first,
+            Message::Worked {
+                id: 1,
+                outcome: DiskOutcome::Failed { .. }
+            }
+        ));
+        assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 4 });
+    }
+
+    #[test]
+    fn a_box_key_is_read_only_when_it_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = std::fs::metadata(dir.path()).unwrap().uid();
+        assert!(load_box_key(dir.path(), owner).unwrap().is_none());
+        let key = WorkerSecretKey::generate().unwrap();
+        let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+
+        write(dir.path(), "box.key", &format!("{hex}\n"), 0o644);
+        assert!(load_box_key(dir.path(), owner).is_err());
+        write(dir.path(), "box.key", &format!("{hex}\n"), 0o600);
+        assert!(load_box_key(dir.path(), owner).unwrap().is_some());
+        write(dir.path(), "box.key", "not a key", 0o600);
+        assert!(load_box_key(dir.path(), owner).is_err());
     }
 }

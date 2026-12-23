@@ -8,7 +8,7 @@
 
 ## Konteks
 
-Mesin deploy ([ADR 0011](0011-deploy-engine.md)) hidup di main: ia memegang SQLite, antrean, rilis, dan keputusan. Worker tidak punya database dan tidak boleh punya. Tetapi build, unit systemd, dan file rilis harus ada di worker, karena app berjalan di sana. Menjalankan mesin deploy kedua di worker berarti membawa database ke sana; membangun di main lalu mengirim artefak memberatkan main (1 vCPU / 512 MB).
+Mesin deploy ([ADR 0011](0011-deployments-and-releases.md)) hidup di main: ia memegang SQLite, antrean, rilis, dan keputusan. Worker tidak punya database dan tidak boleh punya. Tetapi build, unit systemd, dan file rilis harus ada di worker, karena app berjalan di sana. Menjalankan mesin deploy kedua di worker berarti membawa database ke sana; membangun di main lalu mengirim artefak memberatkan main (1 vCPU / 512 MB).
 
 ## Keputusan
 

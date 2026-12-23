@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use rakitra_core::ServerName;
 use rakitra_ipc::helper::{HelperRequest, HelperResponse};
-use rakitra_link::Outcome;
+use rakitra_link::{DiskOutcome, DiskRequest, Outcome};
 use tokio::sync::{mpsc, oneshot};
 
 /// How many calls may wait to be sent on one channel.
@@ -54,23 +54,59 @@ impl std::fmt::Display for CallError {
 
 impl std::error::Error for CallError {}
 
+/// What a session is asked to carry to its worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Task {
+    /// A request for the worker's helper.
+    Helper(HelperRequest),
+    /// Work on the worker's own disk.
+    Disk(DiskRequest),
+}
+
+/// What the worker answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Helper(HelperResponse),
+    Disk(DiskOutcome),
+}
+
 /// A call on its way to a session.
 pub(crate) struct Outgoing {
-    pub(crate) request: HelperRequest,
-    pub(crate) answer: oneshot::Sender<Result<HelperResponse, CallError>>,
+    pub(crate) task: Task,
+    pub(crate) answer: oneshot::Sender<Result<Answer, CallError>>,
 }
 
 impl Outgoing {
-    /// Delivers what came of the call.
-    pub(crate) fn finish(self, outcome: Outcome) {
+    /// Delivers what came of a helper call. `false` when this call was not
+    /// one: the worker answered the wrong kind, and the call fails.
+    pub(crate) fn finish(self, outcome: Outcome) -> bool {
+        if !matches!(self.task, Task::Helper(_)) {
+            self.fail(CallError::Closed);
+            return false;
+        }
         let result = match outcome {
-            Outcome::Answered { response } => Ok(response),
+            Outcome::Answered { response } => Ok(Answer::Helper(response)),
             Outcome::Unavailable => Err(CallError::Unavailable),
             Outcome::NotAllowed => Err(CallError::NotAllowed),
             Outcome::Busy => Err(CallError::Busy),
         };
         // The asker may have given up.
         let _ = self.answer.send(result);
+        true
+    }
+
+    /// Delivers what came of disk work; `false` as for [`Self::finish`].
+    pub(crate) fn finish_disk(self, outcome: DiskOutcome) -> bool {
+        if !matches!(self.task, Task::Disk(_)) {
+            self.fail(CallError::Closed);
+            return false;
+        }
+        let result = match outcome {
+            DiskOutcome::Busy => Err(CallError::Busy),
+            other => Ok(Answer::Disk(other)),
+        };
+        let _ = self.answer.send(result);
+        true
     }
 
     /// Delivers a failure.
@@ -173,6 +209,36 @@ impl Fleet {
         request: HelperRequest,
         timeout: Duration,
     ) -> Result<HelperResponse, CallError> {
+        match self.send(name, Task::Helper(request), timeout).await? {
+            Answer::Helper(response) => Ok(response),
+            Answer::Disk(_) => Err(CallError::Closed),
+        }
+    }
+
+    /// Asks worker `name` to do `request` on its disk, waiting at most
+    /// `timeout` for the answer.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`], by what went wrong.
+    pub(crate) async fn work(
+        &self,
+        name: &ServerName,
+        request: DiskRequest,
+        timeout: Duration,
+    ) -> Result<DiskOutcome, CallError> {
+        match self.send(name, Task::Disk(request), timeout).await? {
+            Answer::Disk(outcome) => Ok(outcome),
+            Answer::Helper(_) => Err(CallError::Closed),
+        }
+    }
+
+    async fn send(
+        &self,
+        name: &ServerName,
+        task: Task,
+        timeout: Duration,
+    ) -> Result<Answer, CallError> {
         let calls = self
             .table
             .lock()
@@ -183,7 +249,7 @@ impl Fleet {
             .ok_or(CallError::Away)?;
         let (answer, waiting) = oneshot::channel();
         calls
-            .try_send(Outgoing { request, answer })
+            .try_send(Outgoing { task, answer })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => CallError::Busy,
                 mpsc::error::TrySendError::Closed(_) => CallError::Away,
@@ -223,7 +289,7 @@ mod tests {
         let (_registration, mut incoming) = fleet.register(&name("edge-1"));
         let session = tokio::spawn(async move {
             let call = incoming.recv().await.unwrap();
-            assert_eq!(call.request, HelperRequest::Version);
+            assert_eq!(call.task, Task::Helper(HelperRequest::Version));
             call.finish(Outcome::Answered {
                 response: HelperResponse::Pong,
             });
@@ -239,6 +305,66 @@ mod tests {
 
         assert_eq!(asked, Ok(HelperResponse::Pong));
         session.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn disk_work_reaches_the_session_and_its_outcome_comes_back() {
+        let fleet = Fleet::new();
+        let (_registration, mut incoming) = fleet.register(&name("edge-1"));
+        let session = tokio::spawn(async move {
+            let call = incoming.recv().await.unwrap();
+            assert_eq!(call.task, Task::Disk(DiskRequest::Apps));
+            assert!(call.finish_disk(DiskOutcome::Names {
+                names: vec!["shop".to_owned()],
+            }));
+        });
+
+        let asked = fleet
+            .work(&name("edge-1"), DiskRequest::Apps, Duration::from_secs(5))
+            .await;
+
+        assert_eq!(
+            asked,
+            Ok(DiskOutcome::Names {
+                names: vec!["shop".to_owned()]
+            })
+        );
+        session.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_busy_worker_is_an_error_not_an_outcome() {
+        let fleet = Fleet::new();
+        let (_registration, mut incoming) = fleet.register(&name("edge-1"));
+        tokio::spawn(async move {
+            incoming
+                .recv()
+                .await
+                .unwrap()
+                .finish_disk(DiskOutcome::Busy)
+        });
+
+        let asked = fleet
+            .work(&name("edge-1"), DiskRequest::Apps, Duration::from_secs(5))
+            .await;
+
+        assert_eq!(asked, Err(CallError::Busy));
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_the_wrong_kind_fails_the_call() {
+        let fleet = Fleet::new();
+        let (_registration, mut incoming) = fleet.register(&name("edge-1"));
+        tokio::spawn(async move {
+            let call = incoming.recv().await.unwrap();
+            assert!(!call.finish(Outcome::Busy));
+        });
+
+        let asked = fleet
+            .work(&name("edge-1"), DiskRequest::Apps, Duration::from_secs(5))
+            .await;
+
+        assert_eq!(asked, Err(CallError::Closed));
     }
 
     #[tokio::test]

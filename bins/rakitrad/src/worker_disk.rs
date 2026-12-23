@@ -1,0 +1,396 @@
+//! What a worker does on its own disk when main asks (step 7.5b, ADR 0031).
+//!
+//! The deploy engine runs on main; the places it works in are on the
+//! worker. This is the worker's side: each [`DiskRequest`] is one of the
+//! operations of [`Layout`], run on the worker's own layout by the
+//! unprivileged `rakitrad`, so a request can do no more than the engine
+//! itself does at home. Names are parsed again here and refused when they
+//! do not parse; copies never exceed the ceilings below, whatever main
+//! asks; secrets arrive sealed and are opened with the worker's own key.
+
+use std::str::FromStr;
+
+use anyhow::{Context as _, Result, anyhow};
+use rakitra_build::CopyLimits;
+use rakitra_core::{AppName, DeploymentId, EnvVarName, ReleaseId, ServerName};
+use rakitra_crypto::{WorkerSecretKey, secret_context};
+use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest};
+use secrecy::SecretString;
+
+use crate::deploy::env_file;
+use crate::deploy::layout::Layout;
+
+/// The most bytes a copy on the worker writes: what a build is allowed.
+const MAX_COPY_BYTES: u64 = 2_147_483_648;
+
+/// The most entries a copy on the worker writes.
+const MAX_COPY_ENTRIES: u64 = 200_000;
+
+/// The most env vars one `StageEnv` carries: the database never stores
+/// more, so a longer list is not from main.
+const MAX_VARS: usize = 1024;
+
+/// The worker's disk and the key its secrets are sealed to.
+pub(crate) struct Disks {
+    layout: Layout,
+    /// `None` until the worker has joined with a key (7.5e); every
+    /// `StageEnv` is refused until then.
+    key: Option<WorkerSecretKey>,
+}
+
+fn parse<T: FromStr>(text: &str, what: &str) -> Result<T> {
+    text.parse()
+        .map_err(|_| anyhow!("{what} is not valid: {text:?}"))
+}
+
+fn limits(bounds: CopyBounds) -> CopyLimits {
+    CopyLimits {
+        max_bytes: bounds.max_bytes.min(MAX_COPY_BYTES),
+        max_entries: bounds.max_entries.min(MAX_COPY_ENTRIES),
+    }
+}
+
+fn names<T: ToString>(items: Vec<T>) -> DiskOutcome {
+    DiskOutcome::Names {
+        names: items.iter().map(ToString::to_string).collect(),
+    }
+}
+
+impl Disks {
+    pub(crate) const fn new(layout: Layout, key: Option<WorkerSecretKey>) -> Self {
+        Self { layout, key }
+    }
+
+    /// Carries out `request`. Blocks on the disk: run it on the blocking
+    /// pool.
+    pub(crate) fn run(&self, request: DiskRequest) -> DiskOutcome {
+        match self.attempt(request) {
+            Ok(outcome) => outcome,
+            Err(error) => DiskOutcome::Failed {
+                reason: format!("{error:#}"),
+            },
+        }
+    }
+
+    fn attempt(&self, request: DiskRequest) -> Result<DiskOutcome> {
+        let layout = &self.layout;
+        let app = |text: &str| parse::<AppName>(text, "the app");
+        let release = |text: &str| parse::<ReleaseId>(text, "the release");
+        let deployment = |text: &str| parse::<DeploymentId>(text, "the deployment");
+        Ok(match request {
+            DiskRequest::PointCurrent { app: a, release: r } => {
+                layout.point_current(&app(&a)?, release(&r)?)?;
+                DiskOutcome::Done
+            }
+            DiskRequest::RemoveCurrent { app: a } => {
+                layout.remove_current(&app(&a)?)?;
+                DiskOutcome::Done
+            }
+            DiskRequest::RemoveRelease { app: a, release: r } => {
+                layout.remove_release(&app(&a)?, release(&r)?)?;
+                DiskOutcome::Done
+            }
+            DiskRequest::HasSource {
+                app: a,
+                deployment: d,
+            } => DiskOutcome::Present {
+                present: layout.has_source(&app(&a)?, deployment(&d)?)?,
+            },
+            DiskRequest::RemoveSource {
+                app: a,
+                deployment: d,
+            } => {
+                layout.remove_source(&app(&a)?, deployment(&d)?)?;
+                DiskOutcome::Done
+            }
+            DiskRequest::Sources { app: a } => names(layout.sources(&app(&a)?)?),
+            DiskRequest::PartialSources { app: a } => names(layout.partial_sources(&app(&a)?)?),
+            DiskRequest::Releases { app: a } => names(layout.releases(&app(&a)?)?),
+            DiskRequest::Apps => names(layout.apps()?),
+            DiskRequest::Units => DiskOutcome::Units {
+                units: layout
+                    .units()?
+                    .into_iter()
+                    .map(|(app, port)| (app.to_string(), port.get()))
+                    .collect(),
+            },
+            DiskRequest::CopyFetch {
+                app: a,
+                deployment: d,
+                bounds,
+            } => {
+                layout.copy_fetch(&app(&a)?, deployment(&d)?, &limits(bounds))?;
+                DiskOutcome::Done
+            }
+            DiskRequest::CopyBuild {
+                app: a,
+                release: r,
+                bounds,
+            } => {
+                layout.copy_build(&app(&a)?, release(&r)?, &limits(bounds))?;
+                DiskOutcome::Done
+            }
+            DiskRequest::CopySource {
+                app: a,
+                deployment: d,
+                release: r,
+                bounds,
+            } => {
+                layout.copy_source(&app(&a)?, deployment(&d)?, release(&r)?, &limits(bounds))?;
+                DiskOutcome::Done
+            }
+            DiskRequest::RemoveApp { app: a } => {
+                layout.remove_app(&app(&a)?)?;
+                DiskOutcome::Done
+            }
+            DiskRequest::RemoveEnv { app: a } => {
+                layout.remove_env(&app(&a)?)?;
+                DiskOutcome::Done
+            }
+            DiskRequest::ClearEnvStaging => {
+                layout.clear_env_staging()?;
+                DiskOutcome::Done
+            }
+            DiskRequest::StageEnv {
+                server,
+                app: a,
+                vars,
+            } => {
+                self.stage_env(&server, &app(&a)?, &vars)?;
+                DiskOutcome::Done
+            }
+        })
+    }
+
+    /// Opens the sealed vars and stages the app's env file. A value that
+    /// does not open (sealed to another key, worker, app or name, or
+    /// changed on the way) refuses the whole file: a half env is worse
+    /// than none.
+    fn stage_env(
+        &self,
+        server: &str,
+        app: &AppName,
+        vars: &[rakitra_link::SealedVar],
+    ) -> Result<()> {
+        let key = self
+            .key
+            .as_ref()
+            .ok_or_else(|| anyhow!("this worker has no key to open secrets with"))?;
+        let server: ServerName = parse(server, "the server")?;
+        if vars.len() > MAX_VARS {
+            return Err(anyhow!("{} env vars is more than an app has", vars.len()));
+        }
+        let mut opened: Vec<(EnvVarName, SecretString)> = Vec::with_capacity(vars.len());
+        for var in vars {
+            let name: EnvVarName = parse(&var.name, "the env var's name")?;
+            let context = secret_context(server.as_str(), app.as_str(), name.as_str());
+            let value = key
+                .open(&var.sealed, &context)
+                .map_err(|_| anyhow!("the value of {name} does not open"))?;
+            opened.push((name, value));
+        }
+        let text = env_file::render(&opened).context("building the env file")?;
+        self.layout.stage_env(app, &text)
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::path::Path;
+
+    use rakitra_link::SealedVar;
+
+    use super::*;
+
+    fn layout_in(root: &Path) -> Layout {
+        Layout {
+            apps: root.join("apps"),
+            units: root.join("units"),
+            env_staging: root.join("env-staging"),
+            toolchains: root.join("toolchains"),
+            build_cache: root.join("cache"),
+        }
+    }
+
+    fn sealed(
+        key: &WorkerSecretKey,
+        server: &str,
+        app: &str,
+        name: &str,
+        value: &str,
+    ) -> SealedVar {
+        SealedVar {
+            name: name.to_owned(),
+            sealed: key
+                .public()
+                .unwrap()
+                .seal(
+                    &SecretString::from(value.to_owned()),
+                    &secret_context(server, app, name),
+                )
+                .unwrap(),
+        }
+    }
+
+    fn stage(vars: Vec<SealedVar>) -> StageEnv {
+        StageEnv {
+            server: "edge-1".to_owned(),
+            app: "shop".to_owned(),
+            vars,
+        }
+    }
+
+    struct StageEnv {
+        server: String,
+        app: String,
+        vars: Vec<SealedVar>,
+    }
+
+    fn request(s: StageEnv) -> DiskRequest {
+        DiskRequest::StageEnv {
+            server: s.server,
+            app: s.app,
+            vars: s.vars,
+        }
+    }
+
+    #[test]
+    fn sealed_vars_are_opened_and_staged_as_an_env_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let vars = vec![
+            sealed(&key, "edge-1", "shop", "B", "two"),
+            sealed(&key, "edge-1", "shop", "A", "one \"quoted\""),
+        ];
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+
+        let outcome = disks.run(request(stage(vars)));
+
+        assert_eq!(outcome, DiskOutcome::Done);
+        let text = std::fs::read_to_string(dir.path().join("env-staging/shop.env")).unwrap();
+        assert_eq!(text, "A=\"one \\\"quoted\\\"\"\nB=\"two\"\n");
+    }
+
+    #[test]
+    fn a_worker_without_a_key_refuses_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let vars = vec![sealed(&key, "edge-1", "shop", "A", "one")];
+        let disks = Disks::new(layout_in(dir.path()), None);
+
+        let outcome = disks.run(request(stage(vars)));
+
+        assert!(matches!(outcome, DiskOutcome::Failed { .. }));
+        assert!(!dir.path().join("env-staging/shop.env").exists());
+    }
+
+    #[test]
+    fn a_secret_for_another_worker_app_or_name_stages_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let other = WorkerSecretKey::generate().unwrap();
+        let cases = [
+            sealed(&key, "edge-2", "shop", "A", "x"),
+            sealed(&key, "edge-1", "blog", "A", "x"),
+            sealed(&key, "edge-1", "shop", "B", "x"),
+            sealed(&other, "edge-1", "shop", "A", "x"),
+        ];
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+        for case in cases {
+            let good = SealedVar {
+                name: "A".to_owned(),
+                sealed: case.sealed,
+            };
+
+            let outcome = disks.run(request(stage(vec![good])));
+
+            assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
+        }
+        assert!(!dir.path().join("env-staging/shop.env").exists());
+    }
+
+    #[test]
+    fn a_failure_never_repeats_a_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let mut var = sealed(&key, "edge-1", "shop", "A", "hunter2-secret");
+        var.sealed.push(0);
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+
+        let DiskOutcome::Failed { reason } = disks.run(request(stage(vec![var]))) else {
+            panic!("expected a failure");
+        };
+
+        assert!(!reason.contains("hunter2"));
+    }
+
+    #[test]
+    fn names_that_do_not_parse_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        for app in ["", "../etc", "a/b", "A B", "x\0y"] {
+            let outcome = disks.run(DiskRequest::RemoveApp {
+                app: app.to_owned(),
+            });
+
+            assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{app:?}");
+        }
+        assert!(matches!(
+            disks.run(DiskRequest::RemoveRelease {
+                app: "shop".to_owned(),
+                release: "../1".to_owned(),
+            }),
+            DiskOutcome::Failed { .. }
+        ));
+    }
+
+    #[test]
+    fn stray_entries_are_skipped_and_removing_current_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(dir.path());
+        std::fs::create_dir_all(
+            layout
+                .apps
+                .join("shop/releases/00000000-0000-0000-0000-000000000001"),
+        )
+        .ok();
+        let disks = Disks::new(layout, None);
+
+        assert_eq!(
+            disks.run(DiskRequest::Releases {
+                app: "shop".to_owned()
+            }),
+            DiskOutcome::Names { names: Vec::new() }
+        );
+        assert_eq!(
+            disks.run(DiskRequest::RemoveCurrent {
+                app: "shop".to_owned()
+            }),
+            DiskOutcome::Done
+        );
+        assert_eq!(
+            disks.run(DiskRequest::Apps),
+            DiskOutcome::Names {
+                names: vec!["shop".to_owned()]
+            }
+        );
+    }
+
+    #[test]
+    fn copies_never_exceed_the_workers_ceiling() {
+        let huge = CopyBounds {
+            max_bytes: u64::MAX,
+            max_entries: u64::MAX,
+        };
+        let small = CopyBounds {
+            max_bytes: 5,
+            max_entries: 6,
+        };
+
+        assert_eq!(limits(huge).max_bytes, MAX_COPY_BYTES);
+        assert_eq!(limits(huge).max_entries, MAX_COPY_ENTRIES);
+        assert_eq!(limits(small).max_bytes, 5);
+        assert_eq!(limits(small).max_entries, 6);
+    }
+}
