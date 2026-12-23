@@ -16,6 +16,8 @@ flate2.workspace = true
 rakitra-api.workspace = true
 rakitra-client.workspace = true
 rakitra-core.workspace = true
+rakitra-crypto.workspace = true
+rakitra-pki.workspace = true
 rustix.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
@@ -25,6 +27,7 @@ serde_json.workspace = true
 tar.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process", "rt", "time"] }
 tokio-rustls.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 # The extraction rakitrad runs, to check what `deploy --dir` sends.

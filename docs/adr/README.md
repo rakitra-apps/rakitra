@@ -59,3 +59,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0033](0033-upload-to-worker.md) | Unggahan sumber dialirkan per potongan ke worker | Diterima |
 | [0034](0034-worker-proxy.md) | Satu proxy per server: route dan sertifikat dikirim lewat kanal | Diterima |
 | [0035](0035-worker-status-logs.md) | Status dan log app di worker dibaca lewat kanal | Diterima |
+| [0036](0036-worker-join-client.md) | Klien join di worker: `rakitra join` | Diterima |

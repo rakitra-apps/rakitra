@@ -28,6 +28,7 @@ pub mod config;
 mod deploys;
 mod domains;
 pub mod framing;
+mod join;
 mod logs;
 mod pack;
 mod panel;
@@ -289,6 +290,7 @@ where
         Some(("logout", _)) => session::logout(context, &options),
         Some(("remote", sub)) => session::remote(context, &options, sub),
         Some(("server", sub)) => server::server(context, &options, sub, &mut io),
+        Some(("join", sub)) => join::join(context, &options, sub, &mut io),
         Some(("project", sub)) => workloads::project(context, &options, sub, &mut io),
         Some(("environment", sub)) => workloads::environment(context, &options, sub, &mut io),
         Some(("app", sub)) => workloads::app(context, &options, sub, &mut io),
@@ -405,6 +407,7 @@ fn command() -> Command {
         .subcommand(domains::command())
         .subcommand(panel::command())
         .subcommand(server::command())
+        .subcommand(join::command())
         .subcommand(setup::command())
         .subcommand(users::command())
         .subcommand(account::session_command())
