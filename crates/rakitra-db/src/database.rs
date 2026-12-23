@@ -14,6 +14,7 @@ use rakitra_core::{AuditEventId, failpoint};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use crate::faults::Faults;
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{AuditEvent, MAX_SETTING_VALUE_LEN, NewAuditEvent, SettingKey};
 use crate::{DbError, backups, connection, files, migrate, sql};
@@ -50,6 +51,8 @@ pub struct Database {
     readers: Arc<Readers>,
     /// What went wrong removing old pre-migration copies when opening.
     backup_problems: Arc<[DbError]>,
+    /// Which call fails, in tests of other crates.
+    faults: Faults,
 }
 
 #[derive(Debug)]
@@ -130,7 +133,28 @@ impl Database {
                 permits,
             }),
             backup_problems: backup_problems.into(),
+            faults: Faults::new(),
         })
+    }
+
+    /// Makes the call numbered `n` from now on (0 is the next read or
+    /// write) fail with [`DbError::WriterStopped`], once. For tests that
+    /// walk an operation call by call; see `docs/dev/testing.md`. Only with
+    /// the `testing` feature, which a release build never has.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn fail_call(&self, n: u64) {
+        self.faults.arm(n);
+    }
+
+    /// How many reads and writes were made since [`Database::fail_call`]
+    /// (or since opening). A test that arms call `n` and finds this at most
+    /// `n` afterwards has walked the whole operation.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn calls_made(&self) -> u64 {
+        self.faults.made()
     }
 
     /// What went wrong, when this database was opened, removing the
@@ -180,6 +204,7 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, DbError> + Send + 'static,
     {
+        self.faults.check()?;
         let (reply, answer) = oneshot::channel();
         let job: Job = Box::new(move |conn| {
             // The caller may have given up waiting; the work is done anyway.
@@ -198,6 +223,7 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T, DbError> + Send + 'static,
     {
+        self.faults.check()?;
         let permit = Arc::clone(&self.readers.permits)
             .acquire_owned()
             .await
@@ -875,6 +901,21 @@ mod tests {
         for _ in 0..READERS * 2 {
             assert_eq!(f.db.setting(&key("a")).await.unwrap().as_deref(), Some("b"));
         }
+    }
+
+    #[cfg(feature = "testing")]
+    #[tokio::test]
+    async fn the_chosen_call_fails_once_and_the_calls_are_counted() {
+        let f = fixture();
+        f.db.fail_call(1);
+
+        f.db.set_setting(&key("a"), "b").await.unwrap();
+        let second = f.db.setting(&key("a")).await.unwrap_err();
+        let third = f.db.setting(&key("a")).await.unwrap();
+
+        assert!(matches!(second, DbError::WriterStopped));
+        assert_eq!(third.as_deref(), Some("b"));
+        assert_eq!(f.db.calls_made(), 3);
     }
 
     #[tokio::test]

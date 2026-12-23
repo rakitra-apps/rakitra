@@ -143,6 +143,8 @@ Jalur error yang tidak bisa dipicu dengan kegagalan nyata (pragma yang ditolak S
 
 Crate `fail` tidak dipakai, karena ia menarik `rand` 0.8, `rand_core` 0.6, dan `getrandom` 0.2. Versi itu duplikat dari yang sudah dipakai workspace, sehingga ditolak `deny.toml`.
 
+Untuk kode di crate lain yang memakai database, `Database::fail_call(n)` (fitur `testing` di `rakitra-db`, `doc(hidden)`, tidak pernah ada di build rilis) membuat pemanggilan baca atau tulis ke-`n` gagal sekali dengan `DbError::WriterStopped`, dan `Database::calls_made()` menghitung pemanggilannya. Test menjalankan sebuah operasi berulang dengan `n = 0, 1, 2, ...` pada keadaan awal yang baru sampai `calls_made()` tidak lebih dari `n`, sehingga setiap lengan error di pemanggil tercapai tanpa failpoint per titik.
+
 ### Determinisme
 
 - Unit test tidak boleh menyentuh jaringan nyata, jam sistem, atau filesystem di luar direktori temp.

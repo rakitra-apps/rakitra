@@ -61,6 +61,7 @@ mod env;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod env_tests;
 mod error;
+mod faults;
 mod files;
 mod git;
 #[cfg(test)]
