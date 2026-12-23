@@ -42,9 +42,19 @@ Memastikan image memenuhi [kebutuhan minimum](../../docs/09-platform-support.md#
 
 Fakta yang dibutuhkan langkah berikutnya juga dicatat tanpa menggagalkan run: apakah cgroup v2 sudah menjadi hierarki di `/sys/fs/cgroup`, LSM yang aktif (Landlock), dan ada tidaknya `nft`. Cgroup v2 tidak diwajibkan ter-mount karena OpenRC di Alpine memasang hierarki hybrid secara default. `rakitra setup` yang akan mengubahnya menjadi `unified` (langkah 8.4).
 
+## Skenario `alpine`
+
+Berjalan setelah `smoke` di image **OpenRC** bila `--packaging <dir>` diberikan (`just system` memberikannya), dan sebelum `isolation`. Skenario ini menjalankan `packaging/install-files.sh` yang asli ([ADR 0041](../../docs/adr/0041-alpine-installer.md)) pada binary dan skrip OpenRC yang diunggah ke `/root/release`:
+
+1. **main**: installer dijalankan dua kali. `rakitra-helper`, `rakitra-proxy`, dan `rakitrad` harus `started`; direktori `/run/rakitra/*` bermode dan berpemilik seperti yang diperiksa daemon; kunci `master-1.key` berpemilik `rakitrad` dengan mode `0400` dan tidak berubah pada run kedua; `rakitra-proxy` punya file capability `cap_net_bind_service`.
+2. **cgroup v2**: installer menyetel `rc_cgroup_mode="unified"`. Bila image boot dengan hierarki hybrid, VM di-reboot, lalu `/sys/fs/cgroup` harus `cgroup2fs` dan ketiga layanan harus naik sendiri dari runlevel `default`.
+3. **worker**: peran main dilepas (`rc-service stop`, `rc-update del rakitrad`), installer dijalankan dengan `--role worker`. Helper dan proxy berjalan, agent ada di runlevel tetapi menolak start sebelum `rakitra join`.
+
+Skenario `deploy`, `acme`, dan `panel` belum jalan di OpenRC: ketiganya menyalakan daemon lewat `systemd-run`. Menjalankannya di Alpine butuh penulisan ulang pemicu daemon (dengan skrip OpenRC yang dipasang skenario ini); itu dicatat di roadmap 8.5.
+
 ## Skenario `isolation`
 
-Berjalan setelah `smoke` di **semua** image (systemd dan OpenRC) bila `--run <rakitra-run>` diberikan (`just system` selalu memberikannya). `rakitra-run` sama di kedua init, jadi suite-nya sama: skenario membuat akun `rk-probe`, menjalankan `rakitra-run --job` pada mode `probe` dari `rakitra-vm-app`, lalu memeriksa apa yang dilihat proses di dalam sandbox: uid app, `no_new_privs=1`, capability kosong, seccomp mode 2, cgroup `rakitra/build-probe`, root dan `/etc` read-only, `/tmp` dan direktori data bisa ditulis, dan file di luar izin tidak bisa dibaca. Terakhir cgroup-nya di-`cgroup.kill` dan dihapus seperti yang dilakukan helper setelah build. Di Alpine skenario ini butuh cgroup v2 di `/sys/fs/cgroup` (`rc_cgroup_mode="unified"`, langkah 8.4); tanpa itu `rakitra-run` menolak (fail-closed) dan pesan galatnya menyebut 8.4.
+Berjalan setelah `smoke` (dan `alpine` di OpenRC) di **semua** image (systemd dan OpenRC) bila `--run <rakitra-run>` diberikan (`just system` selalu memberikannya). `rakitra-run` sama di kedua init, jadi suite-nya sama: skenario membuat akun `rk-probe`, menjalankan `rakitra-run --job` pada mode `probe` dari `rakitra-vm-app`, lalu memeriksa apa yang dilihat proses di dalam sandbox: uid app, `no_new_privs=1`, capability kosong, seccomp mode 2, cgroup `rakitra/build-probe`, root dan `/etc` read-only, `/tmp` dan direktori data bisa ditulis, dan file di luar izin tidak bisa dibaca. Terakhir cgroup-nya di-`cgroup.kill` dan dihapus seperti yang dilakukan helper setelah build. Di Alpine skenario ini butuh cgroup v2 di `/sys/fs/cgroup` (`rc_cgroup_mode="unified"`, langkah 8.4); tanpa itu `rakitra-run` menolak (fail-closed) dan pesan galatnya menyebut 8.4.
 
 ## Skenario `deploy`
 
