@@ -55,6 +55,11 @@ pub mod session;
 mod socket;
 pub mod throttle;
 pub mod users;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the channel sends these from step 7.5")
+)]
+mod worker_secrets;
 pub mod workloads;
 
 // The fuzzing entry points never ship. Fuzz builds keep debug assertions on;

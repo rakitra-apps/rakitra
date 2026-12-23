@@ -44,6 +44,7 @@ pub(super) async fn join(State(app): State<App>, request: Request) -> Response {
         &app.keyring,
         &joining.token,
         &joining.csr_pem,
+        &joining.box_public_key,
         app.now(),
     )
     .await;
@@ -114,8 +115,15 @@ mod tests {
             .await
     }
 
+    /// A well-formed box key: 32 bytes as 64 lowercase hex digits.
+    const BOX_KEY: &str = "0707070707070707070707070707070707070707070707070707070707070707";
+
     async fn join(f: &Fixture, token: &str, csr_pem: &str) -> Answer {
-        let body = json!({"token": token, "csr_pem": csr_pem});
+        join_with_key(f, token, csr_pem, BOX_KEY).await
+    }
+
+    async fn join_with_key(f: &Fixture, token: &str, csr_pem: &str, key: &str) -> Answer {
+        let body = json!({"token": token, "csr_pem": csr_pem, "box_public_key": key});
         f.send("POST", AGENT_JOIN_PATH, &[], Some(&body)).await
     }
 
@@ -219,9 +227,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_bad_box_key_is_refused_and_leaves_the_token_unspent() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let token = token_of(&add(&f, &auth, "edge-1").await);
+        let zero = "0".repeat(64);
+        let upper = BOX_KEY.to_uppercase().replace('0', "A");
+        let wrong = [
+            "",
+            "07",
+            zero.as_str(),
+            upper.as_str(),
+            &BOX_KEY[..62],
+            &format!("{BOX_KEY}07"),
+        ];
+
+        for key in wrong {
+            let bad = join_with_key(&f, &token, &csr("edge-1"), key).await;
+            assert_eq!(bad.status, 400, "{key}: {bad:?}");
+        }
+        let good = join(&f, &token, &csr("edge-1")).await;
+
+        assert_eq!(good.status, 200, "{good:?}");
+    }
+
+    #[tokio::test]
+    async fn a_join_without_a_box_key_is_refused() {
+        let f = fixture().await;
+        let body = json!({"token": "t", "csr_pem": "c"});
+
+        let answer = f.send("POST", AGENT_JOIN_PATH, &[], Some(&body)).await;
+
+        assert_eq!(answer.status, 400, "{answer:?}");
+    }
+
+    #[tokio::test]
     async fn a_join_body_with_more_than_it_takes_is_refused() {
         let f = fixture().await;
-        let body = json!({"token": "t", "csr_pem": "c", "name": "x"});
+        let body = json!({"token": "t", "csr_pem": "c", "box_public_key": BOX_KEY, "name": "x"});
 
         let answer = f.send("POST", AGENT_JOIN_PATH, &[], Some(&body)).await;
 

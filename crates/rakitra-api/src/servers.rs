@@ -52,6 +52,10 @@ pub struct JoinRequest {
     /// that never leaves it. Only its public key is used: the CA decides
     /// the name and the extensions.
     pub csr_pem: String,
+    /// The public half of the X25519 key the worker made for its secrets,
+    /// as 64 lowercase hex digits (ADR 0029). Main seals the worker's
+    /// secrets to it; the private half never leaves the worker.
+    pub box_public_key: String,
 }
 
 /// The answer of `POST /v1/agent/join`.
@@ -156,13 +160,14 @@ mod tests {
                 "{bad}"
             );
         }
-        let join = r#"{"token": "t", "csr_pem": "c"}"#;
+        let join = r#"{"token": "t", "csr_pem": "c", "box_public_key": "k"}"#;
         assert!(serde_json::from_str::<JoinRequest>(join).is_ok());
         for bad in [
             "{}",
             r#"{"token": "t"}"#,
-            r#"{"csr_pem": "c"}"#,
-            r#"{"token": "t", "csr_pem": "c", "x": 1}"#,
+            r#"{"csr_pem": "c", "box_public_key": "k"}"#,
+            r#"{"token": "t", "csr_pem": "c"}"#,
+            r#"{"token": "t", "csr_pem": "c", "box_public_key": "k", "x": 1}"#,
         ] {
             assert!(serde_json::from_str::<JoinRequest>(bad).is_err(), "{bad}");
         }
@@ -172,7 +177,7 @@ mod tests {
     fn the_schemas_list_their_properties() {
         let name = set(&["name"]);
         assert_eq!(properties("NewServerRequest"), (name.clone(), name));
-        let join = set(&["token", "csr_pem"]);
+        let join = set(&["token", "csr_pem", "box_public_key"]);
         assert_eq!(properties("JoinRequest"), (join.clone(), join));
         let joined = set(&["certificate_pem", "ca_pem"]);
         assert_eq!(properties("JoinResponse"), (joined.clone(), joined));

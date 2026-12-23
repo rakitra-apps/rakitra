@@ -384,6 +384,7 @@ mod tests {
                 hash,
                 &issued.serial,
                 issued.not_after.saturating_mul(1000),
+                [7; 32],
             )
             .await
             .unwrap();
