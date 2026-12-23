@@ -1,0 +1,87 @@
+#!/bin/sh
+# Checks the packaging without touching the host: the shell scripts parse
+# (and pass shellcheck when it is installed), the layout comes out as
+# expected under a scratch root, no placeholder is left in a unit, and
+# systemd accepts the units. Run by `just packaging`.
+set -eu
+
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+top=$(dirname -- "$here")
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT INT TERM
+
+fail() {
+    echo "packaging check: $*" >&2
+    exit 1
+}
+
+for script in "$here/install-files.sh" "$here/check.sh"; do
+    sh -n "$script" || fail "$script does not parse"
+done
+if command -v shellcheck >/dev/null 2>&1; then
+    shellcheck "$here/install-files.sh" "$here/check.sh"
+fi
+
+# A release as install-files.sh finds it: binaries beside packaging/.
+release=$scratch/release
+mkdir -p "$release"
+for binary in rakitrad rakitra-helper rakitra-proxy rakitra; do
+    printf '#!/bin/sh\n' >"$release/$binary"
+done
+cp -R "$here" "$release/packaging"
+
+root=$scratch/root
+"$here/install-files.sh" --release "$release" --root "$root" >/dev/null
+
+for file in \
+    usr/local/libexec/rakitra/rakitrad usr/local/libexec/rakitra/rakitra-helper \
+    usr/local/libexec/rakitra/rakitra-proxy usr/local/bin/rakitra \
+    usr/lib/sysusers.d/rakitra.conf usr/lib/tmpfiles.d/rakitra.conf \
+    etc/rakitra/keys/master-1.key \
+    etc/systemd/system/rakitra-helper.service etc/systemd/system/rakitra-proxy.service \
+    etc/systemd/system/rakitrad.service; do
+    [ -f "$root/$file" ] || fail "$file was not laid out"
+done
+[ "$(wc -c <"$root/etc/rakitra/keys/master-1.key")" -eq 32 ] || fail "the master key is not 32 bytes"
+[ "$(stat -c %a "$root/etc/rakitra/keys/master-1.key")" = 600 ] || fail "the master key is not 0600"
+[ "$(stat -c %a "$root/etc/rakitra/keys")" = 700 ] || fail "the key directory is not 0700"
+
+if grep -n '@[A-Z_]*@' "$root"/etc/systemd/system/*.service; then
+    fail "a placeholder is left in a unit"
+fi
+grep -q '^LoadCredential=master-1.key:' "$root/etc/systemd/system/rakitrad.service" ||
+    fail "rakitrad.service does not load the master key"
+
+# Running it again keeps the key.
+before=$(cksum <"$root/etc/rakitra/keys/master-1.key")
+"$here/install-files.sh" --release "$release" --root "$root" >/dev/null
+[ "$before" = "$(cksum <"$root/etc/rakitra/keys/master-1.key")" ] || fail "a second run replaced the master key"
+
+# A truncated release is refused.
+rm "$release/rakitra-proxy"
+if "$here/install-files.sh" --release "$release" --root "$scratch/other" >/dev/null 2>&1; then
+    fail "a release without rakitra-proxy was accepted"
+fi
+
+if command -v systemd-analyze >/dev/null 2>&1; then
+    # The binaries are only stand-ins: what is checked is the unit syntax.
+    mkdir -p "$scratch/bin"
+    for binary in rakitrad rakitra-helper rakitra-proxy; do
+        printf '#!/bin/sh\n' >"$scratch/bin/$binary"
+        chmod +x "$scratch/bin/$binary"
+    done
+    for name in rakitra-helper rakitra-proxy rakitrad; do
+        sed -e "s|/usr/local/libexec/rakitra|$scratch/bin|" \
+            "$root/etc/systemd/system/$name.service" >"$scratch/$name.service"
+    done
+    # Names of users this host does not have, and credentials it does not
+    # hold, are not what is being checked.
+    problems=$(systemd-analyze verify --man=no "$scratch"/rakitra-helper.service \
+        "$scratch"/rakitra-proxy.service "$scratch"/rakitrad.service 2>&1 |
+        grep -v -E 'Failed to (resolve|look up) user|User .* not found|master-1|credential' || true)
+    if [ -n "$problems" ]; then
+        echo "$problems" >&2
+        fail "systemd-analyze rejects a unit"
+    fi
+fi
+echo "packaging check passed"

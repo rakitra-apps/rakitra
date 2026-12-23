@@ -16,7 +16,7 @@ musl := "target/x86_64-unknown-linux-musl"
 system_bins := "--rakitrad " + musl + "/release/rakitrad --helper " + musl + "/release-helper/rakitra-helper --proxy " + musl + "/release/rakitra-proxy --cli " + musl + "/release/rakitra --app " + musl + "/release/rakitra-vm-app"
 
 # Run every gate.
-check: fmt clippy test doc coverage shipped-coverage mutants build budget fuzz-build deny audit commits changelog links tokens
+check: fmt clippy test doc coverage shipped-coverage mutants build packaging budget fuzz-build deny audit commits changelog links tokens
 
 # Fast loop while working, not a gate: formatting, then lints and tests for
 # the packages named, or else those changed since `base` (committed,
@@ -92,6 +92,11 @@ mutants:
     mkdir -p target
     git diff "$(git merge-base {{base}} HEAD)" -- '*.rs' > target/mutants.diff
     CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features --in-diff target/mutants.diff
+
+# The files that install the release (packaging/): units, users, directories
+# and the script that lays them out, checked under a scratch root.
+packaging:
+    sh packaging/check.sh
 
 # The binaries that ship, as release builds for `arch`'s static musl target
 # (docs/09-platform-support.md): each must ask for no program interpreter

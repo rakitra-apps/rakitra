@@ -1,0 +1,45 @@
+[Unit]
+Description=Rakitra daemon (API, deploys, certificates)
+Documentation=https://github.com/rakitra-apps/rakitra/blob/main/docs/01-architecture.md
+Requires=rakitra-helper.service
+Wants=rakitra-proxy.service
+After=network.target rakitra-helper.service rakitra-proxy.service
+
+[Service]
+Type=exec
+User=rakitrad
+Group=rakitrad
+ExecStart=/usr/local/libexec/rakitra/rakitrad --proxy-uid @PROXY_UID@
+# The master key reaches rakitrad as a credential, never as a file it owns
+# (ADR 0008). The installer picks the encrypted form when systemd can open it.
+@MASTER_KEY_CREDENTIAL@
+# A swapped-out page would put the keys on disk.
+MemorySwapMax=0
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/rakitra /srv/rakitra /run/rakitra/rakitrad /run/rakitra/panel
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
