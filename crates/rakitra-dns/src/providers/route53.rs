@@ -756,6 +756,13 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
         }
     }
 
+    #[tokio::test]
+    async fn a_429_is_rate_limiting_whatever_the_body_says() {
+        let http = Arc::new(FakeHttp::new().reply(429, ""));
+        let outcome = provider(&http).zones().await;
+        assert_eq!(outcome.unwrap_err(), DnsError::RateLimited);
+    }
+
     #[test]
     fn a_bad_setup_is_refused_without_echoing_the_secret() {
         let http: Arc<dyn Http> = Arc::new(FakeHttp::new());

@@ -162,6 +162,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_record_at_the_apex_has_an_empty_name() {
+        let http = Arc::new(
+            FakeHttp::new()
+                .reply(200, DOMAINS)
+                .reply(200, r#"{"id":99,"type":"TXT"}"#),
+        );
+        let apex = RecordName::parse("example.com").unwrap();
+        provider(&http)
+            .present(&zone(), &apex, &value())
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&http.requests()[1].body).unwrap();
+        assert_eq!(body["name"], "");
+    }
+
+    #[tokio::test]
     async fn a_zone_the_account_lacks_is_not_found() {
         let http = Arc::new(FakeHttp::new().reply(200, r#"{"data":[]}"#));
         let outcome = provider(&http).present(&zone(), &name(), &value()).await;

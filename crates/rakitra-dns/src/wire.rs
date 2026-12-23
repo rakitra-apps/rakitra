@@ -494,6 +494,25 @@ mod tests {
     }
 
     #[test]
+    fn a_soa_or_txt_that_does_not_fill_its_data_is_malformed() {
+        let mut soa = Vec::new();
+        name(&mut soa, "ns1.example.net");
+        name(&mut soa, "hostmaster.example.net");
+        soa.extend_from_slice(&[0; 22]);
+        let mut m = header(1, QR_AA, [1, 1, 0, 0]);
+        question(&mut m, "example.com", 16);
+        record(&mut m, 6, &soa);
+        assert_eq!(decode_response(&m), Err(WireError::Malformed));
+
+        // The string says 3 bytes but the data holds 1; the message goes on.
+        let mut m = header(1, QR_AA, [1, 1, 0, 0]);
+        question(&mut m, "example.com", 16);
+        record(&mut m, 16, &[3, b'a']);
+        m.extend_from_slice(b"bc");
+        assert_eq!(decode_response(&m), Err(WireError::Malformed));
+    }
+
+    #[test]
     fn a_type_that_is_not_read_is_kept_as_other() {
         let mut m = header(1, QR_AA, [1, 1, 0, 0]);
         question(&mut m, "example.com", 16);
