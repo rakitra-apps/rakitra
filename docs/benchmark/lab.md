@@ -45,4 +45,4 @@ Berkas kerja ada di `target/lab/` (tidak ikut git).
 
 ## Verifikasi lab (2026-12-24)
 
-Kelima image (Debian 12 dan 13, Ubuntu 24.04, Alpine 3.25) boot di lab dengan 1 vCPU / 512 MiB (sekitar 460 MiB terlihat oleh guest), SSH berkunci berfungsi, VM saling terhubung lewat bridge, dan internet tidak terjangkau dari guest. Afinitas QEMU dicek dengan `taskset -cp`.
+Empat image (Debian 12 dan 13, Ubuntu 24.04, Alpine 3.25) boot di lab dengan 1 vCPU / 512 MiB (sekitar 460 MiB terlihat oleh guest), SSH berkunci berfungsi, VM saling terhubung lewat bridge, dan internet tidak terjangkau dari guest. Afinitas QEMU dicek dengan `taskset -cp`. Ubuntu 22.04 belum dicoba di lab; dicoba di langkah 10.1b.
