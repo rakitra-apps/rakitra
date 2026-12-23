@@ -204,6 +204,7 @@ jobs:
           - { target: build_archive, paths: "crates/rakitra-build crates/rakitra-core" }
           - { target: build_config, paths: "crates/rakitra-build crates/rakitra-core" }
           - { target: cli_config, paths: "bins/rakitra crates/rakitra-client" }
+          - { target: dns_response, paths: crates/rakitra-dns }
           - { target: cli_remote, paths: bins/rakitra }
           - { target: cli_request_framing, paths: bins/rakitra }
           - { target: client_sse, paths: crates/rakitra-client }

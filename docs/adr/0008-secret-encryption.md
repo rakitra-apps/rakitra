@@ -206,6 +206,15 @@ Webhook GitHub dan GitLab ([ADR 0014](0014-webhooks.md)) memverifikasi setiap pe
 4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup private key sertifikat juga, dengan batch dan cursor seperti token repo. Entri audit rotasinya `certificate.rekey`.
 5. **Tidak pernah ditampilkan.** API tidak punya jalan untuk membacanya. Plaintext hanya dibuka di `rakitrad` saat proxy meminta sertifikat itu, lalu dikirim lewat `proxy.sock`. Di disk proxy, private key tersimpan tanpa enkripsi dengan mode `0600`; alasannya ada di ADR 0018.
 
+## Amandemen 9.1: kredensial provider DNS
+
+Kredensial provider DNS-01 ([ADR 0042](0042-dns-01.md)) memakai tujuan kunci #5, konteks `rakitra dns-provider v1`, dengan aturan yang sama seperti private key sertifikat:
+
+1. **Tersegel per provider.** Plaintext 1–4.096 byte (token atau rahasia TSIG), tersimpan di `dns_providers.sealed` (46–4.141 byte). Konfigurasi yang tidak rahasia (zona, endpoint, nama key) ada di kolom `config` sebagai JSON.
+2. **Terikat ke provider.** Associated data-nya `header ‖ "rakitra dns-provider v1" ‖ 0x00 ‖ id provider`. Baris yang dipindah ke provider lain tidak terbuka (`Tampered`).
+3. **Ikut rotasi.** `dns_provider_key_counts`, `dns_provider_keys_that_fail`, dan `rekey_dns_providers` bekerja seperti versi lain; entri auditnya `dns_provider.rekey`. Key lama yang hilang hanya peringatan saat start: provider itu dilewati sampai ditambahkan lagi.
+4. **Tidak pernah ditampilkan.** API tidak mengembalikan kredensial; hanya `rakitrad` yang membukanya saat pesanan DNS-01 berjalan.
+
 ## Amandemen 6.1: host tanpa `systemd-creds`
 
 `systemd-creds` dan `LoadCredentialEncrypted=` baru ada sejak systemd 250, sedangkan Ubuntu 22.04 (tier 1) memakai systemd 249. Rancangan di atas tidak bisa dipasang di sana. Aturannya jadi:

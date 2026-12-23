@@ -228,6 +228,12 @@ Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
 - `set_git_source` yang mengganti URL (repo lain, walau di server yang sama) menghapus webhook di transaksi yang sama dan mencatat `git_source.webhook_delete` (setelah `git_source.token_delete` bila ada token) sebelum `git_source.set`. Menghapus sumber Git atau app-nya ikut menghapus webhook dan id pengirimannya, tanpa entri audit terpisah.
 - Rotasi key mencakup secret webhook: `git_webhook_key_counts`, `git_webhook_keys_that_fail`, dan `rekey_git_webhooks` bekerja seperti versi token Git, dengan entri audit `git_source.webhook.rekey` (misalnya `2 webhook secrets to key 2`).
 
+### Provider DNS (migrasi 0023)
+
+- `dns_providers` (`id`, `name`, `kind`, `config`, `sealed`, `key_id`, `created_at`) menyimpan provider untuk DNS-01 ([ADR 0042](adr/0042-dns-01.md)). `name` unik (slug ≤ 63), `kind` slug ≤ 32, `config` objek JSON ≤ 2.048 byte tanpa rahasia. Paling banyak 32 provider.
+- Kredensial hanya tersimpan tersegel ([ADR 0008, amandemen 9.1](adr/0008-secret-encryption.md#amandemen-91-kredensial-provider-dns)); CHECK menahan bentuknya (46–4.141 byte, `key_id` sama dengan header).
+- Operasi: `add_dns_provider` (audit `dns_provider.add`, nama sama menghasilkan `Duplicate`, tabel penuh `Full`), `dns_providers` (tanpa kredensial), `open_dns_providers`, `remove_dns_provider` (audit `dns_provider.remove`), dan rotasi (`dns_provider.rekey`).
+
 ### Sertifikat (migrasi 0014)
 
 - `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) menyimpan sertifikat TLS setiap domain ([ADR 0018](adr/0018-proxy-tls.md)). Satu domain punya paling banyak satu sertifikat. Sertifikat pengganti menempati baris yang sama dengan `certificate_id` baru. Belum ada yang mengisi tabel ini sampai ACME (5.4).

@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use instant_acme::{BodyWrapper, BytesResponse, Error, HttpClient};
+use rakitra_dns::FakeProvider;
 use rakitra_ipc::proxy::{Challenge, ChallengeList};
 use tokio::sync::watch;
 
@@ -75,6 +76,8 @@ pub(super) struct FakeCa {
     state: Arc<Mutex<State>>,
     seen: watch::Receiver<ChallengeList>,
     chain: Arc<String>,
+    /// Where it looks for a DNS-01 answer: the records of this provider.
+    dns: Option<Arc<FakeProvider>>,
 }
 
 impl FakeCa {
@@ -89,7 +92,15 @@ impl FakeCa {
             state: Arc::new(Mutex::new(state)),
             seen,
             chain: Arc::new(chain),
+            dns: None,
         }
+    }
+
+    /// The CA validates DNS-01 by looking for the challenge name among the
+    /// records of `provider`.
+    pub(super) fn with_dns(mut self, provider: Arc<FakeProvider>) -> Self {
+        self.dns = Some(provider);
+        self
     }
 
     /// From now on the CA answers nothing.
@@ -200,7 +211,13 @@ impl FakeCa {
                 let mut parts = p.trim_start_matches("/challenge/").split('/');
                 let n: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 let kind = parts.next().unwrap_or_default().to_owned();
-                let published = published_for(&self.seen.borrow(), n, &kind);
+                let published = if kind == "dns-01" {
+                    self.dns
+                        .as_ref()
+                        .is_some_and(|provider| !provider.records().is_empty())
+                } else {
+                    published_for(&self.seen.borrow(), n, &kind)
+                };
                 let passes = published && !state.mode.rejects.iter().any(|r| *r == kind);
                 state.validated.insert(n, (kind.clone(), passes));
                 body(

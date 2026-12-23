@@ -1,0 +1,295 @@
+//! DNS-01 against the fake CA, the fake providers and the fake DNS world.
+
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use instant_acme::Account;
+use rakitra_core::Hostname;
+use rakitra_dns::{
+    Behavior, DnsError, FakeDns, FakeProvider, Propagation, RESOLVER, RecordName, Registry,
+    Timing as Check, ZoneName,
+};
+use rakitra_ipc::proxy::ChallengeList;
+use tokio::sync::watch;
+
+use super::dns::Dns;
+use super::fake::{DIRECTORY, FakeCa, Mode};
+use super::{Failure, Publisher, Timing, issue_with};
+
+const NS1: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 1));
+const NS2: IpAddr = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 2));
+
+const FAST: Timing = Timing {
+    poll_start: Duration::from_millis(1),
+    wait: Duration::from_secs(5),
+    attempt: Duration::from_secs(600),
+};
+
+/// A proxy that takes what it is given and forgets it.
+struct Proxy;
+
+impl Publisher for Proxy {
+    fn put(&self, _list: ChallengeList) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    fn clear(&self) {}
+}
+
+fn host() -> Hostname {
+    "example.com".parse().unwrap()
+}
+
+fn certificate() -> String {
+    let mut params = rcgen::CertificateParams::new(vec!["example.com".to_owned()]).unwrap();
+    params.not_before = rcgen::date_time_ymd(2026, 12, 1);
+    params.not_after = rcgen::date_time_ymd(2027, 3, 1);
+    let key = rcgen::KeyPair::generate().unwrap();
+    params.self_signed(&key).unwrap().pem()
+}
+
+fn zone(text: &str) -> ZoneName {
+    ZoneName::parse(text).unwrap()
+}
+
+struct World {
+    ca: FakeCa,
+    account: Account,
+    world: Arc<FakeDns>,
+    provider: Arc<FakeProvider>,
+    dns: Dns,
+}
+
+/// A world with the zone `example.com` on two name servers and a provider
+/// for `provider_zone`.
+async fn world(mode: Mode, provider_zone: &str) -> World {
+    let world = Arc::new(FakeDns::new());
+    world.add_zone(
+        &zone("example.com"),
+        &[("ns1.example.net", NS1), ("ns2.example.net", NS2)],
+    );
+    world.add_zone(&zone("target.org"), &[("ns1.example.net", NS1)]);
+    let provider = Arc::new(FakeProvider::with_dns(
+        vec![zone(provider_zone)],
+        world.clone(),
+    ));
+    let mut registry = Registry::new();
+    registry.add(provider.clone());
+    let propagation = Propagation::new(world.clone(), world.clone(), vec![RESOLVER])
+        .allow_private()
+        .with_timing(Check {
+            interval: Duration::from_secs(5),
+            deadline: Duration::from_secs(120),
+            settle: Duration::from_secs(2),
+        });
+    let (_sender, watching) = watch::channel(ChallengeList::default());
+    let ca = FakeCa::new(mode, watching, certificate()).with_dns(provider.clone());
+    let (account, _) = Account::builder_with_http(Box::new(ca.clone()))
+        .create(
+            &instant_acme::NewAccount {
+                contact: &[],
+                terms_of_service_agreed: true,
+                only_return_existing: false,
+            },
+            DIRECTORY.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    World {
+        ca,
+        account,
+        world,
+        provider,
+        dns: Dns::new(registry, propagation),
+    }
+}
+
+async fn run(w: &World) -> Result<super::Issued, super::IssueError> {
+    issue_with(&w.account, &host(), false, &Proxy, Some(&w.dns), FAST).await
+}
+
+fn rejecting_the_others() -> Mode {
+    Mode {
+        rejects: vec!["http-01", "tls-alpn-01"],
+        ..Mode::default()
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dns_01_is_the_third_kind_and_its_record_is_taken_back() {
+    let w = world(rejecting_the_others(), "example.com").await;
+
+    let issued = run(&w).await.unwrap();
+
+    assert!(issued.chain.contains("BEGIN CERTIFICATE"));
+    assert_eq!(
+        w.ca.validations(),
+        vec![
+            ("http-01".to_owned(), false),
+            ("tls-alpn-01".to_owned(), false),
+            ("dns-01".to_owned(), true),
+        ]
+    );
+    assert!(w.provider.records().is_empty(), "the record is gone");
+    assert_eq!(w.provider.cleanups(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ca_is_asked_only_after_every_name_server_shows_the_record() {
+    let w = world(rejecting_the_others(), "example.com").await;
+
+    run(&w).await.unwrap();
+
+    let asked: Vec<_> = w
+        .world
+        .queries()
+        .into_iter()
+        .filter(|(server, _, _, _)| server.ip() == NS1 || server.ip() == NS2)
+        .collect();
+    assert!(
+        asked.iter().any(|(s, ..)| s.ip() == NS1) && asked.iter().any(|(s, ..)| s.ip() == NS2),
+        "both name servers were asked: {asked:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn every_kind_rejected_is_three_failures() {
+    let mode = Mode {
+        rejects: vec!["http-01", "tls-alpn-01", "dns-01"],
+        ..Mode::default()
+    };
+    let w = world(mode, "example.com").await;
+
+    let error = run(&w).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(error.weight, 3);
+    assert_eq!(w.provider.cleanups(), 1, "taken back after a rejection too");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_that_refuses_the_credentials_ends_the_order_as_rejected() {
+    let w = world(rejecting_the_others(), "example.com").await;
+    w.provider.fail_present(DnsError::Auth);
+
+    let error = run(&w).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(error.weight, 1);
+    assert_eq!(w.provider.cleanups(), 0, "nothing was made");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_provider_that_is_down_is_unreachable_and_one_that_limits_is_rate_limited() {
+    for (error, expected) in [
+        (DnsError::Unavailable, Failure::Unreachable),
+        (DnsError::RateLimited, Failure::RateLimited),
+    ] {
+        let w = world(rejecting_the_others(), "example.com").await;
+        w.provider.fail_present(error);
+
+        let got = run(&w).await.err().unwrap();
+
+        assert_eq!(got.failure, expected, "{error:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_provider_for_the_zone_is_a_rejection_before_anything_is_published() {
+    let w = world(rejecting_the_others(), "elsewhere.net").await;
+
+    let error = run(&w).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert!(error.detail.contains("no DNS provider"), "{}", error.detail);
+    assert!(w.provider.records().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_that_never_reaches_the_name_servers_is_rejected_and_removed() {
+    let w = world(rejecting_the_others(), "example.com").await;
+    w.world.behave(
+        NS2,
+        Behavior {
+            lagging: true,
+            ..Behavior::default()
+        },
+    );
+
+    let error = run(&w).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(error.weight, 1);
+    assert_eq!(w.provider.cleanups(), 1);
+    assert_eq!(
+        w.ca.validations().last().map(|(kind, _)| kind.as_str()),
+        Some("tls-alpn-01"),
+        "the CA was never asked about dns-01"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_that_fails_does_not_spoil_the_certificate() {
+    let w = world(rejecting_the_others(), "example.com").await;
+    w.provider.fail_cleanup(DnsError::Unavailable);
+
+    assert!(run(&w).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cname_at_the_challenge_name_sends_the_record_to_its_target() {
+    // Only `target.org` is the provider's: the record can go nowhere else.
+    let w = world(rejecting_the_others(), "target.org").await;
+    w.world.add_cname(
+        &RecordName::challenge("example.com").unwrap(),
+        &RecordName::parse("_acme-challenge.target.org").unwrap(),
+    );
+
+    assert!(run(&w).await.is_ok());
+    assert_eq!(w.provider.cleanups(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_dns_the_third_kind_is_not_tried() {
+    let w = world(rejecting_the_others(), "example.com").await;
+
+    let error = issue_with(&w.account, &host(), false, &Proxy, None, FAST)
+        .await
+        .err()
+        .unwrap();
+
+    assert_eq!(error.weight, 2);
+    assert!(w.provider.records().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wildcard_is_answered_by_dns_01_alone() {
+    let w = world(rejecting_the_others(), "example.com").await;
+
+    let issued = issue_with(&w.account, &host(), true, &Proxy, Some(&w.dns), FAST).await;
+
+    assert!(issued.is_ok(), "{issued:?}");
+    assert_eq!(w.provider.cleanups(), 1);
+    assert_eq!(
+        w.ca.orders(),
+        1,
+        "no HTTP-01 or TLS-ALPN-01 order came first"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wildcard_without_a_provider_is_not_ordered() {
+    let w = world(rejecting_the_others(), "example.com").await;
+
+    let error = issue_with(&w.account, &host(), true, &Proxy, None, FAST)
+        .await
+        .err()
+        .unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(w.ca.orders(), 0, "the CA is never asked");
+    assert!(w.provider.records().is_empty());
+}

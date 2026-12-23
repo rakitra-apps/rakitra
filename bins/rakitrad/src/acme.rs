@@ -22,15 +22,21 @@ use instant_acme::{
 use rakitra_core::Hostname;
 use rakitra_crypto::Keyring;
 use rakitra_db::{Actor, Database, DbError, MAX_ATTEMPT_ERROR_LEN};
+use rakitra_dns::TxtValue;
 use rakitra_ipc::proxy::{AcmeToken, ChainPem, Challenge, ChallengeList, KeyAuthorization, KeyPem};
 use rcgen::{CertificateParams, CustomExtension, KeyPair};
 use rustls::pki_types::CertificateDer;
 use rustls::pki_types::UnixTime;
 use rustls::pki_types::pem::PemObject;
 use tracing::warn;
+
+use self::dns::{Dns, Published};
 use webpki::{EndEntityCert, KeyUsage};
 use zeroize::Zeroizing;
 
+pub(crate) mod dns;
+#[cfg(test)]
+mod dns_tests;
 #[cfg(test)]
 mod fake;
 pub(crate) mod orderer;
@@ -192,12 +198,51 @@ pub async fn issue<P: Publisher>(
     publisher: &P,
     timing: Timing,
 ) -> Result<Issued, IssueError> {
+    issue_with(account, host, false, publisher, None, timing).await
+}
+
+/// [`issue`], with DNS-01 as the last kind of challenge when `dns` is given
+/// (ADR 0042). The TXT records it publishes are taken back after each
+/// validation, whatever came of it.
+///
+/// With `wildcard`, the order is for `*.host` and DNS-01 is the only kind
+/// the CA offers for it, so nothing is asked without `dns`.
+///
+/// # Errors
+///
+/// An [`IssueError`] that tells which kind of failure it was.
+pub async fn issue_with<P: Publisher>(
+    account: &Account,
+    host: &Hostname,
+    wildcard: bool,
+    publisher: &P,
+    dns: Option<&Dns>,
+    timing: Timing,
+) -> Result<Issued, IssueError> {
     let _clear = Clear(publisher);
     let mut last = fail(Failure::Rejected, "no challenge was tried");
-    for kind in [ChallengeType::Http01, ChallengeType::TlsAlpn01] {
+    let mut kinds = if wildcard {
+        Vec::new()
+    } else {
+        vec![ChallengeType::Http01, ChallengeType::TlsAlpn01]
+    };
+    if dns.is_some() {
+        kinds.push(ChallengeType::Dns01);
+    }
+    if kinds.is_empty() {
+        return Err(fail(
+            Failure::Rejected,
+            "a wildcard needs a DNS provider for DNS-01",
+        ));
+    }
+    let tried = u32::try_from(kinds.len()).unwrap_or(2);
+    for kind in kinds {
+        let published = Published::default();
         let outcome = tokio::time::timeout(
             timing.attempt,
-            attempt(account, host, kind, publisher, timing),
+            attempt(
+                account, host, wildcard, kind, publisher, dns, &published, timing,
+            ),
         )
         .await
         .unwrap_or_else(|_| {
@@ -207,6 +252,9 @@ pub async fn issue<P: Publisher>(
             )))
         });
         publisher.clear();
+        if let Some(dns) = dns {
+            dns.cleanup(&published).await;
+        }
         match outcome {
             Ok(issued) => return Ok(issued),
             Err(Miss {
@@ -216,25 +264,36 @@ pub async fn issue<P: Publisher>(
             Err(miss) => return Err(miss.error),
         }
     }
-    // Both validations were rejected: the CA's second answer is the one kept.
-    Err(IssueError { weight: 2, ..last })
+    // Every validation was rejected: the CA's last answer is the one kept.
+    Err(IssueError {
+        weight: tried,
+        ..last
+    })
 }
 
 /// One order with one validation.
 async fn attempt<P: Publisher>(
     account: &Account,
     host: &Hostname,
+    wildcard: bool,
     kind: ChallengeType,
     publisher: &P,
+    dns: Option<&Dns>,
+    published: &Published,
     timing: Timing,
 ) -> Result<Issued, Miss> {
     let other = |e: instant_acme::Error| Miss::other(classify(&e));
-    let identifiers = [Identifier::Dns(host.as_str().to_owned())];
+    let name = if wildcard {
+        format!("*.{host}")
+    } else {
+        host.as_str().to_owned()
+    };
+    let identifiers = [Identifier::Dns(name)];
     let mut order = account
         .new_order(&NewOrder::new(&identifiers))
         .await
         .map_err(other)?;
-    answer_authorizations(&mut order, host, &kind, publisher).await?;
+    answer_authorizations(&mut order, host, &kind, publisher, dns, published).await?;
     let policy = timing.policy();
     // The CA taking too long, or an order it has marked invalid (it then
     // explains why in the order itself), is a failed validation; any other
@@ -270,6 +329,8 @@ async fn answer_authorizations<P: Publisher>(
     host: &Hostname,
     kind: &ChallengeType,
     publisher: &P,
+    dns: Option<&Dns>,
+    published: &Published,
 ) -> Result<(), Miss> {
     let other = |e: instant_acme::Error| Miss::other(classify(&e));
 
@@ -299,6 +360,18 @@ async fn answer_authorizations<P: Publisher>(
         let mut challenge = authorization.challenge(kind.clone()).ok_or_else(|| {
             Miss::at_validation(fail(Failure::Rejected, "the CA offers no such challenge"))
         })?;
+        if *kind == ChallengeType::Dns01 {
+            let dns = dns.ok_or_else(|| {
+                Miss::other(fail(Failure::Rejected, "no DNS provider is configured"))
+            })?;
+            let value = TxtValue::parse(&challenge.key_authorization().dns_value())
+                .map_err(|_| Miss::other(fail(Failure::Rejected, "the TXT value is not valid")))?;
+            dns.present(host, &value, published)
+                .await
+                .map_err(Miss::other)?;
+            challenge.set_ready().await.map_err(other)?;
+            continue;
+        }
         let answer = answer(host, &challenge.token, &challenge.key_authorization(), kind)
             .map_err(Miss::other)?;
         let list = ChallengeList::try_from(vec![answer]).map_err(|_| {

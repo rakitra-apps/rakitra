@@ -1,8 +1,10 @@
 //! An in-memory provider for tests.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use crate::{BoxFuture, DnsError, DnsProvider, RecordHandle, RecordName, TxtValue, ZoneName};
+use crate::{
+    BoxFuture, DnsError, DnsProvider, FakeDns, RecordHandle, RecordName, TxtValue, ZoneName,
+};
 
 #[derive(Default)]
 struct State {
@@ -19,6 +21,7 @@ struct State {
 /// A provider that keeps its records in memory and can be told to fail.
 pub struct FakeProvider {
     zones: Vec<ZoneName>,
+    dns: Option<Arc<FakeDns>>,
     state: Mutex<State>,
 }
 
@@ -28,6 +31,17 @@ impl FakeProvider {
     pub fn new(zones: Vec<ZoneName>) -> Self {
         Self {
             zones,
+            dns: None,
+            state: Mutex::new(State::default()),
+        }
+    }
+
+    /// A provider whose records also show in `dns`, as a real zone's would.
+    #[must_use]
+    pub fn with_dns(zones: Vec<ZoneName>, dns: Arc<FakeDns>) -> Self {
+        Self {
+            zones,
+            dns: Some(dns),
             state: Mutex::new(State::default()),
         }
     }
@@ -115,7 +129,15 @@ impl DnsProvider for FakeProvider {
             if let Some(error) = state.cleanup_error {
                 Err(error)
             } else {
-                state.records.retain(|r| !(r.0 == *handle && r.1 == *zone));
+                let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.records)
+                    .into_iter()
+                    .partition(|r| r.0 == *handle && r.1 == *zone);
+                state.records = kept;
+                if let Some(dns) = &self.dns {
+                    for (_, _, name, value) in &gone {
+                        dns.unpublish(name, value);
+                    }
+                }
                 Ok(())
             }
         };

@@ -9,7 +9,10 @@ use rakitra_crypto::Keyring;
 use rakitra_db::{Actor, Database};
 use tokio::sync::Mutex;
 
-use super::{AccountSpec, Failure, IssueError, Issued, Publisher, Timing, issue, open_account};
+use super::dns::Dns;
+use super::{
+    AccountSpec, Failure, IssueError, Issued, Publisher, Timing, issue_with, open_account,
+};
 use crate::acme_scheduler::Orderer;
 
 /// How to build the ACME client: with the operating system's roots, plus
@@ -32,6 +35,10 @@ pub(crate) struct CaOrderer<P, B> {
     pub(crate) publisher: P,
     pub(crate) builder: B,
     pub(crate) timing: Timing,
+    pub(crate) dns: Option<Dns>,
+    /// Whether the DNS providers are read from the database at each order,
+    /// so one added with `rakitra dns add` counts at once.
+    pub(crate) live_dns: bool,
     account: Mutex<Option<Account>>,
     replace: AtomicBool,
 }
@@ -53,6 +60,8 @@ impl<P, B> CaOrderer<P, B> {
             publisher,
             builder,
             timing: Timing::STANDARD,
+            dns: None,
+            live_dns: false,
             account: Mutex::new(None),
             replace: AtomicBool::new(false),
         }
@@ -95,13 +104,27 @@ where
     P: Publisher + Send,
     B: Fn() -> Result<AccountBuilder, instant_acme::Error> + Send + Sync,
 {
-    async fn order(&self, host: &Hostname) -> Result<Issued, IssueError> {
+    async fn wildcards(&self) -> bool {
+        if self.live_dns {
+            Dns::load(&self.database, &self.keyring).await.is_some()
+        } else {
+            self.dns.is_some()
+        }
+    }
+
+    async fn order(&self, host: &Hostname, wildcard: bool) -> Result<Issued, IssueError> {
         let account = self.account().await.map_err(|error| IssueError {
             failure: Failure::Unreachable,
             weight: 1,
             detail: format!("{error:#}"),
         })?;
-        let result = issue(&account, host, &self.publisher, self.timing).await;
+        let loaded = if self.live_dns {
+            Dns::load(&self.database, &self.keyring).await
+        } else {
+            None
+        };
+        let dns = loaded.as_ref().or(self.dns.as_ref());
+        let result = issue_with(&account, host, wildcard, &self.publisher, dns, self.timing).await;
         if matches!(&result, Err(error) if error.failure == Failure::AccountGone) {
             self.forget_account().await;
         }

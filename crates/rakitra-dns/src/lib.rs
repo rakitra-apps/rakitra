@@ -10,18 +10,32 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod build;
 mod name;
+mod propagation;
 mod provider;
 mod registry;
+mod transport;
 mod txt;
+mod wire;
 
 #[cfg(any(test, feature = "testing"))]
 mod fake;
+#[cfg(any(test, feature = "testing"))]
+mod fake_dns;
 
+pub use build::{BuildError, KINDS, build};
 pub use name::{NameError, RecordName, ZoneName};
+pub use propagation::{Propagation, PropagationError, Resolve, System, Timing, parse_resolv_conf};
 pub use provider::{BoxFuture, DnsError, DnsProvider, HandleError, RecordHandle};
 pub use registry::Registry;
+pub use transport::{Client, Network, QueryError, Transport};
 pub use txt::{TxtError, TxtValue};
+pub use wire::{
+    Data, Kind, MESSAGE_MAX, Rcode, Record, Response, WireError, decode_response, encode_query,
+};
 
 #[cfg(any(test, feature = "testing"))]
 pub use fake::FakeProvider;
+#[cfg(any(test, feature = "testing"))]
+pub use fake_dns::{Behavior, FakeDns, RESOLVER};

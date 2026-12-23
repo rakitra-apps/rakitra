@@ -311,7 +311,8 @@ impl Database {
         .await
     }
 
-    /// The hostnames (never wildcards) that need an order at `now`: without
+    /// The domains that need an order at `now` (wildcards only with
+    /// `wildcards`, since they need DNS-01): without
     /// a certificate, or with one that ends within `renew_before_ms`, and
     /// whose next attempt has come. Those without a certificate come first,
     /// then the soonest to expire; at most `limit`.
@@ -325,17 +326,18 @@ impl Database {
         now_unix_ms: i64,
         renew_before_ms: i64,
         limit: u32,
+        wildcards: bool,
     ) -> Result<Vec<AcmeCandidate>, DbError> {
         let horizon = now_unix_ms.saturating_add(renew_before_ms);
         self.read(move |conn| {
             rows(
                 conn,
                 sql::ACME_CANDIDATES,
-                params![horizon, now_unix_ms, i64::from(limit)],
-                |(id, host, not_after): (String, String, Option<i64>)| {
+                params![horizon, now_unix_ms, i64::from(limit), i64::from(wildcards)],
+                |(id, host, wildcard, not_after): (String, String, i64, Option<i64>)| {
                     Ok(AcmeCandidate {
                         domain_id: parse(&id, "domain id")?,
-                        host: domain_host(&host, 0)?,
+                        host: domain_host(&host, wildcard)?,
                         not_after_unix_ms: not_after,
                     })
                 },

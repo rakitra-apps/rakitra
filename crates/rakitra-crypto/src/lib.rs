@@ -23,6 +23,7 @@
 mod acme;
 mod ca;
 mod certificate;
+mod dns_provider;
 mod env;
 mod error;
 mod fixed;
@@ -36,6 +37,9 @@ pub use acme::{MAX_ACME_ACCOUNT_LEN, MAX_SEALED_ACME_ACCOUNT_LEN, MIN_SEALED_ACM
 pub use ca::{MAX_CA_KEY_LEN, MAX_SEALED_CA_KEY_LEN, MIN_SEALED_CA_KEY_LEN};
 pub use certificate::{
     MAX_CERTIFICATE_KEY_LEN, MAX_SEALED_CERTIFICATE_KEY_LEN, MIN_SEALED_CERTIFICATE_KEY_LEN,
+};
+pub use dns_provider::{
+    MAX_DNS_PROVIDER_LEN, MAX_SEALED_DNS_PROVIDER_LEN, MIN_SEALED_DNS_PROVIDER_LEN,
 };
 pub use env::{MAX_ENV_VALUE_LEN, MAX_SEALED_LEN, MIN_SEALED_LEN, sealed_key_id};
 pub use error::CryptoError;
