@@ -3,13 +3,15 @@
 //! [`ServiceManager`] is what the helper asks of it: write an instance,
 //! start, stop or restart it, remove it, and tell whether an app still has
 //! one. [`Init`] is the one chosen when the helper starts, and the only
-//! implementation the rest of the helper sees; [`Systemd`] is the first.
+//! implementation the rest of the helper sees; [`Systemd`] and [`OpenRc`] are
+//! the two.
 
 use std::path::Path;
 
 use rakitra_core::{AppName, AppPort};
 use rakitra_ipc::helper::{ServiceAction, UnitSpec};
 
+use crate::openrc::OpenRc;
 use crate::runner::Runner;
 use crate::system::{Failure, System};
 use crate::unit;
@@ -84,13 +86,13 @@ impl ServiceManager for Systemd {
 pub(crate) enum Init {
     /// systemd.
     Systemd,
+    /// OpenRC with `supervise-daemon` and `rakitra-run` (ADR 0040).
+    OpenRc,
 }
 
 /// Why no init system was chosen.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DetectError {
-    /// OpenRC is found, but the helper cannot drive it yet.
-    OpenRcNotYet,
     /// Neither systemd nor OpenRC is running.
     Unknown,
 }
@@ -98,9 +100,6 @@ pub(crate) enum DetectError {
 impl std::fmt::Display for DetectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::OpenRcNotYet => {
-                "this host runs OpenRC, which the helper cannot drive yet (ADR 0040)"
-            }
             Self::Unknown => "neither systemd nor OpenRC is running: Rakitra needs one of them",
         })
     }
@@ -117,7 +116,7 @@ impl Init {
         if run.join("systemd/system").is_dir() {
             Ok(Self::Systemd)
         } else if run.join("openrc").is_dir() {
-            Err(DetectError::OpenRcNotYet)
+            Ok(Self::OpenRc)
         } else {
             Err(DetectError::Unknown)
         }
@@ -128,6 +127,7 @@ impl ServiceManager for Init {
     async fn write<R: Runner>(&self, system: &System<R>, spec: &UnitSpec) -> Result<(), Failure> {
         match self {
             Self::Systemd => Systemd.write(system, spec).await,
+            Self::OpenRc => OpenRc.write(system, spec).await,
         }
     }
 
@@ -139,6 +139,7 @@ impl ServiceManager for Init {
     ) -> Result<(), Failure> {
         match self {
             Self::Systemd => Systemd.remove(system, app, port).await,
+            Self::OpenRc => OpenRc.remove(system, app, port).await,
         }
     }
 
@@ -151,6 +152,7 @@ impl ServiceManager for Init {
     ) -> Result<(), Failure> {
         match self {
             Self::Systemd => Systemd.service(system, app, port, action).await,
+            Self::OpenRc => OpenRc.service(system, app, port, action).await,
         }
     }
 
@@ -161,6 +163,7 @@ impl ServiceManager for Init {
     ) -> Result<bool, Failure> {
         match self {
             Self::Systemd => Systemd.any_left(system, app).await,
+            Self::OpenRc => OpenRc.any_left(system, app).await,
         }
     }
 }
@@ -191,9 +194,9 @@ mod tests {
     }
 
     #[test]
-    fn openrc_is_refused_until_the_helper_can_drive_it() {
+    fn openrc_is_found_by_its_runtime_directory() {
         let dir = run_dir(&["openrc"]);
-        assert_eq!(Init::detect(dir.path()), Err(DetectError::OpenRcNotYet));
+        assert_eq!(Init::detect(dir.path()), Ok(Init::OpenRc));
     }
 
     #[test]

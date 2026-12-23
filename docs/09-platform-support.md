@@ -22,7 +22,7 @@ Perbedaan antar distro diisolasi lewat tiga trait di `rakitra-helper`:
 | `PackageManager` | apt, dnf, apk, pacman, zypper |
 | `Firewall` | nftables langsung (sama di semua distro, tabel `inet rakitra`) |
 
-Deteksi distro memakai `/etc/os-release`. Distro yang tidak dikenali ditolak saat setup dengan pesan yang jelas; tidak ada tebakan diam-diam.
+Init system dideteksi sekali saat helper mulai (`/run/systemd/system` atau `/run/openrc`; tanpa keduanya helper menolak mulai). Deteksi distro memakai `/etc/os-release`. Distro yang tidak dikenali ditolak saat setup dengan pesan yang jelas; tidak ada tebakan diam-diam.
 
 ## Kebutuhan minimum
 

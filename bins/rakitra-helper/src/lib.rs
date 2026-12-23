@@ -29,6 +29,7 @@ mod git_auth;
 mod hardening;
 mod logs;
 mod manager;
+mod openrc;
 mod runner;
 mod server;
 mod site;

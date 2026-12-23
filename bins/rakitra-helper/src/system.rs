@@ -19,11 +19,23 @@ use crate::app_dirs::{self, Ids};
 use crate::hardening::{self, HostPaths};
 use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{RunError, Runner};
-use crate::{build, env_file, fetch, git_auth, logs, site, unit, users};
+use crate::{build, env_file, fetch, git_auth, logs, openrc, site, unit, users};
 
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Paths {
+    /// Where OpenRC keeps its scripts, `/etc/init.d`.
+    pub(crate) init_d: PathBuf,
+    /// Where the specs `rakitra-run` reads are written, `/etc/rakitra/run`.
+    pub(crate) run_specs: PathBuf,
+    /// The runlevel OpenRC starts instances from at boot.
+    pub(crate) runlevel: PathBuf,
+    /// The parent of the cgroups `rakitra-run` makes, `/sys/fs/cgroup/rakitra`.
+    pub(crate) cgroup: PathBuf,
+    /// Where the logs of OpenRC apps are written, `/var/log/rakitra`.
+    pub(crate) log_dir: PathBuf,
+    /// The file that allows a degraded `rakitra-run`.
+    pub(crate) degraded_flag: PathBuf,
     /// The user database, `/etc/passwd`.
     pub(crate) passwd: PathBuf,
     /// Where systemd units are written, `/etc/systemd/system`.
@@ -60,6 +72,12 @@ impl Paths {
     /// The real places, with `rakitrad`'s staging directory.
     pub(crate) fn system(env_staging: PathBuf) -> Self {
         Self {
+            init_d: PathBuf::from(openrc::INIT_DIR),
+            run_specs: PathBuf::from(openrc::SPEC_DIR),
+            runlevel: PathBuf::from(openrc::RUNLEVEL_DIR),
+            cgroup: PathBuf::from(openrc::CGROUP_DIR),
+            log_dir: PathBuf::from(openrc::LOG_DIR),
+            degraded_flag: PathBuf::from(openrc::DEGRADED_FLAG),
             passwd: PathBuf::from("/etc/passwd"),
             units: PathBuf::from("/etc/systemd/system"),
             env: PathBuf::from(unit::ENV_DIR),
@@ -389,6 +407,12 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let paths = Paths {
+                init_d: root.join("init.d"),
+                run_specs: root.join("etc-rakitra/run"),
+                runlevel: root.join("runlevels-default"),
+                cgroup: root.join("cgroup/rakitra"),
+                log_dir: root.join("var-log-rakitra"),
+                degraded_flag: root.join("etc-rakitra/run.allow-degraded"),
                 passwd: root.join("passwd"),
                 units: root.join("units"),
                 env: root.join("etc-rakitra-env"),
@@ -479,6 +503,12 @@ pub(crate) mod tests {
         assert_eq!(
             paths,
             Paths {
+                init_d: PathBuf::from("/etc/init.d"),
+                run_specs: PathBuf::from("/etc/rakitra/run"),
+                runlevel: PathBuf::from("/etc/runlevels/default"),
+                cgroup: PathBuf::from("/sys/fs/cgroup/rakitra"),
+                log_dir: PathBuf::from("/var/log/rakitra"),
+                degraded_flag: PathBuf::from("/etc/rakitra/run.allow-degraded"),
                 passwd: PathBuf::from("/etc/passwd"),
                 units: PathBuf::from("/etc/systemd/system"),
                 env: PathBuf::from("/etc/rakitra/env"),

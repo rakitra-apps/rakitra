@@ -26,6 +26,12 @@ pub(crate) const USERDEL: &str = "/usr/sbin/userdel";
 /// `systemctl`.
 pub(crate) const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
+/// `rc-service`, which starts and stops an OpenRC service.
+pub(crate) const RC_SERVICE: &str = "/sbin/rc-service";
+
+/// `rc-update`, which adds a service to a runlevel and takes it out.
+pub(crate) const RC_UPDATE: &str = "/sbin/rc-update";
+
 /// `systemd-run`, which starts a build step as a transient unit.
 pub(crate) const SYSTEMD_RUN: &str = "/usr/bin/systemd-run";
 
