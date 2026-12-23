@@ -227,6 +227,46 @@ mod tests {
         assert_eq!(dns.queries().len(), 1);
     }
 
+    /// Answers with the right id but for another question.
+    struct Elsewhere {
+        other_name: &'static str,
+        other_type: u16,
+    }
+
+    impl Transport for Elsewhere {
+        fn udp<'a>(&'a self, _: SocketAddr, query: &'a [u8]) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            let id = u16::from_be_bytes([query[0], query[1]]);
+            let mut message = build::header(id, 0x8400, [1, 0, 0, 0]);
+            build::question(&mut message, self.other_name, self.other_type);
+            Box::pin(async move { Ok(message) })
+        }
+
+        fn tcp<'a>(&'a self, _: SocketAddr, _: &'a [u8]) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            Box::pin(async { Err(io::ErrorKind::ConnectionRefused.into()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_another_name_or_type_is_refused() {
+        for (other_name, other_type) in [
+            ("other.example.com", 16),
+            ("_acme-challenge.example.com", 1),
+        ] {
+            let client = Client::new(Arc::new(Elsewhere {
+                other_name,
+                other_type,
+            }));
+            let result = client
+                .ask(SocketAddr::new(NS, 53), &name(), Kind::Txt, false)
+                .await;
+            assert_eq!(
+                result,
+                Err(QueryError::Mismatch),
+                "{other_name} {other_type}"
+            );
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_answer_with_another_id_is_refused() {
         let dns = world();

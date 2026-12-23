@@ -107,6 +107,7 @@ fn a_bad_setup_is_refused_without_echoing_the_credentials() {
         r#"{"server":"bad host","subdomain":"x","zones":["a.com"]}"#,
         r#"{"server":"a.b","subdomain":"","zones":["a.com"]}"#,
         r#"{"server":"a.b","subdomain":"x/y","zones":["a.com"]}"#,
+        r#"{"server":"a.b","subdomain":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","zones":["a.com"]}"#,
         r#"{"server":"a.b","subdomain":"x","zones":[]}"#,
         r#"{"server":"a.b","subdomain":"x","zones":["bad zone"]}"#,
     ];

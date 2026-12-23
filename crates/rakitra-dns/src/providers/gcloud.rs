@@ -652,6 +652,8 @@ mod tests {
             json!({"client_email":"a@b","private_key":"not pem"}).to_string(),
             json!({"client_email":"","private_key":KEY}).to_string(),
             json!({"client_email":"a b@c","private_key":KEY}).to_string(),
+            json!({"client_email":"a\"@c","private_key":KEY}).to_string(),
+            json!({"client_email":format!("{}@c", "a".repeat(300)),"private_key":KEY}).to_string(),
             json!({"private_key":KEY}).to_string(),
         ];
         for creds in cases {

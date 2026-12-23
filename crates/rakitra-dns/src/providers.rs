@@ -195,6 +195,7 @@ mod tests {
             serde_json::json!("../x"),
             serde_json::json!("a/b"),
             serde_json::json!("a?b"),
+            serde_json::json!("a".repeat(129)),
             serde_json::json!(null),
             serde_json::json!(["a"]),
         ] {
