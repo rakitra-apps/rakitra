@@ -57,6 +57,8 @@ Pilihan A1 dan B2.
 - Setelah berpindah, `rakitra panel confirm` harus datang lewat jalur baru dalam 5 menit: lewat domain panel untuk public, lewat `api.sock` untuk private. Tanpa itu mode kembali seperti semula. Tenggatnya disimpan di database, sehingga restart `rakitrad` tidak membatalkan pengembalian.
 - **Jalur darurat**: root tanpa sesi di `api.sock` boleh mengubah mode, tanpa mode sudo, tanpa prasyarat sertifikat atau TOTP, dan tanpa konfirmasi. Tanpa domain panel, pindah ke public tetap ditolak.
 
+Catatan: proxy mengalihkan HTTP ke HTTPS dengan 308. Bila di depan proxy ada front yang mengakhiri TLS dan meneruskan HTTP polos ke proxy, pengalihan itu berputar tanpa akhir; panel public mengharuskan proxy menerima TLS langsung.
+
 ### CLI lewat HTTPS
 
 - `rakitra login https://<domain-panel>`. Sertifikat diperiksa dengan akar kepercayaan OS (`rustls-native-certs`). Tidak ada opsi untuk melewati pemeriksaan, dan `http://` ditolak.

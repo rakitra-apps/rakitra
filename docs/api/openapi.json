@@ -3498,6 +3498,128 @@
         }
       }
     },
+    "/v1/panel": {
+      "get": {
+        "summary": "The panel's mode, and the switch that waits to be confirmed",
+        "operationId": "panel_status",
+        "responses": {
+          "200": {
+            "description": "Found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PanelStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/panel/confirm": {
+      "post": {
+        "summary": "Confirms the switch that waits, so it stands. It must arrive through the new path: the panel domain after going public, the server's own socket after going private",
+        "operationId": "confirm_panel_mode",
+        "responses": {
+          "200": {
+            "description": "Confirmed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PanelStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "panel_wrong_path, or forbidden",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Nothing waits to be confirmed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/panel/domain": {
       "get": {
         "summary": "The panel's domain",
@@ -3655,6 +3777,93 @@
           {
             "cookie": []
           }
+        ]
+      }
+    },
+    "/v1/panel/mode": {
+      "put": {
+        "summary": "Switches the panel between public and private, in sudo mode. A switch is undone after 5 minutes unless `POST /v1/panel/confirm` arrives through the new path. Public needs a domain with a valid certificate and an owner with a second factor; private is accepted only from the server's own socket. Root without a session may do it there, without sudo, confirmation or those checks",
+        "operationId": "set_panel_mode",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PanelModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Switched",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PanelStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "panel_wrong_path, or the errors of sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "panel_not_ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {}
         ]
       }
     },
@@ -5590,6 +5799,7 @@
           "csrf_failed",
           "forbidden",
           "reauth_required",
+          "panel_wrong_path",
           "not_found",
           "release_not_found",
           "method_not_allowed",
@@ -5609,6 +5819,7 @@
           "no_git_source",
           "git_source_changed",
           "panel_is_public",
+          "panel_not_ready",
           "payload_too_large",
           "unsupported_media_type",
           "password_too_short",
@@ -6025,6 +6236,78 @@
           }
         },
         "additionalProperties": false
+      },
+      "PanelMode": {
+        "type": "string",
+        "description": "Whether the panel is reached through its domain.",
+        "enum": [
+          "private",
+          "public"
+        ]
+      },
+      "PanelModeRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/panel/mode`.",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/PanelMode",
+            "description": "The mode to switch to."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PanelPending": {
+        "type": "object",
+        "description": "A switch that is undone at its deadline unless it is confirmed.",
+        "required": [
+          "back_to",
+          "deadline_unix_ms"
+        ],
+        "properties": {
+          "back_to": {
+            "$ref": "#/components/schemas/PanelMode",
+            "description": "The mode the panel goes back to."
+          },
+          "deadline_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it does, in Unix milliseconds."
+          }
+        }
+      },
+      "PanelStatus": {
+        "type": "object",
+        "description": "The panel's mode.",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "domain": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The panel's domain, when one is set."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/PanelMode",
+            "description": "The mode now."
+          },
+          "pending": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PanelPending",
+                "description": "The switch that waits to be confirmed, if any."
+              }
+            ]
+          }
+        }
       },
       "ProgramPlace": {
         "type": "string",
