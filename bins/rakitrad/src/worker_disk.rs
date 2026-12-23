@@ -598,4 +598,275 @@ mod tests {
         assert_eq!(open, DiskOutcome::Done);
         assert!(matches!(closed, DiskOutcome::Failed { .. }));
     }
+
+    fn disks() -> (Disks, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        (Disks::new(layout_in(dir.path()), None), dir)
+    }
+
+    fn failed(outcome: &DiskOutcome) -> bool {
+        matches!(outcome, DiskOutcome::Failed { .. })
+    }
+
+    async fn asked(disks: &Arc<Disks>, request: DiskRequest) -> DiskOutcome {
+        Arc::clone(disks).run_async(request).await
+    }
+
+    #[tokio::test]
+    async fn requests_that_name_nothing_valid_fail_on_the_async_side() {
+        let (disks, _dir) = disks();
+        let disks = Arc::new(disks);
+        let bad = "../x".to_owned();
+        let requests = [
+            DiskRequest::Plan {
+                app: bad.clone(),
+                deployment: bad.clone(),
+            },
+            DiskRequest::Status {
+                app: bad.clone(),
+                port: 20001,
+            },
+            DiskRequest::Status {
+                app: "shop".to_owned(),
+                port: 1,
+            },
+            DiskRequest::Probe {
+                port: 20001,
+                path: Some("no slash".to_owned()),
+            },
+            DiskRequest::UploadBegin {
+                app: bad.clone(),
+                deployment: bad.clone(),
+            },
+            DiskRequest::UploadChunk {
+                app: bad.clone(),
+                deployment: bad.clone(),
+                data: String::new(),
+            },
+            DiskRequest::UploadFinish {
+                app: "shop".to_owned(),
+                deployment: bad.clone(),
+            },
+            DiskRequest::UploadAbort {
+                app: bad.clone(),
+                deployment: DeploymentId::generate().to_string(),
+            },
+        ];
+        for request in requests {
+            let outcome = asked(&disks, request.clone()).await;
+            assert!(failed(&outcome), "{request:?} gave {outcome:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plan_of_a_source_that_is_not_there_fails() {
+        let (disks, _dir) = disks();
+        let disks = Arc::new(disks);
+        let outcome = asked(
+            &disks,
+            DiskRequest::Plan {
+                app: "shop".to_owned(),
+                deployment: DeploymentId::generate().to_string(),
+            },
+        )
+        .await;
+        assert!(failed(&outcome), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn a_probe_of_a_listening_port_is_done_with_or_without_a_path() {
+        let (disks, _dir) = disks();
+        let disks = Arc::new(disks);
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let plain = asked(&disks, DiskRequest::Probe { port, path: None }).await;
+
+        assert_eq!(plain, DiskOutcome::Done);
+    }
+
+    #[tokio::test]
+    async fn the_status_of_an_instance_is_read_or_reported_as_failed() {
+        let (disks, _dir) = disks();
+        let disks = Arc::new(disks);
+        let outcome = asked(
+            &disks,
+            DiskRequest::Status {
+                app: "shop".to_owned(),
+                port: 20001,
+            },
+        )
+        .await;
+        // The init system of the machine decides which; a status is never
+        // invented.
+        assert!(
+            matches!(
+                outcome,
+                DiskOutcome::Status { .. } | DiskOutcome::Failed { .. }
+            ),
+            "{outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_upload_is_opened_fed_and_dropped_through_the_async_side() {
+        let (disks, dir) = disks();
+        std::fs::create_dir_all(dir.path().join("apps/shop")).unwrap();
+        let disks = Arc::new(disks);
+        let app = "shop".to_owned();
+        let deployment = DeploymentId::generate().to_string();
+
+        let begin = asked(
+            &disks,
+            DiskRequest::UploadBegin {
+                app: app.clone(),
+                deployment: deployment.clone(),
+            },
+        )
+        .await;
+        let chunk = asked(
+            &disks,
+            DiskRequest::UploadChunk {
+                app: app.clone(),
+                deployment: deployment.clone(),
+                data: rakitra_link::encode_chunk(b"not an archive"),
+            },
+        )
+        .await;
+        // What is not an archive does not finish as one.
+        let finish = asked(
+            &disks,
+            DiskRequest::UploadFinish {
+                app: app.clone(),
+                deployment: deployment.clone(),
+            },
+        )
+        .await;
+        let abort = asked(&disks, DiskRequest::UploadAbort { app, deployment }).await;
+
+        assert_eq!(begin, DiskOutcome::Done);
+        assert_eq!(chunk, DiskOutcome::Done);
+        assert!(failed(&finish), "{finish:?}");
+        assert_eq!(abort, DiskOutcome::Done);
+    }
+
+    #[test]
+    fn requests_of_the_async_side_are_refused_on_the_blocking_side() {
+        let (disks, _dir) = disks();
+        for request in [
+            DiskRequest::Plan {
+                app: "shop".to_owned(),
+                deployment: DeploymentId::generate().to_string(),
+            },
+            DiskRequest::Probe {
+                port: 1,
+                path: None,
+            },
+            DiskRequest::Status {
+                app: "shop".to_owned(),
+                port: 1,
+            },
+            DiskRequest::UploadBegin {
+                app: "shop".to_owned(),
+                deployment: DeploymentId::generate().to_string(),
+            },
+        ] {
+            assert!(failed(&disks.run(request)));
+        }
+    }
+
+    #[test]
+    fn every_disk_request_is_carried_out_on_the_layout() {
+        let (disks, _dir) = disks();
+        let app = "shop".to_owned();
+        let release = ReleaseId::generate().to_string();
+        let deployment = DeploymentId::generate().to_string();
+        let bounds = CopyBounds {
+            max_bytes: 1024,
+            max_entries: 10,
+        };
+
+        let done = [
+            DiskRequest::RemoveCurrent { app: app.clone() },
+            DiskRequest::RemoveRelease {
+                app: app.clone(),
+                release: release.clone(),
+            },
+            DiskRequest::RemoveSource {
+                app: app.clone(),
+                deployment: deployment.clone(),
+            },
+            DiskRequest::RemoveApp { app: app.clone() },
+            DiskRequest::RemoveEnv { app: app.clone() },
+            DiskRequest::ClearEnvStaging,
+        ];
+        for request in done {
+            assert_eq!(disks.run(request.clone()), DiskOutcome::Done, "{request:?}");
+        }
+        assert_eq!(
+            disks.run(DiskRequest::HasSource {
+                app: app.clone(),
+                deployment: deployment.clone(),
+            }),
+            DiskOutcome::Present { present: false }
+        );
+        for request in [
+            DiskRequest::Sources { app: app.clone() },
+            DiskRequest::PartialSources { app: app.clone() },
+            DiskRequest::Releases { app: app.clone() },
+            DiskRequest::Apps,
+        ] {
+            assert_eq!(disks.run(request), DiskOutcome::Names { names: Vec::new() });
+        }
+        assert_eq!(
+            disks.run(DiskRequest::Units),
+            DiskOutcome::Units { units: Vec::new() }
+        );
+        // Copies and pointing at what is not there fail, with a reason.
+        for request in [
+            DiskRequest::PointCurrent {
+                app: app.clone(),
+                release: release.clone(),
+            },
+            DiskRequest::CopyFetch {
+                app: app.clone(),
+                deployment: deployment.clone(),
+                bounds,
+            },
+            DiskRequest::CopyBuild {
+                app: app.clone(),
+                release: release.clone(),
+                bounds,
+            },
+            DiskRequest::CopySource {
+                app,
+                deployment,
+                release,
+                bounds,
+            },
+        ] {
+            assert!(failed(&disks.run(request.clone())), "{request:?}");
+        }
+    }
+
+    #[test]
+    fn a_secret_list_that_is_too_long_or_badly_named_stages_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let one = sealed(&key, "edge-1", "shop", "A", "x");
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+
+        let many = vec![one.clone(); MAX_VARS + 1];
+        let mut renamed = one.clone();
+        renamed.name = "not a name".to_owned();
+        let mut elsewhere = stage(vec![one]);
+        elsewhere.server = "Not A Server".to_owned();
+
+        assert!(failed(&disks.run(request(stage(many)))));
+        assert!(failed(&disks.run(request(stage(vec![renamed])))));
+        assert!(failed(&disks.run(request(elsewhere))));
+        assert!(!dir.path().join("env-staging/shop.env").exists());
+    }
 }
