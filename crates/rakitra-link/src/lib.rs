@@ -25,7 +25,7 @@ mod tls;
 
 pub use backoff::Backoff;
 pub use message::{
-    ALPN, FRAME_LIMIT, HEARTBEAT_EVERY, IDLE_LIMIT, Message, Outcome, PROTOCOL_VERSION, Refusal,
-    accept_hello, may_relay, receive, send,
+    ALPN, CopyBounds, DiskOutcome, DiskRequest, FRAME_LIMIT, HEARTBEAT_EVERY, IDLE_LIMIT, Message,
+    Outcome, PROTOCOL_VERSION, Refusal, SealedVar, accept_hello, may_relay, receive, send,
 };
 pub use tls::{LinkError, SERVER_NAME, client_config, connect, server_config};

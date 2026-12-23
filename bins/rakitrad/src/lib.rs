@@ -60,6 +60,7 @@ pub mod session;
 mod socket;
 pub mod throttle;
 pub mod users;
+mod worker_disk;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the channel sends these from step 7.5")

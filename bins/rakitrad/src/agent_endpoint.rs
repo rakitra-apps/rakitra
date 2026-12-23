@@ -30,7 +30,7 @@ use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
-use crate::fleet::{CallError, Fleet, OPEN_CALLS, Outgoing};
+use crate::fleet::{CallError, Fleet, OPEN_CALLS, Outgoing, Task};
 use crate::socket::Bound;
 
 /// The name of the socket inside the agent directory.
@@ -286,7 +286,10 @@ where
                     continue;
                 }
                 next_call = next_call.wrapping_add(1);
-                let message = Message::Call { id: next_call, request: call.request.clone() };
+                let message = match &call.task {
+                    Task::Helper(request) => Message::Call { id: next_call, request: request.clone() },
+                    Task::Disk(request) => Message::Work { id: next_call, request: request.clone() },
+                };
                 if let Err(error) = write(&mut writer, &message).await {
                     call.fail(CallError::Closed);
                     break Ended::Failed(error);
@@ -309,7 +312,24 @@ where
                 }
                 Some(Ok(Message::Pong { .. })) => {}
                 Some(Ok(Message::Reply { id, outcome })) => match open.remove(&id) {
-                    Some(call) => call.finish(outcome),
+                    Some(call) => {
+                        if !call.finish(outcome) {
+                            warn!(server = %name, id, "a worker answered with the wrong kind of reply");
+                            break Ended::Failed(LinkError::Unexpected);
+                        }
+                    }
+                    None => {
+                        warn!(server = %name, id, "a worker answered a call that is not open");
+                        break Ended::Failed(LinkError::Unexpected);
+                    }
+                },
+                Some(Ok(Message::Worked { id, outcome })) => match open.remove(&id) {
+                    Some(call) => {
+                        if !call.finish_disk(outcome) {
+                            warn!(server = %name, id, "a worker answered with the wrong kind of reply");
+                            break Ended::Failed(LinkError::Unexpected);
+                        }
+                    }
                     None => {
                         warn!(server = %name, id, "a worker answered a call that is not open");
                         break Ended::Failed(LinkError::Unexpected);

@@ -223,7 +223,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
   - [ADR 0030](../adr/0030-remote-execution.md): mesin deploy tetap di main; pekerjaannya (build, unit, file) dikerjakan helper worker atas perintah main.
   - [x] **7.5a** 🔒 📝 `Call`/`Reply` di kanal: main memerintah helper worker; firewall dan hardening tidak ikut.
-  - [ ] **7.5b** File ke worker: sumber (upload/Git), env file dari secret tersegel, rilis.
+  - [x] **7.5b** 🔒 📝 Pekerjaan disk di worker lewat kanal (`work`/`worked`, [ADR 0031](../adr/0031-worker-disk-work.md)): salin fetch, build, dan sumber ke rilis, titik `current`, hapus, daftar, dan env file dari secret tersegel. Unggahan per potongan menyusul di 7.5c.
   - [ ] **7.5c** Mesin deploy memilih target (`--server`); health check dan route proxy di worker.
   - [ ] **7.5d** Status, log, dan metrik dikirim balik ke main.
   - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat.

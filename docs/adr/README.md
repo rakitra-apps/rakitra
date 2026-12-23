@@ -54,3 +54,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0028](0028-agent-role.md) | Peran agent dan desired state berupa file berversi | Diterima |
 | [0029](0029-worker-secrets.md) | Secret untuk worker: disegel ke kunci publik worker | Diterima |
 | [0030](0030-remote-execution.md) | Deploy ke worker: build di worker, perintah dari main | Diterima |
+| [0031](0031-worker-disk-work.md) | Pekerjaan disk di worker lewat kanal | Diterima |
