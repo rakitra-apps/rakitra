@@ -1300,9 +1300,13 @@ name = "rakitra-dns"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "hmac",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

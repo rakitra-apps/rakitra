@@ -10,12 +10,15 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod b64;
 mod build;
 mod name;
 mod propagation;
 mod provider;
 mod registry;
+mod rfc2136;
 mod transport;
+mod tsig;
 mod txt;
 mod wire;
 
@@ -29,6 +32,7 @@ pub use name::{NameError, RecordName, ZoneName};
 pub use propagation::{Propagation, PropagationError, Resolve, System, Timing, parse_resolv_conf};
 pub use provider::{BoxFuture, DnsError, DnsProvider, HandleError, RecordHandle};
 pub use registry::Registry;
+pub use rfc2136::Rfc2136;
 pub use transport::{Client, Network, QueryError, Transport};
 pub use txt::{TxtError, TxtValue};
 pub use wire::{

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::provider::DnsProvider;
 
 /// The kinds of provider that can be built, in the order they are shown.
-pub const KINDS: &[&str] = &[];
+pub const KINDS: &[&str] = &["rfc2136"];
 
 /// Why a provider could not be built.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -29,10 +29,13 @@ pub enum BuildError {
 /// [`BuildError::Invalid`] for a setup the kind does not accept.
 pub fn build(
     kind: &str,
-    _config: &str,
-    _credentials: &str,
+    config: &str,
+    credentials: &str,
 ) -> Result<Arc<dyn DnsProvider>, BuildError> {
-    Err(BuildError::UnknownKind(kind.to_owned()))
+    match kind {
+        "rfc2136" => Ok(Arc::new(crate::Rfc2136::new(config, credentials)?)),
+        other => Err(BuildError::UnknownKind(other.to_owned())),
+    }
 }
 
 #[cfg(test)]
@@ -45,6 +48,18 @@ mod tests {
 
         assert_eq!(error, BuildError::UnknownKind("nope".to_owned()));
         assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn rfc2136_builds_from_its_setup_and_refuses_a_bad_one() {
+        let config = r#"{"server":"203.0.113.5","key_name":"k","zones":["example.com"]}"#;
+        let secret = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+
+        assert!(build("rfc2136", config, secret).is_ok());
+        assert!(matches!(
+            build("rfc2136", config, "short"),
+            Err(BuildError::Invalid(_))
+        ));
     }
 
     #[test]
