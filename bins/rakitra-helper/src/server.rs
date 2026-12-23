@@ -148,7 +148,7 @@ mod tests {
 
     use rakitra_core::RequestId;
     use rakitra_ipc::helper::HelperResponse;
-    use rakitra_ipc::{IpcError, Limits, write_frame};
+    use rakitra_ipc::{IpcError, Limits, PROTOCOL_VERSION, write_frame};
     use tokio::io::AsyncWriteExt;
     use tokio::sync::oneshot;
 
@@ -313,7 +313,11 @@ mod tests {
     async fn other_protocol_versions_are_refused_as_such() {
         let helper = start(own_uid(), 4);
 
-        let result = send_raw(&helper.path, br#"{"v":13,"id":"x","body":"ping"}"#).await;
+        let result = send_raw(
+            &helper.path,
+            format!(r#"{{"v":{},"id":"x","body":"ping"}}"#, PROTOCOL_VERSION + 1).as_bytes(),
+        )
+        .await;
 
         assert!(
             matches!(

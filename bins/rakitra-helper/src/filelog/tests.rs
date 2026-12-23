@@ -17,7 +17,7 @@ fn dirs() -> Dirs {
     let init_d = tmp.path().join("init.d");
     std::fs::create_dir_all(&log).unwrap();
     std::fs::create_dir_all(&init_d).unwrap();
-    std::fs::write(init_d.join("rakitra-web--3000"), "").unwrap();
+    std::fs::write(init_d.join("rakitra-web--20001"), "").unwrap();
     Dirs {
         _tmp: tmp,
         log,
@@ -114,7 +114,7 @@ fn no_log_or_no_instance_gives_an_empty_answer() {
     let (lines, next) = get(&dirs, None, 10);
     assert!(lines.is_empty());
     assert!(next.is_some());
-    std::fs::remove_file(dirs.init_d.join("rakitra-web--3000")).unwrap();
+    std::fs::remove_file(dirs.init_d.join("rakitra-web--20001")).unwrap();
     append(&dirs, "x\n");
     let after = cursor("g=0;o=0");
     let (lines, next) = get(&dirs, Some(&after), 10);
@@ -126,7 +126,7 @@ fn no_log_or_no_instance_gives_an_empty_answer() {
 fn a_cursor_of_another_form_starts_over() {
     let dirs = dirs();
     append(&dirs, "x\ny\n");
-    for text in ["s=1;i=2;b=3", "g=1", "g=a;o=1", "g=0;o=-1", "o=1;g=0"] {
+    for text in ["s=1;i=2;b=3", "g=1", "g=a;o=1", "g=0;o=x", "o=1;g=0"] {
         let (lines, _) = get(&dirs, Some(&cursor(text)), 10);
         // Over from the start (a future generation) or from the tail.
         assert_eq!(lines, ["x", "y"], "{text}");
@@ -192,14 +192,21 @@ fn an_answer_stops_before_it_passes_the_size_of_one_frame() {
 #[test]
 fn entries_carry_the_newest_instances_port_no_priority_and_the_files_time() {
     let dirs = dirs();
-    std::fs::write(dirs.init_d.join("rakitra-web--3001"), "").unwrap();
-    std::fs::write(dirs.init_d.join("rakitra-web2--3002"), "").unwrap();
+    std::fs::write(dirs.init_d.join("rakitra-web--20002"), "").unwrap();
+    // The file clock is coarse: the order is set, not left to the writes.
+    std::fs::File::options()
+        .write(true)
+        .open(dirs.init_d.join("rakitra-web--20001"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
+        .unwrap();
+    std::fs::write(dirs.init_d.join("rakitra-web2--20003"), "").unwrap();
     std::fs::write(dirs.init_d.join("rakitra-web--bad"), "").unwrap();
     append(&dirs, "x\n");
     match read(&dirs.log, &dirs.init_d, &app(), None, max(5)).unwrap() {
         HelperResponse::Logs { entries, .. } => {
             assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].port.get(), 3001);
+            assert_eq!(entries[0].port.get(), 20002);
             assert_eq!(entries[0].priority, None);
             assert!(entries[0].time > 1_700_000_000_000_000);
         }
@@ -254,7 +261,7 @@ fn a_cursor_one_generation_old_continues_in_the_old_file_then_the_new_one() {
 fn rotate_now(dirs: &Dirs) {
     let log = dirs.log.join("web.log");
     let mut text = std::fs::read(&log).unwrap();
-    text.resize(usize::try_from(MAX_LOG_FILE).unwrap(), b'\n');
+    text.resize(usize::try_from(MAX_LOG_FILE).unwrap(), b'f');
     std::fs::write(&log, text).unwrap();
     rotate(&dirs.log, &app()).unwrap();
 }
@@ -317,7 +324,7 @@ async fn read_logs_on_openrc_reads_the_file_and_never_runs_journalctl() {
     let paths = &fixture.system.paths;
     std::fs::create_dir_all(&paths.log_dir).unwrap();
     std::fs::create_dir_all(&paths.init_d).unwrap();
-    std::fs::write(paths.init_d.join("rakitra-web--3000"), "").unwrap();
+    std::fs::write(paths.init_d.join("rakitra-web--20001"), "").unwrap();
     std::fs::write(paths.log_dir.join("web.log"), "hello\n").unwrap();
     let request = HelperRequest::ReadLogs {
         app: app(),

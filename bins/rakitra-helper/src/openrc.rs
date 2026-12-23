@@ -303,7 +303,7 @@ mod tests {
     use crate::system::tests::{Fixture, app, port};
 
     const RELEASE: &str = "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f";
-    const SERVICE: &str = "rakitra-shop--20001";
+    const SERVICE: &str = "rakitra-web--20001";
 
     fn spec() -> UnitSpec {
         UnitSpec {
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn names_follow_the_app_and_the_port() {
         assert_eq!(service_name(&app(), port()), SERVICE);
-        assert_eq!(spec_name(&app(), port()), "shop--20001.json");
+        assert_eq!(spec_name(&app(), port()), "web--20001.json");
     }
 
     #[test]
@@ -341,9 +341,9 @@ mod tests {
         assert!(script.starts_with("#!/sbin/openrc-run\n"));
         assert!(script.contains("supervisor=supervise-daemon\n"));
         assert!(script.contains("command=\"/usr/libexec/rakitra/rakitra-run\"\n"));
-        assert!(script.contains("command_args=\"/etc/rakitra/run/shop--20001.json\"\n"));
-        assert!(script.contains("output_log=\"/var/log/rakitra/shop.log\"\n"));
-        assert!(script.contains("error_log=\"/var/log/rakitra/shop.log\"\n"));
+        assert!(script.contains("command_args=\"/etc/rakitra/run/web--20001.json\"\n"));
+        assert!(script.contains("output_log=\"/var/log/rakitra/web.log\"\n"));
+        assert!(script.contains("error_log=\"/var/log/rakitra/web.log\"\n"));
         assert!(script.contains("respawn_max=0\n"));
         assert!(script.contains("depend() {\n\tneed net\n}\n"));
         // Nothing of the app's own: no program, argument, release or limit.
@@ -356,8 +356,7 @@ mod tests {
     fn a_degraded_start_adds_the_flag_before_the_spec() {
         let script = render_script(&spec(), true);
         assert!(
-            script
-                .contains("command_args=\"--allow-degraded /etc/rakitra/run/shop--20001.json\"\n")
+            script.contains("command_args=\"--allow-degraded /etc/rakitra/run/web--20001.json\"\n")
         );
     }
 
@@ -373,14 +372,14 @@ mod tests {
             render_script(&spec(), false)
         );
         assert_eq!(mode(&script), 0o755);
-        let spec_path = paths.run_specs.join("shop--20001.json");
+        let spec_path = paths.run_specs.join("web--20001.json");
         let written: UnitSpec =
             serde_json::from_slice(&std::fs::read(&spec_path).unwrap()).unwrap();
         assert_eq!(written, spec());
         assert_eq!(mode(&spec_path), 0o600);
         assert_eq!(mode(&paths.run_specs), 0o700);
         assert_eq!(mode(&paths.log_dir), 0o700);
-        assert_eq!(mode(&paths.log_dir.join("shop.log")), 0o600);
+        assert_eq!(mode(&paths.log_dir.join("web.log")), 0o600);
         // Writing runs nothing: OpenRC reads scripts when it starts them.
         assert!(fixture.system.runner.lines().is_empty());
     }
@@ -389,7 +388,7 @@ mod tests {
     async fn rewriting_keeps_what_the_log_holds() {
         let fixture = fixture();
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
-        let log = fixture.system.paths.log_dir.join("shop.log");
+        let log = fixture.system.paths.log_dir.join("web.log");
         std::fs::write(&log, "one line\n").unwrap();
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "one line\n");
@@ -535,7 +534,7 @@ mod tests {
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
         let paths = &fixture.system.paths;
         std::fs::write(paths.runlevel.join(SERVICE), "").unwrap();
-        let cgroup = paths.cgroup.join("shop--20001");
+        let cgroup = paths.cgroup.join("web--20001");
         std::fs::create_dir_all(&cgroup).unwrap();
 
         OpenRc
@@ -551,10 +550,10 @@ mod tests {
             ]
         );
         assert!(!paths.init_d.join(SERVICE).exists());
-        assert!(!paths.run_specs.join("shop--20001.json").exists());
+        assert!(!paths.run_specs.join("web--20001.json").exists());
         assert!(!cgroup.exists());
         // The log stays: it is the app's, not the instance's.
-        assert!(paths.log_dir.join("shop.log").exists());
+        assert!(paths.log_dir.join("web.log").exists());
     }
 
     #[tokio::test]
@@ -563,7 +562,7 @@ mod tests {
         let paths = &fixture.system.paths;
         std::fs::write(paths.runlevel.join(SERVICE), "").unwrap();
         std::fs::create_dir_all(&paths.run_specs).unwrap();
-        std::fs::write(paths.run_specs.join("shop--20001.json"), "{}").unwrap();
+        std::fs::write(paths.run_specs.join("web--20001.json"), "{}").unwrap();
 
         OpenRc
             .remove(&fixture.system, &app(), port())
@@ -575,7 +574,7 @@ mod tests {
             fixture.system.runner.lines(),
             [format!("/sbin/rc-update del {SERVICE} default")]
         );
-        assert!(!paths.run_specs.join("shop--20001.json").exists());
+        assert!(!paths.run_specs.join("web--20001.json").exists());
     }
 
     #[tokio::test]
@@ -593,7 +592,7 @@ mod tests {
                 .system
                 .paths
                 .run_specs
-                .join("shop--20001.json")
+                .join("web--20001.json")
                 .exists()
         );
     }
@@ -602,7 +601,7 @@ mod tests {
     async fn a_cgroup_that_cannot_be_removed_does_not_fail_the_removal() {
         let fixture = fixture();
         OpenRc.write(&fixture.system, &spec()).await.unwrap();
-        let cgroup = fixture.system.paths.cgroup.join("shop--20001");
+        let cgroup = fixture.system.paths.cgroup.join("web--20001");
         std::fs::create_dir_all(&cgroup).unwrap();
         // A directory that is not empty cannot be removed with `remove_dir`.
         std::fs::write(cgroup.join("busy"), "").unwrap();
@@ -618,7 +617,7 @@ mod tests {
         let fixture = fixture();
         assert!(!OpenRc.any_left(&fixture.system, &app()).await.unwrap());
         let init_d = &fixture.system.paths.init_d;
-        std::fs::write(init_d.join("rakitra-shopping--20001"), "").unwrap();
+        std::fs::write(init_d.join("rakitra-webping--20001"), "").unwrap();
         std::fs::write(init_d.join("networking"), "").unwrap();
         assert!(!OpenRc.any_left(&fixture.system, &app()).await.unwrap());
         std::fs::write(init_d.join(SERVICE), "").unwrap();

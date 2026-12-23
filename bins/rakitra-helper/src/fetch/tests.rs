@@ -49,8 +49,17 @@ fn fetch_dir(fixture: &Fixture) -> PathBuf {
 
 /// Makes the next clone leave what git leaves: a tree with `.git`.
 fn clone_makes(fixture: &Fixture, files: &'static [(&'static str, &'static str)]) {
+    clone_makes_on(fixture, " clone ", files);
+}
+
+/// The clone is the run whose line contains `matching`.
+fn clone_makes_on(
+    fixture: &Fixture,
+    matching: &'static str,
+    files: &'static [(&'static str, &'static str)],
+) {
     let fetch = fetch_dir(fixture);
-    fixture.runner().during_next(" clone ", move || {
+    fixture.runner().during_next(matching, move || {
         std::fs::create_dir_all(fetch.join(".git/objects")).unwrap();
         std::fs::write(fetch.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         for (name, text) in files {
@@ -979,7 +988,7 @@ async fn on_openrc_the_clone_is_a_rakitra_run_job_and_its_cgroup_is_killed() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("cgroup.kill"), "").unwrap();
     std::fs::write(dir.join("cgroup.procs"), "").unwrap();
-    clone_makes(&fixture, &[("a.txt", "x")]);
+    clone_makes_on(&fixture, "rakitra-run", &[("a.txt", "x")]);
     assert_eq!(
         fixture.ask(HelperRequest::FetchGit { spec: spec() }).await,
         HelperResponse::Done

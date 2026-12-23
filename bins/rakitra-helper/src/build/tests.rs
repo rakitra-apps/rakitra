@@ -577,7 +577,7 @@ async fn on_openrc_a_failing_step_is_a_build_failure_and_a_timeout_is_one_too() 
         (Some(-1), HelperFailure::CommandFailed),
     ] {
         let fixture = on_openrc();
-        fixture.runner().fail_next(" ci", code);
+        fixture.runner().fail_after("--job", 1, code);
         assert_eq!(
             build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
             failed(reason),
