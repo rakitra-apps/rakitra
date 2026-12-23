@@ -26,7 +26,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M3 | Runtime native systemd (single-server) | 7 | ✅ 7/7 |
 | M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
-| M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
+| M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | 🔄 1/4 |
 | M7 | Multi-server | 5 | ⬜ |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
 | M9 | DNS-01 | 4 | ⬜ |
@@ -199,7 +199,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M6 · Installer & `rakitra setup` (Debian/Ubuntu)
 
-- [ ] **6.1** Packaging: unit systemd untuk `rakitrad`, `rakitra-helper` (`TimeoutStopSec=` lebih dari 150 detik, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), `rakitra-proxy` (dengan hardening), `tmpfiles.d` untuk `/run/rakitra`, pembuatan user sistem. Workflow rilis ikut membangun `rakitra-proxy` dan `rakitra`.
+- [x] **6.1** ✅ Packaging: unit systemd untuk `rakitrad`, `rakitra-helper` (`TimeoutStopSec=` lebih dari 150 detik, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), `rakitra-proxy` (dengan hardening), `tmpfiles.d` untuk `/run/rakitra`, pembuatan user sistem. Workflow rilis ikut membangun `rakitra-proxy` dan `rakitra`.
+  - Hasilnya di [`packaging/`](../../packaging/): `systemd/*.service` (hardening per daemon; `rakitra-proxy` hanya `CAP_NET_BIND_SERVICE`), `sysusers.d` dan `tmpfiles.d` (user, grup, dan direktori dengan mode yang diperiksa daemon), serta `install-files.sh` yang meletakkan binary, membuat master key sekali, mengisi UID di unit, lalu mengaktifkan ketiga service. `install.sh` (6.2) memanggilnya setelah verifikasi. Arsip rilis kini berisi `rakitrad`, `rakitra-helper`, `rakitra-proxy`, `rakitra`, dan `packaging/`.
+  - Host dengan systemd < 250 (Ubuntu 22.04) tidak punya `systemd-creds`: key disimpan root-only dan dimuat dengan `LoadCredential=` ([amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-61-host-tanpa-systemd-creds)).
+  - UID `rakitrad` dan `rakitra-proxy` ditulis ke unit saat dipasang (daemon menerima UID, bukan nama). Pemeriksaan: `just packaging` (di CI job `policy`). Pemasangan sungguhan di VM diuji di 10.2.
 - [ ] **6.2** 🔒 `install.sh` (POSIX sh, lolos shellcheck): deteksi distro & arsitektur, unduh rilis, verifikasi cosign + SHA-256 sebelum memasang, gagal tertutup bila verifikasi tidak bisa dilakukan.
 - [ ] **6.3** 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443, dan port app 20000–29999 hanya dari loopback di semua profil, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert).
 - [ ] **6.4** `rakitra setup`: wizard profil strict/standard/custom, admin pertama + TOTP, domain panel, mode panel. Bisa diulang tanpa merusak (idempoten) dan bisa non-interaktif.

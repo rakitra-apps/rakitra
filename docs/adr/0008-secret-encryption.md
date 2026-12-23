@@ -205,3 +205,12 @@ Webhook GitHub dan GitLab ([ADR 0014](0014-webhooks.md)) memverifikasi setiap pe
 3. **Terikat ke domain.** Associated data-nya `header ‖ "rakitra certificate-key v1" ‖ 0x00 ‖ id domain`. Private key yang dipindah ke domain lain, atau dibaca sebagai tujuan lain, tidak terbuka (`Tampered`).
 4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup private key sertifikat juga, dengan batch dan cursor seperti token repo. Entri audit rotasinya `certificate.rekey`.
 5. **Tidak pernah ditampilkan.** API tidak punya jalan untuk membacanya. Plaintext hanya dibuka di `rakitrad` saat proxy meminta sertifikat itu, lalu dikirim lewat `proxy.sock`. Di disk proxy, private key tersimpan tanpa enkripsi dengan mode `0600`; alasannya ada di ADR 0018.
+
+## Amandemen 6.1: host tanpa `systemd-creds`
+
+`systemd-creds` dan `LoadCredentialEncrypted=` baru ada sejak systemd 250, sedangkan Ubuntu 22.04 (tier 1) memakai systemd 249. Rancangan di atas tidak bisa dipasang di sana. Aturannya jadi:
+
+1. **Systemd ≥ 250 dengan `systemd-creds`**: seperti di atas. Key di `/etc/rakitra/keys/master-1.cred` disegel ke TPM2 atau host key. Salinan tidak tersegel ditulis ke `/root/rakitra-master-1.key` (mode `0600`) hanya untuk dicadangkan, dan installer menyuruh pemiliknya memindahkannya dari server.
+2. **Systemd lebih lama**: key disimpan tidak tersegel di `/etc/rakitra/keys/master-1.key`, milik root dengan mode `0600` di direktori root `0700`, dan unit memakai `LoadCredential=master-1.key:/etc/rakitra/keys/master-1.key`. `rakitrad` tetap menerimanya sebagai credential dan tidak pernah memiliki file itu, tetapi disk yang bocor membuka semua secret. Installer mengatakannya terang-terangan dan meminta key itu dicadangkan, karena itu satu-satunya salinannya.
+3. Installer tidak pernah membuat key baru bila `master-1.cred` atau `master-1.key` sudah ada, karena key baru membuat semua secret tersimpan tidak terbaca.
+

@@ -344,7 +344,7 @@ jobs:
       - run: just deny audit
 
   policy:
-    name: commits · changelog · links · tokens
+    name: commits · changelog · links · tokens · packaging
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -368,4 +368,4 @@ jobs:
         run: |
           just base="$BASE" commits
           cargo xtask changelog "$BASE" --release
-      - run: just links tokens
+      - run: just links tokens packaging

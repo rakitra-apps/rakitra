@@ -1,0 +1,31 @@
+[Unit]
+Description=Rakitra helper (the only part of Rakitra that runs as root)
+Documentation=https://github.com/rakitra-apps/rakitra/blob/main/docs/04-security.md
+After=local-fs.target
+Before=rakitrad.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/rakitra/rakitra-helper --allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir /var/lib/rakitra/env-staging
+Restart=on-failure
+RestartSec=2
+# A request can run two programs one after the other and rakitrad waits 150
+# seconds for the answer (ADR 0010): a stop must not cut one short.
+TimeoutStopSec=180
+# It creates users, writes units and env files, and starts git and the
+# build tools, so the file system, privileges, namespaces and the umask are
+# left as they are, and nothing that runs from here may be denied W^X (Node
+# needs it). What is closed is what it never needs.
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

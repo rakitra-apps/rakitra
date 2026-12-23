@@ -4,6 +4,8 @@
 # certificate names this workflow and the tag, no key to keep), and
 # publishes them as a GitHub release with the version's CHANGELOG section.
 #
+# The archive holds the four binaries and packaging/, which install.sh lays out.
+#
 # A pull request that changes this file runs everything but the publishing,
 # and verifies the signature it made, so the workflow is tried before a tag
 # depends on it.
@@ -14,7 +16,7 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
-    paths: [.github/workflows/release.yml]
+    paths: [.github/workflows/release.yml, packaging/**]
 
 permissions:
   contents: read
@@ -127,7 +129,12 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/$ARCH-unknown-linux-musl/release/rakitrad" \
              "target/$ARCH-unknown-linux-musl/release-helper/rakitra-helper" \
+             "target/$ARCH-unknown-linux-musl/release/rakitra-proxy" \
+             "target/$ARCH-unknown-linux-musl/release/rakitra" \
              LICENSE CHANGELOG.md "dist/$name/"
+          # install-files.sh and what it lays out (units, users, directories).
+          cp -R packaging "dist/$name/packaging"
+          rm -- "dist/$name/packaging/check.sh"
           # The same bytes from the same commit: fixed order, owner and time.
           epoch="$(git log -1 --format=%ct)"
           tar --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
