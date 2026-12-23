@@ -46,3 +46,12 @@ Berkas kerja ada di `target/lab/` (tidak ikut git).
 ## Verifikasi lab (2026-12-24)
 
 Empat image (Debian 12 dan 13, Ubuntu 24.04, Alpine 3.25) boot di lab dengan 1 vCPU / 512 MiB (sekitar 460 MiB terlihat oleh guest), SSH berkunci berfungsi, VM saling terhubung lewat bridge, dan internet tidak terjangkau dari guest. Afinitas QEMU dicek dengan `taskset -cp`. Ubuntu 22.04 belum dicoba di lab; dicoba di langkah 10.1b.
+
+## Gate panjang
+
+[tools/lab/gate.sh](../../tools/lab/gate.sh) menjalankan gate panjang (`cargo test`, `just check`, mutation, fuzz) terlepas dari terminal, dalam scope `systemd-run --user` dengan `MemoryMax` dan tanpa swap, di bawah `systemd-inhibit` supaya mesin tidak tidur. Alasannya: pada 2026-12-17 satu mutant membuat test membengkak sampai sekitar 29 GB dan OOM killer mematikan mesin; dengan batas ini scope-nya yang mati. Keluaran ada di `target/gates/<nama>.log` dan status akhir di `target/gates/<nama>.done`.
+
+```sh
+tools/lab/gate.sh b1-test 20G cargo test --workspace --all-features --locked
+tools/lab/gate.sh b2-mutants 12G just mutants-all
+```

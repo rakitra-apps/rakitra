@@ -30,7 +30,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ✅ 5/5 |
 | M9 | DNS-01 | 4 | ✅ |
-| M10 | Uji akhir, keamanan, ketahanan, benchmark, dokumentasi, rilis `v0.2.0` | 34 | 🔄 2/34 |
+| M10 | Uji akhir, keamanan, ketahanan, benchmark, dokumentasi, rilis `v0.2.0` | 34 | 🔄 3/34 |
 
 ## M0 · Persiapan fase 1
 
@@ -268,7 +268,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 ### A · Persiapan
 - [x] **10.0a** Merge M9 ke `develop` (sudah lewat #179).
 - [x] **10.0b** ✅ Lab: VM KVM per distro, jaringan virtual terisolasi, alat beban di luar VM target, core disematkan dengan `taskset`. Skrip dan versi alat dicatat supaya bisa direproduksi.
-- [ ] **10.0c** Pengaman OOM untuk gate: `systemd-inhibit` dan `MemoryMax`, keluaran ke scratchpad.
+- [x] **10.0c** ✅ Pengaman OOM untuk gate: `systemd-inhibit` dan `MemoryMax`, keluaran ke scratchpad.
 
 ### B · Gate kode (10.4)
 - [ ] **10.4a** `cargo test` seluruh workspace, lalu `just check` (fmt, clippy, coverage ≥ 95 %, `cargo deny`, lint web).

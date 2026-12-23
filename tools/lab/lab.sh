@@ -78,7 +78,7 @@ cmd_nat() {
 # start <name> <image> <number> <cpu-list> [memory-mib] [vcpus]
 cmd_start() {
     local name=$1 image=$2 num=$3 cpus=$4 mem=${5:-512} vcpus=${6:-1}
-    local dir="$lab/$name" base ip mac tap seed
+    local dir="$lab/$name" base ip mac tap
     base="$(image_file "$image")" || die "image $image not fetched: cargo run -p rakitra-vm -- fetch"
     [ -f "$lab/vm-$name.pid" ] && die "$name already running"
     ip="$(vm_ip "$num")" mac="$(vm_mac "$num")" tap="rkl$num"
@@ -142,7 +142,7 @@ cmd_stop() {
     rm -f "$lab/vm-$name".{pid,ip,tap}
 }
 
-cmd_ssh() { local n=$1; shift; ssh "${ssh_opts[@]}" "root@$(cat "$lab/vm-$n.ip")" "$@"; }
+cmd_ssh() { local n=$1; shift; ssh "${ssh_opts[@]}" "root@$(cat "$lab/vm-$n.ip")" -- "$@"; }
 
 # Host fingerprint for the report: the numbers mean nothing without it.
 cmd_info() {
@@ -163,7 +163,8 @@ cmd_governor() {
         cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor >"$lab/governor.orig"
         echo performance | sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor >/dev/null ;;
     restore)
-        sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor <"$lab/governor.orig" >/dev/null ;;
+        # shellcheck disable=SC2024  # the file read is ours; only the write needs root
+        sudo tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor >/dev/null <"$lab/governor.orig" ;;
     *) die "governor performance|restore" ;;
     esac
 }
