@@ -65,4 +65,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0039](0039-rakitra-run.md) | `rakitra-run`: launcher sandbox untuk OpenRC | Diterima |
 | [0040](0040-openrc-service-manager.md) | `ServiceManager` OpenRC: unit, status, log, dan build di Alpine | Diterima |
 | [0041](0041-alpine-installer.md) | Installer Alpine: skrip OpenRC, master key berupa file, pengerasan host tanpa systemd | Diterima |
-| [0042](0042-dns-01.md) | DNS-01: trait `DnsProvider`, cek propagasi ke nameserver otoritatif, dan kredensial provider | Diusulkan |
+| [0042](0042-dns-01.md) | DNS-01: trait `DnsProvider`, cek propagasi ke nameserver otoritatif, dan kredensial provider | Diterima |
