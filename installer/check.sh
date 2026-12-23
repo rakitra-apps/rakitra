@@ -35,7 +35,8 @@ chmod +x "$scratch/cosign"
 
 printf 'ID=debian\nVERSION_ID="12"\n' >"$scratch/os-debian"
 printf 'ID=ubuntu\nVERSION_ID="22.04"\n' >"$scratch/os-ubuntu"
-printf 'ID=alpine\nVERSION_ID=3.20.1\n' >"$scratch/os-alpine"
+printf 'ID=alpine\nVERSION_ID=3.25.0\n' >"$scratch/os-alpine"
+printf 'ID=alpine\nVERSION_ID=3.20.1\n' >"$scratch/os-alpine-old"
 printf 'ID=debian\nVERSION_ID="11"\n' >"$scratch/os-old"
 printf 'ID=fedora\nVERSION_ID=40\n' >"$scratch/os-fedora"
 
@@ -82,6 +83,12 @@ run "$scratch/os-debian" "$scratch/good" "$scratch/root-worker" join https://pan
 [ -f "$scratch/root-worker/etc/systemd/system/rakitra-agent.service" ] || fail "the agent unit was not installed"
 [ ! -e "$scratch/root-worker/etc/rakitra/keys/master-1.key" ] || fail "a worker got a master key"
 
+# Alpine 3.25: OpenRC scripts instead of units, and an OpenRC-owned key.
+run "$scratch/os-alpine" "$scratch/good" "$scratch/root-alpine" --version 9.9.9 >/dev/null ||
+    fail "Alpine 3.25 was refused"
+[ -x "$scratch/root-alpine/etc/init.d/rakitrad" ] || fail "the OpenRC script was not installed"
+[ ! -e "$scratch/root-alpine/etc/systemd" ] || fail "Alpine got systemd units"
+
 refused() { # <what> <root> <os> <base> <arguments>...
     what=$1 root=$2 os=$3 base=$4
     shift 4
@@ -113,7 +120,7 @@ tar -C "$scratch/evil" -czf "$scratch/escape/v9.9.5/rakitra-9.9.5-$arch-linux-mu
 printf valid >"$scratch/escape/v9.9.5/SHA256SUMS.sigstore.json"
 refused "an archive with a path that leaves it" "$scratch/r4" "$scratch/os-debian" "$scratch/escape" --version 9.9.5
 
-refused "Alpine" "$scratch/r5" "$scratch/os-alpine" "$scratch/good" --version 9.9.9
+refused "Alpine 3.20" "$scratch/r5" "$scratch/os-alpine-old" "$scratch/good" --version 9.9.9
 refused "Debian 11" "$scratch/r6" "$scratch/os-old" "$scratch/good" --version 9.9.9
 refused "Fedora" "$scratch/r7" "$scratch/os-fedora" "$scratch/good" --version 9.9.9
 refused "a version with a path in it" "$scratch/r8" "$scratch/os-debian" "$scratch/good" --version ../9.9.9

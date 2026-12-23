@@ -64,3 +64,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0038](0038-worker-certificate-renewal.md) | Pembaruan sertifikat worker lewat kanal | Diterima |
 | [0039](0039-rakitra-run.md) | `rakitra-run`: launcher sandbox untuk OpenRC | Diterima |
 | [0040](0040-openrc-service-manager.md) | `ServiceManager` OpenRC: unit, status, log, dan build di Alpine | Diterima |
+| [0041](0041-alpine-installer.md) | Installer Alpine: skrip OpenRC, master key berupa file, pengerasan host tanpa systemd | Diterima |

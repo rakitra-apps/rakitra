@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs Rakitra on a Debian or Ubuntu host with systemd, as the one line
+# Installs Rakitra on a Debian or Ubuntu host with systemd, or on Alpine with OpenRC, as the one line
 #
 #   curl -fsSL https://get.rakitra.app | sh
 #
@@ -121,7 +121,6 @@ esac
 # 1. The host.
 if [ -z "$root" ]; then
     [ "$(id -u)" -eq 0 ] || die "run this as root (for example: curl -fsSL https://get.rakitra.app | sudo sh)"
-    [ -d /run/systemd/system ] || die "this host does not run systemd; Alpine and OpenRC come later"
 fi
 
 os_release=${RAKITRA_OS_RELEASE:-/etc/os-release}
@@ -133,9 +132,19 @@ field() {
 distro=$(field ID)
 distro_version=$(field VERSION_ID)
 case "$distro $distro_version" in
-"debian 12" | "debian 13" | "ubuntu 22.04" | "ubuntu 24.04") ;;
-*) die "unsupported distro '$distro $distro_version': Debian 12 and 13 and Ubuntu 22.04 and 24.04 are supported" ;;
+"debian 12" | "debian 13" | "ubuntu 22.04" | "ubuntu 24.04") init=systemd ;;
+"alpine 3.25" | "alpine 3.25."*) init=openrc ;;
+*) die "unsupported distro '$distro $distro_version': Debian 12 and 13, Ubuntu 22.04 and 24.04 and Alpine 3.25 are supported" ;;
 esac
+# The init system the distro uses must be the one running, or the services
+# would install fine and never start.
+if [ -z "$root" ]; then
+    if [ "$init" = systemd ]; then
+        [ -d /run/systemd/system ] || die "this host does not run systemd"
+    else
+        [ -d /run/openrc ] || die "this host does not run OpenRC"
+    fi
+fi
 
 case $(uname -m) in
 x86_64 | amd64)
@@ -244,7 +253,7 @@ tar -xzf "$work/$name.tar.gz" -C "$work/release" --no-same-owner ||
     die "cannot unpack $name.tar.gz"
 
 # 5. The files, services and master key.
-set -- --release "$work/release/$name"
+set -- --release "$work/release/$name" --init "$init"
 [ -z "$root" ] || set -- "$@" --root "$root"
 [ -z "$start" ] || set -- "$@" "$start"
 [ "$action" != join ] || set -- "$@" --role worker
@@ -264,11 +273,21 @@ if [ "$action" = join ] && [ -z "$root" ] && [ -z "$start" ]; then
     fi
     [ -n "$token" ] || die "no token given"
     say "joining $address as $join_name"
+    if [ "$init" = openrc ]; then
+        as_rakitrad='su-exec rakitrad:rakitrad'
+    else
+        as_rakitrad='runuser -u rakitrad --'
+    fi
+    # shellcheck disable=SC2086 # the two commands above are word lists
     printf '%s\n' "$token" |
-        runuser -u rakitrad -- /usr/local/bin/rakitra join "$address" --name "$join_name" --no-input ||
+        $as_rakitrad /usr/local/bin/rakitra join "$address" --name "$join_name" --no-input ||
         die "the join failed; the files stay installed, run the same command again with a new token"
     unset token
-    systemctl restart rakitra-agent.service
+    if [ "$init" = openrc ]; then
+        rc-service rakitra-agent restart
+    else
+        systemctl restart rakitra-agent.service
+    fi
     say "rakitra-agent is running"
 fi
 say "done"

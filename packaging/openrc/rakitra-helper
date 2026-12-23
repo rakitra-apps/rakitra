@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+# Rakitra helper (the only part of Rakitra that runs as root). OpenRC has no
+# sandbox directives; what the systemd unit closes is listed in
+# docs/09-platform-support.md. Placeholders are filled in by install-files.sh.
+description="Rakitra helper (the only part of Rakitra that runs as root)"
+
+supervisor=supervise-daemon
+command=/usr/local/libexec/rakitra/rakitra-helper
+command_args="--allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir /var/lib/rakitra/env-staging"
+respawn_delay=2
+respawn_max=0
+# A request can run two programs one after the other and rakitrad waits 150
+# seconds for the answer (ADR 0010): a stop must not cut one short.
+retry="TERM/180/KILL/5"
+
+depend() {
+	need localmount
+	before rakitrad rakitra-proxy rakitra-agent
+}
+
+# The sockets' directories are made here, once, because each daemon needs the
+# directory of another one (modes as the daemons check them: ADR 0010, 0017,
+# 0022). /run is empty at every boot.
+start_pre() {
+	checkpath -d -m 0755 -o root:root /run/rakitra
+	checkpath -d -m 2750 -o rakitrad:rakitra /run/rakitra/rakitrad
+	checkpath -d -m 2750 -o rakitra-proxy:rakitrad /run/rakitra/proxy
+	checkpath -d -m 2750 -o rakitrad:rakitra-proxy /run/rakitra/panel
+	checkpath -d -m 2750 -o rakitrad:rakitra-proxy /run/rakitra/agent
+}

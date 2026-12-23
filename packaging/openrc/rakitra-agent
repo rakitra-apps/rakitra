@@ -1,0 +1,24 @@
+#!/sbin/openrc-run
+# Rakitra agent (a worker's end of the channel to the main server). It starts
+# once `rakitra join` has written /var/lib/rakitra-agent/main.
+description="Rakitra agent (a worker's end of the channel to the main server)"
+
+supervisor=supervise-daemon
+command=/usr/local/libexec/rakitra/rakitrad
+command_args="--role agent --agent-state-dir /var/lib/rakitra-agent --proxy-uid @PROXY_UID@"
+command_user="rakitrad:rakitrad"
+umask=0077
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	need net rakitra-helper
+	use rakitra-proxy
+}
+
+start_pre() {
+	if [ ! -e /var/lib/rakitra-agent/main ]; then
+		eerror "this worker has not joined a main server yet: run 'rakitra join'"
+		return 1
+	fi
+}

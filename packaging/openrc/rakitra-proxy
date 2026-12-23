@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# Rakitra proxy (HTTP, HTTPS and the static sites). It binds ports 80 and 443
+# as `rakitra-proxy` through the file capability install-files.sh sets on the
+# binary (OpenRC's supervise-daemon cannot grant an ambient capability).
+description="Rakitra proxy (HTTP, HTTPS and the static sites)"
+
+supervisor=supervise-daemon
+command=/usr/local/libexec/rakitra/rakitra-proxy
+command_args="--allowed-uid @RAKITRAD_UID@"
+command_user="rakitra-proxy:rakitra-proxy"
+umask=0077
+respawn_delay=2
+respawn_max=0
+rc_ulimit="-n 65536"
+
+depend() {
+	need net rakitra-helper
+	before rakitrad
+}

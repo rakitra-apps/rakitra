@@ -243,13 +243,13 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [x] **8.1b** 🔒 Cgroup v2 (batas ditulis ke direktori uji), akun `rk-<app>` dari `/etc/passwd`, env file, `no_new_privs`, buang bounding set dan capability, lalu diperiksa ulang.
   - [x] **8.1c** 🔒 Mount namespace (root read-only, `/tmp` dan `/dev` privat) dan Landlock (aturan file + bind TCP, ABI 4, fail-closed).
   - [x] **8.1d** 🔒 Seccomp (allowlist, `clone` tanpa flag namespace, `clone3` → `ENOSYS`), `exec` dengan lingkungan bersih, target fuzz `run_inputs`. Anggaran RAM: launcher hanya hidup sampai `exec`, jadi pengukuran RSS ikut suite sistem 8.3.
-- [ ] **8.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC. ([ADR 0040](../adr/0040-openrc-service-manager.md)), dipecah:
+- [x] **8.2** ✅ Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC. ([ADR 0040](../adr/0040-openrc-service-manager.md)), dipecah:
   - [x] **8.2a** 🔒 Refactor `unit.rs` ke trait `ServiceManager` (systemd tidak berubah), deteksi init saat helper mulai.
   - [x] **8.2b** 🔒 Script `openrc-run` + spec, allowlist `rc-service`/`rc-update`, hapus cgroup, `--allow-degraded` lewat berkas.
   - [x] **8.2c** 🔒 Status tanpa root dan log ke file (cursor, rotasi) di OpenRC.
   - [x] **8.2d** 🔒 Build di OpenRC: mode job `rakitra-run --job`, `cgroup.kill` setelah tiap langkah.
 - [x] **8.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC (skenario `isolation` di `tools/vm`, ditulis; dijalankan di akhir fase); fitur yang tidak setara dicatat di [09-platform-support](../09-platform-support.md#fitur-yang-tidak-setara-di-openrc). Web UI pindah ke Fase 2, jadi tampilan di UI mengikuti di sana; CLI dan API sudah mengirim `restarts` 0 dan `priority` kosong.
-- [ ] **8.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
+- [x] **8.4** ✅ 📝 [ADR 0041](../adr/0041-alpine-installer.md) Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`): skrip OpenRC di `packaging/openrc/`, cabang Alpine di `install.sh` dan `install-files.sh`, master key berupa file milik `rakitrad`, dan `hardening.rs` untuk OpenRC (jalan kembali firewall lewat `start-stop-daemon`, `rc-service sshd reload`, `apk upgrade` harian lewat `crond`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
 - [ ] **8.5** Uji sistem penuh di Alpine: main dan worker.
 
 ## M9 · DNS-01
