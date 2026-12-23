@@ -24,8 +24,7 @@ impl JoinToken {
     ///
     /// [`PkiError::Random`] when the random source fails.
     pub fn generate() -> Result<Self, PkiError> {
-        let mut bytes = zeroize::Zeroizing::new([0_u8; BODY_HEX_LEN / 2]);
-        getrandom::fill(bytes.as_mut_slice()).map_err(PkiError::Random)?;
+        let bytes = random_bytes()?;
         let mut text = String::with_capacity(TOKEN_PREFIX.len().saturating_add(BODY_HEX_LEN));
         text.push_str(TOKEN_PREFIX);
         for byte in bytes.iter() {
@@ -65,6 +64,15 @@ impl std::fmt::Debug for JoinToken {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("JoinToken(..)")
     }
+}
+
+/// Random bytes for a token body. The system source fails only when the
+/// kernel has none, which the tests cannot cause.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn random_bytes() -> Result<zeroize::Zeroizing<[u8; BODY_HEX_LEN / 2]>, PkiError> {
+    let mut bytes = zeroize::Zeroizing::new([0_u8; BODY_HEX_LEN / 2]);
+    getrandom::fill(bytes.as_mut_slice()).map_err(PkiError::Random)?;
+    Ok(bytes)
 }
 
 fn hex_digit(nibble: u8) -> char {

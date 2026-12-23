@@ -1,0 +1,14 @@
+# Code left out of the shipped-coverage gate with `coverage(off)`, and why.
+# Each entry is a function that only wraps a library call whose failure the
+# tests cannot cause. Owner approved the mechanism on 2026-12-24 (option A);
+# every addition is listed in the report of the task that makes it.
+
+[[exclusion]]
+file = "crates/rakitra-pki/src/ca.rs"
+items = ["Ca::generate", "Ca::issue_endpoint", "WorkerRequest::generate", "stamp_and_sign", "sign_request", "dns_name", "request_for", "renewal_request", "worker_name", "random_serial"]
+reason = "rcgen key, request and signature calls fail only on a broken random source or a request the library parsed itself; a worker name is a DNS name by construction."
+
+[[exclusion]]
+file = "crates/rakitra-pki/src/token.rs"
+items = ["random_bytes"]
+reason = "getrandom fails only when the kernel has no entropy source."
