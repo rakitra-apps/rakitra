@@ -1691,4 +1691,56 @@ pub(crate) mod tests {
             "{text}"
         );
     }
+
+    /// Walks `check_in_use` over a database that fails its `n`th call, for
+    /// every `n` it makes: a failed call is an error, never a pass.
+    async fn walk_check(database: &Database, ring: &Keyring, dir: &Path, passes: bool) {
+        let mut walked = false;
+        for n in 0..200 {
+            database.fail_call(n);
+
+            let checked = check_in_use(database, ring, dir).await;
+
+            if database.calls_made() <= n {
+                assert_eq!(checked.is_ok(), passes, "{n}: {checked:?}");
+                walked = true;
+                break;
+            }
+            assert!(checked.is_err(), "{n}: a failed call let the check pass");
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_lets_the_check_of_the_keys_pass() {
+        rakitra_testkit::log::init();
+        let parent = private();
+        let (database, app) = database_with_app(parent.path()).await;
+        let ring = keyring(&[1]);
+        add_env_var(&database, &ring, app).await;
+        add_git_token(&database, &ring, app).await;
+        add_webhook(&database, &ring, app).await;
+        add_certificate(&database, &ring, app).await;
+        add_totp(&database, &ring).await;
+        let dir = parent.path().join("keys");
+
+        walk_check(&database, &ring, &dir, true).await;
+
+        database.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_hides_the_users_a_missing_key_strands() {
+        rakitra_testkit::log::init();
+        let parent = private();
+        let database = Database::open(&parent.path().join("data")).unwrap();
+        add_totp(&database, &keyring(&[2])).await;
+        let dir = parent.path().join("keys");
+
+        // Key 2 is not held: only TOTP secrets are sealed with it, so the
+        // start goes on and counts the users left without a way in.
+        walk_check(&database, &keyring(&[3]), &dir, true).await;
+
+        database.close().await.unwrap();
+    }
 }
