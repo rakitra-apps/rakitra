@@ -932,3 +932,82 @@ async fn credentials_that_cannot_be_written_clone_nothing() {
     );
     assert_eq!(units_run(&fixture), Vec::<String>::new());
 }
+
+#[test]
+fn a_clone_job_has_the_units_places_limits_and_the_credentials_file() {
+    let fixture = ready();
+    let paths = &fixture.system.paths;
+    let cache = paths.build_cache.join("web").display().to_string();
+
+    let plain = job(paths, &spec());
+    assert_eq!(plain.program, "/usr/bin/git");
+    assert_eq!(plain.workdir, "/tmp");
+    assert_eq!(plain.writable, cache);
+    assert_eq!(plain.env_file, None);
+    assert_eq!(plain.memory, 512 << 20);
+    assert_eq!(plain.pids, 256);
+    assert_eq!(
+        plain.args.last().map(String::as_str),
+        Some(format!("{cache}/fetch").as_str())
+    );
+    assert!(plain.args.contains(&"--branch=release/1.2".to_owned()));
+    let count = |job: &JobSpec| {
+        job.env
+            .iter()
+            .find(|(name, _)| name == "GIT_CONFIG_COUNT")
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(count(&plain), Some(GIT_CONFIG.len().to_string()));
+
+    let authed = job(paths, &private());
+    assert_eq!(
+        authed.env_file,
+        Some(
+            git_auth::file_path(&paths.git_auth, &app())
+                .display()
+                .to_string()
+        )
+    );
+    assert_eq!(count(&authed), Some((GIT_CONFIG.len() + 1).to_string()));
+}
+
+#[tokio::test]
+async fn on_openrc_the_clone_is_a_rakitra_run_job_and_its_cgroup_is_killed() {
+    let mut fixture = ready();
+    fixture.system.init = crate::manager::Init::OpenRc;
+    let dir = fixture.system.paths.cgroup.join("build-web");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cgroup.kill"), "").unwrap();
+    std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+    clone_makes(&fixture, &[("a.txt", "x")]);
+    assert_eq!(
+        fixture.ask(HelperRequest::FetchGit { spec: spec() }).await,
+        HelperResponse::Done
+    );
+    let ran = fixture.ran();
+    assert!(
+        ran.iter().any(|line| line.contains("rakitra-run")),
+        "{ran:?}"
+    );
+    assert!(
+        ran.iter().all(|line| !line.contains("systemd-run")),
+        "{ran:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("cgroup.kill")).unwrap(),
+        "1"
+    );
+}
+
+#[tokio::test]
+async fn on_openrc_a_clone_that_runs_out_of_time_is_a_fetch_failure() {
+    let mut fixture = ready();
+    fixture.system.init = crate::manager::Init::OpenRc;
+    fixture.runner().fail_next(" clone ", None);
+    assert_eq!(
+        fixture.ask(HelperRequest::FetchGit { spec: spec() }).await,
+        HelperResponse::Failed {
+            reason: HelperFailure::FetchFailed
+        }
+    );
+}

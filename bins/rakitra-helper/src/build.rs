@@ -9,6 +9,9 @@
 //! makes for the user and closes to other apps (see `app_dirs`), and its
 //! private `/tmp`.
 //!
+//! On a host without systemd (OpenRC, ADR 0040) each step is instead a
+//! `rakitra-run --job` under the same user, places and limits; see `job`.
+//!
 //! The steps, in order:
 //!
 //! 0. with the build slot held, so that removing an app's data never races
@@ -41,7 +44,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rakitra_core::AppName;
-use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, BuildStep, HelperFailure};
+use rakitra_ipc::helper::{BUILD_TIME_LIMIT, BuildSpec, BuildStep, HelperFailure, JobSpec};
 use tokio::time::Instant;
 
 use crate::app_dirs;
@@ -58,6 +61,13 @@ const MEMORY_MAX: &str = "1G";
 
 /// The most processes and threads a build may have.
 const TASKS_MAX: u32 = 1024;
+
+/// [`MEMORY_MAX`] in bytes, for `memory.max`.
+const MEMORY_BYTES: u64 = 1 << 30;
+
+/// The most processes and threads a build may have under `rakitra-run`,
+/// the instances' limit (ADR 0040).
+const JOB_PIDS_MAX: u32 = 512;
 
 /// How long `systemd-run` may take beyond the step's own limit, which
 /// systemd enforces, to stop the step and report.
@@ -96,6 +106,9 @@ pub(crate) async fn stop_builds<R: Runner>(
     system: &System<R>,
     _slot: &Slot<'_>,
 ) -> Result<(), Failure> {
+    if system.init == crate::manager::Init::OpenRc {
+        return crate::job::kill_all(system).await;
+    }
     let command = SystemCommand::new(SYSTEMCTL, ["stop", "--no-ask-password", "--", ALL_BUILDS]);
     system
         .runner
@@ -122,6 +135,103 @@ pub(crate) enum Stage<'a> {
 /// The name of the transient unit an app's build steps run in.
 pub(crate) fn unit_name(app: &AppName) -> String {
     format!("rakitra-build-{app}")
+}
+
+/// The environment of every step, as name and value, for the cache
+/// directory `cache` and the toolchain at `toolchain`.
+fn environment(cache: &str, toolchain: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("HOME", cache.to_owned()),
+        ("PATH", format!("{toolchain}/bin:{SYSTEM_PATH}")),
+        ("NPM_CONFIG_CACHE", format!("{cache}/npm")),
+        ("NPM_CONFIG_UPDATE_NOTIFIER", "false".to_owned()),
+        ("NPM_CONFIG_FUND", "false".to_owned()),
+        ("NPM_CONFIG_AUDIT", "false".to_owned()),
+        ("GOPATH", format!("{cache}/go")),
+        ("GOCACHE", format!("{cache}/go-build")),
+        // Never download another Go: only the pinned one runs.
+        ("GOTOOLCHAIN", "local".to_owned()),
+        ("GOTELEMETRY", "off".to_owned()),
+        ("CGO_ENABLED", "0".to_owned()),
+    ]
+}
+
+/// The program and arguments of `stage`.
+fn argv(stage: Stage<'_>, toolchain: &str, source: &str, work: &str) -> Vec<String> {
+    match stage {
+        Stage::Copy => vec![
+            CP.to_owned(),
+            "-R".to_owned(),
+            "--".to_owned(),
+            source.to_owned(),
+            work.to_owned(),
+        ],
+        Stage::Step(BuildStep::NpmCi) => vec![format!("{toolchain}/bin/npm"), "ci".to_owned()],
+        Stage::Step(BuildStep::NpmRunBuild) => vec![
+            format!("{toolchain}/bin/npm"),
+            "run".to_owned(),
+            "build".to_owned(),
+        ],
+        Stage::Step(BuildStep::GoBuild { package }) => vec![
+            format!("{toolchain}/bin/go"),
+            "build".to_owned(),
+            "-trimpath".to_owned(),
+            "-o".to_owned(),
+            ".rakitra/app".to_owned(),
+            package
+                .as_ref()
+                .map_or_else(|| ".".to_owned(), |package| format!("./{package}")),
+        ],
+    }
+}
+
+/// The job that runs `stage` of `spec` under `rakitra-run` on OpenRC: the
+/// same user, places, limits and environment as [`command`] gives the
+/// transient unit.
+pub(crate) fn job(
+    system_paths: &crate::system::Paths,
+    spec: &BuildSpec,
+    stage: Stage<'_>,
+    cpus: usize,
+) -> JobSpec {
+    let app = &spec.app;
+    let cache = system_paths.build_cache.join(app.as_str());
+    let work = cache.join("work").display().to_string();
+    let toolchain = system_paths
+        .toolchains
+        .join(spec.toolchain.as_str())
+        .display()
+        .to_string();
+    let source = system_paths
+        .apps
+        .join(app.as_str())
+        .join("sources")
+        .join(spec.deployment.to_string())
+        .display()
+        .to_string();
+    let cache = cache.display().to_string();
+    let mut words = argv(stage, &toolchain, &source, &work).into_iter();
+    let program = words.next().unwrap_or_default();
+    let (workdir, readable) = match stage {
+        Stage::Copy => (cache.clone(), vec![source]),
+        Stage::Step(_) => (work, Vec::new()),
+    };
+    JobSpec {
+        app: app.clone(),
+        program,
+        args: words.collect(),
+        workdir,
+        readable,
+        writable: cache.clone(),
+        env: environment(&cache, &toolchain)
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+        env_file: None,
+        memory: MEMORY_BYTES,
+        cpu_percent: u32::try_from(cpus.max(1).saturating_mul(100)).unwrap_or(u32::MAX),
+        pids: JOB_PIDS_MAX,
+    }
 }
 
 /// The command that runs `stage` of `spec` for at most `limit`, on a server
@@ -178,20 +288,7 @@ pub(crate) fn command(
         format!("TimeoutStopSec={STOP_TIMEOUT_SEC}"),
     ];
     properties.extend(SANDBOX.iter().map(|line| (*line).to_owned()));
-    for (name, value) in [
-        ("HOME", cache.clone()),
-        ("PATH", format!("{toolchain}/bin:{SYSTEM_PATH}")),
-        ("NPM_CONFIG_CACHE", format!("{cache}/npm")),
-        ("NPM_CONFIG_UPDATE_NOTIFIER", "false".to_owned()),
-        ("NPM_CONFIG_FUND", "false".to_owned()),
-        ("NPM_CONFIG_AUDIT", "false".to_owned()),
-        ("GOPATH", format!("{cache}/go")),
-        ("GOCACHE", format!("{cache}/go-build")),
-        // Never download another Go: only the pinned one runs.
-        ("GOTOOLCHAIN", "local".to_owned()),
-        ("GOTELEMETRY", "off".to_owned()),
-        ("CGO_ENABLED", "0".to_owned()),
-    ] {
+    for (name, value) in environment(&cache, &toolchain) {
         properties.push(format!("Environment={name}={value}"));
     }
     args.extend(
@@ -200,33 +297,12 @@ pub(crate) fn command(
             .map(|property| format!("--property={property}")),
     );
     args.push("--".to_owned());
-    match stage {
-        Stage::Copy => args.extend([
-            CP.to_owned(),
-            "-R".to_owned(),
-            "--".to_owned(),
-            source.display().to_string(),
-            work,
-        ]),
-        Stage::Step(BuildStep::NpmCi) => {
-            args.extend([format!("{toolchain}/bin/npm"), "ci".to_owned()]);
-        }
-        Stage::Step(BuildStep::NpmRunBuild) => args.extend([
-            format!("{toolchain}/bin/npm"),
-            "run".to_owned(),
-            "build".to_owned(),
-        ]),
-        Stage::Step(BuildStep::GoBuild { package }) => args.extend([
-            format!("{toolchain}/bin/go"),
-            "build".to_owned(),
-            "-trimpath".to_owned(),
-            "-o".to_owned(),
-            ".rakitra/app".to_owned(),
-            package
-                .as_ref()
-                .map_or_else(|| ".".to_owned(), |package| format!("./{package}")),
-        ]),
-    }
+    args.extend(argv(
+        stage,
+        &toolchain,
+        &source.display().to_string(),
+        &work,
+    ));
     SystemCommand::new(SYSTEMD_RUN, args).with_timeout(limit.saturating_add(GRACE))
 }
 
@@ -305,10 +381,28 @@ async fn run_within<R: Runner>(
     let stages = [Stage::Copy]
         .into_iter()
         .chain(spec.steps.as_slice().iter().map(Stage::Step));
+    let openrc = system.init == crate::manager::Init::OpenRc;
     for stage in stages {
-        let command = command(paths, spec, stage, time_left(total, start)?, cpus);
-        if let Err(error) = system.runner.run(&command).await {
+        let left = time_left(total, start)?;
+        let outcome = if openrc {
+            let job = job(paths, spec, stage, cpus);
+            let command = crate::job::prepare(system, &job, left).await?;
+            let outcome = system.runner.run(&command).await;
+            // Whatever the step started and left running goes with it.
+            crate::job::kill(system, &spec.app).await?;
+            outcome
+        } else {
+            system
+                .runner
+                .run(&command(paths, spec, stage, left, cpus))
+                .await
+        };
+        if let Err(error) = outcome {
             return Err(match (stage, &error) {
+                // Without systemd the helper's own timeout is the limit.
+                (Stage::Step(_), RunError::TimedOut) if openrc => {
+                    Failure::new(HelperFailure::BuildFailed, "the build ran out of time")
+                }
                 // A step that ran and failed, or that systemd stopped at its
                 // limit, is the app's build failing.
                 (Stage::Step(step), RunError::Exit(_)) => Failure::new(

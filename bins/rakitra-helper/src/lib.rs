@@ -28,6 +28,7 @@ mod filelog;
 pub mod fuzzing;
 mod git_auth;
 mod hardening;
+mod job;
 mod logs;
 mod manager;
 mod openrc;

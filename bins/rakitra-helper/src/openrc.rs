@@ -42,7 +42,7 @@ pub(crate) const LOG_DIR: &str = "/var/log/rakitra";
 pub(crate) const DEGRADED_FLAG: &str = "/etc/rakitra/run.allow-degraded";
 
 /// The launcher the script runs.
-const LAUNCHER: &str = "/usr/libexec/rakitra/rakitra-run";
+pub(crate) const LAUNCHER: &str = "/usr/libexec/rakitra/rakitra-run";
 
 /// The name of an instance's script, which OpenRC also calls its service.
 pub(crate) fn service_name(app: &AppName, port: AppPort) -> String {
@@ -102,7 +102,7 @@ async fn exists(path: PathBuf) -> Result<bool, Failure> {
 }
 
 /// Makes `dir` (and its parents) closed to everyone but root, if missing.
-fn make_private_dir(dir: &Path) -> Result<(), Failure> {
+pub(crate) fn make_private_dir(dir: &Path) -> Result<(), Failure> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -113,7 +113,7 @@ fn make_private_dir(dir: &Path) -> Result<(), Failure> {
 /// Whether the owner allowed a degraded start: the flag file exists. It
 /// must be a regular file of the helper's user that nobody else can touch;
 /// anything else is refused rather than read as "no".
-async fn degraded_allowed<R: Runner>(system: &System<R>) -> Result<bool, Failure> {
+pub(crate) async fn degraded_allowed<R: Runner>(system: &System<R>) -> Result<bool, Failure> {
     let flag = system.paths.degraded_flag.clone();
     let owner = system.helper_uid;
     blocking(move || match std::fs::symlink_metadata(&flag) {
