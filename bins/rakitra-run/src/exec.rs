@@ -78,7 +78,7 @@ mod tests {
 
     fn plan() -> Plan {
         let spec: UnitSpec = serde_json::from_str(
-            r#"{"app":"web","port":20001,"release":"r1","program":"bin/web","args":[],"memory":null,"cpu":null}"#,
+            r#"{"app":"web","port":20001,"release":"0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f","program":{"release":"bin/web"},"args":[],"memory":null,"cpu":null}"#,
         )
         .unwrap();
         Plan::new(&spec)

@@ -157,7 +157,13 @@ mod tests {
         ] {
             let path = dir.join(name);
             if !path.exists() {
-                fs::write(path, "cpu memory pids io").unwrap();
+                // The kernel's cgroup.procs lists processes: empty here.
+                let text = if name == "cgroup.procs" {
+                    ""
+                } else {
+                    "cpu memory pids io"
+                };
+                fs::write(path, text).unwrap();
             }
         }
         if with_limits {
