@@ -16,6 +16,7 @@ use rakitra_ipc::helper::{HelperFailure, HelperRequest, HelperResponse};
 use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
+use crate::hardening::{self, HostPaths};
 use crate::runner::{RunError, Runner};
 use crate::{build, env_file, fetch, git_auth, logs, site, unit, users};
 
@@ -50,6 +51,8 @@ pub(crate) struct Paths {
     pub(crate) sites: PathBuf,
     /// The group database, `/etc/group`, which names the proxy's group.
     pub(crate) group: PathBuf,
+    /// The files of the host hardening (ADR 0024).
+    pub(crate) host: HostPaths,
 }
 
 impl Paths {
@@ -67,6 +70,7 @@ impl Paths {
             git_auth: PathBuf::from(git_auth::DIR),
             sites: PathBuf::from(site::SITES_DIR),
             group: PathBuf::from("/etc/group"),
+            host: HostPaths::system(),
         }
     }
 }
@@ -178,6 +182,11 @@ impl<R: Runner> System<R> {
             } => site::publish(self, app, deployment, release, dir.as_ref()).await,
             HelperRequest::RemoveSite { release } => site::remove(self, release).await,
             HelperRequest::PruneSites { keep } => site::prune(self, keep).await,
+            HelperRequest::ApplyFirewall { ssh_port } => {
+                hardening::apply_firewall(self, *ssh_port).await
+            }
+            HelperRequest::ConfirmFirewall => hardening::confirm_firewall(self).await,
+            HelperRequest::Harden { step } => hardening::harden(self, *step).await,
             HelperRequest::ReadLogs { app, after, max } => {
                 return logs::read(self, app, after.as_ref(), *max)
                     .await
@@ -388,6 +397,15 @@ pub(crate) mod tests {
                 git_auth: root.join("run-helper/git"),
                 sites: root.join("sites"),
                 group: root.join("group"),
+                host: HostPaths {
+                    firewall: root.join("etc-rakitra/firewall.nft"),
+                    sysctl: root.join("sysctl.d/90-rakitra.conf"),
+                    sshd: root.join("sshd_config.d/00-rakitra.conf"),
+                    apt: root.join("apt.conf.d/52rakitra-auto-upgrades"),
+                    swap: root.join("swap/rakitra.swap"),
+                    fstab: root.join("fstab"),
+                    unattended: root.join("unattended-upgrade"),
+                },
             };
             for made in [
                 &paths.units,
@@ -398,6 +416,7 @@ pub(crate) mod tests {
             ] {
                 std::fs::create_dir(made).unwrap();
             }
+            std::fs::create_dir(root.join("etc-rakitra")).unwrap();
             let system = System {
                 paths,
                 rakitrad: own(),
@@ -467,6 +486,7 @@ pub(crate) mod tests {
                 git_auth: PathBuf::from("/run/rakitra-helper/git"),
                 sites: PathBuf::from("/srv/rakitra/sites"),
                 group: PathBuf::from("/etc/group"),
+                host: HostPaths::system(),
             }
         );
     }

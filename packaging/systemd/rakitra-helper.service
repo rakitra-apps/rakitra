@@ -12,12 +12,13 @@ RestartSec=2
 # A request can run two programs one after the other and rakitrad waits 150
 # seconds for the answer (ADR 0010): a stop must not cut one short.
 TimeoutStopSec=180
-# It creates users, writes units and env files, and starts git and the
+# It creates users, writes units, env files and host settings (ADR 0024), and starts git and the
 # build tools, so the file system, privileges, namespaces and the umask are
 # left as they are, and nothing that runs from here may be denied W^X (Node
 # needs it). What is closed is what it never needs.
 PrivateTmp=yes
-ProtectHome=yes
+# Read-only: it reads authorized_keys files before it turns SSH passwords off.
+ProtectHome=read-only
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
