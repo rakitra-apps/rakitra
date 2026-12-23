@@ -1087,6 +1087,273 @@ mod tests {
         assert!(!path.exists());
     }
 
+    fn name_of(text: &str) -> ServerName {
+        text.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_tls_configuration_is_made_once_while_it_is_fresh() {
+        let f = fixture().await;
+
+        let first = f.endpoint.tls().await.unwrap().unwrap();
+        let second = f.endpoint.tls().await.unwrap().unwrap();
+
+        assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[tokio::test]
+    async fn a_database_call_that_fails_never_opens_a_channel_it_should_not() {
+        let mut walked = false;
+        for n in 0..40 {
+            let f = fixture().await;
+            let (cert, key, _) = worker(&f, "edge-1").await;
+            f.database.fail_call(n);
+
+            let (opened, _halt, served) = open(&f, &cert, &key).await;
+
+            if f.database.calls_made() <= n {
+                assert!(opened.is_ok(), "{n}");
+                walked = true;
+                break;
+            }
+            // Not knowing a certificate is not a yes: no worker is let in
+            // on a failed call, and nothing panics.
+            if opened.is_err() {
+                assert!(served.await.unwrap().is_err(), "{n}");
+            }
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_never_speaks_is_cut_off_at_the_handshake() {
+        let f = fixture().await;
+        let (_halt, stopped) = watch::channel(false);
+        let (_near, far) = duplex(1024);
+
+        let result = serve_stream(&f.endpoint, far, stopped).await;
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("took too long"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_channel_that_stays_valid_survives_the_recheck() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+
+        tokio::time::sleep(REVALIDATE_EVERY + Duration::from_secs(1)).await;
+        send(&mut tls, &Message::Ping { seq: 3 }).await.unwrap();
+
+        assert_eq!(receive(&mut tls).await.unwrap(), Message::Pong { seq: 3 });
+    }
+
+    #[tokio::test]
+    async fn a_pong_is_taken_without_an_answer() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+
+        send(&mut tls, &Message::Pong { seq: 1 }).await.unwrap();
+        send(&mut tls, &Message::Ping { seq: 2 }).await.unwrap();
+
+        assert_eq!(receive(&mut tls).await.unwrap(), Message::Pong { seq: 2 });
+    }
+
+    #[tokio::test]
+    async fn a_message_a_worker_may_not_send_ends_the_channel() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+
+        send(
+            &mut tls,
+            &Message::Hello {
+                version: rakitra_link::PROTOCOL_VERSION,
+                agent: "again".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        served.await.unwrap().unwrap();
+        assert!(!f.endpoint.fleet.is_connected(&name_of("edge-1")));
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_the_wrong_kind_ends_the_channel() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        let fleet = Arc::clone(&f.endpoint.fleet);
+        let asked = tokio::spawn(async move {
+            fleet
+                .ask(
+                    &name_of("edge-1"),
+                    HelperRequest::Ping,
+                    Duration::from_secs(10),
+                )
+                .await
+        });
+        let Message::Call { id, .. } = receive(&mut tls).await.unwrap() else {
+            panic!("a call was expected");
+        };
+
+        send(
+            &mut tls,
+            &Message::Worked {
+                id,
+                outcome: rakitra_link::DiskOutcome::Done,
+            },
+        )
+        .await
+        .unwrap();
+
+        served.await.unwrap().unwrap();
+        assert_eq!(asked.await.unwrap(), Err(CallError::Closed));
+    }
+
+    #[tokio::test]
+    async fn a_renewal_that_is_not_one_is_answered_with_nothing() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+
+        send(
+            &mut tls,
+            &Message::Renew {
+                csr_pem: "not a request".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            receive(&mut tls).await.unwrap(),
+            Message::Renewed {
+                certificate_pem: None
+            }
+        );
+    }
+
+    /// A worker that never reads fills the pipe; main's write then waits
+    /// for [`IDLE_LIMIT`] and the channel ends.
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_that_stops_reading_ends_the_channel_and_fails_its_call() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, served) = open(&f, &cert, &key).await;
+        let _tls = opened.unwrap();
+        let fleet = Arc::clone(&f.endpoint.fleet);
+        let asked = tokio::spawn(async move {
+            fleet
+                .work(
+                    &name_of("edge-1"),
+                    rakitra_link::DiskRequest::UploadChunk {
+                        app: "web".to_owned(),
+                        deployment: "d".to_owned(),
+                        data: "0".repeat(60_000),
+                    },
+                    Duration::from_secs(3600),
+                )
+                .await
+        });
+
+        assert_eq!(asked.await.unwrap(), Err(CallError::Closed));
+        served.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answers_a_worker_does_not_read_end_the_channel_too() {
+        for message in [
+            Message::Ping { seq: 1 },
+            Message::Renew {
+                csr_pem: "not a request".to_owned(),
+            },
+        ] {
+            let f = fixture().await;
+            let (cert, key, _) = worker(&f, "edge-1").await;
+            let (opened, _halt, served) = open(&f, &cert, &key).await;
+            let mut tls = opened.unwrap();
+
+            // Never read: the answers pile up until main's write stalls.
+            while send(&mut tls, &message).await.is_ok() {}
+
+            served.await.unwrap().unwrap();
+        }
+    }
+
+    /// Opens `serve` on a socket made for `uid`, with the endpoint of `f`.
+    fn listening(
+        f: &Fixture,
+        uid: u32,
+    ) -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let parent = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(parent.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let dir = crate::socket::SocketDir::new(&parent.path().join("agent")).unwrap();
+        let me = crate::socket::own_uid().unwrap();
+        crate::socket::prepare_dir(&dir, me, || Ok(None)).unwrap();
+        let bound = crate::socket::bind_as(&dir, SOCKET_NAME).unwrap();
+        let path = bound.path().to_path_buf();
+        let (halt, stopped) = watch::channel(false);
+        let served = tokio::spawn(serve(Arc::clone(&f.endpoint), bound, uid, stopped));
+        (parent, path, halt, served)
+    }
+
+    #[tokio::test]
+    async fn a_connection_from_another_user_is_closed_unread() {
+        let f = fixture().await;
+        let me = crate::socket::own_uid().unwrap();
+        let (_parent, path, halt, served) = listening(&f, me.wrapping_add(1));
+
+        let mut client = UnixStream::connect(&path).await.unwrap();
+        let mut byte = [0_u8; 1];
+        let read = tokio::io::AsyncReadExt::read(&mut client, &mut byte).await;
+
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        halt.send(true).unwrap();
+        served.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_more_channels_than_the_limit_are_taken() {
+        let f = fixture().await;
+        let me = crate::socket::own_uid().unwrap();
+        let (_parent, path, halt, served) = listening(&f, me);
+        let mut held = Vec::new();
+        for _ in 0..MAX_CHANNELS {
+            held.push(UnixStream::connect(&path).await.unwrap());
+        }
+
+        // Each held connection owns a permit until its handshake ends: the
+        // next one is closed at once.
+        let mut extra = UnixStream::connect(&path).await.unwrap();
+        let mut byte = [0_u8; 1];
+        let read = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::io::AsyncReadExt::read(&mut extra, &mut byte),
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        drop(held);
+        halt.send(true).unwrap();
+        served.await.unwrap();
+    }
+
     #[test]
     fn a_channel_says_why_it_ended() {
         for (ended, text) in [
