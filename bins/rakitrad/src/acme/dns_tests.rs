@@ -305,3 +305,70 @@ async fn a_wildcard_without_a_provider_is_not_ordered() {
         w.provider.records()
     );
 }
+
+// --- Loading the providers the database holds ---------------------------------
+
+mod load {
+    use rakitra_core::DnsProviderId;
+    use rakitra_crypto::{KeyId, Keyring, MasterKey};
+    use rakitra_db::{Actor, Database, NewDnsProvider};
+    use zeroize::Zeroizing;
+
+    use super::super::dns::Dns;
+
+    fn ring(id: u32) -> Keyring {
+        let key = MasterKey::from_bytes(KeyId::new(id).unwrap(), &[7; 32]).unwrap();
+        Keyring::new([key]).unwrap()
+    }
+
+    async fn add(database: &Database, keyring: &Keyring, name: &str, kind: &str, config: &str) {
+        database
+            .add_dns_provider(
+                &Actor::new("owner", "socket").unwrap(),
+                keyring,
+                NewDnsProvider {
+                    id: DnsProviderId::generate(),
+                    name: name.to_owned(),
+                    kind: kind.to_owned(),
+                    config: config.to_owned(),
+                    credentials: Zeroizing::new("a-token-long-enough".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    fn database() -> (tempfile::TempDir, Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        (dir, database)
+    }
+
+    #[tokio::test]
+    async fn without_a_provider_there_is_no_dns() {
+        let (_dir, database) = database();
+
+        assert!(Dns::load(&database, &ring(1)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_builds_gives_dns() {
+        let (_dir, database) = database();
+        add(&database, &ring(1), "main", "cloudflare", "{}").await;
+
+        assert!(Dns::load(&database, &ring(1)).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn providers_that_do_not_open_or_build_are_left_out() {
+        let (_dir, database) = database();
+        // Sealed with key 1, which the keyring below does not hold.
+        add(&database, &ring(1), "sealed", "cloudflare", "{}").await;
+        // Opens, but no code reads this kind.
+        add(&database, &ring(2), "unknown", "nonesuch", "{}").await;
+        // Opens, but a Cloudflare provider takes no configuration.
+        add(&database, &ring(2), "misfit", "cloudflare", r#"{"x":1}"#).await;
+
+        assert!(Dns::load(&database, &ring(2)).await.is_none());
+    }
+}
