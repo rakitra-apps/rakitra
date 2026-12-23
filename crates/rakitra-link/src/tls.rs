@@ -195,7 +195,17 @@ mod tests {
     use super::*;
     use crate::message::accept_hello;
 
-    const NOW: i64 = 1_800_000_000;
+    /// The handshake checks certificates against the real clock, so the
+    /// ones made here start at the real time.
+    fn now() -> i64 {
+        i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
+        )
+        .unwrap()
+    }
 
     struct Pki {
         ca: Ca,
@@ -203,8 +213,8 @@ mod tests {
     }
 
     fn pki() -> Pki {
-        let (ca, _) = Ca::generate(NOW).unwrap();
-        let (cert, key) = ca.issue_endpoint(SERVER_NAME, NOW).unwrap();
+        let (ca, _) = Ca::generate(now()).unwrap();
+        let (cert, key) = ca.issue_endpoint(SERVER_NAME, now()).unwrap();
         Pki {
             ca,
             server: (cert, key.to_string()),
@@ -214,7 +224,7 @@ mod tests {
     fn worker(ca: &Ca, name: &str) -> (String, String) {
         let name = name.parse().unwrap();
         let request = WorkerRequest::generate(&name).unwrap();
-        let issued = ca.sign_worker(&request.csr_pem, &name, NOW).unwrap();
+        let issued = ca.sign_worker(&request.csr_pem, &name, now()).unwrap();
         (issued.certificate_pem, request.key_pem.to_string())
     }
 
@@ -255,7 +265,7 @@ mod tests {
     async fn a_certificate_of_another_ca_is_turned_away() {
         let pki = pki();
         let address = main_of(&pki).await;
-        let (other, _) = Ca::generate(NOW).unwrap();
+        let (other, _) = Ca::generate(now()).unwrap();
         let (cert, key) = worker(&other, "edge-1");
         let config = client_config(pki.ca.certificate_pem(), &cert, &key).unwrap();
 
@@ -268,7 +278,7 @@ mod tests {
     async fn a_main_that_another_ca_vouches_for_is_not_trusted() {
         let pki = pki();
         let address = main_of(&pki).await;
-        let (other, _) = Ca::generate(NOW).unwrap();
+        let (other, _) = Ca::generate(now()).unwrap();
         let (cert, key) = worker(&pki.ca, "edge-1");
         // The worker trusts `other`, not the CA that made main's certificate.
         let config = client_config(other.certificate_pem(), &cert, &key).unwrap();

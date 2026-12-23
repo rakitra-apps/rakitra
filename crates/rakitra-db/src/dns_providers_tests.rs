@@ -212,7 +212,8 @@ async fn one_secret_that_does_not_open_does_not_hide_the_others() {
 async fn a_row_whose_key_id_disagrees_with_its_header_is_corrupt() {
     let f = fixture().await;
     let keyring = ring(&[1, 2]);
-    add(&f.db, &keyring, "p", "t").await;
+    // Sealed under key 1; the row is then made to say key 2.
+    add(&f.db, &ring(&[1]), "p", "t").await;
     tamper(&f.db, "UPDATE dns_providers SET key_id = 2").await;
 
     let opened = f.db.open_dns_providers(&keyring).await;
@@ -243,15 +244,12 @@ async fn the_table_refuses_a_name_in_capitals_and_a_sealed_value_of_the_wrong_si
 // --- Rotation -----------------------------------------------------------------
 
 #[tokio::test]
-async fn rotation_reseals_every_provider_and_audits_each_batch() {
+async fn rotation_reseals_every_provider_and_audits_the_batch() {
     let f = fixture().await;
-    for n in 0..101 {
+    for n in 0..MAX_DNS_PROVIDERS {
         add(&f.db, &ring(&[1]), &format!("p{n}"), &format!("secret {n}")).await;
     }
-    assert_eq!(
-        f.db.dns_provider_key_counts().await.unwrap(),
-        [(id(1), 101)]
-    );
+    assert_eq!(f.db.dns_provider_key_counts().await.unwrap(), [(id(1), 32)]);
     let before = events(&f.db).await.len();
     let both = ring(&[1, 2]);
 
@@ -260,16 +258,13 @@ async fn rotation_reseals_every_provider_and_audits_each_batch() {
 
     assert_eq!(
         (rekeyed.resealed, rekeyed.unopened, rekeyed.complete),
-        (101, 0, true)
+        (32, 0, true)
     );
     assert_eq!(
         (again.resealed, again.unopened, again.complete),
         (0, 0, true)
     );
-    assert_eq!(
-        f.db.dns_provider_key_counts().await.unwrap(),
-        [(id(2), 101)]
-    );
+    assert_eq!(f.db.dns_provider_key_counts().await.unwrap(), [(id(2), 32)]);
     let opened = f.db.open_dns_providers(&ring(&[2])).await.unwrap();
     assert!(opened.iter().all(|p| p.credentials.is_ok()));
     let told: Vec<_> = events(&f.db)
@@ -280,16 +275,10 @@ async fn rotation_reseals_every_provider_and_audits_each_batch() {
         .collect();
     assert_eq!(
         told,
-        [
-            (
-                "dns_provider.rekey".to_owned(),
-                "100 DNS provider credentials to key 2".to_owned()
-            ),
-            (
-                "dns_provider.rekey".to_owned(),
-                "1 DNS provider credentials to key 2".to_owned()
-            ),
-        ]
+        [(
+            "dns_provider.rekey".to_owned(),
+            "32 DNS provider credentials to key 2".to_owned()
+        ),]
     );
 }
 

@@ -591,11 +591,10 @@ mod tests {
                 .keys()
                 .map(String::as_str)
                 .collect();
-            assert_eq!(
-                (names.clone(), required),
-                (set(&sent), names),
-                "{item_name}"
-            );
+            // Every key sent is documented, and the required ones are
+            // exactly those always sent; optional keys may be left out.
+            assert!(set(&sent).is_subset(&names), "{item_name}");
+            assert_eq!(required, set(&sent), "{item_name}");
         }
     }
 

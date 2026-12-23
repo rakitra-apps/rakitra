@@ -311,6 +311,7 @@ mod tests {
                 "app_cleanups",
                 "apps",
                 "audit_log",
+                "ca",
                 "certificate_attempts",
                 "certificates",
                 "cleanup_ports",
@@ -324,6 +325,7 @@ mod tests {
                 "git_tokens",
                 "git_webhooks",
                 "instances",
+                "join_tokens",
                 "projects",
                 "receiving_uploads",
                 "release_args",
@@ -336,7 +338,9 @@ mod tests {
                 "sites",
                 "sqlite_sequence",
                 "users",
-                "webhook_deliveries"
+                "webhook_deliveries",
+                "worker_certificates",
+                "worker_keys"
             ]
         );
     }

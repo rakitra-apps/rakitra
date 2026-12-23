@@ -110,6 +110,9 @@ pub(crate) fn agent(
                 .accept()
                 .await
                 .map_err(Fault::io("accepting the agent"))?;
+            // As the proxy does for a worker: a small answer must not wait
+            // for the delayed ACK (40 ms a ping).
+            let _ = tcp.set_nodelay(true);
             let mut tls = acceptor
                 .accept(tcp)
                 .await

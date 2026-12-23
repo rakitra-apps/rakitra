@@ -211,6 +211,7 @@ jobs:
           - { target: proxy_certificates, paths: "crates/rakitra-ipc crates/rakitra-core" }
           - { target: proxy_request, paths: "bins/rakitra-proxy crates/rakitra-ipc crates/rakitra-core" }
           - { target: proxy_site_path, paths: bins/rakitra-proxy }
+          - { target: run_inputs, paths: bins/rakitra-run }
           - { target: proxy_routes, paths: "crates/rakitra-ipc crates/rakitra-core" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

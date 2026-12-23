@@ -82,7 +82,7 @@ mod app {
         assert_eq!(
             output.stdout,
             b"error: usage: rakitra-vm-app serve [VERSION] | get ADDR HOST [PATH [ENCODING]] \
-              | watch ADDR HOST FROM TO -- COMMAND...\n"
+              | watch ADDR HOST FROM TO -- COMMAND... | probe DATA_DIR OTHER_FILE\n"
         );
     }
 }

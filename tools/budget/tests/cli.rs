@@ -811,7 +811,7 @@ fn proxy_that_refuses_or_closes_fails_as_unanswered() {
     for reply in [
         &b""[..],
         &b"\0\0\0\x05ab"[..],
-        &b"\0\0\0\x25{\"v\":12,\"rejected\":\"invalid_message\"}"[..],
+        &b"\0\0\0\x25{\"v\":13,\"rejected\":\"invalid_message\"}"[..],
     ] {
         let fake = fake_proxy(reply);
 
