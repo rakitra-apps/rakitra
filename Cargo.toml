@@ -45,6 +45,7 @@ rakitra-crypto = { path = "crates/rakitra-crypto" }
 rakitra-link = { path = "crates/rakitra-link" }
 rakitra-pki = { path = "crates/rakitra-pki" }
 rakitra-db = { path = "crates/rakitra-db" }
+rakitra-dns = { path = "crates/rakitra-dns" }
 rakitra-helper = { path = "bins/rakitra-helper" }
 rakitra-ipc = { path = "crates/rakitra-ipc" }
 rakitra-proxy = { path = "bins/rakitra-proxy" }

@@ -1,0 +1,152 @@
+//! The DNS-01 side of an order (ADR 0042): publish the TXT record through
+//! the provider that holds the zone, wait until the zone's own name servers
+//! show it, and take it back when the order ends.
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rakitra_core::Hostname;
+use rakitra_dns::{
+    DnsError, DnsProvider, Propagation, PropagationError, RecordHandle, RecordName, Registry,
+    TxtValue, ZoneName,
+};
+use std::sync::Arc;
+use tracing::warn;
+
+use super::{Failure, IssueError, fail};
+
+/// How long taking one record back may take.
+const CLEANUP_WAIT: Duration = Duration::from_secs(30);
+
+/// How long publishing one record may take.
+const PRESENT_WAIT: Duration = Duration::from_secs(60);
+
+/// What is needed to answer DNS-01: the providers and the check.
+pub struct Dns {
+    registry: Registry,
+    propagation: Propagation,
+}
+
+/// A record published for one order, to be taken back.
+struct Presented {
+    provider: Arc<dyn DnsProvider>,
+    zone: ZoneName,
+    handle: RecordHandle,
+}
+
+/// The records an order has published and not yet taken back. It lives
+/// outside the order, so a timeout that drops the order still leaves the
+/// list to clean.
+#[derive(Default)]
+pub struct Published(Mutex<Vec<Presented>>);
+
+impl Published {
+    fn push(&self, presented: Presented) {
+        if let Ok(mut list) = self.0.lock() {
+            list.push(presented);
+        }
+    }
+
+    fn take(&self) -> Vec<Presented> {
+        self.0
+            .lock()
+            .map(|mut list| std::mem::take(&mut *list))
+            .unwrap_or_default()
+    }
+}
+
+impl Dns {
+    /// DNS-01 through `registry`, checked by `propagation`.
+    #[must_use]
+    pub fn new(registry: Registry, propagation: Propagation) -> Self {
+        Self {
+            registry,
+            propagation,
+        }
+    }
+
+    /// Publishes `value` for the challenge of `host` and returns once every
+    /// name server of the zone shows it. The record is noted in `published`
+    /// as soon as the provider made it.
+    ///
+    /// # Errors
+    ///
+    /// An [`IssueError`]: the provider's refusal (a long wait), its outage
+    /// or limit, or a check that ran out of time.
+    pub async fn present(
+        &self,
+        host: &Hostname,
+        value: &TxtValue,
+        published: &Published,
+    ) -> Result<(), IssueError> {
+        let name = RecordName::challenge(host.as_str())
+            .map_err(|_| fail(Failure::Rejected, "the challenge name is not valid"))?;
+        // A CNAME at the challenge name delegates it (acme-dns, or a zone
+        // that is not ours): the record goes where it points.
+        let target = self
+            .propagation
+            .cname_target(&name)
+            .await
+            .map_err(propagation_failure)?
+            .unwrap_or_else(|| name.clone());
+        let (provider, zone) = self
+            .registry
+            .choose(&target)
+            .await
+            .map_err(provider_failure)?
+            .ok_or_else(|| fail(Failure::Rejected, "no DNS provider holds the zone"))?;
+        let handle = tokio::time::timeout(PRESENT_WAIT, provider.present(&zone, &target, value))
+            .await
+            .map_err(|_| fail(Failure::Unreachable, "the DNS provider took too long"))?
+            .map_err(provider_failure)?;
+        published.push(Presented {
+            provider,
+            zone,
+            handle,
+        });
+        self.propagation
+            .wait(&target, value)
+            .await
+            .map_err(propagation_failure)
+    }
+
+    /// Takes every record of `published` back; a failure is logged, because
+    /// the order's own outcome matters more.
+    pub async fn cleanup(&self, published: &Published) {
+        for item in published.take() {
+            let done = tokio::time::timeout(
+                CLEANUP_WAIT,
+                item.provider.cleanup(&item.zone, &item.handle),
+            )
+            .await;
+            match done {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    warn!(%error, "a DNS challenge record could not be removed");
+                }
+                Err(_) => warn!("removing a DNS challenge record took too long"),
+            }
+        }
+    }
+}
+
+fn provider_failure(error: DnsError) -> IssueError {
+    let failure = match error {
+        DnsError::Auth | DnsError::ZoneNotFound | DnsError::Rejected => Failure::Rejected,
+        DnsError::RateLimited => Failure::RateLimited,
+        DnsError::Unavailable => Failure::Unreachable,
+    };
+    fail(failure, &error.to_string())
+}
+
+fn propagation_failure(error: PropagationError) -> IssueError {
+    let failure = match error {
+        // The record never showed: the CA would not see it either.
+        PropagationError::Timeout
+        | PropagationError::ZoneNotFound
+        | PropagationError::NoNameserver
+        | PropagationError::CnameChain => Failure::Rejected,
+        PropagationError::NoResolver | PropagationError::Unavailable => Failure::Unreachable,
+    };
+    fail(failure, &error.to_string())
+}
