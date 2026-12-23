@@ -304,11 +304,7 @@ where
                 if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
                     let (disks, answers) = (Arc::clone(&disks), answers.clone());
                     tokio::spawn(async move {
-                        let outcome = tokio::task::spawn_blocking(move || disks.run(request))
-                            .await
-                            .unwrap_or_else(|_| DiskOutcome::Failed {
-                                reason: "the work on the disk stopped".to_owned(),
-                            });
+                        let outcome = disks.run_async(request).await;
                         drop(permit);
                         let _ = answers.send(Message::Worked { id, outcome }).await;
                     });

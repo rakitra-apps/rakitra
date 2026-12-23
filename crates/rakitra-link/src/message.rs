@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use rakitra_ipc::helper::{HelperRequest, HelperResponse};
+use rakitra_ipc::helper::{BuildSpec, HelperRequest, HelperResponse};
 use rakitra_ipc::{IpcError, Limits, read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -15,7 +15,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -200,6 +200,22 @@ pub enum DiskRequest {
         /// How much the copy may write.
         bounds: CopyBounds,
     },
+    /// Detects the project in a deployment's source, installs its
+    /// toolchain, and answers how to build and start it.
+    Plan {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+    },
+    /// One health check of the instance on a port of the worker itself
+    /// (ADR 0021): `done` when it passes, `failed` with why when not.
+    Probe {
+        /// The instance's port.
+        port: u16,
+        /// The path to ask for, or `None` to only connect.
+        path: Option<String>,
+    },
     /// Removes an app's whole directory.
     RemoveApp {
         /// The app.
@@ -223,6 +239,48 @@ pub enum DiskRequest {
     },
 }
 
+/// How to start what a plan builds, in text the worker's and main's parsers
+/// both check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireStart {
+    /// Whether the program is a file of the toolchains directory, not of
+    /// the release.
+    pub in_toolchain: bool,
+    /// The program's path, relative to that directory.
+    pub program: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+}
+
+/// What the worker found in a deployment's source and made ready to build:
+/// the project detected, its toolchain installed (ADR 0031).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
+pub enum WirePlan {
+    /// A static site, published by the helper.
+    Site {
+        /// The folder of the source it serves, or the source itself.
+        dir: Option<String>,
+    },
+    /// A finished program, copied into the release as it is.
+    Binary {
+        /// How to start it.
+        start: WireStart,
+        /// The path the health check asks for.
+        health: Option<String>,
+    },
+    /// A program built by the helper.
+    Program {
+        /// The helper's build request.
+        build: BuildSpec,
+        /// How to start what it builds.
+        start: WireStart,
+        /// The path the health check asks for.
+        health: Option<String>,
+    },
+}
+
 /// What came of a [`DiskRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
@@ -243,6 +301,11 @@ pub enum DiskOutcome {
     Units {
         /// The app of each instance and its port.
         units: Vec<(String, u16)>,
+    },
+    /// The plan of a [`DiskRequest::Plan`].
+    Planned {
+        /// What to build and how to start it.
+        plan: WirePlan,
     },
     /// It failed; `reason` says in a line, never with a secret in it.
     Failed {
@@ -491,6 +554,51 @@ mod tests {
             let worked = Message::Worked { id: 4, outcome };
             send(&mut a, &worked).await.unwrap();
             assert_eq!(receive(&mut b).await.unwrap(), worked);
+        }
+    }
+
+    #[tokio::test]
+    async fn plans_and_probes_cross_the_wire() {
+        let (mut a, mut b) = duplex(4096);
+        let start = WireStart {
+            in_toolchain: true,
+            program: "node/bin/node".to_owned(),
+            args: vec!["server.js".to_owned()],
+        };
+        let messages = [
+            Message::Work {
+                id: 1,
+                request: DiskRequest::Plan {
+                    app: "shop".to_owned(),
+                    deployment: "d1".to_owned(),
+                },
+            },
+            Message::Work {
+                id: 2,
+                request: DiskRequest::Probe {
+                    port: 3000,
+                    path: Some("/health".to_owned()),
+                },
+            },
+            Message::Worked {
+                id: 1,
+                outcome: DiskOutcome::Planned {
+                    plan: WirePlan::Site { dir: None },
+                },
+            },
+            Message::Worked {
+                id: 1,
+                outcome: DiskOutcome::Planned {
+                    plan: WirePlan::Binary {
+                        start,
+                        health: None,
+                    },
+                },
+            },
+        ];
+        for message in messages {
+            send(&mut a, &message).await.unwrap();
+            assert_eq!(receive(&mut b).await.unwrap(), message);
         }
     }
 

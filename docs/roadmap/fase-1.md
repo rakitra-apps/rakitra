@@ -224,7 +224,11 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [ADR 0030](../adr/0030-remote-execution.md): mesin deploy tetap di main; pekerjaannya (build, unit, file) dikerjakan helper worker atas perintah main.
   - [x] **7.5a** 🔒 📝 `Call`/`Reply` di kanal: main memerintah helper worker; firewall dan hardening tidak ikut.
   - [x] **7.5b** 🔒 📝 Pekerjaan disk di worker lewat kanal (`work`/`worked`, [ADR 0031](../adr/0031-worker-disk-work.md)): salin fetch, build, dan sumber ke rilis, titik `current`, hapus, daftar, dan env file dari secret tersegel. Unggahan per potongan menyusul di 7.5c.
-  - [ ] **7.5c** Mesin deploy memilih target (`--server`); health check dan route proxy di worker.
+  - [ ] **7.5c** Mesin deploy memilih target (`--server`), dipecah ([ADR 0032](../adr/0032-deploy-target.md)); health check dan route proxy di worker:
+    - [x] **7.5c-1** 🔒 📝 Rencana dibuat di tempat sumber berada: `plan_source` dipakai mesin di rumah dan agent di worker; `plan` dan `probe` di kanal (protokol 4).
+    - [ ] **7.5c-2** Mesin deploy memilih target per server app: helper lewat `Fleet::ask`, disk lewat `Fleet::work`, tanpa mengubah app lokal.
+    - [ ] **7.5c-3** Unggahan sumber dialirkan per potongan ke worker.
+    - [ ] **7.5c-4** Route dan sertifikat proxy di worker (satu proxy per server).
   - [ ] **7.5d** Status, log, dan metrik dikirim balik ke main.
   - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat.
 

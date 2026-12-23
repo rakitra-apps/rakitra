@@ -17,7 +17,7 @@ const ATTEMPT: Duration = Duration::from_secs(5);
 
 /// One attempt at `address`. The failure, for the log, never repeats what
 /// the app answered.
-pub(super) async fn check(address: SocketAddr, path: Option<&HealthPath>) -> Result<(), String> {
+pub(crate) async fn check(address: SocketAddr, path: Option<&HealthPath>) -> Result<(), String> {
     within(ATTEMPT, attempt(address, path)).await
 }
 

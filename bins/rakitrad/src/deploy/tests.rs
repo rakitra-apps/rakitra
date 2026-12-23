@@ -21,6 +21,7 @@ use tokio::sync::watch;
 
 use super::*;
 use crate::proxy_routes::RoutesChanged;
+use rakitra_build::Curl;
 
 /// What health checks find and what they were asked.
 #[derive(Debug, Default)]

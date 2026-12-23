@@ -8,17 +8,21 @@
 //! do not parse; copies never exceed the ceilings below, whatever main
 //! asks; secrets arrive sealed and are opened with the worker's own key.
 
+use std::net::{Ipv4Addr, SocketAddr};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
-use rakitra_build::CopyLimits;
-use rakitra_core::{AppName, DeploymentId, EnvVarName, ReleaseId, ServerName};
+use rakitra_build::{CopyLimits, Toolchains};
+use rakitra_core::{AppName, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
 use rakitra_crypto::{WorkerSecretKey, secret_context};
 use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest};
 use secrecy::SecretString;
 
 use crate::deploy::env_file;
+use crate::deploy::health;
 use crate::deploy::layout::Layout;
+use crate::deploy::plan::{pinned_toolchains, plan_source};
 
 /// The most bytes a copy on the worker writes: what a build is allowed.
 const MAX_COPY_BYTES: u64 = 2_147_483_648;
@@ -36,6 +40,9 @@ pub(crate) struct Disks {
     /// `None` until the worker has joined with a key (7.5e); every
     /// `StageEnv` is refused until then.
     key: Option<WorkerSecretKey>,
+    /// The pinned toolchains, or `None` on an architecture none is pinned
+    /// for.
+    toolchains: Option<Toolchains>,
 }
 
 fn parse<T: FromStr>(text: &str, what: &str) -> Result<T> {
@@ -57,8 +64,62 @@ fn names<T: ToString>(items: Vec<T>) -> DiskOutcome {
 }
 
 impl Disks {
-    pub(crate) const fn new(layout: Layout, key: Option<WorkerSecretKey>) -> Self {
-        Self { layout, key }
+    pub(crate) fn new(layout: Layout, key: Option<WorkerSecretKey>) -> Self {
+        let toolchains = pinned_toolchains(&layout);
+        Self {
+            layout,
+            key,
+            toolchains,
+        }
+    }
+
+    /// Carries out `request`, on the blocking pool when it only touches
+    /// the disk.
+    pub(crate) async fn run_async(self: Arc<Self>, request: DiskRequest) -> DiskOutcome {
+        match request {
+            DiskRequest::Plan { app, deployment } => self.plan(&app, &deployment).await,
+            DiskRequest::Probe { port, path } => Self::probe(port, path.as_deref()).await,
+            request => tokio::task::spawn_blocking(move || self.run(request))
+                .await
+                .unwrap_or_else(|_| DiskOutcome::Failed {
+                    reason: "the work on the disk stopped".to_owned(),
+                }),
+        }
+    }
+
+    /// Detects the project in a source and makes it ready to build.
+    async fn plan(&self, app: &str, deployment: &str) -> DiskOutcome {
+        let (Ok(app), Ok(deployment)) = (
+            parse::<AppName>(app, "the app"),
+            parse::<DeploymentId>(deployment, "the deployment"),
+        ) else {
+            return DiskOutcome::Failed {
+                reason: "the app or the deployment is not valid".to_owned(),
+            };
+        };
+        match plan_source(&self.layout, self.toolchains.as_ref(), &app, deployment).await {
+            Ok(plan) => DiskOutcome::Planned {
+                plan: plan.to_wire(),
+            },
+            Err((_, reason)) => DiskOutcome::Failed { reason },
+        }
+    }
+
+    /// One health check of an instance of this worker, on loopback.
+    async fn probe(port: u16, path: Option<&str>) -> DiskOutcome {
+        let path: Option<HealthPath> = match path.map(str::parse).transpose() {
+            Ok(path) => path,
+            Err(_) => {
+                return DiskOutcome::Failed {
+                    reason: "the health path is not valid".to_owned(),
+                };
+            }
+        };
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        match health::check(address, path.as_ref()).await {
+            Ok(()) => DiskOutcome::Done,
+            Err(reason) => DiskOutcome::Failed { reason },
+        }
     }
 
     /// Carries out `request`. Blocks on the disk: run it on the blocking
@@ -150,6 +211,9 @@ impl Disks {
             DiskRequest::ClearEnvStaging => {
                 layout.clear_env_staging()?;
                 DiskOutcome::Done
+            }
+            DiskRequest::Plan { .. } | DiskRequest::Probe { .. } => {
+                return Err(anyhow!("this request runs on the async side"));
             }
             DiskRequest::StageEnv {
                 server,
@@ -392,5 +456,61 @@ mod tests {
         assert_eq!(limits(huge).max_entries, MAX_COPY_ENTRIES);
         assert_eq!(limits(small).max_bytes, 5);
         assert_eq!(limits(small).max_entries, 6);
+    }
+
+    #[tokio::test]
+    async fn planning_a_missing_source_fails_with_a_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+
+        let outcome = disks
+            .run_async(DiskRequest::Plan {
+                app: "shop".to_owned(),
+                deployment: "00000000-0000-0000-0000-000000000001".to_owned(),
+            })
+            .await;
+
+        assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn planning_and_probing_refuse_names_that_do_not_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+
+        let plan = Arc::clone(&disks)
+            .run_async(DiskRequest::Plan {
+                app: "../etc".to_owned(),
+                deployment: "nope".to_owned(),
+            })
+            .await;
+        let probe = disks
+            .run_async(DiskRequest::Probe {
+                port: 1,
+                path: Some("no-slash".to_owned()),
+            })
+            .await;
+
+        assert!(matches!(plan, DiskOutcome::Failed { .. }));
+        assert!(matches!(probe, DiskOutcome::Failed { .. }));
+    }
+
+    #[tokio::test]
+    async fn a_probe_passes_on_a_listening_port_and_fails_on_a_closed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let open = Arc::clone(&disks)
+            .run_async(DiskRequest::Probe { port, path: None })
+            .await;
+        drop(listener);
+        let closed = disks
+            .run_async(DiskRequest::Probe { port, path: None })
+            .await;
+
+        assert_eq!(open, DiskOutcome::Done);
+        assert!(matches!(closed, DiskOutcome::Failed { .. }));
     }
 }
