@@ -609,6 +609,7 @@ pub(crate) mod tests {
 
     /// `ops`, signed in at `NOW` with a bearer token, as a caller.
     async fn fixture() -> Fixture {
+        rakitra_testkit::log::init();
         let turn = TURN.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data")).unwrap();

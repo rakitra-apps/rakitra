@@ -305,6 +305,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_lists_and_creates_users() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -329,6 +330,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_user_follows_the_rules() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -385,6 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn managing_users_needs_sudo_mode_before_the_body_is_read() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -418,6 +421,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_a_user_ends_their_sessions_but_never_the_last_owner() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("cookie").await;
         let auth = [cookie(&signed), csrf_of(&signed)];
@@ -448,6 +452,7 @@ mod tests {
 
     #[tokio::test]
     async fn changing_a_user_drops_the_totp_secret_they_have_waiting() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -479,6 +484,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failing_database_answers_internal() {
+        rakitra_testkit::log::init();
         let (status, _, body) = parts(refused(UserError::Internal(anyhow::anyhow!(
             "disk on fire"
         ))))
@@ -490,6 +496,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_id_that_does_not_parse_names_nobody() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -517,6 +524,7 @@ mod tests {
 
     #[tokio::test]
     async fn deleting_oneself_drops_ones_cookie() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("cookie").await;
         let auth = [cookie(&signed), csrf_of(&signed)];
@@ -535,6 +543,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_resets_another_users_password_and_ends_their_sessions() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -576,6 +585,7 @@ mod tests {
 
     #[tokio::test]
     async fn revoking_a_users_sessions_ends_them_ones_own_included() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("cookie").await;
         let auth = [cookie(&signed), csrf_of(&signed)];
@@ -609,6 +619,7 @@ mod tests {
 
     #[tokio::test]
     async fn root_without_a_session_takes_the_emergency_path() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let codes = enroll(&f).await;
         let ops = f.user.id.to_string();
@@ -681,6 +692,7 @@ mod tests {
 
     #[tokio::test]
     async fn root_creates_the_first_owner_once() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let database = Database::open(&dir.path().join("data")).unwrap();
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
@@ -713,6 +725,7 @@ mod tests {
 
     #[tokio::test]
     async fn refused_operations_answer_with_their_codes() {
+        rakitra_testkit::log::init();
         let cases = [
             (UserError::UsernameInvalid, 422, ErrorCode::UsernameInvalid),
             (UserError::UsernameTaken, 409, ErrorCode::UsernameTaken),

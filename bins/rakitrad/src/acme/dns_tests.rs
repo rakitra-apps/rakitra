@@ -120,6 +120,7 @@ fn rejecting_the_others() -> Mode {
 
 #[tokio::test(start_paused = true)]
 async fn dns_01_is_the_third_kind_and_its_record_is_taken_back() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
 
     let issued = run(&w).await.unwrap();
@@ -139,6 +140,7 @@ async fn dns_01_is_the_third_kind_and_its_record_is_taken_back() {
 
 #[tokio::test(start_paused = true)]
 async fn the_ca_is_asked_only_after_every_name_server_shows_the_record() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
 
     run(&w).await.unwrap();
@@ -157,6 +159,7 @@ async fn the_ca_is_asked_only_after_every_name_server_shows_the_record() {
 
 #[tokio::test(start_paused = true)]
 async fn every_kind_rejected_is_three_failures() {
+    rakitra_testkit::log::init();
     let mode = Mode {
         rejects: vec!["http-01", "tls-alpn-01", "dns-01"],
         ..Mode::default()
@@ -172,6 +175,7 @@ async fn every_kind_rejected_is_three_failures() {
 
 #[tokio::test(start_paused = true)]
 async fn a_provider_that_refuses_the_credentials_ends_the_order_as_rejected() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
     w.provider.fail_present(DnsError::Auth);
 
@@ -184,6 +188,7 @@ async fn a_provider_that_refuses_the_credentials_ends_the_order_as_rejected() {
 
 #[tokio::test(start_paused = true)]
 async fn a_provider_that_is_down_is_unreachable_and_one_that_limits_is_rate_limited() {
+    rakitra_testkit::log::init();
     for (error, expected) in [
         (DnsError::Unavailable, Failure::Unreachable),
         (DnsError::RateLimited, Failure::RateLimited),
@@ -199,6 +204,7 @@ async fn a_provider_that_is_down_is_unreachable_and_one_that_limits_is_rate_limi
 
 #[tokio::test(start_paused = true)]
 async fn no_provider_for_the_zone_is_a_rejection_before_anything_is_published() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "elsewhere.net").await;
 
     let error = run(&w).await.err().unwrap();
@@ -214,6 +220,7 @@ async fn no_provider_for_the_zone_is_a_rejection_before_anything_is_published() 
 
 #[tokio::test(start_paused = true)]
 async fn a_record_that_never_reaches_the_name_servers_is_rejected_and_removed() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
     w.fake_dns.behave(
         NS2,
@@ -237,6 +244,7 @@ async fn a_record_that_never_reaches_the_name_servers_is_rejected_and_removed() 
 
 #[tokio::test(start_paused = true)]
 async fn a_cleanup_that_fails_does_not_spoil_the_certificate() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
     w.provider.fail_cleanup(DnsError::Unavailable);
 
@@ -245,6 +253,7 @@ async fn a_cleanup_that_fails_does_not_spoil_the_certificate() {
 
 #[tokio::test(start_paused = true)]
 async fn a_cname_at_the_challenge_name_sends_the_record_to_its_target() {
+    rakitra_testkit::log::init();
     // Only `target.org` is the provider's: the record can go nowhere else.
     let w = world(rejecting_the_others(), "target.org").await;
     w.fake_dns.add_cname(
@@ -258,6 +267,7 @@ async fn a_cname_at_the_challenge_name_sends_the_record_to_its_target() {
 
 #[tokio::test(start_paused = true)]
 async fn without_dns_the_third_kind_is_not_tried() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
 
     let error = issue_with(&w.account, &host(), false, &Proxy, None, FAST)
@@ -275,6 +285,7 @@ async fn without_dns_the_third_kind_is_not_tried() {
 
 #[tokio::test(start_paused = true)]
 async fn a_wildcard_is_answered_by_dns_01_alone() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
 
     let issued = issue_with(&w.account, &host(), true, &Proxy, Some(&w.dns), FAST).await;
@@ -290,6 +301,7 @@ async fn a_wildcard_is_answered_by_dns_01_alone() {
 
 #[tokio::test(start_paused = true)]
 async fn a_wildcard_without_a_provider_is_not_ordered() {
+    rakitra_testkit::log::init();
     let w = world(rejecting_the_others(), "example.com").await;
 
     let error = issue_with(&w.account, &host(), true, &Proxy, None, FAST)
@@ -346,6 +358,7 @@ mod load {
 
     #[tokio::test]
     async fn without_a_provider_there_is_no_dns() {
+        rakitra_testkit::log::init();
         let (_dir, database) = database();
 
         assert!(Dns::load(&database, &ring(1)).await.is_none());
@@ -353,6 +366,7 @@ mod load {
 
     #[tokio::test]
     async fn a_provider_that_builds_gives_dns() {
+        rakitra_testkit::log::init();
         let (_dir, database) = database();
         add(&database, &ring(1), "main", "cloudflare", "{}").await;
 
@@ -361,6 +375,7 @@ mod load {
 
     #[tokio::test]
     async fn providers_that_do_not_open_or_build_are_left_out() {
+        rakitra_testkit::log::init();
         let (_dir, database) = database();
         // Sealed with key 1, which the keyring below does not hold.
         add(&database, &ring(1), "sealed", "cloudflare", "{}").await;

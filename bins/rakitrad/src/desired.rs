@@ -210,6 +210,7 @@ mod tests {
 
     #[test]
     fn an_empty_store_has_nothing() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
 
         assert_eq!(store.latest().unwrap(), None);
@@ -217,6 +218,7 @@ mod tests {
 
     #[test]
     fn the_newest_version_wins() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         store.commit(1, br#"{"apps":1}"#).unwrap();
         store.commit(2, br#"{"apps":2}"#).unwrap();
@@ -229,6 +231,7 @@ mod tests {
 
     #[test]
     fn a_version_that_is_not_newer_is_refused() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         store.commit(5, b"{}").unwrap();
 
@@ -239,6 +242,7 @@ mod tests {
 
     #[test]
     fn only_the_newest_few_are_kept() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         for version in 1..=6 {
             store.commit(version, b"{}").unwrap();
@@ -249,6 +253,7 @@ mod tests {
 
     #[test]
     fn a_file_cut_short_falls_back_to_the_version_before() {
+        rakitra_testkit::log::init();
         let (parent, store) = store();
         store.commit(1, br#"{"ok":true}"#).unwrap();
         store.commit(2, br#"{"ok":true}"#).unwrap();
@@ -265,6 +270,7 @@ mod tests {
 
     #[test]
     fn a_specification_that_is_not_json_is_not_stored() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
 
         assert!(store.commit(1, b"not json").is_err());
@@ -273,6 +279,7 @@ mod tests {
 
     #[test]
     fn a_specification_over_the_limit_is_not_stored() {
+        rakitra_testkit::log::init();
         let (_parent, store) = store();
         let mut big = br#"{"x":""#.to_vec();
         big.resize(SPEC_LIMIT + 1, b'a');
@@ -283,6 +290,7 @@ mod tests {
 
     #[test]
     fn other_names_in_the_directory_are_ignored() {
+        rakitra_testkit::log::init();
         let (parent, store) = store();
         let dir = parent.path().join("desired");
         fs::write(dir.join("notes.json"), b"{}").unwrap();
@@ -294,6 +302,7 @@ mod tests {
 
     #[test]
     fn a_link_in_place_of_a_version_is_not_followed() {
+        rakitra_testkit::log::init();
         let (parent, store) = store();
         let target = parent.path().join("secret.json");
         fs::write(&target, b"{}").unwrap();
@@ -305,6 +314,7 @@ mod tests {
 
     #[test]
     fn the_directory_is_private_and_a_file_is_not_a_store() {
+        rakitra_testkit::log::init();
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("desired");
         Store::open(&dir).unwrap();
@@ -318,6 +328,7 @@ mod tests {
 
     #[test]
     fn names_round_trip() {
+        rakitra_testkit::log::init();
         assert_eq!(version_of(&name_of(42)), Some(42));
         assert_eq!(version_of(&name_of(u64::MAX)), Some(u64::MAX));
         assert_eq!(version_of("42.json"), None);

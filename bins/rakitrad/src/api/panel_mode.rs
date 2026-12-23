@@ -234,6 +234,7 @@ mod tests {
 
     #[tokio::test]
     async fn going_public_waits_to_be_confirmed_through_the_panel() {
+        rakitra_testkit::log::init();
         let (f, codes) = ready().await;
         let token = sign_in(&f, Some(&codes[0])).await;
         let before = ask(&f, Call::Show, local(), Some(&token), None).await;
@@ -264,6 +265,7 @@ mod tests {
 
     #[tokio::test]
     async fn going_public_needs_a_domain_a_valid_certificate_and_an_owner_with_a_second_factor() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let codes = super::super::session::tests::enroll(&f).await;
         let token = sign_in(&f, Some(&codes[0])).await;
@@ -293,6 +295,7 @@ mod tests {
 
     #[tokio::test]
     async fn going_private_is_done_from_the_server_and_confirmed_there() {
+        rakitra_testkit::log::init();
         let (f, codes) = ready().await;
         f.app
             .database
@@ -332,6 +335,7 @@ mod tests {
 
     #[tokio::test]
     async fn root_on_the_server_socket_switches_at_once_with_only_a_domain() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         let none = ask(&f, Call::Set, root(), None, Some(switch("public"))).await;
@@ -352,6 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn switching_needs_sudo_mode_and_a_known_mode() {
+        rakitra_testkit::log::init();
         let (f, codes) = ready().await;
         let token = sign_in(&f, Some(&codes[0])).await;
 
@@ -370,6 +375,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_switch_nobody_confirms_is_undone_by_the_timer() {
+        rakitra_testkit::log::init();
         let (f, codes) = ready().await;
         let token = sign_in(&f, Some(&codes[0])).await;
         ask(&f, Call::Set, local(), Some(&token), Some(switch("public"))).await;
@@ -395,6 +401,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unconfirmed_close_does_not_reopen_a_panel_that_is_no_longer_fit() {
+        rakitra_testkit::log::init();
         let (f, codes) = ready().await;
         f.app
             .database
@@ -422,6 +429,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_refusal_has_its_answer() {
+        rakitra_testkit::log::init();
         let cases = [
             (PanelError::NotReady, 409, "panel_not_ready"),
             (PanelError::WrongPath, 403, "panel_wrong_path"),
@@ -443,6 +451,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_database_is_an_internal_error_everywhere() {
+        rakitra_testkit::log::init();
         let (f, codes) = ready().await;
         let token = sign_in(&f, Some(&codes[0])).await;
         let mut headers = axum::http::HeaderMap::new();
@@ -488,6 +497,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_timer_goes_on_after_a_failed_look() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let database = f.app.database.clone();
         database.clone().close().await.unwrap();
@@ -516,6 +526,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_status_shows_the_domain_and_what_waits() {
+        rakitra_testkit::log::init();
         let (f, codes) = ready().await;
         let token = sign_in(&f, Some(&codes[0])).await;
         ask(&f, Call::Set, local(), Some(&token), Some(switch("public"))).await;

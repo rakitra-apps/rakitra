@@ -313,6 +313,7 @@ fn row((method, path): &Operation, cells: &[String]) -> String {
 
 #[tokio::test]
 async fn every_operation_answers_every_caller_as_the_table_says() {
+    rakitra_testkit::log::init();
     let _turn = crate::login::tests::TURN.lock().await;
     let expected = expected();
     let documented = documented();
@@ -355,6 +356,7 @@ async fn every_operation_answers_every_caller_as_the_table_says() {
 
 #[test]
 fn the_table_has_one_row_per_operation_and_only_known_cells() {
+    rakitra_testkit::log::init();
     let known = [
         "ok",
         "unauthorized",

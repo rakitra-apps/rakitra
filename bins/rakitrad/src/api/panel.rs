@@ -174,6 +174,7 @@ mod tests {
 
     #[tokio::test]
     async fn private_mode_answers_nothing_on_the_panel_socket() {
+        rakitra_testkit::log::init();
         let p = panel().await;
 
         for mode in ["private", "Public", ""] {
@@ -190,6 +191,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panel_that_cannot_read_its_mode_answers_internal() {
+        rakitra_testkit::log::init();
         let p = panel().await;
         p.app.database.clone().close().await.unwrap();
 
@@ -200,6 +202,7 @@ mod tests {
 
     #[test]
     fn a_client_header_that_is_not_text_names_no_one() {
+        rakitra_testkit::log::init();
         let mut headers = HeaderMap::new();
         headers.insert(
             CLIENT_HEADER,
@@ -211,6 +214,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panel_request_names_exactly_one_client_address() {
+        rakitra_testkit::log::init();
         let p = panel().await;
 
         for headers in [
@@ -234,6 +238,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_client_address_is_the_source_on_the_panel_socket_only() {
+        rakitra_testkit::log::init();
         let p = panel().await;
         let codes = p.enroll().await;
 
@@ -257,6 +262,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_account_without_totp_cannot_sign_in_through_the_panel() {
+        rakitra_testkit::log::init();
         let p = panel().await;
 
         let right = sign_in(&p.public, &login(PASSWORD, None)).await;
@@ -272,6 +278,7 @@ mod tests {
 
     #[tokio::test]
     async fn right_passwords_of_an_account_without_totp_are_counted_as_wrong() {
+        rakitra_testkit::log::init();
         let p = panel().await;
 
         let mut statuses = Vec::new();
@@ -287,6 +294,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_of_an_account_without_totp_is_refused_on_the_panel() {
+        rakitra_testkit::log::init();
         let p = panel().await;
         let local = sign_in(&p.local, &login(PASSWORD, None)).await;
         let token = bearer(&local);
@@ -314,6 +322,7 @@ mod tests {
 
     #[tokio::test]
     async fn bad_webhook_deliveries_are_limited_per_client_on_the_panel() {
+        rakitra_testkit::log::init();
         let p = panel().await;
         let target = format!("/v1/hooks/{}/github", rakitra_core::AppId::generate());
         let mut first = Vec::new();
@@ -334,6 +343,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_panel_request_without_a_session_is_never_root() {
+        rakitra_testkit::log::init();
         let p = panel().await;
 
         let answer = send(&p.public, "GET", USERS_PATH, &[CLIENT], None).await;

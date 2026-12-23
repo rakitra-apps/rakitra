@@ -396,6 +396,7 @@ pub(super) mod tests {
         served: crate::server::Settings,
         shape: impl FnOnce(App) -> App,
     ) -> Fixture {
+        rakitra_testkit::log::init();
         let turn = TURN.lock().await;
         let clock = Arc::new(AtomicI64::new(NOW));
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();

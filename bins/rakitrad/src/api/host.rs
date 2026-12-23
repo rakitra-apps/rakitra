@@ -196,6 +196,7 @@ mod tests {
 
     #[tokio::test]
     async fn root_without_a_session_reaches_the_helper_and_finds_it_missing() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         let firewall = ask(&f, Call::Firewall, Peer::new(0), None, Some(port(22))).await;
@@ -217,6 +218,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_may_not_do_it_even_signed_in() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let token = token(&f).await;
 
@@ -246,6 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn someone_other_than_root_without_a_session_is_turned_away() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         let firewall = ask(&f, Call::Firewall, Peer::new(1000), None, Some(port(22))).await;
@@ -259,6 +262,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_port_that_cannot_be_the_ssh_port_is_refused_before_the_helper_is_asked() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         for bad in [0, 80, 443, 20_000, 25_000, 29_999] {
@@ -274,6 +278,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_that_is_not_the_documented_one_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         let seen = [
@@ -298,6 +303,7 @@ mod tests {
 
     #[test]
     fn what_the_helper_refuses_is_a_conflict_and_what_it_cannot_do_is_unavailable() {
+        rakitra_testkit::log::init();
         for refused in [
             HelperFailure::FirewallPending,
             HelperFailure::NothingPending,
@@ -323,6 +329,7 @@ mod tests {
 
     #[test]
     fn every_step_has_the_name_the_audit_log_shows() {
+        rakitra_testkit::log::init();
         let all = [
             (HardenStep::Sysctl, "sysctl", helper::HardenStep::Sysctl),
             (HardenStep::Swap, "swap", helper::HardenStep::Swap),

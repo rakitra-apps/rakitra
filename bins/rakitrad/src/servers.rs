@@ -330,6 +330,7 @@ mod tests {
 
     #[test]
     fn a_pki_failure_is_an_internal_error_of_the_workload() {
+        rakitra_testkit::log::init();
         assert!(matches!(
             WorkloadError::from(PkiError::BadRequest),
             WorkloadError::Internal(_)
@@ -338,6 +339,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_ca_is_made_once_and_kept() {
+        rakitra_testkit::log::init();
         let w = world();
         assert!(w.database.ca(&w.keyring).await.unwrap().is_none());
 
@@ -355,6 +357,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_joins_once_with_its_token() {
+        rakitra_testkit::log::init();
         let w = world();
         let (server, token) = invited(&w, "edge-1").await;
         let request = WorkerRequest::generate(&server.name).unwrap();
@@ -394,6 +397,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_join_with_a_bad_box_key_token_or_request_is_refused() {
+        rakitra_testkit::log::init();
         let w = world();
         let (server, token) = invited(&w, "edge-1").await;
         let request = WorkerRequest::generate(&server.name).unwrap();
@@ -464,6 +468,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_without_a_ca_is_an_internal_error() {
+        rakitra_testkit::log::init();
         let w = world();
         let server = w
             .database
@@ -518,6 +523,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_certificate_far_from_its_end_is_not_renewed() {
+        rakitra_testkit::log::init();
         let w = world();
         let (name, serial, key) = joined(&w, "edge-1", 300 * DAY_MS).await;
         let csr = WorkerRequest::renewal(&key).unwrap();
@@ -529,6 +535,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_certificate_near_its_end_is_renewed_for_its_owner_only() {
+        rakitra_testkit::log::init();
         let w = world();
         let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
         let csr = WorkerRequest::renewal(&key).unwrap();
@@ -547,6 +554,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_renewal_without_a_ca_is_declined() {
+        rakitra_testkit::log::init();
         let w = world();
         let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
         let csr = WorkerRequest::renewal(&key).unwrap();
@@ -562,6 +570,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_main_server_is_not_removed_and_a_worker_is() {
+        rakitra_testkit::log::init();
         let w = world();
         let (server, _token) = invited(&w, "edge-1").await;
 

@@ -223,6 +223,7 @@ mod tests {
 
     #[test]
     fn plans_round_trip_the_wire() {
+        rakitra_testkit::log::init();
         let plans = [
             Planned::Site { dir: None },
             Planned::Site {
@@ -244,6 +245,7 @@ mod tests {
 
     #[test]
     fn a_wire_plan_that_does_not_parse_is_refused() {
+        rakitra_testkit::log::init();
         let bad_path = WirePlan::Site {
             dir: Some("../etc".to_owned()),
         };

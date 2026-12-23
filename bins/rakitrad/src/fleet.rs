@@ -327,6 +327,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_that_is_not_connected_is_away() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
 
         let asked = fleet
@@ -339,6 +340,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_reaches_the_session_and_its_answer_comes_back() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, mut incoming) = fleet.register(&name("edge-1"));
         let session = tokio::spawn(async move {
@@ -363,6 +365,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_proxy_call_reaches_the_session_and_its_answer_comes_back() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, mut incoming) = fleet.register(&name("edge-1"));
         let session = tokio::spawn(async move {
@@ -388,6 +391,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_proxy_that_is_not_there_or_busy_fails_the_call() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, mut incoming) = fleet.register(&name("edge-1"));
         let session = tokio::spawn(async move {
@@ -419,6 +423,7 @@ mod tests {
 
     #[tokio::test]
     async fn disk_work_reaches_the_session_and_its_outcome_comes_back() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, mut incoming) = fleet.register(&name("edge-1"));
         let session = tokio::spawn(async move {
@@ -444,6 +449,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_busy_worker_is_an_error_not_an_outcome() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, mut incoming) = fleet.register(&name("edge-1"));
         tokio::spawn(async move {
@@ -463,6 +469,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_of_the_wrong_kind_fails_the_call() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, mut incoming) = fleet.register(&name("edge-1"));
         tokio::spawn(async move {
@@ -479,6 +486,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_outcome_is_its_own_error() {
+        rakitra_testkit::log::init();
         let cases = [
             (Outcome::Unavailable, CallError::Unavailable),
             (Outcome::NotAllowed, CallError::NotAllowed),
@@ -499,6 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_that_ends_fails_the_call() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (registration, mut incoming) = fleet.register(&name("edge-1"));
         tokio::spawn(async move {
@@ -516,6 +525,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_worker_that_does_not_answer_times_out() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, _incoming) = fleet.register(&name("edge-1"));
 
@@ -528,6 +538,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_queue_is_busy_and_does_not_wait() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (_registration, _incoming) = fleet.register(&name("edge-1"));
         let mut waiting = Vec::new();
@@ -561,6 +572,7 @@ mod tests {
 
     #[tokio::test]
     async fn leaving_empties_the_place_but_not_a_newer_channels() {
+        rakitra_testkit::log::init();
         let fleet = Fleet::new();
         let (old, _old_incoming) = fleet.register(&name("edge-1"));
         let (new, _new_incoming) = fleet.register(&name("edge-1"));

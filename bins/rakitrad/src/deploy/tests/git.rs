@@ -68,6 +68,7 @@ impl Fixture {
 
 #[tokio::test]
 async fn a_git_deployment_is_fetched_built_and_goes_live() {
+    rakitra_testkit::log::init();
     let f = fixture().await;
     let deployment = f.node_git().await;
     // The source is read when it is fetched, not when it was queued.
@@ -98,6 +99,7 @@ async fn a_git_deployment_is_fetched_built_and_goes_live() {
 
 #[tokio::test]
 async fn a_failed_fetch_is_the_builds_fault_and_a_failed_request_the_helpers() {
+    rakitra_testkit::log::init();
     for (call, failure, fetches) in [
         ("fetch-failed", DeploymentFailure::BuildFailed, 1),
         ("fetch", DeploymentFailure::HelperFailed, 1),
@@ -121,6 +123,7 @@ async fn a_failed_fetch_is_the_builds_fault_and_a_failed_request_the_helpers() {
 
 #[tokio::test]
 async fn a_git_deployment_whose_source_went_fails_before_the_helper() {
+    rakitra_testkit::log::init();
     let f = fixture().await;
     let deployment = f.node_git().await;
     f.db().delete_git_source(&owner(), f.app.id).await.unwrap();
@@ -135,6 +138,7 @@ async fn a_git_deployment_whose_source_went_fails_before_the_helper() {
 
 #[tokio::test]
 async fn a_fetch_that_cannot_be_copied_leaves_no_source() {
+    rakitra_testkit::log::init();
     // A link out of the repository is not copied.
     let f = fixture().await;
     let deployment = f.node_git().await;
@@ -153,6 +157,7 @@ async fn a_fetch_that_cannot_be_copied_leaves_no_source() {
 
 #[tokio::test(start_paused = true)]
 async fn a_fetch_waits_while_the_helper_is_busy() {
+    rakitra_testkit::log::init();
     let f = fixture().await;
     let deployment = f.node_git().await;
     f.driver()
@@ -176,6 +181,7 @@ async fn a_fetch_waits_while_the_helper_is_busy() {
 
 #[tokio::test(start_paused = true)]
 async fn a_helper_busy_for_longer_than_any_build_fails_the_fetch() {
+    rakitra_testkit::log::init();
     let f = fixture().await;
     let deployment = f.node_git().await;
     f.driver()
@@ -200,6 +206,7 @@ async fn a_helper_busy_for_longer_than_any_build_fails_the_fetch() {
 
 #[tokio::test]
 async fn a_private_repository_is_fetched_with_its_token() {
+    rakitra_testkit::log::init();
     for (username, shown) in [(None, "x-access-token"), (Some("deploy-bot"), "deploy-bot")] {
         let f = fixture().await;
         let deployment = f.node_git().await;
@@ -222,6 +229,7 @@ async fn a_private_repository_is_fetched_with_its_token() {
 
 #[tokio::test]
 async fn a_token_no_key_here_opens_fails_the_build_before_the_helper() {
+    rakitra_testkit::log::init();
     let f = fixture().await;
     let deployment = f.node_git().await;
     // Sealed under a key this server does not hold.

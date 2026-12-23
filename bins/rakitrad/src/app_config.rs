@@ -560,6 +560,7 @@ mod tests {
 
     #[test]
     fn every_error_says_what_went_wrong() {
+        rakitra_testkit::log::init();
         let all = [
             (
                 ConfigError::DomainInvalid,
@@ -639,6 +640,7 @@ mod tests {
 
     #[test]
     fn database_errors_become_what_the_caller_can_act_on() {
+        rakitra_testkit::log::init();
         let mapped = [
             DbError::NotFound { what: "app" },
             DbError::Duplicate { what: "domain" },

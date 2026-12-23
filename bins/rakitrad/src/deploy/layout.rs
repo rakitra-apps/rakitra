@@ -440,6 +440,7 @@ mod tests {
 
     #[test]
     fn current_is_removed_when_it_is_there() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir_all(layout.app(&web()).join("releases")).unwrap();
@@ -459,6 +460,7 @@ mod tests {
 
     #[test]
     fn the_installed_places_are_fixed() {
+        rakitra_testkit::log::init();
         let layout = Layout::installed(Path::new("/var/lib/rakitra"));
         assert_eq!(layout.apps, Path::new("/srv/rakitra/apps"));
         assert_eq!(layout.units, Path::new("/etc/systemd/system"));
@@ -472,6 +474,7 @@ mod tests {
 
     #[test]
     fn current_points_at_the_release_and_moves_at_once() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         let (first, second) = (ReleaseId::generate(), ReleaseId::generate());
@@ -494,6 +497,7 @@ mod tests {
 
     #[test]
     fn replacing_a_directory_named_current_fails_and_cleans_up() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir_all(layout.app(&web()).join("current").join("x")).unwrap();
@@ -504,6 +508,7 @@ mod tests {
 
     #[test]
     fn release_and_app_directories_are_listed_and_removed() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         let release = ReleaseId::generate();
@@ -533,6 +538,7 @@ mod tests {
 
     #[test]
     fn a_source_is_a_directory_named_by_its_deployment() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         let (kept, other) = (DeploymentId::generate(), DeploymentId::generate());
@@ -564,6 +570,7 @@ mod tests {
 
     #[test]
     fn an_upload_is_extracted_aside_and_becomes_the_source_at_once() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         let (upload, other) = (DeploymentId::generate(), DeploymentId::generate());
@@ -619,6 +626,7 @@ mod tests {
 
     #[test]
     fn an_upload_is_never_extracted_through_a_link() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         let upload = DeploymentId::generate();
@@ -639,6 +647,7 @@ mod tests {
 
     #[test]
     fn a_source_that_cannot_be_read_is_an_error() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::write(dir.path().join("apps"), "").unwrap();
@@ -647,6 +656,7 @@ mod tests {
 
     #[test]
     fn a_build_is_copied_into_a_new_release_others_can_read() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir(&layout.apps).unwrap();
@@ -675,6 +685,7 @@ mod tests {
 
     #[test]
     fn a_build_that_cannot_be_copied_leaves_no_release() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir_all(layout.app(&web())).unwrap();
@@ -702,6 +713,7 @@ mod tests {
 
     #[test]
     fn a_fetched_repository_becomes_the_source_whole_or_not_at_all() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir_all(layout.app(&web())).unwrap();
@@ -746,6 +758,7 @@ mod tests {
 
     #[test]
     fn app_directories_are_never_made_through_a_link() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir_all(layout.build_cache.join("web/work")).unwrap();
@@ -772,6 +785,7 @@ mod tests {
 
     #[test]
     fn the_app_directory_is_left_to_the_helper() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir_all(layout.build_cache.join("web/work")).unwrap();
@@ -795,6 +809,7 @@ mod tests {
 
     #[test]
     fn a_directory_is_never_made_over_a_file_or_where_it_cannot_be() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let closed = dir.path().join("closed");
         fs::create_dir(&closed).unwrap();
@@ -817,6 +832,7 @@ mod tests {
 
     #[test]
     fn sources_and_releases_that_cannot_be_listed_are_errors() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::write(dir.path().join("apps"), "").unwrap();
@@ -826,6 +842,7 @@ mod tests {
 
     #[test]
     fn a_tree_that_cannot_be_removed_or_listed_is_an_error() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::write(dir.path().join("apps"), "").unwrap();
@@ -837,6 +854,7 @@ mod tests {
 
     #[test]
     fn names_that_are_not_text_are_skipped() {
+        rakitra_testkit::log::init();
         use std::os::unix::ffi::OsStrExt as _;
         let dir = tempfile::tempdir().unwrap();
         let odd = std::ffi::OsStr::from_bytes(b"web\xff");
@@ -848,6 +866,7 @@ mod tests {
 
     #[test]
     fn only_rakitra_units_are_read() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         assert_eq!(layout.units().unwrap(), []);
@@ -870,6 +889,7 @@ mod tests {
 
     #[test]
     fn an_env_file_is_staged_whole_and_root_only() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
 
@@ -888,6 +908,7 @@ mod tests {
 
     #[test]
     fn a_staged_env_file_replaces_a_link_without_following_it() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::create_dir_all(&layout.env_staging).unwrap();
@@ -904,6 +925,7 @@ mod tests {
 
     #[test]
     fn staging_an_env_file_that_cannot_be_written_leaves_nothing() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         fs::write(dir.path().join("blocked"), "").unwrap();
@@ -940,6 +962,7 @@ mod tests {
 
     #[test]
     fn clearing_env_staging_removes_every_file_and_link() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout(dir.path());
         // Nothing staged yet: nothing to do.

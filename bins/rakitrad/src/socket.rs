@@ -439,6 +439,7 @@ mod tests {
 
     /// A private temporary parent and a socket directory path inside it.
     fn fixture() -> (tempfile::TempDir, SocketDir) {
+        rakitra_testkit::log::init();
         let parent = tempfile::tempdir().unwrap();
         fs::set_permissions(parent.path(), Permissions::from_mode(0o700)).unwrap();
         let dir = SocketDir::new(&parent.path().join("rakitrad")).unwrap();

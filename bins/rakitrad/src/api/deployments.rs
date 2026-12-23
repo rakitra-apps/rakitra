@@ -389,6 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_uploads_an_archive_that_becomes_the_source() {
+        rakitra_testkit::log::init();
         let f = fixture_with(true).await;
         let app = web(&f.app.database).await;
         let signed = f.signed_in("bearer").await;
@@ -422,6 +423,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_that_is_no_archive_fails_its_deployment() {
+        rakitra_testkit::log::init();
         let f = fixture_with(true).await;
         let app = web(&f.app.database).await;
         let signed = f.signed_in("bearer").await;
@@ -446,6 +448,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_needs_a_session_an_app_and_an_engine() {
+        rakitra_testkit::log::init();
         let f = fixture_with(true).await;
         let app = web(&f.app.database).await.to_string();
         let signed = f.signed_in("bearer").await;
@@ -478,6 +481,7 @@ mod tests {
 
     #[test]
     fn each_upload_refusal_has_its_answer() {
+        rakitra_testkit::log::init();
         let cases = [
             (UploadError::Busy, ErrorCode::Unavailable),
             (UploadError::TooLarge, ErrorCode::PayloadTooLarge),
@@ -503,6 +507,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_rolls_back_and_reads_the_deployment() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let db = &f.app.database;
         let app = web(db).await;
@@ -559,6 +564,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_rollback_needs_a_release_the_app_kept_live() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let db = &f.app.database;
         let app = web(db).await;
@@ -595,6 +601,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_git_deployment_is_queued_for_an_app_with_a_git_source() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let db = &f.app.database;
         let app = web(db).await;
@@ -635,6 +642,7 @@ mod tests {
 
     #[tokio::test]
     async fn at_most_10_deployments_wait() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let db = &f.app.database;
         let app = web(db).await;
@@ -654,6 +662,7 @@ mod tests {
 
     #[tokio::test]
     async fn pages_and_missing_things_are_answered() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let db = &f.app.database;
         let app = web(db).await;
@@ -709,6 +718,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_deleted_app_goes_to_the_deploy_engine() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let app = web(&f.app.database).await;
         let signed = f.signed_in("bearer").await;
@@ -728,6 +738,7 @@ mod tests {
 
     #[test]
     fn a_page_takes_a_deployment_id_and_defaults_its_limit() {
+        rakitra_testkit::log::init();
         assert_eq!(
             page(Some("before=0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f")),
             Some(Page {
@@ -740,6 +751,7 @@ mod tests {
 
     #[tokio::test]
     async fn every_kind_state_and_failure_is_shown() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let db = &f.app.database;
         let app = web(db).await;
@@ -830,6 +842,7 @@ mod tests {
 
     #[tokio::test]
     async fn queued_building_and_switching_deployments_are_shown_as_such() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let db = &f.app.database;
         let app = web(db).await;

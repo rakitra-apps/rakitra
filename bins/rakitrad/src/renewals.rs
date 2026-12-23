@@ -44,11 +44,13 @@ mod tests {
 
     #[test]
     fn the_interval_is_ten_minutes() {
+        rakitra_testkit::log::init();
         assert_eq!(RENEW_INTERVAL_MS, 600_000);
     }
 
     #[test]
     fn a_domain_asks_once_per_interval() {
+        rakitra_testkit::log::init();
         let renewals = Renewals::default();
         let domain = DomainId::generate();
 
@@ -61,6 +63,7 @@ mod tests {
 
     #[test]
     fn domains_wait_on_their_own() {
+        rakitra_testkit::log::init();
         let renewals = Renewals::default();
 
         assert_eq!(renewals.claim(DomainId::generate(), AT), Ok(()));
@@ -69,6 +72,7 @@ mod tests {
 
     #[test]
     fn a_clock_that_went_back_never_holds_a_domain_longer_than_the_interval() {
+        rakitra_testkit::log::init();
         let renewals = Renewals::default();
         let domain = DomainId::generate();
         renewals.claim(domain, AT).unwrap();
@@ -78,6 +82,7 @@ mod tests {
 
     #[test]
     fn old_entries_are_forgotten() {
+        rakitra_testkit::log::init();
         let renewals = Renewals::default();
         renewals.claim(DomainId::generate(), AT).unwrap();
         renewals

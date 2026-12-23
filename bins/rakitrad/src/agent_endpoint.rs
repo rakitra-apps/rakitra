@@ -428,6 +428,7 @@ mod tests {
     }
 
     async fn fixture() -> Fixture {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let database = Database::open(&dir.path().join("data")).unwrap();
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();

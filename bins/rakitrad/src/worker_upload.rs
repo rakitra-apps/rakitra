@@ -323,6 +323,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_archive_in_pieces_becomes_the_source() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         let uploads = Uploads::default();
@@ -349,6 +350,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_piece_for_an_upload_never_begun_is_refused() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         let uploads = Uploads::default();
@@ -362,6 +364,7 @@ mod tests {
 
     #[tokio::test]
     async fn text_that_is_not_hex_drops_the_upload() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         let uploads = Uploads::default();
@@ -381,6 +384,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_archive_that_is_not_one_fails_as_the_archive_and_leaves_nothing() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         let uploads = Uploads::default();
@@ -404,6 +408,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_abort_removes_what_was_unpacked_and_is_done_twice() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         let uploads = Uploads::default();
@@ -425,6 +430,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_more_than_the_allowed_uploads_are_open_and_none_twice() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         let uploads = Uploads::default();
@@ -445,6 +451,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_upload_that_went_quiet_is_dropped_when_the_next_begins() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         let uploads = Uploads::default();

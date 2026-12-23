@@ -358,6 +358,7 @@ mod tests {
     }
 
     async fn fixture() -> Fixture {
+        rakitra_testkit::log::init();
         set_now(START);
         let dir = tempfile::tempdir().unwrap();
         let database = Database::open(&dir.path().join("data")).unwrap();

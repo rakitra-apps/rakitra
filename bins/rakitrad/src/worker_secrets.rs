@@ -211,6 +211,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_gets_the_secrets_of_its_own_apps_and_opens_them() {
+        rakitra_testkit::log::init();
         let w = world().await;
         let key = WorkerSecretKey::generate().unwrap();
         join(&w, &w.worker, &key).await;
@@ -247,6 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_workers_key_does_not_open_them() {
+        rakitra_testkit::log::init();
         let w = world().await;
         let (mine, theirs) = (
             WorkerSecretKey::generate().unwrap(),
@@ -267,6 +269,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_without_a_key_gets_nothing() {
+        rakitra_testkit::log::init();
         let w = world().await;
         app(&w, &w.worker, "web", &[("A", "v")]).await;
 
@@ -277,6 +280,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_without_apps_gets_an_empty_set() {
+        rakitra_testkit::log::init();
         let w = world().await;
         join(&w, &w.worker, &WorkerSecretKey::generate().unwrap()).await;
 
@@ -289,6 +293,7 @@ mod tests {
 
     #[tokio::test]
     async fn removing_the_worker_removes_its_key() {
+        rakitra_testkit::log::init();
         let w = world().await;
         join(&w, &w.worker, &WorkerSecretKey::generate().unwrap()).await;
 
@@ -302,6 +307,7 @@ mod tests {
 
     #[test]
     fn every_failure_says_what_went_wrong_and_what_caused_it() {
+        rakitra_testkit::log::init();
         let causes = [
             (SealError::NoKey, "no key", false),
             (

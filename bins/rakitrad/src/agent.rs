@@ -589,6 +589,7 @@ mod tests {
 
     #[test]
     fn the_credentials_are_read() {
+        rakitra_testkit::log::init();
         let dir = state();
 
         let credentials = Credentials::load(dir.path(), me()).unwrap();
@@ -601,6 +602,7 @@ mod tests {
 
     #[test]
     fn a_key_open_to_others_is_refused() {
+        rakitra_testkit::log::init();
         let dir = state();
         write(dir.path(), "worker.key", "key", 0o640);
 
@@ -611,6 +613,7 @@ mod tests {
 
     #[test]
     fn a_key_of_another_user_is_refused() {
+        rakitra_testkit::log::init();
         let dir = state();
 
         assert!(Credentials::load(dir.path(), me() + 1).is_err());
@@ -618,6 +621,7 @@ mod tests {
 
     #[test]
     fn a_missing_file_is_named() {
+        rakitra_testkit::log::init();
         let dir = state();
         fs::remove_file(dir.path().join("ca.pem")).unwrap();
 
@@ -628,6 +632,7 @@ mod tests {
 
     #[test]
     fn a_link_is_not_a_credential() {
+        rakitra_testkit::log::init();
         let dir = state();
         fs::remove_file(dir.path().join("ca.pem")).unwrap();
         std::os::unix::fs::symlink(dir.path().join("worker.pem"), dir.path().join("ca.pem"))
@@ -638,6 +643,7 @@ mod tests {
 
     #[test]
     fn an_oversized_file_is_refused() {
+        rakitra_testkit::log::init();
         let dir = state();
         write(
             dir.path(),
@@ -651,6 +657,7 @@ mod tests {
 
     #[test]
     fn addresses_need_a_host_and_a_port() {
+        rakitra_testkit::log::init();
         assert_eq!(address("a.b:443\n").unwrap(), "a.b:443");
         assert_eq!(address("10.0.0.1:8443").unwrap(), "10.0.0.1:8443");
         for bad in [
@@ -699,6 +706,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_agent_connects_answers_pings_and_stops_on_request() {
+        rakitra_testkit::log::init();
         let (dir, listener, acceptor) = world();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let state = dir.path().to_owned();
@@ -729,6 +737,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_agent_dials_again_after_the_channel_drops() {
+        rakitra_testkit::log::init();
         let (dir, listener, acceptor) = world();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let state = dir.path().to_owned();
@@ -800,6 +809,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_is_passed_to_the_helper_and_answered() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
         tokio::spawn(answer(worker, Arc::clone(&helper), nowhere(), None));
@@ -820,6 +830,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_firewall_never_travels_the_channel() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
         tokio::spawn(answer(worker, Arc::clone(&helper), nowhere(), None));
@@ -838,6 +849,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_helper_that_cannot_be_reached_is_unavailable() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, true), nowhere(), None));
 
@@ -854,6 +866,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn too_many_calls_at_once_are_busy_and_pings_still_get_answered() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(64 * 1024);
         tokio::spawn(answer(
             worker,
@@ -879,6 +892,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_only_the_worker_sends_ends_the_channel() {
+        rakitra_testkit::log::init();
         for message in [
             Message::Reply {
                 id: 1,
@@ -900,6 +914,7 @@ mod tests {
 
     #[tokio::test]
     async fn disk_work_is_done_on_the_workers_own_layout() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("apps/shop")).unwrap();
         let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
@@ -929,6 +944,7 @@ mod tests {
 
     #[tokio::test]
     async fn disk_work_that_cannot_be_done_says_so_without_ending_the_channel() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 
@@ -958,6 +974,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_proxy_call_without_a_proxy_is_unavailable() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 
@@ -982,6 +999,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_unavailable() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let link = ProxyLink {
             socket: PathBuf::from("/nonexistent/proxy.sock"),
@@ -1015,6 +1033,7 @@ mod tests {
 
     #[test]
     fn a_box_key_is_read_only_when_it_is_private() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let owner = std::fs::metadata(dir.path()).unwrap().uid();
         assert!(load_box_key(dir.path(), owner).unwrap().is_none());
@@ -1055,6 +1074,7 @@ mod tests {
 
     #[test]
     fn a_certificate_is_renewed_only_inside_the_window() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, _ca, _request) = enrolled(issued_at);
         let end = issued_at + rakitra_pki::WORKER_VALIDITY_SECS;
@@ -1067,6 +1087,7 @@ mod tests {
 
     #[test]
     fn a_certificate_that_cannot_be_read_is_not_renewed() {
+        rakitra_testkit::log::init();
         let (dir, _ca, _request) = enrolled(crate::now_unix_ms() / 1000);
         write(dir.path(), "worker.pem", "not a certificate", 0o644);
         let credentials = Credentials::load(dir.path(), me()).unwrap();
@@ -1076,6 +1097,7 @@ mod tests {
 
     #[test]
     fn a_renewed_certificate_replaces_the_old_one_whole() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, ca, request) = enrolled(issued_at);
         let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
@@ -1096,6 +1118,7 @@ mod tests {
 
     #[test]
     fn a_bad_certificate_leaves_the_old_one_alone() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, _ca, _request) = enrolled(issued_at);
         let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
@@ -1115,6 +1138,7 @@ mod tests {
 
     #[test]
     fn a_leftover_scratch_file_does_not_block_a_renewal() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, ca, request) = enrolled(issued_at);
         write(dir.path(), "worker.pem.new", "left by a crash", 0o644);
@@ -1130,6 +1154,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_agent_asks_once_and_keeps_the_certificate_main_sends() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, ca, _request) = enrolled(issued_at);
         let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
@@ -1167,6 +1192,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_declined_renewal_changes_nothing_and_an_unasked_one_ends_the_channel() {
+        rakitra_testkit::log::init();
         let issued_at = crate::now_unix_ms() / 1000;
         let (dir, _ca, _request) = enrolled(issued_at);
         let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
@@ -1213,6 +1239,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_that_did_not_ask_refuses_an_answer() {
+        rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 

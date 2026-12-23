@@ -144,6 +144,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_joins_once_with_its_token_and_gets_a_certificate() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -179,6 +180,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_certificate_names_the_worker_not_the_request() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -196,6 +198,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_or_malformed_token_is_refused_alike() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -214,6 +217,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bad_request_leaves_the_token_unspent() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -228,6 +232,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bad_box_key_is_refused_and_leaves_the_token_unspent() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -254,6 +259,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_join_without_a_box_key_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let body = json!({"token": "t", "csr_pem": "c"});
 
@@ -264,6 +270,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_join_body_with_more_than_it_takes_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let body = json!({"token": "t", "csr_pem": "c", "box_public_key": BOX_KEY, "name": "x"});
 
@@ -274,6 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn removing_a_worker_cancels_its_token() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -292,6 +300,7 @@ mod tests {
 
     #[tokio::test]
     async fn removing_a_joined_worker_revokes_its_certificate() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -312,6 +321,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_main_server_cannot_be_removed() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         // The fixture starts without a server, as before the first start.
         assert!(
@@ -336,6 +346,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_taken_or_bad_name_is_refused_and_nothing_is_added() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -351,6 +362,7 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_worker_without_a_session_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
 
         let anonymous = add(&f, &[], "edge-1").await;
@@ -365,6 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_token_is_shown_in_the_answer_and_listed_only_as_an_end_time() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];

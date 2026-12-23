@@ -390,6 +390,7 @@ mod tests {
 
     #[test]
     fn sealed_vars_are_opened_and_staged_as_an_env_file() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let key = WorkerSecretKey::generate().unwrap();
         let vars = vec![
@@ -407,6 +408,7 @@ mod tests {
 
     #[test]
     fn a_worker_without_a_key_refuses_secrets() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let key = WorkerSecretKey::generate().unwrap();
         let vars = vec![sealed(&key, "edge-1", "shop", "A", "one")];
@@ -420,6 +422,7 @@ mod tests {
 
     #[test]
     fn a_secret_for_another_worker_app_or_name_stages_nothing() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let key = WorkerSecretKey::generate().unwrap();
         let other = WorkerSecretKey::generate().unwrap();
@@ -445,6 +448,7 @@ mod tests {
 
     #[test]
     fn a_failure_never_repeats_a_secret() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let key = WorkerSecretKey::generate().unwrap();
         let mut var = sealed(&key, "edge-1", "shop", "A", "hunter2-secret");
@@ -460,6 +464,7 @@ mod tests {
 
     #[test]
     fn names_that_do_not_parse_are_refused() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let disks = Disks::new(layout_in(dir.path()), None);
         for app in ["", "../etc", "a/b", "A B", "x\0y"] {
@@ -480,6 +485,7 @@ mod tests {
 
     #[test]
     fn stray_entries_are_skipped_and_removing_current_is_idempotent() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let layout = layout_in(dir.path());
         std::fs::create_dir_all(
@@ -512,6 +518,7 @@ mod tests {
 
     #[test]
     fn copies_never_exceed_the_workers_ceiling() {
+        rakitra_testkit::log::init();
         let huge = CopyBounds {
             max_bytes: u64::MAX,
             max_entries: u64::MAX,
@@ -529,6 +536,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_status_of_an_invalid_app_or_port_is_refused() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
 
@@ -545,6 +553,7 @@ mod tests {
 
     #[tokio::test]
     async fn planning_a_missing_source_fails_with_a_reason() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
 
@@ -560,6 +569,7 @@ mod tests {
 
     #[tokio::test]
     async fn planning_and_probing_refuse_names_that_do_not_parse() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
 
@@ -582,6 +592,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_probe_passes_on_a_listening_port_and_fails_on_a_closed_one() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -614,6 +625,7 @@ mod tests {
 
     #[tokio::test]
     async fn requests_that_name_nothing_valid_fail_on_the_async_side() {
+        rakitra_testkit::log::init();
         let (disks, _dir) = disks();
         let disks = Arc::new(disks);
         let bad = "../x".to_owned();
@@ -660,6 +672,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_plan_of_a_source_that_is_not_there_fails() {
+        rakitra_testkit::log::init();
         let (disks, _dir) = disks();
         let disks = Arc::new(disks);
         let outcome = asked(
@@ -675,6 +688,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_probe_of_a_listening_port_is_done_with_or_without_a_path() {
+        rakitra_testkit::log::init();
         let (disks, _dir) = disks();
         let disks = Arc::new(disks);
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -689,6 +703,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_status_of_an_instance_is_read_or_reported_as_failed() {
+        rakitra_testkit::log::init();
         let (disks, _dir) = disks();
         let disks = Arc::new(disks);
         let outcome = asked(
@@ -712,6 +727,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_upload_is_opened_fed_and_dropped_through_the_async_side() {
+        rakitra_testkit::log::init();
         let (disks, dir) = disks();
         std::fs::create_dir_all(dir.path().join("apps/shop")).unwrap();
         let disks = Arc::new(disks);
@@ -754,6 +770,7 @@ mod tests {
 
     #[test]
     fn requests_of_the_async_side_are_refused_on_the_blocking_side() {
+        rakitra_testkit::log::init();
         let (disks, _dir) = disks();
         for request in [
             DiskRequest::Plan {
@@ -779,6 +796,7 @@ mod tests {
 
     #[test]
     fn every_disk_request_is_carried_out_on_the_layout() {
+        rakitra_testkit::log::init();
         let (disks, _dir) = disks();
         let app = "shop".to_owned();
         let release = ReleaseId::generate().to_string();
@@ -853,6 +871,7 @@ mod tests {
 
     #[test]
     fn a_secret_list_that_is_too_long_or_badly_named_stages_nothing() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let key = WorkerSecretKey::generate().unwrap();
         let one = sealed(&key, "edge-1", "shop", "A", "x");

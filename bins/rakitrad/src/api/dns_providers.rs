@@ -140,6 +140,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_provider_is_added_listed_without_its_secret_and_removed() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -163,6 +164,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_setup_that_does_not_fit_is_refused_without_storing_it() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -186,6 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn names_must_be_valid_and_unique() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -205,6 +208,7 @@ mod tests {
 
     #[tokio::test]
     async fn removing_what_is_not_there_is_not_found() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -216,6 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_with_an_unknown_field_is_refused() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];
@@ -230,6 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_provider_changes_the_audit_log_without_the_secret() {
+        rakitra_testkit::log::init();
         let f = fixture().await;
         let signed = f.signed_in("bearer").await;
         let auth = [bearer(&signed)];

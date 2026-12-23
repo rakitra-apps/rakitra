@@ -236,6 +236,7 @@ mod tests {
 
     #[test]
     fn every_error_says_what_went_wrong() {
+        rakitra_testkit::log::init();
         let said: Vec<String> = [
             UserError::UsernameInvalid,
             UserError::UsernameTaken,
@@ -269,6 +270,7 @@ mod tests {
 
     #[test]
     fn database_errors_become_what_the_caller_can_act_on() {
+        rakitra_testkit::log::init();
         let cases = [
             (DbError::NotFound { what: "user" }, "there is no such user"),
             (

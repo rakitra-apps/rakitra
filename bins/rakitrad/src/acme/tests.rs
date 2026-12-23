@@ -76,6 +76,7 @@ async fn setup(mode: Mode) -> Setup {
 }
 
 async fn setup_with(mode: Mode, broken: bool) -> Setup {
+    rakitra_testkit::log::init();
     let (sender, watching) = watch::channel(ChallengeList::default());
     let ca = FakeCa::new(mode, watching.clone(), certificate_for("example.com"));
     let account = new_account(&ca).await;

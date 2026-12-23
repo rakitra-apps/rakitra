@@ -537,6 +537,7 @@ pub(crate) mod tests {
     }
 
     async fn fixture() -> Fixture {
+        rakitra_testkit::log::init();
         let turn = TURN.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data")).unwrap();

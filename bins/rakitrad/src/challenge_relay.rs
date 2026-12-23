@@ -263,6 +263,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_returns_once_the_proxy_stored_the_list() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, _keeper) = ChallengeRelay::new(proxy.link());
         relay.put(one()).await.unwrap();
@@ -271,6 +272,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_fails_when_the_proxy_refuses() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Refused);
         let (relay, _keeper) = ChallengeRelay::new(proxy.link());
         let error = relay.put(one()).await.unwrap_err();
@@ -279,6 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_fails_on_an_answer_that_is_not_stored() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Failed);
         let (relay, _keeper) = ChallengeRelay::new(proxy.link());
         let error = relay.put(one()).await.unwrap_err();
@@ -287,6 +290,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_fails_when_no_proxy_listens() {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let link = ProxyLink {
             socket: dir.path().join("none.sock"),
@@ -299,6 +303,7 @@ mod tests {
 
     #[test]
     fn only_stored_is_a_good_answer() {
+        rakitra_testkit::log::init();
         assert_eq!(problem(&Ok(ProxyResponse::Stored)), None);
         let refused = problem(&Ok(ProxyResponse::Refused)).unwrap();
         assert!(refused.contains("refused"), "{refused}");
@@ -311,6 +316,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_empty_list_after_clear() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -327,6 +333,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn clear_of_an_empty_list_and_a_put_are_not_sent_by_the_keeper() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -341,6 +348,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_active_list_again_and_an_empty_one_never() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -357,6 +365,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keeper_survives_a_proxy_that_refuses() {
+        rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Refused);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);
@@ -371,6 +380,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_keeper_ends_with_the_relay() {
+        rakitra_testkit::log::init();
         let proxy = FakeProxy::start(ProxyResponse::Stored);
         let (relay, keeper) = ChallengeRelay::new(proxy.link());
         let keeper = tokio::spawn(keeper);

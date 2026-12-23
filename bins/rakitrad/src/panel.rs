@@ -240,11 +240,13 @@ mod tests {
 
     #[test]
     fn a_switch_waits_five_minutes_for_its_confirmation() {
+        rakitra_testkit::log::init();
         assert_eq!(CONFIRM_WITHIN_MS, 300_000);
     }
 
     #[test]
     fn a_database_error_becomes_what_the_caller_can_act_on() {
+        rakitra_testkit::log::init();
         assert!(matches!(
             PanelError::from(DbError::SudoEnded),
             PanelError::SudoEnded

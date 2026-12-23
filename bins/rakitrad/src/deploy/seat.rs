@@ -680,6 +680,7 @@ mod tests {
     use rakitra_db::Database;
 
     fn engine() -> (Deployer, tempfile::TempDir) {
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let database = Database::open(&dir.path().join("data")).unwrap();
         (fake_engine(database, dir.path()), dir)
