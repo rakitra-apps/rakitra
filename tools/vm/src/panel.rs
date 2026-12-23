@@ -329,6 +329,7 @@ fn close(vm: &mut Vm<'_>, report: &mut Vec<String>) -> Result<(), PanelError> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::exec::Cmd;

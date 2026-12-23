@@ -90,6 +90,7 @@ mod repository;
 mod repository_tests;
 mod retention;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod schema_tests;
 mod sealed;
 mod sessions;

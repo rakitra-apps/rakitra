@@ -31,6 +31,7 @@ pub mod smoke;
 pub mod tools;
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod fake;
 
 use std::error::Error as _;

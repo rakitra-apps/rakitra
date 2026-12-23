@@ -36,11 +36,14 @@ use zeroize::Zeroizing;
 
 pub(crate) mod dns;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod dns_tests;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod fake;
 pub(crate) mod orderer;
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests;
 
 /// How long one validation may take before it counts as rejected.

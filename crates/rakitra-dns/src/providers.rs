@@ -132,6 +132,7 @@ pub(crate) fn split_handle(handle: &str) -> Result<(&str, &str), DnsError> {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
 

@@ -674,6 +674,7 @@ fn bounds_of(limits: &rakitra_build::CopyLimits) -> CopyBounds {
 }
 
 #[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
     use crate::deploy::tests::fake_engine;
