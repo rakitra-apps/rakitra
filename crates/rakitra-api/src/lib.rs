@@ -63,7 +63,10 @@ pub use logs::{
     APP_LOG_STREAM_PATH, APP_LOGS_PATH, DEFAULT_LOG_LINES, EVENT_STREAM, LogEntryInfo, Logs,
     MAX_LOG_LINES, MAX_LOG_STREAM_SECS, MAX_LOG_STREAMS,
 };
-pub use panel::{PANEL_DOMAIN_PATH, PanelDomain, PanelDomainRequest};
+pub use panel::{
+    PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PanelDomain,
+    PanelDomainRequest, PanelMode, PanelModeRequest, PanelPending, PanelStatus,
+};
 pub use workloads::{
     APP_PATH, APPS_PATH, AppInfo, AppListing, AppListings, Apps, ENVIRONMENT_APPS_PATH,
     ENVIRONMENT_PATH, EnvironmentInfo, Environments, NewAppRequest, NewEnvironmentRequest,
@@ -153,7 +156,10 @@ pub const PATHS: &[&str] = &[
     HEALTH_PATH,
     GITHUB_HOOK_PATH,
     GITLAB_HOOK_PATH,
+    PANEL_PATH,
+    PANEL_CONFIRM_PATH,
     PANEL_DOMAIN_PATH,
+    PANEL_MODE_PATH,
     PROJECTS_PATH,
     PROJECT_PATH,
     PROJECT_ENVIRONMENTS_PATH,
@@ -492,6 +498,10 @@ pub enum ErrorCode {
     /// A sensitive operation, allowed only within 10 minutes of signing in
     /// or re-authenticating: re-authenticate first (403).
     ReauthRequired,
+    /// This is done through the other path: going private, and confirming
+    /// a switch to private, from the server's own socket; confirming a
+    /// switch to public, through the panel domain (403).
+    PanelWrongPath,
     /// No such path (404).
     NotFound,
     /// The app keeps no release with that id (404).
@@ -536,6 +546,9 @@ pub enum ErrorCode {
     /// The panel is public: its domain changes only while it is private
     /// (409).
     PanelIsPublic,
+    /// The panel cannot go public yet: it needs a domain with a valid
+    /// certificate, and an owner with a second factor (409).
+    PanelNotReady,
     /// The body is larger than the endpoint takes, or the endpoint takes
     /// none (413).
     PayloadTooLarge,
@@ -587,7 +600,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 49] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -596,6 +609,7 @@ impl ErrorCode {
         Self::CsrfFailed,
         Self::Forbidden,
         Self::ReauthRequired,
+        Self::PanelWrongPath,
         Self::NotFound,
         Self::ReleaseNotFound,
         Self::MethodNotAllowed,
@@ -615,6 +629,7 @@ impl ErrorCode {
         Self::NoGitSource,
         Self::GitSourceChanged,
         Self::PanelIsPublic,
+        Self::PanelNotReady,
         Self::PayloadTooLarge,
         Self::UnsupportedMediaType,
         Self::PasswordTooShort,
@@ -643,7 +658,7 @@ impl ErrorCode {
         match self {
             Self::BadRequest | Self::ArchiveInvalid => 400,
             Self::Unauthorized | Self::SignInFailed | Self::SecondFactorRequired => 401,
-            Self::CsrfFailed | Self::Forbidden | Self::ReauthRequired => 403,
+            Self::CsrfFailed | Self::Forbidden | Self::ReauthRequired | Self::PanelWrongPath => 403,
             Self::NotFound | Self::ReleaseNotFound => 404,
             Self::MethodNotAllowed => 405,
             Self::Conflict
@@ -661,7 +676,8 @@ impl ErrorCode {
             | Self::DeployQueueFull
             | Self::NoGitSource
             | Self::GitSourceChanged
-            | Self::PanelIsPublic => 409,
+            | Self::PanelIsPublic
+            | Self::PanelNotReady => 409,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::PasswordTooShort
@@ -715,6 +731,8 @@ impl ErrorCode {
             Self::NoGitSource => "no_git_source",
             Self::GitSourceChanged => "git_source_changed",
             Self::PanelIsPublic => "panel_is_public",
+            Self::PanelNotReady => "panel_not_ready",
+            Self::PanelWrongPath => "panel_wrong_path",
             Self::PayloadTooLarge => "payload_too_large",
             Self::UnsupportedMediaType => "unsupported_media_type",
             Self::PasswordTooShort => "password_too_short",
@@ -763,6 +781,12 @@ impl ErrorCode {
             Self::DomainLimitReached => "a server holds at most 2000 domains; remove one first",
             Self::PanelIsPublic => {
                 "the panel is public; make it private before changing its domain"
+            }
+            Self::PanelNotReady => {
+                "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
+            }
+            Self::PanelWrongPath => {
+                "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
             }
             Self::DomainRedirectTarget => "another domain redirects to it; delete that one first",
             Self::CertificateNotDue => {
@@ -877,6 +901,10 @@ impl ErrorCode {
     AuditEvents,
     PanelDomain,
     PanelDomainRequest,
+    PanelMode,
+    PanelModeRequest,
+    PanelPending,
+    PanelStatus,
     LogEntryInfo,
     Logs,
     DeploymentKind,
@@ -1584,7 +1612,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[..20],
+            error_table()[..21],
             [
                 (
                     400,
@@ -1613,6 +1641,11 @@ mod tests {
                     403,
                     "reauth_required",
                     "re-authenticate first; this needs a recent sign-in"
+                ),
+                (
+                    403,
+                    "panel_wrong_path",
+                    "use the other path: the server's own socket to go private or to confirm that, the panel domain to confirm going public"
                 ),
                 (404, "not_found", "there is no such path, or nothing at it"),
                 (
@@ -1665,7 +1698,7 @@ mod tests {
     #[test]
     fn errors_up_to_409_map_to_fixed_statuses_and_messages_continued() {
         assert_eq!(
-            error_table()[20..27],
+            error_table()[21..29],
             [
                 (
                     409,
@@ -1702,6 +1735,11 @@ mod tests {
                     "panel_is_public",
                     "the panel is public; make it private before changing its domain"
                 ),
+                (
+                    409,
+                    "panel_not_ready",
+                    "the panel needs a domain with a valid certificate and an owner with a second factor before it goes public"
+                ),
             ]
         );
     }
@@ -1709,7 +1747,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[27..],
+            error_table()[29..],
             [
                 (
                     413,
@@ -1913,7 +1951,10 @@ mod tests {
                 (HEALTH_PATH.to_owned(), set(&["get"])),
                 (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
                 (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
+                (PANEL_PATH.to_owned(), set(&["get"])),
+                (PANEL_CONFIRM_PATH.to_owned(), set(&["post"])),
                 (PANEL_DOMAIN_PATH.to_owned(), set(&["get", "put"])),
+                (PANEL_MODE_PATH.to_owned(), set(&["put"])),
                 (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
                 (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
                 (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
@@ -2003,6 +2044,7 @@ mod tests {
             (USER_PASSWORD_PATH, "put"),
             (USER_SECOND_FACTOR_PATH, "delete"),
             (USER_SESSIONS_PATH, "delete"),
+            (PANEL_MODE_PATH, "put"),
         ];
         let (mut signed, mut by_root) = (0, 0);
 
@@ -2020,7 +2062,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (50, 5));
+        assert_eq!((signed, by_root), (52, 6));
     }
 
     #[test]

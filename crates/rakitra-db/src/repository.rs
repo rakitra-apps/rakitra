@@ -697,6 +697,12 @@ impl Database {
         self.write(move |conn| {
             let now = domain.created_at_unix_ms;
             change(conn, &actor, "panel.domain", now, |tx| {
+                if crate::panel_mode::is_public(tx)? {
+                    return Err(DbError::InUse {
+                        what: "panel domain",
+                        by: "a public panel",
+                    });
+                }
                 let current = one(tx, sql::PANEL_DOMAIN, [], workload::domain)?;
                 if let Some(current) = current {
                     if current.host == domain.host {

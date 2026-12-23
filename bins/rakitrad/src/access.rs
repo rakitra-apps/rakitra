@@ -308,6 +308,12 @@ impl Caller {
         Ok(())
     }
 
+    /// Whether the request came over `panel.sock`.
+    #[must_use]
+    pub const fn on_panel_socket(&self) -> bool {
+        self.on_panel
+    }
+
     /// The caller's own session and the actor to audit under, to read,
     /// re-authenticate or end it. Any signed-in user may, whatever their
     /// role: signing out must always work.

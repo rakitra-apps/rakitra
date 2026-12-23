@@ -62,6 +62,7 @@ pub(crate) use logs::read_request as read_log_request;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod matrix;
 mod panel;
+mod panel_mode;
 mod session;
 mod users;
 mod workloads;
@@ -84,10 +85,11 @@ use rakitra_api::{
     APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH,
     APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH,
     ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH,
-    Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_DOMAIN_PATH, PASSWORD_PATH,
-    PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH,
-    SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
-    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH,
+    PANEL_MODE_PATH, PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
+    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
+    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
+    VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -342,6 +344,9 @@ fn routes() -> Router<App> {
         .route(APP_LOG_STREAM_PATH, get(logs::stream))
         .route(GITHUB_HOOK_PATH, post(hooks::github))
         .route(GITLAB_HOOK_PATH, post(hooks::gitlab))
+        .route(PANEL_PATH, get(panel_mode::show))
+        .route(PANEL_MODE_PATH, put(panel_mode::set))
+        .route(PANEL_CONFIRM_PATH, post(panel_mode::confirm))
         .route(
             PANEL_DOMAIN_PATH,
             get(app_config::panel_domain).put(app_config::set_panel_domain),
@@ -717,7 +722,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 60);
+        assert_eq!(seen, 63);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }
