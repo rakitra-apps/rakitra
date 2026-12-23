@@ -69,6 +69,6 @@ Catatan: proxy mengalihkan HTTP ke HTTPS dengan 308. Bila di depan proxy ada fro
 - **Di mode private, webhook dari GitHub, GitLab, atau Gitea tidak sampai**, karena seluruh domain panel tidak menjawab. Server yang butuh auto-deploy lewat webhook memakai mode public. Membuka hanya `/v1/hooks/` di mode private butuh keputusan tersendiri.
 - Domain panel tercatat di log Certificate Transparency begitu sertifikatnya terbit, jadi namanya tidak rahasia walaupun mode private.
 - Installer (M6) membuat direktori `/run/rakitra/panel/`.
-- Web UI (M7) memakai jalur yang sama dengan API.
+- Web UI (Fase 2) memakai jalur yang sama dengan API.
 - Test: matriks otorisasi mendapat baris `panel.sock` (tanpa sesi, root, akun tanpa TOTP, mode private, `X-Real-IP` hilang atau palsu); target fuzz route table dan IPC diperbarui; `just budget` memeriksa binary CLI; skenario `just system` untuk kedua mode, konfirmasi, dan pengembalian otomatis.
 - Dokumen yang diperbarui: [04-security](../04-security.md), [05-remote-access](../05-remote-access.md), [06-interfaces](../06-interfaces.md), roadmap.

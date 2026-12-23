@@ -26,7 +26,7 @@ Batasan:
 - `unsafe` dilarang di crate milik sendiri.
 - RAM `rakitrad` ≤ 25 MB, dan binary-nya ≤ 4 MB (sekarang 3,5 MB).
 - `rakitrad` berjalan sebagai user biasa. Hanya `rakitra-helper` yang root.
-- Distro tier 1 memakai systemd (Debian, Ubuntu) dan OpenRC (Alpine, M9).
+- Distro tier 1 memakai systemd (Debian, Ubuntu) dan OpenRC (Alpine, M8).
 - Tanpa versi crate ganda (`deny.toml`).
 
 ## Pilihan yang dipertimbangkan
@@ -42,7 +42,7 @@ Batasan:
 
 ## Keputusan
 
-XChaCha20-Poly1305. Untuk master key: pilihan 3 di systemd, dengan antarmuka yang netral sehingga OpenRC bisa memakai cara lain di M9.
+XChaCha20-Poly1305. Untuk master key: pilihan 3 di systemd, dengan antarmuka yang netral sehingga OpenRC bisa memakai cara lain di M8.
 
 ### Crate `rakitra-crypto`
 
@@ -83,7 +83,7 @@ versi (1 byte, 0x01) ‖ key id (4 byte, big-endian) ‖ nonce (24 byte) ‖ cip
   - tidak bisa dibaca user lain.
 
   Default `--key-dir` adalah `$CREDENTIALS_DIRECTORY` kalau di-set oleh systemd.
-- Installer (M6) membuat `master-1` dengan `systemd-creds encrypt` dan menulis `LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred` di unit `rakitrad`. Hasilnya, key at-rest terenkripsi ke TPM2 kalau ada, dan ke host key milik root kalau tidak. Cara memuat key di OpenRC diputuskan di M9. Kandidatnya: helper atau `rakitra-run` memberikan isinya lewat file descriptor saat start.
+- Installer (M6) membuat `master-1` dengan `systemd-creds encrypt` dan menulis `LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred` di unit `rakitrad`. Hasilnya, key at-rest terenkripsi ke TPM2 kalau ada, dan ke host key milik root kalau tidak. Cara memuat key di OpenRC diputuskan di M8. Kandidatnya: helper atau `rakitra-run` memberikan isinya lewat file descriptor saat start.
 - `rakitrad` **menolak start** dalam dua keadaan: tidak ada key sama sekali, atau `env_vars` memakai key id yang tidak dimuat. Pesannya menyebut id yang hilang. Secret yang tidak bisa dibuka lebih baik ketahuan saat start daripada saat deploy.
 - `rakitrad` tidak pernah menulis key ke disk, log, atau API.
 

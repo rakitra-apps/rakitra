@@ -35,7 +35,7 @@ rakitra tui                                     # dashboard interaktif
 - Prompt interaktif kalau argumen kurang, kecuali `--no-input` atau stdin bukan TTY.
 - `--json` mencetak body jawaban API apa adanya, satu dokumen JSON per perintah di stdout, termasuk field yang belum dikenal versi CLI itu. Error dengan `--json` dicetak ke stderr dengan bentuk `ErrorBody` API (`{"error":{"code":…,"message":…}}`). Error dari CLI sendiri memakai kode `invalid_argument`, `transport_failed`, `config_invalid`, `config_busy`, `interrupted`, atau `cancelled`, dan kode API yang belum dikenal versi CLI itu ditulis `unknown`.
 - Teks dari server dibersihkan sebelum dicetak untuk manusia: karakter kontrol dan karakter bidi (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) diganti `�`, sehingga nama atau pesan tidak bisa menyisipkan escape terminal.
-- `rakitra --version` menampilkan versi CLI, sedangkan `rakitra version` menanyakan versi `rakitrad`, API, IPC, dan skema database ke server.
+- `rakitra --version` menampilkan versi CLI, sedangkan `rakitra version` menanyakan versi `rakitrad`, API, IPC, dan skema database ke server. Keduanya juga mencetak tautan "Source" ke kode sumber versi yang berjalan (AGPL-3.0 pasal 13).
 - Exit code konsisten ([ADR 0016](adr/0016-cli.md#output-dan-exit-code)):
 
   | Kode | Arti | Dari |
