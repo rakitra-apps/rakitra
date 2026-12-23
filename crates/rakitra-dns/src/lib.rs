@@ -44,6 +44,7 @@ pub use provider::{BoxFuture, DnsError, DnsProvider, HandleError, RecordHandle};
 pub use providers::cloudflare::Cloudflare;
 pub use providers::desec::Desec;
 pub use providers::digitalocean::DigitalOcean;
+pub use providers::gcloud::GoogleCloud;
 pub use providers::hetzner::Hetzner;
 pub use providers::linode::Linode;
 pub use providers::route53::Route53;

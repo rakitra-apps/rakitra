@@ -9,6 +9,7 @@
 pub(crate) mod cloudflare;
 pub(crate) mod desec;
 pub(crate) mod digitalocean;
+pub(crate) mod gcloud;
 pub(crate) mod hetzner;
 pub(crate) mod linode;
 pub(crate) mod route53;
