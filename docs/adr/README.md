@@ -57,3 +57,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0031](0031-worker-disk-work.md) | Pekerjaan disk di worker lewat kanal | Diterima |
 | [0032](0032-deploy-target.md) | Mesin deploy memilih target: worker membuat rencana build | Diterima |
 | [0033](0033-upload-to-worker.md) | Unggahan sumber dialirkan per potongan ke worker | Diterima |
+| [0034](0034-worker-proxy.md) | Satu proxy per server: route dan sertifikat dikirim lewat kanal | Diterima |

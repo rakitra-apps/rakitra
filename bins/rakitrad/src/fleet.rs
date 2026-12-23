@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use rakitra_core::ServerName;
 use rakitra_ipc::helper::{HelperRequest, HelperResponse};
-use rakitra_link::{DiskOutcome, DiskRequest, Outcome};
+use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse};
+use rakitra_link::{DiskOutcome, DiskRequest, Outcome, ProxyOutcome};
 use tokio::sync::{mpsc, oneshot};
 
 /// How many calls may wait to be sent on one channel.
@@ -45,7 +46,7 @@ impl std::fmt::Display for CallError {
             Self::Away => "the worker is not connected",
             Self::Busy => "the worker has too many calls open",
             Self::TimedOut => "the worker did not answer in time",
-            Self::Unavailable => "the worker could not reach its helper",
+            Self::Unavailable => "the worker could not reach its helper or proxy",
             Self::NotAllowed => "the worker does not pass this request on",
             Self::Closed => "the channel to the worker closed",
         })
@@ -61,6 +62,8 @@ pub(crate) enum Task {
     Helper(HelperRequest),
     /// Work on the worker's own disk.
     Disk(DiskRequest),
+    /// A request for the worker's proxy.
+    Proxy(ProxyRequest),
 }
 
 /// What the worker answered.
@@ -68,6 +71,7 @@ pub(crate) enum Task {
 pub(crate) enum Answer {
     Helper(HelperResponse),
     Disk(DiskOutcome),
+    Proxy(ProxyResponse),
 }
 
 /// A call on its way to a session.
@@ -104,6 +108,21 @@ impl Outgoing {
         let result = match outcome {
             DiskOutcome::Busy => Err(CallError::Busy),
             other => Ok(Answer::Disk(other)),
+        };
+        let _ = self.answer.send(result);
+        true
+    }
+
+    /// Delivers what came of a proxy call; `false` as for [`Self::finish`].
+    pub(crate) fn finish_proxy(self, outcome: ProxyOutcome) -> bool {
+        if !matches!(self.task, Task::Proxy(_)) {
+            self.fail(CallError::Closed);
+            return false;
+        }
+        let result = match outcome {
+            ProxyOutcome::Answered { response } => Ok(Answer::Proxy(response)),
+            ProxyOutcome::Unavailable => Err(CallError::Unavailable),
+            ProxyOutcome::Busy => Err(CallError::Busy),
         };
         let _ = self.answer.send(result);
         true
@@ -194,6 +213,17 @@ impl Fleet {
         )
     }
 
+    /// The names of the workers that are connected now.
+    pub(crate) fn connected(&self) -> Vec<ServerName> {
+        self.table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .links
+            .keys()
+            .filter_map(|name| name.parse().ok())
+            .collect()
+    }
+
     /// Whether `name` is connected.
     pub(crate) fn is_connected(&self, name: &ServerName) -> bool {
         self.table
@@ -217,7 +247,7 @@ impl Fleet {
     ) -> Result<HelperResponse, CallError> {
         match self.send(name, Task::Helper(request), timeout).await? {
             Answer::Helper(response) => Ok(response),
-            Answer::Disk(_) => Err(CallError::Closed),
+            Answer::Disk(_) | Answer::Proxy(_) => Err(CallError::Closed),
         }
     }
 
@@ -235,7 +265,25 @@ impl Fleet {
     ) -> Result<DiskOutcome, CallError> {
         match self.send(name, Task::Disk(request), timeout).await? {
             Answer::Disk(outcome) => Ok(outcome),
-            Answer::Helper(_) => Err(CallError::Closed),
+            Answer::Helper(_) | Answer::Proxy(_) => Err(CallError::Closed),
+        }
+    }
+
+    /// Asks the proxy of worker `name` to carry out `request`, waiting at
+    /// most `timeout` for the answer (ADR 0034).
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`], by what went wrong.
+    pub(crate) async fn proxy(
+        &self,
+        name: &ServerName,
+        request: ProxyRequest,
+        timeout: Duration,
+    ) -> Result<ProxyResponse, CallError> {
+        match self.send(name, Task::Proxy(request), timeout).await? {
+            Answer::Proxy(response) => Ok(response),
+            Answer::Helper(_) | Answer::Disk(_) => Err(CallError::Closed),
         }
     }
 
@@ -310,6 +358,62 @@ mod tests {
             .await;
 
         assert_eq!(asked, Ok(HelperResponse::Pong));
+        session.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_proxy_call_reaches_the_session_and_its_answer_comes_back() {
+        let fleet = Fleet::new();
+        let (_registration, mut incoming) = fleet.register(&name("edge-1"));
+        let session = tokio::spawn(async move {
+            let call = incoming.recv().await.unwrap();
+            assert_eq!(call.task, Task::Proxy(ProxyRequest::Status));
+            call.finish_proxy(ProxyOutcome::Answered {
+                response: ProxyResponse::Stored,
+            });
+        });
+
+        let asked = fleet
+            .proxy(
+                &name("edge-1"),
+                ProxyRequest::Status,
+                Duration::from_secs(5),
+            )
+            .await;
+
+        assert_eq!(asked, Ok(ProxyResponse::Stored));
+        assert_eq!(fleet.connected(), [name("edge-1")]);
+        session.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_is_not_there_or_busy_fails_the_call() {
+        let fleet = Fleet::new();
+        let (_registration, mut incoming) = fleet.register(&name("edge-1"));
+        let session = tokio::spawn(async move {
+            let call = incoming.recv().await.unwrap();
+            call.finish_proxy(ProxyOutcome::Unavailable);
+            let call = incoming.recv().await.unwrap();
+            call.finish_proxy(ProxyOutcome::Busy);
+            let call = incoming.recv().await.unwrap();
+            // A proxy answer to a helper call is the wrong kind.
+            assert!(!call.finish_proxy(ProxyOutcome::Busy));
+        });
+
+        for expected in [CallError::Unavailable, CallError::Busy] {
+            let asked = fleet
+                .proxy(
+                    &name("edge-1"),
+                    ProxyRequest::Status,
+                    Duration::from_secs(5),
+                )
+                .await;
+            assert_eq!(asked, Err(expected));
+        }
+        let asked = fleet
+            .ask(&name("edge-1"), HelperRequest::Ping, Duration::from_secs(5))
+            .await;
+        assert_eq!(asked, Err(CallError::Closed));
         session.await.unwrap();
     }
 

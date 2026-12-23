@@ -7,7 +7,7 @@
 
 ## Konteks
 
-Sumber sebuah deployment harus ada di server tempat app dibangun ([ADR 0032](0032-deploy-target.md)). Unggahan masuk lewat API di main, jadi untuk app di worker arsipnya harus pindah ke worker. Kanal membatasi satu frame 64 KiB ([ADR 0027](0027-agent-link.md)) dan pekerjaan disk berjalan sebagai pasangan permintaan dan jawaban ([ADR 0031](0031-worker-disk-work.md)).
+Sumber sebuah deployment harus ada di server tempat app dibangun ([ADR 0032](0032-deploy-target.md)). Unggahan masuk lewat API di main, jadi untuk app di worker arsipnya harus pindah ke worker. Kanal membatasi satu frame 64 KiB ([ADR 0027](0027-agent-channel.md)) dan pekerjaan disk berjalan sebagai pasangan permintaan dan jawaban ([ADR 0031](0031-worker-disk-work.md)).
 
 ## Keputusan
 
