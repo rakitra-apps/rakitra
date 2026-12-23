@@ -42,6 +42,8 @@ const MAX_HOOK_READS: usize = 4;
 pub(crate) struct Receivers {
     /// The places for [`MAX_HOOK_READS`].
     reads: Semaphore,
+    /// The places for joins (`super::servers::MAX_JOIN_READS`).
+    pub(super) joins: Semaphore,
     /// Whether a secret that does not open was logged: once is enough, as
     /// anyone who knows the app's id could otherwise fill the log. The
     /// start-up check counts every such secret.
@@ -55,6 +57,7 @@ impl Default for Receivers {
     fn default() -> Self {
         Self {
             reads: Semaphore::new(MAX_HOOK_READS),
+            joins: Semaphore::new(super::servers::MAX_JOIN_READS),
             warned_sealed: AtomicBool::new(false),
             warned_busy: AtomicBool::new(false),
         }

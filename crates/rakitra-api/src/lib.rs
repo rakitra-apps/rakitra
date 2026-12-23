@@ -27,6 +27,7 @@ mod hooks;
 mod host;
 mod logs;
 mod panel;
+mod servers;
 mod workloads;
 
 use serde::{Deserialize, Serialize};
@@ -71,6 +72,9 @@ pub use logs::{
 pub use panel::{
     PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PanelDomain,
     PanelDomainRequest, PanelMode, PanelModeRequest, PanelPending, PanelStatus,
+};
+pub use servers::{
+    AGENT_JOIN_PATH, JoinRequest, JoinResponse, NewServerRequest, SERVER_PATH, WorkerInvite,
 };
 pub use workloads::{
     APP_PATH, APPS_PATH, AppInfo, AppListing, AppListings, Apps, ENVIRONMENT_APPS_PATH,
@@ -140,6 +144,7 @@ pub const PATHS: &[&str] = &[
     ACCOUNT_SESSIONS_PATH,
     ACCOUNT_SESSION_PATH,
     TOTP_PATH,
+    AGENT_JOIN_PATH,
     APPS_PATH,
     APP_PATH,
     APP_DEPLOYMENTS_PATH,
@@ -172,6 +177,7 @@ pub const PATHS: &[&str] = &[
     PROJECT_PATH,
     PROJECT_ENVIRONMENTS_PATH,
     SERVERS_PATH,
+    SERVER_PATH,
     SESSION_PATH,
     REAUTH_PATH,
     USERS_PATH,
@@ -892,6 +898,10 @@ impl ErrorCode {
     ServerInfo,
     ServerRole,
     Servers,
+    NewServerRequest,
+    WorkerInvite,
+    JoinRequest,
+    JoinResponse,
     DomainInfo,
     CertificateInfo,
     CertificateState,
@@ -977,9 +987,9 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    host::add_paths(logs::add_paths(panel::add_paths(hooks::add_paths(
-        deployments::add_paths(audit::add_paths(app_config::add_paths(
-            workloads::add_paths(account_paths()),
+    servers::add_paths(host::add_paths(logs::add_paths(panel::add_paths(
+        hooks::add_paths(deployments::add_paths(audit::add_paths(
+            app_config::add_paths(workloads::add_paths(account_paths())),
         ))),
     ))))
     .build()
@@ -1943,6 +1953,7 @@ mod tests {
                 (ACCOUNT_SESSIONS_PATH.to_owned(), set(&["get"])),
                 (ACCOUNT_SESSION_PATH.to_owned(), set(&["delete"])),
                 (TOTP_PATH.to_owned(), set(&["post", "put", "delete"])),
+                (AGENT_JOIN_PATH.to_owned(), set(&["post"])),
                 (APPS_PATH.to_owned(), set(&["get"])),
                 (APP_PATH.to_owned(), set(&["get", "delete"])),
                 (APP_DEPLOYMENTS_PATH.to_owned(), set(&["get", "post"])),
@@ -1974,7 +1985,8 @@ mod tests {
                 (PROJECTS_PATH.to_owned(), set(&["get", "post"])),
                 (PROJECT_PATH.to_owned(), set(&["get", "delete"])),
                 (PROJECT_ENVIRONMENTS_PATH.to_owned(), set(&["get", "post"])),
-                (SERVERS_PATH.to_owned(), set(&["get"])),
+                (SERVERS_PATH.to_owned(), set(&["get", "post"])),
+                (SERVER_PATH.to_owned(), set(&["delete"])),
                 (SESSION_PATH.to_owned(), set(&["get", "post", "delete"])),
                 (REAUTH_PATH.to_owned(), set(&["post"])),
                 (USERS_PATH.to_owned(), set(&["get", "post"])),
@@ -2052,6 +2064,8 @@ mod tests {
             // Webhook receivers: the webhook's secret is the proof (ADR 0014).
             (GITHUB_HOOK_PATH, "post"),
             (GITLAB_HOOK_PATH, "post"),
+            // The join: the one-time token is the proof (ADR 0026).
+            (AGENT_JOIN_PATH, "post"),
         ];
         // Root on the socket may call these without a session (ADR 0009).
         let emergency = [
@@ -2082,7 +2096,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (51, 10));
+        assert_eq!((signed, by_root), (53, 10));
     }
 
     #[test]

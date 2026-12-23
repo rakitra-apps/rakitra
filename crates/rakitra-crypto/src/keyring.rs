@@ -41,6 +41,10 @@ pub(crate) const CERTIFICATE_KEY_CONTEXT: &[u8] = b"rakitra certificate-key v1";
 /// the start of their associated data (ADR 0019).
 pub(crate) const ACME_ACCOUNT_CONTEXT: &[u8] = b"rakitra acme-account v1";
 
+/// The HKDF `info` for the key that seals the internal CA's private key,
+/// also the start of its associated data (ADR 0026).
+pub(crate) const CA_KEY_CONTEXT: &[u8] = b"rakitra ca-key v1";
+
 /// What a derived key seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -56,6 +60,8 @@ pub(crate) enum Purpose {
     CertificateKey,
     /// Credentials of ACME accounts.
     AcmeAccount,
+    /// The private key of the internal CA.
+    CaKey,
 }
 
 impl Purpose {
@@ -68,6 +74,7 @@ impl Purpose {
             Self::Webhook => WEBHOOK_CONTEXT,
             Self::CertificateKey => CERTIFICATE_KEY_CONTEXT,
             Self::AcmeAccount => ACME_ACCOUNT_CONTEXT,
+            Self::CaKey => CA_KEY_CONTEXT,
         }
     }
 }
@@ -81,6 +88,7 @@ struct Ciphers {
     webhook: Box<XChaCha20Poly1305>,
     certificate_key: Box<XChaCha20Poly1305>,
     acme_account: Box<XChaCha20Poly1305>,
+    ca_key: Box<XChaCha20Poly1305>,
 }
 
 impl Ciphers {
@@ -93,6 +101,7 @@ impl Ciphers {
             webhook: key.cipher(Purpose::Webhook)?,
             certificate_key: key.cipher(Purpose::CertificateKey)?,
             acme_account: key.cipher(Purpose::AcmeAccount)?,
+            ca_key: key.cipher(Purpose::CaKey)?,
         })
     }
 
@@ -105,6 +114,7 @@ impl Ciphers {
             Purpose::Webhook => &self.webhook,
             Purpose::CertificateKey => &self.certificate_key,
             Purpose::AcmeAccount => &self.acme_account,
+            Purpose::CaKey => &self.ca_key,
         }
     }
 }

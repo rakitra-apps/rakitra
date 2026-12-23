@@ -105,6 +105,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 20,
         sql: include_str!("../migrations/0020_panel_domain.sql"),
     },
+    Migration {
+        version: 21,
+        sql: include_str!("../migrations/0021_worker_pki.sql"),
+    },
 ];
 
 /// The migrations that rebuild a table other tables point at. SQLite cannot

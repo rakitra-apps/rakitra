@@ -21,6 +21,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod acme;
+mod ca;
 mod certificate;
 mod env;
 mod error;
@@ -31,6 +32,7 @@ mod totp;
 mod webhook;
 
 pub use acme::{MAX_ACME_ACCOUNT_LEN, MAX_SEALED_ACME_ACCOUNT_LEN, MIN_SEALED_ACME_ACCOUNT_LEN};
+pub use ca::{MAX_CA_KEY_LEN, MAX_SEALED_CA_KEY_LEN, MIN_SEALED_CA_KEY_LEN};
 pub use certificate::{
     MAX_CERTIFICATE_KEY_LEN, MAX_SEALED_CERTIFICATE_KEY_LEN, MIN_SEALED_CERTIFICATE_KEY_LEN,
 };

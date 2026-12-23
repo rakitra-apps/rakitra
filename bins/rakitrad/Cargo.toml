@@ -22,6 +22,7 @@ rakitra-core.workspace = true
 rakitra-crypto.workspace = true
 rakitra-db.workspace = true
 rakitra-ipc.workspace = true
+rakitra-pki.workspace = true
 rakitra-runtime.workspace = true
 rcgen.workspace = true
 rustls.workspace = true

@@ -184,6 +184,14 @@ pub struct ServerInfo {
     pub role: ServerRole,
     /// When it was added, in Unix milliseconds.
     pub created_at_unix_ms: i64,
+    /// For a worker: when its certificate ends, in Unix milliseconds. Left
+    /// out until it has joined.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_expires_at_unix_ms: Option<i64>,
+    /// For a worker: when the token it has yet to join with ends, in Unix
+    /// milliseconds. Left out when none waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_expires_at_unix_ms: Option<i64>,
 }
 
 /// What a server does in the installation.
@@ -314,7 +322,6 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
                 "The app's id",
             ),
         )
-        .path(SERVERS_PATH, servers_item())
         .path(APPS_PATH, app_listings_item())
 }
 
@@ -336,18 +343,6 @@ fn app_listings_item() -> PathItem {
             .min_length(Some(1))
             .max_length(Some(29)),
     )]);
-    PathItemBuilder::new()
-        .operation(HttpMethod::Get, list)
-        .build()
-}
-
-/// `GET /v1/servers`.
-fn servers_item() -> PathItem {
-    let list = signed_in(operation(
-        "servers",
-        "Every server, by name",
-        read("The servers", "Servers"),
-    ));
     PathItemBuilder::new()
         .operation(HttpMethod::Get, list)
         .build()
@@ -542,6 +537,8 @@ mod tests {
                 name: "main".to_owned(),
                 role: ServerRole::Main,
                 created_at_unix_ms: 4,
+                certificate_expires_at_unix_ms: None,
+                token_expires_at_unix_ms: None,
             }],
         };
 

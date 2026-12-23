@@ -8,11 +8,13 @@ use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use rakitra_api::{
     AppInfo, AppListing, AppListings, Apps, EnvironmentInfo, Environments, ErrorCode,
-    NewAppRequest, NewEnvironmentRequest, NewProjectRequest, ProjectInfo, Projects, ServerInfo,
-    ServerRole, Servers,
+    NewAppRequest, NewEnvironmentRequest, NewProjectRequest, NewServerRequest, ProjectInfo,
+    Projects, ServerInfo, ServerRole, Servers, WorkerInvite,
 };
 use rakitra_core::AppName;
-use rakitra_db::{App as AppRow, AppListing as AppListingRow, Environment, Project, Server};
+use rakitra_db::{
+    App as AppRow, AppListing as AppListingRow, Environment, Project, Server, Worker,
+};
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as ValueError, StrDeserializer};
 use serde::{Deserialize as _, Serialize};
@@ -20,6 +22,7 @@ use tracing::error;
 
 use super::{App, answer, failure};
 use crate::access::{Peer, ops};
+use crate::servers;
 use crate::workloads::{self, TypedApp, WorkloadError};
 
 /// `GET /v1/projects`.
@@ -276,12 +279,62 @@ pub(super) async fn servers(
     let caller = caller!(app, peer, &method, &headers);
     let permit = permit!(caller, app, ops::Read);
     let found = workloads::servers(&app.database, permit).await;
+    let workers = match app.database.workers().await {
+        Ok(workers) => workers,
+        Err(cause) => return refused(&WorkloadError::from(cause)),
+    };
     respond(
         StatusCode::OK,
         found.map(|found| Servers {
-            servers: found.iter().map(server_info).collect(),
+            servers: found
+                .iter()
+                .map(|server| {
+                    workers
+                        .iter()
+                        .find(|worker| worker.server.id == server.id)
+                        .map_or_else(|| server_info(server), worker_info)
+                })
+                .collect(),
         }),
     )
+}
+
+/// `POST /v1/servers`.
+pub(super) async fn add_server(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    request: Request,
+) -> Response {
+    let caller = caller!(app, peer, request.method(), request.headers());
+    let permit = permit!(caller, app, ops::ManageServers);
+    let new = body!(request, NewServerRequest);
+    let made = servers::add_worker(&app.database, &app.keyring, permit, &new.name, app.now()).await;
+    respond(
+        StatusCode::CREATED,
+        made.map(|invite| WorkerInvite {
+            server: worker_info(&Worker {
+                server: invite.server,
+                certificate_not_after_unix_ms: None,
+                token_expires_unix_ms: Some(invite.expires_unix_ms),
+            }),
+            token: invite.token.expose().to_owned(),
+            token_expires_at_unix_ms: invite.expires_unix_ms,
+        }),
+    )
+}
+
+/// `DELETE /v1/servers/{id}`.
+pub(super) async fn remove_server(
+    State(app): State<App>,
+    Extension(peer): Extension<Peer>,
+    uri: Uri,
+    method: Method,
+    headers: HeaderMap,
+) -> Response {
+    let caller = caller!(app, peer, &method, &headers);
+    let permit = permit!(caller, app, ops::ManageServers);
+    let id = id!(&uri);
+    gone(servers::remove_server(&app.database, permit, id).await)
 }
 
 /// `body` with `status`, or the answer to what went wrong.
@@ -373,12 +426,23 @@ fn role(role: rakitra_db::ServerRole) -> ServerRole {
 }
 
 /// A server, as the API shows it.
-fn server_info(server: &Server) -> ServerInfo {
+pub(super) fn server_info(server: &Server) -> ServerInfo {
     ServerInfo {
         id: server.id.to_string(),
         name: server.name.to_string(),
         role: role(server.role),
         created_at_unix_ms: server.created_at_unix_ms,
+        certificate_expires_at_unix_ms: None,
+        token_expires_at_unix_ms: None,
+    }
+}
+
+/// A worker, with how far its joining got.
+fn worker_info(worker: &Worker) -> ServerInfo {
+    ServerInfo {
+        certificate_expires_at_unix_ms: worker.certificate_not_after_unix_ms,
+        token_expires_at_unix_ms: worker.token_expires_unix_ms,
+        ..server_info(&worker.server)
     }
 }
 

@@ -1292,6 +1292,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-pki"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rakitra-core",
+ "rcgen",
+ "secrecy",
+ "sha2",
+ "thiserror",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
 name = "rakitra-proxy"
 version = "0.1.0"
 dependencies = [
@@ -1373,6 +1387,7 @@ dependencies = [
  "rakitra-crypto",
  "rakitra-db",
  "rakitra-ipc",
+ "rakitra-pki",
  "rakitra-runtime",
  "rakitra-testkit",
  "rcgen",
