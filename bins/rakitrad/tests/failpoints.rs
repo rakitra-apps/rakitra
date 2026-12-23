@@ -147,6 +147,7 @@ mod sign_in {
                     second,
                     now_unix_ms: 59_000,
                     source: "socket",
+                    require_totp: false,
                     user_agent: None,
                 };
                 // A throttle of its own: these tries are not about it.

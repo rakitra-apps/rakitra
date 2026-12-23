@@ -416,6 +416,79 @@ impl Drop for Ticket<'_> {
     }
 }
 
+/// Failed requests per source that need no sign-in, such as webhook
+/// deliveries with a bad signature through the panel (ADR 0022): the first
+/// [`SOURCE_FREE`] cost nothing, then each doubles the wait.
+#[derive(Debug)]
+pub(crate) struct Failures(Mutex<(Table, u64)>);
+
+impl Default for Failures {
+    fn default() -> Self {
+        Self(Mutex::new((
+            Table::new(MAX_SOURCES, SOURCE_FREE, SOURCE_MAX_DELAY_MS),
+            0,
+        )))
+    }
+}
+
+impl Failures {
+    fn state(&self) -> MutexGuard<'_, (Table, u64)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets a request from `source` go on at `now`, or says how long it
+    /// must wait.
+    ///
+    /// # Errors
+    ///
+    /// [`RetryAfter`] while the source is delayed.
+    pub(crate) fn admit(&self, source: &str, now: i64) -> Result<Pending<'_>, RetryAfter> {
+        let source = source_key(source);
+        let mut state = self.state();
+        let (table, next_id) = &mut *state;
+        if let Some(ms) = table.wait(&source, now) {
+            return Err(RetryAfter::new(ms));
+        }
+        let id = table.charge(&source, now, *next_id);
+        *next_id = next_id.wrapping_add(1);
+        Ok(Pending {
+            failures: self,
+            source,
+            id,
+            at: now,
+            how: Settle::Refund,
+        })
+    }
+}
+
+/// A request [`Failures::admit`] let in. It counts for nothing unless it
+/// [`failed`](Self::failed).
+#[derive(Debug)]
+#[must_use = "a request is forgotten unless it is said to have failed"]
+pub(crate) struct Pending<'a> {
+    failures: &'a Failures,
+    source: String,
+    id: u64,
+    at: i64,
+    how: Settle,
+}
+
+impl Pending<'_> {
+    /// Counts the request against its source.
+    pub(crate) fn failed(mut self) {
+        self.how = Settle::Keep;
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.failures
+            .state()
+            .0
+            .settle(&self.source, self.id, self.how, self.at);
+    }
+}
+
 /// The key of a username as typed: lowercase, as sign-in reads it, and one
 /// shared key for every name too long to be one.
 fn account_key(typed: &str) -> String {
@@ -910,5 +983,22 @@ mod tests {
         assert_eq!(RetryAfter::new(1_000).secs(), 1);
         assert_eq!(RetryAfter::new(1_001).secs(), 2);
         assert_eq!(RetryAfter::new(i64::MAX).secs(), i64::MAX / 1000);
+    }
+
+    #[test]
+    fn only_requests_said_to_have_failed_are_counted() {
+        let failures = Failures::default();
+
+        for _ in 0..100 {
+            drop(failures.admit("203.0.113.7", 0).unwrap());
+        }
+        for _ in 0..SOURCE_FREE {
+            failures.admit("203.0.113.7", 0).unwrap().failed();
+        }
+
+        let wait = failures.admit("203.0.113.7", 0).unwrap_err();
+        assert_eq!(wait, RetryAfter::new(1_000));
+        assert!(failures.admit("203.0.113.8", 0).is_ok());
+        assert!(failures.admit("203.0.113.7", 1_000).is_ok());
     }
 }
