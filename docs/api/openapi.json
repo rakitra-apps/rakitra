@@ -498,6 +498,84 @@
         ]
       }
     },
+    "/v1/agent/join": {
+      "post": {
+        "summary": "Spends a join token and signs the worker's certificate request. A bad request leaves the token unspent",
+        "operationId": "join",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JoinRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Joined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JoinResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is unknown, spent or expired; every case answers alike",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed joins from this address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many joins are being read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/apps": {
       "get": {
         "summary": "Every app with its project and environment, by name",
@@ -4587,7 +4665,7 @@
     },
     "/v1/servers": {
       "get": {
-        "summary": "Every server, by name",
+        "summary": "Every server, by name; a worker says how far its joining got",
         "operationId": "servers",
         "responses": {
           "200": {
@@ -4612,6 +4690,180 @@
           },
           "403": {
             "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Adds a worker and gives the one-time token it joins with, valid for 15 minutes. Needs sudo mode. The token is shown once",
+        "operationId": "add_server",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewServerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerInvite"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "name_invalid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/servers/{id}": {
+      "delete": {
+        "summary": "Removes a worker and revokes its certificate: its connection is refused from then on. Refused while apps are on it",
+        "operationId": "remove_server",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The server's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "in_use",
             "content": {
               "application/json": {
                 "schema": {
@@ -6247,6 +6499,43 @@
           "ok"
         ]
       },
+      "JoinRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/agent/join`.",
+        "required": [
+          "token",
+          "csr_pem"
+        ],
+        "properties": {
+          "csr_pem": {
+            "type": "string",
+            "description": "A PKCS#10 certificate request in PEM, made on the worker with a key\nthat never leaves it. Only its public key is used: the CA decides\nthe name and the extensions."
+          },
+          "token": {
+            "type": "string",
+            "description": "The one-time join token."
+          }
+        },
+        "additionalProperties": false
+      },
+      "JoinResponse": {
+        "type": "object",
+        "description": "The answer of `POST /v1/agent/join`.",
+        "required": [
+          "certificate_pem",
+          "ca_pem"
+        ],
+        "properties": {
+          "ca_pem": {
+            "type": "string",
+            "description": "The CA's certificate, in PEM: what the worker trusts the main\nserver by."
+          },
+          "certificate_pem": {
+            "type": "string",
+            "description": "The worker's client certificate, in PEM."
+          }
+        }
+      },
       "LogEntryInfo": {
         "type": "object",
         "description": "An entry of an app's log.",
@@ -6443,6 +6732,20 @@
           "name": {
             "type": "string",
             "description": "Its name: at most 63 characters."
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewServerRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/servers`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The worker's name: lowercase letters, digits and hyphens, at most\n63 characters, unique in the installation."
           }
         },
         "additionalProperties": false
@@ -6783,6 +7086,14 @@
           "created_at_unix_ms"
         ],
         "properties": {
+          "certificate_expires_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For a worker: when its certificate ends, in Unix milliseconds. Left\nout until it has joined."
+          },
           "created_at_unix_ms": {
             "type": "integer",
             "format": "int64",
@@ -6799,6 +7110,14 @@
           "role": {
             "$ref": "#/components/schemas/ServerRole",
             "description": "What it does."
+          },
+          "token_expires_at_unix_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "For a worker: when the token it has yet to join with ends, in Unix\nmilliseconds. Left out when none waits."
           }
         }
       },
@@ -7088,6 +7407,30 @@
           "version": {
             "type": "string",
             "description": "The Rakitra release, such as `0.1.0`."
+          }
+        }
+      },
+      "WorkerInvite": {
+        "type": "object",
+        "description": "The answer of `POST /v1/servers`: the new worker, and the token that\nlets it join. The token is shown once and never again.",
+        "required": [
+          "server",
+          "token",
+          "token_expires_at_unix_ms"
+        ],
+        "properties": {
+          "server": {
+            "$ref": "#/components/schemas/ServerInfo",
+            "description": "The worker, not joined yet."
+          },
+          "token": {
+            "type": "string",
+            "description": "The one-time join token, `rjt1_` and 64 hex digits."
+          },
+          "token_expires_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the token stops working, in Unix milliseconds."
           }
         }
       }
