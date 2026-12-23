@@ -372,6 +372,48 @@ impl Database {
             .collect()
     }
 
+    /// Every env var of every app placed on `server`, opened with
+    /// `keyring`, by app and name: what main seals to that worker's key
+    /// (ADR 0029). An app of another server never appears. Not audited. All
+    /// values are read in one snapshot.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a row that does not decode or whose value
+    /// names another key than its header, and the errors of opening a
+    /// value.
+    pub async fn server_env_values(
+        &self,
+        keyring: &Keyring,
+        server: rakitra_core::ServerId,
+    ) -> Result<Vec<(AppId, EnvVarName, SecretString)>, DbError> {
+        let key = server.to_string();
+        let sealed = self
+            .read(move |conn| {
+                rows(
+                    conn,
+                    sql::SERVER_ENV_VALUES,
+                    [&key],
+                    |(app, name, key_id, sealed): (String, String, i64, Vec<u8>)| {
+                        Ok((
+                            parse::<AppId>(&app, "app id")?,
+                            parse::<EnvVarName>(&name, "env var name")?,
+                            stored_key_id(key_id)?,
+                            sealed,
+                        ))
+                    },
+                )
+            })
+            .await?;
+        sealed
+            .into_iter()
+            .map(|(app, name, key_id, sealed)| {
+                let value = open_value(keyring, app, &name, key_id, &sealed)?;
+                Ok((app, name, value))
+            })
+            .collect()
+    }
+
     /// The value of an app's env var for a person to see, opened with
     /// `keyring`, and written to the audit log as `env.reveal` (the
     /// variable and its app, never the value). One transaction checks that

@@ -237,6 +237,7 @@ impl Database {
                 // while its row exists (ADR 0026).
                 tx.execute(sql::DELETE_SERVER_JOIN_TOKENS, [&key])?;
                 tx.execute(sql::DELETE_SERVER_CERTIFICATES, [&key])?;
+                tx.execute(sql::DELETE_SERVER_KEY, [&key])?;
                 tx.execute(sql::DELETE_SERVER, [&key])?;
                 Ok(((), target(server.name.as_str(), &server.id)))
             })

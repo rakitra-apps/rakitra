@@ -7,7 +7,7 @@
 //! spent or expired is not told apart.
 
 use rakitra_core::{ServerId, ServerName};
-use rakitra_crypto::Keyring;
+use rakitra_crypto::{Keyring, WorkerPublicKey};
 use rakitra_db::{Actor, Database, DbError, Server, ServerRole};
 use rakitra_pki::{Ca, JOIN_TOKEN_TTL_SECS, JoinToken, PkiError};
 use tracing::{info, warn};
@@ -142,7 +142,8 @@ pub(crate) async fn remove_server(
     }
 }
 
-/// Spends the join token `token` and signs `csr_pem` for its worker.
+/// Spends the join token `token`, signs `csr_pem` for its worker and keeps
+/// `box_public_key`, the key its secrets are sealed to.
 ///
 /// # Errors
 ///
@@ -154,8 +155,10 @@ pub(crate) async fn join(
     keyring: &Keyring,
     token: &str,
     csr_pem: &str,
+    box_public_key: &str,
     now_ms: i64,
 ) -> Result<Joined, JoinError> {
+    let box_key = WorkerPublicKey::from_hex(box_public_key).map_err(|_| JoinError::BadRequest)?;
     let internal = |cause: anyhow::Error| JoinError::Internal(cause);
     let hash = JoinToken::parse(token).ok_or(JoinError::Refused)?.hash();
     let server = database
@@ -182,6 +185,7 @@ pub(crate) async fn join(
             hash,
             &issued.serial,
             issued.not_after.saturating_mul(1000),
+            *box_key.as_bytes(),
         )
         .await
         .map_err(|cause| match cause {

@@ -58,6 +58,9 @@ rusqlite = { version = "0.43", default-features = false, features = ["bundled"] 
 # rakitra-proxy adds HTTP/2 (ADR 0018).
 hyper = { version = "1.13", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "service"] }
+# X25519 for sealing secrets to a worker (ADR 0029, approved by the owner 2026-12-23). Already in
+# the graph through rustls, with the same version and the features rustls turns on.
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "alloc"] }
 # TLS in rakitra-proxy, with aws-lc-rs for the cryptography (ADR 0018,
 # approved by the owner 2026-12-19). rustls-webpki is rustls's own certificate parser,
 # used directly to read the names and dates of a certificate.

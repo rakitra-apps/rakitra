@@ -6504,9 +6504,14 @@
         "description": "The body of `POST /v1/agent/join`.",
         "required": [
           "token",
-          "csr_pem"
+          "csr_pem",
+          "box_public_key"
         ],
         "properties": {
+          "box_public_key": {
+            "type": "string",
+            "description": "The public half of the X25519 key the worker made for its secrets,\nas 64 lowercase hex digits (ADR 0029). Main seals the worker's\nsecrets to it; the private half never leaves the worker."
+          },
           "csr_pem": {
             "type": "string",
             "description": "A PKCS#10 certificate request in PEM, made on the worker with a key\nthat never leaves it. Only its public key is used: the CA decides\nthe name and the extensions."
