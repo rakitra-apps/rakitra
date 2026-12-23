@@ -15,6 +15,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tracing::warn;
 
 use crate::acme::Publisher;
+use crate::fleet::Fleet;
 use crate::proxy_routes::ProxyLink;
 
 /// How often an active list is sent again; well inside the proxy's 10
@@ -25,6 +26,9 @@ pub(crate) const RESEND: Duration = Duration::from_secs(30);
 #[derive(Debug, Clone)]
 pub(crate) struct ChallengeRelay {
     link: ProxyLink,
+    /// The workers whose proxies are told too: a domain of an app on a
+    /// worker is validated at that worker (ADR 0034).
+    fleet: Option<Arc<Fleet>>,
     current: Arc<watch::Sender<ChallengeList>>,
     /// Held while a list is sent, so the keeper's send and a `put` reach
     /// the proxy one after the other, and the keeper always sends the
@@ -34,11 +38,22 @@ pub(crate) struct ChallengeRelay {
 
 impl ChallengeRelay {
     /// The relay, and the keeper that must run for as long as it is used.
+    #[cfg(test)]
     pub(crate) fn new(link: ProxyLink) -> (Self, impl Future<Output = ()> + Send + 'static) {
+        Self::with_fleet(link, None)
+    }
+
+    /// As [`Self::new`], and each list also goes to the proxy of every
+    /// connected worker.
+    pub(crate) fn with_fleet(
+        link: ProxyLink,
+        fleet: Option<Arc<Fleet>>,
+    ) -> (Self, impl Future<Output = ()> + Send + 'static) {
         let current = Arc::new(watch::Sender::new(ChallengeList::default()));
         let sending = Arc::new(Mutex::new(()));
         let keeper = keep(
             link.clone(),
+            fleet.clone(),
             current.subscribe(),
             Arc::clone(&sending),
             RESEND,
@@ -46,6 +61,7 @@ impl ChallengeRelay {
         (
             Self {
                 link,
+                fleet,
                 current,
                 sending,
             },
@@ -58,6 +74,9 @@ impl Publisher for ChallengeRelay {
     async fn put(&self, list: ChallengeList) -> Result<(), String> {
         self.current.send_replace(list.clone());
         let _turn = self.sending.lock().await;
+        if let Some(fleet) = &self.fleet {
+            tell_workers(fleet, &list).await;
+        }
         let outcome = self.link.ask(ProxyRequest::Challenges(list)).await;
         problem(&outcome).map_or(Ok(()), Err)
     }
@@ -84,10 +103,32 @@ fn problem(outcome: &anyhow::Result<ProxyResponse>) -> Option<String> {
     }
 }
 
+/// How long a worker's proxy has to take a list.
+const WORKER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Gives `list` to the proxy of every connected worker. The tokens are
+/// public (the CA asks for them over plain HTTP), so every worker may hold
+/// them. One that cannot be reached is logged; the order goes on.
+async fn tell_workers(fleet: &Fleet, list: &ChallengeList) {
+    for name in fleet.connected() {
+        let answer = fleet
+            .proxy(
+                &name,
+                ProxyRequest::Challenges(list.clone()),
+                WORKER_TIMEOUT,
+            )
+            .await;
+        if !matches!(answer, Ok(ProxyResponse::Stored)) {
+            warn!(server = %name, ?answer, "a worker's proxy did not take the ACME challenges");
+        }
+    }
+}
+
 /// Sends an empty list once the list is emptied, and the list again every
 /// `period` while it holds anything.
 async fn keep(
     link: ProxyLink,
+    fleet: Option<Arc<Fleet>>,
     mut list: watch::Receiver<ChallengeList>,
     sending: Arc<Mutex<()>>,
     period: Duration,
@@ -113,6 +154,9 @@ async fn keep(
         let _turn = sending.lock().await;
         // Read after the turn is won: a `put` that went first is the newest.
         let now = list.borrow().clone();
+        if let Some(fleet) = &fleet {
+            tell_workers(fleet, &now).await;
+        }
         let outcome = link.ask(ProxyRequest::Challenges(now)).await;
         if let Some(problem) = problem(&outcome) {
             warn!(%problem, "rakitra-proxy did not take the ACME challenges");

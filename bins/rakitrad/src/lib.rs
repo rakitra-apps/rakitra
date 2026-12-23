@@ -494,6 +494,7 @@ async fn run(config: &Config) -> Result<()> {
         return agent::run(
             config.agent_state_dir.as_path(),
             uid,
+            config.proxy.clone(),
             Box::new(|| {}),
             shutdown,
         )
@@ -660,7 +661,14 @@ async fn serve(
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
     let routing = route_proxy(config.proxy.as_ref(), &database, &keys.keyring, &routes);
-    let ordering = order_certificates(config, &database, &keys.keyring, &routes);
+    let routing_workers = tokio::spawn(proxy_routes::keep_workers_in_step(
+        database.clone(),
+        Arc::clone(&keys.keyring),
+        Arc::clone(&fleet),
+        routes.clone(),
+        proxy_routes::PACE,
+    ));
+    let ordering = order_certificates(config, &database, &keys.keyring, &routes, Some(&fleet));
     let retaining = tokio::spawn(retention::keep(
         database.clone(),
         config.audit_retention,
@@ -726,6 +734,7 @@ async fn serve(
     // The route table goes again at the next start; the proxy keeps the
     // last one it stored meanwhile.
     stop(routing).await;
+    routing_workers.abort();
     // The workers' channels end and the socket is removed.
     let _ = link_halt.send(true);
     if let Some(linking) = linking {
@@ -840,6 +849,7 @@ fn order_certificates(
     database: &Database,
     keyring: &Arc<rakitra_crypto::Keyring>,
     routes: &proxy_routes::RoutesChanged,
+    fleet: Option<&Arc<fleet::Fleet>>,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let Some(acme) = &config.acme else {
         info!("no --acme-terms-agreed: no certificate is ordered");
@@ -857,7 +867,8 @@ fn order_certificates(
         extra_root = acme.ca_file.is_some(),
         "ordering and renewing certificates"
     );
-    let (relay, keeper) = challenge_relay::ChallengeRelay::new(proxy.clone());
+    let (relay, keeper) =
+        challenge_relay::ChallengeRelay::with_fleet(proxy.clone(), fleet.cloned());
     let orderer = acme::orderer::CaOrderer::new(
         database.clone(),
         Arc::clone(keyring),
@@ -1154,6 +1165,7 @@ mod tests {
         let error = agent::run(
             config.agent_state_dir.as_path(),
             own_uid(),
+            None,
             nothing(),
             now(),
         )
@@ -1450,7 +1462,7 @@ mod tests {
 
     impl OrderingFixture {
         fn start(&self, config: &Config) -> Option<tokio::task::JoinHandle<()>> {
-            order_certificates(config, &self.database, &self.keyring, &self.routes)
+            order_certificates(config, &self.database, &self.keyring, &self.routes, None)
         }
     }
 

@@ -19,10 +19,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use rakitra_core::{CertificateId, DomainHost, Hostname, RequestId};
+use rakitra_core::{CertificateId, DomainHost, Hostname, RequestId, ServerId, ServerName};
 use rakitra_crypto::{Keyring, MAX_CERTIFICATE_KEY_LEN};
 use rakitra_db::{
-    Database, DbError, MAX_CERTIFICATE_CHAIN_LEN, MAX_DOMAINS, ServedDomain, StoredCertificate,
+    Database, DbError, MAX_CERTIFICATE_CHAIN_LEN, MAX_DOMAINS, ServedDomain, ServerRole,
+    StoredCertificate,
 };
 use rakitra_ipc::proxy::{
     BadRouteTable, CertificateEntry, CertificateList, ChainPem, KeyPem, MAX_CERTIFICATES,
@@ -34,6 +35,7 @@ use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
+use crate::fleet::Fleet;
 use crate::panel::{self, Mode};
 
 // Every certificate that can be stored can be sent.
@@ -152,12 +154,66 @@ impl ProxyLink {
     }
 }
 
+/// The proxy a [`Sender`] talks to: the one on this server, or the one on a
+/// worker, reached through the channel of its agent (ADR 0034).
+#[derive(Clone)]
+enum Target {
+    /// `rakitra-proxy` on this server.
+    Local(ProxyLink),
+    /// The proxy of the worker called `name`.
+    Worker { fleet: Arc<Fleet>, name: ServerName },
+}
+
+impl Target {
+    async fn ask(&self, request: ProxyRequest) -> Result<ProxyResponse> {
+        match self {
+            Self::Local(link) => link.ask(request).await,
+            Self::Worker { fleet, name } => fleet
+                .proxy(name, request, WORKER_PROXY_TIMEOUT)
+                .await
+                .map_err(|error| anyhow::anyhow!("worker {name}: {error}")),
+        }
+    }
+}
+
+/// How long main waits for the proxy of a worker to answer.
+const WORKER_PROXY_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// One route for each domain, in the same order. The panel's own domain
 /// has one only in public mode: in private mode the proxy does not know the
 /// host (ADR 0022).
+#[cfg(test)]
 fn routes(served: Vec<ServedDomain>, mode: Mode) -> Result<Vec<Route>> {
+    scoped_routes(served, mode, &Scope::Home)
+}
+
+/// Which proxy a table is for: the one on the main server, or the one on a
+/// worker (ADR 0034). An app's domains are in the table of the server it
+/// runs on and in no other: its live port is a port of that server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Scope {
+    /// The main server: its own apps and the panel.
+    Home,
+    /// A worker: the apps placed on it.
+    Worker(ServerId),
+}
+
+impl Scope {
+    /// Whether a domain whose app runs on `worker` (`None` on the main
+    /// server) is this scope's.
+    fn holds(&self, worker: Option<&ServerId>) -> bool {
+        match self {
+            Self::Home => worker.is_none(),
+            Self::Worker(id) => worker == Some(id),
+        }
+    }
+}
+
+/// [`routes`] for the proxy of `scope`.
+fn scoped_routes(served: Vec<ServedDomain>, mode: Mode, scope: &Scope) -> Result<Vec<Route>> {
     let served: Vec<ServedDomain> = served
         .into_iter()
+        .filter(|served| scope.holds(served.worker.as_ref()))
         .filter(|served| served.domain.app_id.is_some() || mode == Mode::Public)
         .collect();
     let places: HashMap<&Hostname, usize> = served
@@ -269,7 +325,7 @@ impl Sent {
 /// Builds and sends tables, remembering the last one built, and the
 /// certificates the proxy is missing.
 struct Sender {
-    link: ProxyLink,
+    link: Target,
     /// Opens the private keys of certificates.
     keyring: Arc<Keyring>,
     pace: Pace,
@@ -283,11 +339,18 @@ struct Sender {
     unusable: HashSet<CertificateId>,
     /// Told which changes the proxy has taken.
     changes: RoutesChanged,
+    /// Whose proxy this is.
+    scope: Scope,
 }
 
 impl Sender {
     fn new(link: ProxyLink, keyring: Arc<Keyring>, pace: Pace) -> Self {
+        Self::scoped(Target::Local(link), keyring, pace, Scope::Home)
+    }
+
+    fn scoped(link: Target, keyring: Arc<Keyring>, pace: Pace, scope: Scope) -> Self {
         Self {
+            scope,
             link,
             keyring,
             pace,
@@ -322,7 +385,7 @@ impl Sender {
             .await
             .context("reading the panel mode")?;
         let table = self
-            .table(routes(served, mode)?)
+            .table(scoped_routes(served, mode, &self.scope)?)
             .context("building the route table")?;
         let (revision, routes) = (table.revision(), table.routes().len());
         match self.link.ask(ProxyRequest::ApplyRoutes(table)).await? {
@@ -355,6 +418,27 @@ impl Sender {
             .certificates()
             .await
             .context("reading the certificates")?;
+        // Only the certificates of the domains this proxy serves: a worker
+        // holds no key of an app that is not on it, and the main server
+        // none of an app that is on a worker (ADR 0034).
+        let served = database
+            .served_domains()
+            .await
+            .context("reading the domains")?;
+        let others: HashSet<&DomainHost> = served
+            .iter()
+            .filter(|served| !self.scope.holds(served.worker.as_ref()))
+            .map(|served| &served.domain.host)
+            .collect();
+        let ours: HashSet<&DomainHost> = served
+            .iter()
+            .filter(|served| self.scope.holds(served.worker.as_ref()))
+            .map(|served| &served.domain.host)
+            .collect();
+        stored.retain(|certificate| match &self.scope {
+            Scope::Home => !others.contains(&certificate.host) || ours.contains(&certificate.host),
+            Scope::Worker(_) => ours.contains(&certificate.host),
+        });
         // The panel's certificate waits in the database while the panel is
         // private; the proxy does not get it, so it cannot answer for the host.
         if panel::mode(database)
@@ -504,6 +588,99 @@ pub(crate) async fn keep_in_step(
         tokio::select! {
             // Cannot fail: `sender` holds the channel's other end.
             _ = changed.changed() => {}
+            () = tokio::time::sleep(wait) => {}
+        }
+    }
+}
+
+/// How often [`keep_workers_in_step`] looks for workers that came or went.
+const WORKER_WATCH: Duration = Duration::from_secs(5);
+
+/// Keeps the proxy of each connected worker in step with the database, with
+/// a [`Sender`] for each (ADR 0034): the table of the apps placed on it and
+/// the certificates of their domains, nothing else.
+///
+/// A worker that is not connected has no sender; one that connects again
+/// gets a new one, which sends everything afresh. Ends only when aborted.
+pub(crate) async fn keep_workers_in_step(
+    database: Database,
+    keyring: Arc<Keyring>,
+    fleet: Arc<Fleet>,
+    routes: RoutesChanged,
+    pace: Pace,
+) {
+    let mut keeping: HashMap<ServerName, (ServerId, Stopping)> = HashMap::new();
+    loop {
+        let workers = match database.servers().await {
+            Ok(servers) => servers
+                .into_iter()
+                .filter(|server| server.role == ServerRole::Worker)
+                .filter(|server| fleet.is_connected(&server.name))
+                .collect::<Vec<_>>(),
+            Err(error) => {
+                warn!(%error, "listing the workers failed; keeping the ones in step as they are");
+                tokio::time::sleep(WORKER_WATCH).await;
+                continue;
+            }
+        };
+        // Those gone, or replaced by a worker of the same name.
+        keeping.retain(|name, (id, _)| {
+            workers
+                .iter()
+                .any(|server| &server.name == name && server.id == *id)
+        });
+        for server in workers {
+            if keeping.contains_key(&server.name) {
+                continue;
+            }
+            info!(server = %server.name, "sending the route table and the certificates to the proxy of a worker");
+            let task = tokio::spawn(keep_worker(
+                database.clone(),
+                Arc::clone(&keyring),
+                Target::Worker {
+                    fleet: Arc::clone(&fleet),
+                    name: server.name.clone(),
+                },
+                server.id,
+                routes.subscribe(),
+                pace,
+            ));
+            keeping.insert(server.name, (server.id, Stopping(task)));
+        }
+        tokio::time::sleep(WORKER_WATCH).await;
+    }
+}
+
+/// A task that is aborted when this is dropped, so the senders of the
+/// workers end with their keeper.
+struct Stopping(tokio::task::JoinHandle<()>);
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// The loop of one worker's sender. Unlike [`keep_in_step`] it tells nobody
+/// that a change was taken: that is for the proxy of this server.
+async fn keep_worker(
+    database: Database,
+    keyring: Arc<Keyring>,
+    target: Target,
+    id: ServerId,
+    mut changed: watch::Receiver<u64>,
+    pace: Pace,
+) {
+    let mut sender = Sender::scoped(target, keyring, pace, Scope::Worker(id));
+    loop {
+        changed.mark_unchanged();
+        let wait = sender.round(&database, &changed).await;
+        tokio::select! {
+            result = changed.changed() => {
+                if result.is_err() {
+                    return;
+                }
+            }
             () = tokio::time::sleep(wait) => {}
         }
     }
@@ -1286,6 +1463,57 @@ mod tests {
     async fn go_public(f: &Fixture) {
         let key: rakitra_db::SettingKey = panel::MODE_KEY.parse().unwrap();
         f.database.set_setting(&key, "public").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_proxy_gets_the_domains_of_the_apps_on_its_server_only() {
+        let f = fixture().await;
+        f.add_domain("home.test").await;
+        let actor = owner();
+        let worker = f
+            .database
+            .add_server(&actor, &"edge-1".parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+        let project = f
+            .database
+            .create_project(&actor, &"edge".parse().unwrap())
+            .await
+            .unwrap();
+        let environment = f
+            .database
+            .create_environment(&actor, project.id, &"production".parse().unwrap())
+            .await
+            .unwrap();
+        let new = NewApp {
+            environment_id: environment.id,
+            server_id: worker.id,
+            name: "far".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        let far = f.database.create_app(&actor, &new).await.unwrap();
+        let host: DomainHost = "far.test".parse().unwrap();
+        f.database.add_domain(&actor, far.id, &host).await.unwrap();
+        let hosts_of = |scope: Scope| {
+            let database = f.database.clone();
+            async move {
+                let served = database.served_domains().await.unwrap();
+                scoped_routes(served, Mode::Private, &scope)
+                    .unwrap()
+                    .iter()
+                    .map(|route| route.host.to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+
+        assert_eq!(hosts_of(Scope::Home).await, ["home.test"]);
+        assert_eq!(hosts_of(Scope::Worker(worker.id)).await, ["far.test"]);
+        assert!(
+            hosts_of(Scope::Worker(ServerId::generate()))
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]

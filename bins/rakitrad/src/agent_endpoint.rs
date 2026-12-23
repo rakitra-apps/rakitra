@@ -289,6 +289,7 @@ where
                 let message = match &call.task {
                     Task::Helper(request) => Message::Call { id: next_call, request: request.clone() },
                     Task::Disk(request) => Message::Work { id: next_call, request: request.clone() },
+                    Task::Proxy(request) => Message::Proxy { id: next_call, request: request.clone() },
                 };
                 if let Err(error) = write(&mut writer, &message).await {
                     call.fail(CallError::Closed);
@@ -326,6 +327,18 @@ where
                 Some(Ok(Message::Worked { id, outcome })) => match open.remove(&id) {
                     Some(call) => {
                         if !call.finish_disk(outcome) {
+                            warn!(server = %name, id, "a worker answered with the wrong kind of reply");
+                            break Ended::Failed(LinkError::Unexpected);
+                        }
+                    }
+                    None => {
+                        warn!(server = %name, id, "a worker answered a call that is not open");
+                        break Ended::Failed(LinkError::Unexpected);
+                    }
+                },
+                Some(Ok(Message::Proxied { id, outcome })) => match open.remove(&id) {
+                    Some(call) => {
+                        if !call.finish_proxy(outcome) {
                             warn!(server = %name, id, "a worker answered with the wrong kind of reply");
                             break Ended::Failed(LinkError::Unexpected);
                         }

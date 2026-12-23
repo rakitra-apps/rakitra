@@ -12,7 +12,9 @@
 //! failed, a release added or pruned) are audited; the steps in between
 //! are not.
 
-use rakitra_core::{AppId, AppPort, CommandArg, DeploymentId, HealthPath, ReleaseId, ReleasePath};
+use rakitra_core::{
+    AppId, AppPort, CommandArg, DeploymentId, HealthPath, ReleaseId, ReleasePath, ServerId,
+};
 use rusqlite::{Connection, OptionalExtension as _, params};
 
 use crate::database::now_unix_ms;
@@ -274,6 +276,7 @@ type ServedRow = (
     i64,
     Option<i64>,
     Option<String>,
+    Option<String>,
 );
 
 /// A domain, and where its app's live instance listens: what the proxy
@@ -287,15 +290,22 @@ pub struct ServedDomain {
     pub live: Option<AppPort>,
     /// The release of the app's static site, if it serves one.
     pub site: Option<ReleaseId>,
+    /// The worker the app runs on; `None` for an app on the main server and
+    /// for the panel's own domain. Its route is the worker proxy's, not the
+    /// main server's (ADR 0034).
+    pub worker: Option<ServerId>,
 }
 
 fn served(
-    (id, app_id, host, wildcard, target, created, port, site): ServedRow,
+    (id, app_id, host, wildcard, target, created, port, site, worker): ServedRow,
 ) -> Result<ServedDomain, DbError> {
     Ok(ServedDomain {
         domain: workload::domain((id, app_id, host, wildcard, target, created))?,
         live: port.map(instance_port).transpose()?,
         site: site.map(|id| parse(&id, "site release id")).transpose()?,
+        worker: worker
+            .map(|id| parse(&id, "worker server id"))
+            .transpose()?,
     })
 }
 

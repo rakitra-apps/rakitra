@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use rakitra_ipc::helper::{BuildSpec, HelperRequest, HelperResponse};
+use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse};
 use rakitra_ipc::{IpcError, Limits, read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -15,7 +16,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -82,6 +83,22 @@ pub enum Message {
         id: u64,
         /// What came of it.
         outcome: DiskOutcome,
+    },
+    /// Main asks the worker's `rakitra-proxy` to do something (ADR 0034):
+    /// its route table, its certificates. The worker answers with a
+    /// [`Message::Proxied`] of the same `id`.
+    Proxy {
+        /// Chosen by main, unique on this channel while the call is open.
+        id: u64,
+        /// What to ask the proxy.
+        request: ProxyRequest,
+    },
+    /// The worker's answer to a [`Message::Proxy`].
+    Proxied {
+        /// The `id` of the call.
+        id: u64,
+        /// What came of it.
+        outcome: ProxyOutcome,
     },
     /// The worker's answer to a [`Message::Call`].
     Reply {
@@ -393,6 +410,21 @@ pub enum DiskOutcome {
     Busy,
 }
 
+/// What came of a [`Message::Proxy`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
+pub enum ProxyOutcome {
+    /// The proxy answered (which may itself be a refusal).
+    Answered {
+        /// The proxy's answer.
+        response: ProxyResponse,
+    },
+    /// The worker has no proxy to reach, or it did not answer in time.
+    Unavailable,
+    /// The worker is already doing as much as it takes on at once.
+    Busy,
+}
+
 /// What came of a [`Message::Call`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
@@ -648,6 +680,36 @@ mod tests {
             let worked = Message::Worked { id: 4, outcome };
             send(&mut a, &worked).await.unwrap();
             assert_eq!(receive(&mut b).await.unwrap(), worked);
+        }
+    }
+
+    #[tokio::test]
+    async fn proxy_calls_cross_the_wire() {
+        let (mut a, mut b) = duplex(4096);
+        let messages = [
+            Message::Proxy {
+                id: 5,
+                request: ProxyRequest::Status,
+            },
+            Message::Proxied {
+                id: 5,
+                outcome: ProxyOutcome::Answered {
+                    response: ProxyResponse::Stored,
+                },
+            },
+            Message::Proxied {
+                id: 6,
+                outcome: ProxyOutcome::Unavailable,
+            },
+            Message::Proxied {
+                id: 7,
+                outcome: ProxyOutcome::Busy,
+            },
+        ];
+
+        for message in messages {
+            send(&mut a, &message).await.unwrap();
+            assert_eq!(receive(&mut b).await.unwrap(), message);
         }
     }
 

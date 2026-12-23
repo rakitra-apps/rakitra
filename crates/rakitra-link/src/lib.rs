@@ -26,7 +26,7 @@ mod tls;
 pub use backoff::Backoff;
 pub use message::{
     ALPN, CopyBounds, DiskOutcome, DiskRequest, FRAME_LIMIT, HEARTBEAT_EVERY, IDLE_LIMIT, Message,
-    Outcome, PROTOCOL_VERSION, Refusal, SealedVar, UPLOAD_CHUNK, WirePlan, WireStart, accept_hello,
-    decode_chunk, encode_chunk, may_relay, receive, send,
+    Outcome, PROTOCOL_VERSION, ProxyOutcome, Refusal, SealedVar, UPLOAD_CHUNK, WirePlan, WireStart,
+    accept_hello, decode_chunk, encode_chunk, may_relay, receive, send,
 };
 pub use tls::{LinkError, SERVER_NAME, client_config, connect, server_config};

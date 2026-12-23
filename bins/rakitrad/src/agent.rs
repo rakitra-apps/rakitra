@@ -26,7 +26,8 @@ use anyhow::{Context, Result, bail, ensure};
 use rakitra_crypto::WorkerSecretKey;
 use rakitra_ipc::helper::{BUILD_ANSWER_TIMEOUT, HelperRequest, HelperResponse};
 use rakitra_link::{
-    Backoff, DiskOutcome, IDLE_LIMIT, LinkError, Message, Outcome, may_relay, receive, send,
+    Backoff, DiskOutcome, IDLE_LIMIT, LinkError, Message, Outcome, ProxyOutcome, may_relay,
+    receive, send,
 };
 use rakitra_runtime::HelperClient;
 use secrecy::{ExposeSecret, SecretString};
@@ -35,6 +36,7 @@ use tracing::{info, warn};
 
 use crate::deploy::layout::Layout;
 use crate::desired::Store;
+use crate::proxy_routes::ProxyLink;
 use crate::worker_disk::Disks;
 use crate::{Ready, Shutdown};
 
@@ -130,7 +132,13 @@ impl Credentials {
 ///
 /// When the credentials or the desired-state directory cannot be used.
 /// A main that cannot be reached is not an error: it is retried.
-pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown) -> Result<()> {
+pub(crate) async fn run(
+    dir: &Path,
+    owner: u32,
+    proxy: Option<ProxyLink>,
+    ready: Ready,
+    shutdown: Shutdown,
+) -> Result<()> {
     let state_dir = dir.to_owned();
     let (dir, store_dir): (PathBuf, PathBuf) = (dir.to_owned(), dir.join("desired"));
     let (credentials, store) = tokio::task::spawn_blocking(move || {
@@ -158,6 +166,7 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
     ready();
     let agent = format!("rakitrad/{}", env!("CARGO_PKG_VERSION"));
     let helper = Arc::new(HelperClient::default());
+    let proxy = proxy.map(Arc::new);
     let mut backoff = Backoff::new();
     let mut shutdown = shutdown;
     loop {
@@ -173,7 +182,13 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
                 Ok(channel) => {
                     backoff.reset();
                     info!("connected to main");
-                    let ended = answer(channel, Arc::clone(&helper), Arc::clone(&disks)).await;
+                    let ended = answer(
+                        channel,
+                        Arc::clone(&helper),
+                        Arc::clone(&disks),
+                        proxy.clone(),
+                    )
+                    .await;
                     warn!(reason = %ended, "the channel to main ended");
                 }
                 Err(error) => warn!(%error, "connecting to main failed"),
@@ -202,6 +217,9 @@ fn load_box_key(dir: &Path, owner: u32) -> Result<Option<WorkerSecretKey>> {
         .map_err(|_| anyhow::anyhow!("{} is not a key", path.display()))?;
     Ok(Some(key))
 }
+
+/// How long the agent waits for its proxy to answer a call of main's.
+const PROXY_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many of main's calls the agent works on at once.
 const RELAYED_AT_ONCE: usize = 4;
@@ -235,7 +253,12 @@ where
 /// Pings are answered at once. A call is passed on to the helper unless
 /// [`may_relay`] says no; up to [`RELAYED_AT_ONCE`] run together and the
 /// next is answered `busy`, so a slow build never holds up the heartbeat.
-async fn answer<S, H>(channel: S, helper: Arc<H>, disks: Arc<Disks>) -> LinkError
+async fn answer<S, H>(
+    channel: S,
+    helper: Arc<H>,
+    disks: Arc<Disks>,
+    proxy: Option<Arc<ProxyLink>>,
+) -> LinkError
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     H: Helper,
@@ -313,6 +336,36 @@ where
                 Message::Worked {
                     id,
                     outcome: DiskOutcome::Busy,
+                }
+            }
+            Message::Proxy { id, request } => {
+                let outcome = match &proxy {
+                    None => Some(ProxyOutcome::Unavailable),
+                    Some(link) => {
+                        if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
+                            let (link, answers) = (Arc::clone(link), answers.clone());
+                            tokio::spawn(async move {
+                                let outcome = match tokio::time::timeout(
+                                    PROXY_ANSWER_TIMEOUT,
+                                    link.ask(request),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(response)) => ProxyOutcome::Answered { response },
+                                    _ => ProxyOutcome::Unavailable,
+                                };
+                                drop(permit);
+                                let _ = answers.send(Message::Proxied { id, outcome }).await;
+                            });
+                            None
+                        } else {
+                            Some(ProxyOutcome::Busy)
+                        }
+                    }
+                };
+                match outcome {
+                    Some(outcome) => Message::Proxied { id, outcome },
+                    None => continue,
                 }
             }
             _ => break LinkError::Unexpected,
@@ -470,6 +523,7 @@ mod tests {
             run(
                 &state,
                 me(),
+                None,
                 Box::new(|| {}),
                 Box::pin(async {
                     let _ = stopped.await;
@@ -499,6 +553,7 @@ mod tests {
             run(
                 &state,
                 me(),
+                None,
                 Box::new(|| {}),
                 Box::pin(async {
                     let _ = stopped.await;
@@ -564,7 +619,7 @@ mod tests {
     async fn a_call_is_passed_to_the_helper_and_answered() {
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
-        tokio::spawn(answer(worker, Arc::clone(&helper), nowhere()));
+        tokio::spawn(answer(worker, Arc::clone(&helper), nowhere(), None));
 
         call(&mut main, 5, HelperRequest::Version).await;
 
@@ -584,7 +639,7 @@ mod tests {
     async fn the_firewall_never_travels_the_channel() {
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
         let helper = fake(Duration::ZERO, false);
-        tokio::spawn(answer(worker, Arc::clone(&helper), nowhere()));
+        tokio::spawn(answer(worker, Arc::clone(&helper), nowhere(), None));
 
         call(&mut main, 1, HelperRequest::ConfirmFirewall).await;
 
@@ -601,7 +656,7 @@ mod tests {
     #[tokio::test]
     async fn a_helper_that_cannot_be_reached_is_unavailable() {
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
-        tokio::spawn(answer(worker, fake(Duration::ZERO, true), nowhere()));
+        tokio::spawn(answer(worker, fake(Duration::ZERO, true), nowhere(), None));
 
         call(&mut main, 2, HelperRequest::Ping).await;
 
@@ -621,6 +676,7 @@ mod tests {
             worker,
             fake(Duration::from_secs(60), false),
             nowhere(),
+            None,
         ));
         for id in 0..=RELAYED_AT_ONCE as u64 {
             call(&mut main, id, HelperRequest::Ping).await;
@@ -651,7 +707,7 @@ mod tests {
             },
         ] {
             let (mut main, worker) = tokio::io::duplex(16 * 1024);
-            let ended = tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere()));
+            let ended = tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 
             send(&mut main, &message).await.unwrap();
 
@@ -665,7 +721,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("apps/shop")).unwrap();
         let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
-        tokio::spawn(answer(worker, fake(Duration::ZERO, false), disks));
+        tokio::spawn(answer(worker, fake(Duration::ZERO, false), disks, None));
 
         send(
             &mut main,
@@ -691,7 +747,7 @@ mod tests {
     #[tokio::test]
     async fn disk_work_that_cannot_be_done_says_so_without_ending_the_channel() {
         let (mut main, worker) = tokio::io::duplex(16 * 1024);
-        tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere()));
+        tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
 
         send(
             &mut main,
@@ -715,6 +771,63 @@ mod tests {
             }
         ));
         assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 4 });
+    }
+
+    #[tokio::test]
+    async fn a_proxy_call_without_a_proxy_is_unavailable() {
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
+
+        send(
+            &mut main,
+            &Message::Proxy {
+                id: 9,
+                request: rakitra_ipc::proxy::ProxyRequest::Status,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Proxied {
+                id: 9,
+                outcome: ProxyOutcome::Unavailable
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_cannot_be_reached_is_unavailable() {
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        let link = ProxyLink {
+            socket: PathBuf::from("/nonexistent/proxy.sock"),
+            uid: 1,
+        };
+        tokio::spawn(answer(
+            worker,
+            fake(Duration::ZERO, false),
+            nowhere(),
+            Some(Arc::new(link)),
+        ));
+
+        send(
+            &mut main,
+            &Message::Proxy {
+                id: 2,
+                request: rakitra_ipc::proxy::ProxyRequest::Status,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Proxied {
+                id: 2,
+                outcome: ProxyOutcome::Unavailable
+            }
+        );
     }
 
     #[test]
