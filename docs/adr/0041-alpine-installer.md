@@ -7,7 +7,7 @@
 
 ## Konteks
 
-Setelah [ADR 0040](0040-openrc-service-manager.md), app bisa berjalan di OpenRC, tetapi Rakitra sendiri belum bisa dipasang di Alpine: `install.sh` menolak host tanpa systemd, tidak ada skrip untuk `rakitrad`, helper, dan proxy, `sysusers.d`/`tmpfiles.d` tidak ada di busybox, dan `rakitrad` hanya menerima master key dari `LoadCredential=` systemd ([ADR 0008](0008-secrets-encryption.md)). `hardening.rs` juga memakai `systemd-run`, `systemctl`, dan `apt`.
+Setelah [ADR 0040](0040-openrc-service-manager.md), app bisa berjalan di OpenRC, tetapi Rakitra sendiri belum bisa dipasang di Alpine: `install.sh` menolak host tanpa systemd, tidak ada skrip untuk `rakitrad`, helper, dan proxy, `sysusers.d`/`tmpfiles.d` tidak ada di busybox, dan `rakitrad` hanya menerima master key dari `LoadCredential=` systemd ([ADR 0008](0008-secret-encryption.md)). `hardening.rs` juga memakai `systemd-run`, `systemctl`, dan `apt`.
 
 ## Keputusan
 
