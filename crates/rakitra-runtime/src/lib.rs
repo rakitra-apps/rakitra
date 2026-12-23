@@ -11,7 +11,7 @@
 //! roadmap steps that bring them.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 use std::future::Future;
 

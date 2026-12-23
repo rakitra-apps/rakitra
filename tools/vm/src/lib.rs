@@ -16,7 +16,7 @@
 //! [ADR 0006]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0006-system-test-vm.md
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
+#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 pub mod acme;
 pub mod alpine;
