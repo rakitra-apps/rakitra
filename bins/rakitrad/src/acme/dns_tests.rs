@@ -108,7 +108,7 @@ async fn world(mode: Mode, provider_zone: &str) -> World {
 }
 
 async fn run(w: &World) -> Result<super::Issued, super::IssueError> {
-    issue_with(&w.account, &host(), &Proxy, Some(&w.dns), FAST).await
+    issue_with(&w.account, &host(), false, &Proxy, Some(&w.dns), FAST).await
 }
 
 fn rejecting_the_others() -> Mode {
@@ -256,11 +256,40 @@ async fn a_cname_at_the_challenge_name_sends_the_record_to_its_target() {
 async fn without_dns_the_third_kind_is_not_tried() {
     let w = world(rejecting_the_others(), "example.com").await;
 
-    let error = issue_with(&w.account, &host(), &Proxy, None, FAST)
+    let error = issue_with(&w.account, &host(), false, &Proxy, None, FAST)
         .await
         .err()
         .unwrap();
 
     assert_eq!(error.weight, 2);
+    assert!(w.provider.records().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wildcard_is_answered_by_dns_01_alone() {
+    let w = world(rejecting_the_others(), "example.com").await;
+
+    let issued = issue_with(&w.account, &host(), true, &Proxy, Some(&w.dns), FAST).await;
+
+    assert!(issued.is_ok(), "{issued:?}");
+    assert_eq!(w.provider.cleanups(), 1);
+    assert_eq!(
+        w.ca.orders(),
+        1,
+        "no HTTP-01 or TLS-ALPN-01 order came first"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wildcard_without_a_provider_is_not_ordered() {
+    let w = world(rejecting_the_others(), "example.com").await;
+
+    let error = issue_with(&w.account, &host(), true, &Proxy, None, FAST)
+        .await
+        .err()
+        .unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert_eq!(w.ca.orders(), 0, "the CA is never asked");
     assert!(w.provider.records().is_empty());
 }

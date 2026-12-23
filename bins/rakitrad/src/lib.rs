@@ -871,7 +871,7 @@ fn order_certificates(
     );
     let (relay, keeper) =
         challenge_relay::ChallengeRelay::with_fleet(proxy.clone(), fleet.cloned());
-    let orderer = acme::orderer::CaOrderer::new(
+    let mut orderer = acme::orderer::CaOrderer::new(
         database.clone(),
         Arc::clone(keyring),
         acme.directory.clone(),
@@ -879,6 +879,7 @@ fn order_certificates(
         relay,
         acme::orderer::builder_for(acme.ca_file.clone()),
     );
+    orderer.live_dns = true;
     let scheduler = acme_scheduler::Scheduler {
         database: database.clone(),
         keyring: Arc::clone(keyring),

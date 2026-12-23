@@ -70,8 +70,17 @@ pub(crate) fn now_unix_ms() -> i64 {
 
 /// What asks the CA for one certificate.
 pub(crate) trait Orderer: Sync {
-    /// Orders a certificate for `host`.
-    fn order(&self, host: &Hostname) -> impl Future<Output = Result<Issued, IssueError>> + Send;
+    /// Orders a certificate for `host`, or for `*.host` with `wildcard`.
+    fn order(
+        &self,
+        host: &Hostname,
+        wildcard: bool,
+    ) -> impl Future<Output = Result<Issued, IssueError>> + Send;
+
+    /// Whether wildcards can be ordered: they need DNS-01 (ADR 0042).
+    fn wildcards(&self) -> impl Future<Output = bool> + Send {
+        async { false }
+    }
 }
 
 /// Orders and renews the certificates of the domains.
@@ -125,9 +134,10 @@ impl<O: Orderer> Scheduler<O> {
                 );
                 return Ok(());
             }
+            let wildcards = self.orderer.wildcards().await;
             let list = self
                 .database
-                .acme_candidates(now, RENEW_BEFORE_MS, room.min(BATCH))
+                .acme_candidates(now, RENEW_BEFORE_MS, room.min(BATCH), wildcards)
                 .await?;
             let fresh: Vec<_> = list
                 .into_iter()
@@ -137,15 +147,19 @@ impl<O: Orderer> Scheduler<O> {
                 return Ok(());
             }
             for candidate in fresh {
-                // `acme_candidates` never lists a wildcard.
-                self.order(candidate.domain_id, candidate.host.hostname())
-                    .await;
+                // A wildcard is listed only when the orderer can do DNS-01.
+                self.order(
+                    candidate.domain_id,
+                    candidate.host.hostname(),
+                    candidate.host.is_wildcard(),
+                )
+                .await;
             }
         }
     }
 
-    async fn order(&self, domain: DomainId, host: &Hostname) {
-        let outcome = match self.orderer.order(host).await {
+    async fn order(&self, domain: DomainId, host: &Hostname, wildcard: bool) {
+        let outcome = match self.orderer.order(host, wildcard).await {
             Ok(issued) => self
                 .store(domain, issued)
                 .await
@@ -295,6 +309,7 @@ mod tests {
         answers: Mutex<VecDeque<Result<Issued, IssueError>>>,
         asked: Mutex<Vec<String>>,
         ordered: Notify,
+        wildcards: std::sync::atomic::AtomicBool,
     }
 
     impl Script {
@@ -308,11 +323,22 @@ mod tests {
     }
 
     impl Orderer for Arc<Script> {
+        fn wildcards(&self) -> impl Future<Output = bool> + Send {
+            let on = self.wildcards.load(std::sync::atomic::Ordering::SeqCst);
+            async move { on }
+        }
+
         fn order(
             &self,
             host: &Hostname,
+            wildcard: bool,
         ) -> impl Future<Output = Result<Issued, IssueError>> + Send {
-            self.asked.lock().unwrap().push(host.to_string());
+            let name = if wildcard {
+                format!("*.{host}")
+            } else {
+                host.to_string()
+            };
+            self.asked.lock().unwrap().push(name);
             let answer = self
                 .answers
                 .lock()
@@ -511,6 +537,21 @@ mod tests {
 
         assert_eq!(f.script.asked(), Vec::<String>::new());
         assert_eq!(f.orders().await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_is_ordered_once_the_orderer_can_answer_dns_01() {
+        let f = fixture().await;
+        f.domain("*.shop.test").await;
+        f.script
+            .wildcards
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        f.script.then(Ok(issued(START + 90 * DAY_MS)));
+
+        f.scheduler.round().await;
+
+        assert_eq!(f.script.asked(), ["*.shop.test"]);
+        assert_eq!(f.orders().await, 1);
     }
 
     #[tokio::test]
@@ -828,7 +869,11 @@ mod tests {
     struct Closing(Database, Mutex<u32>);
 
     impl Orderer for Closing {
-        fn order(&self, _: &Hostname) -> impl Future<Output = Result<Issued, IssueError>> + Send {
+        fn order(
+            &self,
+            _: &Hostname,
+            _: bool,
+        ) -> impl Future<Output = Result<Issued, IssueError>> + Send {
             let mut count = self.1.lock().unwrap();
             *count = count.saturating_add(1);
             let database = self.0.clone();

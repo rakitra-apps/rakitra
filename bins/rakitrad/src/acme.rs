@@ -198,12 +198,15 @@ pub async fn issue<P: Publisher>(
     publisher: &P,
     timing: Timing,
 ) -> Result<Issued, IssueError> {
-    issue_with(account, host, publisher, None, timing).await
+    issue_with(account, host, false, publisher, None, timing).await
 }
 
 /// [`issue`], with DNS-01 as the last kind of challenge when `dns` is given
 /// (ADR 0042). The TXT records it publishes are taken back after each
 /// validation, whatever came of it.
+///
+/// With `wildcard`, the order is for `*.host` and DNS-01 is the only kind
+/// the CA offers for it, so nothing is asked without `dns`.
 ///
 /// # Errors
 ///
@@ -211,22 +214,35 @@ pub async fn issue<P: Publisher>(
 pub async fn issue_with<P: Publisher>(
     account: &Account,
     host: &Hostname,
+    wildcard: bool,
     publisher: &P,
     dns: Option<&Dns>,
     timing: Timing,
 ) -> Result<Issued, IssueError> {
     let _clear = Clear(publisher);
     let mut last = fail(Failure::Rejected, "no challenge was tried");
-    let mut kinds = vec![ChallengeType::Http01, ChallengeType::TlsAlpn01];
+    let mut kinds = if wildcard {
+        Vec::new()
+    } else {
+        vec![ChallengeType::Http01, ChallengeType::TlsAlpn01]
+    };
     if dns.is_some() {
         kinds.push(ChallengeType::Dns01);
+    }
+    if kinds.is_empty() {
+        return Err(fail(
+            Failure::Rejected,
+            "a wildcard needs a DNS provider for DNS-01",
+        ));
     }
     let tried = u32::try_from(kinds.len()).unwrap_or(2);
     for kind in kinds {
         let published = Published::default();
         let outcome = tokio::time::timeout(
             timing.attempt,
-            attempt(account, host, kind, publisher, dns, &published, timing),
+            attempt(
+                account, host, wildcard, kind, publisher, dns, &published, timing,
+            ),
         )
         .await
         .unwrap_or_else(|_| {
@@ -259,6 +275,7 @@ pub async fn issue_with<P: Publisher>(
 async fn attempt<P: Publisher>(
     account: &Account,
     host: &Hostname,
+    wildcard: bool,
     kind: ChallengeType,
     publisher: &P,
     dns: Option<&Dns>,
@@ -266,7 +283,12 @@ async fn attempt<P: Publisher>(
     timing: Timing,
 ) -> Result<Issued, Miss> {
     let other = |e: instant_acme::Error| Miss::other(classify(&e));
-    let identifiers = [Identifier::Dns(host.as_str().to_owned())];
+    let name = if wildcard {
+        format!("*.{host}")
+    } else {
+        host.as_str().to_owned()
+    };
+    let identifiers = [Identifier::Dns(name)];
     let mut order = account
         .new_order(&NewOrder::new(&identifiers))
         .await

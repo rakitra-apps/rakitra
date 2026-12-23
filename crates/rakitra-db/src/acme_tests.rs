@@ -278,7 +278,7 @@ const DAY: i64 = 86_400_000;
 const NOW: i64 = 100 * DAY;
 
 async fn candidates(db: &Database) -> Vec<String> {
-    db.acme_candidates(NOW, 30 * DAY, 50)
+    db.acme_candidates(NOW, 30 * DAY, 50, false)
         .await
         .unwrap()
         .into_iter()
@@ -306,7 +306,10 @@ async fn domains_without_a_certificate_come_before_the_soonest_to_expire() {
     f.set(&fresh, &ending(NOW + 31 * DAY)).await;
     f.set(&f.domain, &ending(NOW - DAY)).await;
 
-    let found = f.db.acme_candidates(NOW, 30 * DAY, 50).await.unwrap();
+    let found =
+        f.db.acme_candidates(NOW, 30 * DAY, 50, false)
+            .await
+            .unwrap();
 
     let hosts: Vec<_> = found.iter().map(|c| c.host.to_string()).collect();
     // The expired certificate is the soonest to expire; fresh stays out.
@@ -338,6 +341,20 @@ async fn the_renewal_window_includes_its_edge_and_wildcards_never_come() {
 }
 
 #[tokio::test]
+async fn wildcards_come_only_when_asked_for() {
+    let f = fixture().await;
+    f.domain("*.example.com").await;
+
+    let with = f.db.acme_candidates(NOW, 30 * DAY, 50, true).await.unwrap();
+
+    let hosts: Vec<_> = with.iter().map(|c| c.host.to_string()).collect();
+    assert_eq!(hosts, ["example.com", "*.example.com"]);
+    assert!(with[1].host.is_wildcard());
+    assert!(!with[0].host.is_wildcard());
+    assert_eq!(candidates(&f.db).await, ["example.com"]);
+}
+
+#[tokio::test]
 async fn a_domain_waits_for_its_next_attempt() {
     let f = fixture().await;
     f.db.record_certificate_failure(f.domain.id, 1, NOW + 1, "x")
@@ -358,8 +375,8 @@ async fn the_list_is_cut_to_the_limit_and_empty_for_a_limit_of_none() {
     f.domain("a.example.com").await;
     f.domain("b.example.com").await;
 
-    let found = f.db.acme_candidates(NOW, 30 * DAY, 2).await.unwrap();
-    let none = f.db.acme_candidates(NOW, 30 * DAY, 0).await.unwrap();
+    let found = f.db.acme_candidates(NOW, 30 * DAY, 2, false).await.unwrap();
+    let none = f.db.acme_candidates(NOW, 30 * DAY, 0, false).await.unwrap();
 
     assert_eq!(found.len(), 2);
     assert_eq!(none.len(), 0);
@@ -370,7 +387,7 @@ async fn a_damaged_domain_host_is_reported() {
     let f = fixture().await;
     tamper(&f.db, "UPDATE domains SET host = 'NOT A HOST'").await;
 
-    let read = f.db.acme_candidates(NOW, 30 * DAY, 5).await;
+    let read = f.db.acme_candidates(NOW, 30 * DAY, 5, false).await;
 
     assert!(matches!(read, Err(DbError::Corrupt { .. })), "{read:?}");
 }

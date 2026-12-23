@@ -56,6 +56,50 @@ impl Published {
 }
 
 impl Dns {
+    /// The providers the database holds, opened with `keyring`, and the
+    /// check against the system's resolvers. `None` without a provider
+    /// that works: a provider that cannot be opened or built is left out,
+    /// with a warning that never holds a credential.
+    pub async fn load(
+        database: &rakitra_db::Database,
+        keyring: &rakitra_crypto::Keyring,
+    ) -> Option<Self> {
+        let opened = match database.open_dns_providers(keyring).await {
+            Ok(opened) => opened,
+            Err(error) => {
+                warn!(%error, "the DNS providers could not be read");
+                return None;
+            }
+        };
+        let mut registry = Registry::new();
+        for provider in opened {
+            let Ok(credentials) = provider.credentials else {
+                warn!(id = %provider.id, kind = %provider.kind, "a DNS provider's credentials do not open with the keys held");
+                continue;
+            };
+            match rakitra_dns::build(&provider.kind, &provider.config, &credentials) {
+                Ok(built) => registry.add(built),
+                Err(error) => {
+                    warn!(id = %provider.id, kind = %provider.kind, %error, "a DNS provider could not be set up");
+                }
+            }
+        }
+        if registry.is_empty() {
+            return None;
+        }
+        let conf = tokio::task::spawn_blocking(|| std::fs::read_to_string("/etc/resolv.conf"))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let propagation = Propagation::new(
+            Arc::new(rakitra_dns::Network),
+            Arc::new(rakitra_dns::System),
+            rakitra_dns::parse_resolv_conf(&conf),
+        );
+        Some(Self::new(registry, propagation))
+    }
+
     /// DNS-01 through `registry`, checked by `propagation`.
     #[must_use]
     pub fn new(registry: Registry, propagation: Propagation) -> Self {

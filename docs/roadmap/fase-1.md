@@ -254,7 +254,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M9 · DNS-01
 
-- [ ] **9.1** 📦 Crate `rakitra-dns`: trait `DnsProvider`, alur ACME DNS-01 (termasuk wildcard), cek propagasi, kredensial terenkripsi.
+- [x] **9.1** 📦 Crate `rakitra-dns`: trait `DnsProvider`, alur ACME DNS-01 (termasuk wildcard), cek propagasi, kredensial terenkripsi.
 - [ ] **9.2** 🔒 Fallback universal: RFC 2136 (TSIG) dan acme-dns, dites dengan server DNS lokal di VM.
 - [ ] **9.3** Provider: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Test kontrak dengan rekaman HTTP + akun sandbox bila tersedia.
 - [ ] **9.4** `rakitra dns add/list/remove`, validasi scope token bila provider mendukung.

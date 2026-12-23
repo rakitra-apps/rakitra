@@ -819,8 +819,8 @@ async fn the_orderer_registers_the_account_once_and_orders_with_it_each_time() {
     // the account is what is checked.
     let orderer = orderer(&database, &ca);
 
-    let first = orderer.order(&host()).await;
-    let second = orderer.order(&host()).await;
+    let first = orderer.order(&host(), false).await;
+    let second = orderer.order(&host(), false).await;
 
     assert!(first.is_err() && second.is_err());
     assert_eq!(ca.accounts(), 1, "the second order reused the account");
@@ -841,11 +841,11 @@ async fn an_account_the_ca_forgot_is_registered_again_for_the_next_order() {
     );
     let orderer = orderer(&database, &ca);
 
-    let first = orderer.order(&host()).await.unwrap_err();
+    let first = orderer.order(&host(), false).await.unwrap_err();
     assert_eq!(first.failure, Failure::AccountGone);
     assert_eq!(ca.accounts(), 1);
 
-    orderer.order(&host()).await.unwrap_err();
+    orderer.order(&host(), false).await.unwrap_err();
     assert_eq!(ca.accounts(), 2, "a new account, not the stored one");
 }
 
@@ -856,7 +856,7 @@ async fn a_ca_that_is_down_when_the_account_is_opened_is_unreachable() {
     ca.set_down();
     let orderer = orderer(&database, &ca);
 
-    let error = orderer.order(&host()).await.unwrap_err();
+    let error = orderer.order(&host(), false).await.unwrap_err();
 
     assert_eq!(error.failure, Failure::Unreachable);
     assert_eq!(error.weight, 1);

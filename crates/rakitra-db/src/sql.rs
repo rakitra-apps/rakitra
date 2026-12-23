@@ -284,11 +284,11 @@ pub(crate) const COUNT_ACME_ORDERS: &str =
 // Hostnames (not wildcards) that need an order: no certificate, or one that
 // ends by ?1 (now plus the renewal window), and whose next attempt (?2, now)
 // has come. Those without a certificate first, then the soonest to expire.
-pub(crate) const ACME_CANDIDATES: &str = "SELECT d.id, d.host, c.not_after \
+pub(crate) const ACME_CANDIDATES: &str = "SELECT d.id, d.host, d.wildcard, c.not_after \
      FROM domains d \
      LEFT JOIN certificates c ON c.domain_id = d.id \
      LEFT JOIN certificate_attempts a ON a.domain_id = d.id \
-     WHERE d.wildcard = 0 \
+     WHERE (d.wildcard = 0 OR ?4 = 1) \
        AND (c.not_after IS NULL OR c.not_after <= ?1) \
        AND (a.next_attempt IS NULL OR a.next_attempt <= ?2) \
      ORDER BY c.not_after IS NOT NULL, c.not_after, d.host LIMIT ?3";

@@ -29,6 +29,8 @@ Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file ot
 
 > **Catatan port:** WireGuard butuh UDP. Agar tetap "hanya 80 & 443", WireGuard dijalankan di **UDP 443**. Konsekuensinya HTTP/3 (QUIC, juga UDP 443) tidak bisa aktif bersamaan. Untuk MVP ini wajar karena HTTP/3 bukan prioritas.
 
+> **Lalu lintas keluar DNS-01:** cek propagasi ([ADR 0042](adr/0042-dns-01.md)) bertanya langsung ke name server otoritatif lewat UDP dan TCP port 53, tanpa rekursi. Alamat pribadi, loopback, dan link-local ditolak sebagai name server. Firewall yang membatasi lalu lintas keluar harus mengizinkan port 53 ke internet bila DNS-01 dipakai.
+
 ## Autentikasi Web UI / API
 
 - **Username + password**: Argon2id, cek panjang minimal, dan opsional cek terhadap daftar password bocor (k-anonymity, bisa dimatikan agar offline).
