@@ -72,7 +72,7 @@ fn a_read_with_a_cursor_gives_only_what_came_after() {
     assert_eq!(lines, ["three", "four"]);
     assert_eq!(next, Some(cursor("g=0;o=19")));
     let (lines, again) = get(&dirs, next.as_ref(), 10);
-    assert!(lines.is_empty());
+    assert!(lines.is_empty(), "{lines:?}");
     assert_eq!(again, next);
 }
 
@@ -112,13 +112,13 @@ fn a_tail_never_gives_a_line_that_is_not_finished() {
 fn no_log_or_no_instance_gives_an_empty_answer() {
     let dirs = dirs();
     let (lines, next) = get(&dirs, None, 10);
-    assert!(lines.is_empty());
+    assert!(lines.is_empty(), "{lines:?}");
     assert!(next.is_some());
     std::fs::remove_file(dirs.init_d.join("rakitra-web--20001")).unwrap();
     append(&dirs, "x\n");
     let after = cursor("g=0;o=0");
     let (lines, next) = get(&dirs, Some(&after), 10);
-    assert!(lines.is_empty());
+    assert!(lines.is_empty(), "{lines:?}");
     assert_eq!(next, Some(after));
 }
 
@@ -336,5 +336,6 @@ async fn read_logs_on_openrc_reads_the_file_and_never_runs_journalctl() {
         HelperResponse::Logs { entries, .. } => assert_eq!(entries[0].message, "hello"),
         other => panic!("{other:?}"),
     }
-    assert!(fixture.system.runner.lines().is_empty());
+    let ran = fixture.system.runner.lines();
+    assert!(ran.is_empty(), "{ran:?}");
 }

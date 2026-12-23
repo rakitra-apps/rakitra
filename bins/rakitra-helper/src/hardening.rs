@@ -45,16 +45,16 @@ pub(crate) struct HostPaths {
     pub(crate) fstab: PathBuf,
     /// The program of automatic updates, which must be installed.
     pub(crate) unattended: PathBuf,
-    /// OpenRC: the script `crond` runs daily for automatic updates,
+    /// `OpenRC`: the script `crond` runs daily for automatic updates,
     /// `/etc/periodic/daily/rakitra-security-updates`.
     pub(crate) periodic: PathBuf,
-    /// OpenRC: the program that runs the daily scripts, `/usr/sbin/crond`,
+    /// `OpenRC`: the program that runs the daily scripts, `/usr/sbin/crond`,
     /// which must be installed.
     pub(crate) crond: PathBuf,
-    /// OpenRC: the script that puts the old firewall rules back,
+    /// `OpenRC`: the script that puts the old firewall rules back,
     /// `/run/rakitra/firewall-revert.sh`.
     pub(crate) revert_script: PathBuf,
-    /// OpenRC: the pid file of that script while it waits,
+    /// `OpenRC`: the pid file of that script while it waits,
     /// `/run/rakitra/firewall-revert.pid`.
     pub(crate) revert_pid: PathBuf,
 }
@@ -84,16 +84,16 @@ const REVERT_TIMER: &str = "rakitra-firewall-revert.timer";
 /// The unit that loads the saved rules at boot.
 const BOOT_UNIT: &str = "rakitra-firewall.service";
 
-/// The OpenRC script that does the same.
+/// The `OpenRC` script that does the same.
 const OPENRC_FIREWALL: &str = "rakitra-firewall";
 
-/// OpenRC's program that starts a process in the background and keeps its pid.
+/// `OpenRC`'s program that starts a process in the background and keeps its pid.
 const START_STOP_DAEMON: &str = "/sbin/start-stop-daemon";
 
-/// The shell that runs the way back under OpenRC: it runs one fixed script.
+/// The shell that runs the way back under `OpenRC`: it runs one fixed script.
 const SH: &str = "/bin/sh";
 
-/// The script `crond` runs every day under OpenRC (Alpine has no
+/// The script `crond` runs every day under `OpenRC` (Alpine has no
 /// `unattended-upgrades`). `apk` has no security-only upgrade: every package
 /// is brought to the version of its release branch.
 const PERIODIC_SCRIPT: &str = "\
@@ -260,7 +260,7 @@ async fn cancel_revert<R: Runner>(system: &System<R>) -> Result<(), RunError> {
 }
 
 /// Schedules `nft args` to run in [`FIREWALL_CONFIRM_WINDOW`], so that it
-/// happens even if the helper dies. systemd: a transient timer. OpenRC: a
+/// happens even if the helper dies. systemd: a transient timer. `OpenRC`: a
 /// fixed script, started in the background by `start-stop-daemon`.
 async fn schedule_revert<R: Runner>(
     system: &System<R>,
@@ -451,7 +451,7 @@ async fn sysctl<R: Runner>(system: &System<R>) -> Result<(), Failure> {
         .map_err(|error| Failure::run("sysctl -p", &error))
 }
 
-/// OpenRC: a daily `apk upgrade` through `crond`, which is made sure to run.
+/// `OpenRC`: a daily `apk upgrade` through `crond`, which is made sure to run.
 async fn auto_updates_openrc<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     if !exists(system.paths.host.crond.clone()).await? {
         return Err(Failure::new(

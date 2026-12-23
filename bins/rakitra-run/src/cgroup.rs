@@ -50,7 +50,7 @@ fn io_error(what: impl Into<String>) -> impl FnOnce(io::Error) -> CgroupError {
 pub fn ensure_unified(root: &Path) -> Result<(), CgroupError> {
     let stat = rustix::fs::statfs(root)
         .map_err(|errno| io_error(format!("looking at {}", root.display()))(errno.into()))?;
-    if i64::try_from(stat.f_type) == Ok(CGROUP2_MAGIC) {
+    if stat.f_type == CGROUP2_MAGIC {
         Ok(())
     } else {
         Err(CgroupError::NotUnified(root.display().to_string()))

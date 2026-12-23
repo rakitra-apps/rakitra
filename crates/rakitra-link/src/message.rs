@@ -143,8 +143,11 @@ pub fn encode_chunk(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
-        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+        for nibble in [byte >> 4, byte & 0x0f] {
+            if let Some(digit) = DIGITS.get(usize::from(nibble)) {
+                text.push(char::from(*digit));
+            }
+        }
     }
     text
 }
@@ -154,7 +157,7 @@ pub fn encode_chunk(bytes: &[u8]) -> String {
 #[must_use]
 pub fn decode_chunk(text: &str) -> Option<Vec<u8>> {
     let digits = text.as_bytes();
-    if digits.len() % 2 != 0 || digits.len() / 2 > UPLOAD_CHUNK {
+    if !digits.len().is_multiple_of(2) || digits.len() / 2 > UPLOAD_CHUNK {
         return None;
     }
     let value = |digit: u8| {
@@ -166,11 +169,10 @@ pub fn decode_chunk(text: &str) -> Option<Vec<u8>> {
             .and_then(|digit| u8::try_from(digit).ok())
     };
     digits
-        .chunks_exact(2)
-        .map(|pair| match pair {
-            [high, low] => Some((value(*high)? << 4) | value(*low)?),
-            _ => None,
-        })
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| Some((value(*high)? << 4) | value(*low)?))
         .collect()
 }
 
@@ -865,7 +867,7 @@ mod tests {
         for body in [
             &br#"{"type":"ping","seq":1,"extra":true}"#[..],
             br#"{"type":"explode"}"#,
-            br#"[1]"#,
+            br"[1]",
         ] {
             let (mut a, mut b) = duplex(1024);
             write_frame(&mut a, body, limits()).await.unwrap();

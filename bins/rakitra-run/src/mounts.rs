@@ -193,7 +193,8 @@ pub fn apply(plan: &Plan) -> Result<(), MountError> {
         .map_err(call(format!("binding {}", plan.data_dir.display())))?;
     tmpfs(Path::new("/tmp"), TMP_SIZE)?;
     private_dev()?;
-    for tree in ["/proc/sys"] {
+    {
+        let tree = "/proc/sys";
         if Path::new(tree).exists() {
             mount_bind(tree, tree)
                 .map_err(io::Error::from)
@@ -260,8 +261,16 @@ mod tests {
                 "{text:?}"
             );
         }
-        assert!(mount_points("").unwrap().is_empty());
-        assert!(mount_points("\n  \n").unwrap().is_empty());
+        assert!(
+            mount_points("").unwrap().is_empty(),
+            "{:?}",
+            mount_points("").unwrap()
+        );
+        assert!(
+            mount_points("\n \n").unwrap().is_empty(),
+            "{:?}",
+            mount_points("\n \n").unwrap()
+        );
     }
 
     #[test]
@@ -279,7 +288,11 @@ mod tests {
         );
 
         assert_eq!(list, [PathBuf::from("/"), PathBuf::from("/proc")]);
-        assert!(read_only_points(&[], &[]).is_empty());
+        assert!(
+            read_only_points(&[], &[]).is_empty(),
+            "{:?}",
+            read_only_points(&[], &[])
+        );
     }
 
     #[test]

@@ -179,7 +179,11 @@ mod tests {
             .map(|z| z.as_str().to_owned())
             .collect();
         assert_eq!(names, ["a.example", "b.example"]);
-        assert!(zone_names(&Value::Null, "name").is_empty());
+        assert!(
+            zone_names(&Value::Null, "name").is_empty(),
+            "{:?}",
+            zone_names(&Value::Null, "name")
+        );
     }
 
     #[test]

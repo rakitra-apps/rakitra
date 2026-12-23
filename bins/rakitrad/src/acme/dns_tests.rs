@@ -57,7 +57,7 @@ fn zone(text: &str) -> ZoneName {
 struct World {
     ca: FakeCa,
     account: Account,
-    world: Arc<FakeDns>,
+    fake_dns: Arc<FakeDns>,
     provider: Arc<FakeProvider>,
     dns: Dns,
 }
@@ -101,7 +101,7 @@ async fn world(mode: Mode, provider_zone: &str) -> World {
     World {
         ca,
         account,
-        world,
+        fake_dns: world,
         provider,
         dns: Dns::new(registry, propagation),
     }
@@ -144,7 +144,7 @@ async fn the_ca_is_asked_only_after_every_name_server_shows_the_record() {
     run(&w).await.unwrap();
 
     let asked: Vec<_> = w
-        .world
+        .fake_dns
         .queries()
         .into_iter()
         .filter(|(server, _, _, _)| server.ip() == NS1 || server.ip() == NS2)
@@ -205,13 +205,17 @@ async fn no_provider_for_the_zone_is_a_rejection_before_anything_is_published() 
 
     assert_eq!(error.failure, Failure::Rejected);
     assert!(error.detail.contains("no DNS provider"), "{}", error.detail);
-    assert!(w.provider.records().is_empty());
+    assert!(
+        w.provider.records().is_empty(),
+        "{:?}",
+        w.provider.records()
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_record_that_never_reaches_the_name_servers_is_rejected_and_removed() {
     let w = world(rejecting_the_others(), "example.com").await;
-    w.world.behave(
+    w.fake_dns.behave(
         NS2,
         Behavior {
             lagging: true,
@@ -243,7 +247,7 @@ async fn a_cleanup_that_fails_does_not_spoil_the_certificate() {
 async fn a_cname_at_the_challenge_name_sends_the_record_to_its_target() {
     // Only `target.org` is the provider's: the record can go nowhere else.
     let w = world(rejecting_the_others(), "target.org").await;
-    w.world.add_cname(
+    w.fake_dns.add_cname(
         &RecordName::challenge("example.com").unwrap(),
         &RecordName::parse("_acme-challenge.target.org").unwrap(),
     );
@@ -262,7 +266,11 @@ async fn without_dns_the_third_kind_is_not_tried() {
         .unwrap();
 
     assert_eq!(error.weight, 2);
-    assert!(w.provider.records().is_empty());
+    assert!(
+        w.provider.records().is_empty(),
+        "{:?}",
+        w.provider.records()
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -291,5 +299,9 @@ async fn a_wildcard_without_a_provider_is_not_ordered() {
 
     assert_eq!(error.failure, Failure::Rejected);
     assert_eq!(w.ca.orders(), 0, "the CA is never asked");
-    assert!(w.provider.records().is_empty());
+    assert!(
+        w.provider.records().is_empty(),
+        "{:?}",
+        w.provider.records()
+    );
 }

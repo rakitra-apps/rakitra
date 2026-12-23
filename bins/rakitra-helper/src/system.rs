@@ -24,15 +24,15 @@ use crate::{build, env_file, fetch, git_auth, logs, openrc, site, unit, users};
 /// Where the helper reads and writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Paths {
-    /// Where OpenRC keeps its scripts, `/etc/init.d`.
+    /// Where `OpenRC` keeps its scripts, `/etc/init.d`.
     pub(crate) init_d: PathBuf,
     /// Where the specs `rakitra-run` reads are written, `/etc/rakitra/run`.
     pub(crate) run_specs: PathBuf,
-    /// The runlevel OpenRC starts instances from at boot.
+    /// The runlevel `OpenRC` starts instances from at boot.
     pub(crate) runlevel: PathBuf,
     /// The parent of the cgroups `rakitra-run` makes, `/sys/fs/cgroup/rakitra`.
     pub(crate) cgroup: PathBuf,
-    /// Where the logs of OpenRC apps are written, `/var/log/rakitra`.
+    /// Where the logs of `OpenRC` apps are written, `/var/log/rakitra`.
     pub(crate) log_dir: PathBuf,
     /// The file that allows a degraded `rakitra-run`.
     pub(crate) degraded_flag: PathBuf,

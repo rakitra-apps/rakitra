@@ -46,7 +46,7 @@ pub fn build(
 ) -> Result<Arc<dyn DnsProvider>, BuildError> {
     build_with(kind, config, credentials, || {
         crate::Https::new()
-            .map(|https| Arc::new(https) as Arc<dyn Http>)
+            .map(|https| -> Arc<dyn Http> { Arc::new(https) })
             .map_err(|_| BuildError::Invalid("no HTTPS client could be set up".to_owned()))
     })
 }

@@ -128,7 +128,11 @@ async fn names_kinds_configs_and_secrets_that_break_a_rule_are_refused() {
             Err(DbError::Crypto(CryptoError::InvalidDnsProvider))
         ));
     }
-    assert!(f.db.dns_providers().await.unwrap().is_empty());
+    assert!(
+        f.db.dns_providers().await.unwrap().is_empty(),
+        "{:?}",
+        f.db.dns_providers().await.unwrap()
+    );
 }
 
 #[tokio::test]
@@ -140,7 +144,11 @@ async fn a_config_that_is_not_json_is_refused_by_the_table() {
     let refused = f.db.add_dns_provider(&owner(), &ring(&[1]), new).await;
 
     assert!(refused.is_err());
-    assert!(f.db.dns_providers().await.unwrap().is_empty());
+    assert!(
+        f.db.dns_providers().await.unwrap().is_empty(),
+        "{:?}",
+        f.db.dns_providers().await.unwrap()
+    );
 }
 
 #[tokio::test]

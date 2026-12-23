@@ -61,7 +61,7 @@ fn limits(bounds: CopyBounds) -> CopyLimits {
     }
 }
 
-fn names<T: ToString>(items: Vec<T>) -> DiskOutcome {
+fn names<T: ToString>(items: &[T]) -> DiskOutcome {
     DiskOutcome::Names {
         names: items.iter().map(ToString::to_string).collect(),
     }
@@ -100,18 +100,16 @@ impl Disks {
     /// One step of an upload that arrives in pieces.
     async fn upload(&self, request: DiskRequest) -> DiskOutcome {
         let layout = &self.layout;
-        let (app, deployment) = match &request {
-            DiskRequest::UploadBegin { app, deployment }
-            | DiskRequest::UploadChunk {
-                app, deployment, ..
-            }
-            | DiskRequest::UploadFinish { app, deployment }
-            | DiskRequest::UploadAbort { app, deployment } => (app, deployment),
-            _ => {
-                return DiskOutcome::Failed {
-                    reason: "not a step of an upload".to_owned(),
-                };
-            }
+        let (DiskRequest::UploadBegin { app, deployment }
+        | DiskRequest::UploadChunk {
+            app, deployment, ..
+        }
+        | DiskRequest::UploadFinish { app, deployment }
+        | DiskRequest::UploadAbort { app, deployment }) = &request
+        else {
+            return DiskOutcome::Failed {
+                reason: "not a step of an upload".to_owned(),
+            };
         };
         let (Ok(app), Ok(deployment)) = (
             parse::<AppName>(app, "the app"),
@@ -229,10 +227,10 @@ impl Disks {
                 layout.remove_source(&app(&a)?, deployment(&d)?)?;
                 DiskOutcome::Done
             }
-            DiskRequest::Sources { app: a } => names(layout.sources(&app(&a)?)?),
-            DiskRequest::PartialSources { app: a } => names(layout.partial_sources(&app(&a)?)?),
-            DiskRequest::Releases { app: a } => names(layout.releases(&app(&a)?)?),
-            DiskRequest::Apps => names(layout.apps()?),
+            DiskRequest::Sources { app: a } => names(&layout.sources(&app(&a)?)?),
+            DiskRequest::PartialSources { app: a } => names(&layout.partial_sources(&app(&a)?)?),
+            DiskRequest::Releases { app: a } => names(&layout.releases(&app(&a)?)?),
+            DiskRequest::Apps => names(&layout.apps()?),
             DiskRequest::Units => DiskOutcome::Units {
                 units: layout
                     .units()?

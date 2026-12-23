@@ -38,7 +38,7 @@ impl Vultr {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 }
 

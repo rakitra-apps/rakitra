@@ -26,7 +26,7 @@ pub(crate) const USERDEL: &str = "/usr/sbin/userdel";
 /// `systemctl`.
 pub(crate) const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
-/// `rc-service`, which starts and stops an OpenRC service.
+/// `rc-service`, which starts and stops an `OpenRC` service.
 pub(crate) const RC_SERVICE: &str = "/sbin/rc-service";
 
 /// `rc-update`, which adds a service to a runlevel and takes it out.
@@ -452,7 +452,7 @@ pub(crate) mod tests {
         }
 
         /// Like [`Self::fail_next`], after `skip` runs whose line contains
-        /// `matching` went well: an OpenRC job names only its spec file, so
+        /// `matching` went well: an `OpenRC` job names only its spec file, so
         /// the steps of one job are told apart by their order.
         pub(crate) fn fail_after(&self, matching: &'static str, skip: usize, code: Option<i32>) {
             self.failures.lock().unwrap().push((matching, code, skip));

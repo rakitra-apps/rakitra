@@ -1,4 +1,4 @@
-//! Reads an app's log from the file the OpenRC supervisor writes (ADR 0040).
+//! Reads an app's log from the file the `OpenRC` supervisor writes (ADR 0040).
 //!
 //! `supervise-daemon` appends the app's stdout and stderr to
 //! `<log_dir>/<app>.log`, which only root can read. The helper reads it for
@@ -30,7 +30,14 @@ use crate::system::Failure;
 pub(crate) const MAX_LOG_FILE: u64 = 8 * 1024 * 1024;
 
 /// How much of the end of the file a read without a cursor looks at.
-const TAIL_WINDOW: u64 = 2 * MAX_LOG_ENTRIES_LEN as u64;
+fn tail_window() -> u64 {
+    wide(MAX_LOG_ENTRIES_LEN).saturating_mul(2)
+}
+
+/// `bytes` as a file offset, saturating where `usize` is wider.
+fn wide(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
 
 /// The longest line held: a longer one is cut, the rest of it skipped.
 const MAX_LINE: usize = 64 * 1024;
@@ -228,7 +235,7 @@ impl Taken {
         if self.lines.len() >= self.max || self.len.saturating_add(size) > MAX_LOG_ENTRIES_LEN {
             return false;
         }
-        self.len += size;
+        self.len = self.len.saturating_add(size);
         self.lines.push(message);
         true
     }
@@ -273,7 +280,7 @@ fn forward(
             if !taken.push(line) {
                 return Ok(cursor);
             }
-            at += used;
+            at = at.saturating_add(used);
             cursor = Some(Position {
                 generation: segment_generation,
                 offset: at,
@@ -316,7 +323,7 @@ fn tail(files: &Files, generation: u64, taken: &mut Taken) -> Result<Option<Posi
     }))
 }
 
-/// The complete lines in the last [`TAIL_WINDOW`] bytes of `path`, and the
+/// The complete lines in the last [`tail_window`] bytes of `path`, and the
 /// offset after the last of them.
 fn tail_of(path: &Path) -> Result<(Vec<String>, u64), Failure> {
     let Some(mut file) = open(path)? else {
@@ -326,7 +333,7 @@ fn tail_of(path: &Path) -> Result<(Vec<String>, u64), Failure> {
         .metadata()
         .map_err(Failure::io_with("reading", path))?
         .len();
-    let start = len.saturating_sub(TAIL_WINDOW);
+    let start = len.saturating_sub(tail_window());
     file.seek(SeekFrom::Start(start))
         .map_err(Failure::io_with("seeking in", path))?;
     let mut reader = BufReader::with_capacity(16 * 1024, file);
@@ -338,10 +345,10 @@ fn tail_of(path: &Path) -> Result<(Vec<String>, u64), Failure> {
             skipped.clear();
             let used = reader
                 .by_ref()
-                .take(MAX_LINE as u64)
+                .take(wide(MAX_LINE))
                 .read_until(b'\n', &mut skipped)
                 .map_err(Failure::io_with("reading", path))?;
-            at += used as u64;
+            at = at.saturating_add(wide(used));
             if used == 0 || skipped.last() == Some(&b'\n') {
                 break;
             }
@@ -350,7 +357,7 @@ fn tail_of(path: &Path) -> Result<(Vec<String>, u64), Failure> {
     let mut lines = Vec::new();
     while let Some((line, used)) = next_line(&mut reader, path)? {
         lines.push(line);
-        at += used;
+        at = at.saturating_add(used);
     }
     Ok((lines, at))
 }
@@ -363,10 +370,10 @@ fn next_line(reader: &mut BufReader<File>, path: &Path) -> Result<Option<(String
     loop {
         let read = reader
             .by_ref()
-            .take(MAX_LINE as u64)
+            .take(wide(MAX_LINE))
             .read_until(b'\n', &mut bytes)
             .map_err(Failure::io_with("reading", path))?;
-        used += read as u64;
+        used = used.saturating_add(wide(read));
         if bytes.last() == Some(&b'\n') {
             break;
         }
@@ -381,10 +388,10 @@ fn next_line(reader: &mut BufReader<File>, path: &Path) -> Result<Option<(String
                 rest.clear();
                 let skipped = reader
                     .by_ref()
-                    .take(MAX_LINE as u64)
+                    .take(wide(MAX_LINE))
                     .read_until(b'\n', &mut rest)
                     .map_err(Failure::io_with("reading", path))?;
-                used += skipped as u64;
+                used = used.saturating_add(wide(skipped));
                 if skipped == 0 {
                     return Ok(None);
                 }

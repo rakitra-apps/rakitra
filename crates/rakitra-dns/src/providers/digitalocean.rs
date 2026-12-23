@@ -1,4 +1,4 @@
-//! DigitalOcean DNS (API v2, bearer token).
+//! `DigitalOcean` DNS (API v2, bearer token).
 
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use crate::{
 
 const HOST: &str = "api.digitalocean.com";
 
-/// A DigitalOcean account.
+/// A `DigitalOcean` account.
 pub struct DigitalOcean {
     token: Zeroizing<String>,
     http: Arc<dyn Http>,
@@ -38,7 +38,7 @@ impl DigitalOcean {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 }
 
@@ -178,7 +178,7 @@ mod tests {
         let handle = RecordHandle::new("12/../x").unwrap();
         let outcome = provider(&http).cleanup(&zone(), &handle).await;
         assert_eq!(outcome, Err(DnsError::Unavailable));
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[test]

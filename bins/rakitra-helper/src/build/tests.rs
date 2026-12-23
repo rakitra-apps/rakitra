@@ -556,7 +556,7 @@ fn a_job_has_the_systemd_builds_user_places_limits_and_environment() {
     assert!(step.program.ends_with("node@24.24.0/bin/npm"), "{step:?}");
     assert_eq!(step.args, ["ci"]);
     assert_eq!(step.workdir, format!("{cache}/work"));
-    assert!(step.readable.is_empty());
+    assert!(step.readable.is_empty(), "{:?}", step.readable);
     assert_eq!(step.cpu_percent, 100);
     let env = |name: &str| {
         step.env

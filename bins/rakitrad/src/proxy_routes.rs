@@ -1509,11 +1509,8 @@ mod tests {
 
         assert_eq!(hosts_of(Scope::Home).await, ["home.test"]);
         assert_eq!(hosts_of(Scope::Worker(worker.id)).await, ["far.test"]);
-        assert!(
-            hosts_of(Scope::Worker(ServerId::generate()))
-                .await
-                .is_empty()
-        );
+        let elsewhere = hosts_of(Scope::Worker(ServerId::generate())).await;
+        assert!(elsewhere.is_empty(), "{elsewhere:?}");
     }
 
     #[tokio::test]

@@ -18,6 +18,8 @@
 //! key opens it, so a copy of main's database or a message meant for
 //! another worker is of no use.
 
+use std::fmt::Write as _;
+
 use aws_lc_rs::agreement::{self, PrivateKey, UnparsedPublicKey, X25519};
 use aws_lc_rs::encoding::{AsBigEndian, Curve25519SeedBin};
 use chacha20poly1305::{AeadInOut, Key, KeyInit, Tag, XChaCha20Poly1305, XNonce};
@@ -152,7 +154,13 @@ impl WorkerPublicKey {
     /// The key as 64 lowercase hex digits.
     #[must_use]
     pub fn to_hex(&self) -> String {
-        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+        self.0.iter().fold(
+            String::with_capacity(BOX_KEY_LEN.saturating_mul(2)),
+            |mut hex, byte| {
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            },
+        )
     }
 
     /// The 32 bytes.
@@ -503,7 +511,10 @@ mod tests {
     #[test]
     fn a_secret_key_reads_back_from_hex() {
         let key = WorkerSecretKey::generate().unwrap();
-        let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let hex = key.to_bytes().iter().fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
         let again = WorkerSecretKey::from_hex(&hex).unwrap();
         assert_eq!(again.to_bytes().as_slice(), key.to_bytes().as_slice());
         assert!(matches!(

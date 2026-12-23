@@ -25,9 +25,10 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use rakitra_crypto::WorkerSecretKey;
 use rakitra_ipc::helper::{BUILD_ANSWER_TIMEOUT, HelperRequest, HelperResponse};
+use rakitra_ipc::proxy::ProxyRequest;
 use rakitra_link::{
-    Backoff, DiskOutcome, IDLE_LIMIT, LinkError, Message, Outcome, ProxyOutcome, may_relay,
-    receive, send,
+    Backoff, DiskOutcome, DiskRequest, IDLE_LIMIT, LinkError, Message, Outcome, ProxyOutcome,
+    may_relay, receive, send,
 };
 use rakitra_pki::{RENEW_WITHIN_SECS, WorkerRequest, not_after_of};
 use rakitra_runtime::HelperClient;
@@ -62,7 +63,7 @@ fn read_file(path: &Path, private: bool, owner: u32) -> Result<String> {
     ensure!(meta.is_file(), "{} is not a regular file", path.display());
     if private {
         ensure!(
-            meta.mode() & 0o077 == 0 && meta.uid() == owner,
+            meta.mode().trailing_zeros() >= 6 && meta.uid() == owner,
             "{} must belong to the user of rakitrad and be readable by it alone (mode 0600)",
             path.display()
         );
@@ -211,7 +212,7 @@ pub(crate) async fn run(
                 }
                 Err(error) => warn!(%error, "connecting to main failed"),
             }
-            sleep(backoff.next()).await;
+            sleep(backoff.next_wait()).await;
         };
         tokio::select! {
             () = &mut shutdown => break,
@@ -363,6 +364,109 @@ where
     answer_renewing(channel, helper, disks, proxy, None).await
 }
 
+/// Starts a call of main's on the helper, or answers at once when it may not
+/// be relayed or no slot is free. `None`: the answer comes later, on `answers`.
+fn relay_call<H: Helper>(
+    id: u64,
+    request: HelperRequest,
+    permits: &Arc<tokio::sync::Semaphore>,
+    helper: &Arc<H>,
+    answers: &tokio::sync::mpsc::Sender<Message>,
+) -> Option<Message> {
+    if !may_relay(&request) {
+        return Some(Message::Reply {
+            id,
+            outcome: Outcome::NotAllowed,
+        });
+    }
+    let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
+        return Some(Message::Reply {
+            id,
+            outcome: Outcome::Busy,
+        });
+    };
+    let (helper, answers) = (Arc::clone(helper), answers.clone());
+    tokio::spawn(async move {
+        let outcome = match tokio::time::timeout(BUILD_ANSWER_TIMEOUT, helper.ask(request)).await {
+            Ok(Some(response)) => Outcome::Answered { response },
+            _ => Outcome::Unavailable,
+        };
+        drop(permit);
+        // Main may be gone by now.
+        let _ = answers.send(Message::Reply { id, outcome }).await;
+    });
+    None
+}
+
+/// Starts a disk task, or answers `Busy` when no slot is free.
+fn relay_work(
+    id: u64,
+    request: DiskRequest,
+    permits: &Arc<tokio::sync::Semaphore>,
+    disks: &Arc<Disks>,
+    answers: &tokio::sync::mpsc::Sender<Message>,
+) -> Option<Message> {
+    let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
+        return Some(Message::Worked {
+            id,
+            outcome: DiskOutcome::Busy,
+        });
+    };
+    let (disks, answers) = (Arc::clone(disks), answers.clone());
+    tokio::spawn(async move {
+        let outcome = disks.run_async(request).await;
+        drop(permit);
+        let _ = answers.send(Message::Worked { id, outcome }).await;
+    });
+    None
+}
+
+/// Starts a call on the proxy's socket, or answers at once when there is no
+/// proxy or no slot is free.
+fn relay_proxy(
+    id: u64,
+    request: ProxyRequest,
+    permits: &Arc<tokio::sync::Semaphore>,
+    proxy: Option<&Arc<ProxyLink>>,
+    answers: &tokio::sync::mpsc::Sender<Message>,
+) -> Option<Message> {
+    let Some(link) = proxy else {
+        return Some(Message::Proxied {
+            id,
+            outcome: ProxyOutcome::Unavailable,
+        });
+    };
+    let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
+        return Some(Message::Proxied {
+            id,
+            outcome: ProxyOutcome::Busy,
+        });
+    };
+    let (link, answers) = (Arc::clone(link), answers.clone());
+    tokio::spawn(async move {
+        let outcome = match tokio::time::timeout(PROXY_ANSWER_TIMEOUT, link.ask(request)).await {
+            Ok(Ok(response)) => ProxyOutcome::Answered { response },
+            _ => ProxyOutcome::Unavailable,
+        };
+        drop(permit);
+        let _ = answers.send(Message::Proxied { id, outcome }).await;
+    });
+    None
+}
+
+/// Keeps the certificate main sent, if it sent one.
+async fn install_renewed(asked: Renewing, certificate_pem: Option<String>) {
+    let Some(pem) = certificate_pem else {
+        warn!("main declined to renew the worker's certificate");
+        return;
+    };
+    match tokio::task::spawn_blocking(move || install_certificate(&asked, &pem)).await {
+        Ok(Ok(())) => info!("the worker's certificate was renewed"),
+        Ok(Err(error)) => warn!(%error, "the renewed certificate was not kept"),
+        Err(error) => warn!(%error, "installing the renewed certificate failed"),
+    }
+}
+
 /// [`answer`], asking main once for a new certificate when `renewing` is
 /// given. The new one is written to disk and used from the next connection:
 /// the open channel runs on the old one, which stays valid.
@@ -421,73 +525,20 @@ where
             Message::Ping { seq } => Message::Pong { seq },
             Message::Pong { .. } => continue,
             Message::Call { id, request } => {
-                let outcome = if !may_relay(&request) {
-                    Some(Outcome::NotAllowed)
-                } else if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
-                    let (helper, answers) = (Arc::clone(&helper), answers.clone());
-                    tokio::spawn(async move {
-                        let outcome =
-                            match tokio::time::timeout(BUILD_ANSWER_TIMEOUT, helper.ask(request))
-                                .await
-                            {
-                                Ok(Some(response)) => Outcome::Answered { response },
-                                _ => Outcome::Unavailable,
-                            };
-                        drop(permit);
-                        // Main may be gone by now.
-                        let _ = answers.send(Message::Reply { id, outcome }).await;
-                    });
-                    None
-                } else {
-                    Some(Outcome::Busy)
-                };
-                match outcome {
-                    Some(outcome) => Message::Reply { id, outcome },
+                match relay_call(id, request, &permits, &helper, &answers) {
+                    Some(reply) => reply,
                     None => continue,
                 }
             }
             Message::Work { id, request } => {
-                if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
-                    let (disks, answers) = (Arc::clone(&disks), answers.clone());
-                    tokio::spawn(async move {
-                        let outcome = disks.run_async(request).await;
-                        drop(permit);
-                        let _ = answers.send(Message::Worked { id, outcome }).await;
-                    });
-                    continue;
-                }
-                Message::Worked {
-                    id,
-                    outcome: DiskOutcome::Busy,
+                match relay_work(id, request, &permits, &disks, &answers) {
+                    Some(reply) => reply,
+                    None => continue,
                 }
             }
             Message::Proxy { id, request } => {
-                let outcome = match &proxy {
-                    None => Some(ProxyOutcome::Unavailable),
-                    Some(link) => {
-                        if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
-                            let (link, answers) = (Arc::clone(link), answers.clone());
-                            tokio::spawn(async move {
-                                let outcome = match tokio::time::timeout(
-                                    PROXY_ANSWER_TIMEOUT,
-                                    link.ask(request),
-                                )
-                                .await
-                                {
-                                    Ok(Ok(response)) => ProxyOutcome::Answered { response },
-                                    _ => ProxyOutcome::Unavailable,
-                                };
-                                drop(permit);
-                                let _ = answers.send(Message::Proxied { id, outcome }).await;
-                            });
-                            None
-                        } else {
-                            Some(ProxyOutcome::Busy)
-                        }
-                    }
-                };
-                match outcome {
-                    Some(outcome) => Message::Proxied { id, outcome },
+                match relay_proxy(id, request, &permits, proxy.as_ref(), &answers) {
+                    Some(reply) => reply,
                     None => continue,
                 }
             }
@@ -496,21 +547,7 @@ where
                 let Some(asked) = renewing.take() else {
                     break LinkError::Unexpected;
                 };
-                match certificate_pem {
-                    Some(pem) => {
-                        let installed =
-                            tokio::task::spawn_blocking(move || install_certificate(&asked, &pem))
-                                .await;
-                        match installed {
-                            Ok(Ok(())) => info!("the worker's certificate was renewed"),
-                            Ok(Err(error)) => warn!(%error, "the renewed certificate was not kept"),
-                            Err(error) => {
-                                warn!(%error, "installing the renewed certificate failed")
-                            }
-                        }
-                    }
-                    None => warn!("main declined to renew the worker's certificate"),
-                }
+                install_renewed(asked, certificate_pem).await;
                 continue;
             }
             _ => break LinkError::Unexpected,
@@ -526,6 +563,7 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::fmt::Write as _;
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
@@ -823,7 +861,7 @@ mod tests {
             nowhere(),
             None,
         ));
-        for id in 0..=RELAYED_AT_ONCE as u64 {
+        for id in 0..=u64::try_from(RELAYED_AT_ONCE).unwrap() {
             call(&mut main, id, HelperRequest::Ping).await;
         }
         send(&mut main, &Message::Ping { seq: 3 }).await.unwrap();
@@ -832,7 +870,7 @@ mod tests {
         let second = receive(&mut main).await.unwrap();
 
         let busy = Message::Reply {
-            id: RELAYED_AT_ONCE as u64,
+            id: u64::try_from(RELAYED_AT_ONCE).unwrap(),
             outcome: Outcome::Busy,
         };
         assert_eq!(first, busy);
@@ -981,7 +1019,10 @@ mod tests {
         let owner = std::fs::metadata(dir.path()).unwrap().uid();
         assert!(load_box_key(dir.path(), owner).unwrap().is_none());
         let key = WorkerSecretKey::generate().unwrap();
-        let hex: String = key.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        let hex = key.to_bytes().iter().fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
 
         write(dir.path(), "box.key", &format!("{hex}\n"), 0o644);
         assert!(load_box_key(dir.path(), owner).is_err());

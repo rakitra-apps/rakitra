@@ -289,13 +289,18 @@ impl Propagation {
     pub async fn wait(&self, name: &RecordName, value: &TxtValue) -> Result<(), PropagationError> {
         let zone = self.zone_of(name).await?;
         let servers = self.nameservers(&zone).await?;
-        let deadline = Instant::now() + self.timing.deadline;
+        let deadline = Instant::now()
+            .checked_add(self.timing.deadline)
+            .ok_or(PropagationError::Timeout)?;
         loop {
             if self.round(&servers, name, value).await {
                 sleep(self.timing.settle).await;
                 return Ok(());
             }
-            if Instant::now() + self.timing.interval > deadline {
+            if Instant::now()
+                .checked_add(self.timing.interval)
+                .is_none_or(|next| next > deadline)
+            {
                 return Err(PropagationError::Timeout);
             }
             sleep(self.timing.interval).await;
@@ -768,8 +773,16 @@ mod tests {
             .map(|s| s.parse().unwrap())
             .collect();
         assert_eq!(found, want);
-        assert!(parse_resolv_conf("").is_empty());
-        assert!(parse_resolv_conf("nameserver").is_empty());
+        assert!(
+            parse_resolv_conf("").is_empty(),
+            "{:?}",
+            parse_resolv_conf("")
+        );
+        assert!(
+            parse_resolv_conf("nameserver").is_empty(),
+            "{:?}",
+            parse_resolv_conf("nameserver")
+        );
     }
 
     #[test]

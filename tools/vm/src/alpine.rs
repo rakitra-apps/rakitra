@@ -1,4 +1,4 @@
-//! The `alpine` scenario: Rakitra installs and starts on an OpenRC image
+//! The `alpine` scenario: Rakitra installs and starts on an `OpenRC` image
 //! (roadmap step 8.5, ADR 0041).
 //!
 //! It runs the real `packaging/install-files.sh`, as `install.sh` does after

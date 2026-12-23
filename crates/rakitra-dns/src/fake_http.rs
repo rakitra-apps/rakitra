@@ -44,10 +44,7 @@ impl FakeHttp {
     /// The requests made so far, oldest first.
     #[must_use]
     pub fn requests(&self) -> Vec<HttpRequest> {
-        self.seen
-            .lock()
-            .map(|seen| seen.clone())
-            .unwrap_or_default()
+        self.seen.lock().map_or_default(|seen| seen.clone())
     }
 }
 

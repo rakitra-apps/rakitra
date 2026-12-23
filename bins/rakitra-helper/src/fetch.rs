@@ -134,7 +134,7 @@ fn clone_argv(spec: &FetchSpec, fetch: String) -> Vec<String> {
     ]
 }
 
-/// The job that clones `spec` under `rakitra-run` on OpenRC: the same user,
+/// The job that clones `spec` under `rakitra-run` on `OpenRC`: the same user,
 /// places, limits and environment as [`command`] gives the transient unit.
 /// The credentials stay in their root-owned file, which `rakitra-run`
 /// reads as the unit's `EnvironmentFile=`.

@@ -2,6 +2,7 @@
 //! its endpoint signs for `us-east-1`. A record set holds all the values of
 //! its name, so each call reads the set, changes it and writes it back.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use hmac::{Hmac, KeyInit, Mac};
@@ -188,15 +189,14 @@ impl Route53 {
         values: &[String],
         ttl: u32,
     ) -> Result<(), DnsError> {
-        let records: String = values
-            .iter()
-            .map(|v| {
-                format!(
-                    "<ResourceRecord><Value>{}</Value></ResourceRecord>",
-                    escape(v)
-                )
-            })
-            .collect();
+        let records = values.iter().fold(String::new(), |mut records, v| {
+            let _ = write!(
+                records,
+                "<ResourceRecord><Value>{}</Value></ResourceRecord>",
+                escape(v)
+            );
+            records
+        });
         let xml = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
 <ChangeResourceRecordSetsRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
@@ -364,7 +364,7 @@ fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
     )
 }
 
-/// The moment of a signature, in the two forms SigV4 writes it.
+/// The moment of a signature, in the two forms `SigV4` writes it.
 struct Stamp {
     /// `20150830T123600Z`.
     amz_date: String,
@@ -436,7 +436,7 @@ fn authorization(
 ) -> String {
     let mut canonical_headers = String::new();
     for (name, value) in headers {
-        canonical_headers.push_str(&format!("{name}:{value}\n"));
+        let _ = writeln!(canonical_headers, "{name}:{value}");
     }
     let signed: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
     let signed = signed.join(";");
@@ -448,7 +448,7 @@ fn authorization(
         stamp.amz_date,
         hex(&Sha256::digest(canonical.as_bytes()))
     );
-    let mut key = format!("AWS4").into_bytes();
+    let mut key = "AWS4".to_string().into_bytes();
     key.extend_from_slice(secret);
     let key = hmac(&key, stamp.date.as_bytes());
     let key = hmac(&key, REGION.as_bytes());
@@ -493,10 +493,13 @@ mod tests {
 </HostedZones></ListHostedZonesResponse>";
 
     fn rrsets(values: &[&str]) -> String {
-        let records: String = values
-            .iter()
-            .map(|v| format!("<ResourceRecord><Value>{v}</Value></ResourceRecord>"))
-            .collect();
+        let records = values.iter().fold(String::new(), |mut records, v| {
+            let _ = write!(
+                records,
+                "<ResourceRecord><Value>{v}</Value></ResourceRecord>"
+            );
+            records
+        });
         format!(
             "<ListResourceRecordSetsResponse><ResourceRecordSets><ResourceRecordSet>\
 <Name>_acme-challenge.example.com.</Name><Type>TXT</Type><TTL>60</TTL>\
@@ -712,7 +715,7 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
                 "{text}"
             );
         }
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[tokio::test]
@@ -784,6 +787,10 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
         assert_eq!(tag("<A><B>x</B></A>", "B"), Some("x"));
         assert_eq!(tag("<A>", "B"), None);
         assert_eq!(tags("<V>1</V><V>2</V>", "V"), ["1", "2"]);
-        assert!(segments("<V>unclosed", "V").is_empty());
+        assert!(
+            segments("<V>unclosed", "V").is_empty(),
+            "{:?}",
+            segments("<V>unclosed", "V")
+        );
     }
 }

@@ -183,7 +183,7 @@ mod tests {
         let handle = fake.present(&zone(), &name(), &value).await.unwrap();
         fake.cleanup(&zone(), &handle).await.unwrap();
         fake.cleanup(&zone(), &handle).await.unwrap();
-        assert!(fake.records().is_empty());
+        assert!(fake.records().is_empty(), "{:?}", fake.records());
         assert_eq!(fake.cleanups(), 2);
     }
 

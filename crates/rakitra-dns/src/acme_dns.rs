@@ -18,8 +18,6 @@ use crate::{
     RecordName, TxtValue, ZoneName,
 };
 
-/// The length acme-dns accepts for a TXT value (a base64url SHA-256).
-
 /// The most zones one registration is set up for.
 const ZONES_MAX: usize = 64;
 

@@ -327,6 +327,7 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+    use rcgen::PublicKeyData as _;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -355,7 +356,6 @@ mod tests {
             .sign_worker(&first.csr_pem, &name("worker-a"), NOW)
             .unwrap();
         // The same key: the same public key in both requests.
-        use rcgen::PublicKeyData;
         let public = |pem: &str| {
             CertificateSigningRequestParams::from_pem(pem)
                 .unwrap()

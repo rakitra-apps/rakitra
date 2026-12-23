@@ -141,7 +141,7 @@ mod tests {
 
     #[test]
     fn an_empty_file_has_no_variables() {
-        assert!(parse(b"").unwrap().is_empty());
+        assert!(parse(b"").unwrap().is_empty(), "{:?}", parse(b"").unwrap());
     }
 
     #[test]

@@ -180,7 +180,7 @@ impl GoogleCloud {
         Ok(Zeroizing::new(token.to_owned()))
     }
 
-    fn request(&self, token: &str, method: Method, target: &str) -> HttpRequest {
+    fn request(token: &str, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target).header("Authorization", &format!("Bearer {token}"))
     }
 
@@ -191,7 +191,7 @@ impl GoogleCloud {
     /// The public managed zones: (`dnsName` without its dot, the zone's name).
     async fn managed_zones(&self, token: &str) -> Result<Vec<(ZoneName, String)>, DnsError> {
         let target = format!("{}/managedZones", self.base());
-        let body = send_json(&*self.http, self.request(token, Method::Get, &target)).await?;
+        let body = send_json(&*self.http, Self::request(token, Method::Get, &target)).await?;
         Ok(body
             .get("managedZones")
             .and_then(Value::as_array)
@@ -218,7 +218,7 @@ impl GoogleCloud {
             "{}/managedZones/{managed}/rrsets?name={fqdn}.&type=TXT",
             self.base()
         );
-        let body = send_json(&*self.http, self.request(token, Method::Get, &target)).await?;
+        let body = send_json(&*self.http, Self::request(token, Method::Get, &target)).await?;
         let wanted = format!("{fqdn}.");
         let set = body
             .get("rrsets")
@@ -266,9 +266,7 @@ impl GoogleCloud {
             body.insert("additions".to_owned(), json!([set(new, old.1)]));
         }
         let target = format!("{}/managedZones/{managed}/changes", self.base());
-        let request = self
-            .request(token, Method::Post, &target)
-            .json(&Value::Object(body));
+        let request = Self::request(token, Method::Post, &target).json(&Value::Object(body));
         send_json(&*self.http, request).await.map(|_| ())
     }
 
@@ -410,7 +408,7 @@ mod tests {
         let decode = |text: &str| {
             // base64url back to bytes through the standard decoder.
             let mut std = text.replace('-', "+").replace('_', "/");
-            while std.len() % 4 != 0 {
+            while !std.len().is_multiple_of(4) {
                 std.push('=');
             }
             b64::decode(&std).unwrap()
@@ -594,7 +592,7 @@ mod tests {
                 "{text}"
             );
         }
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[tokio::test]

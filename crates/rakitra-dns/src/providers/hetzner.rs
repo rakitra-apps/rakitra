@@ -38,7 +38,7 @@ impl Hetzner {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Bearer {}", &*self.token))
+            .header("Authorization", &format!("Bearer {}", *self.token))
     }
 
     async fn action(
@@ -50,8 +50,8 @@ impl Hetzner {
     ) -> Result<(), DnsError> {
         let target = format!("/v1/zones/{zone}/rrsets/{rr_name}/TXT/actions/{action}");
         let mut body = serde_json::json!({"records": [{"value": quoted(value)}]});
-        if action == "add_records" {
-            body["ttl"] = serde_json::json!(TTL);
+        if let (true, Some(fields)) = (action == "add_records", body.as_object_mut()) {
+            fields.insert("ttl".to_owned(), serde_json::json!(TTL));
         }
         send(&*self.http, self.request(Method::Post, &target).json(&body)).await?;
         Ok(())
@@ -186,7 +186,7 @@ mod tests {
                 "{text}"
             );
         }
-        assert!(http.requests().is_empty());
+        assert!(http.requests().is_empty(), "{:?}", http.requests());
     }
 
     #[tokio::test]

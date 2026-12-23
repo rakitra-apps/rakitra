@@ -1801,7 +1801,7 @@ mod tests {
     #[test]
     fn errors_from_413_map_to_fixed_statuses_and_messages() {
         assert_eq!(
-            error_table()[30..],
+            error_table()[30..36],
             [
                 (
                     413,
@@ -1829,6 +1829,15 @@ mod tests {
                     "the password holds a character it may not"
                 ),
                 (422, "code_rejected", "the code is wrong"),
+            ]
+        );
+    }
+
+    #[test]
+    fn errors_from_422_map_to_fixed_statuses_and_messages() {
+        assert_eq!(
+            error_table()[36..],
+            [
                 (
                     422,
                     "username_invalid",

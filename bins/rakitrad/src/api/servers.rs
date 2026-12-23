@@ -303,7 +303,11 @@ mod tests {
         f.send("DELETE", &SERVER_PATH.replace("{id}", &id), &auth, None)
             .await;
 
-        assert!(f.app.database.workers().await.unwrap().is_empty());
+        assert!(
+            f.app.database.workers().await.unwrap().is_empty(),
+            "{:?}",
+            f.app.database.workers().await.unwrap()
+        );
     }
 
     #[tokio::test]
@@ -352,7 +356,11 @@ mod tests {
         let anonymous = add(&f, &[], "edge-1").await;
 
         assert_eq!(anonymous.status, 401, "{anonymous:?}");
-        assert!(f.app.database.workers().await.unwrap().is_empty());
+        assert!(
+            f.app.database.workers().await.unwrap().is_empty(),
+            "{:?}",
+            f.app.database.workers().await.unwrap()
+        );
     }
 
     #[tokio::test]

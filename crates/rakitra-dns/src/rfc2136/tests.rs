@@ -93,14 +93,14 @@ fn wire_name(text: &str) -> Vec<u8> {
 /// with the code under test.
 fn answer(request: &[u8], rcode: u16, key: &[u8], time: u64) -> Vec<u8> {
     let signed = tsig::split(request).expect("the request is signed");
-    let zone_end = request.len() - (request.len() - signed.body.len()) - 0;
-    let _ = zone_end;
     // The zone section is the first question of the request.
     let mut at = 12;
     while request[at] != 0 {
-        at += usize::from(request[at]) + 1;
+        at = at
+            .saturating_add(usize::from(request[at]))
+            .saturating_add(1);
     }
-    at += 1 + 4;
+    at = at.saturating_add(1 + 4);
     let mut message = request[..2].to_vec();
     message.extend_from_slice(&(0x8000_u16 | (5 << 11) | rcode).to_be_bytes());
     message.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
@@ -246,7 +246,7 @@ async fn a_zone_the_server_is_not_set_up_for_is_never_asked() {
         .unwrap_err();
 
     assert_eq!(error, DnsError::ZoneNotFound);
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 #[tokio::test]
@@ -261,7 +261,7 @@ async fn a_name_outside_the_zone_is_never_asked() {
         .unwrap_err();
 
     assert_eq!(error, DnsError::ZoneNotFound);
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 #[tokio::test]
@@ -448,7 +448,7 @@ async fn a_handle_that_does_not_hold_a_name_is_refused() {
         let error = provider.cleanup(&zone(), &handle).await.unwrap_err();
         assert_eq!(error, DnsError::Rejected, "{text}");
     }
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 #[tokio::test]
@@ -469,7 +469,7 @@ async fn a_name_that_does_not_fit_a_handle_is_refused_before_anything_is_sent() 
         .unwrap_err();
 
     assert_eq!(error, DnsError::Rejected);
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 #[tokio::test]
@@ -482,7 +482,7 @@ async fn cleanup_in_a_zone_not_configured_is_refused() {
     let error = provider.cleanup(&other, &handle).await.unwrap_err();
 
     assert_eq!(error, DnsError::ZoneNotFound);
-    assert!(server.seen().is_empty());
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
 }
 
 // --- The setup ---------------------------------------------------------------

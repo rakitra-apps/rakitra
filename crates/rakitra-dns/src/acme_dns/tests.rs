@@ -29,7 +29,8 @@ async fn the_configured_zones_are_the_zones() {
 
     let names: Vec<_> = zones.iter().map(ZoneName::as_str).collect();
     assert_eq!(names, ["example.com", "example.org"]);
-    assert!(http.requests().is_empty());
+    let requests = http.requests();
+    assert!(requests.is_empty(), "{requests:?}");
 }
 
 #[tokio::test]
@@ -94,7 +95,7 @@ async fn cleanup_makes_no_call_because_acme_dns_cannot_delete() {
 
     provider(&http).cleanup(&zone(), &handle).await.unwrap();
 
-    assert!(http.requests().is_empty());
+    assert!(http.requests().is_empty(), "{:?}", http.requests());
 }
 
 #[test]

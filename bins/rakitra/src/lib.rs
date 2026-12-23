@@ -355,53 +355,9 @@ fn command() -> Command {
                     "The remote to speak to [default: the one of `rakitra remote use`, else local]",
                 ),
         )
-        .subcommand(
-            Command::new("login")
-                .about("Sign in and keep the session for later commands")
-                .long_about(
-                    "Sign in and keep the session for later commands.\n\n\
-                     The password, and the TOTP or recovery code when the account has \
-                     one, are asked without echo on a terminal; otherwise they are read \
-                     from stdin, one line each.\n\n\
-                     With an ssh:// or https:// address, the server is kept as a new remote, named \
-                     after its host or --as, once the sign-in succeeds.",
-                )
-                .arg(
-                    Arg::new("address")
-                        .value_name("ADDRESS")
-                        .help("A new remote: ssh://[user@]host[:port] or https://host[:port] [default: --remote]"),
-                )
-                .arg(
-                    Arg::new("as")
-                        .long("as")
-                        .value_name("NAME")
-                        .requires("address")
-                        .help("The name of the new remote [default: its host]"),
-                )
-                .arg(
-                    Arg::new("username")
-                        .long("username")
-                        .value_name("NAME")
-                        .help("The account to sign in as [default: asked]"),
-                ),
-        )
+        .subcommand(login_command())
         .subcommand(Command::new("logout").about("End the session and forget its token"))
-        .subcommand(
-            Command::new("remote")
-                .about("List the remotes and choose the default one")
-                .subcommand_required(true)
-                .subcommand(Command::new("list").about("List the remotes"))
-                .subcommand(
-                    Command::new("use")
-                        .about("Make a remote the one used without --remote")
-                        .arg(Arg::new("name").value_name("NAME").required(true)),
-                )
-                .subcommand(
-                    Command::new("remove")
-                        .about("End the session of a remote and forget it")
-                        .arg(Arg::new("name").value_name("NAME").required(true)),
-                ),
-        )
+        .subcommand(remote_command())
         .subcommands(workloads::commands())
         .subcommands(app_config::commands())
         .subcommands(deploys::commands())
@@ -427,6 +383,54 @@ fn command() -> Command {
                      it copies bytes both ways until rakitrad closes the connection, \
                      with no rights beyond those of the user ssh signed in.",
                 ),
+        )
+}
+
+/// The `login` subcommand.
+fn login_command() -> Command {
+    Command::new("login")
+        .about("Sign in and keep the session for later commands")
+        .long_about(
+            "Sign in and keep the session for later commands.\n\n\
+             The password, and the TOTP or recovery code when the account has \
+             one, are asked without echo on a terminal; otherwise they are read \
+             from stdin, one line each.\n\n\
+             With an ssh:// or https:// address, the server is kept as a new remote, named \
+             after its host or --as, once the sign-in succeeds.",
+        )
+        .arg(Arg::new("address").value_name("ADDRESS").help(
+            "A new remote: ssh://[user@]host[:port] or https://host[:port] [default: --remote]",
+        ))
+        .arg(
+            Arg::new("as")
+                .long("as")
+                .value_name("NAME")
+                .requires("address")
+                .help("The name of the new remote [default: its host]"),
+        )
+        .arg(
+            Arg::new("username")
+                .long("username")
+                .value_name("NAME")
+                .help("The account to sign in as [default: asked]"),
+        )
+}
+
+/// The `remote` subcommand and its own subcommands.
+fn remote_command() -> Command {
+    Command::new("remote")
+        .about("List the remotes and choose the default one")
+        .subcommand_required(true)
+        .subcommand(Command::new("list").about("List the remotes"))
+        .subcommand(
+            Command::new("use")
+                .about("Make a remote the one used without --remote")
+                .arg(Arg::new("name").value_name("NAME").required(true)),
+        )
+        .subcommand(
+            Command::new("remove")
+                .about("End the session of a remote and forget it")
+                .arg(Arg::new("name").value_name("NAME").required(true)),
         )
 }
 

@@ -15,6 +15,10 @@ pub const RESOLVER: SocketAddr =
 
 /// How one authoritative server misbehaves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is one independent way a fake server misbehaves; tests combine them freely"
+)]
 pub struct Behavior {
     /// Does not show the published records yet.
     pub lagging: bool,

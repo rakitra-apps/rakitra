@@ -226,7 +226,9 @@ pub(crate) fn split(message: &[u8]) -> Option<Signed<'_>> {
         at.take(4)?;
     }
     let mut last = at.pos;
-    let records = u32::from(answers) + u32::from(authority) + u32::from(additional);
+    let records = u32::from(answers)
+        .saturating_add(u32::from(authority))
+        .saturating_add(u32::from(additional));
     for _ in 0..records {
         last = at.pos;
         at.name()?;

@@ -1,10 +1,10 @@
-//! An instance's status on OpenRC, read with `rc-service <name> status`
+//! An instance's status on `OpenRC`, read with `rc-service <name> status`
 //! (ADR 0040).
 //!
 //! Like `systemctl show`, reading a status needs no privilege, so
-//! `rakitrad` asks OpenRC itself rather than the root helper. OpenRC has no
+//! `rakitrad` asks `OpenRC` itself rather than the root helper. `OpenRC` has no
 //! restart counter and no sub-state: `restarts` is always 0 and the
-//! sub-state is OpenRC's own word.
+//! sub-state is `OpenRC`'s own word.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -20,7 +20,7 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most read from each of its two outputs: one short line.
 const MAX_OUTPUT: u64 = 4096;
 
-/// The longest word OpenRC prints after `status:`.
+/// The longest word `OpenRC` prints after `status:`.
 const MAX_WORD_LEN: usize = 16;
 
 /// The most a pid file is read: a pid is ten digits at most.
@@ -30,7 +30,7 @@ const MAX_PID_FILE: u64 = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RcService {
     program: PathBuf,
-    /// Where OpenRC keeps its scripts: a missing script is `not_found`.
+    /// Where `OpenRC` keeps its scripts: a missing script is `not_found`.
     init_d: PathBuf,
     /// Where the supervisor writes `<name>.pid`.
     run: PathBuf,
@@ -39,7 +39,7 @@ pub struct RcService {
 }
 
 impl Default for RcService {
-    /// `/sbin/rc-service`, with OpenRC's usual places.
+    /// `/sbin/rc-service`, with `OpenRC`'s usual places.
     fn default() -> Self {
         Self {
             program: PathBuf::from("/sbin/rc-service"),
@@ -120,7 +120,7 @@ fn state_of(word: &str) -> InstanceState {
 }
 
 /// The word after `status:` in what `rc-service` printed, from either of
-/// its outputs: OpenRC writes `crashed` to stderr and the rest to stdout.
+/// its outputs: `OpenRC` writes `crashed` to stderr and the rest to stdout.
 pub(crate) fn parse(text: &str) -> Result<&str, StatusError> {
     let word = text
         .lines()

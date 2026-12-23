@@ -205,12 +205,9 @@ pub fn shortfall(status: LandlockStatus) -> Option<String> {
     match status {
         LandlockStatus::NotEnabled => Some("landlock is not enabled in this kernel".to_owned()),
         LandlockStatus::NotImplemented => Some("landlock is not built into this kernel".to_owned()),
-        LandlockStatus::Available { effective_abi, .. } if effective_abi < WANTED_ABI => {
-            Some(format!(
-                "landlock ABI {} is older than the {} wanted",
-                effective_abi as i32, WANTED_ABI as i32
-            ))
-        }
+        LandlockStatus::Available { effective_abi, .. } if effective_abi < WANTED_ABI => Some(
+            format!("landlock ABI {effective_abi:?} is older than the {WANTED_ABI:?} wanted"),
+        ),
         LandlockStatus::Available { .. } => None,
     }
 }
@@ -344,8 +341,8 @@ mod tests {
                 .unwrap()
                 .contains("not built")
         );
-        assert!(shortfall(available(ABI::V1)).unwrap().contains("ABI 1"));
-        assert!(shortfall(available(ABI::V3)).unwrap().contains("ABI 3"));
+        assert!(shortfall(available(ABI::V1)).unwrap().contains("V1"));
+        assert!(shortfall(available(ABI::V3)).unwrap().contains("V3"));
         assert_eq!(shortfall(available(ABI::V4)), None);
         assert_eq!(shortfall(available(ABI::V6)), None);
     }

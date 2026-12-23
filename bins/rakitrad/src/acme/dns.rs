@@ -50,8 +50,7 @@ impl Published {
     fn take(&self) -> Vec<Presented> {
         self.0
             .lock()
-            .map(|mut list| std::mem::take(&mut *list))
-            .unwrap_or_default()
+            .map_or_default(|mut list| std::mem::take(&mut *list))
     }
 }
 

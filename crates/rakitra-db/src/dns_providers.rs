@@ -175,7 +175,9 @@ impl Database {
                 };
                 refuse_if(tx, sql::DNS_PROVIDER_NAME_TAKEN, [&new.name], taken)?;
                 let count = rows(tx, sql::DNS_PROVIDER_COUNT, [], |(n,): (i64,)| Ok(n))?;
-                if count.first().copied().unwrap_or(0).unsigned_abs() >= MAX_DNS_PROVIDERS as u64 {
+                if usize::try_from(count.first().copied().unwrap_or(0)).unwrap_or(usize::MAX)
+                    >= MAX_DNS_PROVIDERS
+                {
                     return Err(DbError::Full {
                         what: "install",
                         of: "DNS providers",

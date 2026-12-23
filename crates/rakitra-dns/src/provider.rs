@@ -118,7 +118,7 @@ mod tests {
             DnsError::Unavailable,
             DnsError::Rejected,
         ] {
-            assert!(!e.to_string().is_empty());
+            assert!(!e.to_string().is_empty(), "{:?}", e.to_string());
         }
     }
 }

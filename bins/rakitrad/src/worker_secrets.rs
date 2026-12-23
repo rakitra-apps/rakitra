@@ -179,12 +179,15 @@ mod tests {
     /// Joins `server` with the key `key`.
     async fn join(w: &World, server: &Server, key: &WorkerSecretKey) {
         let hash = rakitra_pki::JoinToken::generate().unwrap().hash();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
+        let now = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
         w.database
-            .set_join_token(&actor(), server.id, hash, now + 60_000)
+            .set_join_token(&actor(), server.id, hash, now.saturating_add(60_000))
             .await
             .unwrap();
         w.database
@@ -193,9 +196,13 @@ mod tests {
                 hash,
                 &format!(
                     "{:032x}",
-                    server.id.to_string().len() + usize::from(server.name.as_str() == "edge-2")
+                    server
+                        .id
+                        .to_string()
+                        .len()
+                        .saturating_add(usize::from(server.name.as_str() == "edge-2"))
                 ),
-                now + 3_600_000,
+                now.saturating_add(3_600_000),
                 *key.public().unwrap().as_bytes(),
             )
             .await
@@ -277,7 +284,7 @@ mod tests {
             .await
             .unwrap();
 
-        assert!(secrets.is_empty());
+        assert!(secrets.is_empty(), "{secrets:?}");
     }
 
     #[tokio::test]

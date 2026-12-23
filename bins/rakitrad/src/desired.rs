@@ -133,7 +133,12 @@ impl Store {
         );
         let mut spec = Vec::new();
         std::io::Read::read_to_end(
-            &mut std::io::Read::take(file, SPEC_LIMIT as u64 + 1),
+            &mut std::io::Read::take(
+                file,
+                u64::try_from(SPEC_LIMIT)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+            ),
             &mut spec,
         )
         .context("reading")?;

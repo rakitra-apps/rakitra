@@ -326,11 +326,7 @@ pub enum FilterError {
 /// is in it, but only without namespace flags ([`filters`]).
 #[must_use]
 pub fn allowed() -> Vec<i64> {
-    let mut calls: Vec<i64> = COMMON
-        .iter()
-        .chain(NATIVE)
-        .map(|&call| i64::from(call))
-        .collect();
+    let mut calls: Vec<i64> = COMMON.iter().chain(NATIVE).copied().collect();
     calls.sort_unstable();
     calls.dedup();
     calls
@@ -362,7 +358,7 @@ fn target() -> Result<TargetArch, FilterError> {
 pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
     let arch = target()?;
     let enosys = SeccompFilter::new(
-        BTreeMap::from([(i64::from(libc::SYS_clone3), vec![])]),
+        BTreeMap::from([(libc::SYS_clone3, vec![])]),
         SeccompAction::Allow,
         SeccompAction::Errno(u32::try_from(libc::ENOSYS).unwrap_or(38)),
         arch,
@@ -379,7 +375,7 @@ pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
         .map_err(|error| FilterError::Compile(error.to_string()))?,
     ])
     .map_err(|error| FilterError::Compile(error.to_string()))?;
-    let clone = i64::from(libc::SYS_clone);
+    let clone = libc::SYS_clone;
     let rules: BTreeMap<i64, Vec<SeccompRule>> = allowed()
         .into_iter()
         .map(|call| {
@@ -454,7 +450,7 @@ mod tests {
             libc::SYS_getrandom,
             libc::SYS_exit_group,
         ] {
-            assert!(calls.contains(&i64::from(needed)), "{needed}");
+            assert!(calls.contains(&needed), "{needed}");
         }
     }
 
@@ -489,7 +485,7 @@ mod tests {
             libc::SYS_seccomp,
             libc::SYS_userfaultfd,
         ] {
-            assert!(!calls.contains(&i64::from(denied)), "{denied}");
+            assert!(!calls.contains(&denied), "{denied}");
         }
     }
 
@@ -499,7 +495,7 @@ mod tests {
 
         assert_eq!(programs.len(), 2);
         for program in &programs {
-            assert!(!program.is_empty());
+            assert_ne!(program.as_slice(), []);
             assert!(program.len() <= BPF_MAXINSNS, "{}", program.len());
         }
     }

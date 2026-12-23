@@ -1,7 +1,7 @@
 //! Hands the connections of workers to rakitrad (ADR 0027).
 //!
 //! Port 443 is the proxy's. A worker's connection is told apart from a
-//! visitor's by the ALPN of its ClientHello: `rakitra-agent/1`. The proxy
+//! visitor's by the ALPN of its `ClientHello`: `rakitra-agent/1`. The proxy
 //! only looks at the hello (it is not consumed) and, for a worker, connects
 //! the raw bytes to `agent.sock`. It never terminates that TLS, holds no
 //! key for it and reads no message of it: rakitrad checks the certificate.
@@ -33,17 +33,19 @@ const PEEK_PAUSE: Duration = Duration::from_millis(20);
 /// How long rakitrad has to accept the connection.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Whether the connection in `stream` opens with a ClientHello that offers
+/// Whether the connection in `stream` opens with a `ClientHello` that offers
 /// the worker ALPN. Nothing is read from the stream.
 pub(crate) async fn is_worker(stream: &TcpStream) -> bool {
-    let deadline = Instant::now() + PEEK_DEADLINE;
+    let Some(deadline) = Instant::now().checked_add(PEEK_DEADLINE) else {
+        return false;
+    };
     let mut buffer = [0_u8; PEEK_LIMIT];
     let mut seen = 0;
     loop {
         let Ok(Ok(len)) = tokio::time::timeout_at(deadline, stream.peek(&mut buffer)).await else {
             return false;
         };
-        match offers_worker_alpn(&buffer[..len]) {
+        match offers_worker_alpn(buffer.get(..len).unwrap_or_default()) {
             Some(answer) => return answer,
             // Not whole yet: only a longer peek can tell. A full buffer
             // that is still not a whole hello is not a worker's.
@@ -51,7 +53,10 @@ pub(crate) async fn is_worker(stream: &TcpStream) -> bool {
             None => {}
         }
         if len == seen {
-            if Instant::now() + PEEK_PAUSE >= deadline {
+            if Instant::now()
+                .checked_add(PEEK_PAUSE)
+                .is_none_or(|next| next >= deadline)
+            {
                 return false;
             }
             tokio::time::sleep(PEEK_PAUSE).await;
@@ -128,7 +133,7 @@ mod tests {
 
     use super::*;
 
-    /// The bytes of a ClientHello that offers `alpn`.
+    /// The bytes of a `ClientHello` that offers `alpn`.
     fn hello(alpn: &[&[u8]]) -> Vec<u8> {
         let mut config = ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),

@@ -186,21 +186,21 @@ mod tests {
         answer.json()["token"].as_str().unwrap().to_owned()
     }
 
-    fn port(port: u16) -> Option<Value> {
-        Some(json!({"ssh_port": port}))
+    fn port(port: u16) -> Value {
+        json!({"ssh_port": port})
     }
 
-    fn step(step: &str) -> Option<Value> {
-        Some(json!({"step": step}))
+    fn step(step: &str) -> Value {
+        json!({"step": step})
     }
 
     #[tokio::test]
     async fn root_without_a_session_reaches_the_helper_and_finds_it_missing() {
         let f = fixture().await;
 
-        let firewall = ask(&f, Call::Firewall, Peer::new(0), None, port(22)).await;
+        let firewall = ask(&f, Call::Firewall, Peer::new(0), None, Some(port(22))).await;
         let confirm = ask(&f, Call::Confirm, Peer::new(0), None, None).await;
-        let harden = ask(&f, Call::Harden, Peer::new(0), None, step("swap")).await;
+        let harden = ask(&f, Call::Harden, Peer::new(0), None, Some(step("swap"))).await;
 
         for (status, body) in [firewall, confirm, harden] {
             assert_eq!(status, 503, "{body}");
@@ -220,9 +220,23 @@ mod tests {
         let f = fixture().await;
         let token = token(&f).await;
 
-        let firewall = ask(&f, Call::Firewall, Peer::new(1000), Some(&token), port(22)).await;
+        let firewall = ask(
+            &f,
+            Call::Firewall,
+            Peer::new(1000),
+            Some(&token),
+            Some(port(22)),
+        )
+        .await;
         let confirm = ask(&f, Call::Confirm, Peer::new(1000), Some(&token), None).await;
-        let harden = ask(&f, Call::Harden, Peer::new(1000), Some(&token), step("ssh")).await;
+        let harden = ask(
+            &f,
+            Call::Harden,
+            Peer::new(1000),
+            Some(&token),
+            Some(step("ssh")),
+        )
+        .await;
 
         for (status, body) in [firewall, confirm, harden] {
             assert_eq!(status, 403, "{body}");
@@ -234,8 +248,8 @@ mod tests {
     async fn someone_other_than_root_without_a_session_is_turned_away() {
         let f = fixture().await;
 
-        let firewall = ask(&f, Call::Firewall, Peer::new(1000), None, port(22)).await;
-        let harden = ask(&f, Call::Harden, Peer::new(1000), None, step("ssh")).await;
+        let firewall = ask(&f, Call::Firewall, Peer::new(1000), None, Some(port(22))).await;
+        let harden = ask(&f, Call::Harden, Peer::new(1000), None, Some(step("ssh"))).await;
 
         for (status, body) in [firewall, harden] {
             assert_eq!(status, 401, "{body}");
@@ -248,12 +262,12 @@ mod tests {
         let f = fixture().await;
 
         for bad in [0, 80, 443, 20_000, 25_000, 29_999] {
-            let (status, body) = ask(&f, Call::Firewall, Peer::new(0), None, port(bad)).await;
+            let (status, body) = ask(&f, Call::Firewall, Peer::new(0), None, Some(port(bad))).await;
             assert_eq!(status, 400, "{bad}: {body}");
             assert_eq!(body["error"]["code"], "bad_request");
         }
         for good in [1, 22, 2222, 19_999, 30_000, 65_535] {
-            let (status, _) = ask(&f, Call::Firewall, Peer::new(0), None, port(good)).await;
+            let (status, _) = ask(&f, Call::Firewall, Peer::new(0), None, Some(port(good))).await;
             assert_eq!(status, 503, "{good}");
         }
     }
@@ -263,7 +277,7 @@ mod tests {
         let f = fixture().await;
 
         let seen = [
-            ask(&f, Call::Harden, Peer::new(0), None, step("reboot")).await,
+            ask(&f, Call::Harden, Peer::new(0), None, Some(step("reboot"))).await,
             ask(&f, Call::Harden, Peer::new(0), None, Some(json!({}))).await,
             ask(&f, Call::Harden, Peer::new(0), None, None).await,
             ask(

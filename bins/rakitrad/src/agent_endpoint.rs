@@ -1,6 +1,6 @@
 //! Where workers reach rakitrad (ADR 0027).
 //!
-//! `rakitra-proxy` owns port 443. When a connection's ClientHello offers the
+//! `rakitra-proxy` owns port 443. When a connection's `ClientHello` offers the
 //! ALPN `rakitra-agent/1`, the proxy hands the raw bytes to `agent.sock`
 //! and does nothing else with them. The mutual TLS ends here, in rakitrad:
 //! the client certificate must come from the internal CA, name a worker
@@ -245,6 +245,27 @@ where
     Ok(())
 }
 
+/// Hands a worker's answer to the call it belongs to. `finish` says whether
+/// the answer is of the kind the call expects; an answer to no open call, or
+/// of the wrong kind, ends the channel.
+fn settle(
+    open: &mut HashMap<u64, Outgoing>,
+    name: &ServerName,
+    id: u64,
+    finish: impl FnOnce(Outgoing) -> bool,
+) -> Result<(), Ended> {
+    let Some(call) = open.remove(&id) else {
+        warn!(server = %name, id, "a worker answered a call that is not open");
+        return Err(Ended::Failed(LinkError::Unexpected));
+    };
+    if finish(call) {
+        Ok(())
+    } else {
+        warn!(server = %name, id, "a worker answered with the wrong kind of reply");
+        Err(Ended::Failed(LinkError::Unexpected))
+    }
+}
+
 /// The open channel: answers pings, pings the worker, and closes when the
 /// certificate stops being valid, the worker goes quiet, or rakitrad stops.
 async fn session<S>(
@@ -313,42 +334,21 @@ where
                     }
                 }
                 Some(Ok(Message::Pong { .. })) => {}
-                Some(Ok(Message::Reply { id, outcome })) => match open.remove(&id) {
-                    Some(call) => {
-                        if !call.finish(outcome) {
-                            warn!(server = %name, id, "a worker answered with the wrong kind of reply");
-                            break Ended::Failed(LinkError::Unexpected);
-                        }
+                Some(Ok(Message::Reply { id, outcome })) => {
+                    if let Err(ended) = settle(&mut open, name, id, |call| call.finish(outcome)) {
+                        break ended;
                     }
-                    None => {
-                        warn!(server = %name, id, "a worker answered a call that is not open");
-                        break Ended::Failed(LinkError::Unexpected);
+                }
+                Some(Ok(Message::Worked { id, outcome })) => {
+                    if let Err(ended) = settle(&mut open, name, id, |call| call.finish_disk(outcome)) {
+                        break ended;
                     }
-                },
-                Some(Ok(Message::Worked { id, outcome })) => match open.remove(&id) {
-                    Some(call) => {
-                        if !call.finish_disk(outcome) {
-                            warn!(server = %name, id, "a worker answered with the wrong kind of reply");
-                            break Ended::Failed(LinkError::Unexpected);
-                        }
+                }
+                Some(Ok(Message::Proxied { id, outcome })) => {
+                    if let Err(ended) = settle(&mut open, name, id, |call| call.finish_proxy(outcome)) {
+                        break ended;
                     }
-                    None => {
-                        warn!(server = %name, id, "a worker answered a call that is not open");
-                        break Ended::Failed(LinkError::Unexpected);
-                    }
-                },
-                Some(Ok(Message::Proxied { id, outcome })) => match open.remove(&id) {
-                    Some(call) => {
-                        if !call.finish_proxy(outcome) {
-                            warn!(server = %name, id, "a worker answered with the wrong kind of reply");
-                            break Ended::Failed(LinkError::Unexpected);
-                        }
-                    }
-                    None => {
-                        warn!(server = %name, id, "a worker answered a call that is not open");
-                        break Ended::Failed(LinkError::Unexpected);
-                    }
-                },
+                }
                 Some(Ok(Message::Renew { csr_pem })) => {
                     let certificate_pem = servers::renew(
                         &endpoint.database,
@@ -466,7 +466,7 @@ mod tests {
                 .unwrap();
         let hash = rakitra_pki::JoinToken::generate().unwrap().hash();
         f.database
-            .set_join_token(&actor(), server.id, hash, clock() + 60_000)
+            .set_join_token(&actor(), server.id, hash, clock().saturating_add(60_000))
             .await
             .unwrap();
         f.database
@@ -685,7 +685,20 @@ mod tests {
         tokio::time::sleep(REVALIDATE_EVERY * 2).await;
 
         assert!(served.await.unwrap().is_ok());
-        assert!(receive(&mut tls).await.is_err());
+        // A heartbeat sent before the cut may still be in flight; nothing
+        // else may come, and the channel must then end.
+        let mut ended = false;
+        for _ in 0..4 {
+            match receive(&mut tls).await {
+                Err(_) => {
+                    ended = true;
+                    break;
+                }
+                Ok(Message::Ping { .. }) => {}
+                Ok(other) => panic!("unexpected message {other:?}"),
+            }
+        }
+        assert!(ended);
     }
 
     #[tokio::test]
@@ -778,11 +791,15 @@ mod tests {
             .unwrap();
         let request = WorkerRequest::generate(&name).unwrap();
         let issued =
-            f.ca.sign_worker(&request.csr_pem, &name, (clock() - age_ms) / 1000)
-                .unwrap();
+            f.ca.sign_worker(
+                &request.csr_pem,
+                &name,
+                clock().saturating_sub(age_ms).saturating_div(1000),
+            )
+            .unwrap();
         let hash = rakitra_pki::JoinToken::generate().unwrap().hash();
         f.database
-            .set_join_token(&actor(), server.id, hash, clock() + 60_000)
+            .set_join_token(&actor(), server.id, hash, clock().saturating_add(60_000))
             .await
             .unwrap();
         f.database

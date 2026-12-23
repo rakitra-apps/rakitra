@@ -86,14 +86,14 @@ impl ServiceManager for Systemd {
 pub(crate) enum Init {
     /// systemd.
     Systemd,
-    /// OpenRC with `supervise-daemon` and `rakitra-run` (ADR 0040).
+    /// `OpenRC` with `supervise-daemon` and `rakitra-run` (ADR 0040).
     OpenRc,
 }
 
 /// Why no init system was chosen.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum DetectError {
-    /// Neither systemd nor OpenRC is running.
+    /// Neither systemd nor `OpenRC` is running.
     Unknown,
 }
 
@@ -109,9 +109,9 @@ impl std::error::Error for DetectError {}
 
 impl Init {
     /// Finds the init system from the runtime directory `run` (`/run`):
-    /// systemd marks itself with `systemd/system`, OpenRC with `openrc`.
+    /// systemd marks itself with `systemd/system`, `OpenRC` with `openrc`.
     /// When both are there, systemd wins: it is the one that booted the
-    /// host, since OpenRC's directory outlives a switch.
+    /// host, since `OpenRC`'s directory outlives a switch.
     pub(crate) fn detect(run: &Path) -> Result<Self, DetectError> {
         if run.join("systemd/system").is_dir() {
             Ok(Self::Systemd)

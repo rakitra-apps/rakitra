@@ -45,6 +45,60 @@ fn pki(what: &str, error: impl std::fmt::Display) -> Fault {
     }
 }
 
+/// Accepts the agent on `listener`, greets it and pings it `PINGS` times;
+/// the number of pongs that came back right.
+async fn ping_agent(
+    listener: std::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+    now: i64,
+    patience: Duration,
+) -> Result<u64, Fault> {
+    let listener = tokio::net::TcpListener::from_std(listener)
+        .map_err(Fault::io("handing the listener to the runtime"))?;
+    tokio::time::timeout(patience, async {
+        let (tcp, _) = listener
+            .accept()
+            .await
+            .map_err(Fault::io("accepting the agent"))?;
+        // As the proxy does for a worker: a small answer must not wait
+        // for the delayed ACK (40 ms a ping).
+        let _ = tcp.set_nodelay(true);
+        let mut tls = acceptor
+            .accept(tcp)
+            .await
+            .map_err(Fault::io("handshaking with the agent"))?;
+        accept_hello(&mut tls, now.saturating_mul(1000))
+            .await
+            .map_err(|e| Fault::WrongAnswer {
+                who: "agent",
+                detail: e.to_string(),
+            })?;
+        let mut answered = 0_u64;
+        for seq in 0..PINGS {
+            send(&mut tls, &Message::Ping { seq })
+                .await
+                .map_err(|e| Fault::WrongAnswer {
+                    who: "agent",
+                    detail: e.to_string(),
+                })?;
+            match receive(&mut tls).await {
+                Ok(Message::Pong { seq: back }) if back == seq => {
+                    answered = answered.saturating_add(1);
+                }
+                other => {
+                    return Err(Fault::WrongAnswer {
+                        who: "agent",
+                        detail: format!("{other:?}"),
+                    });
+                }
+            }
+        }
+        Ok(answered)
+    })
+    .await
+    .map_err(|_| Fault::NotReady { after: patience })?
+}
+
 /// Runs `program args… --role agent --agent-state-dir …` against a fake
 /// main on loopback and measures it. The state directory is `state_dir`, or
 /// a new one in a private temporary directory.
@@ -102,50 +156,7 @@ pub(crate) fn agent(
     )?;
 
     let acceptor = tokio_rustls::TlsAcceptor::from(server);
-    let answered = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::from_std(listener)
-            .map_err(Fault::io("handing the listener to the runtime"))?;
-        tokio::time::timeout(patience, async {
-            let (tcp, _) = listener
-                .accept()
-                .await
-                .map_err(Fault::io("accepting the agent"))?;
-            // As the proxy does for a worker: a small answer must not wait
-            // for the delayed ACK (40 ms a ping).
-            let _ = tcp.set_nodelay(true);
-            let mut tls = acceptor
-                .accept(tcp)
-                .await
-                .map_err(Fault::io("handshaking with the agent"))?;
-            accept_hello(&mut tls, now.saturating_mul(1000))
-                .await
-                .map_err(|e| Fault::WrongAnswer {
-                    who: "agent",
-                    detail: e.to_string(),
-                })?;
-            let mut answered = 0_u64;
-            for seq in 0..PINGS {
-                send(&mut tls, &Message::Ping { seq })
-                    .await
-                    .map_err(|e| Fault::WrongAnswer {
-                        who: "agent",
-                        detail: e.to_string(),
-                    })?;
-                match receive(&mut tls).await {
-                    Ok(Message::Pong { seq: back }) if back == seq => answered += 1,
-                    other => {
-                        return Err(Fault::WrongAnswer {
-                            who: "agent",
-                            detail: format!("{other:?}"),
-                        });
-                    }
-                }
-            }
-            Ok(answered)
-        })
-        .await
-        .map_err(|_| Fault::NotReady { after: patience })?
-    })?;
+    let answered = runtime.block_on(ping_agent(listener, acceptor, now, patience))?;
     if answered == 0 {
         return Err(Fault::NothingAnswered { who: "agent" });
     }

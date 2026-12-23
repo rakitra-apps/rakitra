@@ -67,11 +67,12 @@ impl std::fmt::Debug for JoinToken {
     }
 }
 
-const fn hex_digit(nibble: u8) -> char {
-    match nibble {
-        0..=9 => (b'0' + nibble) as char,
-        _ => (b'a' + nibble - 10) as char,
-    }
+fn hex_digit(nibble: u8) -> char {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    DIGITS
+        .get(usize::from(nibble))
+        .copied()
+        .map_or('0', char::from)
 }
 
 #[cfg(test)]

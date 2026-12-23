@@ -403,6 +403,65 @@ fn create_dir(path: &Path) -> Result<(), Error> {
     })
 }
 
+/// The scenarios after the smoke one, each of them on the booted `vm`:
+/// the installer, isolation, deploy, ACME and panel, as the image allows.
+fn scenarios(
+    vm: &mut Vm,
+    request: &SmokeRequest,
+    assets: Option<&acme::Assets>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let name = request.image.name;
+    // The installer comes first on OpenRC: it sets cgroup v2, which the
+    // isolation scenario needs.
+    if let (Some(packaging), image::Init::OpenRc) = (&request.packaging, request.image.init) {
+        let release = alpine::Release {
+            rakitrad: &request.rakitrad,
+            helper: &request.helper,
+            proxy: &request.proxy,
+            cli: &request.cli,
+            packaging,
+        };
+        for line in alpine::run(vm, &release)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: alpine passed");
+    }
+    if let Some(launcher) = &request.run {
+        for line in isolation::run(vm, launcher, &request.app)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: isolation passed");
+    }
+    if request.image.init == image::Init::Systemd {
+        let binaries = deploy::Binaries {
+            proxy: &request.proxy,
+            cli: &request.cli,
+            app: &request.app,
+        };
+        for line in deploy::run(vm, binaries)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: deploy passed");
+        if let Some(assets) = assets {
+            for line in acme::run(vm, assets)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: acme passed");
+            for line in panel::run(vm)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: panel passed");
+        }
+    } else {
+        let _ = writeln!(
+            out,
+            "{name}: deploy, acme and panel skipped: they start their daemons with systemd-run, which OpenRC does not have"
+        );
+    }
+    Ok(())
+}
+
 /// Boots the image and runs the `smoke` scenario in it.
 ///
 /// # Errors
@@ -482,53 +541,7 @@ pub fn smoke(
         let _ = writeln!(out, "{name}: {line}");
     }
     let _ = writeln!(out, "{name}: smoke passed");
-    // The installer comes first on OpenRC: it sets cgroup v2, which the
-    // isolation scenario needs.
-    if let (Some(packaging), image::Init::OpenRc) = (&request.packaging, request.image.init) {
-        let release = alpine::Release {
-            rakitrad: &request.rakitrad,
-            helper: &request.helper,
-            proxy: &request.proxy,
-            cli: &request.cli,
-            packaging,
-        };
-        for line in alpine::run(&mut vm, &release)? {
-            let _ = writeln!(out, "{name}: {line}");
-        }
-        let _ = writeln!(out, "{name}: alpine passed");
-    }
-    if let Some(launcher) = &request.run {
-        for line in isolation::run(&mut vm, launcher, &request.app)? {
-            let _ = writeln!(out, "{name}: {line}");
-        }
-        let _ = writeln!(out, "{name}: isolation passed");
-    }
-    if request.image.init == image::Init::Systemd {
-        let binaries = deploy::Binaries {
-            proxy: &request.proxy,
-            cli: &request.cli,
-            app: &request.app,
-        };
-        for line in deploy::run(&mut vm, binaries)? {
-            let _ = writeln!(out, "{name}: {line}");
-        }
-        let _ = writeln!(out, "{name}: deploy passed");
-        if let Some(assets) = &assets {
-            for line in acme::run(&mut vm, assets)? {
-                let _ = writeln!(out, "{name}: {line}");
-            }
-            let _ = writeln!(out, "{name}: acme passed");
-            for line in panel::run(&mut vm)? {
-                let _ = writeln!(out, "{name}: {line}");
-            }
-            let _ = writeln!(out, "{name}: panel passed");
-        }
-    } else {
-        let _ = writeln!(
-            out,
-            "{name}: deploy, acme and panel skipped: they start their daemons with systemd-run, which OpenRC does not have"
-        );
-    }
+    scenarios(&mut vm, request, assets.as_ref(), out)?;
     vm.shutdown()?;
     Ok(())
 }

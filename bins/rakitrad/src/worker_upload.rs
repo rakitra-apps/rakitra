@@ -340,7 +340,11 @@ mod tests {
         assert_eq!(uploads.finish(&layout, &web(), id).await, DiskOutcome::Done);
 
         assert!(layout.has_source(&web(), id).unwrap());
-        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+        assert!(
+            layout.partial_sources(&web()).unwrap().is_empty(),
+            "{:?}",
+            layout.partial_sources(&web()).unwrap()
+        );
     }
 
     #[tokio::test]
@@ -367,7 +371,11 @@ mod tests {
         let outcome = uploads.chunk(&layout, &web(), id, "not hex").await;
 
         assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
-        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+        assert!(
+            layout.partial_sources(&web()).unwrap().is_empty(),
+            "{:?}",
+            layout.partial_sources(&web()).unwrap()
+        );
         assert!(!layout.has_source(&web(), id).unwrap());
     }
 
@@ -387,7 +395,11 @@ mod tests {
         };
         assert!(reason.starts_with(ARCHIVE_PREFIX), "{reason}");
         assert!(!layout.has_source(&web(), id).unwrap());
-        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+        assert!(
+            layout.partial_sources(&web()).unwrap().is_empty(),
+            "{:?}",
+            layout.partial_sources(&web()).unwrap()
+        );
     }
 
     #[tokio::test]
@@ -403,7 +415,11 @@ mod tests {
         assert_eq!(uploads.cancel(&layout, &web(), id).await, DiskOutcome::Done);
         assert_eq!(uploads.cancel(&layout, &web(), id).await, DiskOutcome::Done);
 
-        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+        assert!(
+            layout.partial_sources(&web()).unwrap().is_empty(),
+            "{:?}",
+            layout.partial_sources(&web()).unwrap()
+        );
         assert!(!layout.has_source(&web(), id).unwrap());
     }
 

@@ -43,7 +43,7 @@ impl Desec {
 
     fn request(&self, method: Method, target: &str) -> HttpRequest {
         HttpRequest::new(method, HOST, target)
-            .header("Authorization", &format!("Token {}", &*self.token))
+            .header("Authorization", &format!("Token {}", *self.token))
     }
 
     /// The values and the TTL of the set; empty when there is none.
@@ -78,7 +78,7 @@ impl Desec {
         records: &[String],
         ttl: u64,
     ) -> Result<(), DnsError> {
-        let path = format!("/api/v1/domains/{zone}/rrsets/{}/TXT/", sub);
+        let path = format!("/api/v1/domains/{zone}/rrsets/{sub}/TXT/");
         if records.is_empty() {
             return send_delete(&*self.http, self.request(Method::Delete, &path)).await;
         }
@@ -117,7 +117,7 @@ impl DnsProvider for Desec {
     ) -> BoxFuture<'a, Result<RecordHandle, DnsError>> {
         Box::pin(async move {
             let sub = relative(zone, name);
-            let path = format!("/api/v1/domains/{zone}/rrsets/{}/TXT/", sub);
+            let path = format!("/api/v1/domains/{zone}/rrsets/{sub}/TXT/");
             let (mut records, ttl) = self.read(&path).await?;
             let quoted = quoted(value.as_str());
             if !records.contains(&quoted) {
@@ -138,7 +138,7 @@ impl DnsProvider for Desec {
             if !safe_sub(sub) {
                 return Err(DnsError::Rejected);
             }
-            let path = format!("/api/v1/domains/{zone}/rrsets/{}/TXT/", sub);
+            let path = format!("/api/v1/domains/{zone}/rrsets/{sub}/TXT/");
             let (mut records, ttl) = self.read(&path).await?;
             let quoted = quoted(value);
             let before = records.len();

@@ -1,6 +1,6 @@
-//! The OpenRC script and spec of one instance of an app (ADR 0040).
+//! The `OpenRC` script and spec of one instance of an app (ADR 0040).
 //!
-//! OpenRC has no sandbox directives, so the script only starts
+//! `OpenRC` has no sandbox directives, so the script only starts
 //! `rakitra-run` under `supervise-daemon`, with the path of a spec as its
 //! one argument ([ADR 0039](../../../docs/adr/0039-rakitra-run.md)). The
 //! helper writes both from the typed [`UnitSpec`]: the script holds no
@@ -19,7 +19,7 @@ use crate::manager::ServiceManager;
 use crate::runner::{RC_SERVICE, RC_UPDATE, Runner, SystemCommand};
 use crate::system::{Failure, System, blocking, remove_if_present, write_atomic};
 
-/// Where OpenRC keeps its scripts.
+/// Where `OpenRC` keeps its scripts.
 pub(crate) const INIT_DIR: &str = "/etc/init.d";
 
 /// Where the specs `rakitra-run` reads are written: root's, `0700`.
@@ -44,7 +44,7 @@ pub(crate) const DEGRADED_FLAG: &str = "/etc/rakitra/run.allow-degraded";
 /// The launcher the script runs.
 pub(crate) const LAUNCHER: &str = "/usr/libexec/rakitra/rakitra-run";
 
-/// The name of an instance's script, which OpenRC also calls its service.
+/// The name of an instance's script, which `OpenRC` also calls its service.
 pub(crate) fn service_name(app: &AppName, port: AppPort) -> String {
     instance_name(app, port)
 }
@@ -117,7 +117,9 @@ pub(crate) async fn degraded_allowed<R: Runner>(system: &System<R>) -> Result<bo
     let flag = system.paths.degraded_flag.clone();
     let owner = system.helper_uid;
     blocking(move || match std::fs::symlink_metadata(&flag) {
-        Ok(meta) if meta.is_file() && meta.uid() == owner && meta.mode() & 0o077 == 0 => Ok(true),
+        Ok(meta) if meta.is_file() && meta.uid() == owner && meta.mode().trailing_zeros() >= 6 => {
+            Ok(true)
+        }
         Ok(_) => Err(Failure::new(
             HelperFailure::Io,
             format!(
@@ -131,7 +133,7 @@ pub(crate) async fn degraded_allowed<R: Runner>(system: &System<R>) -> Result<bo
     .await
 }
 
-/// OpenRC: one script and one spec per instance, run by `supervise-daemon`.
+/// `OpenRC`: one script and one spec per instance, run by `supervise-daemon`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpenRc;
 
@@ -317,7 +319,7 @@ mod tests {
         }
     }
 
-    /// A fixture with the places OpenRC adds.
+    /// A fixture with the places `OpenRC` adds.
     fn fixture() -> Fixture {
         let fixture = Fixture::new();
         std::fs::create_dir(&fixture.system.paths.init_d).unwrap();
@@ -381,7 +383,11 @@ mod tests {
         assert_eq!(mode(&paths.log_dir), 0o700);
         assert_eq!(mode(&paths.log_dir.join("web.log")), 0o600);
         // Writing runs nothing: OpenRC reads scripts when it starts them.
-        assert!(fixture.system.runner.lines().is_empty());
+        assert!(
+            fixture.system.runner.lines().is_empty(),
+            "{:?}",
+            fixture.system.runner.lines()
+        );
     }
 
     #[tokio::test]

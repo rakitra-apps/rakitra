@@ -1,7 +1,7 @@
 //! Builds and clones on a host without systemd (ADR 0040).
 //!
 //! With systemd, each step runs in a transient unit that `systemd-run`
-//! sets up and stops at its time. On OpenRC the helper runs
+//! sets up and stops at its time. On `OpenRC` the helper runs
 //! `rakitra-run --job <file>`, which confines the step as it does an
 //! instance and becomes it; the helper bounds its time, and what the step
 //! left behind is killed through its cgroup (`cgroup.kill`), which holds

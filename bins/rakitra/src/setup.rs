@@ -232,8 +232,7 @@ fn plan(matches: &ArgMatches, input: &mut Input<'_, '_>) -> Result<Plan, Failure
     };
     let named: Vec<&String> = matches
         .get_many::<String>("steps")
-        .map(Iterator::collect)
-        .unwrap_or_default();
+        .map_or_default(Iterator::collect);
     if profile != Profile::Custom && !named.is_empty() {
         return Err(usage(
             "--steps goes with --profile custom; strict and standard take every step".to_owned(),
@@ -452,12 +451,11 @@ fn owner(
             password: None,
         }));
     }
-    let username = match admin {
-        Some(username) => username.clone(),
-        None => {
-            let typed = run.input().visible("First owner's username: ", "--admin")?;
-            parse::<Username>(&typed, "USERNAME")?
-        }
+    let username = if let Some(username) = admin {
+        username.clone()
+    } else {
+        let typed = run.input().visible("First owner's username: ", "--admin")?;
+        parse::<Username>(&typed, "USERNAME")?
     };
     let password = crate::users::new_password(&mut run.input(), &username)?;
     let body = NewUserRequest {
