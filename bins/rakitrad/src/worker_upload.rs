@@ -469,4 +469,98 @@ mod tests {
             .await;
         assert!(matches!(gone, DiskOutcome::Failed { .. }), "{gone:?}");
     }
+
+    #[tokio::test]
+    async fn an_upload_for_an_app_without_a_directory_does_not_begin() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(dir.path());
+        std::fs::remove_dir_all(dir.path().join("apps")).unwrap();
+        let uploads = Uploads::default();
+
+        let outcome = uploads.begin(&layout, web(), deployment()).await;
+
+        assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn an_upload_that_grows_past_the_limit_is_dropped_with_what_it_unpacked() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(dir.path());
+        let uploads = Uploads::default();
+        let id = deployment();
+        uploads.begin(&layout, web(), id).await;
+        uploads
+            .open
+            .lock()
+            .unwrap()
+            .get_mut(&key(&web(), id))
+            .unwrap()
+            .received = MAX_UPLOAD_BYTES;
+
+        let outcome = uploads
+            .chunk(&layout, &web(), id, &encode_chunk(b"one byte too many"))
+            .await;
+
+        let DiskOutcome::Failed { reason } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(reason.starts_with(ARCHIVE_PREFIX), "{reason}");
+        assert!(uploads.open.lock().unwrap().is_empty());
+        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unpacking_that_ends_early_says_why_on_the_next_piece() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(dir.path());
+        let uploads = Uploads::default();
+        let id = deployment();
+        uploads.begin(&layout, web(), id).await;
+
+        // Not a gzip stream: the unpacking gives up at the first piece,
+        // and a later piece finds it gone.
+        let mut outcome = DiskOutcome::Done;
+        for _ in 0..200 {
+            outcome = uploads
+                .chunk(&layout, &web(), id, &encode_chunk(&[0x42; 512]))
+                .await;
+            if outcome != DiskOutcome::Done {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        let DiskOutcome::Failed { reason } = outcome else {
+            panic!("{outcome:?}");
+        };
+        assert!(reason.starts_with(ARCHIVE_PREFIX), "{reason}");
+        assert!(uploads.open.lock().unwrap().is_empty());
+        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_directory_that_cannot_be_read_does_not_fail_the_drop() {
+        use std::os::unix::fs::PermissionsExt as _;
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(dir.path());
+        let uploads = Uploads::default();
+        let id = deployment();
+        uploads.begin(&layout, web(), id).await;
+        let apps = dir.path().join("apps").join("web");
+        std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        // The upload is dropped, what it left cannot be removed: the log
+        // says so and the call still ends.
+        let dropped = uploads.cancel(&layout, &web(), id).await;
+        // Nothing is under way, and the directory still cannot be used.
+        let unknown = uploads.cancel(&layout, &web(), deployment()).await;
+
+        std::fs::set_permissions(&apps, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(dropped, DiskOutcome::Done);
+        assert!(matches!(unknown, DiskOutcome::Failed { .. }), "{unknown:?}");
+    }
 }
