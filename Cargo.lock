@@ -1296,6 +1296,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-dns"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "rakitra-helper"
 version = "0.1.0"
 dependencies = [
