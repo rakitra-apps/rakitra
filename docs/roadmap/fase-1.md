@@ -232,7 +232,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`, yang saat M0 baru x86_64.
 - [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
 - [ ] **10.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
-- [ ] **10.4** `just long`, `just mutants-all`, `just system-all`, dan audit keamanan menyeluruh (review independen atas seluruh kode sensitif fase 1).
+- [ ] **10.4** Gate akhir fase (ditunda dari setiap tugas sejak 2026-12-23): review mandiri atas seluruh diff Fase 1, review independen semua kode sensitif (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dan audit keamanan menyeluruh. Temuan 🔴 dan 🟡 diperbaiki dalam satu putaran.
 - [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
 
 ## Keputusan owner

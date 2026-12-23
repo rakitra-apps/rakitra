@@ -29,21 +29,20 @@ Ikuti [docs/dev/gitflow.md](docs/dev/gitflow.md):
 2. **Test dulu**: tulis test yang gagal (positif, negatif, batas, kasus aneh dari [katalog](docs/dev/testing.md#katalog-kasus-aneh)), lalu implementasi.
 3. Commit kecil dan atomik, format Conventional Commits.
 4. Perbarui `docs/` yang terdampak di branch yang sama, dan `CHANGELOG.md` bila ada perubahan yang perlu diketahui pengguna ([kebijakan](docs/dev/changelog.md)).
-5. Selama bekerja, cukup `just quick` (format, clippy, test untuk package yang berubah).
-6. Review mandiri memakai skill `code-review-guide` + `rust-rules`, lalu perbaiki semua temuan 🔴 dan 🟡 sekaligus.
-7. Untuk kode sensitif: review independen di konteks bersih (sub-agent baru, `/code-review`, `/security-review`). Review ulang hanya mengikuti batas di [urutan kerja](docs/dev/code-review.md#urutan-kerja).
-8. Jalankan semua gate lokal **sekali**, setelah review: `just check` pada commit terakhir, plus `just fuzz-all` bila berlaku ([code-review](docs/dev/code-review.md#1-gate-otomatis-ci)).
-9. Laporkan ke owner (format di bawah) dan tunggu persetujuan sebelum merge.
+5. Selama bekerja, jangan menjalankan `just check`, `just quick` penuh, `just fuzz-all`, mutation, coverage, atau review. Cukup `cargo fmt`, `cargo check -p <crate>` untuk package yang berubah, dan test yang baru ditulis atau diubah.
+6. Laporkan ke owner (format di bawah) dan tunggu persetujuan sebelum merge.
+
+**Gate dan review ditunda ke akhir fase** (keputusan owner, 2026-12-23): review mandiri, review independen (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dan `just fuzz-all` dijalankan sekali sebelum rilis fase, sebagai langkah terakhir roadmap fase itu (Fase 1: langkah 10.4). Rinciannya di [urutan kerja](docs/dev/code-review.md#urutan-kerja). Jalankan lebih awal hanya bila owner meminta.
 
 ## Efisiensi
 
 Satu tugas tidak boleh menghabiskan waktu dan token untuk pekerjaan yang hasilnya terbuang.
 
-- Ikuti [urutan kerja](docs/dev/code-review.md#urutan-kerja). Jangan menjalankan `just check` atau `just fuzz-all` setelah setiap commit, jangan menjalankannya bersamaan dengan review, dan jangan menghentikan gate yang sedang berjalan lalu memulainya lagi.
-- `/code-review`: level `high` untuk review pertama atas seluruh branch, `medium` untuk review ulang atas diff perbaikan saja. Paling banyak dua putaran.
+- Ikuti [urutan kerja](docs/dev/code-review.md#urutan-kerja): tidak ada gate penuh, fuzz, mutation, coverage, atau review per tugas. Semuanya sekali di akhir fase.
+- `/code-review` (akhir fase): level `high` untuk review pertama atas seluruh diff fase, `medium` untuk review ulang atas diff perbaikan saja. Paling banyak dua putaran.
 - Baca secukupnya: `grep -n` lalu baca rentang baris yang perlu. Jangan membaca ulang dokumen atau file yang sudah dibaca di sesi ini dan belum berubah.
 - Gabungkan perintah yang tidak saling bergantung dalam satu giliran, karena setiap giliran membaca ulang seluruh konteks.
-- Output perintah panjang (gate, fuzz, mutation) ditulis ke file di scratchpad, lalu dibaca ringkasannya saja (`tail`, `grep`).
+- Output perintah panjang (gate akhir fase, fuzz, mutation) ditulis ke file di scratchpad, lalu dibaca ringkasannya saja (`tail`, `grep`).
 - Setelah sebuah langkah roadmap selesai (semua sub-langkahnya ter-merge), akhiri laporan dengan saran `/clear` sebelum langkah berikutnya. Status ada di git, roadmap, dan memory, jadi tidak ada yang hilang.
 
 ## Skill
@@ -110,14 +109,14 @@ Lengkapnya di [testing](docs/dev/testing.md).
 
 ## Definition of Done
 
-Sebuah tugas baru boleh disebut selesai kalau **semua** ini benar dan sudah benar-benar dijalankan:
+Sebuah tugas baru boleh disebut selesai kalau **semua** ini benar dan sudah benar-benar dijalankan. Gate penuh dan review ditunda ke akhir fase, jadi dua butir pertama gate di bawah diukur di akhir fase, bukan per tugas:
 
-- [ ] Semua gate lokal hijau: fmt, clippy, test, coverage ≥ 95 %, mutation, `cargo deny`, lint web
+- [ ] Per tugas: `cargo fmt` bersih, `cargo check` hijau, dan test yang ditulis lulus. **Akhir fase**: semua gate lokal hijau (fmt, clippy, test, coverage ≥ 95 %, mutation, `cargo deny`, lint web)
 - [ ] Test positif, negatif, batas, dan kasus aneh yang relevan ada dan bermakna
 - [ ] `CHANGELOG.md` diperbarui bila ada perubahan yang perlu diketahui pengguna
 - [ ] `docs/` diperbarui bila perilaku/konfigurasi/arsitektur berubah; ADR bila ada keputusan baru
-- [ ] Review mandiri selesai, temuan 🔴 dan 🟡 sudah ditangani
-- [ ] Review independen selesai (untuk kode sensitif)
+- [ ] **Akhir fase**: review mandiri selesai, temuan 🔴 dan 🟡 sudah ditangani
+- [ ] **Akhir fase**: review independen selesai (untuk kode sensitif)
 - [ ] Laporan dikirim ke owner
 
 Kalau ada gate yang tidak bisa dijalankan (mis. alatnya belum terpasang), **katakan dengan jelas** di laporan. Jangan menyebut tugas selesai.
@@ -130,14 +129,10 @@ Branch: feature/…   Commit: N   Status: siap di-review | butuh keputusan | ter
 
 Ringkasan: apa yang berubah dan kenapa (2–4 kalimat)
 
-Gate:
-- test: X lulus / 0 gagal
-- coverage: line X % · region X % · function X %
-- mutation: X tertangkap / 0 selamat
-- clippy / fmt / deny: hijau
+Cek per tugas: fmt / check / test yang ditulis. Gate penuh (coverage, mutation, clippy, deny) ditunda ke akhir fase; tulis "ditunda ke akhir fase" bila tidak dijalankan.
 
 Matriks kasus: kategori yang dites, dan yang dinyatakan tidak relevan beserta alasannya
-Temuan review: daftar + status
+Temuan review: ditunda ke akhir fase
 Dampak: keamanan · RAM/ukuran binary · breaking change
 Butuh keputusan: (kalau ada)
 ```
