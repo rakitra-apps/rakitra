@@ -4,12 +4,14 @@
 # step 6.1). It does not download or verify anything: install.sh (6.2) does
 # that first, and runs this on the verified, unpacked release.
 #
-#   install-files.sh [--release DIR] [--root DIR] [--no-start]
+#   install-files.sh [--release DIR] [--root DIR] [--role main|worker] [--no-start]
 #
 #   --release DIR  the unpacked release (default: the directory above this
 #                  script's own, which is how the release archive is laid out)
 #   --root DIR     only copy files under DIR, with made-up ids: nothing on the
 #                  host changes. For the packaging check (packaging/check.sh)
+#   --role ROLE    main (default): rakitrad with its master key; worker: the
+#                  agent instead, no master key (ADR 0037)
 #   --no-start     lay everything out but do not enable or start the services
 #
 # It can be run again: users, directories and the master key that exist are
@@ -27,6 +29,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 release=$(dirname -- "$here")
 root=''
 start=yes
+role=main
 
 while [ $# -gt 0 ]; do
     case $1 in
@@ -38,6 +41,15 @@ while [ $# -gt 0 ]; do
     --root)
         [ $# -ge 2 ] || die "--root needs a directory"
         root=$2
+        shift 2
+        ;;
+    --role)
+        [ $# -ge 2 ] || die "--role needs main or worker"
+        role=$2
+        case $role in
+        main | worker) ;;
+        *) die "--role must be main or worker" ;;
+        esac
         shift 2
         ;;
     --no-start)
@@ -61,7 +73,8 @@ done
 for file in \
     packaging/sysusers.d/rakitra.conf packaging/tmpfiles.d/rakitra.conf \
     packaging/systemd/rakitra-helper.service packaging/systemd/rakitra-proxy.service \
-    packaging/systemd/rakitrad.service packaging/systemd/rakitra-firewall.service; do
+    packaging/systemd/rakitrad.service packaging/systemd/rakitra-agent.service \
+    packaging/systemd/rakitra-firewall.service; do
     [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
 done
 
@@ -73,6 +86,11 @@ if [ -z "$root" ]; then
     for tool in systemd-sysusers systemd-tmpfiles systemctl; do
         command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
     done
+    # One host is one role: a main server does not become a worker by
+    # running this again, because its database and keys would be left behind.
+    if [ "$role" = worker ] && systemctl is-enabled --quiet rakitrad.service 2>/dev/null; then
+        die "this host runs rakitrad (a main server) and cannot become a worker"
+    fi
 fi
 
 # Puts $1 at $2 with mode $3, through a temporary name: a running binary
@@ -100,10 +118,15 @@ fi
 
 # The master key (ADR 0008). It is made once and never replaced: a new one
 # would make every secret already stored unreadable.
-mkdir -p -- "$keys"
-chmod 0700 "$keys"
 credential=''
-if [ -e "$keys/master-1.cred" ]; then
+if [ "$role" = main ]; then
+    mkdir -p -- "$keys"
+    chmod 0700 "$keys"
+fi
+if [ "$role" = worker ]; then
+    # A worker holds no master key: its secrets are sealed to its own box key.
+    :
+elif [ -e "$keys/master-1.cred" ]; then
     credential='LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred'
 elif [ -e "$keys/master-1.key" ]; then
     credential='LoadCredential=master-1.key:/etc/rakitra/keys/master-1.key'
@@ -146,7 +169,7 @@ else
     rakitrad_gid=990
     proxy_uid=991
 fi
-for name in rakitra-helper rakitra-proxy rakitrad rakitra-firewall; do
+for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
     mkdir -p -- "$units"
     sed \
         -e "s|@RAKITRAD_UID@|$rakitrad_uid|g" \
@@ -160,7 +183,12 @@ done
 
 if [ -z "$root" ]; then
     systemctl daemon-reload
-    if [ "$start" = yes ]; then
+    if [ "$start" = yes ] && [ "$role" = worker ]; then
+        # The agent starts once `rakitra join` has written `main`.
+        systemctl enable rakitra-helper.service rakitra-proxy.service rakitra-agent.service
+        systemctl restart rakitra-helper.service rakitra-proxy.service
+        echo "rakitra-helper and rakitra-proxy are running; rakitra-agent starts after the join"
+    elif [ "$start" = yes ]; then
         systemctl enable rakitra-helper.service rakitra-proxy.service rakitrad.service
         systemctl restart rakitra-helper.service rakitra-proxy.service rakitrad.service
         echo "rakitra-helper, rakitra-proxy and rakitrad are running"

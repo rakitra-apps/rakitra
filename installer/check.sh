@@ -75,6 +75,13 @@ done
 run "$scratch/os-ubuntu" "$scratch/good" "$scratch/root-ubuntu" --version 9.9.9 >/dev/null ||
     fail "Ubuntu 22.04 was refused"
 
+# A worker: the agent instead of a master key, and nothing is joined or
+# started under --root.
+run "$scratch/os-debian" "$scratch/good" "$scratch/root-worker" join https://panel.example.com \
+    --name edge-1 --version 9.9.9 >/dev/null || fail "a join was refused"
+[ -f "$scratch/root-worker/etc/systemd/system/rakitra-agent.service" ] || fail "the agent unit was not installed"
+[ ! -e "$scratch/root-worker/etc/rakitra/keys/master-1.key" ] || fail "a worker got a master key"
+
 refused() { # <what> <root> <os> <base> <arguments>...
     what=$1 root=$2 os=$3 base=$4
     shift 4
@@ -114,6 +121,16 @@ refused "a version that is not numeric" "$scratch/r9" "$scratch/os-debian" "$scr
 refused "no version with a custom base" "$scratch/r10" "$scratch/os-debian" "$scratch/good"
 refused "an unknown argument" "$scratch/r11" "$scratch/os-debian" "$scratch/good" --version 9.9.9 --force
 refused "join" "$scratch/r12" "$scratch/os-debian" "$scratch/good" join
+refused "a join without a name" "$scratch/r14" "$scratch/os-debian" "$scratch/good" --version 9.9.9 \
+    join https://panel.example.com
+refused "a join without an address" "$scratch/r15" "$scratch/os-debian" "$scratch/good" --version 9.9.9 \
+    join --name edge-1
+refused "a join over http" "$scratch/r16" "$scratch/os-debian" "$scratch/good" --version 9.9.9 \
+    join http://panel.example.com --name edge-1
+refused "a join with a bad name" "$scratch/r17" "$scratch/os-debian" "$scratch/good" --version 9.9.9 \
+    join https://panel.example.com --name 'Edge 1'
+refused "an install with a join address" "$scratch/r18" "$scratch/os-debian" "$scratch/good" --version 9.9.9 \
+    https://panel.example.com
 
 # Without a working cosign nothing is installed: the check fails closed.
 if RAKITRA_OS_RELEASE=$scratch/os-debian RAKITRA_BASE_URL=file://$scratch/good \

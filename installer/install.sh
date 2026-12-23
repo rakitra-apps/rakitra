@@ -22,6 +22,17 @@
 # downloaded here too, against the SHA-256 pinned below, so the host needs
 # none of its own.
 #
+# To make a host a worker of an existing installation, run on that host
+#
+#   curl -fsSL https://get.rakitra.app | sh -s -- join https://panel.example.com --name worker-a
+#
+# It does the five steps above for a worker (no master key, rakitra-agent
+# instead of rakitrad), then asks for the token `rakitra server add` printed,
+# without echo, and runs `rakitra join` as the user of the agent. The token
+# can also be given as RAKITRA_JOIN_TOKEN, for scripts; it is never an
+# argument, so no process list shows it. --no-start lays the files out and
+# neither joins nor starts anything.
+#
 # For tests and air-gapped hosts only (they change what is trusted, so set
 # them only as root and on purpose):
 #   RAKITRA_BASE_URL    where releases are (default: GitHub); needs --version
@@ -53,6 +64,8 @@ version=''
 root=''
 start=''
 action=install
+address=''
+join_name=''
 
 while [ $# -gt 0 ]; do
     case $1 in
@@ -72,11 +85,29 @@ while [ $# -gt 0 ]; do
         start=--no-start
         shift
         ;;
+    --name)
+        [ $# -ge 2 ] || die "--name needs the name given to 'rakitra server add'"
+        join_name=$2
+        shift 2
+        ;;
+    https://*)
+        [ "$action" = join ] && [ -z "$address" ] || die "unexpected argument: $1"
+        address=$1
+        shift
+        ;;
     *) die "unknown argument: $1" ;;
     esac
 done
 
-[ "$action" = install ] || die "joining a server to a main one is not available yet"
+if [ "$action" = join ]; then
+    [ -n "$address" ] || die "join needs the panel's address: join https://panel.example.com --name worker-a"
+    [ -n "$join_name" ] || die "join needs --name, the name given to 'rakitra server add'"
+    case $join_name in
+    '' | *[!a-z0-9-]*) die "the name has lowercase letters, digits and hyphens only" ;;
+    esac
+else
+    [ -z "$address$join_name" ] || die "an address and --name are for 'join'"
+fi
 
 case $version in
 '' | [0-9]*.[0-9]*.[0-9]*) ;;
@@ -216,5 +247,28 @@ tar -xzf "$work/$name.tar.gz" -C "$work/release" --no-same-owner ||
 set -- --release "$work/release/$name"
 [ -z "$root" ] || set -- "$@" --root "$root"
 [ -z "$start" ] || set -- "$@" "$start"
+[ "$action" != join ] || set -- "$@" --role worker
 sh "$work/release/$name/packaging/install-files.sh" "$@"
+
+# 6. For a worker: the token, the join, and the agent.
+if [ "$action" = join ] && [ -z "$root" ] && [ -z "$start" ]; then
+    token=${RAKITRA_JOIN_TOKEN:-}
+    if [ -z "$token" ]; then
+        { : </dev/tty; } 2>/dev/null || die "no terminal to ask the token on: set RAKITRA_JOIN_TOKEN"
+        trap 'stty echo </dev/tty 2>/dev/null || true' EXIT INT TERM
+        printf 'Join token: ' >/dev/tty
+        stty -echo </dev/tty
+        IFS= read -r token </dev/tty || token=''
+        stty echo </dev/tty
+        echo >/dev/tty
+    fi
+    [ -n "$token" ] || die "no token given"
+    say "joining $address as $join_name"
+    printf '%s\n' "$token" |
+        runuser -u rakitrad -- /usr/local/bin/rakitra join "$address" --name "$join_name" --no-input ||
+        die "the join failed; the files stay installed, run the same command again with a new token"
+    unset token
+    systemctl restart rakitra-agent.service
+    say "rakitra-agent is running"
+fi
 say "done"

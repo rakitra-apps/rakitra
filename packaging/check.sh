@@ -39,7 +39,8 @@ for file in \
     usr/lib/sysusers.d/rakitra.conf usr/lib/tmpfiles.d/rakitra.conf \
     etc/rakitra/keys/master-1.key \
     etc/systemd/system/rakitra-helper.service etc/systemd/system/rakitra-proxy.service \
-    etc/systemd/system/rakitrad.service etc/systemd/system/rakitra-firewall.service; do
+    etc/systemd/system/rakitrad.service etc/systemd/system/rakitra-agent.service \
+    etc/systemd/system/rakitra-firewall.service; do
     [ -f "$root/$file" ] || fail "$file was not laid out"
 done
 [ "$(wc -c <"$root/etc/rakitra/keys/master-1.key")" -eq 32 ] || fail "the master key is not 32 bytes"
@@ -51,6 +52,19 @@ if grep -n '@[A-Z_]*@' "$root"/etc/systemd/system/*.service; then
 fi
 grep -q '^LoadCredential=master-1.key:' "$root/etc/systemd/system/rakitrad.service" ||
     fail "rakitrad.service does not load the master key"
+
+# A worker: the agent unit, no master key, the agent state directory made.
+worker=$scratch/worker
+"$here/install-files.sh" --release "$release" --root "$worker" --role worker >/dev/null
+[ -f "$worker/etc/systemd/system/rakitra-agent.service" ] || fail "a worker has no agent unit"
+[ ! -e "$worker/etc/rakitra/keys" ] || fail "a worker got a key directory"
+grep -q -- '--role agent' "$worker/etc/systemd/system/rakitra-agent.service" ||
+    fail "rakitra-agent.service does not run the agent role"
+grep -q '^d /var/lib/rakitra-agent  *0700  *rakitrad ' "$here/tmpfiles.d/rakitra.conf" ||
+    fail "tmpfiles.d does not make the agent's state directory"
+if "$here/install-files.sh" --release "$release" --root "$scratch/bad" --role boss >/dev/null 2>&1; then
+    fail "an unknown role was accepted"
+fi
 
 # Running it again keeps the key.
 before=$(cksum <"$root/etc/rakitra/keys/master-1.key")
@@ -70,14 +84,14 @@ if command -v systemd-analyze >/dev/null 2>&1; then
         printf '#!/bin/sh\n' >"$scratch/bin/$binary"
         chmod +x "$scratch/bin/$binary"
     done
-    for name in rakitra-helper rakitra-proxy rakitrad; do
+    for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent; do
         sed -e "s|/usr/local/libexec/rakitra|$scratch/bin|" \
             "$root/etc/systemd/system/$name.service" >"$scratch/$name.service"
     done
     # Names of users this host does not have, and credentials it does not
     # hold, are not what is being checked.
     problems=$(systemd-analyze verify --man=no "$scratch"/rakitra-helper.service \
-        "$scratch"/rakitra-proxy.service "$scratch"/rakitrad.service 2>&1 |
+        "$scratch"/rakitra-proxy.service "$scratch"/rakitrad.service "$scratch"/rakitra-agent.service 2>&1 |
         grep -v -E 'Failed to (resolve|look up) user|User .* not found|master-1|credential' || true)
     if [ -n "$problems" ]; then
         echo "$problems" >&2
