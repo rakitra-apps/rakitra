@@ -646,6 +646,7 @@ async fn serve(
         Arc::clone(&fleet),
         routes.clone(),
         proxy_routes::PACE,
+        proxy_routes::WORKER_WATCH,
     ));
     let ordering = order_certificates(config, &database, &keys.keyring, &routes, Some(&fleet));
     let retaining = tokio::spawn(retention::keep(
