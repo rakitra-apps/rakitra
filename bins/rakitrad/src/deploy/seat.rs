@@ -21,7 +21,7 @@ use rakitra_ipc::helper::{
     UnitSpec,
 };
 use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk};
-use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError};
+use rakitra_runtime::{AppLog, InstanceState, InstanceStatus, RuntimeError};
 use secrecy::SecretString;
 
 use super::plan::{Planned, plan_source};
@@ -235,7 +235,24 @@ impl<'a> Seat<'a> {
         if self.place == Place::Home {
             return self.engine.driver.status(app, port).await;
         }
-        Err(remote("reading a worker's status arrives in step 7.5d"))
+        let request = DiskRequest::Status {
+            app: app.to_string(),
+            port: port.get(),
+        };
+        match self.work(request, QUICK).await.map_err(remote)? {
+            DiskOutcome::Status {
+                state,
+                sub_state,
+                main_pid,
+                restarts,
+            } => Ok(InstanceStatus {
+                state: InstanceState::from_name(&state),
+                sub_state,
+                main_pid,
+                restarts,
+            }),
+            _ => Err(RuntimeError::UnexpectedAnswer),
+        }
     }
 
     /// One health check of the instance on `port`, where it runs.
@@ -265,7 +282,20 @@ impl<'a> Seat<'a> {
         if self.place == Place::Home {
             return self.engine.driver.logs(app, after, max).await;
         }
-        Err(remote("reading a worker's log arrives in step 7.5d"))
+        let request = HelperRequest::ReadLogs {
+            app: app.clone(),
+            after,
+            max,
+        };
+        let Some(far) = self.far() else {
+            return Err(RuntimeError::UnexpectedAnswer);
+        };
+        let (name, fleet) = far?;
+        match fleet.ask(name, request, QUICK).await.map_err(remote)? {
+            HelperResponse::Logs { entries, cursor } => Ok(AppLog { entries, cursor }),
+            HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
+            _ => Err(RuntimeError::UnexpectedAnswer),
+        }
     }
 
     /// Detects the project in a deployment's source, where the source is.
@@ -678,6 +708,20 @@ mod tests {
         let app: AppName = "web".parse().unwrap();
         let error = seat.prepare_app(&app).await.unwrap_err();
         assert!(matches!(error, RuntimeError::Remote(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_a_fleet_has_no_status_and_no_log() {
+        let (engine, _dir) = engine();
+        let seat = Seat::new(&engine, worker(), None);
+        let app: AppName = "web".parse().unwrap();
+        let port = AppPort::try_from(20001).unwrap();
+
+        let status = seat.status(&app, port).await.unwrap_err();
+        let log = seat.logs(&app, None, LogLines::DEFAULT).await.unwrap_err();
+
+        assert!(matches!(status, RuntimeError::Remote(_)), "{status:?}");
+        assert!(matches!(log, RuntimeError::Remote(_)), "{log:?}");
     }
 
     #[tokio::test]

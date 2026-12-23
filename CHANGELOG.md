@@ -5,6 +5,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 ## [Unreleased]
 
 ### Added
+- Status dan log app yang berjalan di worker kini dibaca dari main lewat kanal agent ([ADR 0035](docs/adr/0035-worker-status-logs.md)); protokol kanal naik ke 7.
 - Setiap server kini punya proxy sendiri ([ADR 0034](docs/adr/0034-worker-proxy.md)): tabel route dan sertifikat sebuah app hanya dikirim ke proxy server tempat app berjalan, lewat kanal agent (pesan `proxy` dan `proxied`, protokol 6). Ini memperbaiki route app di worker yang sebelumnya menunjuk port milik worker di main. Kunci privat sertifikat hanya sampai ke worker yang menjalankan app domainnya, dan tantangan ACME dikirim ke semua worker yang tersambung.
 - Unggahan sumber untuk app di worker kini dialirkan dari main ke worker per potongan ([ADR 0033](docs/adr/0033-upload-to-worker.md)) dan diurai di worker dengan batas yang sama dengan unggahan ke main (2 GiB terurai, 200.000 entri, paling banyak 2 sekaligus, diam 60 detik menggugurkan). Versi pesan kanal naik ke 5, jadi `rakitrad` di main dan worker harus diperbarui bersamaan.
 - Mesin deploy kini memilih tempat kerja per app ([ADR 0032](docs/adr/0032-deploy-target.md)): app di server main berjalan seperti biasa, app di worker dikerjakan lewat kanal agent (helper, disk, rencana, health check, dan env tersegel). Deploy ke worker belum selesai sampai status dan log dikirim balik (7.5d); situs statis di worker belum didukung.

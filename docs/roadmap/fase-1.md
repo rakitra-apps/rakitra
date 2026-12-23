@@ -229,7 +229,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - [x] **7.5c-2** 🔒 📝 Mesin deploy memilih target per server app: helper lewat `Fleet::ask`, disk lewat `Fleet::work`, tanpa mengubah app lokal.
     - [x] **7.5c-3** 🔒 📝 Unggahan sumber dialirkan per potongan ke worker.
     - [x] **7.5c-4** 🔒 📝 Route dan sertifikat proxy di worker, satu proxy per server ([ADR 0034](../adr/0034-worker-proxy.md)): tabel dan sertifikat dibatasi per server, relay `proxy`/`proxied` di kanal (protokol 6), pengirim per worker, tantangan ACME ke semua worker.
-  - [ ] **7.5d** Status, log, dan metrik dikirim balik ke main.
+  - [x] **7.5d** 🔒 📝 Status dan log app di worker dibaca lewat kanal ([ADR 0035](../adr/0035-worker-status-logs.md), protokol 7). Metrik menunggu fitur metrik di main.
   - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat.
 
 ## M8 · Alpine/OpenRC + `rakitra-run`
