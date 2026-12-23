@@ -1356,6 +1356,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-run"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rakitra-core",
+ "rakitra-ipc",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "rakitra-runtime"
 version = "0.1.0"
 dependencies = [
