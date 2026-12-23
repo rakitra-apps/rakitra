@@ -62,7 +62,7 @@ git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
 
 - Branch feature diperbarui dengan **rebase**, bukan merge dari `develop`.
 - Force-push hanya ke branch milik sendiri, selalu dengan `--force-with-lease`.
-- CI GitHub tidak berjalan untuk PR ke `develop` ([alasannya](#ci-hanya-untuk-main)). Sejak 2026-12-23 PR ke `develop` tidak menunggu `just check`, review independen, atau `just fuzz-all`: semuanya dijalankan sekali di akhir fase, sebelum rilis ([urutan kerja](code-review.md#urutan-kerja)). Per PR cukup `cargo fmt`, `cargo check` untuk package yang berubah, dan test yang baru ditulis.
+- CI GitHub tidak berjalan untuk PR ke `develop` ([alasannya](#ci-hanya-untuk-main)). Sejak 2026-12-23 PR ke `develop` tidak menunggu `just check`, review independen, atau `just fuzz-all`: semuanya dijalankan sekali di akhir fase, sebelum rilis ([urutan kerja](code-review.md#urutan-kerja)). Per PR cukup `cargo fmt` dan `cargo check` untuk package yang berubah; test ditulis tetapi tidak dijalankan, begitu pula mutation.
 - Merge ke `develop` memakai **squash merge**. Judul PR harus berformat Conventional Commit, karena judul itu menjadi pesan commit di `develop`. Bersama akhiran ` (#N)` yang ditambahkan GitHub, panjangnya tidak boleh lebih dari 72 karakter. Periksa sebelum merge dengan `cargo xtask title "<judul> (#N)"`.
 - Setelah merge, branch feature dihapus.
 

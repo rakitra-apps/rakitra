@@ -6,13 +6,13 @@ Setiap perubahan, sekecil apa pun, melewati tiga lapis: **gate otomatis → revi
 
 Gate penuh dan review adalah langkah yang paling mahal. Sejak 2026-12-23 (keputusan owner) keduanya **tidak dijalankan per tugas atau per PR**, tetapi sekali di **akhir fase**, supaya pengembangan cepat dan hemat token.
 
-1. **Selama bekerja** (setiap tugas dan PR di dalam fase): tulis test bersama kodenya, lalu jalankan hanya yang murah dan terarah: `cargo fmt` dan `cargo check -p <crate>` untuk package yang berubah, serta test yang baru ditulis atau diubah (`cargo test -p <crate> <nama>`). Tidak ada `just check`, `just quick` penuh, `just fuzz-all`, mutation, coverage, atau review per tugas. Merge ke `develop` tidak menunggu gate penuh.
-2. **Akhir fase**, sebelum rilis: jalankan semuanya sekali pada `develop` (atau branch rilis): review mandiri atas seluruh diff fase, review independen untuk semua kode sensitif (`/code-review` level `high`, `/security-review`), lalu `just check`, `just long`, `just mutants-all`, `just system-all`, dan `just h2spec`. Semua temuan 🔴 dan 🟡 diperbaiki sekaligus dalam satu putaran.
+1. **Selama bekerja** (setiap tugas dan PR di dalam fase): tulis test bersama kodenya, tetapi **jangan menjalankannya**. Hanya `cargo fmt` dan `cargo check -p <crate>` (kompilasi) untuk package yang berubah. Tidak ada test, `just check`, `just quick`, `just fuzz-all`, `cargo mutants`, coverage, atau review per tugas. Merge ke `develop` tidak menunggu gate penuh.
+2. **Akhir fase**, sebelum rilis: jalankan semuanya sekali pada `develop` (atau branch rilis): seluruh test, review mandiri atas seluruh diff fase, review independen untuk semua kode sensitif (`/code-review` level `high`, `/security-review`), lalu `just check`, `just long`, `just mutants-all`, `just system-all`, dan `just h2spec`. Semua temuan 🔴 dan 🟡 diperbaiki sekaligus dalam satu putaran.
 3. **Review ulang** hanya atas diff perbaikannya, paling banyak dua putaran. Kalau putaran kedua masih menemukan 🔴, pekerjaan berhenti dan dilaporkan ke owner.
 4. **Kalau gate gagal**: perbaiki, ulangi hanya gate yang gagal (mis. `just coverage` atau `just mutants`) sampai hijau, lalu `just check` sekali lagi pada commit terakhir.
 5. **Owner boleh meminta gate lebih awal** untuk satu tugas tertentu (mis. kode sensitif yang berisiko). Tanpa permintaan itu, jangan dijalankan.
 
-Konsekuensi yang diterima owner: bug dan regresi bisa tertunda sampai akhir fase, dan perbaikannya terkumpul di satu putaran. Test yang ditulis bersama kode tetap wajib ada dan bermakna, hanya eksekusi penuhnya yang ditunda.
+Konsekuensi yang diterima owner: bug dan regresi bisa tertunda sampai akhir fase, dan perbaikannya terkumpul di satu putaran. Test yang ditulis bersama kode tetap wajib ada dan bermakna; hanya eksekusinya yang ditunda, jadi test yang salah atau gagal baru ketahuan di akhir fase.
 
 ## 1. Gate otomatis (CI)
 
