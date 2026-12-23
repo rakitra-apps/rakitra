@@ -84,10 +84,88 @@ fn an_address_is_written_in_one_spelling() {
 }
 
 #[test]
-fn https_waits_for_the_proxy() {
-    for text in ["https://panel.example.com", "HTTP://panel.example.com"] {
-        assert_eq!(text.parse::<Address>(), Err(ParseAddressError::Https));
+fn http_is_refused_whatever_follows() {
+    for text in [
+        "http://panel.example.com",
+        "HTTP://panel.example.com",
+        "http://127.0.0.1:8080",
+    ] {
+        assert_eq!(text.parse::<Address>(), Err(ParseAddressError::Insecure));
     }
+}
+
+#[test]
+fn https_addresses_are_hosts_with_an_optional_port() {
+    for (typed, written, host, port) in [
+        (
+            "https://panel.example.com",
+            "https://panel.example.com",
+            "panel.example.com",
+            443,
+        ),
+        (
+            "HTTPS://Panel.Example.com:08443",
+            "https://panel.example.com:8443",
+            "panel.example.com",
+            8443,
+        ),
+        ("https://10.0.0.1:1", "https://10.0.0.1:1", "10.0.0.1", 1),
+        (
+            "https://[2001:DB8:0::1]:65535",
+            "https://[2001:db8::1]:65535",
+            "2001:db8::1",
+            65535,
+        ),
+    ] {
+        let address: Address = typed.parse().unwrap();
+        assert_eq!(address.to_string(), written, "{typed}");
+        assert_eq!(written.parse::<Address>().unwrap(), address, "{typed}");
+        let Address::Https(https) = address else {
+            panic!("{typed} is not https");
+        };
+        assert_eq!(https.host(), host);
+        assert_eq!(https.port(), port);
+    }
+}
+
+#[test]
+fn https_addresses_refuse_what_is_not_a_host_and_a_port() {
+    for (text, error) in [
+        ("https://", ParseAddressError::Host),
+        (
+            "https://ana@panel.example.com",
+            ParseAddressError::Credentials,
+        ),
+        (
+            "https://ana:pw@panel.example.com",
+            ParseAddressError::Credentials,
+        ),
+        ("https://panel.example.com/", ParseAddressError::Path),
+        ("https://panel.example.com/x?y#z", ParseAddressError::Path),
+        ("https://pan el.example.com", ParseAddressError::Host),
+        ("https://-x.example.com", ParseAddressError::Host),
+        ("https://[::1", ParseAddressError::Host),
+        ("https://panel.example.com:0", ParseAddressError::Port),
+        ("https://panel.example.com:65536", ParseAddressError::Port),
+        ("https://panel.example.com:", ParseAddressError::Port),
+    ] {
+        assert_eq!(text.parse::<Address>(), Err(error), "{text}");
+    }
+}
+
+#[test]
+fn an_https_hostname_is_the_default_name_but_an_address_or_local_is_not() {
+    let name = |text: &str| match text.parse::<Address>().unwrap() {
+        Address::Https(https) => https.default_name(),
+        other => panic!("{other}"),
+    };
+    assert_eq!(
+        name("https://Panel.Example.com").unwrap().as_str(),
+        "panel.example.com"
+    );
+    assert!(name("https://10.0.0.1").is_none());
+    assert!(name("https://[::1]").is_none());
+    assert!(name("https://local").is_none());
 }
 
 #[test]
@@ -225,7 +303,10 @@ fn messages_never_repeat_the_text() {
         format!("ssh://{secret}$"),
         format!("ssh://prod:{secret}"),
         format!("{secret}://prod"),
-        format!("https://{secret}"),
+        format!("http://{secret}"),
+        format!("https://{secret}@prod"),
+        format!("https://prod/{secret}"),
+        format!("https://prod:{secret}"),
     ] {
         let error = text.parse::<Address>().unwrap_err().to_string();
         assert!(!error.contains(secret), "{error}");
@@ -236,7 +317,8 @@ fn messages_never_repeat_the_text() {
 #[test]
 fn every_error_says_what_is_wrong() {
     for (error, words) in [
-        (ParseAddressError::Https, "later release"),
+        (ParseAddressError::Insecure, "unencrypted"),
+        (ParseAddressError::Credentials, "no user"),
         (ParseAddressError::Scheme, "`local`"),
         (ParseAddressError::Path, "no path"),
         (ParseAddressError::User, "user"),

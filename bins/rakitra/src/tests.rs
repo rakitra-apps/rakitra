@@ -50,6 +50,7 @@ impl Server {
                 bridge_input: None,
                 log_reopen: crate::LOG_REOPEN,
                 stdout_check: crate::STDOUT_CHECK,
+                tls: crate::Tls::default(),
             },
             thread,
         }
@@ -104,6 +105,7 @@ fn missing_socket() -> (PrivateDir, Context) {
             bridge_input: None,
             log_reopen: crate::LOG_REOPEN,
             stdout_check: crate::STDOUT_CHECK,
+            tls: crate::Tls::default(),
         },
     )
 }
@@ -287,6 +289,7 @@ fn bridge_passes_on_what_rakitrad_sends_until_it_closes() {
         bridge_input: Some(b"GET / HTTP/1.1\r\n\r\n".to_vec()),
         log_reopen: crate::LOG_REOPEN,
         stdout_check: crate::STDOUT_CHECK,
+        tls: crate::Tls::default(),
     };
 
     let outcome = rakitra(&["bridge"], &context);
@@ -529,6 +532,7 @@ fn attached(args: &[&str], ttys: Ttys, input: &[u8]) -> (Outcome, String) {
         bridge_input: None,
         log_reopen: crate::LOG_REOPEN,
         stdout_check: crate::STDOUT_CHECK,
+        tls: crate::Tls::default(),
     };
     attached_to(args, &context, ttys, input)
 }

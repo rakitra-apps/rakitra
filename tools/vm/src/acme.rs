@@ -217,7 +217,10 @@ fn install(vm: &mut Vm<'_>, assets: &Assets) -> Result<(), AcmeError> {
         vm.put(&config, &format!("{DIR}/{}", instance.config), "0644")?;
     }
     // Pebble checks a domain by connecting to it: it is the VM itself.
-    let hosts = format!("echo '127.0.0.1 {DOMAIN} {ALPN_DOMAIN}' >> /etc/hosts");
+    // The panel's name too: Pebble caches the hosts file for a few seconds, so a
+    // name added after it started would not resolve in time for `panel`.
+    let panel = crate::panel::DOMAIN;
+    let hosts = format!("echo '127.0.0.1 {DOMAIN} {ALPN_DOMAIN} {panel}' >> /etc/hosts");
     vm.check(&["sh", "-c", &hosts])?;
     Ok(())
 }
@@ -558,7 +561,7 @@ mod tests {
             "'chmod' '0600' '/opt/pebble/key.pem'",
             "'dd' 'of=/opt/pebble/config.json' 'bs=65536'",
             "'dd' 'of=/opt/pebble/config-alpn.json' 'bs=65536'",
-            "'sh' '-c' 'echo '\\''127.0.0.1 web.test alpn.test'\\'' >> /etc/hosts'",
+            "'sh' '-c' 'echo '\\''127.0.0.1 web.test alpn.test panel.test'\\'' >> /etc/hosts'",
             "'systemd-run' '--quiet' '--unit=rakitra-test-pebble' '--setenv=PEBBLE_VA_NOSLEEP=1' '--' '/opt/pebble/pebble' '-config' '/opt/pebble/config.json'",
             PROBE,
             "'id' '-u' 'rakitra-proxy'",
@@ -764,7 +767,7 @@ mod tests {
             "'dd' 'of=/opt/pebble/key.pem' 'bs=65536'",
             "'dd' 'of=/opt/pebble/config.json' 'bs=65536'",
             "'dd' 'of=/opt/pebble/config-alpn.json' 'bs=65536'",
-            "'sh' '-c' 'echo '\\''127.0.0.1 web.test alpn.test'\\'' >> /etc/hosts'",
+            "'sh' '-c' 'echo '\\''127.0.0.1 web.test alpn.test panel.test'\\'' >> /etc/hosts'",
             "'systemd-run' '--quiet' '--unit=rakitra-test-pebble' '--setenv=PEBBLE_VA_NOSLEEP=1' '--' '/opt/pebble/pebble' '-config' '/opt/pebble/config.json'",
             "'rm' '-f' '/run/rakitra/rakitrad/api.sock'",
             "'systemd-run' '--quiet' '--unit=rakitra-test-pebble-alpn' '--setenv=PEBBLE_VA_NOSLEEP=1' '--' '/opt/pebble/pebble' '-config' '/opt/pebble/config-alpn.json'",

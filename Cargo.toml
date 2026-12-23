@@ -65,6 +65,9 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 # The names of a TLS-ALPN-01 challenge certificate in rakitra-proxy (RFC 8737 makes its
 # acmeIdentifier extension critical, which rustls-webpki refuses). Approved by the owner
 # 2026-12-20.
+# The operating system's trust roots, for `rakitra login https://...` (ADR 0022, approved by the
+# owner 2026-12-17). Already in the graph through instant-acme.
+rustls-native-certs = { version = "0.8.5", default-features = false }
 x509-parser = { version = "0.18.1", default-features = false }
 # Certificates for tests and for rakitra-budget's TLS load (ADR 0018, approved by the owner
 # 2026-12-19), and the TLS-ALPN-01 challenge certificates of rakitrad (ADR 0019).
