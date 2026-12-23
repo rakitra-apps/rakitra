@@ -87,7 +87,7 @@ Batas tunggu sama dengan `deploy`. Kalau gagal, journal `rakitrad` dan kedua Peb
 
 ## Skenario `panel`
 
-Berjalan setelah `acme` di VM yang sama ([ADR 0022](../../docs/adr/0022-panel-mode.md), [ADR 0023](../../docs/adr/0023-panel-domain.md)). `panel.test` diarahkan ke `127.0.0.1` di `/etc/hosts` dan sertifikatnya dipesan dari instance Pebble `ALPN`:
+Berjalan setelah `acme` di VM yang sama ([ADR 0022](../../docs/adr/0022-panel-mode.md), [ADR 0023](../../docs/adr/0023-panel-domain-row.md)). `panel.test` diarahkan ke `127.0.0.1` di `/etc/hosts` (ditulis oleh `acme`, sebelum Pebble hidup, karena Pebble menyimpan file itu beberapa detik) dan sertifikatnya dipesan dari instance Pebble `ALPN`:
 
 1. Owner masuk lagi (jendela sudo dari `deploy` sudah lewat), lalu `rakitra panel domain panel.test` diulang sampai domain punya `valid until`. `rakitra panel status` harus menunjukkan `mode: private`.
 2. `rakitra panel mode public` oleh owner harus ditolak (`second factor`): tidak ada owner dengan TOTP.
