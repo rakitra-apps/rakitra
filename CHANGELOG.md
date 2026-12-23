@@ -5,6 +5,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 ## [Unreleased]
 
 ### Added
+- Worker kini bisa dipasang dengan satu perintah ([ADR 0037](docs/adr/0037-agent-unit-installer.md)): `curl -fsSL https://get.rakitra.app | sh -s -- join https://<panel> --name <nama>` memasang rilis yang terverifikasi sebagai worker (unit `rakitra-agent`, tanpa master key), meminta token tanpa gema, menjalankan `rakitra join`, dan memulai agent.
 - `rakitra join <https://panel> --name <nama>` ([ADR 0036](docs/adr/0036-worker-join-client.md)): dijalankan di worker sebagai user agent, membuat kunci dan CSR di worker, memanggil join di main, lalu menulis `main`, `ca.pem`, `worker.pem`, `worker.key`, dan `box.key` (kunci privat mode 0600). Token dibaca dari prompt atau stdin, tidak dari argumen.
 - Status dan log app yang berjalan di worker kini dibaca dari main lewat kanal agent ([ADR 0035](docs/adr/0035-worker-status-logs.md)); protokol kanal naik ke 7.
 - Setiap server kini punya proxy sendiri ([ADR 0034](docs/adr/0034-worker-proxy.md)): tabel route dan sertifikat sebuah app hanya dikirim ke proxy server tempat app berjalan, lewat kanal agent (pesan `proxy` dan `proxied`, protokol 6). Ini memperbaiki route app di worker yang sebelumnya menunjuk port milik worker di main. Kunci privat sertifikat hanya sampai ke worker yang menjalankan app domainnya, dan tantangan ACME dikirim ke semua worker yang tersambung.

@@ -22,4 +22,4 @@ Main sudah menerbitkan token join dan menandatangani CSR ([ADR 0026](0026-intern
 
 - CLI `rakitra` kini bergantung pada `rakitra-pki` (rcgen, x509-parser) dan `rakitra-crypto`, dan `rustix` memakai fitur `process`; tidak ada crate luar baru. Biner CLI menjadi lebih besar; anggarannya belum diukur.
 - Nama sertifikat tidak diperiksa di worker setelah join (main yang menentukan nama); pemeriksaan itu menyusul bersama pembaruan sertifikat.
-- Unit systemd agent dan subperintah `join` di installer menyusul di 7.5e-2.
+- Unit systemd agent dan subperintah `join` di installer ada di [ADR 0037](0037-agent-unit-installer.md).

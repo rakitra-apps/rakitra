@@ -232,7 +232,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [x] **7.5d** 🔒 📝 Status dan log app di worker dibaca lewat kanal ([ADR 0035](../adr/0035-worker-status-logs.md), protokol 7). Metrik menunggu fitur metrik di main.
   - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat, dipecah:
     - [x] **7.5e-1** 🔒 📝 Klien join di worker: `rakitra join` ([ADR 0036](../adr/0036-worker-join-client.md)).
-    - [ ] **7.5e-2** Unit systemd agent, user dan direktori, subperintah `join` di installer.
+    - [x] **7.5e-2** 📦 Unit systemd agent, direktori status, `install.sh join` ([ADR 0037](../adr/0037-agent-unit-installer.md)).
     - [ ] **7.5e-3** 🔒 📝 Pembaruan sertifikat worker.
 
 ## M8 · Alpine/OpenRC + `rakitra-run`

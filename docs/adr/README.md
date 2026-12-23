@@ -60,3 +60,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0034](0034-worker-proxy.md) | Satu proxy per server: route dan sertifikat dikirim lewat kanal | Diterima |
 | [0035](0035-worker-status-logs.md) | Status dan log app di worker dibaca lewat kanal | Diterima |
 | [0036](0036-worker-join-client.md) | Klien join di worker: `rakitra join` | Diterima |
+| [0037](0037-agent-unit-installer.md) | Unit agent dan `install.sh join` | Diterima |
