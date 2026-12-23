@@ -10,8 +10,9 @@ Di server, CLI memakai socket lokal `rakitrad`. Anggota grup `rakitra` memakainy
 # Instalasi (1 baris)
 curl -fsSL https://get.rakitra.app | sh
 
-# Setup interaktif (wizard TUI): domain panel, admin, profil hardening, runtime, akses remote
-sudo rakitra setup
+# Setup (wizard): profil hardening, admin pertama + TOTP, domain panel; bisa diulang
+sudo rakitra setup [--profile strict|standard|custom] [--steps ...] [--ssh-port N]
+                   [--admin NAMA] [--panel-domain HOST] [--confirm-firewall]
 
 # Dari laptop
 rakitra login https://panel.example.com        # device flow, SSO/passkey
