@@ -10,6 +10,7 @@
 //! The channel then carries heartbeats. A removed worker's channel is
 //! closed within [`REVALIDATE_EVERY`]; a new one is refused at once.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -29,6 +30,7 @@ use tokio::time::Instant;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
+use crate::fleet::{CallError, Fleet, OPEN_CALLS, Outgoing};
 use crate::socket::Bound;
 
 /// The name of the socket inside the agent directory.
@@ -55,15 +57,22 @@ pub(crate) struct Endpoint {
     database: Database,
     keyring: Arc<Keyring>,
     clock: fn() -> i64,
+    fleet: Arc<Fleet>,
     config: Mutex<Option<(Instant, Arc<ServerConfig>)>>,
 }
 
 impl Endpoint {
-    pub(crate) fn new(database: Database, keyring: Arc<Keyring>, clock: fn() -> i64) -> Self {
+    pub(crate) fn new(
+        database: Database,
+        keyring: Arc<Keyring>,
+        clock: fn() -> i64,
+        fleet: Arc<Fleet>,
+    ) -> Self {
         Self {
             database,
             keyring,
             clock,
+            fleet,
             config: Mutex::new(None),
         }
     }
@@ -257,6 +266,9 @@ where
     // looked at a moment ago.
     heartbeat.tick().await;
     revalidate.tick().await;
+    let (registration, mut outgoing) = endpoint.fleet.register(name);
+    let mut open: HashMap<u64, Outgoing> = HashMap::new();
+    let mut next_call = 0_u64;
     let mut seq = 0_u64;
     let ended = loop {
         tokio::select! {
@@ -265,6 +277,21 @@ where
                 if !endpoint.still_valid(name, serial).await {
                     break Ended::Revoked;
                 }
+                // Askers that gave up leave no call behind.
+                open.retain(|_, call| !call.answer.is_closed());
+            }
+            Some(call) = outgoing.recv() => {
+                if open.len() >= OPEN_CALLS {
+                    call.fail(CallError::Busy);
+                    continue;
+                }
+                next_call = next_call.wrapping_add(1);
+                let message = Message::Call { id: next_call, request: call.request.clone() };
+                if let Err(error) = write(&mut writer, &message).await {
+                    call.fail(CallError::Closed);
+                    break Ended::Failed(error);
+                }
+                open.insert(next_call, call);
             }
             _ = heartbeat.tick() => {
                 seq = seq.wrapping_add(1);
@@ -281,6 +308,13 @@ where
                     }
                 }
                 Some(Ok(Message::Pong { .. })) => {}
+                Some(Ok(Message::Reply { id, outcome })) => match open.remove(&id) {
+                    Some(call) => call.finish(outcome),
+                    None => {
+                        warn!(server = %name, id, "a worker answered a call that is not open");
+                        break Ended::Failed(LinkError::Unexpected);
+                    }
+                },
                 Some(Ok(other)) => {
                     warn!(server = %name, message = ?other, "a worker sent a message it should not");
                     break Ended::Failed(LinkError::Unexpected);
@@ -289,6 +323,9 @@ where
         }
     };
     reading.abort();
+    // Calls still open fail with `Closed` as they are dropped.
+    drop(open);
+    drop(registration);
     ended
 }
 
@@ -320,6 +357,7 @@ mod tests {
     use super::*;
     use rakitra_crypto::{KeyId, MasterKey};
     use rakitra_db::{Actor, ServerRole};
+    use rakitra_ipc::helper::{HelperRequest, HelperResponse};
     use rakitra_pki::WorkerRequest;
     use tokio::io::duplex;
     use tokio_rustls::TlsConnector;
@@ -352,7 +390,12 @@ mod tests {
             .await
             .unwrap();
         Fixture {
-            endpoint: Arc::new(Endpoint::new(database.clone(), Arc::clone(&keyring), clock)),
+            endpoint: Arc::new(Endpoint::new(
+                database.clone(),
+                Arc::clone(&keyring),
+                clock,
+                Fleet::new(),
+            )),
             ca_pem: ca.certificate_pem().to_owned(),
             database,
             ca,
@@ -444,6 +487,89 @@ mod tests {
         send(&mut tls, &Message::Ping { seq: 7 }).await.unwrap();
 
         assert_eq!(receive(&mut tls).await.unwrap(), Message::Pong { seq: 7 });
+    }
+
+    #[tokio::test]
+    async fn a_call_from_main_reaches_the_worker_and_its_reply_comes_back() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        let fleet = Arc::clone(&f.endpoint.fleet);
+        let asked = tokio::spawn(async move {
+            fleet
+                .ask(
+                    &name,
+                    HelperRequest::Version,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+        });
+
+        let Message::Call { id, request } = receive(&mut tls).await.unwrap() else {
+            panic!("a call was expected");
+        };
+        send(
+            &mut tls,
+            &Message::Reply {
+                id,
+                outcome: rakitra_link::Outcome::Answered {
+                    response: HelperResponse::Pong,
+                },
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(request, HelperRequest::Version);
+        assert_eq!(asked.await.unwrap(), Ok(HelperResponse::Pong));
+    }
+
+    #[tokio::test]
+    async fn a_reply_to_a_call_nobody_made_ends_the_channel() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+
+        send(
+            &mut tls,
+            &Message::Reply {
+                id: 99,
+                outcome: rakitra_link::Outcome::Unavailable,
+            },
+        )
+        .await
+        .unwrap();
+
+        served.await.unwrap().unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        assert!(!f.endpoint.fleet.is_connected(&name));
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_leaves_fails_the_calls_it_had_open() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        let fleet = Arc::clone(&f.endpoint.fleet);
+        let asked = tokio::spawn(async move {
+            fleet
+                .ask(
+                    &name,
+                    HelperRequest::Ping,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+        });
+        let _call = receive(&mut tls).await.unwrap();
+
+        drop(tls);
+
+        assert_eq!(asked.await.unwrap(), Err(CallError::Closed));
     }
 
     #[tokio::test]
@@ -552,7 +678,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let database = Database::open(&dir.path().join("data")).unwrap();
         let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
-        let endpoint = Endpoint::new(database, Arc::new(Keyring::new([key]).unwrap()), clock);
+        let endpoint = Endpoint::new(
+            database,
+            Arc::new(Keyring::new([key]).unwrap()),
+            clock,
+            Fleet::new(),
+        );
         let (_halt, stopped) = watch::channel(false);
         let (_near, far) = duplex(1024);
 

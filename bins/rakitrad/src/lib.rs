@@ -39,6 +39,11 @@ mod challenge_relay;
 mod deploy;
 pub mod deployments;
 mod desired;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the deploy engine asks workers from step 7.5b")
+)]
+mod fleet;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
@@ -686,11 +691,13 @@ async fn serve(
         })
     });
     let (link_halt, link_stopped) = tokio::sync::watch::channel(false);
+    let fleet = fleet::Fleet::new();
     let linking = agent.map(|(bound, proxy_uid)| {
         let endpoint = Arc::new(agent_endpoint::Endpoint::new(
             database.clone(),
             Arc::clone(&keys.keyring),
             now_unix_ms,
+            Arc::clone(&fleet),
         ));
         tokio::spawn(agent_endpoint::serve(
             endpoint,

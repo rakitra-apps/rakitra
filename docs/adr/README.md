@@ -53,3 +53,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0027](0027-agent-channel.md) | Kanal agent: ALPN di 443, mTLS berakhir di rakitrad | Diterima |
 | [0028](0028-agent-role.md) | Peran agent dan desired state berupa file berversi | Diterima |
 | [0029](0029-worker-secrets.md) | Secret untuk worker: disegel ke kunci publik worker | Diterima |
+| [0030](0030-remote-execution.md) | Deploy ke worker: build di worker, perintah dari main | Diterima |
