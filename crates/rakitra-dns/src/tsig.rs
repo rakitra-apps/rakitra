@@ -423,4 +423,153 @@ mod tests {
         assert_eq!(time_wire(0x0102_0304_0506), [1, 2, 3, 4, 5, 6]);
         assert_eq!(time_wire(0xFFFF_0102_0304_0506), [1, 2, 3, 4, 5, 6]);
     }
+
+    /// An answer to the request whose MAC is `request_mac`, signed with
+    /// `mac_of` over what the answer's MAC covers, and carrying `error`.
+    fn answer(request_mac: &[u8], algorithm: Algorithm, time: u64, error: u16) -> Vec<u8> {
+        let body = message();
+        let vars = variables("k.example", algorithm, time, FUDGE);
+        let len = u16::try_from(request_mac.len()).unwrap().to_be_bytes();
+        let mac = algorithm
+            .mac(KEY, &[&len, request_mac, &body, &vars])
+            .unwrap();
+        let mut record = Vec::new();
+        name_wire("k.example", &mut record);
+        record.extend_from_slice(&TYPE_TSIG.to_be_bytes());
+        record.extend_from_slice(&CLASS_ANY.to_be_bytes());
+        record.extend_from_slice(&0_u32.to_be_bytes());
+        let mut rdata = Vec::new();
+        name_wire(algorithm.name(), &mut rdata);
+        rdata.extend_from_slice(&time_wire(time));
+        rdata.extend_from_slice(&FUDGE.to_be_bytes());
+        rdata.extend_from_slice(&u16::try_from(mac.len()).unwrap().to_be_bytes());
+        rdata.extend_from_slice(&mac);
+        rdata.extend_from_slice(&body[..2]);
+        rdata.extend_from_slice(&error.to_be_bytes());
+        rdata.extend_from_slice(&0_u16.to_be_bytes());
+        record.extend_from_slice(&u16::try_from(rdata.len()).unwrap().to_be_bytes());
+        record.extend_from_slice(&rdata);
+        let mut wire = body;
+        wire[10..12].copy_from_slice(&1_u16.to_be_bytes());
+        wire.extend_from_slice(&record);
+        wire
+    }
+
+    #[test]
+    fn an_answer_is_accepted_only_when_every_part_of_its_tsig_is_right() {
+        let request_mac = [9_u8; 32];
+        let good = answer(&request_mac, Algorithm::Sha256, 1000, 0);
+        let check = |wire: &[u8], key: &str, algorithm, mac: &[u8], id, now| {
+            verify_answer(wire, key, algorithm, KEY, mac, id, now)
+        };
+
+        assert!(check(
+            &good,
+            "k.example",
+            Algorithm::Sha256,
+            &request_mac,
+            0x1234,
+            1000
+        ));
+        assert!(check(
+            &good,
+            "K.Example.",
+            Algorithm::Sha256,
+            &request_mac,
+            0x1234,
+            1000 + 300
+        ));
+        assert!(!check(
+            &good,
+            "other.example",
+            Algorithm::Sha256,
+            &request_mac,
+            0x1234,
+            1000
+        ));
+        assert!(!check(
+            &good,
+            "k.example",
+            Algorithm::Sha384,
+            &request_mac,
+            0x1234,
+            1000
+        ));
+        assert!(!check(
+            &good,
+            "k.example",
+            Algorithm::Sha256,
+            &[8; 32],
+            0x1234,
+            1000
+        ));
+        assert!(!check(
+            &good,
+            "k.example",
+            Algorithm::Sha256,
+            &request_mac,
+            0x1234,
+            1000 + 301
+        ));
+        assert!(!check(
+            &good,
+            "k.example",
+            Algorithm::Sha256,
+            &request_mac,
+            0x1234,
+            0
+        ));
+        assert!(!check(
+            &message(),
+            "k.example",
+            Algorithm::Sha256,
+            &request_mac,
+            0x1234,
+            1000
+        ));
+        let refused = answer(&request_mac, Algorithm::Sha256, 1000, 17);
+        assert!(!check(
+            &refused,
+            "k.example",
+            Algorithm::Sha256,
+            &request_mac,
+            0x1234,
+            1000
+        ));
+        let huge = vec![0_u8; usize::from(u16::MAX) + 1];
+        assert!(!check(
+            &good,
+            "k.example",
+            Algorithm::Sha256,
+            &huge,
+            0x1234,
+            1000
+        ));
+    }
+
+    #[test]
+    fn a_tsig_of_another_class_or_with_bytes_after_its_fields_is_not_split() {
+        let (wire, _) = signed();
+        let class = message().len() + 13;
+        assert_eq!(&wire[class..class + 2], &[0, 255]);
+        let mut other_class = wire.clone();
+        other_class[class + 1] = 1;
+        assert!(split(&other_class).is_none());
+
+        let mut longer = wire;
+        let length = message().len() + 19;
+        let old = u16::from_be_bytes([longer[length], longer[length + 1]]);
+        longer[length..length + 2].copy_from_slice(&(old + 1).to_be_bytes());
+        longer.push(0);
+        assert!(split(&longer).is_none());
+    }
+
+    #[test]
+    fn a_name_may_point_to_a_name_that_is_itself_a_pointer() {
+        let msg = [3, b'a', b'b', b'c', 0, 0xC0, 0, 0xC0, 5];
+        let mut cursor = Cursor { msg: &msg, pos: 7 };
+
+        assert_eq!(cursor.name().as_deref(), Some("abc"));
+        assert_eq!(cursor.pos, 9);
+    }
 }

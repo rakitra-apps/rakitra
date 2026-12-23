@@ -588,3 +588,39 @@ fn debug_never_shows_the_secret() {
 fn the_system_clock_is_after_2023() {
     assert!(unix_seconds() > 1_700_000_000);
 }
+
+#[tokio::test]
+async fn cleanup_of_a_name_outside_the_zone_is_refused() {
+    let server = honest();
+    let provider = provider(&server);
+    let handle = RecordHandle::new("v@_acme-challenge.example.org").unwrap();
+
+    let error = provider.cleanup(&zone(), &handle).await.unwrap_err();
+
+    assert_eq!(error, DnsError::ZoneNotFound);
+    assert!(server.seen().is_empty(), "{:?}", server.seen());
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_a_response_to_this_update_is_unavailable() {
+    // Each tweak breaks one of: same id, response bit, update opcode.
+    let tweaks: [fn(&mut Vec<u8>); 3] = [
+        |m| m[0] ^= 0xFF,
+        |m| m[2] &= 0x7F,
+        |m| m[2] = (m[2] & 0x87) | (4 << 3),
+    ];
+    for tweak in tweaks {
+        let server = Server::new(move |request| {
+            let mut message = answer(request, 0, KEY, NOW);
+            tweak(&mut message);
+            Ok(message)
+        });
+
+        let error = provider(&server)
+            .present(&zone(), &name(), &value())
+            .await
+            .unwrap_err();
+
+        assert_eq!(error, DnsError::Unavailable);
+    }
+}
