@@ -26,8 +26,11 @@ use thiserror::Error;
 
 use crate::status;
 
+mod agent;
 pub(crate) mod h2spec;
 mod http2;
+
+pub(crate) use agent::agent;
 
 /// What the helper logs once its socket is ready.
 const HELPER_READY: &str = "rakitra-helper listening";

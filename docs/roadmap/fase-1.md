@@ -27,7 +27,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
-| M7 | Multi-server | 5 | 🟨 2/5 |
+| M7 | Multi-server | 5 | 🟨 3/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
 | M9 | DNS-01 | 4 | ⬜ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
@@ -216,7 +216,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [ADR 0026](../adr/0026-internal-ca-and-join.md): CA 10 tahun dengan kunci disegel master key, token `rjt1_` 15 menit sekali pakai (hanya hash disimpan), sertifikat `clientAuth` 1 tahun, pencabutan dengan menghapus baris. Crate `rakitra-pki`, migrasi 0021, `POST /v1/servers`, `DELETE /v1/servers/{id}`, `POST /v1/agent/join`, `rakitra server add/list/remove`. Belum ada pembaruan sertifikat; kunci CA belum disegel ulang saat rotasi master key.
 - [x] **7.2** ✅ 🔒 📝 Koneksi agent: dari worker ke main lewat mTLS 443, kanal persisten berversi, terpisah dari route panel (tetap jalan walau panel private), reconnect dengan backoff.
   - [ADR 0027](../adr/0027-agent-channel.md): worker membawa ALPN `rakitra-agent/1` ke 443, proxy meneruskan byte mentahnya ke `agent.sock` dan mTLS berakhir di rakitrad (sertifikat dicocokkan dengan baris database, dicek ulang tiap 5 detik). Crate `rakitra-link` (pesan, `Backoff`, `connect`); sisi worker dijalankan oleh 7.3.
-- [ ] **7.3** `rakitrad --role agent`: tanpa SQLite dan Web UI, desired state disimpan sebagai file berversi, app & proxy tetap jalan saat main mati. Gate anggaran RAM untuk role agent.
+- [x] **7.3** ✅ 📝 `rakitrad --role agent`: tanpa SQLite dan Web UI, desired state disimpan sebagai file berversi, app & proxy tetap jalan saat main mati. Gate anggaran RAM untuk role agent.
+  - [ADR 0028](../adr/0028-agent-role.md): direktori state `/var/lib/rakitra-agent`, kanal disambung ulang dengan backoff, desired state `<versi>.json` ditulis atomik dan jatuh ke versi sebelumnya bila rusak. `rakitra-budget agent` (≤ 15 MiB) memakai main palsu. Pesan desired state, unit systemd, dan `join` menyusul di 7.5.
 - [ ] **7.4** 🔒 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
 - [ ] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
 

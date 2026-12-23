@@ -128,6 +128,7 @@ budget:
     cargo run --locked -p rakitra-budget -- proxy target/x86_64-unknown-linux-musl/release/rakitra-proxy
     cargo build --locked --release -p rakitra --target x86_64-unknown-linux-musl
     cargo run --locked -p rakitra-budget -- bridge target/x86_64-unknown-linux-musl/release/rakitra
+    cargo run --locked -p rakitra-budget -- agent target/x86_64-unknown-linux-musl/release/rakitrad
 
 # For pull requests that touch rakitra-proxy. Outside `just check`, because
 # the first run downloads h2spec to target/h2spec/; every run checks its hash

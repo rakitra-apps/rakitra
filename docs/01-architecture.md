@@ -68,7 +68,7 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
 
 ## Multi-server
 
-Satu server menjadi **main** (punya SQLite, Web UI, API). Server lain menjadi **worker** yang menjalankan `rakitrad --role agent`. Agent tidak punya database atau Web UI, jadi footprint-nya lebih kecil lagi.
+Satu server menjadi **main** (punya SQLite, Web UI, API). Server lain menjadi **worker** yang menjalankan `rakitrad --role agent`. Agent tidak punya database atau Web UI, jadi footprint-nya lebih kecil lagi ([ADR 0028](adr/0028-agent-role.md)): ia menyimpan desired state sebagai file berversi dan tetap menjalankan app saat main mati.
 
 ```
           ┌──────────── main ─────────────┐

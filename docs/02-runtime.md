@@ -131,6 +131,7 @@ Cara mengukurnya:
   Sisanya adalah buffer TLS, catatan HTTP/2 per koneksi, dan koneksi ke app. Semuanya dibatasi jumlah koneksi (1.024) dan request (1.024), bukan oleh anggaran 15 MB. Lewat HTTP/1.1, 1.000 koneksi TLS seperti itu memakai sekitar 46 MiB.
 - Untuk `rakitra bridge`, beban berupa 512 potongan 64 KiB (32 MiB) yang dikirim lewat stdin, di-echo oleh socket palsu, dan harus kembali utuh lewat stdout. Karena path socket-nya tetap, bridge dijalankan di user dan mount namespace (`unshare --user --map-root-user --mount`) dengan tmpfs di `/run`, sehingga pengukuran tidak butuh root dan tidak menyentuh `/run` milik host. Runner yang menolak user namespace membuat pengukuran gagal, bukan dilewati.
 - Log proses yang diukur tidak dibaca lagi setelah proses siap, sehingga pipe stderr-nya tertutup. Binary harus tetap melayani walau log-nya tidak bisa ditulis lagi, dan setiap pengukuran ikut membuktikannya.
+- Untuk `rakitrad --role agent` (batas 15 MiB), alat ini menjalankan main palsu dengan CA sementara, lalu mengirim 2.000 ping lewat kanal sungguhan dan menghitung pong-nya.
 - Alatnya `rakitra-budget` di `tools/budget/`, dijalankan dengan `just budget`.
 
 **Masalah terbesar di server kecil adalah build, bukan runtime.** Build Node/Rust bisa butuh >1 GB RAM. Solusinya:

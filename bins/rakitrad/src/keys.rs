@@ -40,11 +40,11 @@ const SYSTEMD_CREDENTIALS: &str = "/run/credentials";
 /// does not name the flags, and libc is not a dependency. A test checks
 /// each against its two flags.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const OPEN_FLAGS: i32 = 0o404_000;
+pub(crate) const OPEN_FLAGS: i32 = 0o404_000;
 
 /// See the `x86_64` value.
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-const OPEN_FLAGS: i32 = 0o104_000;
+pub(crate) const OPEN_FLAGS: i32 = 0o104_000;
 
 #[cfg(not(all(
     target_os = "linux",

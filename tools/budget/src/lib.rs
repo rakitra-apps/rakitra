@@ -14,6 +14,9 @@
 //! of 129 hosts, and as many visitors do the same over TLS. Last, as many
 //! visitors come over HTTP/2, each with several requests open at once.
 //!
+//! For `rakitrad --role agent` it starts a fake main with a throwaway CA and
+//! pings the agent over the real channel; the load is the pongs it answered.
+//!
 //! For `rakitra` it measures the binary's size and `rakitra bridge`: its RSS
 //! once a probe request went through it (idle), and its peak RSS after a
 //! request with 32 MiB of body went through it and back, each over a
@@ -70,6 +73,9 @@ const PROXY_MAX_RSS_KIB: &str = "15360";
 /// 3 MiB in step 5.3b, when TLS joined; ADR 0018).
 const PROXY_MAX_SIZE_KIB: &str = "6144";
 
+/// `rakitrad --role agent`'s RSS budget in KiB, idle and under load: 15 MiB.
+const AGENT_MAX_RSS_KIB: &str = "15360";
+
 /// `rakitra bridge`'s RSS budget in KiB, idle and under load: 4 MiB.
 const BRIDGE_MAX_RSS_KIB: &str = "4096";
 
@@ -121,6 +127,7 @@ enum Target {
     Rakitrad,
     Proxy,
     Bridge,
+    Agent,
 }
 
 impl Target {
@@ -130,6 +137,7 @@ impl Target {
             Self::Rakitrad => "rakitrad",
             Self::Proxy => "rakitra-proxy",
             Self::Bridge => "rakitra bridge",
+            Self::Agent => "rakitrad agent",
         }
     }
 }
@@ -161,6 +169,12 @@ fn command() -> Command {
             "Measures rakitra: binary size, and the RSS of rakitra bridge idle and under load",
             BRIDGE_MAX_RSS_KIB,
             RAKITRA_MAX_SIZE_KIB,
+        ))
+        .subcommand(target(
+            "agent",
+            "Measures rakitrad --role agent against a fake main: binary size, idle RSS and peak RSS",
+            AGENT_MAX_RSS_KIB,
+            RAKITRAD_MAX_SIZE_KIB,
         ))
         .subcommand(process(
             Command::new(H2SPEC)
@@ -316,6 +330,7 @@ where
         "rakitrad" => Target::Rakitrad,
         "proxy" => Target::Proxy,
         "bridge" => Target::Bridge,
+        "agent" => Target::Agent,
         _ => Target::Helper,
     };
     let (budget, patience) = (budget(sub), patience(sub));
@@ -325,6 +340,7 @@ where
         Target::Rakitrad => measure::rakitrad(&program, &extra, socket_dir, patience),
         Target::Proxy => measure::proxy(&program, &extra, socket_dir, patience),
         Target::Bridge => measure::bridge(&program, &extra, socket_dir, patience),
+        Target::Agent => measure::agent(&program, &extra, socket_dir, patience),
     };
     match measured {
         Ok(measurement) => report(target, &measurement, budget, out),
@@ -384,6 +400,7 @@ fn report(
     let load = measurement.load;
     let load = match target {
         Target::Bridge => format!("{} pieces of 64 KiB echoed through it", load.answered),
+        Target::Agent => format!("{} pings answered with a pong", load.answered),
         Target::Proxy => format!(
             "{} full route tables written and applied, {} status requests answered, \
              {} refused with a reason, {} closed; {} requests forwarded to an app, \

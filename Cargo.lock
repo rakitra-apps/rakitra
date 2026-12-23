@@ -1169,12 +1169,16 @@ dependencies = [
  "rakitra-core",
  "rakitra-helper",
  "rakitra-ipc",
+ "rakitra-link",
+ "rakitra-pki",
  "rakitra-proxy",
  "rakitrad",
  "rcgen",
  "rustls",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
