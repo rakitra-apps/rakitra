@@ -759,3 +759,212 @@ fn the_limits_are_fixed() {
     assert_eq!(SOURCE_LIMITS.strip, 0);
     assert_eq!(SOURCE_LIMITS.symlinks, rakitra_build::Symlinks::Inside);
 }
+
+// ---- uploads to an app on a worker (ADR 0033) ----
+
+use rakitra_ipc::helper::HelperResponse;
+use rakitra_link::DiskOutcome;
+
+use crate::fleet::{Fleet, Task};
+
+/// What the scripted worker says to the upload's disk steps.
+#[derive(Clone, Copy)]
+enum Worker {
+    /// Every step is done.
+    Accepting,
+    /// The chunks are refused as an archive that is not acceptable.
+    RejectingArchive,
+    /// The last step fails for a reason that is not the archive's.
+    FailingToFinish,
+}
+
+/// A fixture whose app `edge` lives on the worker `edge-1`, reached through
+/// a scripted fleet; the tasks the worker is given are in the second part.
+async fn on_a_worker(
+    worker: Worker,
+) -> (Fixture, Arc<Mutex<Vec<Task>>>, crate::fleet::Registration) {
+    let f = fixture().await;
+    let db = f.db();
+    let actor = owner();
+    let server = db
+        .add_server(&actor, &"edge-1".parse().unwrap(), ServerRole::Worker)
+        .await
+        .unwrap();
+    let project = db
+        .create_project(&actor, &"far".parse().unwrap())
+        .await
+        .unwrap();
+    let environment = db
+        .create_environment(&actor, project.id, &"production".parse().unwrap())
+        .await
+        .unwrap();
+    let app = db
+        .create_app(
+            &actor,
+            &NewApp {
+                environment_id: environment.id,
+                server_id: server.id,
+                name: "edge".parse().unwrap(),
+                memory: None,
+                cpu: None,
+            },
+        )
+        .await
+        .unwrap();
+    let fleet = Fleet::new();
+    let (registration, mut incoming) = fleet.register(&"edge-1".parse().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Some(call) = incoming.recv().await {
+            record.lock().unwrap().push(call.task.clone());
+            match call.task.clone() {
+                Task::Disk(request) => {
+                    use rakitra_link::DiskRequest as R;
+                    let outcome = match (worker, request) {
+                        (Worker::RejectingArchive, R::UploadChunk { .. }) => DiskOutcome::Failed {
+                            reason: format!(
+                                "{}a link leaves the source",
+                                crate::worker_upload::ARCHIVE_PREFIX
+                            ),
+                        },
+                        (Worker::FailingToFinish, R::UploadFinish { .. }) => DiskOutcome::Failed {
+                            reason: "the disk is full".to_owned(),
+                        },
+                        _ => DiskOutcome::Done,
+                    };
+                    call.finish_disk(outcome);
+                }
+                _ => {
+                    call.finish(rakitra_link::Outcome::Answered {
+                        response: HelperResponse::Done,
+                    });
+                }
+            }
+        }
+    });
+    let f = Fixture {
+        deployer: f.deployer.with_fleet(Some(fleet)),
+        app,
+        dir: f.dir,
+    };
+    (f, seen, registration)
+}
+
+fn steps(seen: &Mutex<Vec<Task>>) -> Vec<&'static str> {
+    use rakitra_link::DiskRequest as R;
+    seen.lock()
+        .unwrap()
+        .iter()
+        .filter_map(|task| match task {
+            Task::Disk(R::UploadBegin { .. }) => Some("begin"),
+            Task::Disk(R::UploadChunk { .. }) => Some("chunk"),
+            Task::Disk(R::UploadFinish { .. }) => Some("finish"),
+            Task::Disk(R::UploadAbort { .. }) => Some("abort"),
+            Task::Disk(R::RemoveSource { .. }) => Some("remove-source"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn an_upload_for_an_app_on_a_worker_is_relayed_in_pieces() {
+    let (f, seen, _link) = on_a_worker(Worker::Accepting).await;
+    let deployment = f.queued_upload().await;
+
+    f.deployer
+        .receive(&deployment, chunked(&app_go(), 7))
+        .await
+        .unwrap();
+
+    let steps = steps(&seen);
+    assert_eq!(steps.first(), Some(&"begin"), "{steps:?}");
+    assert_eq!(steps.last(), Some(&"finish"), "{steps:?}");
+    assert!(steps.contains(&"chunk"), "{steps:?}");
+    assert!(!steps.contains(&"abort"), "{steps:?}");
+}
+
+#[tokio::test]
+async fn a_worker_that_refuses_the_archive_leaves_nothing_behind() {
+    let (f, seen, _link) = on_a_worker(Worker::RejectingArchive).await;
+    let deployment = f.queued_upload().await;
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Rejected(_))),
+        "{refused:?}"
+    );
+    assert!(steps(&seen).contains(&"abort"), "{:?}", steps(&seen));
+    assert_eq!(
+        f.stored(&deployment).await.failure,
+        Some(DeploymentFailure::BuildFailed)
+    );
+}
+
+#[tokio::test]
+async fn a_worker_that_fails_to_finish_fails_the_upload_as_interrupted() {
+    let (f, seen, _link) = on_a_worker(Worker::FailingToFinish).await;
+    let deployment = f.queued_upload().await;
+
+    let refused = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+    assert!(
+        matches!(refused, Err(UploadError::Internal(_))),
+        "{refused:?}"
+    );
+    assert!(steps(&seen).contains(&"abort"), "{:?}", steps(&seen));
+    assert_eq!(
+        f.stored(&deployment).await.failure,
+        Some(DeploymentFailure::Interrupted)
+    );
+}
+
+#[tokio::test]
+async fn a_body_that_breaks_on_the_way_to_a_worker_is_dropped_there() {
+    let (f, seen, _link) = on_a_worker(Worker::Accepting).await;
+    let deployment = f.queued_upload().await;
+    let broken = body(
+        vec![
+            Ok(Frame::data(Bytes::from_static(b"abc"))),
+            Err(io::Error::other("the client went away")),
+        ],
+        false,
+    );
+
+    let refused = f.deployer.receive(&deployment, broken).await;
+
+    assert!(refused.is_err(), "{refused:?}");
+    let steps = steps(&seen);
+    assert!(!steps.contains(&"finish"), "{steps:?}");
+    assert!(steps.contains(&"abort"), "{steps:?}");
+}
+
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_worker_upload_half_done() {
+    let mut walked = false;
+    for n in 0..100 {
+        let (f, seen, _link) = on_a_worker(Worker::Accepting).await;
+        let deployment = f.queued_upload().await;
+        f.db().fail_call(n);
+
+        let received = f.deployer.receive(&deployment, Body::from(app_go())).await;
+
+        if f.db().calls_made() <= n {
+            assert!(received.is_ok(), "{received:?}");
+            walked = true;
+            break;
+        }
+        let steps = steps(&seen);
+        if received.is_err() {
+            // What the worker was given is taken back, or was never made.
+            assert!(
+                !steps.contains(&"begin")
+                    || steps.contains(&"abort")
+                    || steps.contains(&"remove-source"),
+                "{n}: {steps:?}"
+            );
+        }
+    }
+    assert!(walked);
+}
