@@ -1254,4 +1254,158 @@ mod tests {
 
         assert!(receive(&mut main).await.is_err());
     }
+
+    fn run_in(dir: &Path) -> impl std::future::Future<Output = Result<()>> + use<> {
+        let dir = dir.to_owned();
+        async move {
+            run(
+                &dir,
+                me(),
+                None,
+                Box::new(|| {}),
+                Box::pin(std::future::ready(())),
+            )
+            .await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_credentials_does_not_start() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+
+        let error = run_in(dir.path()).await.unwrap_err();
+
+        assert!(format!("{error:#}").contains("main"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_whose_credentials_do_not_fit_does_not_start() {
+        rakitra_testkit::log::init();
+        let dir = state();
+
+        let error = run_in(dir.path()).await.unwrap_err();
+
+        assert!(format!("{error:#}").contains("do not fit"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_with_a_box_key_that_is_no_key_does_not_start() {
+        rakitra_testkit::log::init();
+        let (dir, _listener, _acceptor) = world();
+        write(dir.path(), "box.key", "not a key", 0o600);
+
+        let error = run_in(dir.path()).await.unwrap_err();
+
+        assert!(format!("{error:#}").contains("not a key"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn an_agent_with_a_state_directory_it_cannot_use_does_not_start() {
+        rakitra_testkit::log::init();
+        let (dir, _listener, _acceptor) = world();
+        write(dir.path(), "desired", "in the way", 0o600);
+
+        assert!(run_in(dir.path()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_agent_keeps_dialing_with_what_it_has_when_the_files_turn_bad() {
+        rakitra_testkit::log::init();
+        let (dir, listener, acceptor) = world();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let state = dir.path().to_owned();
+        let agent = tokio::spawn(async move {
+            run(
+                &state,
+                me(),
+                None,
+                Box::new(|| {}),
+                Box::pin(async {
+                    let _ = stopped.await;
+                }),
+            )
+            .await
+        });
+        let (tcp, _) = listener.accept().await.unwrap();
+        let first = acceptor.accept(tcp).await.unwrap();
+        // The key is opened to others: the next reading is refused.
+        fs::set_permissions(
+            dir.path().join("worker.key"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        drop(first);
+
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut second = acceptor.accept(tcp).await.unwrap();
+
+        assert!(rakitra_link::accept_hello(&mut second, 1).await.is_ok());
+        stop.send(()).unwrap();
+        agent.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_not_text_or_not_a_file_is_refused() {
+        rakitra_testkit::log::init();
+        let dir = state();
+        fs::write(dir.path().join("ca.pem"), [0xff_u8, 0xfe, 0x00]).unwrap();
+
+        let error = Credentials::load(dir.path(), me()).err().unwrap();
+
+        assert!(format!("{error:#}").contains("ca.pem"), "{error:#}");
+        fs::remove_file(dir.path().join("ca.pem")).unwrap();
+        fs::create_dir(dir.path().join("ca.pem")).unwrap();
+        assert!(Credentials::load(dir.path(), me()).is_err());
+    }
+
+    #[test]
+    fn a_renewal_that_cannot_be_written_leaves_the_old_certificate() {
+        rakitra_testkit::log::init();
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, ca, request) = enrolled(issued_at);
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let csr = WorkerRequest::renewal(&request.key_pem).unwrap();
+        let renewed = ca.sign_worker(&csr, &name, issued_at + 340 * DAY).unwrap();
+        let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS).unwrap();
+
+        // A directory where the scratch file goes: it cannot be cleared.
+        fs::create_dir_all(dir.path().join("worker.pem.new/inner")).unwrap();
+        let error = install_certificate(&renewing, &renewed.certificate_pem).unwrap_err();
+        assert!(format!("{error:#}").contains("clearing"), "{error:#}");
+        fs::remove_dir_all(dir.path().join("worker.pem.new")).unwrap();
+
+        // A directory where the certificate goes: it cannot be replaced.
+        fs::remove_file(dir.path().join("worker.pem")).unwrap();
+        fs::create_dir_all(dir.path().join("worker.pem/inner")).unwrap();
+        let error = install_certificate(&renewing, &renewed.certificate_pem).unwrap_err();
+        assert!(format!("{error:#}").contains("replacing"), "{error:#}");
+        assert!(!before.is_empty());
+
+        // A directory that is no longer there: the file cannot be made.
+        let gone = Renewing {
+            dir: dir.path().join("gone"),
+            csr_pem: String::new(),
+            ca_pem: renewing.ca_pem.clone(),
+            key_pem: renewing.key_pem.clone(),
+        };
+        let error = install_certificate(&gone, &renewed.certificate_pem).unwrap_err();
+        assert!(format!("{error:#}").contains("creating"), "{error:#}");
+    }
+
+    #[test]
+    fn a_certificate_that_does_not_fit_the_key_is_refused() {
+        rakitra_testkit::log::init();
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, ca, _request) = enrolled(issued_at);
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let other = WorkerRequest::generate(&name).unwrap();
+        let strange = ca.sign_worker(&other.csr_pem, &name, issued_at).unwrap();
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS).unwrap();
+
+        let error = install_certificate(&renewing, &strange.certificate_pem).unwrap_err();
+
+        assert!(format!("{error:#}").contains("does not fit"), "{error:#}");
+    }
 }
