@@ -28,7 +28,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
 | M7 | Multi-server | 5 | ✅ 5/5 |
-| M8 | Alpine/OpenRC + `rakitra-run` | 5 | 🟨 (8.1 selesai) |
+| M8 | Alpine/OpenRC + `rakitra-run` | 5 | 🔄 (8.1 selesai) |
 | M9 | DNS-01 | 4 | ⬜ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
 
