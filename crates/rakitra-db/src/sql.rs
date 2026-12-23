@@ -774,8 +774,10 @@ pub(crate) const FREE_PORT: &str = "WITH RECURSIVE ports (port) AS ( \
 pub(crate) const INSTANCES: &str =
     "SELECT port, app_id, release_id, role, created_at FROM instances ORDER BY port";
 
-pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at, i.port, s.release_id \
+pub(crate) const SERVED_DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at, i.port, s.release_id, \
+     (CASE WHEN v.role = 'worker' THEN a.server_id END) \
      FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to \
+     LEFT JOIN apps a ON a.id = d.app_id LEFT JOIN servers v ON v.id = a.server_id \
      LEFT JOIN instances i ON i.app_id = d.app_id AND i.role = 'live' \
      LEFT JOIN sites s ON s.app_id = d.app_id \
      ORDER BY d.host, d.wildcard";

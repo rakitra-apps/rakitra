@@ -1177,6 +1177,47 @@ async fn served_domains_name_the_live_port_of_their_app_by_host() {
 }
 
 #[tokio::test]
+async fn served_domains_name_the_worker_their_app_runs_on() {
+    let f = fixture().await;
+    let worker =
+        f.db.add_server(&owner(), &"edge-1".parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+    let environment = f.db.app(f.other.id).await.unwrap().unwrap().environment_id;
+    let far =
+        f.db.create_app(
+            &owner(),
+            &NewApp {
+                environment_id: environment,
+                server_id: worker.id,
+                name: "far".parse().unwrap(),
+                memory: None,
+                cpu: None,
+            },
+        )
+        .await
+        .unwrap();
+    for (app, host) in [(f.app.id, "near.test"), (far.id, "far.test")] {
+        let host: rakitra_core::DomainHost = host.parse().unwrap();
+        f.db.add_domain(&owner(), app, &host).await.unwrap();
+    }
+
+    let served = f.db.served_domains().await.unwrap();
+
+    let seen: Vec<_> = served
+        .iter()
+        .map(|served| (served.domain.host.to_string(), served.worker))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("far.test".to_owned(), Some(worker.id)),
+            ("near.test".to_owned(), None)
+        ]
+    );
+}
+
+#[tokio::test]
 async fn served_domains_name_the_host_they_redirect_to() {
     let f = fixture().await;
     let target: rakitra_core::Hostname = "shop.test".parse().unwrap();
