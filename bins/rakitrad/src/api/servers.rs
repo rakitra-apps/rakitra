@@ -92,3 +92,234 @@ fn admit_client<'a>(
         .map(Some)
         .map_err(|wait| throttled(wait.secs()))
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use rakitra_api::{AGENT_JOIN_PATH, SERVER_PATH, SERVERS_PATH};
+    use rakitra_core::ServerName;
+    use rakitra_pki::WorkerRequest;
+    use serde_json::{Value, json};
+
+    use super::super::session::tests::{Fixture, bearer, error_json, fixture};
+    use crate::server::tests::Answer;
+
+    fn csr(name: &str) -> String {
+        let name: ServerName = name.parse().unwrap();
+        WorkerRequest::generate(&name).unwrap().csr_pem
+    }
+
+    async fn add(f: &Fixture, auth: &[(&str, String)], name: &str) -> Answer {
+        f.send("POST", SERVERS_PATH, auth, Some(&json!({"name": name})))
+            .await
+    }
+
+    async fn join(f: &Fixture, token: &str, csr_pem: &str) -> Answer {
+        let body = json!({"token": token, "csr_pem": csr_pem});
+        f.send("POST", AGENT_JOIN_PATH, &[], Some(&body)).await
+    }
+
+    /// The server `name` in a listing.
+    fn named(listed: &Answer, name: &str) -> Value {
+        listed.json()["servers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|server| server["name"] == name)
+            .unwrap()
+            .clone()
+    }
+
+    fn token_of(answer: &Answer) -> String {
+        answer.json()["token"].as_str().unwrap().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_worker_joins_once_with_its_token_and_gets_a_certificate() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let added = add(&f, &auth, "edge-1").await;
+        assert_eq!(added.status, 201, "{added:?}");
+        let token = token_of(&added);
+
+        let joined = join(&f, &token, &csr("edge-1")).await;
+        let again = join(&f, &token, &csr("edge-1")).await;
+
+        assert_eq!(joined.status, 200, "{joined:?}");
+        let body = joined.json();
+        for key in ["certificate_pem", "ca_pem"] {
+            assert!(
+                body[key]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("-----BEGIN CERTIFICATE-----"),
+                "{key}"
+            );
+        }
+        assert_eq!(again.status, 401);
+        assert_eq!(
+            again.json(),
+            error_json(rakitra_api::ErrorCode::Unauthorized)
+        );
+        let listed = f.send("GET", SERVERS_PATH, &auth, None).await;
+        let worker = named(&listed, "edge-1");
+        assert_eq!(worker["name"], "edge-1");
+        assert!(worker["certificate_expires_at_unix_ms"].is_i64());
+        assert!(worker.get("token_expires_at_unix_ms").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_certificate_names_the_worker_not_the_request() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let token = token_of(&add(&f, &auth, "edge-1").await);
+
+        // A request that claims another name gets the token's worker.
+        let joined = join(&f, &token, &csr("edge-2")).await;
+
+        assert_eq!(joined.status, 200, "{joined:?}");
+        let workers = f.app.database.workers().await.unwrap();
+        assert_eq!(workers.len(), 1);
+        assert_eq!(workers[0].server.name.as_str(), "edge-1");
+        assert!(workers[0].certificate_not_after_unix_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_or_malformed_token_is_refused_alike() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        add(&f, &auth, "edge-1").await;
+        let unknown = format!("rjt1_{}", "0".repeat(64));
+
+        for token in [unknown.as_str(), "nope", ""] {
+            let refused = join(&f, token, &csr("edge-1")).await;
+            assert_eq!(refused.status, 401, "{token}");
+            assert_eq!(
+                refused.json(),
+                error_json(rakitra_api::ErrorCode::Unauthorized)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bad_request_leaves_the_token_unspent() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let token = token_of(&add(&f, &auth, "edge-1").await);
+
+        let bad = join(&f, &token, "not a request").await;
+        let good = join(&f, &token, &csr("edge-1")).await;
+
+        assert_eq!(bad.status, 400, "{bad:?}");
+        assert_eq!(good.status, 200, "{good:?}");
+    }
+
+    #[tokio::test]
+    async fn a_join_body_with_more_than_it_takes_is_refused() {
+        let f = fixture().await;
+        let body = json!({"token": "t", "csr_pem": "c", "name": "x"});
+
+        let answer = f.send("POST", AGENT_JOIN_PATH, &[], Some(&body)).await;
+
+        assert_eq!(answer.status, 400, "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn removing_a_worker_cancels_its_token() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let added = add(&f, &auth, "edge-1").await;
+        let id = added.json()["server"]["id"].as_str().unwrap().to_owned();
+        let token = token_of(&added);
+
+        let removed = f
+            .send("DELETE", &SERVER_PATH.replace("{id}", &id), &auth, None)
+            .await;
+        let late = join(&f, &token, &csr("edge-1")).await;
+
+        assert_eq!(removed.status, 204, "{removed:?}");
+        assert_eq!(late.status, 401);
+    }
+
+    #[tokio::test]
+    async fn removing_a_joined_worker_revokes_its_certificate() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let added = add(&f, &auth, "edge-1").await;
+        let id = added.json()["server"]["id"].as_str().unwrap().to_owned();
+        join(&f, &token_of(&added), &csr("edge-1")).await;
+        assert_eq!(f.app.database.workers().await.unwrap().len(), 1);
+
+        f.send("DELETE", &SERVER_PATH.replace("{id}", &id), &auth, None)
+            .await;
+
+        assert!(f.app.database.workers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_main_server_cannot_be_removed() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let listed = f.send("GET", SERVERS_PATH, &auth, None).await;
+        let main = listed.json()["servers"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let refused = f
+            .send("DELETE", &SERVER_PATH.replace("{id}", &main), &auth, None)
+            .await;
+
+        assert_eq!(refused.status, 409, "{refused:?}");
+    }
+
+    #[tokio::test]
+    async fn a_taken_or_bad_name_is_refused_and_nothing_is_added() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        add(&f, &auth, "edge-1").await;
+
+        let taken = add(&f, &auth, "edge-1").await;
+        let bad = add(&f, &auth, "Edge_1").await;
+
+        assert_eq!(taken.status, 409, "{taken:?}");
+        assert_eq!(bad.status, 422, "{bad:?}");
+        assert_eq!(f.app.database.workers().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn adding_a_worker_without_a_session_is_refused() {
+        let f = fixture().await;
+
+        let anonymous = add(&f, &[], "edge-1").await;
+
+        assert_eq!(anonymous.status, 401, "{anonymous:?}");
+        assert!(f.app.database.workers().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_token_is_shown_in_the_answer_and_listed_only_as_an_end_time() {
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let added = add(&f, &auth, "edge-1").await;
+        let token = token_of(&added);
+
+        let listed = f.send("GET", SERVERS_PATH, &auth, None).await;
+
+        assert!(token.starts_with("rjt1_"));
+        assert!(added.json()["token_expires_at_unix_ms"].is_i64());
+        let text = serde_json::to_string(&listed.json()).unwrap();
+        assert!(!text.contains(&token));
+        let worker = named(&listed, "edge-1");
+        assert!(worker["token_expires_at_unix_ms"].is_i64());
+    }
+}
