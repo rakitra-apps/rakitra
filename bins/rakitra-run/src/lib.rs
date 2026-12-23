@@ -2,13 +2,15 @@
 //! app (ADR 0039). `OpenRC` has no unit directives for a sandbox, so this is
 //! where the app gets the isolation systemd gives through its unit.
 //!
-//! 8.1a: the spec, the plan, and `--check`. The lockdown steps follow in
-//! 8.1b–8.1d; until then a launch is refused, so no app ever runs with half
-//! a sandbox.
+//! 8.1a–8.1c: the spec, the plan, `--check`, the cgroup, the identity, the
+//! mounts and Landlock. Seccomp and the exec follow in 8.1d; until then a
+//! launch is refused, so no app ever runs with half a sandbox.
 
 pub mod cgroup;
+pub mod confine;
 pub mod envfile;
 pub mod identity;
+pub mod mounts;
 pub mod passwd;
 pub mod plan;
 pub mod spec;
@@ -18,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::plan::Plan;
 
@@ -131,6 +133,12 @@ pub enum RunError {
     /// The cgroup could not be set up.
     #[error(transparent)]
     Cgroup(#[from] cgroup::CgroupError),
+    /// The mount namespace could not be arranged.
+    #[error(transparent)]
+    Mounts(#[from] mounts::MountError),
+    /// Landlock could not be set up, or the kernel enforces too little.
+    #[error(transparent)]
+    Confine(#[from] confine::ConfineError),
     /// Root could not be given up.
     #[error(transparent)]
     Identity(#[from] identity::IdentityError),
@@ -166,7 +174,13 @@ fn run(options: &Options) -> Result<(), RunError> {
     let root = Path::new(plan::CGROUP_ROOT);
     cgroup::ensure_unified(root)?;
     cgroup::apply(root, &plan)?;
+    mounts::apply(&plan)?;
+    // The ruleset's paths are opened as root; it is enforced once root is gone.
+    let landlock = confine::prepare(&confine::rules(&plan), plan.port)?;
     identity::drop_privileges(&account)?;
+    for missing in landlock.enforce(options.allow_degraded)? {
+        warn!(missing, "degraded");
+    }
     Ok(())
 }
 

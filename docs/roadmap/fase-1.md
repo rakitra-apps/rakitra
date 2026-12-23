@@ -241,7 +241,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   ([ADR 0039](../adr/0039-rakitra-run.md)), dipecah:
   - [x] **8.1a** 📝 Kerangka `rakitra-run`: berkas spec (`UnitSpec`) dibaca aman, rencana penguncian murni, `--check`. Peluncuran ditolak sampai 8.1d.
   - [x] **8.1b** 🔒 Cgroup v2 (batas ditulis ke direktori uji), akun `rk-<app>` dari `/etc/passwd`, env file, `no_new_privs`, buang bounding set dan capability, lalu diperiksa ulang.
-  - [ ] **8.1c** 🔒 Mount namespace dan Landlock.
+  - [x] **8.1c** 🔒 Mount namespace (root read-only, `/tmp` dan `/dev` privat) dan Landlock (aturan file + bind TCP, ABI 4, fail-closed).
   - [ ] **8.1d** 🔒 Seccomp, target fuzz, anggaran RAM.
 - [ ] **8.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
 - [ ] **8.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC; fitur yang tidak setara ditampilkan jelas di UI.
