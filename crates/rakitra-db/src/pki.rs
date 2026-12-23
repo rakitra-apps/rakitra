@@ -6,7 +6,7 @@
 
 use rakitra_core::ServerId;
 use rakitra_crypto::{Keyring, sealed_key_id};
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 use zeroize::Zeroizing;
 
 use crate::database::now_unix_ms;
@@ -178,9 +178,10 @@ impl Database {
         .await
     }
 
-    /// Spends the token with `hash` and records the certificate `serial`
-    /// that was made for its worker, in one transaction (audit
-    /// `server.join`). `actor` is the worker joining.
+    /// Spends the token with `hash`, records the certificate `serial` that
+    /// was made for its worker and the public key `box_public_key` its
+    /// secrets are sealed to, in one transaction (audit `server.join`).
+    /// `actor` is the worker joining.
     ///
     /// # Errors
     ///
@@ -192,6 +193,7 @@ impl Database {
         hash: [u8; 32],
         serial: &str,
         not_after_unix_ms: i64,
+        box_public_key: [u8; 32],
     ) -> Result<Server, DbError> {
         let (actor, serial, now) = (actor.clone(), serial.to_owned(), now_unix_ms());
         self.write(move |conn| {
@@ -207,6 +209,10 @@ impl Database {
                 tx.execute(
                     sql::INSERT_WORKER_CERTIFICATE,
                     params![serial, server.id.to_string(), now, not_after_unix_ms],
+                )?;
+                tx.execute(
+                    sql::INSERT_WORKER_KEY,
+                    params![server.id.to_string(), box_public_key.as_slice(), now],
                 )?;
                 let name = server.name.to_string();
                 Ok((server, name))
@@ -250,5 +256,29 @@ impl Database {
         let now = now_unix_ms();
         self.read(move |conn| rows(conn, sql::WORKERS, [now], worker))
             .await
+    }
+
+    /// The public key that `server`'s secrets are sealed to: `None` for a
+    /// server that has not joined, or joined before the key existed.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Corrupt`] for a key that is not 32 bytes, and the errors
+    /// of reading.
+    pub async fn worker_box_key(&self, server: ServerId) -> Result<Option<[u8; 32]>, DbError> {
+        let key = server.to_string();
+        let stored: Option<Vec<u8>> = self
+            .read(move |conn| {
+                Ok(conn
+                    .query_row(sql::WORKER_KEY, [&key], |row| row.get(0))
+                    .optional()?)
+            })
+            .await?;
+        stored
+            .map(|bytes| {
+                <[u8; 32]>::try_from(bytes.as_slice())
+                    .map_err(|_| DbError::Corrupt { what: "worker key" })
+            })
+            .transpose()
     }
 }

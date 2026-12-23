@@ -205,7 +205,7 @@ async fn redeeming_a_token_spends_it_and_records_the_certificate() {
         .unwrap();
 
     let server =
-        f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+        f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
             .await
             .unwrap();
 
@@ -227,12 +227,12 @@ async fn a_token_works_once() {
     f.db.set_join_token(&owner(), id, [1; 32], now() + HOUR)
         .await
         .unwrap();
-    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
         .await
         .unwrap();
 
     let again =
-        f.db.redeem_join_token(&owner(), [1; 32], OTHER_SERIAL, now() + 24 * HOUR)
+        f.db.redeem_join_token(&owner(), [1; 32], OTHER_SERIAL, now() + 24 * HOUR, [7; 32])
             .await;
 
     assert!(matches!(again, Err(DbError::NotFound { .. })));
@@ -254,7 +254,7 @@ async fn an_expired_token_cannot_be_redeemed() {
     std::thread::sleep(std::time::Duration::from_millis(5));
 
     let late =
-        f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+        f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
             .await;
 
     assert!(matches!(late, Err(DbError::NotFound { .. })));
@@ -267,7 +267,7 @@ async fn a_joined_worker_takes_no_new_token() {
     f.db.set_join_token(&owner(), id, [1; 32], now() + HOUR)
         .await
         .unwrap();
-    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
         .await
         .unwrap();
 
@@ -285,7 +285,7 @@ async fn an_expired_certificate_names_no_worker() {
     f.db.set_join_token(&owner(), id, [1; 32], now() + HOUR)
         .await
         .unwrap();
-    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
         .await
         .unwrap();
 
@@ -317,7 +317,7 @@ async fn removing_a_worker_revokes_its_certificate_and_token() {
     f.db.set_join_token(&owner(), joined, [1; 32], now() + HOUR)
         .await
         .unwrap();
-    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
         .await
         .unwrap();
     f.db.set_join_token(&owner(), pending, [2; 32], now() + HOUR)
@@ -350,7 +350,7 @@ async fn workers_list_how_far_their_joining_got() {
     f.db.set_join_token(&owner(), joined, [1; 32], now() + HOUR)
         .await
         .unwrap();
-    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
         .await
         .unwrap();
     f.db.set_join_token(&owner(), pending, [2; 32], now() + HOUR)
@@ -379,7 +379,7 @@ async fn pki_changes_are_audited() {
     f.db.set_join_token(&owner(), id, [1; 32], now() + HOUR)
         .await
         .unwrap();
-    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR)
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
         .await
         .unwrap();
 
@@ -389,4 +389,49 @@ async fn pki_changes_are_audited() {
     assert!(actions.contains(&"ca.create"));
     assert!(actions.contains(&"server.token"));
     assert!(actions.contains(&"server.join"));
+}
+
+#[tokio::test]
+async fn redeeming_a_token_stores_the_workers_box_key() {
+    let f = fixture().await;
+    let id = worker(&f.db, "edge-1").await;
+    f.db.set_join_token(&owner(), id, [1; 32], now() + HOUR)
+        .await
+        .unwrap();
+    assert_eq!(f.db.worker_box_key(id).await.unwrap(), None);
+
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [9; 32])
+        .await
+        .unwrap();
+
+    assert_eq!(f.db.worker_box_key(id).await.unwrap(), Some([9; 32]));
+}
+
+#[tokio::test]
+async fn a_refused_redemption_stores_no_box_key() {
+    let f = fixture().await;
+    let id = worker(&f.db, "edge-1").await;
+
+    let refused =
+        f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [9; 32])
+            .await;
+
+    assert!(refused.is_err());
+    assert_eq!(f.db.worker_box_key(id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn removing_a_worker_removes_its_box_key() {
+    let f = fixture().await;
+    let id = worker(&f.db, "edge-1").await;
+    f.db.set_join_token(&owner(), id, [1; 32], now() + HOUR)
+        .await
+        .unwrap();
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [9; 32])
+        .await
+        .unwrap();
+
+    f.db.remove_server(&owner(), id).await.unwrap();
+
+    assert_eq!(f.db.worker_box_key(id).await.unwrap(), None);
 }

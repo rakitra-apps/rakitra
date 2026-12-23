@@ -819,6 +819,8 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_SERVER_JOIN_TOKENS,
     INSERT_WORKER_CERTIFICATE,
     DELETE_SERVER_CERTIFICATES,
+    INSERT_WORKER_KEY,
+    DELETE_SERVER_KEY,
     SERVER_HAS_CERTIFICATE,
     INSERT_PROJECT,
     PROJECT,
@@ -961,6 +963,8 @@ pub(crate) const READS: &[&str] = &[
     SERVERS,
     CA,
     JOIN_TOKEN_SERVER,
+    WORKER_KEY,
+    SERVER_ENV_VALUES,
     CERTIFICATE_SERVER,
     WORKERS,
     PROJECT,
@@ -1047,6 +1051,17 @@ pub(crate) const INSERT_WORKER_CERTIFICATE: &str = "INSERT INTO worker_certifica
 
 pub(crate) const DELETE_SERVER_CERTIFICATES: &str =
     "DELETE FROM worker_certificates WHERE server_id = ?1";
+
+pub(crate) const INSERT_WORKER_KEY: &str = "INSERT INTO worker_keys \
+     (server_id, public_key, created_at) VALUES (?1, ?2, ?3)";
+
+pub(crate) const DELETE_SERVER_KEY: &str = "DELETE FROM worker_keys WHERE server_id = ?1";
+
+pub(crate) const WORKER_KEY: &str = "SELECT public_key FROM worker_keys WHERE server_id = ?1";
+
+pub(crate) const SERVER_ENV_VALUES: &str = "SELECT e.app_id, e.name, e.key_id, e.value \
+     FROM env_vars e JOIN apps a ON a.id = e.app_id \
+     WHERE a.server_id = ?1 ORDER BY e.app_id, e.name";
 
 pub(crate) const SERVER_HAS_CERTIFICATE: &str = "SELECT EXISTS (SELECT 1 \
      FROM worker_certificates WHERE server_id = ?1 AND revoked_at IS NULL AND not_after > ?2)";
