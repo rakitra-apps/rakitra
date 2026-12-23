@@ -2,7 +2,7 @@
 
 - **Status**: Diterima
 - **Tanggal**: 2026-12-23
-- **Pengusul**: Claude Code
+- **Pengusul**: pengelola proyek
 - **Disetujui oleh**: owner, 2026-12-23 (rencana M7, "kerjakan 7.5 sampai selesai", pilihan "Build di worker")
 - **Memperbarui**: [ADR 0027](0027-agent-channel.md), [ADR 0028](0028-agent-role.md)
 

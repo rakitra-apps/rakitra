@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
-use rakitra_build::{Arch, CURL, CopyLimits, Curl, ProjectKind, Toolchain, Toolchains};
+use rakitra_build::{CopyLimits, Toolchain, Toolchains};
 use rakitra_core::{
     AppId, AppName, AppPort, DeploymentId, HealthPath, LogCursor, LogLines, ReleaseId, ReleasePath,
 };
@@ -34,8 +34,9 @@ use tokio::sync::{Notify, Semaphore};
 use tracing::{info, warn};
 
 pub(crate) mod env_file;
-mod health;
+pub(crate) mod health;
 pub(crate) mod layout;
+pub(crate) mod plan;
 pub(crate) mod upload;
 
 pub(crate) use layout::Layout;
@@ -73,9 +74,6 @@ enum Tried<T> {
     /// Every try failed.
     GaveUp,
 }
-
-/// How long one toolchain download may take.
-const TOOLCHAIN_DOWNLOAD: Duration = Duration::from_mins(10);
 
 /// How often a build or fetch the helper is busy for asks again. The helper
 /// is busy for a build or fetch `rakitrad` left when it stopped, or for
@@ -386,9 +384,7 @@ impl Deployer {
         driver: Driver,
         layout: Layout,
     ) -> anyhow::Result<Self> {
-        let curl = Curl::new(CURL, TOOLCHAIN_DOWNLOAD);
-        let toolchains =
-            Arch::current().map(|arch| Toolchains::new(layout.toolchains.clone(), arch, curl));
+        let toolchains = plan::pinned_toolchains(&layout);
         Ok(Self {
             database,
             keyring,
@@ -652,56 +648,40 @@ impl Deployer {
     /// helper build it, and copies the build into a new release: its id
     /// and how to start it.
     async fn build_source(&self, app: &App, deployment: DeploymentId) -> Result<Built, Failure> {
-        let name = app.name.clone();
-        let plan = on_disk(&self.layout, move |layout| {
-            if !layout.has_source(&name, deployment)? {
-                anyhow::bail!("the deployment has no source directory");
+        let planned = plan::plan_source(
+            &self.layout,
+            self.toolchains.as_ref(),
+            &app.name,
+            deployment,
+        )
+        .await?;
+        self.build_planned(app, deployment, planned).await
+    }
+
+    /// Carries out a plan: publishes the site, copies the binary, or has
+    /// the helper build the program and copies the build into a release.
+    async fn build_planned(
+        &self,
+        app: &App,
+        deployment: DeploymentId,
+        planned: plan::Planned,
+    ) -> Result<Built, Failure> {
+        let (spec, start, health) = match planned {
+            plan::Planned::Site { dir } => {
+                return self.publish_site(app, deployment, dir).await;
             }
-            Ok(rakitra_build::detect(&layout.source(&name, deployment)))
-        })
-        .await
-        .map_err(|e| build_failed("reading the source", &format!("{e:#}")))?
-        .map_err(|e| {
-            build_failed(
-                "detecting the project",
-                &format!("{:#}", anyhow::Error::new(e)),
-            )
-        })?;
-        let Some(start) = plan.start else {
-            return self.publish_site(app, deployment, plan.dir).await;
+            plan::Planned::Binary { start, health } => {
+                return self
+                    .copy_binary(&app.name, deployment, start)
+                    .await
+                    .map(|(release, start)| Built::Program(release, start, health));
+            }
+            plan::Planned::Program {
+                build,
+                start,
+                health,
+            } => (build, start, health),
         };
-        let start = start_command(start).map_err(|e| build_failed("planning the start", &e))?;
-        if plan.kind == ProjectKind::Binary {
-            return self
-                .copy_binary(&app.name, deployment, start)
-                .await
-                .map(|(release, start)| Built::Program(release, start, plan.health));
-        }
-        let Some(toolchain) = plan.toolchain else {
-            return Err(build_failed(
-                "detecting the project",
-                &"it needs no toolchain",
-            ));
-        };
-        let toolchains = self.toolchains.as_ref().ok_or_else(|| {
-            build_failed(
-                "installing the toolchain",
-                &"none is pinned for this server's architecture",
-            )
-        })?;
-        info!(
-            app = %app.name,
-            toolchain = %toolchain.dir_name(),
-            "making sure the toolchain is installed"
-        );
-        toolchains.ensure(toolchain).await.map_err(|e| {
-            build_failed(
-                "installing the toolchain",
-                &format!("{:#}", anyhow::Error::new(e)),
-            )
-        })?;
-        let spec = build_spec(&app.name, deployment, toolchain, &plan.steps)
-            .map_err(|e| build_failed("planning the build", &e))?;
         self.driver
             .prepare_app(&app.name)
             .await
@@ -723,7 +703,7 @@ impl Deployer {
         })
         .await
         .map_err(|e| build_failed("copying the build", &format!("{e:#}")))?;
-        Ok(Built::Program(release, start, plan.health))
+        Ok(Built::Program(release, start, health))
     }
 
     /// Has the helper copy a static site's public folder to where the proxy
