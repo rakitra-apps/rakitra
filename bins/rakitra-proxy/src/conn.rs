@@ -847,6 +847,13 @@ async fn accept(
                     // would make every plain one as large as a TLS one.
                     match certificates.clone() {
                         Some(certificates) => connections.spawn(async move {
+                            // Workers share the port; rakitrad checks them.
+                            if crate::agent::is_worker(&stream).await {
+                                crate::agent::bridge(stream, forwarder.agent_socket(), stopping)
+                                    .await;
+                                drop((place, permit));
+                                return;
+                            }
                             tls_connection(
                                 stream, peer, certificates, forwarder, limits, stopping,
                             )
