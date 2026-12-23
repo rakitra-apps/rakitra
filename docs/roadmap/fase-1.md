@@ -30,7 +30,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ✅ 5/5 |
 | M9 | DNS-01 | 4 | ✅ |
-| M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
+| M10 | Uji akhir, keamanan, ketahanan, benchmark, dokumentasi, rilis `v0.2.0` | 34 | 🔄 1/34 |
 
 ## M0 · Persiapan fase 1
 
@@ -261,11 +261,58 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M10 · Uji akhir, dokumentasi, rilis `v0.2.0`
 
-- [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`, yang saat M0 baru x86_64.
+**Keputusan owner (2026-12-24)**: M10 dimulai dengan pengujian menyeluruh sebelum dokumentasi dan rilis. Fokusnya review kode dan keamanan tanpa toleransi (temuan keamanan, termasuk 🟢, diperbaiki), uji ketahanan server, dan benchmark pembanding dengan pesaing. Semua dijalankan di komputer owner (14 core, 30 GB RAM, KVM, Docker) dengan simulasi sedekat mungkin dengan kondisi nyata: VM KVM 1 vCPU / 512 MB, jaringan virtual, dan multi-server. Hasil disimpan di repo sebagai pembanding: `docs/benchmark/` dan `docs/security/`.
+
+Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai sebelum E dan F, supaya angka pembanding diambil dari kode final.
+
+### A · Persiapan
+- [x] **10.0a** Merge M9 ke `develop` (sudah lewat #179).
+- [ ] **10.0b** Lab: VM KVM per distro, jaringan virtual terisolasi, alat beban di luar VM target, core disematkan dengan `taskset`. Skrip dan versi alat dicatat supaya bisa direproduksi.
+- [ ] **10.0c** Pengaman OOM untuk gate: `systemd-inhibit` dan `MemoryMax`, keluaran ke scratchpad.
+
+### B · Gate kode (10.4)
+- [ ] **10.4a** `cargo test` seluruh workspace, lalu `just check` (fmt, clippy, coverage ≥ 95 %, `cargo deny`, lint web).
+- [ ] **10.4b** `just long`, `just mutants-all` (tanpa mutant selamat), `just fuzz-all`, `just h2spec`.
+- [ ] **10.4c** Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
+- [ ] **10.4d** `/code-review high` atas seluruh diff; putaran kedua `medium` atas diff perbaikan saja.
+- [ ] **10.4e** `/security-review` untuk kode sensitif: auth, kripto, IPC, `rakitra-helper`, `rakitra-proxy`, ACME/DNS-01, mTLS multi-server.
+- [ ] **10.4f** Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
+
+### C · Keamanan aktif (10.6)
+- [ ] **10.6a** Audit dependensi dan supply chain: `cargo deny`, `cargo audit`, audit pnpm.
+- [ ] **10.6b** Verifikasi isolasi di VM: batas privilege, capability, seccomp/Landlock, setgid per app, permission file kunci.
+- [ ] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser.
+- [ ] **10.6d** Pentest panel dan API: brute force login, bypass TOTP, session fixation, CSRF, IDOR, injeksi, path traversal.
+- [ ] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan.
+- [ ] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup.
+- [ ] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur.
+- [ ] **10.6h** Laporan keamanan di `docs/security/`: temuan, perbaikan, risiko tersisa.
+
+### D · Uji sistem dan penerimaan (10.1, 10.2)
+- [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`. Di komputer ini aarch64 hanya lewat emulasi QEMU TCG dan dicatat sebagai emulasi, bukan perangkat keras asli.
+- [ ] **10.1b** `just system-all` di lab lokal.
+- [ ] **10.1c** Skenario multi-server: 1 main + 2 worker di VM terpisah, dengan gangguan jaringan (latensi, packet loss, putus).
 - [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
+- [ ] **10.2b** Utang: skenario BIND/Knot sungguhan untuk RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` ke OpenRC (8.5).
+
+### E · Ketahanan dan sumber daya (10.7)
+Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per proses, swap, fd, latensi p50/p95/p99, error rate, waktu pulih.
+- [ ] **10.7a** Idle (berjam-jam): baseline RAM/CPU, kebocoran, wakeup per detik.
+- [ ] **10.7b** Request minimal: sekitar 100 rps, 10 koneksi.
+- [ ] **10.7c** Request menengah: ribuan rps, ratusan koneksi, campuran static dan proxy ke app.
+- [ ] **10.7d** Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Yang dicari: degradasi anggun, tanpa OOM-kill dan crash.
+- [ ] **10.7e** Soak 12 jam pada beban menengah: kebocoran dan fragmentasi.
+- [ ] **10.7f** Chaos: `kill -9` tiap komponen, disk penuh, RAM habis, restart saat deploy, reboot.
+- [ ] **10.7g** Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal.
+
+### F · Benchmark pembanding (10.8)
+- [ ] **10.8a** Pasang pesaing (Dokploy dan Coolify; daftar final ditentukan owner) di VM berspesifikasi sama, ulangi 10.7a–d persis sama.
+- [ ] **10.8b** Metodologi yang bisa direproduksi: skrip, versi, kernel, perintah. Batasan lab (satu mesin berbagi CPU antara VM dan alat beban) dicatat apa adanya.
+- [ ] **10.8c** Hasil mentah dan ringkasan di `docs/benchmark/`, dengan tabel perbandingan.
+
+### G · Dokumentasi dan rilis
 - [ ] **10.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
-- [ ] **10.4** Gate akhir fase (semua test, mutation, dan review ditunda dari setiap tugas sejak 2026-12-23): `cargo test` seluruh workspace, review mandiri atas seluruh diff Fase 1, review independen semua kode sensitif (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dua pemeriksaan manual proxy yang belum pernah dijalankan, yaitu `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi): dijalankan sekali, hasilnya dicatat) dan Autobahn untuk WebSocket, serta audit keamanan menyeluruh. Temuan 🔴 dan 🟡 diperbaiki dalam satu putaran.
-- [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
+- [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis) (butuh persetujuan owner untuk `release/*` dan tag).
 
 ## Keputusan owner
 
