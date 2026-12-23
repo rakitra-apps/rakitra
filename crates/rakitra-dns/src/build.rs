@@ -3,10 +3,11 @@
 
 use std::sync::Arc;
 
+use crate::Http;
 use crate::provider::DnsProvider;
 
 /// The kinds of provider that can be built, in the order they are shown.
-pub const KINDS: &[&str] = &[];
+pub const KINDS: &[&str] = &["rfc2136", "acme-dns"];
 
 /// Why a provider could not be built.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -29,10 +30,33 @@ pub enum BuildError {
 /// [`BuildError::Invalid`] for a setup the kind does not accept.
 pub fn build(
     kind: &str,
-    _config: &str,
-    _credentials: &str,
+    config: &str,
+    credentials: &str,
 ) -> Result<Arc<dyn DnsProvider>, BuildError> {
-    Err(BuildError::UnknownKind(kind.to_owned()))
+    build_with(kind, config, credentials, || {
+        crate::Https::new()
+            .map(|https| Arc::new(https) as Arc<dyn Http>)
+            .map_err(|_| BuildError::Invalid("no HTTPS client could be set up".to_owned()))
+    })
+}
+
+/// [`build`] with the HTTP client chosen. `http` is only called for a kind
+/// that talks HTTP.
+///
+/// # Errors
+///
+/// As [`build`].
+pub fn build_with(
+    kind: &str,
+    config: &str,
+    credentials: &str,
+    http: impl FnOnce() -> Result<Arc<dyn Http>, BuildError>,
+) -> Result<Arc<dyn DnsProvider>, BuildError> {
+    match kind {
+        "rfc2136" => Ok(Arc::new(crate::Rfc2136::new(config, credentials)?)),
+        "acme-dns" => Ok(Arc::new(crate::AcmeDns::new(config, credentials, http()?)?)),
+        other => Err(BuildError::UnknownKind(other.to_owned())),
+    }
 }
 
 #[cfg(test)]
@@ -48,9 +72,21 @@ mod tests {
     }
 
     #[test]
+    fn rfc2136_builds_from_its_setup_and_refuses_a_bad_one() {
+        let config = r#"{"server":"203.0.113.5","key_name":"k","zones":["example.com"]}"#;
+        let secret = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+
+        assert!(build("rfc2136", config, secret).is_ok());
+        assert!(matches!(
+            build("rfc2136", config, "short"),
+            Err(BuildError::Invalid(_))
+        ));
+    }
+
+    #[test]
     fn every_listed_kind_builds_or_says_what_is_wrong() {
         for kind in KINDS {
-            let outcome = build(kind, "{}", "");
+            let outcome = build_with(kind, "{}", "", || Ok(Arc::new(crate::FakeHttp::new())));
             assert!(
                 !matches!(outcome, Err(BuildError::UnknownKind(_))),
                 "{kind} is listed but unknown"

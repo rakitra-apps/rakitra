@@ -10,12 +10,17 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod acme_dns;
+mod b64;
 mod build;
+mod http;
 mod name;
 mod propagation;
 mod provider;
 mod registry;
+mod rfc2136;
 mod transport;
+mod tsig;
 mod txt;
 mod wire;
 
@@ -23,12 +28,20 @@ mod wire;
 mod fake;
 #[cfg(any(test, feature = "testing"))]
 mod fake_dns;
+#[cfg(any(test, feature = "testing"))]
+mod fake_http;
 
-pub use build::{BuildError, KINDS, build};
+pub use acme_dns::AcmeDns;
+pub use build::{BuildError, KINDS, build, build_with};
+pub use http::{
+    BODY_MAX, CALL_WAIT, Http, HttpError, Https, Method, Request as HttpRequest,
+    Response as HttpResponse,
+};
 pub use name::{NameError, RecordName, ZoneName};
 pub use propagation::{Propagation, PropagationError, Resolve, System, Timing, parse_resolv_conf};
 pub use provider::{BoxFuture, DnsError, DnsProvider, HandleError, RecordHandle};
 pub use registry::Registry;
+pub use rfc2136::Rfc2136;
 pub use transport::{Client, Network, QueryError, Transport};
 pub use txt::{TxtError, TxtValue};
 pub use wire::{
@@ -39,3 +52,5 @@ pub use wire::{
 pub use fake::FakeProvider;
 #[cfg(any(test, feature = "testing"))]
 pub use fake_dns::{Behavior, FakeDns, RESOLVER};
+#[cfg(any(test, feature = "testing"))]
+pub use fake_http::FakeHttp;

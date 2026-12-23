@@ -1299,10 +1299,21 @@ dependencies = [
 name = "rakitra-dns"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "getrandom 0.4.3",
+ "hmac",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror",
  "tokio",
+ "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]

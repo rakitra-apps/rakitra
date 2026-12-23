@@ -1,0 +1,67 @@
+//! An HTTP client for tests: answers from a script and records what it was asked.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use crate::{BoxFuture, Http, HttpError, HttpRequest, HttpResponse};
+
+/// Answers each call with the next scripted outcome and keeps the requests.
+#[derive(Default)]
+pub struct FakeHttp {
+    script: Mutex<VecDeque<Result<HttpResponse, HttpError>>>,
+    seen: Mutex<Vec<HttpRequest>>,
+}
+
+impl FakeHttp {
+    /// A client with nothing scripted: every call fails to connect.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Queues an answer with `status` and a JSON `body`.
+    #[must_use]
+    pub fn reply(self, status: u16, body: &str) -> Self {
+        self.push(Ok(HttpResponse {
+            status,
+            body: body.as_bytes().to_vec(),
+        }))
+    }
+
+    /// Queues a call that fails with `error`.
+    #[must_use]
+    pub fn fail(self, error: HttpError) -> Self {
+        self.push(Err(error))
+    }
+
+    fn push(self, outcome: Result<HttpResponse, HttpError>) -> Self {
+        if let Ok(mut script) = self.script.lock() {
+            script.push_back(outcome);
+        }
+        self
+    }
+
+    /// The requests made so far, oldest first.
+    #[must_use]
+    pub fn requests(&self) -> Vec<HttpRequest> {
+        self.seen
+            .lock()
+            .map(|seen| seen.clone())
+            .unwrap_or_default()
+    }
+}
+
+impl Http for FakeHttp {
+    fn call(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, HttpError>> {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push(request);
+        }
+        let next = self
+            .script
+            .lock()
+            .ok()
+            .and_then(|mut script| script.pop_front())
+            .unwrap_or(Err(HttpError::Connect));
+        Box::pin(async move { next })
+    }
+}
