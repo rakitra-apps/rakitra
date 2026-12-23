@@ -470,7 +470,7 @@ pub fn smoke(
     } else {
         let _ = writeln!(
             out,
-            "{name}: deploy skipped: the native runtime is not available for OpenRC yet (M9)"
+            "{name}: deploy skipped: the native runtime is not available for OpenRC yet (M8)"
         );
     }
     vm.shutdown()?;
@@ -1082,7 +1082,7 @@ mod tests {
         let out = String::from_utf8(out).unwrap();
         assert!(
             out.ends_with(
-                "alpine-3.25: smoke passed\nalpine-3.25: deploy skipped: the native runtime is not available for OpenRC yet (M9)\n"
+                "alpine-3.25: smoke passed\nalpine-3.25: deploy skipped: the native runtime is not available for OpenRC yet (M8)\n"
             ),
             "{out}"
         );

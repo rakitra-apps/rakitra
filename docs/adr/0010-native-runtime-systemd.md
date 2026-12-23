@@ -104,7 +104,7 @@ Program harus berupa path absolut yang sudah dinormalisasi, berada di bawah dire
 
 ### Pembagian kode
 
-- **`rakitra-helper`**: `ServiceManager` (systemd sekarang, OpenRC di M9), render unit, operasi user, dan penyalinan env file, sesuai 09-platform-support.
+- **`rakitra-helper`**: `ServiceManager` (systemd sekarang, OpenRC di M8), render unit, operasi user, dan penyalinan env file, sesuai 09-platform-support.
 - **`rakitra-runtime`** (3.2): trait `RuntimeDriver` di sisi `rakitrad` ([02-runtime](../02-runtime.md)) dan implementasi native-nya. Implementasi itu memanggil helper untuk operasi yang butuh root dan `systemctl show` untuk status.
 - **3.2 tidak butuh dependensi baru** (`zbus` tidak dipakai), sehingga tanda 📦 di langkah itu hilang. `zbus` dihapus dari daftar crate utama di 01-architecture.
 

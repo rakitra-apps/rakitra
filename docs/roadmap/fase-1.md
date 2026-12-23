@@ -2,6 +2,8 @@
 
 Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-native-end-to-end-multi-server). Dokumen ini diperbarui setiap kali sebuah langkah selesai di-merge ke `develop`, jadi statusnya selalu bisa dibaca di sini.
 
+**Perubahan urutan (2026-12-23)**: Web UI dasar (dulu M7) pindah ke [Fase 2](../10-roadmap.md#fase-2-container-database-auth-lengkap-web-ui-dasar), jadi Fase 1 fokus pada CLI dan API. Milestone sesudahnya dinomori ulang (Multi-server M8→M7, Alpine M9→M8, DNS-01 M10→M9); Installer tetap M6 dan Uji akhir M11→M10. Semua rujukan di `docs/` ikut diperbarui.
+
 **Target akhir** (kriteria roadmap): app Node dan static site bisa di-deploy ke main dan worker di Debian, Ubuntu, dan Alpine, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
 
 ## Cara membaca
@@ -25,11 +27,10 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
-| M7 | Web UI dasar | 4 | ⬜ |
-| M8 | Multi-server | 5 | ⬜ |
-| M9 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
-| M10 | DNS-01 | 4 | ⬜ |
-| M11 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
+| M7 | Multi-server | 5 | ⬜ |
+| M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
+| M9 | DNS-01 | 4 | ⬜ |
+| M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
 
 ## M0 · Persiapan fase 1
 
@@ -125,7 +126,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **4.2b**: `rakitra bridge` dan remote `ssh://`.
     - **4.2b-1**: `rakitra bridge` (thread `std`, tanpa runtime async) dan pengukuran ukuran binary `rakitra` serta RSS bridge di `just budget`. (#88)
     - **4.2b-2**: remote `ssh://`, daftar remote di file config, `remote list|use|remove`, `login <alamat> [--as <nama>]`, fuzz target `cli_remote`. (#89)
-- [x] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya: `panel` di 5.7, `server` di 8.1, `dns` di 10.4.
+- [x] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya: `panel` di 5.7, `server` di 7.1, `dns` di 9.4.
   - **4.3a**: formatter tabel, `project`, `environment`, `app`, `env`, `git`.
     - **4.3a-1**: formatter tabel, `project`, `environment`, `app` (list, show, create, delete), konfirmasi hapus, dan reauth (mode sudo) di CLI. (#90)
     - **4.3a-2**: `env`, `git`, dan `app create --git/--branch`. (#91)
@@ -203,43 +204,36 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **6.3** 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443, dan port app 20000–29999 hanya dari loopback di semua profil, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert).
 - [ ] **6.4** `rakitra setup`: wizard profil strict/standard/custom, admin pertama + TOTP, domain panel, mode panel. Bisa diulang tanpa merusak (idempoten) dan bisa non-interaktif.
 
-## M7 · Web UI dasar
+## M7 · Multi-server
 
-- [ ] **7.1** 📦 Scaffold SvelteKit `adapter-static` di `web/` sesuai [07-web-ui-design](../07-web-ui-design.md), client TypeScript digenerate dari OpenAPI, gate lint web + axe ditambahkan ke `just check`.
-- [ ] **7.2** 📦 Asset di-embed ke `rakitrad`, dengan CSP ketat dan tanpa asset dari pihak ketiga. Anggaran RAM/ukuran `rakitrad` diperiksa ulang.
-- [ ] **7.3** Halaman: login + TOTP, overview server, apps, deployments (log build live), domains & SSL, env & secrets.
-- [ ] **7.4** Halaman: servers, audit log, settings (akses panel), sesi aktif, tautan "Source" (AGPL pasal 13).
+- [ ] **7.1** 🔒 📝 📦 CA internal Rakitra, token join sekali pakai berumur pendek, `rakitra server add/remove`, keypair dibuat di worker (CSR), pencabutan sertifikat yang langsung berlaku.
+- [ ] **7.2** 🔒 📝 Koneksi agent: dari worker ke main lewat mTLS 443, kanal persisten berversi, terpisah dari route panel (tetap jalan walau panel private), reconnect dengan backoff.
+- [ ] **7.3** `rakitrad --role agent`: tanpa SQLite dan Web UI, desired state disimpan sebagai file berversi, app & proxy tetap jalan saat main mati. Gate anggaran RAM untuk role agent.
+- [ ] **7.4** 🔒 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
+- [ ] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
 
-## M8 · Multi-server
+## M8 · Alpine/OpenRC + `rakitra-run`
 
-- [ ] **8.1** 🔒 📝 📦 CA internal Rakitra, token join sekali pakai berumur pendek, `rakitra server add/remove`, keypair dibuat di worker (CSR), pencabutan sertifikat yang langsung berlaku.
-- [ ] **8.2** 🔒 📝 Koneksi agent: dari worker ke main lewat mTLS 443, kanal persisten berversi, terpisah dari route panel (tetap jalan walau panel private), reconnect dengan backoff.
-- [ ] **8.3** `rakitrad --role agent`: tanpa SQLite dan Web UI, desired state disimpan sebagai file berversi, app & proxy tetap jalan saat main mati. Gate anggaran RAM untuk role agent.
-- [ ] **8.4** 🔒 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
-- [ ] **8.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
+- [ ] **8.1** 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
+- [ ] **8.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
+- [ ] **8.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC; fitur yang tidak setara ditampilkan jelas di UI.
+- [ ] **8.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
+- [ ] **8.5** Uji sistem penuh di Alpine: main dan worker.
 
-## M9 · Alpine/OpenRC + `rakitra-run`
+## M9 · DNS-01
 
-- [ ] **9.1** 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
-- [ ] **9.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
-- [ ] **9.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC; fitur yang tidak setara ditampilkan jelas di UI.
-- [ ] **9.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
-- [ ] **9.5** Uji sistem penuh di Alpine: main dan worker.
+- [ ] **9.1** 📦 Crate `rakitra-dns`: trait `DnsProvider`, alur ACME DNS-01 (termasuk wildcard), cek propagasi, kredensial terenkripsi.
+- [ ] **9.2** 🔒 Fallback universal: RFC 2136 (TSIG) dan acme-dns, dites dengan server DNS lokal di VM.
+- [ ] **9.3** Provider: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Test kontrak dengan rekaman HTTP + akun sandbox bila tersedia.
+- [ ] **9.4** `rakitra dns add/list/remove`, validasi scope token bila provider mendukung.
 
-## M10 · DNS-01
+## M10 · Uji akhir, dokumentasi, rilis `v0.2.0`
 
-- [ ] **10.1** 📦 Crate `rakitra-dns`: trait `DnsProvider`, alur ACME DNS-01 (termasuk wildcard), cek propagasi, kredensial terenkripsi.
-- [ ] **10.2** 🔒 Fallback universal: RFC 2136 (TSIG) dan acme-dns, dites dengan server DNS lokal di VM.
-- [ ] **10.3** Provider: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Test kontrak dengan rekaman HTTP + akun sandbox bila tersedia.
-- [ ] **10.4** `rakitra dns add/list/remove` + halaman Web UI, validasi scope token bila provider mendukung.
-
-## M11 · Uji akhir, dokumentasi, rilis `v0.2.0`
-
-- [ ] **11.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`, yang saat M0 baru x86_64.
-- [ ] **11.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
-- [ ] **11.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
-- [ ] **11.4** `just long`, `just mutants-all`, `just system-all`, dan audit keamanan menyeluruh (review independen atas seluruh kode sensitif fase 1).
-- [ ] **11.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
+- [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`, yang saat M0 baru x86_64.
+- [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
+- [ ] **10.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
+- [ ] **10.4** Gate akhir fase (ditunda dari setiap tugas sejak 2026-12-23): review mandiri atas seluruh diff Fase 1, review independen semua kode sensitif (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dan audit keamanan menyeluruh. Temuan 🔴 dan 🟡 diperbaiki dalam satu putaran.
+- [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
 
 ## Keputusan owner
 
@@ -253,4 +247,4 @@ Semua rekomendasi di bawah disetujui owner pada 2026-12-10. Keputusan yang mengu
 | K4 | Akun sandbox provider DNS untuk test kontrak | Test utama pakai rekaman HTTP + RFC 2136/acme-dns lokal. Akun sandbox (token disimpan sebagai secret GitHub, tidak di repo) hanya untuk provider yang owner punya |
 | K5 | Dependensi baru fase 1 | Diajukan per langkah 📦 lewat ADR/PR, bukan sekaligus. Perkiraan: `rustls`, `tokio-rustls`, `instant-acme`, `rcgen`, `argon2`, `totp-rs`, `chacha20poly1305`, `secrecy`, `zeroize`, `rust-embed`, `landlock`, `seccompiler`, dan `zbus` atau tidak sama sekali |
 | K6 | Git di server | Binary `git` milik OS dijalankan tanpa shell, dengan argumen tetap dan timeout. Bukan `gix`, yang menambah banyak dependensi dan ukuran binary |
-| K7 | Rilis antara | `v0.2.0-alpha.N` setelah M6 (single-server Debian/Ubuntu sudah bisa dipakai), supaya bisa dicoba di VPS lebih awal |
+| K7 | Rilis antara | `v0.2.0-alpha.N` setelah M6 (installer: single-server Debian/Ubuntu sudah bisa dipasang dan dipakai), supaya bisa dicoba di VPS lebih awal |

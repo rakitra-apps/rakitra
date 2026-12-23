@@ -56,13 +56,13 @@ git switch -c feature/12-ipc-protocol
 # commit kecil-kecil dengan format di atas
 
 git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
-# jalankan semua gate lokal (lihat docs/dev/code-review.md)
+# gate penuh ditunda sampai akhir fase (lihat docs/dev/code-review.md)
 # buka PR ke develop
 ```
 
 - Branch feature diperbarui dengan **rebase**, bukan merge dari `develop`.
 - Force-push hanya ke branch milik sendiri, selalu dengan `--force-with-lease`.
-- CI GitHub tidak berjalan untuk PR ke `develop` ([alasannya](#ci-hanya-untuk-main)). Sebelum merge, `just check` harus hijau di lokal pada commit terakhir branch. Selama bekerja cukup `just quick`; gate penuh dijalankan sekali, setelah review ([urutan kerja](code-review.md#urutan-kerja)). PR yang menyentuh yang di-parse sebuah target fuzz, `fuzz/`, atau `Cargo.lock` juga menjalankan `just fuzz-all` (5 menit per target, semua sekaligus). Hasilnya dicantumkan di laporan dan deskripsi PR.
+- CI GitHub tidak berjalan untuk PR ke `develop` ([alasannya](#ci-hanya-untuk-main)). Sejak 2026-12-23 PR ke `develop` tidak menunggu `just check`, review independen, atau `just fuzz-all`: semuanya dijalankan sekali di akhir fase, sebelum rilis ([urutan kerja](code-review.md#urutan-kerja)). Per PR cukup `cargo fmt`, `cargo check` untuk package yang berubah, dan test yang baru ditulis.
 - Merge ke `develop` memakai **squash merge**. Judul PR harus berformat Conventional Commit, karena judul itu menjadi pesan commit di `develop`. Bersama akhiran ` (#N)` yang ditambahkan GitHub, panjangnya tidak boleh lebih dari 72 karakter. Periksa sebelum merge dengan `cargo xtask title "<judul> (#N)"`.
 - Setelah merge, branch feature dihapus.
 
@@ -109,7 +109,7 @@ Default branch repository adalah `main`.
 
 Ruleset tidak mewajibkan approval PR. Claude Code bekerja dengan akun GitHub owner, dan GitHub tidak mengizinkan seseorang meng-approve PR-nya sendiri. Kewajiban approval di GitHub hanya akan memaksa bypass admin di setiap merge (diputuskan owner, 2026-12-10). Penggantinya:
 - persetujuan merge diberikan owner secara eksplisit (di chat atau review), sesuai [CLAUDE.md](../../CLAUDE.md#izin);
-- Claude Code hanya me-merge PR ke `develop` bila `just check` hijau di lokal pada commit terakhirnya, dengan `gh pr merge --squash`. PR ke `main` hanya di-merge bila semua status check CI-nya hijau.
+- Claude Code me-merge PR ke `develop` dengan `gh pr merge --squash` setelah owner menyetujuinya; `just check` tidak lagi disyaratkan per PR (ditunda ke akhir fase). PR ke `main` hanya di-merge bila semua status check CI-nya hijau.
 
 ### CI hanya untuk `main`
 

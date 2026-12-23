@@ -40,13 +40,13 @@ Memastikan image memenuhi [kebutuhan minimum](../../docs/09-platform-support.md#
 - kernel mendukung cgroup v2 (`/proc/filesystems`);
 - `rakitrad` dan `rakitra-helper` build musl statis berjalan dan melaporkan versi build ini.
 
-Fakta yang dibutuhkan langkah berikutnya juga dicatat tanpa menggagalkan run: apakah cgroup v2 sudah menjadi hierarki di `/sys/fs/cgroup`, LSM yang aktif (Landlock), dan ada tidaknya `nft`. Cgroup v2 tidak diwajibkan ter-mount karena OpenRC di Alpine memasang hierarki hybrid secara default. `rakitra setup` yang akan mengubahnya menjadi `unified` (langkah 9.4).
+Fakta yang dibutuhkan langkah berikutnya juga dicatat tanpa menggagalkan run: apakah cgroup v2 sudah menjadi hierarki di `/sys/fs/cgroup`, LSM yang aktif (Landlock), dan ada tidaknya `nft`. Cgroup v2 tidak diwajibkan ter-mount karena OpenRC di Alpine memasang hierarki hybrid secara default. `rakitra setup` yang akan mengubahnya menjadi `unified` (langkah 8.4).
 
 ## Skenario `deploy`
 
-Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (OpenRC) skenario ini dilewati dengan catatan, karena runtime native untuk OpenRC baru ada di M9. Skenario ini memastikan app yang di-deploy lewat CLI bisa dijangkau pengunjung lewat `rakitra-proxy` ([ADR 0017](../../docs/adr/0017-proxy-config.md)):
+Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (OpenRC) skenario ini dilewati dengan catatan, karena runtime native untuk OpenRC baru ada di M8. Skenario ini memastikan app yang di-deploy lewat CLI bisa dijangkau pengunjung lewat `rakitra-proxy` ([ADR 0017](../../docs/adr/0017-proxy-config.md)):
 
-1. Memasang secara manual, meniru installer (M9):
+1. Memasang secara manual, meniru installer (M6):
    - user `rakitrad` dan `rakitra-proxy`, serta grup CLI `rakitra`;
    - direktori socket `/run/rakitra/rakitrad` (`rakitrad:rakitra`, `2750`) dan `/run/rakitra/proxy` (`rakitra-proxy:rakitrad`, `2750`);
    - direktori data, `/srv/rakitra/apps`, `/srv/rakitra/toolchains`, dan `/etc/rakitra/env`;
