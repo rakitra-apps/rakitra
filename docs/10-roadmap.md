@@ -27,7 +27,7 @@ Setiap fase punya kriteria selesai. Fase berikutnya baru dimulai setelah kriteri
 - CLI lengkap (Web UI dasar menyusul di Fase 2)
 - Dokumentasi pengguna minimum di `docs/` (instalasi, deploy pertama, troubleshooting)
 
-Urutan pengerjaan di dalam fase ini: single-server Debian/Ubuntu → proxy + ACME → multi-server → Alpine/OpenRC → DNS provider tambahan → installer & `rakitra setup` → uji akhir, dokumentasi, rilis. Selama pengerjaan, server dipasang dengan skrip uji di VM; installer sebenarnya baru dibuat setelah semua fiturnya ada.
+Urutan pengerjaan di dalam fase ini: single-server Debian/Ubuntu → proxy + ACME → installer & `rakitra setup` → multi-server → Alpine/OpenRC → DNS provider tambahan → uji akhir, dokumentasi, rilis. Dengan urutan ini, setiap langkah sudah bisa dipakai sendiri.
 
 **Selesai bila**: app Node dan static site bisa di-deploy ke main dan worker di ketiga distro tier 1, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
 

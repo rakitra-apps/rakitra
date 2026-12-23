@@ -1,7 +1,7 @@
 //! The `deploy` scenario: an app deployed with the CLI answers visitors
 //! through `rakitra-proxy` (roadmap step 5.1d).
 //!
-//! It installs the daemons by hand the way the installer (M9) will: the
+//! It installs the daemons by hand the way the installer (M6) will: the
 //! users `rakitrad` and `rakitra-proxy`, the CLI group `rakitra`, the
 //! directories and a master key. It then starts `rakitra-helper`,
 //! `rakitra-proxy` and `rakitrad` as transient systemd units. Through the
@@ -17,7 +17,7 @@
 //! it (roadmap step 5.5e).
 //!
 //! It needs systemd: on `OpenRC` images the native runtime does not exist
-//! yet (M7), so the caller skips it there.
+//! yet (M8), so the caller skips it there.
 
 use std::fs;
 use std::io;

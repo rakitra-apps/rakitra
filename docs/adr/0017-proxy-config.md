@@ -144,7 +144,7 @@ Pilihan A2, B2, C2, dan D2, dengan aturan berikut.
 
 - Satu binary `bins/rakitra-proxy` dengan runtime tokio `current_thread`, sesuai 1 vCPU dan anggaran RAM.
 - Argumen: `--listen <alamat>` (boleh diulang, default `0.0.0.0:80`), `--socket-dir`, `--state-dir`, `--allowed-uid`. IPv6 diaktifkan dengan `--listen [::]:80`; default-nya ditinjau lagi di 6.1 bersama unit service.
-- Proxy menolak berjalan sebagai root. Hak bind port 80 datang dari `CAP_NET_BIND_SERVICE` di unit (9.1).
+- Proxy menolak berjalan sebagai root. Hak bind port 80 datang dari `CAP_NET_BIND_SERVICE` di unit (6.1).
 - Log memakai `tracing` dalam bahasa Inggris. Access log JSON belum ada di 5.1.
 - Map yang key-nya berasal dari request memakai hasher bawaan std (SipHash), sesuai [03-proxy](../03-proxy.md#stack).
 

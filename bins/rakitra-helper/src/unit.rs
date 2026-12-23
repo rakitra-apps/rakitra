@@ -118,7 +118,7 @@ pub(crate) const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 ///   writes `PORT` there (an `EnvVarName` cannot be `PORT`); the port itself
 ///   is held by `SocketBindAllow=`, whatever the variable says.
 /// - `SocketBindAllow=` limits the port, not the address: keeping the app off
-///   other interfaces is the firewall's work (ADR 0010, step 9.3).
+///   other interfaces is the firewall's work (ADR 0010, step 6.3).
 pub(crate) fn render(spec: &UnitSpec) -> String {
     let app = &spec.app;
     let port = spec.port.get();

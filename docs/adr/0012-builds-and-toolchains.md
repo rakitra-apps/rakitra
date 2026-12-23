@@ -66,7 +66,7 @@ Batasan yang berlaku:
 
 - **Dependensi baru**: `tar` dan `flate2`, bila D2 disetujui.
 - **Request helper baru**: `run_build`, dengan fuzz target dan test VM sendiri.
-- **Program sistem**: `curl` menjadi kebutuhan, dipasang installer di M9.
+- **Program sistem**: `curl` menjadi kebutuhan, dipasang installer di M6.
 - **Dokumen yang diperbarui**: 02-runtime (builder), ADR 0010 (amandemen allowlist), dan testing (fuzz target baru).
 
 ## Amandemen 3.4a
@@ -81,7 +81,7 @@ Perjelasan saat implementasi crate `rakitra-build`, tanpa mengubah keputusan:
 - **Menyalin hasil build** ke `releases/<id>` hanya menerima entri milik user pemilik direktori build (menutup hard link ke file milik pihak lain), membuka file tanpa mengikuti symlink dan memeriksa bahwa yang dibuka adalah entri yang dilihat, menyalin symlink sebagai symlink dengan aturan yang sama, dan menolak socket, FIFO, serta device.
 - **Static site** dideteksi di 3.4, tetapi baru bisa di-deploy di M5, saat `rakitra-proxy` melayaninya. Tabel `releases` menyimpan program start yang wajib ada, jadi rilis tanpa proses butuh perubahan skema di langkah itu.
 - **`rakitra.toml`** (langkah 1 dari deteksi) dan tipe **binary** belum dikerjakan: membacanya butuh parser TOML, dependensi yang belum disetujui, dan skemanya diatur ADR tersendiri ([adr/README](README.md)). Sampai itu diputuskan, deteksi mulai dari `go.mod`. Keduanya dikerjakan di langkah 3.4d ([ADR 0013](0013-rakitra-toml.md)).
-- Binary Node resmi dibangun untuk glibc, sehingga tidak berjalan di Alpine. Toolchain Node untuk musl menyusul di M7.
+- Binary Node resmi dibangun untuk glibc, sehingga tidak berjalan di Alpine. Toolchain Node untuk musl menyusul di M8.
 
 ## Amandemen 3.4b
 
