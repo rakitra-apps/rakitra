@@ -33,7 +33,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rakitra_ipc::helper::{FETCH_TIME_LIMIT, FetchSpec, HelperFailure};
+use rakitra_ipc::helper::{FETCH_TIME_LIMIT, FetchSpec, HelperFailure, JobSpec};
 use tokio::time::Instant;
 
 use crate::app_dirs;
@@ -49,6 +49,9 @@ const MEMORY_MAX: &str = "512M";
 /// The most processes and threads a clone may have: `git` starts a few
 /// helpers, and `index-pack` a thread per CPU.
 const TASKS_MAX: u32 = 256;
+
+/// [`MEMORY_MAX`] in bytes, for `memory.max`.
+const JOB_MEMORY_BYTES: u64 = 512 << 20;
 
 /// How long `systemd-run` may take beyond the clone's own limit, which
 /// systemd enforces, to stop it and report.
@@ -94,6 +97,73 @@ pub(crate) const GIT_CONFIG: [(&str, &str); 5] = [
     ("transfer.fsckObjects", "true"),
 ];
 
+/// The environment of the clone. With credentials, one more `GIT_CONFIG_*`
+/// pair comes from the file [`git_auth::write`] wrote, so the count is one
+/// higher.
+fn environment(spec: &FetchSpec) -> Vec<(String, String)> {
+    let count = GIT_CONFIG
+        .len()
+        .saturating_add(usize::from(spec.auth.is_some()));
+    let mut environment = vec![
+        ("HOME".to_owned(), "/tmp".to_owned()),
+        ("PATH".to_owned(), SYSTEM_PATH.to_owned()),
+        ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
+        ("GIT_CONFIG_GLOBAL".to_owned(), "/dev/null".to_owned()),
+        ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
+        ("GIT_CONFIG_COUNT".to_owned(), count.to_string()),
+    ];
+    for (index, (key, value)) in GIT_CONFIG.iter().enumerate() {
+        environment.push((format!("GIT_CONFIG_KEY_{index}"), (*key).to_owned()));
+        environment.push((format!("GIT_CONFIG_VALUE_{index}"), (*value).to_owned()));
+    }
+    environment
+}
+
+/// The program and arguments that clone `spec` into `fetch`.
+fn clone_argv(spec: &FetchSpec, fetch: String) -> Vec<String> {
+    vec![
+        GIT.to_owned(),
+        "clone".to_owned(),
+        "--depth=1".to_owned(),
+        "--single-branch".to_owned(),
+        "--no-tags".to_owned(),
+        format!("--branch={}", spec.branch),
+        "--".to_owned(),
+        spec.url.to_string(),
+        fetch,
+    ]
+}
+
+/// The job that clones `spec` under `rakitra-run` on OpenRC: the same user,
+/// places, limits and environment as [`command`] gives the transient unit.
+/// The credentials stay in their root-owned file, which `rakitra-run`
+/// reads as the unit's `EnvironmentFile=`.
+pub(crate) fn job(system_paths: &crate::system::Paths, spec: &FetchSpec) -> JobSpec {
+    let app = &spec.app;
+    let cache = system_paths.build_cache.join(app.as_str());
+    let fetch = cache.join("fetch").display().to_string();
+    let cache = cache.display().to_string();
+    let mut words = clone_argv(spec, fetch).into_iter();
+    let program = words.next().unwrap_or_default();
+    JobSpec {
+        app: app.clone(),
+        program,
+        args: words.collect(),
+        workdir: "/tmp".to_owned(),
+        readable: Vec::new(),
+        writable: cache,
+        env: environment(spec),
+        env_file: spec.auth.as_ref().map(|_| {
+            git_auth::file_path(&system_paths.git_auth, app)
+                .display()
+                .to_string()
+        }),
+        memory: JOB_MEMORY_BYTES,
+        cpu_percent: 100,
+        pids: TASKS_MAX,
+    }
+}
+
 /// The `systemd-run` command that clones `spec` for at most `limit`. With
 /// credentials, systemd reads one more `GIT_CONFIG_*` pair from the file
 /// [`git_auth::write`] wrote: a unit missing that file does not start, and
@@ -135,26 +205,12 @@ pub(crate) fn command(
         format!("TimeoutStopSec={STOP_TIMEOUT_SEC}"),
     ];
     properties.extend(SANDBOX.iter().map(|line| (*line).to_owned()));
-    let mut count = GIT_CONFIG.len();
     if spec.auth.is_some() {
         let file = git_auth::file_path(&system_paths.git_auth, app);
         properties.push(format!("EnvironmentFile={}", file.display()));
-        count = count.saturating_add(1);
-    }
-    let mut environment = vec![
-        ("HOME".to_owned(), "/tmp".to_owned()),
-        ("PATH".to_owned(), SYSTEM_PATH.to_owned()),
-        ("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned()),
-        ("GIT_CONFIG_GLOBAL".to_owned(), "/dev/null".to_owned()),
-        ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
-        ("GIT_CONFIG_COUNT".to_owned(), count.to_string()),
-    ];
-    for (index, (key, value)) in GIT_CONFIG.iter().enumerate() {
-        environment.push((format!("GIT_CONFIG_KEY_{index}"), (*key).to_owned()));
-        environment.push((format!("GIT_CONFIG_VALUE_{index}"), (*value).to_owned()));
     }
     properties.extend(
-        environment
+        environment(spec)
             .into_iter()
             .map(|(name, value)| format!("Environment={name}={value}")),
     );
@@ -163,18 +219,8 @@ pub(crate) fn command(
             .into_iter()
             .map(|property| format!("--property={property}")),
     );
-    args.extend([
-        "--".to_owned(),
-        GIT.to_owned(),
-        "clone".to_owned(),
-        "--depth=1".to_owned(),
-        "--single-branch".to_owned(),
-        "--no-tags".to_owned(),
-        format!("--branch={}", spec.branch),
-        "--".to_owned(),
-        spec.url.to_string(),
-        fetch,
-    ]);
+    args.push("--".to_owned());
+    args.extend(clone_argv(spec, fetch));
     SystemCommand::new(SYSTEMD_RUN, args).with_timeout(limit.saturating_add(GRACE))
 }
 
@@ -238,9 +284,21 @@ impl Fetch {
             Some(auth) => Some(git_auth::write(system, &spec.app, auth).await?),
             None => None,
         };
-        let command = command(&system.paths, spec, time_left(self.total, start)?);
+        let left = time_left(self.total, start)?;
+        let openrc = system.init == crate::manager::Init::OpenRc;
+        let command = if openrc {
+            crate::job::prepare(system, &job(&system.paths, spec), left).await?
+        } else {
+            command(&system.paths, spec, left)
+        };
         tokio::select! {
-            outcome = system.runner.run(&command) => outcome.map_err(|error| clone_failed(spec, &error))?,
+            outcome = system.runner.run(&command) => {
+                if openrc {
+                    // Whatever git left running goes with it.
+                    crate::job::kill(system, &spec.app).await?;
+                }
+                outcome.map_err(|error| clone_failed(spec, &error, openrc))?;
+            }
             failure = watch(fetch.clone(), self.limits, self.every) => {
                 // Dropping the run stops `systemd-run`, not the unit.
                 return match stop_builds(system, slot).await {
@@ -313,8 +371,12 @@ fn time_left(total: Duration, start: Instant) -> Result<Duration, Failure> {
 }
 
 /// What a failed `systemd-run` of the clone means.
-fn clone_failed(spec: &FetchSpec, error: &RunError) -> Failure {
+fn clone_failed(spec: &FetchSpec, error: &RunError, openrc: bool) -> Failure {
     match error {
+        // Without systemd the helper's own timeout is the limit.
+        RunError::TimedOut if openrc => {
+            Failure::new(HelperFailure::FetchFailed, "the fetch ran out of time")
+        }
         // git failed, or systemd stopped it at its limits: the repository,
         // the branch, the network or the size of what came.
         RunError::Exit(_) => Failure::new(

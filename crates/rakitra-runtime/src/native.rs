@@ -3,23 +3,23 @@
 use rakitra_core::{AppName, AppPort, DeploymentId, LogCursor, LogLines, ReleaseId, ReleasePath};
 use rakitra_ipc::helper::{
     BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction, SiteKeep, UnitSpec,
-    unit_name,
 };
 
-use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, Systemctl};
+use crate::{AppLog, HelperClient, InstanceStatus, RuntimeDriver, RuntimeError, StatusSource};
 
-/// Runs apps as systemd services through `rakitra-helper` (ADR 0010).
+/// Runs apps as services of systemd or OpenRC through `rakitra-helper`
+/// (ADR 0010, ADR 0040).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeDriver {
     helper: HelperClient,
-    systemctl: Systemctl,
+    status: StatusSource,
 }
 
 impl NativeDriver {
-    /// A driver that asks `helper` for changes and `systemctl` for status.
+    /// A driver that asks `helper` for changes and `status` for status.
     #[must_use]
-    pub const fn new(helper: HelperClient, systemctl: Systemctl) -> Self {
-        Self { helper, systemctl }
+    pub const fn new(helper: HelperClient, status: StatusSource) -> Self {
+        Self { helper, status }
     }
 
     async fn service(
@@ -131,8 +131,8 @@ impl RuntimeDriver for NativeDriver {
     }
 
     async fn status(&self, app: &AppName, port: AppPort) -> Result<InstanceStatus, RuntimeError> {
-        self.systemctl
-            .show(&unit_name(app, port))
+        self.status
+            .show(app, port)
             .await
             .map_err(RuntimeError::Status)
     }
@@ -190,7 +190,7 @@ mod tests {
     }
 
     fn driver(helper: &FakeHelper) -> NativeDriver {
-        NativeDriver::new(helper.client(), Systemctl::default())
+        NativeDriver::new(helper.client(), StatusSource::default())
     }
 
     #[tokio::test]
@@ -439,7 +439,7 @@ mod tests {
         // echo answers with the arguments, which are not a status.
         let driver = NativeDriver::new(
             helper.client(),
-            Systemctl::at(PathBuf::from("/usr/bin/echo")),
+            StatusSource::Systemd(crate::Systemctl::at(PathBuf::from("/usr/bin/echo"))),
         );
 
         let error = driver.status(&app(), port()).await.unwrap_err();

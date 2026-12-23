@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::Path;
 
-use rakitra_ipc::helper::UnitSpec;
+use rakitra_ipc::helper::{JobSpec, UnitSpec};
 use rustix::fs::{FileType, Mode, OFlags};
 
 use crate::plan::instance_name;
@@ -42,6 +42,14 @@ pub enum SpecError {
         /// What the parser said.
         source: serde_json::Error,
     },
+    /// A path the job names is not absolute.
+    #[error("{path}: {what} is not an absolute path")]
+    Relative {
+        /// The job file.
+        path: String,
+        /// Which path.
+        what: &'static str,
+    },
     /// The file's name is not the instance the spec describes.
     #[error("{path} describes {expected}, which is not its name")]
     WrongName {
@@ -61,6 +69,68 @@ pub enum SpecError {
 ///
 /// A [`SpecError`] for each way the file can be refused.
 pub fn load(path: &Path) -> Result<UnitSpec, SpecError> {
+    let (shown, text) = read_trusted(path)?;
+    let spec: UnitSpec = serde_json::from_slice(&text).map_err(|source| SpecError::Invalid {
+        path: shown.clone(),
+        source,
+    })?;
+    let expected = format!("{}.json", instance_name(&spec.app, spec.port.get()));
+    check_name(path, shown, expected).map(|()| spec)
+}
+
+/// Reads and checks the job at `path` as [`load`] does a spec, named
+/// `build-<app>.json` after what it holds.
+///
+/// # Errors
+///
+/// A [`SpecError`] for each way the file can be refused.
+pub fn load_job(path: &Path) -> Result<JobSpec, SpecError> {
+    let (shown, text) = read_trusted(path)?;
+    let spec: JobSpec = serde_json::from_slice(&text).map_err(|source| SpecError::Invalid {
+        path: shown.clone(),
+        source,
+    })?;
+    for (what, value) in [
+        ("the program", Some(spec.program.as_str())),
+        ("the working directory", Some(spec.workdir.as_str())),
+        ("the writable path", Some(spec.writable.as_str())),
+        ("the env file", spec.env_file.as_deref()),
+    ] {
+        if let Some(value) = value
+            && !Path::new(value).is_absolute()
+        {
+            return Err(SpecError::Relative { path: shown, what });
+        }
+    }
+    if let Some(relative) = spec
+        .readable
+        .iter()
+        .find(|path| !Path::new(path).is_absolute())
+    {
+        let _ = relative;
+        return Err(SpecError::Relative {
+            path: shown,
+            what: "a readable path",
+        });
+    }
+    let expected = format!("{}.json", crate::plan::job_cgroup_name(&spec.app));
+    check_name(path, shown, expected).map(|()| spec)
+}
+
+/// Whether the file is named `expected`.
+fn check_name(path: &Path, shown: String, expected: String) -> Result<(), SpecError> {
+    if path.file_name().and_then(|name| name.to_str()) != Some(expected.as_str()) {
+        return Err(SpecError::WrongName {
+            path: shown,
+            expected,
+        });
+    }
+    Ok(())
+}
+
+/// The text of the file at `path` and its name for messages, once it is
+/// known to be what only root writes.
+fn read_trusted(path: &Path) -> Result<(String, Vec<u8>), SpecError> {
     let shown = path.display().to_string();
     let io_error = |source| SpecError::Io {
         path: shown.clone(),
@@ -94,18 +164,7 @@ pub fn load(path: &Path) -> Result<UnitSpec, SpecError> {
     if u64::try_from(text.len()).map_or(true, |len| len > MAX_SPEC_LEN) {
         return Err(untrusted("too large"));
     }
-    let spec: UnitSpec = serde_json::from_slice(&text).map_err(|source| SpecError::Invalid {
-        path: shown.clone(),
-        source,
-    })?;
-    let expected = format!("{}.json", instance_name(&spec.app, spec.port.get()));
-    if path.file_name().and_then(|name| name.to_str()) != Some(expected.as_str()) {
-        return Err(SpecError::WrongName {
-            path: shown,
-            expected,
-        });
-    }
-    Ok(spec)
+    Ok((shown, text))
 }
 
 #[cfg(test)]
@@ -186,5 +245,47 @@ mod tests {
         let error = load(&path).unwrap_err();
 
         assert!(matches!(error, SpecError::Untrusted { .. }), "{error}");
+    }
+
+    fn job_json(program: &str, readable: &str) -> String {
+        format!(
+            r#"{{"app":"web","program":"{program}","args":[],"workdir":"/tmp","readable":[{readable}],"writable":"/var/cache/x","env":[],"env_file":null,"memory":1,"cpu_percent":100,"pids":8}}"#
+        )
+    }
+
+    #[test]
+    fn a_job_must_name_only_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        for (program, readable) in [("npm", ""), ("/bin/cp", r#""relative""#)] {
+            let path = write(
+                dir.path(),
+                "build-web.json",
+                &job_json(program, readable),
+                0o600,
+            );
+            let error = load_job(&path).unwrap_err();
+            // Not root in tests: the owner check comes first.
+            if rustix::process::getuid().is_root() {
+                assert!(matches!(error, SpecError::Relative { .. }), "{error}");
+            } else {
+                assert!(matches!(error, SpecError::Untrusted { .. }), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_file_that_is_not_trusted_is_refused_like_a_spec() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(
+            dir.path(),
+            "build-web.json",
+            &job_json("/bin/cp", ""),
+            0o666,
+        );
+        assert!(matches!(load_job(&path), Err(SpecError::Untrusted { .. })));
+        assert!(matches!(
+            load_job(&dir.path().join("none.json")),
+            Err(SpecError::Io { .. })
+        ));
     }
 }

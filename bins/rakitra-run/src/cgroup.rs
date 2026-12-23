@@ -9,7 +9,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::Path;
 
-use crate::plan::{CGROUP_PARENT, PIDS_MAX, Plan};
+use crate::plan::{CGROUP_PARENT, Plan};
 
 /// What `statfs` reports for a cgroup v2 mount (`CGROUP2_SUPER_MAGIC`).
 const CGROUP2_MAGIC: i64 = 0x6367_7270;
@@ -119,7 +119,7 @@ pub fn apply(root: &Path, plan: &Plan) -> Result<(), CgroupError> {
             .map_or_else(|| "max".to_owned(), |bytes| bytes.to_string()),
     )?;
     write_control(&instance.join("cpu.max"), &plan.cpu_max)?;
-    write_control(&instance.join("pids.max"), &PIDS_MAX.to_string())?;
+    write_control(&instance.join("pids.max"), &plan.pids_max.to_string())?;
     write_control(&instance.join("cgroup.procs"), "0")
 }
 

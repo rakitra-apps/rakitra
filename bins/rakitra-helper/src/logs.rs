@@ -113,6 +113,14 @@ pub(crate) async fn read<R: Runner>(
     max: LogLines,
 ) -> Result<HelperResponse, Failure> {
     let _read = LogRead::take(&system.log_reads)?;
+    if system.init == crate::manager::Init::OpenRc {
+        let (log_dir, init_d) = (system.paths.log_dir.clone(), system.paths.init_d.clone());
+        let (app, after) = (app.clone(), after.cloned());
+        return crate::system::blocking(move || {
+            crate::filelog::read(&log_dir, &init_d, &app, after.as_ref(), max)
+        })
+        .await;
+    }
     let mut journal = Journal::new(app, after.cloned());
     // No user, no instance yet: nothing to read.
     let Some(user) = users::find_ours(system, app).await? else {

@@ -498,3 +498,108 @@ fn every_word_is_plain_text_for_systemd_run() {
     }
     assert_eq!(unit_name(&app()), "rakitra-build-web");
 }
+
+fn on_openrc() -> Fixture {
+    let mut fixture = ready();
+    fixture.system.init = crate::manager::Init::OpenRc;
+    fixture
+}
+
+/// The `rakitra-run` lines that ran.
+fn jobs_run(fixture: &Fixture) -> Vec<String> {
+    fixture
+        .ran()
+        .into_iter()
+        .filter(|line| line.contains("rakitra-run"))
+        .collect()
+}
+
+#[tokio::test]
+async fn on_openrc_each_step_is_a_rakitra_run_job_and_no_unit_is_made() {
+    let fixture = on_openrc();
+    let response = build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await;
+    assert_eq!(response, HelperResponse::Done);
+    assert_eq!(units_run(&fixture), Vec::<String>::new());
+    assert!(
+        fixture.ran().iter().all(|line| !line.contains("systemctl")),
+        "{:?}",
+        fixture.ran()
+    );
+    let jobs = jobs_run(&fixture);
+    assert_eq!(jobs.len(), 3, "{jobs:?}");
+    let path = fixture.system.paths.run_specs.join("build-web.json");
+    for line in &jobs {
+        assert!(
+            line.ends_with(&format!("--job {}", path.display())),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_job_has_the_systemd_builds_user_places_limits_and_environment() {
+    let fixture = ready();
+    let paths = &fixture.system.paths;
+    let cache = paths.build_cache.join("web").display().to_string();
+    let spec = spec(vec![BuildStep::NpmCi]);
+
+    let copy = job(paths, &spec, Stage::Copy, 2);
+    assert_eq!(copy.program, "/bin/cp");
+    assert_eq!(copy.workdir, cache);
+    assert_eq!(copy.writable, cache);
+    assert_eq!(copy.readable.len(), 1);
+    assert_eq!(copy.cpu_percent, 200);
+    assert_eq!(copy.memory, 1 << 30);
+    assert_eq!(copy.pids, 512);
+
+    let step = job(paths, &spec, Stage::Step(&BuildStep::NpmCi), 0);
+    assert!(step.program.ends_with("node@24.24.0/bin/npm"), "{step:?}");
+    assert_eq!(step.args, ["ci"]);
+    assert_eq!(step.workdir, format!("{cache}/work"));
+    assert!(step.readable.is_empty());
+    assert_eq!(step.cpu_percent, 100);
+    let env = |name: &str| {
+        step.env
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    };
+    assert_eq!(env("GOTOOLCHAIN"), Some("local"));
+    assert_eq!(env("HOME"), Some(cache.as_str()));
+    assert!(env("PATH").is_some_and(|path| path.contains("node@24.24.0/bin:")));
+}
+
+#[tokio::test]
+async fn on_openrc_a_failing_step_is_a_build_failure_and_a_timeout_is_one_too() {
+    for (code, reason) in [
+        (Some(1), HelperFailure::BuildFailed),
+        (None, HelperFailure::BuildFailed),
+        (Some(-1), HelperFailure::CommandFailed),
+    ] {
+        let fixture = on_openrc();
+        fixture.runner().fail_next(" ci", code);
+        assert_eq!(
+            build(&fixture, vec![BuildStep::NpmCi, BuildStep::NpmRunBuild]).await,
+            failed(reason),
+            "{code:?}"
+        );
+        assert_eq!(jobs_run(&fixture).len(), 2, "{code:?}");
+    }
+}
+
+#[tokio::test]
+async fn on_openrc_the_cgroup_of_a_step_is_killed_after_it() {
+    let fixture = on_openrc();
+    let dir = fixture.system.paths.cgroup.join("build-web");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("cgroup.kill"), "").unwrap();
+    std::fs::write(dir.join("cgroup.procs"), "").unwrap();
+    assert_eq!(
+        build(&fixture, vec![BuildStep::NpmCi]).await,
+        HelperResponse::Done
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("cgroup.kill")).unwrap(),
+        "1"
+    );
+}

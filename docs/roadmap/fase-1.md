@@ -28,7 +28,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
 | M7 | Multi-server | 5 | ✅ 5/5 |
-| M8 | Alpine/OpenRC + `rakitra-run` | 5 | 🔄 (8.1 selesai) |
+| M8 | Alpine/OpenRC + `rakitra-run` | 5 | 🔄 (8.1 selesai, 8.2a–8.2d selesai) |
 | M9 | DNS-01 | 4 | ⬜ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
 
@@ -243,7 +243,11 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [x] **8.1b** 🔒 Cgroup v2 (batas ditulis ke direktori uji), akun `rk-<app>` dari `/etc/passwd`, env file, `no_new_privs`, buang bounding set dan capability, lalu diperiksa ulang.
   - [x] **8.1c** 🔒 Mount namespace (root read-only, `/tmp` dan `/dev` privat) dan Landlock (aturan file + bind TCP, ABI 4, fail-closed).
   - [x] **8.1d** 🔒 Seccomp (allowlist, `clone` tanpa flag namespace, `clone3` → `ENOSYS`), `exec` dengan lingkungan bersih, target fuzz `run_inputs`. Anggaran RAM: launcher hanya hidup sampai `exec`, jadi pengukuran RSS ikut suite sistem 8.3.
-- [ ] **8.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
+- [ ] **8.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC. ([ADR 0040](../adr/0040-openrc-service-manager.md)), dipecah:
+  - [x] **8.2a** 🔒 Refactor `unit.rs` ke trait `ServiceManager` (systemd tidak berubah), deteksi init saat helper mulai.
+  - [x] **8.2b** 🔒 Script `openrc-run` + spec, allowlist `rc-service`/`rc-update`, hapus cgroup, `--allow-degraded` lewat berkas.
+  - [x] **8.2c** 🔒 Status tanpa root dan log ke file (cursor, rotasi) di OpenRC.
+  - [x] **8.2d** 🔒 Build di OpenRC: mode job `rakitra-run --job`, `cgroup.kill` setelah tiap langkah.
 - [ ] **8.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC; fitur yang tidak setara ditampilkan jelas di UI.
 - [ ] **8.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
 - [ ] **8.5** Uji sistem penuh di Alpine: main dan worker.

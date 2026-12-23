@@ -18,11 +18,12 @@ use std::path::Path;
 use rakitra_core::AppName;
 use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
 
+use crate::build;
+use crate::manager::ServiceManager as _;
 use crate::runner::Runner;
 use crate::system::{
     Failure, System, blocking, remove_if_present, remove_temporaries, replace_file,
 };
-use crate::{build, unit};
 
 /// The name of an app's env file, in staging and installed.
 fn file_name(app: &AppName) -> String {
@@ -103,7 +104,7 @@ pub(crate) async fn remove_app_data<R: Runner>(
     system: &System<R>,
     app: &AppName,
 ) -> Result<(), Failure> {
-    if unit::any_left(&system.paths.units, app).await? {
+    if system.init.any_left(system, app).await? {
         return Err(Failure::new(
             HelperFailure::InUse,
             format!("app {app} still has a unit"),
@@ -116,6 +117,9 @@ pub(crate) async fn remove_app_data<R: Runner>(
     let build = system.paths.build_cache.join(app.as_str());
     let env_dir = system.paths.env.clone();
     let env = env_dir.join(file_name(app));
+    // The log of an OpenRC app is a file of its own; the journal's is not.
+    let logs = (system.init == crate::manager::Init::OpenRc)
+        .then(|| (system.paths.log_dir.clone(), app.clone()));
     let temporaries = format!("{}.", file_name(app));
     blocking(move || {
         // remove_dir_all does not follow symlinks inside the tree, and on
@@ -131,6 +135,9 @@ pub(crate) async fn remove_app_data<R: Runner>(
         }
         // Copies of the secrets a failed install left behind go too.
         remove_temporaries(&env_dir, &temporaries)?;
+        if let Some((dir, app)) = &logs {
+            crate::filelog::remove_logs(dir, app)?;
+        }
         remove_if_present(&env)
     })
     .await

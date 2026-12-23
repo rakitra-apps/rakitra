@@ -147,7 +147,14 @@ pub const MAX_LOG_ENTRIES_LEN: usize = 48 * 1024;
 /// so the name always splits back into the app and the port.
 #[must_use]
 pub fn unit_name(app: &AppName, port: AppPort) -> String {
-    format!("{}{}.service", unit_prefix(app), port.get())
+    format!("{}.service", instance_name(app, port))
+}
+
+/// The name of one instance without the unit suffix: what OpenRC calls its
+/// service (ADR 0040).
+#[must_use]
+pub fn instance_name(app: &AppName, port: AppPort) -> String {
+    format!("{}{}", unit_prefix(app), port.get())
 }
 
 /// What the names of an app's units start with.
@@ -403,6 +410,42 @@ pub struct UnitSpec {
     /// The CPU limit, or none of its own.
     #[serde(deserialize_with = "Option::deserialize")]
     pub cpu: Option<CpuQuota>,
+}
+
+/// A one-off job of the helper that `rakitra-run --job` confines like an
+/// instance: a build step or a clone, on a host without systemd (ADR 0040).
+///
+/// The helper writes it as `build-<app>.json`, root-owned and closed to
+/// others, and reads nothing back. The job runs as `rk-<app>` in the cgroup
+/// `rakitra/build-<app>`, with the file system read-only except `writable`
+/// and a private `/tmp`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobSpec {
+    /// The app whose user runs the job.
+    pub app: AppName,
+    /// The program, as an absolute path.
+    pub program: String,
+    /// Its arguments, as they are.
+    pub args: Vec<String>,
+    /// Its working directory, an absolute path that exists.
+    pub workdir: String,
+    /// Paths it may read and execute besides the system's and its
+    /// toolchain's.
+    pub readable: Vec<String>,
+    /// The one place besides `/tmp` it may write.
+    pub writable: String,
+    /// Its whole environment, in order; `PATH` among it.
+    pub env: Vec<(String, String)>,
+    /// An env file read as root, after `env`, such as a clone's credentials.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub env_file: Option<String>,
+    /// `memory.max`, in bytes.
+    pub memory: u64,
+    /// `cpu.max` as a percent of one CPU.
+    pub cpu_percent: u32,
+    /// `pids.max`.
+    pub pids: u32,
 }
 
 /// Where the program an instance starts lives.
@@ -943,6 +986,31 @@ mod tests {
         assert!(request(1024).len() < HELPER_MAX_FRAME_LEN);
         let error = serde_json::from_str::<HelperRequest>(&request(1025)).unwrap_err();
         assert!(error.to_string().contains("at most 1024"), "{error}");
+    }
+
+    fn job_json(extra: &str) -> String {
+        format!(
+            r#"{{"app":"web","program":"/bin/cp","args":["-R","a","b"],"workdir":"/tmp","readable":["/srv/x"],"writable":"/var/cache/x","env":[["HOME","/tmp"]],"env_file":null,"memory":1073741824,"cpu_percent":200,"pids":512{extra}}}"#
+        )
+    }
+
+    #[test]
+    fn a_job_spec_round_trips() {
+        let spec: JobSpec = serde_json::from_str(&job_json("")).unwrap();
+        assert_eq!(spec.app.as_str(), "web");
+        assert_eq!(spec.env, [("HOME".to_owned(), "/tmp".to_owned())]);
+        assert_eq!(spec.env_file, None);
+        let again: JobSpec = serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
+        assert_eq!(again, spec);
+    }
+
+    #[test]
+    fn a_job_spec_refuses_unknown_and_missing_fields() {
+        assert!(serde_json::from_str::<JobSpec>(&job_json(r#","shell":"sh""#)).is_err());
+        let missing = job_json("").replace(r#""env_file":null,"#, "");
+        assert!(serde_json::from_str::<JobSpec>(&missing).is_err());
+        let bad_app = job_json("").replace(r#""app":"web""#, r#""app":"../x""#);
+        assert!(serde_json::from_str::<JobSpec>(&bad_app).is_err());
     }
 
     #[test]

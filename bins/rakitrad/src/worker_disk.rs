@@ -16,9 +16,8 @@ use anyhow::{Context as _, Result, anyhow};
 use rakitra_build::{CopyLimits, Toolchains};
 use rakitra_core::{AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
 use rakitra_crypto::{WorkerSecretKey, secret_context};
-use rakitra_ipc::helper::unit_name;
 use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest};
-use rakitra_runtime::Systemctl;
+use rakitra_runtime::StatusSource;
 use secrecy::SecretString;
 
 use crate::deploy::env_file;
@@ -151,7 +150,7 @@ impl Disks {
     }
 
     /// One health check of an instance of this worker, on loopback.
-    /// What systemd says about the instance of `app` on `port`.
+    /// What the init system says about the instance of `app` on `port`.
     async fn status(app: &str, port: u16) -> DiskOutcome {
         let (Ok(app), Ok(port)) = (parse::<AppName>(app, "the app"), AppPort::try_from(port))
         else {
@@ -159,7 +158,7 @@ impl Disks {
                 reason: "the app or the port is not valid".to_owned(),
             };
         };
-        match Systemctl::default().show(&unit_name(&app, port)).await {
+        match StatusSource::default().show(&app, port).await {
             Ok(status) => DiskOutcome::Status {
                 state: status.state.name().to_owned(),
                 sub_state: status.sub_state,
