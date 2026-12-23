@@ -109,6 +109,11 @@ pub fn rules(plan: &Plan) -> Vec<Rule> {
             optional: false,
         });
     }
+    rules.extend(plan.readable.iter().map(|path| Rule {
+        path: path.clone(),
+        right: Right::ReadExec,
+        optional: false,
+    }));
     rules.push(Rule {
         path: plan.release_dir.clone(),
         right: Right::ReadExec,

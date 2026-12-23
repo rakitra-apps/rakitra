@@ -32,13 +32,14 @@ pub fn environment(
     account: &Account,
     vars: &[Var],
 ) -> Vec<(String, Zeroizing<String>)> {
-    let fixed = [
-        ("PORT", plan.port.to_string()),
+    // A job binds no port and has none to be told.
+    let port = (plan.port != 0).then(|| ("PORT", plan.port.to_string()));
+    let fixed = port.into_iter().chain([
         ("PATH", plan.path.clone()),
         ("HOME", account.home.clone()),
         ("USER", plan.user.clone()),
         ("LOGNAME", plan.user.clone()),
-    ];
+    ]);
     let mut out: Vec<(String, Zeroizing<String>)> = Vec::new();
     let own = fixed
         .into_iter()
@@ -58,7 +59,7 @@ pub fn exec(plan: &Plan, account: &Account, vars: &[Var]) -> ExecError {
     command
         .args(&plan.args)
         .env_clear()
-        .current_dir(Path::new(&plan.release_dir));
+        .current_dir(Path::new(&plan.workdir));
     for (name, value) in environment(plan, account, vars) {
         command.env(name, value.as_str());
     }
@@ -140,11 +141,25 @@ mod tests {
     fn a_missing_program_is_reported_not_run() {
         let mut plan = plan();
         plan.program = "/nonexistent/rakitra-app".into();
-        plan.release_dir = "/".into();
+        plan.workdir = "/".into();
 
         let error = exec(&plan, &account(), &[]);
 
         assert_eq!(error.source.kind(), std::io::ErrorKind::NotFound);
         assert!(error.to_string().contains("/nonexistent/rakitra-app"));
+    }
+
+    #[test]
+    fn a_job_has_no_port_variable() {
+        let mut plan = plan();
+        plan.port = 0;
+        let account = Account {
+            home: "/h".into(),
+            ..account()
+        };
+        let env = environment(&plan, &account, &[]);
+
+        assert!(env.iter().all(|(name, _)| name != "PORT"));
+        assert!(env.iter().any(|(name, _)| name == "PATH"));
     }
 }

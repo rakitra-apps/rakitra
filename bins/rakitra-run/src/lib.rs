@@ -36,6 +36,8 @@ pub struct Options {
     pub allow_degraded: bool,
     /// Only read and check the spec, without launching anything.
     pub check: bool,
+    /// The file is a job (a build step or a clone), not an instance's spec.
+    pub job: bool,
 }
 
 fn command() -> Command {
@@ -53,6 +55,12 @@ fn command() -> Command {
                 .long("allow-degraded")
                 .action(ArgAction::SetTrue)
                 .help("Launch without Landlock when the kernel lacks it"),
+        )
+        .arg(
+            Arg::new("job")
+                .long("job")
+                .action(ArgAction::SetTrue)
+                .help("The file is a build or clone job, not an instance's spec"),
         )
         .arg(
             Arg::new("check")
@@ -81,6 +89,7 @@ where
             .unwrap_or_default(),
         allow_degraded: matches.get_flag("allow-degraded"),
         check: matches.get_flag("check"),
+        job: matches.get_flag("job"),
     })
 }
 
@@ -155,6 +164,30 @@ pub enum RunError {
 /// Reads the spec and, unless only checking, launches the app. Returns only
 /// on failure: on success the process has become the app.
 fn run(options: &Options) -> Result<(), RunError> {
+    if options.job {
+        let job = spec::load_job(&options.spec)?;
+        let plan = Plan::job(&job);
+        info!(
+            app = %plan.app,
+            program = %plan.program.display(),
+            cgroup = %plan.cgroup.display(),
+            "job accepted"
+        );
+        let account = passwd::lookup(Path::new(PASSWD), &plan.user)?;
+        if options.check {
+            return Ok(());
+        }
+        // The job's own variables, then the env file's, as in a unit.
+        let mut env: Vec<envfile::Var> = job
+            .env
+            .into_iter()
+            .map(|(name, value)| (name, zeroize::Zeroizing::new(value)))
+            .collect();
+        if job.env_file.is_some() {
+            env.extend(envfile::load(&plan.env_file)?);
+        }
+        return launch(options, &plan, &account, &env);
+    }
     let spec = spec::load(&options.spec)?;
     let plan = Plan::new(&spec);
     info!(
@@ -169,18 +202,28 @@ fn run(options: &Options) -> Result<(), RunError> {
         return Ok(());
     }
     let env = envfile::load(&plan.env_file)?;
+    launch(options, &plan, &account, &env)
+}
+
+/// Confines the process as `plan` says and becomes the program.
+fn launch(
+    options: &Options,
+    plan: &Plan,
+    account: &passwd::Account,
+    env: &[envfile::Var],
+) -> Result<(), RunError> {
     let root = Path::new(plan::CGROUP_ROOT);
     cgroup::ensure_unified(root)?;
-    cgroup::apply(root, &plan)?;
-    mounts::apply(&plan)?;
+    cgroup::apply(root, plan)?;
+    mounts::apply(plan)?;
     // The ruleset's paths are opened as root; it is enforced once root is gone.
-    let landlock = confine::prepare(&confine::rules(&plan), plan.port)?;
-    identity::drop_privileges(&account)?;
+    let landlock = confine::prepare(&confine::rules(plan), plan.port)?;
+    identity::drop_privileges(account)?;
     for missing in landlock.enforce(options.allow_degraded)? {
         warn!(missing, "degraded");
     }
     filter::install()?;
-    Err(exec::exec(&plan, &account, &env).into())
+    Err(exec::exec(plan, account, env).into())
 }
 
 /// The account database.
@@ -205,6 +248,7 @@ mod tests {
         );
         assert!(!options.allow_degraded);
         assert!(!options.check);
+        assert!(!options.job);
         assert!(parse_args(args(&[])).is_err());
     }
 
@@ -219,11 +263,28 @@ mod tests {
     }
 
     #[test]
+    fn job_is_a_flag_and_a_missing_job_is_refused() {
+        let options = parse_args(args(&["--job", "/etc/rakitra/run/build-web.json"])).unwrap();
+        assert!(options.job);
+        let options = Options {
+            spec: PathBuf::from("/nonexistent/build-web.json"),
+            allow_degraded: false,
+            check: false,
+            job: true,
+        };
+        assert!(matches!(
+            run(&options),
+            Err(RunError::Spec(spec::SpecError::Io { .. }))
+        ));
+    }
+
+    #[test]
     fn a_launch_with_a_missing_spec_is_refused() {
         let options = Options {
             spec: PathBuf::from("/nonexistent/web--20001.json"),
             allow_degraded: true,
             check: false,
+            job: false,
         };
 
         assert!(matches!(
