@@ -43,6 +43,40 @@ pub enum InstanceState {
     Other,
 }
 
+impl InstanceState {
+    /// The name carried between servers (ADR 0035).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Activating => "activating",
+            Self::Deactivating => "deactivating",
+            Self::Reloading => "reloading",
+            Self::Inactive => "inactive",
+            Self::Failed => "failed",
+            Self::NotFound => "not_found",
+            Self::Broken => "broken",
+            Self::Other => "other",
+        }
+    }
+
+    /// The state called `name`; [`Self::Other`] for any other text.
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        match name {
+            "active" => Self::Active,
+            "activating" => Self::Activating,
+            "deactivating" => Self::Deactivating,
+            "reloading" => Self::Reloading,
+            "inactive" => Self::Inactive,
+            "failed" => Self::Failed,
+            "not_found" => Self::NotFound,
+            "broken" => Self::Broken,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// What `systemctl show` says about an instance.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstanceStatus {
@@ -225,6 +259,25 @@ mod tests {
         format!(
             "LoadState={load}\nActiveState={active}\nSubState=running\nMainPID={pid}\nNRestarts={restarts}\n"
         )
+    }
+
+    #[test]
+    fn state_names_round_trip_and_unknown_ones_are_other() {
+        for state in [
+            InstanceState::Active,
+            InstanceState::Activating,
+            InstanceState::Deactivating,
+            InstanceState::Reloading,
+            InstanceState::Inactive,
+            InstanceState::Failed,
+            InstanceState::NotFound,
+            InstanceState::Broken,
+            InstanceState::Other,
+        ] {
+            assert_eq!(InstanceState::from_name(state.name()), state);
+        }
+        assert_eq!(InstanceState::from_name("exploded"), InstanceState::Other);
+        assert_eq!(InstanceState::from_name(""), InstanceState::Other);
     }
 
     #[test]

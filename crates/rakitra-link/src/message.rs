@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -274,6 +274,14 @@ pub enum DiskRequest {
         /// The path to ask for, or `None` to only connect.
         path: Option<String>,
     },
+    /// Reads the status of the instance of `app` on `port` from systemd on
+    /// the worker (ADR 0035).
+    Status {
+        /// The app.
+        app: String,
+        /// The instance's port.
+        port: u16,
+    },
     /// Starts receiving a deployment's source as a `.tar.gz` in pieces
     /// (ADR 0033): the worker unpacks it as it arrives, with the same limits
     /// an upload to main has.
@@ -385,6 +393,17 @@ pub enum DiskOutcome {
     Present {
         /// Whether it is.
         present: bool,
+    },
+    /// The status of an instance: what [`DiskRequest::Status`] asked.
+    Status {
+        /// The state's name, as `InstanceState::name` spells it.
+        state: String,
+        /// systemd's finer state.
+        sub_state: String,
+        /// The process id of its main process, while it has one.
+        main_pid: Option<u32>,
+        /// How often systemd restarted it.
+        restarts: u32,
     },
     /// Names: deployments, releases or apps.
     Names {
@@ -680,6 +699,34 @@ mod tests {
             let worked = Message::Worked { id: 4, outcome };
             send(&mut a, &worked).await.unwrap();
             assert_eq!(receive(&mut b).await.unwrap(), worked);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_status_crosses_the_wire() {
+        let (mut a, mut b) = duplex(4096);
+        let messages = [
+            Message::Work {
+                id: 1,
+                request: DiskRequest::Status {
+                    app: "shop".to_owned(),
+                    port: 20001,
+                },
+            },
+            Message::Worked {
+                id: 1,
+                outcome: DiskOutcome::Status {
+                    state: "active".to_owned(),
+                    sub_state: "running".to_owned(),
+                    main_pid: Some(42),
+                    restarts: 2,
+                },
+            },
+        ];
+
+        for message in messages {
+            send(&mut a, &message).await.unwrap();
+            assert_eq!(receive(&mut b).await.unwrap(), message);
         }
     }
 

@@ -14,9 +14,11 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 use rakitra_build::{CopyLimits, Toolchains};
-use rakitra_core::{AppName, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
+use rakitra_core::{AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
 use rakitra_crypto::{WorkerSecretKey, secret_context};
+use rakitra_ipc::helper::unit_name;
 use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest};
+use rakitra_runtime::Systemctl;
 use secrecy::SecretString;
 
 use crate::deploy::env_file;
@@ -83,6 +85,7 @@ impl Disks {
         match request {
             DiskRequest::Plan { app, deployment } => self.plan(&app, &deployment).await,
             DiskRequest::Probe { port, path } => Self::probe(port, path.as_deref()).await,
+            DiskRequest::Status { app, port } => Self::status(&app, port).await,
             request @ (DiskRequest::UploadBegin { .. }
             | DiskRequest::UploadChunk { .. }
             | DiskRequest::UploadFinish { .. }
@@ -148,6 +151,27 @@ impl Disks {
     }
 
     /// One health check of an instance of this worker, on loopback.
+    /// What systemd says about the instance of `app` on `port`.
+    async fn status(app: &str, port: u16) -> DiskOutcome {
+        let (Ok(app), Ok(port)) = (parse::<AppName>(app, "the app"), AppPort::try_from(port))
+        else {
+            return DiskOutcome::Failed {
+                reason: "the app or the port is not valid".to_owned(),
+            };
+        };
+        match Systemctl::default().show(&unit_name(&app, port)).await {
+            Ok(status) => DiskOutcome::Status {
+                state: status.state.name().to_owned(),
+                sub_state: status.sub_state,
+                main_pid: status.main_pid,
+                restarts: status.restarts,
+            },
+            Err(error) => DiskOutcome::Failed {
+                reason: format!("reading the status: {error}"),
+            },
+        }
+    }
+
     async fn probe(port: u16, path: Option<&str>) -> DiskOutcome {
         let path: Option<HealthPath> = match path.map(str::parse).transpose() {
             Ok(path) => path,
@@ -256,6 +280,7 @@ impl Disks {
             }
             DiskRequest::Plan { .. }
             | DiskRequest::Probe { .. }
+            | DiskRequest::Status { .. }
             | DiskRequest::UploadBegin { .. }
             | DiskRequest::UploadChunk { .. }
             | DiskRequest::UploadFinish { .. }
@@ -503,6 +528,22 @@ mod tests {
         assert_eq!(limits(huge).max_entries, MAX_COPY_ENTRIES);
         assert_eq!(limits(small).max_bytes, 5);
         assert_eq!(limits(small).max_entries, 6);
+    }
+
+    #[tokio::test]
+    async fn a_status_of_an_invalid_app_or_port_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Arc::new(Disks::new(layout_in(dir.path()), None));
+
+        for (app, port) in [("Not An App!", 20001), ("web", 80)] {
+            let outcome = Arc::clone(&disks)
+                .run_async(DiskRequest::Status {
+                    app: app.to_owned(),
+                    port,
+                })
+                .await;
+            assert!(matches!(outcome, DiskOutcome::Failed { .. }), "{outcome:?}");
+        }
     }
 
     #[tokio::test]
