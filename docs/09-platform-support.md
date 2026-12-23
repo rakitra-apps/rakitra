@@ -22,6 +22,21 @@ Perbedaan antar distro diisolasi lewat tiga trait di `rakitra-helper`:
 | `PackageManager` | apt, dnf, apk, pacman, zypper |
 | `Firewall` | nftables langsung (sama di semua distro, tabel `inet rakitra`) |
 
+### Fitur yang tidak setara di OpenRC
+
+Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama di kedua init dan diuji dengan skenario `isolation` yang sama ([ADR 0040](adr/0040-openrc-service-manager.md)). Yang berbeda ada di pengawasan proses dan log, dan harus ditampilkan apa adanya oleh CLI, API, dan Web UI (Fase 2), bukan disembunyikan:
+
+| Fitur | systemd | OpenRC (`supervise-daemon`) |
+|---|---|---|
+| Restart bila proses keluar dengan kode 0 | tidak (`Restart=on-failure`) | ya |
+| Hitungan restart (`restarts`) | `NRestarts` | tidak ada: selalu 0 |
+| Prioritas log | dari journal | tidak ada: `priority` kosong |
+| Waktu entri log | per baris | waktu tulis terakhir berkas log |
+| Penyimpanan log | journal | `/var/log/rakitra/<app>.log`, 2 × 8 MiB per app |
+| `ProtectClock`, `ProtectHostname` mandiri | ya | tidak |
+
+Kolom `restarts` dan `priority` di API adalah `null` atau 0 di OpenRC; klien yang menampilkannya wajib menulis "tidak tersedia di OpenRC", bukan angka 0 yang menyesatkan.
+
 Init system dideteksi sekali saat helper mulai (`/run/systemd/system` atau `/run/openrc`; tanpa keduanya helper menolak mulai). Deteksi distro memakai `/etc/os-release`. Distro yang tidak dikenali ditolak saat setup dengan pesan yang jelas; tidak ada tebakan diam-diam.
 
 ## Kebutuhan minimum

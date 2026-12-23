@@ -61,6 +61,13 @@ pub fn body(version: Option<&str>) -> String {
 /// What the binary was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
+    /// Print what the sandbox around this process looks like.
+    Probe {
+        /// The one directory it may write, besides `/tmp`.
+        data: String,
+        /// A file outside the sandbox's allowance that exists.
+        other: String,
+    },
     /// Serve on `127.0.0.1`.
     Serve {
         /// The port.
@@ -103,6 +110,14 @@ pub enum Mode {
 /// The usage line, or what is wrong with `$PORT` or the address.
 pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
     match args {
+        [probe, data, other]
+            if probe == "probe" && data.starts_with('/') && other.starts_with('/') =>
+        {
+            Ok(Mode::Probe {
+                data: data.clone(),
+                other: other.clone(),
+            })
+        }
         [serve, rest @ ..] if serve == "serve" && rest.len() <= 1 => {
             let port = port.ok_or("PORT is not set")?;
             let port = port
@@ -154,7 +169,7 @@ pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
 
 /// The usage line.
 const USAGE: &str = "usage: rakitra-vm-app serve [VERSION] | get ADDR HOST [PATH [ENCODING]] \
-                     | watch ADDR HOST FROM TO -- COMMAND...";
+                     | watch ADDR HOST FROM TO -- COMMAND... | probe DATA_DIR OTHER_FILE";
 
 /// Whether `text` fits in a request line or a header.
 fn plain(text: &str) -> bool {
@@ -301,6 +316,57 @@ fn parse(response: &[u8]) -> io::Result<String> {
     Ok(format!("{status}\n{body}"))
 }
 
+/// The value of `key` in the text of `/proc/self/status`, trimmed.
+#[must_use]
+pub fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+        .map(str::trim)
+}
+
+/// Whether `path` can be created and written, and removes it again.
+fn writable(path: &str) -> bool {
+    let made = std::fs::write(path, b"probe").is_ok();
+    let _ = std::fs::remove_file(path);
+    made
+}
+
+/// What the sandbox around this process allows, one `key=value` per line
+/// (the `isolation` scenario checks them, on every init system):
+/// the real uid, `no_new_privs`, the effective capabilities, the seccomp
+/// mode, the cgroup, and whether it can write the root, `/etc`, `/tmp`,
+/// `data` and read `other`.
+#[must_use]
+pub fn probe(data: &str, other: &str) -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let field = |key| status_field(&status, key).unwrap_or("?").to_owned();
+    let uid = field("Uid")
+        .split_whitespace()
+        .next()
+        .unwrap_or("?")
+        .to_owned();
+    let cgroup = std::fs::read_to_string("/proc/self/cgroup")
+        .unwrap_or_default()
+        .lines()
+        .next_back()
+        .unwrap_or("?")
+        .to_owned();
+    let yes = |value: bool| if value { "yes" } else { "no" };
+    format!(
+        "uid={uid}\nno_new_privs={}\ncap_eff={}\nseccomp={}\ncgroup={cgroup}\n\
+         write_root={}\nwrite_etc={}\nwrite_tmp={}\nwrite_data={}\nread_other={}\n",
+        field("NoNewPrivs"),
+        field("CapEff"),
+        field("Seccomp"),
+        yes(writable("/rakitra-probe")),
+        yes(writable("/etc/rakitra-probe")),
+        yes(writable("/tmp/rakitra-probe")),
+        yes(writable(&format!("{data}/rakitra-probe"))),
+        yes(std::fs::read(other).is_ok()),
+    )
+}
+
 /// The whole program: `args` without the program name, `port` from
 /// `$PORT`; `get` and `watch` print to `out`.
 pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) -> ExitCode {
@@ -339,6 +405,7 @@ pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) 
             )
             .and_then(|requests| print(&format!("{requests} requests, none failed\n")))
         }
+        Ok(Mode::Probe { data, other }) => print(&probe(&data, &other)),
         Err(usage) => Err(usage),
     };
     match result {
@@ -635,6 +702,70 @@ mod tests {
                 "{host:?}"
             );
         }
+    }
+
+    #[test]
+    fn mode_reads_probe_with_absolute_paths() {
+        assert_eq!(
+            mode(&args(&["probe", "/data", "/other"]), None),
+            Ok(Mode::Probe {
+                data: "/data".to_owned(),
+                other: "/other".to_owned()
+            })
+        );
+        for list in [
+            &["probe"][..],
+            &["probe", "/data"],
+            &["probe", "data", "/other"],
+            &["probe", "/data", "other"],
+            &["probe", "/data", "/other", "/x"],
+        ] {
+            assert!(
+                mode(&args(list), None).unwrap_err().starts_with("usage:"),
+                "{list:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_field_finds_a_key_and_not_a_longer_one() {
+        let status = "Name:\tx\nUid:\t1000\t1000\t1000\t1000\nNoNewPrivs:\t1\nSeccomp:\t2\nSeccomp_filters:\t1\n";
+        assert_eq!(status_field(status, "Uid"), Some("1000\t1000\t1000\t1000"));
+        assert_eq!(status_field(status, "Seccomp"), Some("2"));
+        assert_eq!(status_field(status, "NoNewPrivs"), Some("1"));
+        assert_eq!(status_field(status, "Missing"), None);
+    }
+
+    #[test]
+    fn probe_reports_every_fact_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        std::fs::write(&other, "x").unwrap();
+        let text = probe(dir.path().to_str().unwrap(), other.to_str().unwrap());
+        for key in [
+            "uid",
+            "no_new_privs",
+            "cap_eff",
+            "seccomp",
+            "cgroup",
+            "write_root",
+            "write_etc",
+            "write_tmp",
+            "write_data",
+            "read_other",
+        ] {
+            assert_eq!(
+                text.lines()
+                    .filter(|line| line.starts_with(&format!("{key}=")))
+                    .count(),
+                1,
+                "{key}"
+            );
+        }
+        assert!(text.contains("write_data=yes\n"));
+        assert!(text.contains("write_tmp=yes\n"));
+        assert!(text.contains("read_other=yes\n"));
+        assert!(probe("/nonexistent-dir", "/nonexistent-file").contains("write_data=no\n"));
     }
 
     #[test]
