@@ -125,6 +125,10 @@ Route dengan upstream `{"site": "<release-id>"}` dilayani langsung oleh proxy da
 - **Cache-Control.** `public, max-age=31536000, immutable` bila nama file punya bagian heksadesimal 8 karakter atau lebih di antara `.` atau `-` sebelum ekstensi (`app.3f9a1c2e.js`); selain itu `no-cache`.
 - **404.html.** Bila rilis punya `404.html` di akarnya (paling besar 256 KiB; yang diukur file yang dikirim, jadi varian `.br`/`.gz` dihitung dengan ukurannya sendiri), ia menjadi jawaban 404 untuk semua path yang tidak ditemukan, dengan aturan kompresi yang sama, tanpa `ETag` dan dengan `no-cache`. Selain itu halaman bawaan proxy.
 
+### Koneksi worker (7.2)
+
+Di port HTTPS, proxy mengintip ClientHello tiap koneksi (tanpa mengonsumsinya, paling banyak 4 KiB dan 10 detik). Bila ALPN `rakitra-agent/1` ditawarkan, byte mentah koneksi disalurkan ke `agent.sock` di `--agent-dir` (default `/run/rakitra/agent`) dan proxy tidak melakukan hal lain; TLS, sertifikat, dan pesannya urusan `rakitrad` ([ADR 0027](adr/0027-agent-channel.md)). Koneksi lain berjalan seperti biasa. Tanpa socket itu koneksi worker ditutup.
+
 ## ACME & sertifikat
 
 - HTTPS otomatis via ACME (Let's Encrypt/ZeroSSL): HTTP-01, TLS-ALPN-01, dan **DNS-01** (wildcard & domain yang belum mengarah ke server)

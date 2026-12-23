@@ -26,6 +26,7 @@ use tokio::sync::watch;
 use tracing::{error, info};
 
 mod address;
+mod agent;
 mod certs;
 mod challenges;
 mod conn;
@@ -75,6 +76,12 @@ const DEFAULT_PANEL_DIR: &str = "/run/rakitra/panel";
 /// The name of the panel's socket in `--panel-dir`.
 const PANEL_SOCKET_NAME: &str = "panel.sock";
 
+/// Where `rakitrad` listens for workers unless `--agent-dir` says otherwise.
+const DEFAULT_AGENT_DIR: &str = "/run/rakitra/agent";
+
+/// The name of the workers' socket in `--agent-dir`.
+const AGENT_SOCKET_NAME: &str = "agent.sock";
+
 /// Where the copies of static sites are unless `--sites-dir` says otherwise.
 const DEFAULT_SITES_DIR: &str = "/srv/rakitra/sites";
 
@@ -105,6 +112,7 @@ struct Config {
     sites_dir: CleanDir,
     /// The directory of `panel.sock`, where the panel's requests go (ADR 0022).
     panel_dir: CleanDir,
+    agent_dir: CleanDir,
     /// The uid of rakitrad, the only peer accepted.
     allowed_uid: u32,
     /// The addresses visitors are served on.
@@ -174,6 +182,11 @@ fn command() -> Command {
             "directory of rakitrad's panel.sock: absolute, without . or ..",
             DEFAULT_PANEL_DIR,
         ))
+        .arg(dir_arg(
+            "agent-dir",
+            "directory of rakitrad's agent.sock: absolute, without . or ..",
+            DEFAULT_AGENT_DIR,
+        ))
 }
 
 /// Reads the settings from command-line arguments (without the program name).
@@ -210,6 +223,7 @@ fn config_from(matches: &ArgMatches) -> Config {
         state_dir: dir("state-dir"),
         sites_dir: dir("sites-dir"),
         panel_dir: dir("panel-dir"),
+        agent_dir: dir("agent-dir"),
         allowed_uid: matches
             .get_one::<u32>("allowed-uid")
             .copied()
@@ -315,7 +329,8 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
     let forwarder = Arc::new(
         Forwarder::new(Arc::clone(&routes), https, limits)
             .with_sites(site::Sites::new(config.sites_dir.as_path()))
-            .with_panel(config.panel_dir.as_path().join(PANEL_SOCKET_NAME)),
+            .with_panel(config.panel_dir.as_path().join(PANEL_SOCKET_NAME))
+            .with_agent(config.agent_dir.as_path().join(AGENT_SOCKET_NAME)),
     );
     let control = control::Control::new(config.allowed_uid, routes, state, certificates);
     let (stop, stopping) = watch::channel(false);
@@ -424,6 +439,7 @@ mod tests {
                 state_dir: CleanDir::new(Path::new("/var/lib/rakitra-proxy")).unwrap(),
                 sites_dir: CleanDir::new(Path::new("/srv/rakitra/sites")).unwrap(),
                 panel_dir: CleanDir::new(Path::new("/run/rakitra/panel")).unwrap(),
+                agent_dir: CleanDir::new(Path::new("/run/rakitra/agent")).unwrap(),
                 allowed_uid: 998,
                 listen: vec!["0.0.0.0:80".parse().unwrap()],
                 listen_tls: vec!["0.0.0.0:443".parse().unwrap()],
@@ -549,6 +565,7 @@ mod tests {
             state_dir: CleanDir::new(&parent.path().join("state")).unwrap(),
             sites_dir: CleanDir::new(&parent.path().join("sites")).unwrap(),
             panel_dir: CleanDir::new(&parent.path().join("panel")).unwrap(),
+            agent_dir: CleanDir::new(&parent.path().join("agent")).unwrap(),
             allowed_uid: parent.uid(),
             listen: vec!["127.0.0.1:0".parse().unwrap()],
             listen_tls: vec!["127.0.0.1:0".parse().unwrap()],

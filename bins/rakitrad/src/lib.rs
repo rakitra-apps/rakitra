@@ -31,6 +31,7 @@ pub mod access;
 pub mod account;
 pub mod acme;
 mod acme_scheduler;
+mod agent_endpoint;
 mod api;
 pub mod app_config;
 mod challenge_relay;
@@ -71,6 +72,10 @@ const DEFAULT_SOCKET_DIR: &str = "/run/rakitra/rakitrad";
 
 /// The directory that holds `panel.sock` (ADR 0022).
 const DEFAULT_PANEL_DIR: &str = "/run/rakitra/panel";
+
+/// Where the proxy hands the connections of workers to rakitrad unless
+/// `--agent-dir` says otherwise.
+const DEFAULT_AGENT_DIR: &str = "/run/rakitra/agent";
 
 /// Connections served at once; more are closed straight away.
 const MAX_CONNECTIONS: usize = 64;
@@ -116,6 +121,9 @@ struct Config {
     socket_dir: SocketDir,
     /// The directory that holds `panel.sock`, served only with a proxy.
     panel_dir: SocketDir,
+    /// The directory that holds `agent.sock`, served only with a proxy
+    /// (ADR 0027).
+    agent_dir: SocketDir,
     /// How long the audit log keeps an event.
     audit_retention: AuditRetention,
     /// The directory that holds `master-<id>.key`.
@@ -216,6 +224,7 @@ fn command() -> Command {
                 .value_parser(|text: &str| SocketDir::new(Path::new(text))),
         )
         .arg(panel_dir_arg())
+        .arg(agent_dir_arg())
         .arg(
             Arg::new("audit-retention-days")
                 .long("audit-retention-days")
@@ -342,11 +351,25 @@ fn panel_dir_arg() -> Arg {
         .value_parser(|text: &str| SocketDir::new(Path::new(text)))
 }
 
+/// `--agent-dir`.
+fn agent_dir_arg() -> Arg {
+    Arg::new("agent-dir")
+        .long("agent-dir")
+        .value_name("DIR")
+        .help(
+            "directory for agent.sock, which only rakitra-proxy may use \
+             (needs --proxy-uid): absolute, without . or ..",
+        )
+        .default_value(DEFAULT_AGENT_DIR)
+        .value_parser(|text: &str| SocketDir::new(Path::new(text)))
+}
+
 fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
     // clap guarantees all three: each has a default.
     let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
     let socket_dir = matches.get_one::<SocketDir>("socket-dir").cloned();
     let panel_dir = matches.get_one::<SocketDir>("panel-dir").cloned();
+    let agent_dir = matches.get_one::<SocketDir>("agent-dir").cloned();
     let audit_retention = matches
         .get_one::<AuditRetention>("audit-retention-days")
         .copied();
@@ -374,6 +397,8 @@ fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
         socket_dir: socket_dir.unwrap_or_default(),
         panel_dir: panel_dir
             .unwrap_or_else(|| SocketDir::new(Path::new(DEFAULT_PANEL_DIR)).unwrap_or_default()),
+        agent_dir: agent_dir
+            .unwrap_or_else(|| SocketDir::new(Path::new(DEFAULT_AGENT_DIR)).unwrap_or_default()),
         audit_retention: audit_retention.unwrap_or_default(),
         key_dir,
         proxy,
@@ -544,6 +569,16 @@ async fn serve(
             return Err(error);
         }
     };
+    let agent = match bind_agent(config, uid) {
+        Ok(agent) => agent,
+        Err(error) => {
+            let _ = bound.close();
+            if let Some((panel, _)) = panel {
+                let _ = panel.close();
+            }
+            return Err(error);
+        }
+    };
     retention::purge(&database, config.audit_retention).await;
     ready();
     let deploying = tokio::spawn(Arc::clone(&deployer).work());
@@ -582,6 +617,20 @@ async fn serve(
             }
         })
     });
+    let (link_halt, link_stopped) = tokio::sync::watch::channel(false);
+    let linking = agent.map(|(bound, proxy_uid)| {
+        let endpoint = Arc::new(agent_endpoint::Endpoint::new(
+            database.clone(),
+            Arc::clone(&keys.keyring),
+            now_unix_ms,
+        ));
+        tokio::spawn(agent_endpoint::serve(
+            endpoint,
+            bound,
+            proxy_uid,
+            link_stopped,
+        ))
+    });
     let app = api::App::new(database, keys.keyring, Arc::new(now_unix_ms))
         .with_deploys(deploys)
         .with_routes(routes)
@@ -599,6 +648,11 @@ async fn serve(
     // The route table goes again at the next start; the proxy keeps the
     // last one it stored meanwhile.
     stop(routing).await;
+    // The workers' channels end and the socket is removed.
+    let _ = link_halt.send(true);
+    if let Some(linking) = linking {
+        let _ = linking.await;
+    }
     // Challenges still held by the proxy are dropped by it after 10
     // minutes, so stopping mid-order needs no empty list.
     stop(ordering).await;
@@ -627,6 +681,20 @@ fn bind_panel(config: &Config, uid: u32) -> Result<Option<(socket::Bound, u32)>>
     let panel = socket::bind_as(&config.panel_dir, socket::PANEL_SOCKET_NAME)?;
     info!(socket = %panel.path().display(), "rakitrad listening for the panel");
     Ok(Some((panel, proxy.uid)))
+}
+
+/// Binds `agent.sock` when there is a proxy to hand workers over, with the
+/// proxy's uid, the only one served (ADR 0027).
+fn bind_agent(config: &Config, uid: u32) -> Result<Option<(socket::Bound, u32)>> {
+    let Some(proxy) = config.proxy.as_ref() else {
+        return Ok(None);
+    };
+    socket::prepare_dir_for(&config.agent_dir, uid, socket::PANEL_GROUP, || {
+        socket::group_id(socket::PANEL_GROUP, Path::new(GROUP_FILE))
+    })?;
+    let agent = socket::bind_as(&config.agent_dir, agent_endpoint::SOCKET_NAME)?;
+    info!(socket = %agent.path().display(), "rakitrad listening for workers");
+    Ok(Some((agent, proxy.uid)))
 }
 
 /// Serves the API on `bound`, and the panel's on its socket if there is
@@ -858,6 +926,7 @@ mod tests {
             data_dir: parent.path().join("data"),
             socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
             panel_dir: SocketDir::new(&parent.path().join("panel")).unwrap(),
+            agent_dir: SocketDir::new(&parent.path().join("agent")).unwrap(),
             audit_retention: AuditRetention::default(),
             key_dir: given(&key_dir(parent.path(), &[1])),
             layout: deploy::Layout {
@@ -883,6 +952,7 @@ mod tests {
                 data_dir: PathBuf::from("/var/lib/rakitra"),
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
                 panel_dir: SocketDir::new(Path::new("/run/rakitra/panel")).unwrap(),
+                agent_dir: SocketDir::new(Path::new("/run/rakitra/agent")).unwrap(),
                 audit_retention: AuditRetention::default(),
                 key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
                 layout: deploy::Layout::installed(Path::new("/var/lib/rakitra")),

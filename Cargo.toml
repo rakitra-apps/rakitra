@@ -42,6 +42,7 @@ rakitra-build = { path = "crates/rakitra-build" }
 rakitra-client = { path = "crates/rakitra-client" }
 rakitra-core = { path = "crates/rakitra-core" }
 rakitra-crypto = { path = "crates/rakitra-crypto" }
+rakitra-link = { path = "crates/rakitra-link" }
 rakitra-pki = { path = "crates/rakitra-pki" }
 rakitra-db = { path = "crates/rakitra-db" }
 rakitra-helper = { path = "bins/rakitra-helper" }

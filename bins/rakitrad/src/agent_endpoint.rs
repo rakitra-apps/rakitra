@@ -1,0 +1,576 @@
+//! Where workers reach rakitrad (ADR 0027).
+//!
+//! `rakitra-proxy` owns port 443. When a connection's ClientHello offers the
+//! ALPN `rakitra-agent/1`, the proxy hands the raw bytes to `agent.sock`
+//! and does nothing else with them. The mutual TLS ends here, in rakitrad:
+//! the client certificate must come from the internal CA, name a worker
+//! that exists, and carry a serial that is neither revoked nor expired.
+//! The proxy never sees a key or a message.
+//!
+//! The channel then carries heartbeats. A removed worker's channel is
+//! closed within [`REVALIDATE_EVERY`]; a new one is refused at once.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rakitra_core::ServerName;
+use rakitra_crypto::Keyring;
+use rakitra_db::Database;
+use rakitra_link::{
+    HEARTBEAT_EVERY, IDLE_LIMIT, LinkError, Message, SERVER_NAME, accept_hello, receive, send,
+};
+use rakitra_pki::{Ca, identity_of};
+use rustls::ServerConfig;
+use tokio::io::{AsyncRead, AsyncWrite, ReadHalf, WriteHalf};
+use tokio::net::UnixStream;
+use tokio::sync::{Semaphore, mpsc, watch};
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tokio_rustls::TlsAcceptor;
+use tracing::{debug, info, warn};
+
+use crate::socket::Bound;
+
+/// The name of the socket inside the agent directory.
+pub(crate) const SOCKET_NAME: &str = "agent.sock";
+
+/// How many channels may be open or opening at once. The proxy is a plain
+/// pipe, so the limit is global: it bounds memory, not abuse by one address.
+const MAX_CHANNELS: usize = 256;
+
+/// How long the TLS handshake and the hello may take together.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How often an open channel's certificate is looked up again.
+pub(crate) const REVALIDATE_EVERY: Duration = Duration::from_secs(5);
+
+/// How long a built TLS configuration is reused before the CA is read again.
+const CONFIG_TTL: Duration = Duration::from_secs(3600);
+
+/// How long to pause after a failed `accept`.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+
+/// What the endpoint needs to know who a worker is.
+pub(crate) struct Endpoint {
+    database: Database,
+    keyring: Arc<Keyring>,
+    clock: fn() -> i64,
+    config: Mutex<Option<(Instant, Arc<ServerConfig>)>>,
+}
+
+impl Endpoint {
+    pub(crate) fn new(database: Database, keyring: Arc<Keyring>, clock: fn() -> i64) -> Self {
+        Self {
+            database,
+            keyring,
+            clock,
+            config: Mutex::new(None),
+        }
+    }
+
+    /// The TLS configuration, or `None` while there is no CA (no worker has
+    /// been added yet). Main's certificate is made in memory and never
+    /// stored.
+    async fn tls(&self) -> anyhow::Result<Option<Arc<ServerConfig>>> {
+        let cached = {
+            let guard = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+            guard
+                .as_ref()
+                .filter(|(at, _)| at.elapsed() < CONFIG_TTL)
+                .map(|(_, config)| Arc::clone(config))
+        };
+        if cached.is_some() {
+            return Ok(cached);
+        }
+        let Some(stored) = self.database.ca(&self.keyring).await? else {
+            return Ok(None);
+        };
+        let ca = Ca::from_pem(&stored.certificate_pem, &stored.key_pem)?;
+        let now_secs = (self.clock)().div_euclid(1000);
+        let (certificate, key) = ca.issue_endpoint(SERVER_NAME, now_secs)?;
+        let config = rakitra_link::server_config(&stored.certificate_pem, &certificate, &key)?;
+        let mut guard = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some((Instant::now(), Arc::clone(&config)));
+        Ok(Some(config))
+    }
+
+    /// The worker the certificate with `serial` belongs to, if it is still
+    /// valid, and only when it is the worker `name`.
+    async fn still_valid(&self, name: &ServerName, serial: &str) -> bool {
+        match self
+            .database
+            .worker_of_certificate(serial, (self.clock)())
+            .await
+        {
+            Ok(Some(server)) => &server.name == name,
+            Ok(None) => false,
+            Err(error) => {
+                // Not knowing is not a yes.
+                warn!(%error, "looking up a worker's certificate failed");
+                false
+            }
+        }
+    }
+}
+
+/// Accepts the proxy's connections on `bound` until `stopped` says so, then
+/// closes the socket.
+pub(crate) async fn serve(
+    endpoint: Arc<Endpoint>,
+    bound: Bound,
+    proxy_uid: u32,
+    mut stopped: watch::Receiver<bool>,
+) {
+    let permits = Arc::new(Semaphore::new(MAX_CHANNELS));
+    let mut channels = JoinSet::new();
+    loop {
+        while channels.try_join_next().is_some() {}
+        tokio::select! {
+            () = halted(&mut stopped) => break,
+            accepted = bound.listener().accept() => match accepted {
+                Ok((stream, _)) => {
+                    match stream.peer_cred() {
+                        Ok(peer) if peer.uid() == proxy_uid => {}
+                        Ok(peer) => {
+                            warn!(uid = peer.uid(), "refused a connection: only rakitra-proxy uses the agent socket");
+                            continue;
+                        }
+                        Err(error) => {
+                            warn!(%error, "reading the peer of the agent socket failed");
+                            continue;
+                        }
+                    }
+                    let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
+                        warn!(max = MAX_CHANNELS, "too many worker channels, closing a new one");
+                        continue;
+                    };
+                    let (endpoint, stopped) = (Arc::clone(&endpoint), stopped.clone());
+                    channels.spawn(async move {
+                        channel(&endpoint, stream, stopped).await;
+                        drop(permit);
+                    });
+                }
+                Err(error) => {
+                    warn!(%error, "accepting a worker connection failed");
+                    tokio::time::sleep(ACCEPT_BACKOFF).await;
+                }
+            },
+        }
+    }
+    // Dropping the set cancels every open channel.
+    drop(channels);
+    if let Err(error) = bound.close() {
+        warn!(%error, "closing the agent socket failed");
+    }
+}
+
+/// Completes once the stop signal is given. Not holding the watch's guard
+/// keeps the futures that use it `Send`.
+async fn halted(stopped: &mut watch::Receiver<bool>) {
+    let _ = stopped.wait_for(|stop| *stop).await;
+}
+
+/// Why a channel ended, for the log.
+#[derive(Debug)]
+enum Ended {
+    Stopped,
+    Revoked,
+    Silent,
+    Failed(LinkError),
+}
+
+impl std::fmt::Display for Ended {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Stopped => f.write_str("rakitrad is stopping"),
+            Self::Revoked => f.write_str("the certificate is no longer valid"),
+            Self::Silent => f.write_str("the worker went quiet or closed"),
+            Self::Failed(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+async fn channel(endpoint: &Endpoint, stream: UnixStream, stopped: watch::Receiver<bool>) {
+    match serve_stream(endpoint, stream, stopped).await {
+        Ok(()) => {}
+        Err(error) => debug!(%error, "a worker connection ended"),
+    }
+}
+
+/// One connection, from the handshake to the end. Generic over the stream
+/// so tests need no socket.
+pub(crate) async fn serve_stream<S>(
+    endpoint: &Endpoint,
+    stream: S,
+    stopped: watch::Receiver<bool>,
+) -> anyhow::Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let Some(config) = endpoint.tls().await? else {
+        anyhow::bail!("a worker connected but there is no CA");
+    };
+    let opened = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        let mut tls = TlsAcceptor::from(config).accept(stream).await?;
+        let (name, serial) = {
+            let (_, connection) = tls.get_ref();
+            let Some(der) = connection.peer_certificates().and_then(<[_]>::first) else {
+                anyhow::bail!("no client certificate");
+            };
+            let identity = identity_of(der.as_ref())?;
+            (identity.name, identity.serial)
+        };
+        if !endpoint.still_valid(&name, &serial).await {
+            anyhow::bail!("the certificate of {name} is not valid");
+        }
+        let agent = accept_hello(&mut tls, (endpoint.clock)()).await?;
+        Ok::<_, anyhow::Error>((tls, name, serial, agent))
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("the handshake took too long"))??;
+    let (tls, name, serial, agent) = opened;
+    info!(server = %name, %agent, "a worker connected");
+    let ended = session(endpoint, tls, &name, &serial, stopped).await;
+    info!(server = %name, ended = %ended, "a worker disconnected");
+    Ok(())
+}
+
+/// The open channel: answers pings, pings the worker, and closes when the
+/// certificate stops being valid, the worker goes quiet, or rakitrad stops.
+async fn session<S>(
+    endpoint: &Endpoint,
+    stream: S,
+    name: &ServerName,
+    serial: &str,
+    mut stopped: watch::Receiver<bool>,
+) -> Ended
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (reader, mut writer) = tokio::io::split(stream);
+    // `receive` is not cancel-safe, so one task owns the reading.
+    let (inbox, mut messages) = mpsc::channel(8);
+    let reading = tokio::spawn(read_messages(reader, inbox));
+    let mut heartbeat = tokio::time::interval(HEARTBEAT_EVERY);
+    let mut revalidate = tokio::time::interval(REVALIDATE_EVERY);
+    // The first tick of an interval is immediate: the certificate was
+    // looked at a moment ago.
+    heartbeat.tick().await;
+    revalidate.tick().await;
+    let mut seq = 0_u64;
+    let ended = loop {
+        tokio::select! {
+            () = halted(&mut stopped) => break Ended::Stopped,
+            _ = revalidate.tick() => {
+                if !endpoint.still_valid(name, serial).await {
+                    break Ended::Revoked;
+                }
+            }
+            _ = heartbeat.tick() => {
+                seq = seq.wrapping_add(1);
+                if let Err(error) = write(&mut writer, &Message::Ping { seq }).await {
+                    break Ended::Failed(error);
+                }
+            }
+            received = messages.recv() => match received {
+                None | Some(Err(LinkError::TimedOut(_))) => break Ended::Silent,
+                Some(Err(error)) => break Ended::Failed(error),
+                Some(Ok(Message::Ping { seq })) => {
+                    if let Err(error) = write(&mut writer, &Message::Pong { seq }).await {
+                        break Ended::Failed(error);
+                    }
+                }
+                Some(Ok(Message::Pong { .. })) => {}
+                Some(Ok(other)) => {
+                    warn!(server = %name, message = ?other, "a worker sent a message it should not");
+                    break Ended::Failed(LinkError::Unexpected);
+                }
+            },
+        }
+    };
+    reading.abort();
+    ended
+}
+
+async fn write<S>(writer: &mut WriteHalf<S>, message: &Message) -> Result<(), LinkError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    tokio::time::timeout(IDLE_LIMIT, send(writer, message))
+        .await
+        .map_err(|_| LinkError::TimedOut(IDLE_LIMIT))?
+}
+
+async fn read_messages<S>(mut reader: ReadHalf<S>, inbox: mpsc::Sender<Result<Message, LinkError>>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    loop {
+        let message = receive(&mut reader).await;
+        let failed = message.is_err();
+        if inbox.send(message).await.is_err() || failed {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use rakitra_crypto::{KeyId, MasterKey};
+    use rakitra_db::{Actor, ServerRole};
+    use rakitra_pki::WorkerRequest;
+    use tokio::io::duplex;
+    use tokio_rustls::TlsConnector;
+
+    fn clock() -> i64 {
+        crate::now_unix_ms()
+    }
+
+    struct Fixture {
+        endpoint: Arc<Endpoint>,
+        database: Database,
+        ca: Ca,
+        ca_pem: String,
+        keyring: Arc<Keyring>,
+        _dir: tempfile::TempDir,
+    }
+
+    fn actor() -> Actor {
+        Actor::new("owner", "socket").unwrap()
+    }
+
+    async fn fixture() -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
+        let keyring = Arc::new(Keyring::new([key]).unwrap());
+        let (ca, key) = Ca::generate(clock() / 1000).unwrap();
+        database
+            .store_ca(&actor(), &keyring, ca.certificate_pem(), &key)
+            .await
+            .unwrap();
+        Fixture {
+            endpoint: Arc::new(Endpoint::new(database.clone(), Arc::clone(&keyring), clock)),
+            ca_pem: ca.certificate_pem().to_owned(),
+            database,
+            ca,
+            keyring,
+            _dir: dir,
+        }
+    }
+
+    /// A worker `name` with a valid certificate, as `(cert_pem, key_pem)`.
+    async fn worker(f: &Fixture, name: &str) -> (String, String, rakitra_core::ServerId) {
+        let name: ServerName = name.parse().unwrap();
+        let server = f
+            .database
+            .add_server(&actor(), &name, ServerRole::Worker)
+            .await
+            .unwrap();
+        let request = WorkerRequest::generate(&name).unwrap();
+        let issued =
+            f.ca.sign_worker(&request.csr_pem, &name, clock() / 1000)
+                .unwrap();
+        let hash = rakitra_pki::JoinToken::generate().unwrap().hash();
+        f.database
+            .set_join_token(&actor(), server.id, hash, clock() + 60_000)
+            .await
+            .unwrap();
+        f.database
+            .redeem_join_token(
+                &actor(),
+                hash,
+                &issued.serial,
+                issued.not_after.saturating_mul(1000),
+            )
+            .await
+            .unwrap();
+        (
+            issued.certificate_pem,
+            request.key_pem.to_string(),
+            server.id,
+        )
+    }
+
+    /// Opens a channel as the worker, over an in-memory pipe, and gives the
+    /// worker's side once the hello went through.
+    async fn open(
+        f: &Fixture,
+        cert: &str,
+        key: &str,
+    ) -> (
+        Result<tokio_rustls::client::TlsStream<tokio::io::DuplexStream>, LinkError>,
+        watch::Sender<bool>,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
+        let (near, far) = duplex(16 * 1024);
+        let (halt, stopped) = watch::channel(false);
+        let endpoint = Arc::clone(&f.endpoint);
+        let served = tokio::spawn(async move { serve_stream(&endpoint, far, stopped).await });
+        let config = rakitra_link::client_config(&f.ca_pem, cert, key).unwrap();
+        let name = rustls::pki_types::ServerName::try_from(SERVER_NAME).unwrap();
+        let opened = async {
+            let mut tls = TlsConnector::from(config)
+                .connect(name, near)
+                .await
+                .map_err(LinkError::Connect)?;
+            send(
+                &mut tls,
+                &Message::Hello {
+                    version: rakitra_link::PROTOCOL_VERSION,
+                    agent: "test".to_owned(),
+                },
+            )
+            .await?;
+            match receive(&mut tls).await? {
+                Message::Welcome { .. } => Ok(tls),
+                _ => Err(LinkError::Unexpected),
+            }
+        }
+        .await;
+        (opened, halt, served)
+    }
+
+    #[tokio::test]
+    async fn a_joined_worker_gets_a_channel_and_its_pings_are_answered() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        send(&mut tls, &Message::Ping { seq: 7 }).await.unwrap();
+
+        assert_eq!(receive(&mut tls).await.unwrap(), Message::Pong { seq: 7 });
+    }
+
+    #[tokio::test]
+    async fn a_certificate_of_another_ca_is_refused() {
+        let f = fixture().await;
+        let (other, _) = Ca::generate(clock() / 1000).unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        let request = WorkerRequest::generate(&name).unwrap();
+        let issued = other
+            .sign_worker(&request.csr_pem, &name, clock() / 1000)
+            .unwrap();
+
+        let (opened, _halt, served) = open(&f, &issued.certificate_pem, &request.key_pem).await;
+
+        assert!(opened.is_err());
+        assert!(served.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_certificate_the_database_does_not_know_is_refused() {
+        let f = fixture().await;
+        let name: ServerName = "edge-1".parse().unwrap();
+        let request = WorkerRequest::generate(&name).unwrap();
+        let issued =
+            f.ca.sign_worker(&request.csr_pem, &name, clock() / 1000)
+                .unwrap();
+
+        let (opened, _halt, served) = open(&f, &issued.certificate_pem, &request.key_pem).await;
+
+        assert!(opened.is_err());
+        assert!(served.await.unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_removed_worker_is_refused_at_once() {
+        let f = fixture().await;
+        let (cert, key, id) = worker(&f, "edge-1").await;
+        f.database.remove_server(&actor(), id).await.unwrap();
+
+        let (opened, _halt, served) = open(&f, &cert, &key).await;
+
+        assert!(opened.is_err());
+        assert!(served.await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_removed_while_connected_is_cut_off_within_the_recheck() {
+        let f = fixture().await;
+        let (cert, key, id) = worker(&f, "edge-1").await;
+        let (opened, _halt, served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        f.database.remove_server(&actor(), id).await.unwrap();
+
+        tokio::time::sleep(REVALIDATE_EVERY * 2).await;
+
+        assert!(served.await.unwrap().is_ok());
+        assert!(receive(&mut tls).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_hello_with_another_version_is_refused() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (near, far) = duplex(16 * 1024);
+        let (_halt, stopped) = watch::channel(false);
+        let endpoint = Arc::clone(&f.endpoint);
+        let served = tokio::spawn(async move { serve_stream(&endpoint, far, stopped).await });
+        let config = rakitra_link::client_config(&f.ca_pem, &cert, &key).unwrap();
+        let name = rustls::pki_types::ServerName::try_from(SERVER_NAME).unwrap();
+        let mut tls = TlsConnector::from(config)
+            .connect(name, near)
+            .await
+            .unwrap();
+
+        send(
+            &mut tls,
+            &Message::Hello {
+                version: 99,
+                agent: "test".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            receive(&mut tls).await.unwrap(),
+            Message::Refused { .. }
+        ));
+        assert!(served.await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn main_pings_an_idle_worker() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+
+        let message = receive(&mut tls).await.unwrap();
+
+        assert_eq!(message, Message::Ping { seq: 1 });
+    }
+
+    #[tokio::test]
+    async fn without_a_ca_a_connection_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let database = Database::open(&dir.path().join("data")).unwrap();
+        let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
+        let endpoint = Endpoint::new(database, Arc::new(Keyring::new([key]).unwrap()), clock);
+        let (_halt, stopped) = watch::channel(false);
+        let (_near, far) = duplex(1024);
+
+        let result = serve_stream(&endpoint, far, stopped).await;
+
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn stopping_closes_open_channels() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, halt, served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+
+        halt.send(true).unwrap();
+
+        assert!(served.await.unwrap().is_ok());
+        assert!(receive(&mut tls).await.is_err());
+        let _ = &f.keyring;
+    }
+}

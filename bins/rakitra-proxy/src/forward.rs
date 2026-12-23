@@ -151,6 +151,8 @@ pub(crate) struct Forwarder {
     sites: Option<Sites>,
     /// Warns that a site cannot be read.
     sites_unavailable: Sparingly,
+    /// rakitrad's `agent.sock`, where workers' connections go (ADR 0027).
+    agent: Option<std::path::PathBuf>,
 }
 
 impl Forwarder {
@@ -172,7 +174,19 @@ impl Forwarder {
             held: Arc::new(Held::new(limits.held)),
             sites: None,
             sites_unavailable: Sparingly::default(),
+            agent: None,
         }
+    }
+
+    /// Hands the connections of workers to the socket at `path`.
+    pub(crate) fn with_agent(mut self, path: std::path::PathBuf) -> Self {
+        self.agent = Some(path);
+        self
+    }
+
+    /// Where the connections of workers go, if anywhere.
+    pub(crate) fn agent_socket(&self) -> Option<&std::path::Path> {
+        self.agent.as_deref()
     }
 
     /// Sends the panel's requests to the socket at `path` (ADR 0022).
