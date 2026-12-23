@@ -48,3 +48,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0022](0022-panel-mode.md) | Mode panel: public dan private | Diterima |
 | [0023](0023-panel-domain-row.md) | Domain panel sebagai baris `domains` tanpa app | Diterima |
 | [0024](0024-host-hardening.md) | Hardening host lewat helper: firewall dengan konfirmasi | Diterima |
+| [0025](0025-setup-wizard.md) | Wizard `rakitra setup`: lewat rakitrad, bukan langsung ke helper | Diterima |

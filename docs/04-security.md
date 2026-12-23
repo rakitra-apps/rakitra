@@ -15,7 +15,7 @@ Keamanan adalah prioritas nomor satu. Kalau ada konflik antara keamanan dan keny
 
 ## Profil hardening server
 
-Dipilih saat `rakitra setup`.
+Dipilih saat `rakitra setup` ([ADR 0025](adr/0025-setup-wizard.md)). Wizard tidak pernah mengalihkan panel ke public sendiri: domain baru belum bersertifikat, jadi di profil standard ia mencetak `rakitra panel mode public` sebagai langkah berikut.
 
 | Profil | Isi |
 |---|---|

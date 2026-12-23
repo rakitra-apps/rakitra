@@ -279,7 +279,10 @@ async fn id_of(client: &mut Client, username: &Username) -> Result<String, Error
 
 /// A new password for `username`: asked twice at a terminal, where both
 /// must match, else one line of stdin. Nothing is sent when they differ.
-fn new_password(input: &mut Input<'_, '_>, username: &Username) -> Result<SecretString, Failure> {
+pub(crate) fn new_password(
+    input: &mut Input<'_, '_>,
+    username: &Username,
+) -> Result<SecretString, Failure> {
     let what = "the new password";
     let password = input.secret(&format!("New password for {username}: "), what)?;
     if input.can_ask() {

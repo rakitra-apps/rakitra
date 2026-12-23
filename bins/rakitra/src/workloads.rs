@@ -402,6 +402,11 @@ impl<'r, 'a, 'io> Run<'r, 'a, 'io> {
         call(self.context, &mut self.target, &mut input, send)
     }
 
+    /// Where the remote is.
+    pub(crate) const fn address(&self) -> &crate::remote::Address {
+        &self.target.remote.address
+    }
+
     /// Whether a session token is kept for the remote.
     pub(crate) const fn signed_in(&self) -> bool {
         self.target.remote.token.is_some()

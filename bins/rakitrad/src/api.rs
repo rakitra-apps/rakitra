@@ -58,6 +58,7 @@ mod hooks;
 mod logs;
 #[cfg(feature = "fuzzing")]
 pub(crate) use logs::read_request as read_log_request;
+mod host;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod matrix;
@@ -85,15 +86,16 @@ use rakitra_api::{
     APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH,
     APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH,
     ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH,
-    Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH,
-    PANEL_MODE_PATH, PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH,
-    PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH,
-    USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH,
-    VERSION_PATH, VersionInfo,
+    HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
+    MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH,
+    PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
+    RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH,
+    USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
 use rakitra_ipc::PROTOCOL_VERSION;
+use rakitra_runtime::HelperClient;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -152,6 +154,8 @@ pub(crate) struct App {
     /// Webhook deliveries that failed, per client, on `panel.sock`.
     hook_failures: Arc<crate::throttle::Failures>,
     log_streams: Arc<logs::LogStreams>,
+    /// How the host's firewall and hardening are asked of the helper.
+    helper: HelperClient,
     /// Told when a domain is added or removed, so the proxy follows.
     routes: RoutesChanged,
     /// Whether certificates are ordered, which a domain without one shows.
@@ -174,6 +178,7 @@ impl App {
             receivers: Arc::default(),
             hook_failures: Arc::default(),
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
+            helper: HelperClient::default(),
             routes: RoutesChanged::default(),
             ordering: false,
             renewals: Arc::default(),
@@ -203,6 +208,12 @@ impl App {
     /// The same state, talking to the deploy engine through `deploys`.
     pub(crate) fn with_deploys(self, deploys: crate::deploy::Deploys) -> Self {
         Self { deploys, ..self }
+    }
+
+    /// The same state, asking `helper` to change the host.
+    #[cfg(test)]
+    pub(crate) fn with_helper(self, helper: HelperClient) -> Self {
+        Self { helper, ..self }
     }
 
     /// The same state, telling `routes` when a domain changes.
@@ -344,6 +355,9 @@ fn routes() -> Router<App> {
         .route(APP_LOG_STREAM_PATH, get(logs::stream))
         .route(GITHUB_HOOK_PATH, post(hooks::github))
         .route(GITLAB_HOOK_PATH, post(hooks::gitlab))
+        .route(HOST_FIREWALL_PATH, post(host::apply_firewall))
+        .route(HOST_FIREWALL_CONFIRM_PATH, post(host::confirm_firewall))
+        .route(HOST_HARDEN_PATH, post(host::harden))
         .route(PANEL_PATH, get(panel_mode::show))
         .route(PANEL_MODE_PATH, put(panel_mode::set))
         .route(PANEL_CONFIRM_PATH, post(panel_mode::confirm))

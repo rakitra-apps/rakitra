@@ -65,6 +65,10 @@ mod git_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod git_token_tests;
+mod host;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod host_tests;
 mod migrate;
 mod model;
 mod panel_mode;

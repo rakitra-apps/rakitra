@@ -83,8 +83,10 @@ pub enum Operation {
     SetPanelMode,
     /// Create the first owner, while there is no user. Root only.
     CreateFirstOwner,
-    /// Set the panel's domain.
+    /// Set the panel's domain. Emergency.
     SetPanelDomain,
+    /// Load the firewall and harden the host (ADR 0025). Root only.
+    HardenHost,
 }
 
 impl Operation {
@@ -116,8 +118,16 @@ impl Operation {
                 | Self::ResetSecondFactor
                 | Self::RevokeSessions
                 | Self::SetPanelMode
+                | Self::SetPanelDomain
                 | Self::CreateFirstOwner
+                | Self::HardenHost
         )
+    }
+
+    /// Whether only root may do it, and no user, whatever their role.
+    #[must_use]
+    pub const fn root_only(self) -> bool {
+        matches!(self, Self::CreateFirstOwner | Self::HardenHost)
     }
 }
 
@@ -167,6 +177,7 @@ ops!(
     SetPanelMode,
     CreateFirstOwner,
     SetPanelDomain,
+    HardenHost,
 );
 
 /// A caller's permission for the operation `O`, and the actor to audit it
@@ -349,9 +360,7 @@ impl Caller {
         match &self.principal {
             Principal::Root if operation.emergency() => Ok(&self.actor),
             Principal::Root => Err(Denied::SignInRequired),
-            Principal::User(_) if operation == Operation::CreateFirstOwner => {
-                Err(Denied::Forbidden)
-            }
+            Principal::User(_) if operation.root_only() => Err(Denied::Forbidden),
             Principal::User(found) => {
                 let session = &found.session;
                 match session.user.role {
@@ -383,7 +392,7 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 1_796_947_200_000;
-    const ALL: [Operation; 14] = [
+    const ALL: [Operation; 15] = [
         Operation::Read,
         Operation::Change,
         Operation::DeleteProject,
@@ -398,6 +407,7 @@ mod tests {
         Operation::SetPanelMode,
         Operation::CreateFirstOwner,
         Operation::SetPanelDomain,
+        Operation::HardenHost,
     ];
 
     struct Fixture {
@@ -493,7 +503,7 @@ mod tests {
         for operation in ALL {
             let within = user.check(operation, after - 1);
             let past = user.check(operation, after);
-            if operation == Operation::CreateFirstOwner {
+            if operation.root_only() {
                 assert_eq!(within.unwrap_err(), Denied::Forbidden);
                 assert_eq!(past.unwrap_err(), Denied::Forbidden);
                 continue;
@@ -523,6 +533,10 @@ mod tests {
         assert_eq!(
             root.authorize::<ops::CreateFirstOwner>(NOW + 1)
                 .unwrap_err(),
+            Denied::Forbidden
+        );
+        assert_eq!(
+            root.authorize::<ops::HardenHost>(NOW + 1).unwrap_err(),
             Denied::Forbidden
         );
     }
@@ -607,6 +621,7 @@ mod tests {
             ops::SetPanelMode::OPERATION,
             ops::CreateFirstOwner::OPERATION,
             ops::SetPanelDomain::OPERATION,
+            ops::HardenHost::OPERATION,
         ];
         assert_eq!(typed, ALL);
     }
@@ -639,8 +654,15 @@ mod tests {
                 Operation::ResetSecondFactor,
                 Operation::RevokeSessions,
                 Operation::SetPanelMode,
+                Operation::SetPanelDomain,
                 Operation::CreateFirstOwner,
+                Operation::HardenHost,
             ]
+        );
+        let root_only: Vec<_> = ALL.into_iter().filter(|op| op.root_only()).collect();
+        assert_eq!(
+            root_only,
+            [Operation::CreateFirstOwner, Operation::HardenHost]
         );
     }
 

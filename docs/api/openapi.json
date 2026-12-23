@@ -3498,6 +3498,226 @@
         }
       }
     },
+    "/v1/host/firewall": {
+      "post": {
+        "summary": "Loads the firewall: everything closed but SSH, 80 and 443, and the app ports closed to the outside. It is undone after 60 seconds unless `POST /v1/host/firewall/confirm` arrives, so a rule that locks the administrator out does not stay",
+        "operationId": "apply_firewall",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirewallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Loaded; confirm from a new SSH session"
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only root on the server's own socket may",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A firewall already waits to be confirmed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {}
+        ]
+      }
+    },
+    "/v1/host/firewall/confirm": {
+      "post": {
+        "summary": "Keeps the firewall that waits, and loads it at every boot",
+        "operationId": "confirm_firewall",
+        "responses": {
+          "204": {
+            "description": "Kept"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only root on the server's own socket may",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nothing waits to be confirmed, or its time ran out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {}
+        ]
+      }
+    },
+    "/v1/host/harden": {
+      "post": {
+        "summary": "Applies one hardening step; applying it again changes nothing",
+        "operationId": "harden_host",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HardenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Applied"
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only root on the server's own socket may",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is refused: for ssh, no login has an authorized key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {}
+        ]
+      }
+    },
     "/v1/panel": {
       "get": {
         "summary": "The panel's mode, and the switch that waits to be confirmed",
@@ -3686,7 +3906,7 @@
         ]
       },
       "put": {
-        "summary": "Sets the panel's domain, replacing the one it had with its certificate. Only while the panel is private, and in sudo mode",
+        "summary": "Sets the panel's domain, replacing the one it had with its certificate. Only while the panel is private, and in sudo mode; root without a session may do it from the server's own socket, without sudo",
         "operationId": "set_panel_domain",
         "requestBody": {
           "content": {
@@ -3776,7 +3996,8 @@
           },
           {
             "cookie": []
-          }
+          },
+          {}
         ]
       }
     },
@@ -5860,6 +6081,22 @@
           }
         }
       },
+      "FirewallRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/host/firewall`.",
+        "required": [
+          "ssh_port"
+        ],
+        "properties": {
+          "ssh_port": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The port SSH listens on: 1 to 65535, not 80, not 443 and not one of\nthe app ports 20000 to 29999.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "GitSourceInfo": {
         "type": "object",
         "description": "Where an app's deployments from Git fetch their source.",
@@ -5965,6 +6202,30 @@
             "description": "`rkh1_` and 64 lowercase hex digits."
           }
         }
+      },
+      "HardenRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/host/harden`.",
+        "required": [
+          "step"
+        ],
+        "properties": {
+          "step": {
+            "$ref": "#/components/schemas/HardenStep",
+            "description": "The step to apply; applying it again changes nothing."
+          }
+        },
+        "additionalProperties": false
+      },
+      "HardenStep": {
+        "type": "string",
+        "description": "One step of hardening the host.",
+        "enum": [
+          "sysctl",
+          "swap",
+          "auto_updates",
+          "ssh"
+        ]
       },
       "Health": {
         "type": "object",
