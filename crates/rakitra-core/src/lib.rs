@@ -37,8 +37,8 @@ pub use git_auth::{
 pub use health::{HealthPath, ParseHealthPathError};
 pub use host::{Hostname, ParseHostnameError, ParseWildcardError, WildcardHost};
 pub use id::{
-    AppId, AuditEventId, CertificateId, DeploymentId, DomainId, EnvironmentId, ParseIdError,
-    ProjectId, ReleaseId, RequestId, ServerId, SessionId, UserId,
+    AppId, AuditEventId, CertificateId, DeploymentId, DnsProviderId, DomainId, EnvironmentId,
+    ParseIdError, ProjectId, ReleaseId, RequestId, ServerId, SessionId, UserId,
 };
 pub use log::{LogCursor, LogLines, MAX_LOG_CURSOR_LEN, ParseLogCursorError, ParseLogLinesError};
 pub use name::{AppName, EnvironmentName, ParseNameError, ProjectName, ServerName, Username};

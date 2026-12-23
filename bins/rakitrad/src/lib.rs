@@ -696,8 +696,10 @@ async fn serve(
             keys::report_rekey(&hooks, keyring.active(), keys::WEBHOOK_SECRETS);
             let certificates = database.rekey_certificates(&keyring).await;
             keys::report_rekey(&certificates, keyring.active(), keys::CERTIFICATE_KEYS);
+            let dns = database.rekey_dns_providers(&keyring).await;
+            keys::report_rekey(&dns, keyring.active(), keys::DNS_PROVIDERS);
             // Only when all went through; otherwise their warnings stand.
-            if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates]) {
+            if keys::rotated_fully(&[&env, &totp, &git, &hooks, &certificates, &dns]) {
                 info!(key = %keyring.active(), "rotation at start is done");
             }
         })

@@ -363,7 +363,7 @@ pub(crate) async fn check_in_use(
 type KindCounts = (&'static str, Vec<(KeyId, u64)>);
 
 /// How many secrets of each kind each key seals.
-async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 5]> {
+async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 6]> {
     let env = database
         .env_key_counts()
         .await
@@ -384,12 +384,17 @@ async fn key_counts(database: &Database) -> anyhow::Result<[KindCounts; 5]> {
         .certificate_key_counts()
         .await
         .context("counting certificate keys per key")?;
+    let dns = database
+        .dns_provider_key_counts()
+        .await
+        .context("counting DNS provider credentials per key")?;
     Ok([
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
         (GIT_TOKENS, git),
         (WEBHOOK_SECRETS, hooks),
         (CERTIFICATE_KEYS, certificates),
+        (DNS_PROVIDERS, dns),
     ])
 }
 
@@ -419,12 +424,17 @@ async fn wrong_keys(
         .certificate_keys_that_fail(keyring)
         .await
         .context("opening up to three certificate keys per key")?;
+    let dns = database
+        .dns_provider_keys_that_fail(keyring)
+        .await
+        .context("opening up to three DNS provider credentials per key")?;
     let kinds = [
         (ENV_VARS, env),
         (TOTP_SECRETS, totp),
         (GIT_TOKENS, git),
         (WEBHOOK_SECRETS, hooks),
         (CERTIFICATE_KEYS, certificates),
+        (DNS_PROVIDERS, dns),
     ];
     Ok(kinds
         .into_iter()
@@ -504,6 +514,12 @@ async fn check_missing(
                     count,
                     "certificate keys are sealed with a key that is not loaded; rakitra-proxy keeps the certificates it already has, but these domains need new ones"
                 );
+            } else if *what == DNS_PROVIDERS {
+                warn!(
+                    key = %id,
+                    count,
+                    "DNS provider credentials are sealed with a key that is not loaded; wildcard and DNS-01 orders through them fail until the providers are added again"
+                );
             } else {
                 warn!(
                     key = %id,
@@ -549,6 +565,9 @@ pub(crate) const WEBHOOK_SECRETS: &str = "webhook secrets";
 
 /// The private keys of certificates, in messages.
 pub(crate) const CERTIFICATE_KEYS: &str = "certificate keys";
+
+/// The credentials of DNS providers, in messages.
+pub(crate) const DNS_PROVIDERS: &str = "DNS provider credentials";
 
 /// Logs how a rotation of `what` ended: nothing when there was nothing to
 /// do.

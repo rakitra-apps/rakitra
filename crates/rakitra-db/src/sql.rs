@@ -211,6 +211,50 @@ pub(crate) const SET_ACME_ACCOUNT: &str = "INSERT INTO acme_accounts \
      ON CONFLICT (directory) DO UPDATE SET sealed = excluded.sealed, \
      key_id = excluded.key_id, created_at = excluded.created_at";
 
+// --- DNS providers (migration 0023, ADR 0042) ----------------------------
+
+pub(crate) const INSERT_DNS_PROVIDER: &str = "INSERT INTO dns_providers \
+     (id, name, kind, config, sealed, key_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+
+pub(crate) const DNS_PROVIDER_NAME_TAKEN: &str =
+    "SELECT EXISTS (SELECT 1 FROM dns_providers WHERE name = ?1)";
+
+pub(crate) const DNS_PROVIDER_COUNT: &str = "SELECT count(*) FROM dns_providers";
+
+// What is not secret; never the sealed bytes.
+pub(crate) const DNS_PROVIDERS: &str =
+    "SELECT id, name, kind, config, created_at FROM dns_providers ORDER BY name";
+
+// What a provider's code needs: the config, and the sealed credentials with
+// the key that sealed them.
+pub(crate) const DNS_PROVIDER_CREDENTIALS: &str =
+    "SELECT id, kind, config, key_id, sealed FROM dns_providers ORDER BY name";
+
+pub(crate) const DNS_PROVIDER_BY_NAME: &str = "SELECT id FROM dns_providers WHERE name = ?1";
+
+pub(crate) const DELETE_DNS_PROVIDER: &str = "DELETE FROM dns_providers WHERE id = ?1";
+
+pub(crate) const DNS_PROVIDER_KEY_COUNTS: &str =
+    "SELECT key_id, count(*) FROM dns_providers GROUP BY key_id ORDER BY key_id";
+
+// Up to three providers per key that seals any, the lowest rowids.
+pub(crate) const DNS_PROVIDER_KEY_SAMPLES: &str = "SELECT id, key_id, sealed FROM dns_providers \
+     WHERE rowid IN ( \
+         SELECT rowid FROM ( \
+             SELECT rowid, row_number() OVER (PARTITION BY key_id ORDER BY rowid) AS n \
+             FROM dns_providers) \
+         WHERE n <= 3) \
+     ORDER BY key_id, rowid";
+
+// Rotation: providers sealed with a key other than ?1, after the id ?2, at
+// most ?3 of them.
+pub(crate) const DNS_PROVIDER_STALE: &str = "SELECT id, sealed FROM dns_providers \
+     WHERE key_id <> ?1 AND id > ?2 ORDER BY id LIMIT ?3";
+
+// Re-seals only if the row still holds the bytes that were opened.
+pub(crate) const REKEY_DNS_PROVIDER: &str = "UPDATE dns_providers SET key_id = ?3, sealed = ?4 \
+     WHERE id = ?1 AND sealed = ?2";
+
 pub(crate) const CERTIFICATE_ATTEMPT: &str = "SELECT failures, next_attempt, last_error \
      FROM certificate_attempts WHERE domain_id = ?1";
 
@@ -894,6 +938,9 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_CERTIFICATE,
     REKEY_CERTIFICATE,
     SET_ACME_ACCOUNT,
+    INSERT_DNS_PROVIDER,
+    DELETE_DNS_PROVIDER,
+    REKEY_DNS_PROVIDER,
     SET_CERTIFICATE_ATTEMPT,
     END_CERTIFICATE_WAIT,
     DELETE_CERTIFICATE_ATTEMPT,
@@ -985,6 +1032,14 @@ pub(crate) const READS: &[&str] = &[
     CERTIFICATE_KEY_SAMPLES,
     CERTIFICATE_STALE,
     ACME_ACCOUNT,
+    DNS_PROVIDER_NAME_TAKEN,
+    DNS_PROVIDER_COUNT,
+    DNS_PROVIDERS,
+    DNS_PROVIDER_CREDENTIALS,
+    DNS_PROVIDER_BY_NAME,
+    DNS_PROVIDER_KEY_COUNTS,
+    DNS_PROVIDER_KEY_SAMPLES,
+    DNS_PROVIDER_STALE,
     CERTIFICATE_ATTEMPT,
     ACME_CANDIDATES,
     APP_CERTIFICATES,

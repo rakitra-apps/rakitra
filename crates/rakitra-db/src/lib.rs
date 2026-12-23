@@ -52,6 +52,10 @@ mod deploys;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod deploys_tests;
+mod dns_providers;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod dns_providers_tests;
 mod env;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -115,6 +119,10 @@ pub use deploys::{
     Deployment, DeploymentFailure, DeploymentKind, DeploymentState, Failed, Instance, InstanceRole,
     KEPT_RELEASES, MAX_DEPLOYMENT_PAGE, MAX_QUEUED_DEPLOYMENTS, Release, ServedDomain, SiteLive,
     StartCommand, StartProgram, WentLive,
+};
+pub use dns_providers::{
+    DnsProviderRecord, MAX_DNS_PROVIDER_CONFIG_LEN, MAX_DNS_PROVIDER_KIND_LEN,
+    MAX_DNS_PROVIDER_NAME_LEN, MAX_DNS_PROVIDERS, NewDnsProvider, OpenedDnsProvider,
 };
 pub use env::{EnvVar, MAX_ENV_BYTES_PER_APP, MAX_ENV_VARS_PER_APP, Rekeyed, env_bytes};
 pub use error::DbError;

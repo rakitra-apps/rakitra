@@ -45,6 +45,10 @@ pub(crate) const ACME_ACCOUNT_CONTEXT: &[u8] = b"rakitra acme-account v1";
 /// also the start of its associated data (ADR 0026).
 pub(crate) const CA_KEY_CONTEXT: &[u8] = b"rakitra ca-key v1";
 
+/// The HKDF `info` for the key that seals the credentials of DNS providers,
+/// also the start of their associated data (ADR 0042).
+pub(crate) const DNS_PROVIDER_CONTEXT: &[u8] = b"rakitra dns-provider v1";
+
 /// What a derived key seals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
@@ -62,6 +66,8 @@ pub(crate) enum Purpose {
     AcmeAccount,
     /// The private key of the internal CA.
     CaKey,
+    /// Credentials of DNS providers.
+    DnsProvider,
 }
 
 impl Purpose {
@@ -75,6 +81,7 @@ impl Purpose {
             Self::CertificateKey => CERTIFICATE_KEY_CONTEXT,
             Self::AcmeAccount => ACME_ACCOUNT_CONTEXT,
             Self::CaKey => CA_KEY_CONTEXT,
+            Self::DnsProvider => DNS_PROVIDER_CONTEXT,
         }
     }
 }
@@ -89,6 +96,7 @@ struct Ciphers {
     certificate_key: Box<XChaCha20Poly1305>,
     acme_account: Box<XChaCha20Poly1305>,
     ca_key: Box<XChaCha20Poly1305>,
+    dns_provider: Box<XChaCha20Poly1305>,
 }
 
 impl Ciphers {
@@ -102,6 +110,7 @@ impl Ciphers {
             certificate_key: key.cipher(Purpose::CertificateKey)?,
             acme_account: key.cipher(Purpose::AcmeAccount)?,
             ca_key: key.cipher(Purpose::CaKey)?,
+            dns_provider: key.cipher(Purpose::DnsProvider)?,
         })
     }
 
@@ -115,6 +124,7 @@ impl Ciphers {
             Purpose::CertificateKey => &self.certificate_key,
             Purpose::AcmeAccount => &self.acme_account,
             Purpose::CaKey => &self.ca_key,
+            Purpose::DnsProvider => &self.dns_provider,
         }
     }
 }

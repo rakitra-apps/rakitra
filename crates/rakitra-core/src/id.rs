@@ -167,6 +167,11 @@ define_id! {
 }
 
 define_id! {
+    /// Identifies a DNS provider's credentials (ADR 0042).
+    DnsProviderId
+}
+
+define_id! {
     /// Identifies a user account.
     UserId
 }
@@ -252,6 +257,7 @@ mod tests {
         check::<AppId>("AppId");
         check::<DomainId>("DomainId");
         check::<CertificateId>("CertificateId");
+        check::<DnsProviderId>("DnsProviderId");
         check::<UserId>("UserId");
         check::<SessionId>("SessionId");
         check::<ReleaseId>("ReleaseId");
