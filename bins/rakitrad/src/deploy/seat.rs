@@ -1011,7 +1011,7 @@ mod tests {
         let (fleet, _registration, _seen) = scripted(Reply::Helper(logs));
         let seat = Seat::new(&engine, worker(), Some(&fleet));
         let log = seat.logs(&app(), None, LogLines::DEFAULT).await.unwrap();
-        assert!(log.entries.is_empty());
+        assert_eq!(log.entries.len(), 0);
 
         let failed = HelperResponse::Failed {
             reason: rakitra_ipc::helper::HelperFailure::InUse,

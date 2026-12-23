@@ -288,7 +288,7 @@ mod tests {
         keyring: Keyring,
     }
 
-    async fn world() -> World {
+    fn world() -> World {
         let dir = tempfile::tempdir().unwrap();
         let database = Database::open(&dir.path().join("data")).unwrap();
         let keyring =
@@ -338,7 +338,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_ca_is_made_once_and_kept() {
-        let w = world().await;
+        let w = world();
         assert!(w.database.ca(&w.keyring).await.unwrap().is_none());
 
         ensure_ca(&w.database, &w.keyring, &actor(), NOW)
@@ -355,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_worker_joins_once_with_its_token() {
-        let w = world().await;
+        let w = world();
         let (server, token) = invited(&w, "edge-1").await;
         let request = WorkerRequest::generate(&server.name).unwrap();
 
@@ -394,7 +394,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_join_with_a_bad_box_key_token_or_request_is_refused() {
-        let w = world().await;
+        let w = world();
         let (server, token) = invited(&w, "edge-1").await;
         let request = WorkerRequest::generate(&server.name).unwrap();
 
@@ -464,7 +464,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_without_a_ca_is_an_internal_error() {
-        let w = world().await;
+        let w = world();
         let server = w
             .database
             .add_server(&actor(), &"edge-1".parse().unwrap(), ServerRole::Worker)
@@ -496,8 +496,8 @@ mod tests {
         let (server, token) = invited(w, name).await;
         let request = WorkerRequest::generate(&server.name).unwrap();
         // Issued so that it ends `left` after NOW.
-        let age = 365 * DAY_MS - left;
-        let issued_at = NOW - age;
+        let age = 365_i64.saturating_mul(DAY_MS).saturating_sub(left);
+        let issued_at = NOW.saturating_sub(age);
         let stored = w.database.ca(&w.keyring).await.unwrap().unwrap();
         let ca = Ca::from_pem(&stored.certificate_pem, &stored.key_pem).unwrap();
         let issued = ca
@@ -518,7 +518,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_certificate_far_from_its_end_is_not_renewed() {
-        let w = world().await;
+        let w = world();
         let (name, serial, key) = joined(&w, "edge-1", 300 * DAY_MS).await;
         let csr = WorkerRequest::renewal(&key).unwrap();
 
@@ -529,7 +529,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_certificate_near_its_end_is_renewed_for_its_owner_only() {
-        let w = world().await;
+        let w = world();
         let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
         let csr = WorkerRequest::renewal(&key).unwrap();
         let other: ServerName = "edge-2".parse().unwrap();
@@ -547,7 +547,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_renewal_without_a_ca_is_declined() {
-        let w = world().await;
+        let w = world();
         let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
         let csr = WorkerRequest::renewal(&key).unwrap();
         // A keyring that cannot open the stored CA key sees none.
@@ -562,7 +562,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_main_server_is_not_removed_and_a_worker_is() {
-        let w = world().await;
+        let w = world();
         let (server, _token) = invited(&w, "edge-1").await;
 
         assert!(
