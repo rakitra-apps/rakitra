@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use rakitra_ipc::helper::{HelperRequest, HelperResponse};
 use rakitra_ipc::{IpcError, Limits, read_frame, write_frame};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -14,7 +15,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -59,6 +60,52 @@ pub enum Message {
         /// The `seq` of the [`Message::Ping`].
         seq: u64,
     },
+    /// Main asks the worker's `rakitra-helper` to do something (ADR 0030).
+    /// The worker answers with a [`Message::Reply`] of the same `id`.
+    Call {
+        /// Chosen by main, unique on this channel while the call is open.
+        id: u64,
+        /// What to ask the helper.
+        request: HelperRequest,
+    },
+    /// The worker's answer to a [`Message::Call`].
+    Reply {
+        /// The `id` of the call.
+        id: u64,
+        /// What came of it.
+        outcome: Outcome,
+    },
+}
+
+/// What came of a [`Message::Call`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, tag = "kind", rename_all = "snake_case")]
+pub enum Outcome {
+    /// The helper answered.
+    Answered {
+        /// The helper's answer (which may itself be a refusal).
+        response: HelperResponse,
+    },
+    /// The worker could not reach its helper in time.
+    Unavailable,
+    /// The worker does not pass this request on: it is one main may not
+    /// make from a distance ([`may_relay`]).
+    NotAllowed,
+    /// The worker is already doing as much as it takes on at once.
+    Busy,
+}
+
+/// Whether a worker passes `request` on to its helper. Firewall and host
+/// hardening are confirmed from a second session on the host itself and
+/// never travel the channel.
+#[must_use]
+pub const fn may_relay(request: &HelperRequest) -> bool {
+    !matches!(
+        request,
+        HelperRequest::ApplyFirewall { .. }
+            | HelperRequest::ConfirmFirewall
+            | HelperRequest::Harden { .. }
+    )
 }
 
 /// Why main refuses a worker.
@@ -190,6 +237,38 @@ mod tests {
         send(&mut a, &Message::Ping { seq: 7 }).await.unwrap();
 
         assert_eq!(receive(&mut b).await.unwrap(), Message::Ping { seq: 7 });
+    }
+
+    #[tokio::test]
+    async fn a_call_and_its_reply_travel_and_come_out_the_same() {
+        let (mut a, mut b) = duplex(4096);
+        let call = Message::Call {
+            id: 3,
+            request: HelperRequest::Version,
+        };
+        let replies = [
+            Outcome::Answered {
+                response: HelperResponse::Pong,
+            },
+            Outcome::Unavailable,
+            Outcome::NotAllowed,
+            Outcome::Busy,
+        ];
+
+        send(&mut a, &call).await.unwrap();
+        assert_eq!(receive(&mut b).await.unwrap(), call);
+        for outcome in replies {
+            let reply = Message::Reply { id: 3, outcome };
+            send(&mut a, &reply).await.unwrap();
+            assert_eq!(receive(&mut b).await.unwrap(), reply);
+        }
+    }
+
+    #[test]
+    fn only_the_firewall_and_hardening_stay_on_the_host() {
+        assert!(may_relay(&HelperRequest::Ping));
+        assert!(may_relay(&HelperRequest::Version));
+        assert!(!may_relay(&HelperRequest::ConfirmFirewall));
     }
 
     #[tokio::test]
