@@ -243,13 +243,18 @@ mod tests {
                 std::fs::create_dir_all(dir.path().join(sub)).unwrap();
             }
             std::fs::write(dir.path().join("init.d/web"), "").unwrap();
-            let script = dir.path().join("rc-service");
-            std::fs::write(
-                &script,
-                format!("#!/bin/sh\nprintf '%s\\n' '{text}'\nexit {code}\n"),
+            // The script is in the repository, not written here: a file
+            // written by a test cannot be run while another thread forks.
+            std::os::unix::fs::symlink(
+                concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/tests/fixtures/fake-rc-service"
+                ),
+                dir.path().join("rc-service"),
             )
             .unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(dir.path().join("out"), format!("{text}\n")).unwrap();
+            std::fs::write(dir.path().join("code"), format!("{code}\n")).unwrap();
             Self { dir }
         }
 
