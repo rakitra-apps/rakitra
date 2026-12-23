@@ -758,6 +758,396 @@ mod tests {
         assert_eq!(error.failure(), DeploymentFailure::Interrupted);
     }
 
+    /// What a scripted worker answers to every call.
+    #[derive(Clone)]
+    enum Reply {
+        Helper(HelperResponse),
+        Disk(DiskOutcome),
+    }
+
+    /// A fleet whose only worker, `edge-1`, answers each call with `reply`
+    /// and records what it was asked.
+    fn scripted(
+        reply: Reply,
+    ) -> (
+        Arc<Fleet>,
+        crate::fleet::Registration,
+        Arc<std::sync::Mutex<Vec<crate::fleet::Task>>>,
+    ) {
+        let fleet = Fleet::new();
+        let (registration, mut incoming) = fleet.register(&"edge-1".parse().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Some(call) = incoming.recv().await {
+                record.lock().unwrap().push(call.task.clone());
+                match reply.clone() {
+                    Reply::Helper(response) => {
+                        call.finish(rakitra_link::Outcome::Answered { response });
+                    }
+                    Reply::Disk(outcome) => {
+                        call.finish_disk(outcome);
+                    }
+                }
+            }
+        });
+        (fleet, registration, seen)
+    }
+
+    fn app() -> AppName {
+        "web".parse().unwrap()
+    }
+
+    fn port() -> AppPort {
+        AppPort::try_from(20001).unwrap()
+    }
+
+    fn limits() -> rakitra_build::CopyLimits {
+        rakitra_build::CopyLimits {
+            max_bytes: 10,
+            max_entries: 2,
+        }
+    }
+
+    fn unit_spec() -> UnitSpec {
+        UnitSpec {
+            app: app(),
+            port: port(),
+            release: ReleaseId::generate(),
+            program: rakitra_ipc::helper::Program::Release("bin/app".parse().unwrap()),
+            args: Vec::new().try_into().unwrap(),
+            memory: None,
+            cpu: None,
+        }
+    }
+
+    fn build_spec() -> BuildSpec {
+        BuildSpec {
+            app: app(),
+            deployment: DeploymentId::generate(),
+            toolchain: "node@24.24.0".parse().unwrap(),
+            steps: vec![rakitra_ipc::helper::BuildStep::NpmCi]
+                .try_into()
+                .unwrap(),
+        }
+    }
+
+    fn fetch_spec() -> FetchSpec {
+        FetchSpec {
+            app: app(),
+            deployment: DeploymentId::generate(),
+            url: "https://example.com/web.git".parse().unwrap(),
+            branch: "main".parse().unwrap(),
+            auth: None,
+        }
+    }
+
+    /// Runs every helper-backed operation of a worker's seat and gives
+    /// each one's result.
+    async fn helper_operations(seat: &Seat<'_>) -> Vec<Result<(), RuntimeError>> {
+        vec![
+            seat.prepare_app(&app()).await,
+            seat.install_env(&app()).await,
+            seat.write_instance(&unit_spec()).await,
+            seat.start(&app(), port()).await,
+            seat.remove_instance(&app(), port()).await,
+            seat.remove_app(&app()).await,
+            seat.build(&build_spec()).await,
+            seat.fetch_git(&fetch_spec()).await,
+        ]
+    }
+
+    /// Runs every disk-backed operation of a worker's seat that answers
+    /// with `Done`.
+    async fn disk_operations(seat: &Seat<'_>) -> Vec<anyhow::Result<()>> {
+        let deployment = DeploymentId::generate();
+        let release = ReleaseId::generate();
+        vec![
+            seat.point_current(&app(), release).await,
+            seat.remove_current(&app()).await,
+            seat.remove_source(&app(), deployment).await,
+            seat.remove_partial(&app(), deployment).await,
+            seat.copy_fetch(&app(), deployment, &limits()).await,
+            seat.copy_build(&app(), release, &limits()).await,
+            seat.copy_source(&app(), deployment, release, &limits())
+                .await,
+            seat.remove_app_dirs(&app()).await,
+            seat.remove_env(&app()).await,
+            seat.check(port(), None).await.map_err(anyhow::Error::msg),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_worker_does_what_its_helper_says_is_done() {
+        let (engine, _dir) = engine();
+        let (fleet, _registration, seen) = scripted(Reply::Helper(HelperResponse::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        let results = helper_operations(&seat).await;
+
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        // remove_app asks twice: data, then the user.
+        assert_eq!(seen.lock().unwrap().len(), 9);
+        assert!(!seat.is_home());
+    }
+
+    #[tokio::test]
+    async fn a_worker_helper_refusal_is_carried_back_as_a_refusal() {
+        let (engine, _dir) = engine();
+        let failed = HelperResponse::Failed {
+            reason: rakitra_ipc::helper::HelperFailure::InUse,
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Helper(failed));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        for result in helper_operations(&seat).await {
+            assert!(
+                matches!(result, Err(RuntimeError::Refused(_))),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_helper_answer_of_the_wrong_kind_is_unexpected() {
+        let (engine, _dir) = engine();
+        let (fleet, _registration, _seen) = scripted(Reply::Helper(HelperResponse::Pong));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        for result in helper_operations(&seat).await {
+            assert!(
+                matches!(result, Err(RuntimeError::UnexpectedAnswer)),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_is_away_fails_helper_calls_as_remote() {
+        let (engine, _dir) = engine();
+        let fleet = Fleet::new();
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        for result in helper_operations(&seat).await {
+            assert!(matches!(result, Err(RuntimeError::Remote(_))), "{result:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_does_the_disk_work_it_reports_done() {
+        let (engine, _dir) = engine();
+        let (fleet, _registration, seen) = scripted(Reply::Disk(DiskOutcome::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let results = disk_operations(&seat).await;
+        assert!(results.iter().all(Result::is_ok), "{results:?}");
+        // remove_app_dirs asks twice.
+        assert_eq!(seen.lock().unwrap().len(), 11);
+
+        seat.remove_releases(&app(), vec![ReleaseId::generate(), ReleaseId::generate()])
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 13);
+    }
+
+    #[tokio::test]
+    async fn failed_or_busy_disk_work_is_an_error_with_a_reason() {
+        let (engine, _dir) = engine();
+        for (outcome, text) in [
+            (
+                DiskOutcome::Failed {
+                    reason: "disk full".to_owned(),
+                },
+                "disk full",
+            ),
+            (DiskOutcome::Busy, "too many calls"),
+            (DiskOutcome::Present { present: true }, "something else"),
+        ] {
+            let (fleet, _registration, _seen) = scripted(Reply::Disk(outcome));
+            let seat = Seat::new(&engine, worker(), Some(&fleet));
+            for result in disk_operations(&seat).await {
+                let message = format!("{:#}", result.unwrap_err());
+                assert!(message.contains(text), "{message}");
+            }
+            // A failed removal of releases is logged, not returned.
+            seat.remove_releases(&app(), vec![ReleaseId::generate()])
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_workers_status_is_read_from_its_answer() {
+        let (engine, _dir) = engine();
+        let status = DiskOutcome::Status {
+            state: "running".to_owned(),
+            sub_state: "running".to_owned(),
+            main_pid: Some(42),
+            restarts: 3,
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(status));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        let got = seat.status(&app(), port()).await.unwrap();
+
+        assert_eq!(got.main_pid, Some(42));
+        assert_eq!(got.restarts, 3);
+        assert_eq!(got.state, InstanceState::from_name("running"));
+
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(DiskOutcome::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        assert!(matches!(
+            seat.status(&app(), port()).await,
+            Err(RuntimeError::UnexpectedAnswer)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_workers_log_is_read_from_its_helper() {
+        let (engine, _dir) = engine();
+        let logs = HelperResponse::Logs {
+            entries: Vec::new(),
+            cursor: None,
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Helper(logs));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let log = seat.logs(&app(), None, LogLines::DEFAULT).await.unwrap();
+        assert!(log.entries.is_empty());
+
+        let failed = HelperResponse::Failed {
+            reason: rakitra_ipc::helper::HelperFailure::InUse,
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Helper(failed));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        assert!(matches!(
+            seat.logs(&app(), None, LogLines::DEFAULT).await,
+            Err(RuntimeError::Refused(_))
+        ));
+
+        let (fleet, _registration, _seen) = scripted(Reply::Helper(HelperResponse::Pong));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        assert!(matches!(
+            seat.logs(&app(), None, LogLines::DEFAULT).await,
+            Err(RuntimeError::UnexpectedAnswer)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_workers_units_are_checked_before_they_are_trusted() {
+        let (engine, _dir) = engine();
+        let good = DiskOutcome::Units {
+            units: vec![("web".to_owned(), 20001)],
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(good));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        assert_eq!(seat.units().await.unwrap(), [(app(), port())]);
+
+        for units in [
+            vec![("Not A Name".to_owned(), 20001)],
+            vec![("web".to_owned(), 1)],
+        ] {
+            let (fleet, _registration, _seen) = scripted(Reply::Disk(DiskOutcome::Units { units }));
+            let seat = Seat::new(&engine, worker(), Some(&fleet));
+            assert!(seat.units().await.is_err());
+        }
+
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(DiskOutcome::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        assert!(seat.units().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_upload_goes_to_the_worker_in_pieces() {
+        let (engine, _dir) = engine();
+        let (fleet, _registration, seen) = scripted(Reply::Disk(DiskOutcome::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let deployment = DeploymentId::generate();
+        let bytes = vec![7_u8; UPLOAD_CHUNK + 1];
+
+        seat.begin_upload(&app(), deployment).await.unwrap();
+        seat.send_upload(&app(), deployment, &bytes).await.unwrap();
+        seat.finish_upload(&app(), deployment).await.unwrap();
+        seat.remove_partial(&app(), deployment).await.unwrap();
+
+        // begin, two chunks, finish, abort.
+        assert_eq!(seen.lock().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn an_upload_the_worker_rejects_is_told_apart_from_a_broken_channel() {
+        let (engine, _dir) = engine();
+        let deployment = DeploymentId::generate();
+
+        let rejected = DiskOutcome::Failed {
+            reason: format!("{ARCHIVE_PREFIX}a link leaves the source"),
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(rejected));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let error = seat.begin_upload(&app(), deployment).await.unwrap_err();
+        assert!(matches!(error, UploadError::Rejected(_)), "{error:?}");
+
+        let broken = DiskOutcome::Failed {
+            reason: "disk full".to_owned(),
+        };
+        let (fleet, _registration, _seen) = scripted(Reply::Disk(broken));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let error = seat.finish_upload(&app(), deployment).await.unwrap_err();
+        assert!(matches!(error, UploadError::Internal(_)), "{error:?}");
+
+        let (fleet, _registration, _seen) =
+            scripted(Reply::Disk(DiskOutcome::Present { present: true }));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        let error = seat
+            .send_upload(&app(), deployment, b"x")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, UploadError::Internal(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_worker_cannot_publish_a_static_site() {
+        let (engine, _dir) = engine();
+        let seat = Seat::new(&engine, worker(), None);
+        let error = seat
+            .publish_site(
+                &app(),
+                DeploymentId::generate(),
+                ReleaseId::generate(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RuntimeError::Remote(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_worker_plan_that_is_not_a_plan_fails_the_build() {
+        let (engine, _dir) = engine();
+        let deployment = DeploymentId::generate();
+        for outcome in [
+            DiskOutcome::Done,
+            DiskOutcome::Failed {
+                reason: "no source".to_owned(),
+            },
+        ] {
+            let (fleet, _registration, _seen) = scripted(Reply::Disk(outcome));
+            let seat = Seat::new(&engine, worker(), Some(&fleet));
+            let (failure, _) = seat.plan(&app(), deployment).await.unwrap_err();
+            assert_eq!(failure, DeploymentFailure::BuildFailed);
+        }
+    }
+
+    #[tokio::test]
+    async fn secrets_are_not_staged_for_a_worker_that_has_no_key() {
+        let (engine, _dir) = engine();
+        let (fleet, _registration, seen) = scripted(Reply::Disk(DiskOutcome::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+
+        let error = seat.stage_env(&app(), Vec::new()).await.unwrap_err();
+
+        assert!(format!("{error:#}").contains("no key"), "{error:#}");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
     #[test]
     fn a_rejection_by_the_worker_fails_the_build_not_the_server() {
         let error = UploadError::Rejected(anyhow::anyhow!("a link leaves the source"));
