@@ -1462,6 +1462,63 @@ mod tests {
         assert_eq!(certificates.lists[2], [left]);
     }
 
+    #[tokio::test]
+    async fn a_database_call_that_fails_only_delays_the_round() {
+        let mut walked = false;
+        for n in 0..60 {
+            let f = fixture().await;
+            let shop = f.add_domain("shop.test").await;
+            let panel = f
+                .database
+                .set_panel_domain(&owner(), &"panel.test".parse().unwrap())
+                .await
+                .unwrap();
+            f.certify(shop, 1).await;
+            f.certify(panel.id, 1).await;
+            go_public(&f).await;
+            let proxy = FakeProxy::start(Vec::new());
+            let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+            let changed = RoutesChanged::default().subscribe();
+            f.database.fail_call(n);
+
+            let wait = sender.round(&f.database, &changed).await;
+
+            if f.database.calls_made() <= n {
+                assert_eq!(wait, TOLD.period, "{n}");
+                walked = true;
+                break;
+            }
+            // A failed call is retried soon, not at the period.
+            assert_eq!(wait, TOLD.first_retry, "{n}");
+        }
+        assert!(walked);
+    }
+
+    /// A worker whose proxy is not there makes the round fail, and say why.
+    #[tokio::test]
+    async fn a_worker_whose_proxy_is_unavailable_is_retried() {
+        let f = fixture().await;
+        far_worker(&f).await;
+        let fleet = Fleet::new();
+        let (_link, mut incoming) = fleet.register(&"edge-1".parse().unwrap());
+        tokio::spawn(async move {
+            while let Some(call) = incoming.recv().await {
+                call.finish_proxy(rakitra_link::ProxyOutcome::Unavailable);
+            }
+        });
+        let id = f.database.servers().await.unwrap().last().unwrap().id;
+        let target = Target::Worker {
+            fleet,
+            name: "edge-1".parse().unwrap(),
+        };
+        let mut sender = Sender::scoped(target, ring(&[1]), TOLD, Scope::Worker(id));
+        let changed = RoutesChanged::default().subscribe();
+
+        let wait = sender.round(&f.database, &changed).await;
+
+        assert_eq!(wait, TOLD.first_retry);
+    }
+
     async fn go_public(f: &Fixture) {
         let key: rakitra_db::SettingKey = panel::MODE_KEY.parse().unwrap();
         f.database.set_setting(&key, "public").await.unwrap();
