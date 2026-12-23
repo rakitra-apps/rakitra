@@ -1,9 +1,9 @@
 # 0040 · `ServiceManager` OpenRC: unit, status, log, dan build di Alpine
 
-- **Status**: Diusulkan
+- **Status**: Diterima
 - **Tanggal**: 2026-12-23
 - **Pengusul**: pengelola proyek
-- **Disetujui oleh**: rencana 8.2 disetujui owner, 2026-12-23 (status, log, dan build ikut di 8.2; log ke file; master key ditunda ke 8.4). ADR ini menunggu persetujuan akhir.
+- **Disetujui oleh**: rencana 8.2 disetujui owner, 2026-12-23 (status, log, dan build ikut di 8.2; log ke file; master key ditunda ke 8.4). ADR disetujui owner, 2026-12-23.
 
 ## Konteks
 

@@ -17,6 +17,7 @@ use tracing::warn;
 
 use crate::app_dirs::{self, Ids};
 use crate::hardening::{self, HostPaths};
+use crate::manager::{Init, ServiceManager as _};
 use crate::runner::{RunError, Runner};
 use crate::{build, env_file, fetch, git_auth, logs, site, unit, users};
 
@@ -78,6 +79,8 @@ impl Paths {
 /// What the helper needs to change the system.
 #[derive(Debug)]
 pub(crate) struct System<R> {
+    /// The init system that runs the instances, found when the helper starts.
+    pub(crate) init: Init,
     /// Where it reads and writes.
     pub(crate) paths: Paths,
     /// The uid and gid of `rakitrad`. It must own staged env files and the
@@ -165,10 +168,10 @@ impl<R: Runner> System<R> {
                 Err(failure) => Err(failure),
             },
             HelperRequest::DeleteAppUser { app } => users::delete(self, app).await,
-            HelperRequest::WriteUnit { spec } => unit::write(self, spec).await,
-            HelperRequest::RemoveUnit { app, port } => unit::remove(self, app, *port).await,
+            HelperRequest::WriteUnit { spec } => self.init.write(self, spec).await,
+            HelperRequest::RemoveUnit { app, port } => self.init.remove(self, app, *port).await,
             HelperRequest::Service { app, port, action } => {
-                unit::service(self, app, *port, *action).await
+                self.init.service(self, app, *port, *action).await
             }
             HelperRequest::InstallEnvFile { app } => env_file::install(self, app).await,
             HelperRequest::RemoveAppData { app } => env_file::remove_app_data(self, app).await,
@@ -418,6 +421,7 @@ pub(crate) mod tests {
             }
             std::fs::create_dir(root.join("etc-rakitra")).unwrap();
             let system = System {
+                init: Init::Systemd,
                 paths,
                 rakitrad: own(),
                 helper_uid: own().uid,

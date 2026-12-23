@@ -28,6 +28,7 @@ pub mod fuzzing;
 mod git_auth;
 mod hardening;
 mod logs;
+mod manager;
 mod runner;
 mod server;
 mod site;
@@ -41,6 +42,7 @@ mod users;
 #[cfg(all(feature = "fuzzing", not(debug_assertions)))]
 compile_error!("the `fuzzing` feature is for fuzz/ only and must not be in a release build");
 
+use manager::Init;
 use runner::ProcessRunner;
 use socket::SocketDir;
 use system::{Paths, System};
@@ -187,6 +189,7 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         drain_timeout: server::DRAIN_TIMEOUT,
     };
     let system = Arc::new(System {
+        init: Init::detect(Path::new("/run")).context("finding the init system")?,
         paths: Paths::system(config.env_staging_dir.clone()),
         rakitrad: app_dirs::Ids {
             uid: config.allowed_uid,

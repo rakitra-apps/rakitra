@@ -18,11 +18,12 @@ use std::path::Path;
 use rakitra_core::AppName;
 use rakitra_ipc::helper::{HelperFailure, MAX_ENV_FILE_LEN};
 
+use crate::build;
+use crate::manager::ServiceManager as _;
 use crate::runner::Runner;
 use crate::system::{
     Failure, System, blocking, remove_if_present, remove_temporaries, replace_file,
 };
-use crate::{build, unit};
 
 /// The name of an app's env file, in staging and installed.
 fn file_name(app: &AppName) -> String {
@@ -103,7 +104,7 @@ pub(crate) async fn remove_app_data<R: Runner>(
     system: &System<R>,
     app: &AppName,
 ) -> Result<(), Failure> {
-    if unit::any_left(&system.paths.units, app).await? {
+    if system.init.any_left(system, app).await? {
         return Err(Failure::new(
             HelperFailure::InUse,
             format!("app {app} still has a unit"),
