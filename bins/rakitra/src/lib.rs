@@ -26,6 +26,7 @@ mod bridge;
 mod call;
 pub mod config;
 mod deploys;
+mod dns;
 mod domains;
 pub mod framing;
 mod join;
@@ -289,6 +290,7 @@ where
         Some(("login", sub)) => session::login(context, &options, sub, &mut io),
         Some(("logout", _)) => session::logout(context, &options),
         Some(("remote", sub)) => session::remote(context, &options, sub),
+        Some(("dns", sub)) => dns::dns(context, &options, sub, &mut io),
         Some(("server", sub)) => server::server(context, &options, sub, &mut io),
         Some(("join", sub)) => join::join(context, &options, sub, &mut io),
         Some(("project", sub)) => workloads::project(context, &options, sub, &mut io),
@@ -405,6 +407,7 @@ fn command() -> Command {
         .subcommands(deploys::commands())
         .subcommand(logs::command())
         .subcommand(domains::command())
+        .subcommand(dns::command())
         .subcommand(panel::command())
         .subcommand(server::command())
         .subcommand(join::command())

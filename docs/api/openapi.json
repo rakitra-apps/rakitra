@@ -6985,7 +6985,7 @@
             "description": "What is not secret, as a JSON object in a string; `{}` when the kind\nneeds none."
           },
           "credentials": {
-            "type": "string",
+            "$ref": "#/components/schemas/Secret",
             "description": "The secret (a token, a TSIG key): 1 to 4096 bytes. It is sealed in\nthe database and never shown again."
           },
           "kind": {

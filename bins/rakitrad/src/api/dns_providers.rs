@@ -11,6 +11,7 @@ use axum::response::{IntoResponse as _, Response};
 use rakitra_api::{DnsProviderInfo, DnsProviders, ErrorCode, NewDnsProviderRequest};
 use rakitra_db::DnsProviderRecord;
 use tracing::error;
+use zeroize::Zeroizing;
 
 use super::{App, answer, failure};
 use crate::access::{Peer, ops};
@@ -45,6 +46,7 @@ pub(super) async fn add(
     let caller = caller!(app, peer, request.method(), request.headers());
     let permit = permit!(caller, app, ops::ManageServers);
     let new = body!(request, NewDnsProviderRequest);
+    let credentials = Zeroizing::new(new.credentials.expose());
     let made = dns_providers::add_provider(
         &app.database,
         &app.keyring,
@@ -54,7 +56,7 @@ pub(super) async fn add(
             name: &new.name,
             kind: &new.kind,
             config: &new.config,
-            credentials: &new.credentials,
+            credentials: &credentials,
         },
     )
     .await;

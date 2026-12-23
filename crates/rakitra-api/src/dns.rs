@@ -9,7 +9,9 @@ use utoipa::openapi::path::{HttpMethod, PathItem, PathItemBuilder};
 use utoipa::openapi::response::Responses;
 
 use super::workloads::{delete, read};
-use super::{NO_SESSION, SUDO, error, json_response, operation, signed_in, with_body, with_id};
+use super::{
+    NO_SESSION, SUDO, Secret, error, json_response, operation, signed_in, with_body, with_id,
+};
 
 /// `GET` and `POST`: the DNS providers ([`DnsProviders`]), and adding one.
 pub const DNS_PROVIDERS_PATH: &str = "/v1/dns-providers";
@@ -40,7 +42,7 @@ pub struct DnsProviders {
 }
 
 /// The body of `POST /v1/dns-providers`.
-#[derive(Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewDnsProviderRequest {
     /// Its name: lowercase letters, digits and hyphens, at most 63
@@ -55,18 +57,7 @@ pub struct NewDnsProviderRequest {
     pub config: String,
     /// The secret (a token, a TSIG key): 1 to 4096 bytes. It is sealed in
     /// the database and never shown again.
-    pub credentials: String,
-}
-
-impl std::fmt::Debug for NewDnsProviderRequest {
-    /// Without the credentials.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NewDnsProviderRequest")
-            .field("name", &self.name)
-            .field("kind", &self.kind)
-            .field("config", &self.config)
-            .finish_non_exhaustive()
-    }
+    pub credentials: Secret,
 }
 
 /// `paths`, with the paths of this module.
@@ -152,7 +143,7 @@ mod tests {
             name: "cf".to_owned(),
             kind: "cloudflare".to_owned(),
             config: "{}".to_owned(),
-            credentials: "hunter2-secret".to_owned(),
+            credentials: Secret::new("hunter2-secret".to_owned()),
         };
 
         let shown = format!("{request:?}");
