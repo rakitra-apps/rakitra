@@ -1292,6 +1292,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-link"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rakitra-ipc",
+ "rakitra-pki",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "rakitra-pki"
 version = "0.1.0"
 dependencies = [

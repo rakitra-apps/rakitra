@@ -125,6 +125,36 @@ impl Ca {
         &self.certificate_pem
     }
 
+    /// Makes the certificate main presents to workers, for the DNS name
+    /// `name`: a new key, valid from `now` for [`WORKER_VALIDITY_SECS`],
+    /// for server authentication only. Nothing of it is stored: main makes a
+    /// new one at every start. Returns the certificate and its key, PEM.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::Certificate`] and [`PkiError::Time`].
+    pub fn issue_endpoint(
+        &self,
+        name: &str,
+        now: i64,
+    ) -> Result<(String, Zeroizing<String>), PkiError> {
+        let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
+        let mut params = CertificateParams::new(vec![name.to_owned()])
+            .map_err(|error| certificate_error(&error))?;
+        let mut distinguished_name = DistinguishedName::new();
+        distinguished_name.push(DnType::CommonName, name);
+        params.distinguished_name = distinguished_name;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.not_before = at!(now);
+        params.not_after = at!(now.saturating_add(WORKER_VALIDITY_SECS));
+        let certificate = params
+            .signed_by(&key, &self.issuer)
+            .map_err(|error| certificate_error(&error))?;
+        Ok((certificate.pem(), Zeroizing::new(key.serialize_pem())))
+    }
+
     /// Signs the request `csr_pem` as the client certificate of the worker
     /// `name`, valid from `now` for [`WORKER_VALIDITY_SECS`], with a random
     /// serial number.
@@ -285,6 +315,27 @@ mod tests {
             .verify_signature(Some(ca_certificate.public_key()))
             .unwrap();
         assert!(!certificate.is_ca());
+    }
+
+    #[test]
+    fn the_endpoint_certificate_is_for_servers_and_the_ca_signed_it() {
+        let (ca, _) = Ca::generate(NOW).unwrap();
+
+        let (pem, key) = ca.issue_endpoint("main.rakitra.internal", NOW).unwrap();
+
+        assert!(key.contains("PRIVATE KEY"));
+        let der = der_of(&pem);
+        let (_, certificate) = X509Certificate::from_der(&der).unwrap();
+        let usage = certificate.extended_key_usage().unwrap().unwrap().value;
+        assert!(usage.server_auth && !usage.client_auth);
+        assert!(!certificate.is_ca());
+        let (_, ca_certificate) =
+            x509_parser::pem::parse_x509_pem(ca.certificate_pem().as_bytes()).unwrap();
+        certificate
+            .verify_signature(Some(ca_certificate.parse_x509().unwrap().public_key()))
+            .unwrap();
+        // Not a worker: it cannot be taken for a worker's identity.
+        assert!(identity_of(&der).is_err());
     }
 
     #[test]
