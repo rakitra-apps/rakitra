@@ -827,4 +827,49 @@ mod tests {
         let found = System.addresses("127.0.0.1").await.unwrap();
         assert_eq!(found, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
     }
+
+    #[test]
+    fn a_value_is_shown_only_by_an_authoritative_noerror_answer_for_the_name() {
+        let name = RecordName::parse("_acme-challenge.example.com").unwrap();
+        let value = TxtValue::from_key_authorization("token.thumbprint");
+        let response = |authoritative: bool, rcode: Rcode, owner: &str, text: &str| Response {
+            id: 1,
+            authoritative,
+            truncated: false,
+            rcode,
+            question: name.as_str().to_owned(),
+            question_type: 16,
+            answers: vec![crate::wire::Record {
+                name: owner.to_owned(),
+                data: Data::Txt(text.to_owned()),
+            }],
+            authority: Vec::new(),
+        };
+        let right = value.as_str();
+        assert!(shows(
+            &response(true, Rcode::NoError, name.as_str(), right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(false, Rcode::NoError, name.as_str(), right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(true, Rcode::NxDomain, name.as_str(), right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(true, Rcode::NoError, "other.example.com", right),
+            &name,
+            &value
+        ));
+        assert!(!shows(
+            &response(true, Rcode::NoError, name.as_str(), "wrong"),
+            &name,
+            &value
+        ));
+    }
 }
