@@ -265,7 +265,7 @@ fn add_refused_by_the_provider_reports_failure_without_the_secret() {
         None,
     );
 
-    assert_eq!(outcome.code, EXIT_FAILURE);
+    assert_eq!(outcome.code, EXIT_USAGE);
     assert_eq!(outcome.stdout, "");
     assert!(!outcome.stderr.contains(SECRET), "{}", outcome.stderr);
     script.seen();

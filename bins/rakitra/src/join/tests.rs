@@ -40,7 +40,7 @@ fn a_join_writes_every_credential_with_the_right_mode() {
 
     let seen = script.thread.join().unwrap();
     assert!(
-        seen[0].head.starts_with("POST /v1/agent/join"),
+        seen[0].head.starts_with("post /v1/agent/join"),
         "{}",
         seen[0].head
     );

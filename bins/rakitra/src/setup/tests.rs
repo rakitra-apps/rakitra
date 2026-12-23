@@ -290,14 +290,16 @@ fn a_standard_setup_that_runs_out_of_answers_stops_and_fails() {
 
 #[test]
 fn a_strict_setup_turns_a_public_panel_back_to_a_plan_to_make_it_private() {
-    let script = Script::new(&[
-        ("204 No Content", ""),
-        ("200 OK", ONE_USER),
-        ("200 OK", PUBLIC),
-    ]);
+    // Strict takes every step (the swap file only on a small server), and
+    // the firewall asks for its confirmation after it is loaded.
+    let calls = super::with_swap_when_small(super::Step::ALL.to_vec()).len() + 1;
+    let mut replies = vec![("204 No Content", ""); calls];
+    replies.push(("200 OK", ONE_USER));
+    replies.push(("200 OK", PUBLIC));
+    let script = Script::new(&replies);
 
     let outcome = rakitra(
-        &["setup", "--profile", "custom", "--steps", "sysctl"],
+        &["setup", "--profile", "strict", "--confirm-firewall"],
         &script.context,
         None,
         None,

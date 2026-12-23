@@ -30,8 +30,8 @@ fn list_shows_the_state_of_each_server() {
         "NAME    ROLE    STATUS      UNTIL (UTC)\n\
          edge-1  worker  joined      2026-12-17 10:46\n\
          edge-2  worker  pending     2026-12-17 10:46\n\
-         edge-3  worker  not joined  \n\
-         main    main    main        \n"
+         edge-3  worker  not joined\n\
+         main    main    main\n"
     );
     script.seen();
 }

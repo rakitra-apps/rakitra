@@ -383,7 +383,7 @@ fn harden(
     match step.api() {
         Some(api) => {
             let body = HardenRequest { step: api };
-            run.call(&async |client| client.post_raw(HOST_HARDEN_PATH, &body).await)
+            run.call(&async |client| client.post_done(HOST_HARDEN_PATH, &body).await)
                 .map_err(|failure| refused(step.name(), failure))?;
         }
         None => firewall(run, plan)?,
@@ -398,7 +398,7 @@ fn firewall(run: &mut Run<'_, '_, '_>, plan: &Plan) -> Result<(), Failure> {
     let body = FirewallRequest {
         ssh_port: plan.ssh_port,
     };
-    run.call(&async |client| client.post_raw(HOST_FIREWALL_PATH, &body).await)
+    run.call(&async |client| client.post_done(HOST_FIREWALL_PATH, &body).await)
         .map_err(|failure| refused("firewall", failure))?;
     if !plan.confirm_firewall {
         let question = format!(
@@ -408,7 +408,7 @@ fn firewall(run: &mut Run<'_, '_, '_>, plan: &Plan) -> Result<(), Failure> {
         );
         run.input().visible(&question, "--confirm-firewall")?;
     }
-    run.call(&async |client| client.post_empty_raw(HOST_FIREWALL_CONFIRM_PATH).await)
+    run.call(&async |client| client.post_empty_done(HOST_FIREWALL_CONFIRM_PATH).await)
         .map_err(|failure| {
             let late = failure.code == "conflict";
             let failure = refused("firewall", failure);
