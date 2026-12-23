@@ -23,6 +23,7 @@ use crate::deploy::env_file;
 use crate::deploy::health;
 use crate::deploy::layout::Layout;
 use crate::deploy::plan::{pinned_toolchains, plan_source};
+use crate::worker_upload::Uploads;
 
 /// The most bytes a copy on the worker writes: what a build is allowed.
 const MAX_COPY_BYTES: u64 = 2_147_483_648;
@@ -43,6 +44,8 @@ pub(crate) struct Disks {
     /// The pinned toolchains, or `None` on an architecture none is pinned
     /// for.
     toolchains: Option<Toolchains>,
+    /// The uploads under way.
+    uploads: Uploads,
 }
 
 fn parse<T: FromStr>(text: &str, what: &str) -> Result<T> {
@@ -70,6 +73,7 @@ impl Disks {
             layout,
             key,
             toolchains,
+            uploads: Uploads::default(),
         }
     }
 
@@ -79,11 +83,49 @@ impl Disks {
         match request {
             DiskRequest::Plan { app, deployment } => self.plan(&app, &deployment).await,
             DiskRequest::Probe { port, path } => Self::probe(port, path.as_deref()).await,
+            request @ (DiskRequest::UploadBegin { .. }
+            | DiskRequest::UploadChunk { .. }
+            | DiskRequest::UploadFinish { .. }
+            | DiskRequest::UploadAbort { .. }) => self.upload(request).await,
             request => tokio::task::spawn_blocking(move || self.run(request))
                 .await
                 .unwrap_or_else(|_| DiskOutcome::Failed {
                     reason: "the work on the disk stopped".to_owned(),
                 }),
+        }
+    }
+
+    /// One step of an upload that arrives in pieces.
+    async fn upload(&self, request: DiskRequest) -> DiskOutcome {
+        let layout = &self.layout;
+        let (app, deployment) = match &request {
+            DiskRequest::UploadBegin { app, deployment }
+            | DiskRequest::UploadChunk {
+                app, deployment, ..
+            }
+            | DiskRequest::UploadFinish { app, deployment }
+            | DiskRequest::UploadAbort { app, deployment } => (app, deployment),
+            _ => {
+                return DiskOutcome::Failed {
+                    reason: "not a step of an upload".to_owned(),
+                };
+            }
+        };
+        let (Ok(app), Ok(deployment)) = (
+            parse::<AppName>(app, "the app"),
+            parse::<DeploymentId>(deployment, "the deployment"),
+        ) else {
+            return DiskOutcome::Failed {
+                reason: "the app or the deployment is not valid".to_owned(),
+            };
+        };
+        match request {
+            DiskRequest::UploadBegin { .. } => self.uploads.begin(layout, app, deployment).await,
+            DiskRequest::UploadChunk { data, .. } => {
+                self.uploads.chunk(layout, &app, deployment, &data).await
+            }
+            DiskRequest::UploadFinish { .. } => self.uploads.finish(layout, &app, deployment).await,
+            _ => self.uploads.cancel(layout, &app, deployment).await,
         }
     }
 
@@ -212,7 +254,12 @@ impl Disks {
                 layout.clear_env_staging()?;
                 DiskOutcome::Done
             }
-            DiskRequest::Plan { .. } | DiskRequest::Probe { .. } => {
+            DiskRequest::Plan { .. }
+            | DiskRequest::Probe { .. }
+            | DiskRequest::UploadBegin { .. }
+            | DiskRequest::UploadChunk { .. }
+            | DiskRequest::UploadFinish { .. }
+            | DiskRequest::UploadAbort { .. } => {
                 return Err(anyhow!("this request runs on the async side"));
             }
             DiskRequest::StageEnv {

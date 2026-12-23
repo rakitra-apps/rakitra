@@ -20,13 +20,15 @@ use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction,
     UnitSpec,
 };
-use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar};
+use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk};
 use rakitra_runtime::{AppLog, InstanceStatus, RuntimeError};
 use secrecy::SecretString;
 
 use super::plan::{Planned, plan_source};
+use super::upload::UploadError;
 use super::{Deployer, Failure, Layout, build_failed, env_file, on_disk};
 use crate::fleet::Fleet;
+use crate::worker_upload::ARCHIVE_PREFIX;
 
 /// How long a worker has for a helper request that is not a build or a
 /// fetch.
@@ -383,6 +385,99 @@ impl<'a> Seat<'a> {
         self.done(request, QUICK).await
     }
 
+    /// Drops what an upload left of `deployment`.
+    pub(super) async fn remove_partial(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> anyhow::Result<()> {
+        if self.place == Place::Home {
+            let name = app.clone();
+            return on_disk(&self.engine.layout, move |l| {
+                l.remove_partial(&name, deployment)
+            })
+            .await;
+        }
+        self.done(
+            DiskRequest::UploadAbort {
+                app: app.to_string(),
+                deployment: deployment.to_string(),
+            },
+            QUICK,
+        )
+        .await
+    }
+
+    /// Whether this is the engine's own server.
+    pub(super) fn is_home(&self) -> bool {
+        self.place == Place::Home
+    }
+
+    /// One step of an upload that goes to a worker in pieces.
+    async fn upload_step(
+        &self,
+        request: DiskRequest,
+        timeout: Duration,
+    ) -> Result<(), UploadError> {
+        match self.work(request, timeout).await {
+            Ok(DiskOutcome::Done) => Ok(()),
+            Ok(_) => Err(UploadError::Internal(anyhow::anyhow!(
+                "the worker answered with something else"
+            ))),
+            Err(error) => {
+                let text = format!("{error:#}");
+                match text.strip_prefix(ARCHIVE_PREFIX) {
+                    Some(reason) => Err(UploadError::Rejected(anyhow::anyhow!(reason.to_owned()))),
+                    None => Err(UploadError::Internal(error)),
+                }
+            }
+        }
+    }
+
+    /// Opens the upload of `deployment` on the worker.
+    pub(super) async fn begin_upload(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> Result<(), UploadError> {
+        let request = DiskRequest::UploadBegin {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+        };
+        self.upload_step(request, QUICK).await
+    }
+
+    /// Sends `bytes` of the archive, in pieces of at most [`UPLOAD_CHUNK`].
+    pub(super) async fn send_upload(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+        bytes: &[u8],
+    ) -> Result<(), UploadError> {
+        for piece in bytes.chunks(UPLOAD_CHUNK) {
+            let request = DiskRequest::UploadChunk {
+                app: app.to_string(),
+                deployment: deployment.to_string(),
+                data: encode_chunk(piece),
+            };
+            self.upload_step(request, QUICK).await?;
+        }
+        Ok(())
+    }
+
+    /// The archive ended: the worker makes it the deployment's source.
+    pub(super) async fn finish_upload(
+        &self,
+        app: &AppName,
+        deployment: DeploymentId,
+    ) -> Result<(), UploadError> {
+        let request = DiskRequest::UploadFinish {
+            app: app.to_string(),
+            deployment: deployment.to_string(),
+        };
+        self.upload_step(request, COPY).await
+    }
+
     pub(super) async fn units(&self) -> anyhow::Result<Vec<(AppName, AppPort)>> {
         if self.place == Place::Home {
             return on_disk(&self.engine.layout, Layout::units).await;
@@ -604,5 +699,24 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(error, RuntimeError::Remote(_)));
+    }
+
+    #[tokio::test]
+    async fn a_worker_without_a_fleet_cannot_take_an_upload() {
+        let (engine, _dir) = engine();
+        let seat = Seat::new(&engine, worker(), None);
+        let app: AppName = "web".parse().unwrap();
+        let error = seat
+            .begin_upload(&app, DeploymentId::generate())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, UploadError::Internal(_)), "{error:?}");
+        assert_eq!(error.failure(), DeploymentFailure::Interrupted);
+    }
+
+    #[test]
+    fn a_rejection_by_the_worker_fails_the_build_not_the_server() {
+        let error = UploadError::Rejected(anyhow::anyhow!("a link leaves the source"));
+        assert_eq!(error.failure(), DeploymentFailure::BuildFailed);
     }
 }
