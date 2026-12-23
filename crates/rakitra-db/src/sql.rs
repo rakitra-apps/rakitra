@@ -812,6 +812,14 @@ pub(crate) const WRITES: &[&str] = &[
     MAIN_SERVER_EXISTS,
     SERVER_HAS_APPS,
     DELETE_SERVER,
+    INSERT_CA,
+    REPLACE_JOIN_TOKEN,
+    JOIN_TOKEN_SERVER,
+    DELETE_JOIN_TOKEN,
+    DELETE_SERVER_JOIN_TOKENS,
+    INSERT_WORKER_CERTIFICATE,
+    DELETE_SERVER_CERTIFICATES,
+    SERVER_HAS_CERTIFICATE,
     INSERT_PROJECT,
     PROJECT,
     PROJECT_NAME_TAKEN,
@@ -951,6 +959,10 @@ pub(crate) const READS: &[&str] = &[
     SCHEMA_VERSION,
     SERVER,
     SERVERS,
+    CA,
+    JOIN_TOKEN_SERVER,
+    CERTIFICATE_SERVER,
+    WORKERS,
     PROJECT,
     PROJECTS,
     ENVIRONMENT,
@@ -1010,3 +1022,41 @@ pub(crate) const READS: &[&str] = &[
     DEPLOYMENTS_IN,
     INSTANCES,
 ];
+
+// The internal CA and the workers that join it (migration 0021, ADR 0026).
+
+pub(crate) const CA: &str = "SELECT certificate_pem, key_id, sealed_key FROM ca WHERE id = 1";
+
+pub(crate) const INSERT_CA: &str = "INSERT OR IGNORE INTO ca \
+     (id, certificate_pem, sealed_key, key_id, created_at) VALUES (1, ?1, ?2, ?3, ?4)";
+
+pub(crate) const REPLACE_JOIN_TOKEN: &str = "INSERT OR REPLACE INTO join_tokens \
+     (server_id, token_hash, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)";
+
+pub(crate) const JOIN_TOKEN_SERVER: &str = "SELECT s.id, s.name, s.role, s.created_at \
+     FROM join_tokens t JOIN servers s ON s.id = t.server_id \
+     WHERE t.token_hash = ?1 AND t.expires_at > ?2";
+
+pub(crate) const DELETE_JOIN_TOKEN: &str =
+    "DELETE FROM join_tokens WHERE token_hash = ?1 AND expires_at > ?2";
+
+pub(crate) const DELETE_SERVER_JOIN_TOKENS: &str = "DELETE FROM join_tokens WHERE server_id = ?1";
+
+pub(crate) const INSERT_WORKER_CERTIFICATE: &str = "INSERT INTO worker_certificates \
+     (serial, server_id, issued_at, not_after) VALUES (?1, ?2, ?3, ?4)";
+
+pub(crate) const DELETE_SERVER_CERTIFICATES: &str =
+    "DELETE FROM worker_certificates WHERE server_id = ?1";
+
+pub(crate) const SERVER_HAS_CERTIFICATE: &str = "SELECT EXISTS (SELECT 1 \
+     FROM worker_certificates WHERE server_id = ?1 AND revoked_at IS NULL AND not_after > ?2)";
+
+pub(crate) const CERTIFICATE_SERVER: &str = "SELECT s.id, s.name, s.role, s.created_at \
+     FROM worker_certificates c JOIN servers s ON s.id = c.server_id \
+     WHERE c.serial = ?1 AND c.revoked_at IS NULL AND c.not_after > ?2";
+
+pub(crate) const WORKERS: &str = "SELECT s.id, s.name, s.role, s.created_at, \
+     (SELECT max(c.not_after) FROM worker_certificates c WHERE c.server_id = s.id \
+        AND c.revoked_at IS NULL AND c.not_after > ?1), \
+     (SELECT t.expires_at FROM join_tokens t WHERE t.server_id = s.id AND t.expires_at > ?1) \
+     FROM servers s WHERE s.role = 'worker' ORDER BY s.name";

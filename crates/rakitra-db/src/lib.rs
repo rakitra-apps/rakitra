@@ -75,6 +75,10 @@ mod panel_mode;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod panel_mode_tests;
+mod pki;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod pki_tests;
 mod repository;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -121,6 +125,7 @@ pub use model::{
     NewAuditEvent, SettingKey,
 };
 pub use panel_mode::PanelRevert;
+pub use pki::{StoredCa, Worker};
 pub use repository::MAX_DOMAINS;
 pub use retention::{AuditRetention, ParseAuditRetentionError};
 pub use sessions::{
