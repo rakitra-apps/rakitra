@@ -186,7 +186,6 @@ async fn read_capped(pipe: impl tokio::io::AsyncRead + Unpin) -> Result<Vec<u8>,
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
 
