@@ -3906,7 +3906,7 @@
         ]
       },
       "put": {
-        "summary": "Sets the panel's domain, replacing the one it had with its certificate. Only while the panel is private, and in sudo mode",
+        "summary": "Sets the panel's domain, replacing the one it had with its certificate. Only while the panel is private, and in sudo mode; root without a session may do it from the server's own socket, without sudo",
         "operationId": "set_panel_domain",
         "requestBody": {
           "content": {
@@ -3996,7 +3996,8 @@
           },
           {
             "cookie": []
-          }
+          },
+          {}
         ]
       }
     },

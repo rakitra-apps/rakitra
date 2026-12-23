@@ -83,7 +83,7 @@ pub enum Operation {
     SetPanelMode,
     /// Create the first owner, while there is no user. Root only.
     CreateFirstOwner,
-    /// Set the panel's domain.
+    /// Set the panel's domain. Emergency.
     SetPanelDomain,
     /// Load the firewall and harden the host (ADR 0025). Root only.
     HardenHost,
@@ -118,6 +118,7 @@ impl Operation {
                 | Self::ResetSecondFactor
                 | Self::RevokeSessions
                 | Self::SetPanelMode
+                | Self::SetPanelDomain
                 | Self::CreateFirstOwner
                 | Self::HardenHost
         )
@@ -653,6 +654,7 @@ mod tests {
                 Operation::ResetSecondFactor,
                 Operation::RevokeSessions,
                 Operation::SetPanelMode,
+                Operation::SetPanelDomain,
                 Operation::CreateFirstOwner,
                 Operation::HardenHost,
             ]

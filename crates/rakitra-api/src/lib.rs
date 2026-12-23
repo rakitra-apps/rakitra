@@ -2061,6 +2061,7 @@ mod tests {
             (USER_SECOND_FACTOR_PATH, "delete"),
             (USER_SESSIONS_PATH, "delete"),
             (PANEL_MODE_PATH, "put"),
+            (PANEL_DOMAIN_PATH, "put"),
             (HOST_FIREWALL_PATH, "post"),
             (HOST_FIREWALL_CONFIRM_PATH, "post"),
             (HOST_HARDEN_PATH, "post"),
@@ -2081,7 +2082,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (52, 9));
+        assert_eq!((signed, by_root), (51, 10));
     }
 
     #[test]

@@ -91,10 +91,12 @@ pub(super) fn add_paths(paths: PathsBuilder) -> PathsBuilder {
         read("Found", "PanelDomain").response("404", error("No domain was set for the panel")),
     ));
     let set = with_body(
-        signed_in(operation(
+        emergency(operation(
             "set_panel_domain",
             "Sets the panel's domain, replacing the one it had with its \
-             certificate. Only while the panel is private, and in sudo mode",
+             certificate. Only while the panel is private, and in sudo mode; \
+             root without a session may do it from the server's own socket, \
+             without sudo",
             ok("Set", "PanelDomain")
                 .response("401", error(NO_SESSION))
                 .response("403", error(SUDO))
