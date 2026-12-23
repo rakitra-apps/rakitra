@@ -23,6 +23,7 @@
 mod app_config;
 mod audit;
 mod deployments;
+mod dns;
 mod hooks;
 mod host;
 mod logs;
@@ -59,6 +60,9 @@ pub use deployments::{
     DeploymentFailure, DeploymentInfo, DeploymentKind, DeploymentState, Deployments, GZIP,
     MAX_DEPLOYMENT_LIMIT, MAX_UPLOAD_BYTES, NewDeploymentRequest, ProgramPlace, ReleaseInfo,
     Releases,
+};
+pub use dns::{
+    DNS_PROVIDER_PATH, DNS_PROVIDERS_PATH, DnsProviderInfo, DnsProviders, NewDnsProviderRequest,
 };
 pub use hooks::{GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, MAX_HOOK_BODY_BYTES};
 pub use host::{
@@ -159,6 +163,8 @@ pub const PATHS: &[&str] = &[
     APP_RELEASES_PATH,
     AUDIT_PATH,
     DEPLOYMENT_PATH,
+    DNS_PROVIDERS_PATH,
+    DNS_PROVIDER_PATH,
     DOMAIN_PATH,
     DOMAIN_RENEW_PATH,
     ENVIRONMENT_PATH,
@@ -539,6 +545,8 @@ pub enum ErrorCode {
     DomainTaken,
     /// The server already holds as many domains as it may (409).
     DomainLimitReached,
+    /// The server already holds as many DNS providers as it may (409).
+    DnsProviderLimitReached,
     /// Another domain still redirects to this one (409).
     DomainRedirectTarget,
     /// The domain's certificate is not due for renewal yet (409).
@@ -597,6 +605,9 @@ pub enum ErrorCode {
     GitSourceInvalid,
     /// The Git token or its username breaks the rules for them (422).
     GitTokenInvalid,
+    /// The DNS provider's kind, config or credentials are not ones it takes, or
+    /// the provider refuses the credentials (422).
+    DnsProviderInvalid,
     /// Too many tries: wait the seconds `Retry-After` gives (429).
     TooManyRequests,
     /// The most log streams rakitrad serves at once are open (429).
@@ -614,7 +625,7 @@ pub enum ErrorCode {
 
 impl ErrorCode {
     /// Every code the server sends, in the order of their statuses.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 51] = [
         Self::BadRequest,
         Self::ArchiveInvalid,
         Self::Unauthorized,
@@ -634,6 +645,7 @@ impl ErrorCode {
         Self::InUse,
         Self::DomainTaken,
         Self::DomainLimitReached,
+        Self::DnsProviderLimitReached,
         Self::DomainRedirectTarget,
         Self::CertificateNotDue,
         Self::CertificateNotOrderable,
@@ -660,6 +672,7 @@ impl ErrorCode {
         Self::EnvValueInvalid,
         Self::GitSourceInvalid,
         Self::GitTokenInvalid,
+        Self::DnsProviderInvalid,
         Self::TooManyRequests,
         Self::TooManyLogStreams,
         Self::Internal,
@@ -682,6 +695,7 @@ impl ErrorCode {
             | Self::InUse
             | Self::DomainTaken
             | Self::DomainLimitReached
+            | Self::DnsProviderLimitReached
             | Self::DomainRedirectTarget
             | Self::CertificateNotDue
             | Self::CertificateNotOrderable
@@ -707,7 +721,8 @@ impl ErrorCode {
             | Self::EnvNameInvalid
             | Self::EnvValueInvalid
             | Self::GitSourceInvalid
-            | Self::GitTokenInvalid => 422,
+            | Self::GitTokenInvalid
+            | Self::DnsProviderInvalid => 422,
             Self::TooManyRequests | Self::TooManyLogStreams => 429,
             Self::Internal | Self::Unknown => 500,
             Self::Unavailable => 503,
@@ -736,6 +751,7 @@ impl ErrorCode {
             Self::InUse => "in_use",
             Self::DomainTaken => "domain_taken",
             Self::DomainLimitReached => "domain_limit_reached",
+            Self::DnsProviderLimitReached => "dns_provider_limit_reached",
             Self::DomainRedirectTarget => "domain_redirect_target",
             Self::CertificateNotDue => "certificate_not_due",
             Self::CertificateNotOrderable => "certificate_not_orderable",
@@ -763,6 +779,7 @@ impl ErrorCode {
             Self::EnvValueInvalid => "env_value_invalid",
             Self::GitSourceInvalid => "git_source_invalid",
             Self::GitTokenInvalid => "git_token_invalid",
+            Self::DnsProviderInvalid => "dns_provider_invalid",
             Self::TooManyRequests => "too_many_requests",
             Self::TooManyLogStreams => "too_many_log_streams",
             Self::Internal => "internal",
@@ -792,6 +809,9 @@ impl ErrorCode {
             Self::NameTaken => "that name is taken",
             Self::InUse => "something still belongs to it; delete that first",
             Self::DomainTaken => "an app already has that domain",
+            Self::DnsProviderLimitReached => {
+                "a server holds at most 32 DNS providers; remove one first"
+            }
             Self::DomainLimitReached => "a server holds at most 2000 domains; remove one first",
             Self::PanelIsPublic => {
                 "the panel is public; make it private before changing its domain"
@@ -852,6 +872,9 @@ impl ErrorCode {
             Self::GitTokenInvalid => {
                 "a Git token is 1 to 1024 visible ASCII characters; a username is 1 to 64 letters, digits and ._@+-"
             }
+            Self::DnsProviderInvalid => {
+                "a DNS provider needs a known kind, a config and credentials that fit it, and a provider that accepts them"
+            }
             Self::TooManyRequests => "too many tries; wait as Retry-After says",
             Self::TooManyLogStreams => "too many log streams are open; close one first",
             Self::Internal => "rakitrad failed to answer; see its log",
@@ -899,6 +922,9 @@ impl ErrorCode {
     ServerRole,
     Servers,
     NewServerRequest,
+    DnsProviderInfo,
+    DnsProviders,
+    NewDnsProviderRequest,
     WorkerInvite,
     JoinRequest,
     JoinResponse,
@@ -987,10 +1013,10 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    servers::add_paths(host::add_paths(logs::add_paths(panel::add_paths(
-        hooks::add_paths(deployments::add_paths(audit::add_paths(
+    dns::add_paths(servers::add_paths(host::add_paths(logs::add_paths(
+        panel::add_paths(hooks::add_paths(deployments::add_paths(audit::add_paths(
             app_config::add_paths(workloads::add_paths(account_paths())),
-        ))),
+        )))),
     ))))
     .build()
 }
@@ -1706,6 +1732,11 @@ mod tests {
                 ),
                 (
                     409,
+                    "dns_provider_limit_reached",
+                    "a server holds at most 32 DNS providers; remove one first"
+                ),
+                (
+                    409,
                     "domain_redirect_target",
                     "another domain redirects to it; delete that one first"
                 ),
@@ -1849,6 +1880,11 @@ mod tests {
                     "a Git token is 1 to 1024 visible ASCII characters; a username is 1 to 64 letters, digits and ._@+-"
                 ),
                 (
+                    422,
+                    "dns_provider_invalid",
+                    "a DNS provider needs a known kind, a config and credentials that fit it, and a provider that accepts them"
+                ),
+                (
                     429,
                     "too_many_requests",
                     "too many tries; wait as Retry-After says"
@@ -1968,6 +2004,8 @@ mod tests {
                 (APP_RELEASES_PATH.to_owned(), set(&["get"])),
                 (AUDIT_PATH.to_owned(), set(&["get"])),
                 (DEPLOYMENT_PATH.to_owned(), set(&["get"])),
+                (DNS_PROVIDERS_PATH.to_owned(), set(&["get", "post"])),
+                (DNS_PROVIDER_PATH.to_owned(), set(&["delete"])),
                 (DOMAIN_PATH.to_owned(), set(&["get", "delete"])),
                 (DOMAIN_RENEW_PATH.to_owned(), set(&["post"])),
                 (ENVIRONMENT_PATH.to_owned(), set(&["get", "delete"])),

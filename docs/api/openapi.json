@@ -2693,6 +2693,246 @@
         ]
       }
     },
+    "/v1/dns-providers": {
+      "get": {
+        "summary": "Every DNS provider, by name, without its credentials",
+        "operationId": "dns_providers",
+        "responses": {
+          "200": {
+            "description": "The providers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DnsProviders"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "forbidden for a role this build does not know",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Adds a DNS provider after checking its credentials against the provider (listing its zones). Needs sudo mode. The credentials are shown never again",
+        "operationId": "add_dns_provider",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDnsProviderRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DnsProviderInfo"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken or dns_provider_limit_reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "name_invalid, or dns_provider_invalid when the kind, config or credentials do not fit or the provider refuses them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "unavailable, when the provider could not be reached to check them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/dns-providers/{id}": {
+      "delete": {
+        "summary": "Removes a DNS provider and its credentials. Certificates it ordered stay; renewing a wildcard needs a provider again",
+        "operationId": "remove_dns_provider",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The provider's name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "csrf_failed, forbidden for a role this build does not know, or reauth_required outside sudo mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such DNS provider",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "in_use",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ]
+      }
+    },
     "/v1/domains/{id}": {
       "get": {
         "summary": "A domain",
@@ -6072,6 +6312,56 @@
           }
         }
       },
+      "DnsProviderInfo": {
+        "type": "object",
+        "description": "A stored DNS provider, without its credentials.",
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "config",
+          "created_at_unix_ms"
+        ],
+        "properties": {
+          "config": {
+            "type": "string",
+            "description": "What is not secret, as a JSON object in a string."
+          },
+          "created_at_unix_ms": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was added, in Unix milliseconds."
+          },
+          "id": {
+            "type": "string",
+            "description": "Its id."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Which provider's code reads it, such as `cloudflare`."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, unique in the installation."
+          }
+        }
+      },
+      "DnsProviders": {
+        "type": "object",
+        "description": "The answer of `GET /v1/dns-providers`.",
+        "required": [
+          "providers"
+        ],
+        "properties": {
+          "providers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsProviderInfo"
+            },
+            "description": "Every provider, by name."
+          }
+        }
+      },
       "DomainInfo": {
         "type": "object",
         "description": "A domain an app answers for.",
@@ -6283,6 +6573,7 @@
           "in_use",
           "domain_taken",
           "domain_limit_reached",
+          "dns_provider_limit_reached",
           "domain_redirect_target",
           "certificate_not_due",
           "certificate_not_orderable",
@@ -6309,6 +6600,7 @@
           "env_value_invalid",
           "git_source_invalid",
           "git_token_invalid",
+          "dns_provider_invalid",
           "too_many_requests",
           "too_many_log_streams",
           "internal",
@@ -6677,6 +6969,35 @@
           }
         ],
         "description": "The JSON body of `POST /v1/apps/{id}/deployments`. An upload is no JSON\nbody: it is the archive itself, sent as [`GZIP`]."
+      },
+      "NewDnsProviderRequest": {
+        "type": "object",
+        "description": "The body of `POST /v1/dns-providers`.",
+        "required": [
+          "name",
+          "kind",
+          "config",
+          "credentials"
+        ],
+        "properties": {
+          "config": {
+            "type": "string",
+            "description": "What is not secret, as a JSON object in a string; `{}` when the kind\nneeds none."
+          },
+          "credentials": {
+            "type": "string",
+            "description": "The secret (a token, a TSIG key): 1 to 4096 bytes. It is sealed in\nthe database and never shown again."
+          },
+          "kind": {
+            "type": "string",
+            "description": "Which provider: one of `rfc2136`, `acme-dns`, `cloudflare`,\n`digitalocean`, `hetzner`, `vultr`, `linode`, `desec`, `route53` and\n`gcloud`."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name: lowercase letters, digits and hyphens, at most 63\ncharacters, unique in the installation."
+          }
+        },
+        "additionalProperties": false
       },
       "NewDomainRequest": {
         "type": "object",
