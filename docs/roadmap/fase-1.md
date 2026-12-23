@@ -221,6 +221,12 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **7.4** ✅ 🔒 📝 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
   - [ADR 0029](../adr/0029-worker-secrets.md): worker membuat kunci X25519 terpisah dan mengirim bagian publiknya saat `join`; main menyegel tiap env var (ECDH efemeral + HKDF + XChaCha20-Poly1305, terikat ke worker, app, dan nama) hanya untuk app yang ada di worker itu. Migrasi 0022; `aws-lc-rs` dependensi langsung. Pesan di kanal dan klien `join` menyusul di 7.5.
 - [ ] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
+  - [ADR 0030](../adr/0030-remote-execution.md): mesin deploy tetap di main; pekerjaannya (build, unit, file) dikerjakan helper worker atas perintah main.
+  - [x] **7.5a** 🔒 📝 `Call`/`Reply` di kanal: main memerintah helper worker; firewall dan hardening tidak ikut.
+  - [ ] **7.5b** File ke worker: sumber (upload/Git), env file dari secret tersegel, rilis.
+  - [ ] **7.5c** Mesin deploy memilih target (`--server`); health check dan route proxy di worker.
+  - [ ] **7.5d** Status, log, dan metrik dikirim balik ke main.
+  - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat.
 
 ## M8 · Alpine/OpenRC + `rakitra-run`
 
