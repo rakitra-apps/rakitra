@@ -4,7 +4,7 @@
 //! in one transaction together with the version bump, so a failure leaves
 //! the database exactly as it was.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 
 use rakitra_core::failpoint;
 
@@ -21,7 +21,7 @@ pub(crate) struct Migration {
 
 /// The schema version of a database migrated by this build: the version of
 /// the last migration embedded in it (a test keeps the two equal).
-pub const SCHEMA_VERSION: u32 = 19;
+pub const SCHEMA_VERSION: u32 = 20;
 
 /// Every migration, in order. A released one never changes.
 pub(crate) const MIGRATIONS: &[Migration] = &[
@@ -101,7 +101,18 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 19,
         sql: include_str!("../migrations/0019_release_health.sql"),
     },
+    Migration {
+        version: 20,
+        sql: include_str!("../migrations/0020_panel_domain.sql"),
+    },
 ];
+
+/// The migrations that rebuild a table other tables point at. SQLite cannot
+/// change a column's NOT NULL, so the table is made again, which its
+/// documentation does with foreign keys off: dropping the old table would
+/// otherwise delete (`ON DELETE CASCADE`) or refuse. The runner switches
+/// them off outside the transaction, and checks every key before it commits.
+const REBUILDS: &[i64] = &[20];
 
 /// The schema version a database has when every migration in `list` ran.
 pub(crate) fn latest(list: &[Migration]) -> i64 {
@@ -134,19 +145,47 @@ pub(crate) fn run(
             version: migration.version,
             source,
         };
-        let tx = failpoint::inject("db.migrate.begin", conn.transaction(), || {
-            rusqlite::Error::InvalidQuery
-        })
-        .map_err(failed)?;
-        tx.execute_batch(migration.sql).map_err(failed)?;
-        tx.pragma_update(None, "user_version", migration.version)
-            .map_err(failed)?;
-        failpoint::inject("db.migrate.commit", tx.commit(), || {
-            rusqlite::Error::InvalidQuery
-        })
+        let rebuild = REBUILDS.contains(&migration.version);
+        if rebuild {
+            conn.pragma_update(None, "foreign_keys", false)
+                .map_err(failed)?;
+        }
+        let applied = apply(conn, migration, rebuild);
+        if rebuild {
+            // On again whatever happened: the connection goes on being used.
+            let on = conn.pragma_update(None, "foreign_keys", true);
+            applied.and(on)
+        } else {
+            applied
+        }
         .map_err(failed)?;
     }
     Ok(found)
+}
+
+/// Runs `migration` in one transaction with the version bump. A rebuild
+/// must leave every foreign key satisfied.
+fn apply(
+    conn: &mut Connection,
+    migration: &Migration,
+    rebuild: bool,
+) -> Result<(), rusqlite::Error> {
+    let tx = failpoint::inject("db.migrate.begin", conn.transaction(), || {
+        rusqlite::Error::InvalidQuery
+    })?;
+    tx.execute_batch(migration.sql)?;
+    if rebuild {
+        let broken: Option<String> = tx
+            .query_row("PRAGMA foreign_key_check", [], |row| row.get(0))
+            .optional()?;
+        if broken.is_some() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+    }
+    tx.pragma_update(None, "user_version", migration.version)?;
+    failpoint::inject("db.migrate.commit", tx.commit(), || {
+        rusqlite::Error::InvalidQuery
+    })
 }
 
 #[cfg(test)]
@@ -215,6 +254,34 @@ mod tests {
     #[test]
     fn schema_version_is_the_last_migration() {
         assert_eq!(i64::from(SCHEMA_VERSION), latest(MIGRATIONS));
+    }
+
+    #[test]
+    fn a_rebuild_that_leaves_a_key_broken_changes_nothing() {
+        let mut conn = memory();
+        run(&mut conn, &MIGRATIONS[..19], none).unwrap();
+        // A child whose domain is not there, which the old keys let in only
+        // with enforcement off.
+        conn.pragma_update(None, "foreign_keys", false).unwrap();
+        conn.execute_batch(
+            "INSERT INTO certificate_attempts VALUES \
+             ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e11', 1, 5, 'no', 6)",
+        )
+        .unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+
+        let error = run(&mut conn, MIGRATIONS, none).unwrap_err();
+
+        assert!(
+            matches!(error, DbError::Migration { version: 20, .. }),
+            "{error}"
+        );
+        assert_eq!(version(&conn), 19);
+        assert!(tables(&conn).contains(&"domains".to_owned()));
+        let on: i64 = conn
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .unwrap();
+        assert_eq!(on, 1, "keys are enforced again");
     }
 
     #[test]

@@ -741,3 +741,122 @@ proptest! {
         });
     }
 }
+
+/// No table's foreign key still points at the table the rebuild copied from.
+fn foreign_keys_name_domains(conn: &Connection) {
+    for table in ["domains", "certificate_attempts", "certificates"] {
+        let targets: Vec<String> = conn
+            .prepare(&format!(
+                "SELECT \"table\" FROM pragma_foreign_key_list('{table}')"
+            ))
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            targets.iter().all(|target| target != "domains_new"),
+            "{table}: {targets:?}"
+        );
+    }
+}
+
+#[test]
+fn the_panel_domain_migration_keeps_every_row_and_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = files::prepare(&dir.path().join("data"), files::own_uid().unwrap())
+        .unwrap()
+        .database;
+    let mut conn = connection::open_writer(&path).unwrap();
+    migrate::run(&mut conn, &migrate::MIGRATIONS[..19], |_, _| Ok(())).unwrap();
+    let (first, second) = (
+        "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e11",
+        "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e12",
+    );
+    conn.execute_batch(&format!(
+        "INSERT INTO projects VALUES ('{PROJECT}', 'fixture', 0);
+         INSERT INTO environments VALUES ('{ENVIRONMENT}', '{PROJECT}', 'fixture', 0);
+         INSERT INTO servers VALUES ('{SERVER}', 'fixture', 'main', 0);
+         INSERT INTO apps VALUES ('{APP}', '{ENVIRONMENT}', '{SERVER}', 'fixture', NULL, NULL, 0);
+         INSERT INTO domains VALUES ('{first}', '{APP}', 'shop.test', 0, 1, NULL);
+         INSERT INTO domains VALUES ('{second}', '{APP}', 'www.shop.test', 0, 2, '{first}');
+         INSERT INTO certificate_attempts VALUES ('{first}', 1, 5, 'no', 6);"
+    ))
+    .unwrap();
+
+    migrate::run(&mut conn, migrate::MIGRATIONS, |_, _| Ok(())).unwrap();
+
+    // Nothing was lost: not a domain, not its redirect, and not the
+    // attempt that `ON DELETE CASCADE` would have deleted with the old table.
+    let rows: Vec<(String, String, Option<String>)> = conn
+        .prepare("SELECT id, host, redirect_to FROM domains ORDER BY created_at")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (first.to_owned(), "shop.test".to_owned(), None),
+            (
+                second.to_owned(),
+                "www.shop.test".to_owned(),
+                Some(first.to_owned())
+            ),
+        ]
+    );
+    let attempts: i64 = conn
+        .query_row("SELECT COUNT(*) FROM certificate_attempts", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(attempts, 1);
+    // Keys are enforced again, and they point at the table by its name.
+    let on: i64 = conn
+        .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .unwrap();
+    assert_eq!(on, 1);
+    foreign_keys_name_domains(&conn);
+    assert_eq!(
+        probe(&conn, "DELETE FROM domains WHERE id = ?1", [first]),
+        Answer::InUse,
+        "a domain others redirect to stays"
+    );
+
+    // The panel's domain: one, exact, redirecting nowhere.
+    assert_eq!(
+        probe(
+            &conn,
+            "INSERT INTO domains VALUES (?1, NULL, 'panel.test', 0, 3, NULL)",
+            [PROBE]
+        ),
+        Answer::Written
+    );
+    for (sql, expected) in [
+        (
+            "INSERT INTO domains VALUES (?1, NULL, '*.panel.test', 1, 3, NULL)",
+            Answer::Refused,
+        ),
+        (
+            "INSERT INTO domains VALUES (?1, NULL, 'panel.test', 0, 3, '0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e11')",
+            Answer::Refused,
+        ),
+    ] {
+        assert_eq!(probe(&conn, sql, [PROBE]), expected, "{sql}");
+    }
+    conn.execute(
+        "INSERT INTO domains VALUES (?1, NULL, 'panel.test', 0, 3, NULL)",
+        [PROBE],
+    )
+    .unwrap();
+    assert_eq!(
+        probe(
+            &conn,
+            "INSERT INTO domains VALUES ('0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e13', NULL, 'other.test', 0, 4, NULL)",
+            [],
+        ),
+        Answer::Duplicate,
+        "a second panel domain"
+    );
+}

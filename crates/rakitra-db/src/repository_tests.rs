@@ -627,7 +627,7 @@ async fn domains_are_added_read_listed_and_removed() {
         .unwrap();
     assert_eq!(long.host.to_string().len(), 253);
     assert_eq!(long_wildcard.host.to_string().len(), 253);
-    assert_eq!(exact.app_id, t.app.id);
+    assert_eq!(exact.app_id, Some(t.app.id));
     assert_eq!(exact.host, host("example.com"));
     assert_eq!(wildcard.host, host("*.example.com"));
 
@@ -1138,4 +1138,94 @@ async fn rows_changed_outside_rakitra_are_reported_not_returned() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn the_panel_domain_is_one_exact_host_that_no_app_has() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    let hostname = |text: &str| text.parse::<Hostname>().unwrap();
+    f.db.add_domain(&owner(), t.app.id, &host("shop.example.com"))
+        .await
+        .unwrap();
+    assert_eq!(f.db.panel_domain().await.unwrap(), None);
+
+    let panel =
+        f.db.set_panel_domain(&owner(), &hostname("panel.example.com"))
+            .await
+            .unwrap();
+
+    assert_eq!(panel.app_id, None);
+    assert_eq!(panel.host, host("panel.example.com"));
+    assert_eq!(panel.redirect_to, None);
+    assert_eq!(f.db.panel_domain().await.unwrap(), Some(panel.clone()));
+    assert_eq!(f.db.domain(panel.id).await.unwrap(), Some(panel.clone()));
+    // It is no app's domain, in either direction.
+    assert_eq!(f.db.domains(t.app.id).await.unwrap().len(), 1);
+    let taken = DbError::Duplicate { what: "domain" };
+    for host_of_panel in ["panel.example.com", "*.panel.example.com"] {
+        let added =
+            f.db.add_domain(&owner(), t.app.id, &host(host_of_panel))
+                .await;
+        match host_of_panel {
+            "panel.example.com" => assert_eq!(added.unwrap_err().to_string(), taken.to_string()),
+            _ => assert!(added.is_ok(), "a wildcard over it is another host"),
+        }
+    }
+    let used =
+        f.db.set_panel_domain(&owner(), &hostname("shop.example.com"))
+            .await;
+    assert_eq!(used.unwrap_err().to_string(), taken.to_string());
+    assert_eq!(f.db.panel_domain().await.unwrap(), Some(panel.clone()));
+    let last = audit(&f.db).await;
+    let event = last
+        .iter()
+        .rev()
+        .find(|e| e.action == "panel.domain")
+        .unwrap();
+    assert_event(event, "panel.domain", "panel.example.com (panel)");
+}
+
+#[tokio::test]
+async fn setting_the_panel_domain_again_changes_nothing_and_a_new_one_replaces_it() {
+    let f = fixture();
+    let hostname = |text: &str| text.parse::<Hostname>().unwrap();
+    let first =
+        f.db.set_panel_domain(&owner(), &hostname("panel.example.com"))
+            .await
+            .unwrap();
+
+    let again =
+        f.db.set_panel_domain(&owner(), &hostname("panel.example.com"))
+            .await
+            .unwrap();
+    assert_eq!(again, first);
+
+    let second =
+        f.db.set_panel_domain(&owner(), &hostname("admin.example.com"))
+            .await
+            .unwrap();
+    assert_ne!(second.id, first.id);
+    assert_eq!(f.db.panel_domain().await.unwrap(), Some(second));
+    assert_eq!(f.db.domain(first.id).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn the_panel_domain_counts_against_the_domain_limit() {
+    let f = fixture();
+    let t = tree(&f.db).await;
+    for n in 0..MAX_DOMAINS {
+        f.db.add_domain(&owner(), t.app.id, &host(&format!("d{n}.example.com")))
+            .await
+            .unwrap();
+    }
+
+    let full =
+        f.db.set_panel_domain(&owner(), &"panel.example.com".parse().unwrap())
+            .await;
+
+    assert!(
+        matches!(full, Err(DbError::Full { of: "domains", .. })),
+        "{full:?}"
+    );
 }

@@ -138,6 +138,10 @@ pub(crate) const INSERT_DOMAIN: &str = "INSERT INTO domains \
 pub(crate) const DOMAIN: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at \
      FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to WHERE d.id = ?1";
 
+// The panel's own domain, the one without an app.
+pub(crate) const PANEL_DOMAIN: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at \
+     FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to WHERE d.app_id IS NULL";
+
 pub(crate) const DOMAINS: &str = "SELECT d.id, d.app_id, d.host, d.wildcard, t.host, d.created_at \
      FROM domains d LEFT JOIN domains t ON t.id = d.redirect_to \
      WHERE d.app_id = ?1 ORDER BY d.host, d.wildcard";

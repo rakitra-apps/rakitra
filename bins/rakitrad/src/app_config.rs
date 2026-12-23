@@ -56,6 +56,8 @@ pub enum ConfigError {
     TooManyEnvVars,
     /// The app's env vars would take more than 1 MiB.
     EnvTooLarge,
+    /// The panel is public, where its domain stays as it is.
+    PanelIsPublic,
     /// Sudo mode ended before the change was written.
     SudoEnded,
     /// The database or the keys failed.
@@ -81,6 +83,7 @@ impl std::fmt::Display for ConfigError {
             Self::CertificateNotOrderable => "no certificate can be ordered for the domain",
             Self::TooManyEnvVars => "the app has as many env vars as it may",
             Self::EnvTooLarge => "the app's env vars would take more than 1 MiB",
+            Self::PanelIsPublic => "the panel is public, so its domain cannot change",
             Self::SudoEnded => "sudo mode ended before the change was written",
             Self::Internal(_) => "the database or the keys failed",
         })
@@ -121,6 +124,17 @@ fn existing(text: &str) -> Result<EnvVarName, ConfigError> {
     text.parse().map_err(|_| ConfigError::NotFound)
 }
 
+/// The domain `id` of an app. The panel's own domain has none, so it is
+/// not found here: `rakitra panel domain` is its only way in.
+async fn app_domain(database: &Database, id: DomainId) -> Result<Domain, ConfigError> {
+    found(
+        database
+            .domain(id)
+            .await?
+            .filter(|domain| domain.app_id.is_some()),
+    )
+}
+
 /// Every domain of the app `app`.
 ///
 /// # Errors
@@ -157,7 +171,7 @@ pub async fn domain(
     _permit: Authorized<'_, ops::Read>,
     id: DomainId,
 ) -> Result<(Domain, Option<DomainCertificate>), ConfigError> {
-    let domain = found(database.domain(id).await?)?;
+    let domain = app_domain(database, id).await?;
     let certificate = database.domain_certificate(id).await?;
     Ok((domain, certificate))
 }
@@ -182,7 +196,7 @@ pub async fn renewable(
     now_unix_ms: i64,
     renew_before_ms: i64,
 ) -> Result<(Domain, Option<DomainCertificate>), ConfigError> {
-    let domain = found(database.domain(id).await?)?;
+    let domain = app_domain(database, id).await?;
     let certificate = database.domain_certificate(id).await?;
     if !ordering || domain.host.is_wildcard() {
         return Err(ConfigError::CertificateNotOrderable);
@@ -264,11 +278,55 @@ pub async fn remove_domain(
     permit: Authorized<'_, ops::Change>,
     id: DomainId,
 ) -> Result<(), ConfigError> {
+    app_domain(database, id).await?;
     database
         .remove_domain(permit.actor(), id)
         .await
         .map_err(|error| match error {
             DbError::InUse { .. } => ConfigError::DomainRedirectTarget,
+            other => other.into(),
+        })
+}
+
+/// The panel's domain with its certificate, if it has one.
+///
+/// # Errors
+///
+/// [`ConfigError::NotFound`] when the panel has no domain, and
+/// [`ConfigError::Internal`] when the database fails.
+pub async fn panel_domain(
+    database: &Database,
+    _permit: Authorized<'_, ops::Read>,
+) -> Result<(Domain, Option<DomainCertificate>), ConfigError> {
+    let domain = found(database.panel_domain().await?)?;
+    let certificate = database.domain_certificate(domain.id).await?;
+    Ok((domain, certificate))
+}
+
+/// Sets the panel's domain to the exact host `typed`. Only while the panel
+/// is private: a public panel keeps the address it is reached at.
+///
+/// # Errors
+///
+/// [`ConfigError::DomainInvalid`] for anything but one exact hostname,
+/// [`ConfigError::PanelIsPublic`], [`ConfigError::DomainTaken`] when an app
+/// has the host, [`ConfigError::TooManyDomains`] when the server holds
+/// [`rakitra_db::MAX_DOMAINS`], and [`ConfigError::Internal`] when the
+/// database fails.
+pub async fn set_panel_domain(
+    database: &Database,
+    permit: Authorized<'_, ops::SetPanelDomain>,
+    typed: &str,
+) -> Result<Domain, ConfigError> {
+    let host: Hostname = typed.parse().map_err(|_| ConfigError::DomainInvalid)?;
+    if crate::panel::mode(database).await? == crate::panel::Mode::Public {
+        return Err(ConfigError::PanelIsPublic);
+    }
+    database
+        .set_panel_domain(permit.actor(), &host)
+        .await
+        .map_err(|error| match error {
+            DbError::Full { .. } => ConfigError::TooManyDomains,
             other => other.into(),
         })
 }

@@ -452,7 +452,7 @@ async fn an_apps_domains_show_their_certificate_and_failed_orders() {
         .await
         .unwrap();
 
-    let shown = f.db.app_certificates(served.app_id).await.unwrap();
+    let shown = f.db.app_certificates(served.app_id.unwrap()).await.unwrap();
 
     let by = |domain: &crate::Domain| {
         shown

@@ -191,7 +191,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)). Rancangannya di [ADR 0022](../adr/0022-panel-mode.md).
   - **5.7a** ✅: 📝 ADR 0022.
   - **5.7b** ✅: `panel.sock` di `rakitrad`, IP client dari proxy, dan aturan login lewat domain publik.
-  - **5.7c**: upstream `panel` di IPC dan proxy, `rakitra panel domain`.
+  - **5.7c** ✅: upstream `panel` di IPC dan proxy, `rakitra panel domain`.
   - **5.7d**: `rakitra panel mode|status|confirm`, pengembalian otomatis, dan jalur darurat.
   - **5.7e**: CLI lewat HTTPS.
   - **5.7f**: skenario `just system`.

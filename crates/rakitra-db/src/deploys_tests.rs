@@ -1169,9 +1169,9 @@ async fn served_domains_name_the_live_port_of_their_app_by_host() {
     assert_eq!(
         seen,
         [
-            (other, f.other.id, None),
-            (exact, f.app.id, Some(live.port)),
-            (wildcard, f.app.id, Some(live.port)),
+            (other, Some(f.other.id), None),
+            (exact, Some(f.app.id), Some(live.port)),
+            (wildcard, Some(f.app.id), Some(live.port)),
         ]
     );
 }
