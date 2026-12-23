@@ -52,6 +52,27 @@ fn value(byte: u8) -> Option<u8> {
     }
 }
 
+const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Base64url without padding (RFC 4648 section 5), as JWTs write it.
+#[must_use]
+pub(crate) fn encode_url(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk.first().copied().unwrap_or(0));
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let bits = (b0 << 16) | (b1 << 8) | b2;
+        let symbols = chunk.len().saturating_add(1);
+        for index in 0..symbols {
+            let shift = 18_u32.saturating_sub(u32::try_from(index).unwrap_or(0).saturating_mul(6));
+            let six = usize::try_from((bits >> shift) & 0x3f).unwrap_or(0);
+            out.push(char::from(URL_ALPHABET.get(six).copied().unwrap_or(b'A')));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -100,5 +121,15 @@ mod tests {
         ] {
             assert_eq!(decode(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn base64url_has_no_padding_and_its_own_alphabet() {
+        assert_eq!(encode_url(b""), "");
+        assert_eq!(encode_url(b"f"), "Zg");
+        assert_eq!(encode_url(b"fo"), "Zm8");
+        assert_eq!(encode_url(b"foo"), "Zm9v");
+        assert_eq!(encode_url(b"foob"), "Zm9vYg");
+        assert_eq!(encode_url(&[0xfb, 0xff, 0xfe]), "-__-");
     }
 }
