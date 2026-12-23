@@ -56,3 +56,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0030](0030-remote-execution.md) | Deploy ke worker: build di worker, perintah dari main | Diterima |
 | [0031](0031-worker-disk-work.md) | Pekerjaan disk di worker lewat kanal | Diterima |
 | [0032](0032-deploy-target.md) | Mesin deploy memilih target: worker membuat rencana build | Diterima |
+| [0033](0033-upload-to-worker.md) | Unggahan sumber dialirkan per potongan ke worker | Diterima |

@@ -15,7 +15,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -101,6 +101,47 @@ pub struct CopyBounds {
     pub max_bytes: u64,
     /// The most entries of every kind.
     pub max_entries: u64,
+}
+
+/// The most bytes of an archive one `upload_chunk` carries before it is
+/// written in hex: the hex text must fit a frame with room to spare.
+pub const UPLOAD_CHUNK: usize = 24 * 1024;
+
+/// `bytes` as lowercase hex.
+#[must_use]
+pub fn encode_chunk(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    text
+}
+
+/// The bytes `text` writes in hex, or `None` when it is not lowercase hex of
+/// an even length or holds more than [`UPLOAD_CHUNK`] bytes.
+#[must_use]
+pub fn decode_chunk(text: &str) -> Option<Vec<u8>> {
+    let digits = text.as_bytes();
+    if digits.len() % 2 != 0 || digits.len() / 2 > UPLOAD_CHUNK {
+        return None;
+    }
+    let value = |digit: u8| {
+        if digit.is_ascii_uppercase() {
+            return None;
+        }
+        char::from(digit)
+            .to_digit(16)
+            .and_then(|digit| u8::try_from(digit).ok())
+    };
+    digits
+        .chunks_exact(2)
+        .map(|pair| match pair {
+            [high, low] => Some((value(*high)? << 4) | value(*low)?),
+            _ => None,
+        })
+        .collect()
 }
 
 /// One env var of an app, sealed to the worker's key (ADR 0029).
@@ -215,6 +256,42 @@ pub enum DiskRequest {
         port: u16,
         /// The path to ask for, or `None` to only connect.
         path: Option<String>,
+    },
+    /// Starts receiving a deployment's source as a `.tar.gz` in pieces
+    /// (ADR 0033): the worker unpacks it as it arrives, with the same limits
+    /// an upload to main has.
+    UploadBegin {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+    },
+    /// The next piece of the archive, in lowercase hex ([`encode_chunk`]),
+    /// at most [`UPLOAD_CHUNK`] bytes before encoding. Pieces are sent one at
+    /// a time, each after the answer to the one before.
+    UploadChunk {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+        /// The piece, in hex.
+        data: String,
+    },
+    /// The archive ended: the worker finishes unpacking and makes it the
+    /// deployment's source.
+    UploadFinish {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
+    },
+    /// Drops a deployment's unfinished upload and what it unpacked. Nothing
+    /// to drop is done as well.
+    UploadAbort {
+        /// The app.
+        app: String,
+        /// The deployment.
+        deployment: String,
     },
     /// Removes an app's whole directory.
     RemoveApp {
@@ -512,6 +589,23 @@ mod tests {
         };
         let requests = [
             DiskRequest::Apps,
+            DiskRequest::UploadBegin {
+                app: "shop".to_owned(),
+                deployment: "d1".to_owned(),
+            },
+            DiskRequest::UploadChunk {
+                app: "shop".to_owned(),
+                deployment: "d1".to_owned(),
+                data: encode_chunk(&[0, 15, 255]),
+            },
+            DiskRequest::UploadFinish {
+                app: "shop".to_owned(),
+                deployment: "d1".to_owned(),
+            },
+            DiskRequest::UploadAbort {
+                app: "shop".to_owned(),
+                deployment: "d1".to_owned(),
+            },
             DiskRequest::PointCurrent {
                 app: "shop".to_owned(),
                 release: "3".to_owned(),
@@ -714,5 +808,45 @@ mod tests {
             outcome,
             Err(LinkError::Ipc(IpcError::TimedOut { .. }))
         ));
+    }
+
+    #[test]
+    fn a_chunk_comes_out_of_hex_as_it_went_in() {
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(decode_chunk(&encode_chunk(&all)), Some(all));
+        assert_eq!(encode_chunk(&[0, 15, 255]), "000fff");
+        assert_eq!(decode_chunk(""), Some(Vec::new()));
+    }
+
+    #[test]
+    fn hex_that_is_odd_upper_case_or_not_hex_is_refused() {
+        assert_eq!(decode_chunk("abc"), None);
+        assert_eq!(decode_chunk("AB"), None);
+        assert_eq!(decode_chunk("zz"), None);
+        assert_eq!(decode_chunk("0 "), None);
+    }
+
+    #[test]
+    fn a_chunk_over_the_limit_is_refused_and_one_at_it_is_not() {
+        assert!(decode_chunk(&encode_chunk(&vec![7; UPLOAD_CHUNK])).is_some());
+        assert_eq!(
+            decode_chunk(&encode_chunk(&vec![7; UPLOAD_CHUNK + 1])),
+            None
+        );
+    }
+
+    #[test]
+    fn a_full_chunk_fits_a_frame() {
+        let request = DiskRequest::UploadChunk {
+            app: "a".repeat(63),
+            deployment: "d".repeat(40),
+            data: encode_chunk(&vec![255; UPLOAD_CHUNK]),
+        };
+        let text = serde_json::to_vec(&Message::Work {
+            id: u64::MAX,
+            request,
+        })
+        .unwrap();
+        assert!(text.len() < FRAME_LIMIT, "{} bytes", text.len());
     }
 }

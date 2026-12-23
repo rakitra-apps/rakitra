@@ -30,6 +30,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
+use super::seat::Seat;
 use super::{Deployer, Deploys, Tried, log_failure, on_disk};
 use crate::server::deadline_in;
 
@@ -68,6 +69,8 @@ pub(crate) enum UploadError {
     TooLarge,
     /// The archive does not unpack, or breaks a rule for archives.
     Invalid(ArchiveError),
+    /// The worker that unpacked the archive refused it.
+    Rejected(anyhow::Error),
     /// The client sent nothing for [`UPLOAD_IDLE`], or took longer than
     /// [`UPLOAD_TIMEOUT`].
     Stalled,
@@ -84,7 +87,7 @@ impl std::fmt::Display for UploadError {
         f.write_str(match self {
             Self::Busy => "no upload can be received now",
             Self::TooLarge => "the upload is too large",
-            Self::Invalid(_) => "the archive is not valid",
+            Self::Invalid(_) | Self::Rejected(_) => "the archive is not valid",
             Self::Stalled => "the upload stalled or took too long",
             Self::Gone => "the client went away",
             Self::Unprepared(_) => "the app could not be prepared",
@@ -97,7 +100,9 @@ impl std::error::Error for UploadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Invalid(error) => Some(error),
-            Self::Unprepared(error) | Self::Internal(error) => Some(error.as_ref()),
+            Self::Rejected(error) | Self::Unprepared(error) | Self::Internal(error) => {
+                Some(error.as_ref())
+            }
             Self::Busy | Self::TooLarge | Self::Stalled | Self::Gone => None,
         }
     }
@@ -107,7 +112,7 @@ impl UploadError {
     /// How the deployment fails.
     pub(crate) fn failure(&self) -> DeploymentFailure {
         match self {
-            Self::TooLarge | Self::Invalid(_) => DeploymentFailure::BuildFailed,
+            Self::TooLarge | Self::Invalid(_) | Self::Rejected(_) => DeploymentFailure::BuildFailed,
             Self::Unprepared(_) => DeploymentFailure::HelperFailed,
             Self::Busy | Self::Stalled | Self::Gone | Self::Internal(_) => {
                 DeploymentFailure::Interrupted
@@ -246,8 +251,7 @@ impl Deployer {
                 // is never this failure's to remove: `take_in` removes its
                 // own, and any other is not this upload's.
                 if let Some(name) = name {
-                    let removed =
-                        on_disk(&self.layout, move |layout| layout.remove_partial(&name, id)).await;
+                    let removed = self.seat_named(&name).await.remove_partial(&name, id).await;
                     log_failure("removing what an upload left", removed);
                 }
             }
@@ -280,10 +284,32 @@ impl Deployer {
         body: Body,
     ) -> Result<(), UploadError> {
         let until = deadline_in(UPLOAD_TIMEOUT);
-        self.driver
-            .prepare_app(name)
+        let seat = self.seat_named(name).await;
+        seat.prepare_app(name)
             .await
             .map_err(|error| UploadError::Unprepared(error.into()))?;
+        if seat.is_home() {
+            self.unpack_here(name, id, body, until).await?;
+        } else {
+            self.send_to_worker(&seat, name, id, body, until).await?;
+        }
+        if let Err(error) = self.database.upload_received(id).await {
+            // The source is this upload's own: it was just renamed there.
+            let removed = seat.remove_source(name, id).await;
+            log_failure("removing an upload not recorded", removed);
+            return Err(UploadError::Internal(error.into()));
+        }
+        Ok(())
+    }
+
+    /// Unpacks `body` into the source of `id` on this server.
+    async fn unpack_here(
+        &self,
+        name: &AppName,
+        id: DeploymentId,
+        body: Body,
+        until: Instant,
+    ) -> Result<(), UploadError> {
         let app = name.clone();
         let partial = on_disk(&self.layout, move |layout| layout.begin_source(&app, id))
             .await
@@ -303,15 +329,45 @@ impl Deployer {
         let app = name.clone();
         on_disk(&self.layout, move |layout| layout.finish_source(&app, id))
             .await
-            .map_err(UploadError::Internal)?;
-        if let Err(error) = self.database.upload_received(id).await {
-            // The source is this upload's own: it was just renamed there.
-            let app = name.clone();
-            let removed = on_disk(&self.layout, move |layout| layout.remove_source(&app, id)).await;
-            log_failure("removing an upload not recorded", removed);
-            return Err(UploadError::Internal(error.into()));
+            .map_err(UploadError::Internal)
+    }
+
+    /// Streams `body` to the worker `seat` is on, which unpacks it with the
+    /// same limits (ADR 0033).
+    async fn send_to_worker(
+        &self,
+        seat: &Seat<'_>,
+        name: &AppName,
+        id: DeploymentId,
+        body: Body,
+        until: Instant,
+    ) -> Result<(), UploadError> {
+        seat.begin_upload(name, id).await?;
+        let (sender, mut receiver) = mpsc::channel::<Bytes>(CHUNKS);
+        let forwarding = async {
+            while let Some(piece) = receiver.recv().await {
+                seat.send_upload(name, id, &piece).await?;
+            }
+            Ok::<(), UploadError>(())
+        };
+        // As at home, what the body did comes first.
+        let (pumped, forwarded) =
+            tokio::join!(pump(body, sender, until, MAX_UPLOAD_BYTES), forwarding);
+        let sent = match pumped {
+            Ok(()) => match forwarded {
+                Ok(()) => seat.finish_upload(name, id).await,
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        if sent.is_err() {
+            // Best effort: the worker drops it by itself when it goes quiet.
+            log_failure(
+                "dropping an upload on a worker",
+                seat.remove_partial(name, id).await,
+            );
         }
-        Ok(())
+        sent
     }
 }
 
@@ -356,13 +412,13 @@ pub(super) async fn pump(
 
 /// The chunks of a body, read on the blocking pool. It ends when the
 /// sender is dropped.
-pub(super) struct Chunks {
+pub(crate) struct Chunks {
     receiver: mpsc::Receiver<Bytes>,
     current: Bytes,
 }
 
 impl Chunks {
-    pub(super) fn new(receiver: mpsc::Receiver<Bytes>) -> Self {
+    pub(crate) fn new(receiver: mpsc::Receiver<Bytes>) -> Self {
         Self {
             receiver,
             current: Bytes::new(),

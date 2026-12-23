@@ -150,7 +150,7 @@ async fn upload(
 fn upload_code(refused: &UploadError) -> ErrorCode {
     match refused {
         UploadError::TooLarge => ErrorCode::PayloadTooLarge,
-        UploadError::Invalid(_) => ErrorCode::ArchiveInvalid,
+        UploadError::Invalid(_) | UploadError::Rejected(_) => ErrorCode::ArchiveInvalid,
         UploadError::Internal(_) => ErrorCode::Internal,
         UploadError::Busy
         | UploadError::Stalled
