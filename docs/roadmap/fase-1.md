@@ -25,7 +25,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M2 | Autentikasi & API | 5 | ✅ 5/5 |
 | M3 | Runtime native systemd (single-server) | 7 | ✅ 7/7 |
 | M4 | CLI | 3 | ✅ 3/3 |
-| M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ⬜ |
+| M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ⬜ |
 | M7 | Multi-server | 5 | ⬜ |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
@@ -162,10 +162,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - **5.3e**: redirect HTTP→HTTPS dan www↔non-www, security headers default, beserta API dan CLI-nya. (#116, #118)
     - **5.3e-1**: `redirect_to` di API, CLI, database, dan route table. (#116)
     - **5.3e-2**: redirect dan header default di proxy. (#118)
-- [x] **5.4** 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Pebble diunduh oleh host dengan hash terpasak dan diunggah lewat SSH, jadi VM tetap tanpa jaringan dan *image siap pakai* dari ADR 0006 tidak jadi dibuat (amandemen ADR 0006).
-  - **5.4a**: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun. (#120)
-  - **5.4b**: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect. (#121)
-  - **5.4c**: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.
+- [x] **5.4** ✅ 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Pebble diunduh oleh host dengan hash terpasak dan diunggah lewat SSH, jadi VM tetap tanpa jaringan dan *image siap pakai* dari ADR 0006 tidak jadi dibuat (amandemen ADR 0006).
+  - **5.4a** ✅: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun. (#120)
+  - **5.4b** ✅: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect. (#121)
+  - **5.4c** ✅: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.
     - **5.4c-1** ✅ (#122): penyimpanan: akun ACME yang di-*seal*, migrasi `0016`, dan catatan kegagalan order.
     - **5.4c-2** ✅ (#123): klien `instant-acme` dan alur order (HTTP-01, lalu TLS-ALPN-01), diuji dengan CA palsu di dalam proses test `rakitrad` (klien HTTP palsu, tanpa jaringan dan tanpa tanda tangan JWS; yang diperiksa: jawaban sudah dipublikasikan sebelum CA melihat, urutan dan jumlah validasi). Tanda tangan dan *digest* TLS-ALPN-01 yang sebenarnya baru diuji terhadap Pebble di 5.4e.
     - **5.4c-3** ✅ (#124): flag ACME dan pengiriman tantangan ke proxy (`ChallengeRelay`, kirim ulang tiap 30 detik). Batas binary baru dinaikkan di 5.4d, saat penjadwal ikut terhubung dan ukurannya terukur.
@@ -184,12 +184,12 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - ✅ **5.5d-2b** (#134): deploy static di `rakitrad` (`publish_site`, go live), dan route table dari `sites`.
     - ✅ **5.5d-3**: rollback dan retensi sudah termasuk 5.5d-2b; request helper `prune_sites` (protokol IPC 11) dan pemulihan saat start yang menghapus file site tanpa pemilik, termasuk milik app yang dihapus (baru pada start berikutnya).
   - **5.5e** ✅: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
-- [x] **5.6** Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya. Rancangannya di [ADR 0021](../adr/0021-zero-downtime-deploy.md).
+- [x] **5.6** ✅ Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya. Rancangannya di [ADR 0021](../adr/0021-zero-downtime-deploy.md).
   - **5.6a** ✅: 📝 ADR 0021 dan amandemen ADR 0013 (`[healthcheck]`). (#137)
   - **5.6b** ✅: `[healthcheck]` di `rakitra-build` dan penyimpanannya per rilis. (#138)
   - **5.6c** ✅: `rakitrad`: health check, state `switching`, menunggu proxy, drain, pemulihan, dan `current` saat app menjadi static. (#139)
   - **5.6d** ✅: skenario `just system`: request terus-menerus selama deploy tanpa satu pun gagal.
-- [ ] **5.7** 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)). Rancangannya di [ADR 0022](../adr/0022-panel-mode.md).
+- [x] **5.7** ✅ 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)). Rancangannya di [ADR 0022](../adr/0022-panel-mode.md).
   - **5.7a** ✅: 📝 ADR 0022.
   - **5.7b** ✅: `panel.sock` di `rakitrad`, IP client dari proxy, dan aturan login lewat domain publik.
   - **5.7c** ✅: upstream `panel` di IPC dan proxy, `rakitra panel domain`.
@@ -232,7 +232,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`, yang saat M0 baru x86_64.
 - [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
 - [ ] **10.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
-- [ ] **10.4** Gate akhir fase (ditunda dari setiap tugas sejak 2026-12-23): review mandiri atas seluruh diff Fase 1, review independen semua kode sensitif (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dan audit keamanan menyeluruh. Temuan 🔴 dan 🟡 diperbaiki dalam satu putaran.
+- [ ] **10.4** Gate akhir fase (semua test, mutation, dan review ditunda dari setiap tugas sejak 2026-12-23): `cargo test` seluruh workspace, review mandiri atas seluruh diff Fase 1, review independen semua kode sensitif (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dua pemeriksaan manual proxy yang belum pernah dijalankan, yaitu `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi): dijalankan sekali, hasilnya dicatat) dan Autobahn untuk WebSocket, serta audit keamanan menyeluruh. Temuan 🔴 dan 🟡 diperbaiki dalam satu putaran.
 - [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis).
 
 ## Keputusan owner

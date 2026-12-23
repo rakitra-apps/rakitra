@@ -26,13 +26,13 @@ Mulai dari [docs/README.md](docs/README.md). Dokumen di `docs/` adalah sumber ke
 Ikuti [docs/dev/gitflow.md](docs/dev/gitflow.md):
 
 1. Branch `feature/*` atau `bugfix/*` dari `develop` (hotfix dari `main`).
-2. **Test dulu**: tulis test yang gagal (positif, negatif, batas, kasus aneh dari [katalog](docs/dev/testing.md#katalog-kasus-aneh)), lalu implementasi.
+2. **Test ditulis bersama kode**: tulis test (positif, negatif, batas, kasus aneh dari [katalog](docs/dev/testing.md#katalog-kasus-aneh)) dan implementasinya. Test hanya **ditulis**; menjalankannya (termasuk memastikan test gagal dulu) ditunda ke akhir fase.
 3. Commit kecil dan atomik, format Conventional Commits.
 4. Perbarui `docs/` yang terdampak di branch yang sama, dan `CHANGELOG.md` bila ada perubahan yang perlu diketahui pengguna ([kebijakan](docs/dev/changelog.md)).
-5. Selama bekerja, jangan menjalankan `just check`, `just quick` penuh, `just fuzz-all`, mutation, coverage, atau review. Cukup `cargo fmt`, `cargo check -p <crate>` untuk package yang berubah, dan test yang baru ditulis atau diubah.
+5. Selama bekerja, jangan menjalankan test apa pun, `just check`, `just quick`, `just fuzz-all`, `cargo mutants`, coverage, atau review. Satu-satunya yang boleh: `cargo fmt` dan `cargo check -p <crate>` (hanya kompilasi) untuk package yang berubah.
 6. Laporkan ke owner (format di bawah) dan tunggu persetujuan sebelum merge.
 
-**Gate dan review ditunda ke akhir fase** (keputusan owner, 2026-12-23): review mandiri, review independen (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dan `just fuzz-all` dijalankan sekali sebelum rilis fase, sebagai langkah terakhir roadmap fase itu (Fase 1: langkah 10.4). Rinciannya di [urutan kerja](docs/dev/code-review.md#urutan-kerja). Jalankan lebih awal hanya bila owner meminta.
+**Semua test, gate, mutation, dan review ditunda ke akhir fase** (keputusan owner, 2026-12-23): menjalankan test, review mandiri, review independen (`/code-review`, `/security-review`), `just check`, `just long`, `just mutants-all`, `just system-all`, `just h2spec`, dan `just fuzz-all` dijalankan sekali sebelum rilis fase, sebagai langkah terakhir roadmap fase itu (Fase 1: langkah 10.4). Rinciannya di [urutan kerja](docs/dev/code-review.md#urutan-kerja). Jalankan lebih awal hanya bila owner meminta.
 
 ## Efisiensi
 
@@ -111,7 +111,7 @@ Lengkapnya di [testing](docs/dev/testing.md).
 
 Sebuah tugas baru boleh disebut selesai kalau **semua** ini benar dan sudah benar-benar dijalankan. Gate penuh dan review ditunda ke akhir fase, jadi dua butir pertama gate di bawah diukur di akhir fase, bukan per tugas:
 
-- [ ] Per tugas: `cargo fmt` bersih, `cargo check` hijau, dan test yang ditulis lulus. **Akhir fase**: semua gate lokal hijau (fmt, clippy, test, coverage ≥ 95 %, mutation, `cargo deny`, lint web)
+- [ ] Per tugas: `cargo fmt` bersih, `cargo check` hijau, dan test ditulis (belum dijalankan). **Akhir fase**: semua test dan gate lokal hijau (fmt, clippy, test, coverage ≥ 95 %, mutation, `cargo deny`, lint web)
 - [ ] Test positif, negatif, batas, dan kasus aneh yang relevan ada dan bermakna
 - [ ] `CHANGELOG.md` diperbarui bila ada perubahan yang perlu diketahui pengguna
 - [ ] `docs/` diperbarui bila perilaku/konfigurasi/arsitektur berubah; ADR bila ada keputusan baru
@@ -129,7 +129,7 @@ Branch: feature/…   Commit: N   Status: siap di-review | butuh keputusan | ter
 
 Ringkasan: apa yang berubah dan kenapa (2–4 kalimat)
 
-Cek per tugas: fmt / check / test yang ditulis. Gate penuh (coverage, mutation, clippy, deny) ditunda ke akhir fase; tulis "ditunda ke akhir fase" bila tidak dijalankan.
+Cek per tugas: fmt dan cargo check saja. Test, coverage, mutation, clippy, deny ditunda ke akhir fase; tulis "ditunda ke akhir fase".
 
 Matriks kasus: kategori yang dites, dan yang dinyatakan tidak relevan beserta alasannya
 Temuan review: ditunda ke akhir fase
