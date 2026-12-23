@@ -31,12 +31,14 @@ pub mod access;
 pub mod account;
 pub mod acme;
 mod acme_scheduler;
+mod agent;
 mod agent_endpoint;
 mod api;
 pub mod app_config;
 mod challenge_relay;
 mod deploy;
 pub mod deployments;
+mod desired;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;
@@ -77,6 +79,19 @@ const DEFAULT_PANEL_DIR: &str = "/run/rakitra/panel";
 /// `--agent-dir` says otherwise.
 const DEFAULT_AGENT_DIR: &str = "/run/rakitra/agent";
 
+/// Where `--role agent` keeps its credentials and the desired state unless
+/// `--agent-state-dir` says otherwise.
+const DEFAULT_AGENT_STATE_DIR: &str = "/var/lib/rakitra-agent";
+
+/// What a rakitrad does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The control plane: database, API, deploys.
+    Main,
+    /// A worker's end of the channel to main (ADR 0028).
+    Agent,
+}
+
 /// Connections served at once; more are closed straight away.
 const MAX_CONNECTIONS: usize = 64;
 
@@ -115,6 +130,11 @@ type Ready = Box<dyn FnOnce() + Send>;
 /// rakitrad's command-line settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Config {
+    /// What this rakitrad does.
+    role: Role,
+    /// For [`Role::Agent`]: the directory of its credentials and desired
+    /// state.
+    agent_state_dir: SocketDir,
     /// The directory that holds `rakitra.db`.
     data_dir: PathBuf,
     /// The directory that holds `api.sock`.
@@ -223,6 +243,22 @@ fn command() -> Command {
                 .default_value(DEFAULT_SOCKET_DIR)
                 .value_parser(|text: &str| SocketDir::new(Path::new(text))),
         )
+        .arg(
+            Arg::new("role")
+                .long("role")
+                .value_name("ROLE")
+                .help("main (the control plane) or agent (a worker's end of the channel)")
+                .default_value("main")
+                .value_parser(["main", "agent"]),
+        )
+        .arg(
+            Arg::new("agent-state-dir")
+                .long("agent-state-dir")
+                .value_name("DIR")
+                .help("with --role agent: directory of its credentials and desired state")
+                .default_value(DEFAULT_AGENT_STATE_DIR)
+                .value_parser(|text: &str| SocketDir::new(Path::new(text))),
+        )
         .arg(panel_dir_arg())
         .arg(agent_dir_arg())
         .arg(
@@ -317,6 +353,9 @@ where
     let matches =
         command().try_get_matches_from(std::iter::once(OsString::from("rakitrad")).chain(args))?;
     let key_dir = match (matches.get_one::<KeyDir>("key-dir"), credentials) {
+        // An agent has no master key: its secrets are its own files.
+        (None, None) if is_agent(&matches) => KeyDir::given(Path::new(DEFAULT_AGENT_STATE_DIR))
+            .map_err(|problem| command().error(ErrorKind::ValueValidation, problem))?,
         (Some(dir), _) => dir.clone(),
         (None, Some(dir)) => KeyDir::systemd(Path::new(&dir)).map_err(|problem| {
             command().error(
@@ -364,12 +403,17 @@ fn agent_dir_arg() -> Arg {
         .value_parser(|text: &str| SocketDir::new(Path::new(text)))
 }
 
+fn is_agent(matches: &ArgMatches) -> bool {
+    matches.get_one::<String>("role").map(String::as_str) == Some("agent")
+}
+
 fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
     // clap guarantees all three: each has a default.
     let data_dir = matches.get_one::<PathBuf>("data-dir").cloned();
     let socket_dir = matches.get_one::<SocketDir>("socket-dir").cloned();
     let panel_dir = matches.get_one::<SocketDir>("panel-dir").cloned();
     let agent_dir = matches.get_one::<SocketDir>("agent-dir").cloned();
+    let agent_state_dir = matches.get_one::<SocketDir>("agent-state-dir").cloned();
     let audit_retention = matches
         .get_one::<AuditRetention>("audit-retention-days")
         .copied();
@@ -399,6 +443,14 @@ fn config_from(matches: &ArgMatches, key_dir: KeyDir) -> Config {
             .unwrap_or_else(|| SocketDir::new(Path::new(DEFAULT_PANEL_DIR)).unwrap_or_default()),
         agent_dir: agent_dir
             .unwrap_or_else(|| SocketDir::new(Path::new(DEFAULT_AGENT_DIR)).unwrap_or_default()),
+        role: if is_agent(matches) {
+            Role::Agent
+        } else {
+            Role::Main
+        },
+        agent_state_dir: agent_state_dir.unwrap_or_else(|| {
+            SocketDir::new(Path::new(DEFAULT_AGENT_STATE_DIR)).unwrap_or_default()
+        }),
         audit_retention: audit_retention.unwrap_or_default(),
         key_dir,
         proxy,
@@ -424,6 +476,17 @@ fn refuse_root(uid: u32) -> Result<()> {
 /// [`run_until`].
 async fn run(config: &Config) -> Result<()> {
     let shutdown = shutdown_signal()?;
+    if config.role == Role::Agent {
+        let uid = socket::own_uid()?;
+        refuse_root(uid)?;
+        return agent::run(
+            config.agent_state_dir.as_path(),
+            uid,
+            Box::new(|| {}),
+            shutdown,
+        )
+        .await;
+    }
     run_until(config, socket::own_uid()?, Box::new(|| {}), shutdown).await
 }
 
@@ -927,6 +990,8 @@ mod tests {
             socket_dir: SocketDir::new(&parent.path().join("rakitrad")).unwrap(),
             panel_dir: SocketDir::new(&parent.path().join("panel")).unwrap(),
             agent_dir: SocketDir::new(&parent.path().join("agent")).unwrap(),
+            role: Role::Main,
+            agent_state_dir: SocketDir::new(&parent.path().join("agent-state")).unwrap(),
             audit_retention: AuditRetention::default(),
             key_dir: given(&key_dir(parent.path(), &[1])),
             layout: deploy::Layout {
@@ -953,6 +1018,8 @@ mod tests {
                 socket_dir: SocketDir::new(Path::new("/run/rakitra/rakitrad")).unwrap(),
                 panel_dir: SocketDir::new(Path::new("/run/rakitra/panel")).unwrap(),
                 agent_dir: SocketDir::new(Path::new("/run/rakitra/agent")).unwrap(),
+                role: Role::Main,
+                agent_state_dir: SocketDir::new(Path::new("/var/lib/rakitra-agent")).unwrap(),
                 audit_retention: AuditRetention::default(),
                 key_dir: KeyDir::systemd(Path::new(CREDENTIALS)).unwrap(),
                 layout: deploy::Layout::installed(Path::new("/var/lib/rakitra")),
@@ -1028,6 +1095,57 @@ mod tests {
                 "{value:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_role_is_main_unless_agent_is_asked_for() {
+        assert_eq!(parse(args(&[])).unwrap().role, Role::Main);
+        assert!(parse(args(&["--role=boss"])).is_err());
+    }
+
+    #[test]
+    fn an_agent_needs_no_master_key() {
+        let agent = parse_args(
+            args(&["--role=agent", "--agent-state-dir=/srv/agent"]),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(agent.role, Role::Agent);
+        assert_eq!(agent.agent_state_dir.as_path(), Path::new("/srv/agent"));
+        // Main still insists on one.
+        assert!(parse_args(args(&[]), None).is_err());
+    }
+
+    #[test]
+    fn the_agent_state_dir_is_absolute_and_clean() {
+        for value in ["relative", "/run/../etc", "/", ""] {
+            let error = parse(args(&[&format!("--agent-state-dir={value}")])).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{value:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_agent_without_credentials_does_not_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = parse(args(&[])).unwrap();
+        config.role = Role::Agent;
+        config.agent_state_dir = SocketDir::new(dir.path()).unwrap();
+
+        let error = agent::run(
+            config.agent_state_dir.as_path(),
+            own_uid(),
+            nothing(),
+            now(),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(format!("{error:#}").contains("main"), "{error:#}");
     }
 
     #[tokio::test]

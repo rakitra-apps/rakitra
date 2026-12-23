@@ -851,3 +851,60 @@ fn missing_proxy_program_fails() {
         "measurement failed: reading /nonexistent/rakitra-proxy: No such file or directory (os error 2)\n"
     );
 }
+
+#[test]
+fn real_agent_answers_every_ping_within_a_roomy_budget() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        ROOMY,
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result
+            .stdout
+            .starts_with("rakitrad agent      used  budget (KiB)\n"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result
+            .stdout
+            .contains("load: 2000 pings answered with a pong\n"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.ends_with("within budget\n"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_without_credentials_fails_before_it_is_ready() {
+    let empty = tempfile::tempdir().unwrap();
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--socket-dir",
+        empty.path().to_str().unwrap(),
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}

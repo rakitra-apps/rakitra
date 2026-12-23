@@ -19,12 +19,16 @@ rakitra.workspace = true
 rakitra-core.workspace = true
 rakitra-helper.workspace = true
 rakitra-ipc.workspace = true
+rakitra-link.workspace = true
+rakitra-pki.workspace = true
 rakitra-proxy.workspace = true
 rakitrad.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["net", "rt", "time"] }
+tokio-rustls.workspace = true
 
 [lints]
 workspace = true
