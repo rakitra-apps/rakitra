@@ -20,4 +20,4 @@ Sumber sebuah deployment harus ada di server tempat app dibangun ([ADR 0032](003
 ## Konsekuensi
 
 - Unggahan 1 GiB ke worker butuh sekitar 43.000 putaran jawaban; di jaringan lokal wajar, di jaringan lambat bisa terasa. Jendela yang lebih lebar menunggu ukuran nyata dari VM (10.2).
-- Bila main mati di tengah unggahan, sisa di worker baru dibersihkan oleh unggahan berikutnya atau pemulihan worker (7.5e).
+- Bila main mati di tengah unggahan, sisa di worker baru dibersihkan oleh unggahan berikutnya; pemulihan worker belum ada ([ADR 0038](0038-worker-certificate-renewal.md)).

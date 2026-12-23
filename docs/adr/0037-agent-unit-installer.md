@@ -19,5 +19,5 @@ Peran agent ([ADR 0028](0028-agent-role.md)) dan klien join ([ADR 0036](0036-wor
 
 ## Konsekuensi
 
-- Pembaruan sertifikat belum ada: setelah satu tahun worker harus di-join ulang (ADR 0026) sampai 7.5e-3.
+- Sertifikat diperbarui sendiri oleh agent ([ADR 0038](0038-worker-certificate-renewal.md)).
 - Belum diuji di VM sungguhan (10.2); pemeriksaan `packaging/check.sh` dan `installer/check.sh` hanya memeriksa tata letak dan sintaks unit.

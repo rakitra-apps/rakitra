@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -99,6 +99,19 @@ pub enum Message {
         id: u64,
         /// What came of it.
         outcome: ProxyOutcome,
+    },
+    /// The worker asks for a new certificate before its own runs out
+    /// (ADR 0038), with a request made from the key it already has.
+    /// Main answers with a [`Message::Renewed`].
+    Renew {
+        /// The PEM certificate request.
+        csr_pem: String,
+    },
+    /// Main's answer to a [`Message::Renew`]: the new certificate, or
+    /// `None` when main declines (too early, or not allowed).
+    Renewed {
+        /// The PEM certificate, when main issued one.
+        certificate_pem: Option<String>,
     },
     /// The worker's answer to a [`Message::Call`].
     Reply {
@@ -721,6 +734,27 @@ mod tests {
                     main_pid: Some(42),
                     restarts: 2,
                 },
+            },
+        ];
+
+        for message in messages {
+            send(&mut a, &message).await.unwrap();
+            assert_eq!(receive(&mut b).await.unwrap(), message);
+        }
+    }
+
+    #[tokio::test]
+    async fn renewals_cross_the_wire() {
+        let (mut a, mut b) = duplex(4096);
+        let messages = [
+            Message::Renew {
+                csr_pem: "csr".to_owned(),
+            },
+            Message::Renewed {
+                certificate_pem: Some("pem".to_owned()),
+            },
+            Message::Renewed {
+                certificate_pem: None,
             },
         ];
 

@@ -246,6 +246,58 @@ impl Database {
         .await
     }
 
+    /// When the certificate `serial` stops being valid, in milliseconds,
+    /// while it is not revoked: `None` for an unknown or revoked serial.
+    ///
+    /// # Errors
+    ///
+    /// The errors of reading.
+    pub async fn certificate_not_after(&self, serial: &str) -> Result<Option<i64>, DbError> {
+        let serial = serial.to_owned();
+        self.read(move |conn| {
+            Ok(conn
+                .query_row(sql::CERTIFICATE_NOT_AFTER, [&serial], |row| row.get(0))
+                .optional()?)
+        })
+        .await
+    }
+
+    /// Records the certificate `serial` that was issued to `server` to
+    /// replace one that is running out (audit `server.renew`). The old
+    /// certificate stays valid until it expires or is revoked: the worker
+    /// may not have received the new one yet.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::NotFound`] when `server` was removed meanwhile, and the
+    /// errors of writing.
+    pub async fn renew_certificate(
+        &self,
+        actor: &Actor,
+        server: ServerId,
+        serial: &str,
+        not_after_unix_ms: i64,
+    ) -> Result<(), DbError> {
+        let (actor, serial, now) = (actor.clone(), serial.to_owned(), now_unix_ms());
+        self.write(move |conn| {
+            change(conn, &actor, "server.renew", now, |tx| {
+                let server = find(
+                    tx,
+                    sql::SERVER,
+                    [server.to_string()],
+                    workload::server,
+                    "server",
+                )?;
+                tx.execute(
+                    sql::INSERT_WORKER_CERTIFICATE,
+                    params![serial, server.id.to_string(), now, not_after_unix_ms],
+                )?;
+                Ok(((), server.name.to_string()))
+            })
+        })
+        .await
+    }
+
     /// Every worker, by name, with how far its joining got.
     ///
     /// # Errors

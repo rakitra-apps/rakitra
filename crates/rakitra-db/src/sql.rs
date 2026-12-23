@@ -820,6 +820,7 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_JOIN_TOKEN,
     DELETE_SERVER_JOIN_TOKENS,
     INSERT_WORKER_CERTIFICATE,
+    CERTIFICATE_NOT_AFTER,
     DELETE_SERVER_CERTIFICATES,
     INSERT_WORKER_KEY,
     DELETE_SERVER_KEY,
@@ -1050,6 +1051,9 @@ pub(crate) const DELETE_SERVER_JOIN_TOKENS: &str = "DELETE FROM join_tokens WHER
 
 pub(crate) const INSERT_WORKER_CERTIFICATE: &str = "INSERT INTO worker_certificates \
      (serial, server_id, issued_at, not_after) VALUES (?1, ?2, ?3, ?4)";
+
+pub(crate) const CERTIFICATE_NOT_AFTER: &str =
+    "SELECT not_after FROM worker_certificates WHERE serial = ?1 AND revoked_at IS NULL";
 
 pub(crate) const DELETE_SERVER_CERTIFICATES: &str =
     "DELETE FROM worker_certificates WHERE server_id = ?1";

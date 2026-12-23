@@ -17,6 +17,15 @@ pub const CA_VALIDITY_SECS: i64 = 10 * 365 * 24 * 3600;
 /// How long a worker's certificate lives: 1 year.
 pub const WORKER_VALIDITY_SECS: i64 = 365 * 24 * 3600;
 
+/// A worker asks for a new certificate when its own ends within this many
+/// seconds (30 days).
+pub const RENEW_WITHIN_SECS: i64 = 30 * 24 * 3600;
+
+/// Main grants a renewal only when the worker's certificate ends within
+/// this many seconds (31 days): a day more than the worker waits for, so a
+/// clock a little apart does not turn a renewal down.
+pub const RENEW_ALLOWED_SECS: i64 = 31 * 24 * 3600;
+
 /// The name the CA's certificate carries.
 const CA_COMMON_NAME: &str = "Rakitra internal CA";
 
@@ -210,20 +219,58 @@ impl WorkerRequest {
     /// [`PkiError::Certificate`] when the key or request cannot be made.
     pub fn generate(name: &ServerName) -> Result<Self, PkiError> {
         let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
-        let mut params = CertificateParams::new(vec![name.as_str().to_owned()])
-            .map_err(|error| certificate_error(&error))?;
-        params.distinguished_name = DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(DnType::CommonName, name.as_str());
-        let csr = params
-            .serialize_request(&key)
-            .map_err(|error| certificate_error(&error))?;
+        let csr_pem = request_for(&key, name)?;
         Ok(Self {
             key_pem: Zeroizing::new(key.serialize_pem()),
-            csr_pem: csr.pem().map_err(|error| certificate_error(&error))?,
+            csr_pem,
         })
     }
+
+    /// A request for the key `key_pem` the worker already has, to renew
+    /// its certificate without changing the key. The CA ignores the name in
+    /// a request, so it carries a fixed one.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError::BadRequest`] when `key_pem` is not a key, and
+    /// [`PkiError::Certificate`] when the request cannot be made.
+    pub fn renewal(key_pem: &str) -> Result<String, PkiError> {
+        let key = KeyPair::from_pem(key_pem).map_err(|_| PkiError::BadRequest)?;
+        let name = "renewal"
+            .parse::<ServerName>()
+            .map_err(|_| PkiError::BadRequest)?;
+        request_for(&key, &name)
+    }
+}
+
+/// The PEM request for `key`, named `name`.
+fn request_for(key: &KeyPair, name: &ServerName) -> Result<String, PkiError> {
+    let mut params = CertificateParams::new(vec![name.as_str().to_owned()])
+        .map_err(|error| certificate_error(&error))?;
+    params.distinguished_name = DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, name.as_str());
+    let csr = params
+        .serialize_request(key)
+        .map_err(|error| certificate_error(&error))?;
+    csr.pem().map_err(|error| certificate_error(&error))
+}
+
+/// When the PEM certificate `pem` stops being valid, in seconds since the
+/// Unix epoch.
+///
+/// # Errors
+///
+/// [`PkiError::NotAWorker`] for anything that is not one certificate.
+pub fn not_after_of(pem: &str) -> Result<i64, PkiError> {
+    let (rest, block) =
+        x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(|_| PkiError::NotAWorker)?;
+    if !rest.iter().all(u8::is_ascii_whitespace) {
+        return Err(PkiError::NotAWorker);
+    }
+    let certificate = block.parse_x509().map_err(|_| PkiError::NotAWorker)?;
+    Ok(certificate.validity().not_after.timestamp())
 }
 
 /// Who the DER certificate `der` says it is. It must carry exactly one
@@ -290,6 +337,55 @@ mod tests {
     fn der_of(pem: &str) -> Vec<u8> {
         let (_, parsed) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).unwrap();
         parsed.contents
+    }
+
+    #[test]
+    fn a_renewal_keeps_the_key_and_its_certificate_reads_back() {
+        let (ca, _) = Ca::generate(NOW).unwrap();
+        let first = WorkerRequest::generate(&name("worker-a")).unwrap();
+        let csr = WorkerRequest::renewal(&first.key_pem).unwrap();
+
+        let issued = ca.sign_worker(&csr, &name("worker-a"), NOW + 100).unwrap();
+
+        assert_eq!(
+            not_after_of(&issued.certificate_pem).unwrap(),
+            issued.not_after
+        );
+        let old = ca
+            .sign_worker(&first.csr_pem, &name("worker-a"), NOW)
+            .unwrap();
+        // The same key: the same public key in both requests.
+        use rcgen::PublicKeyData;
+        let public = |pem: &str| {
+            CertificateSigningRequestParams::from_pem(pem)
+                .unwrap()
+                .public_key
+                .der_bytes()
+                .to_vec()
+        };
+        assert_eq!(public(&csr), public(&first.csr_pem));
+        assert_ne!(old.serial, issued.serial);
+    }
+
+    #[test]
+    fn a_renewal_needs_a_key_and_a_certificate_needs_to_be_one() {
+        assert!(matches!(
+            WorkerRequest::renewal("nope"),
+            Err(PkiError::BadRequest)
+        ));
+        for bad in [
+            "",
+            "junk",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ] {
+            assert!(
+                matches!(not_after_of(bad), Err(PkiError::NotAWorker)),
+                "{bad:?}"
+            );
+        }
+        let (ca, _) = Ca::generate(NOW).unwrap();
+        let two = format!("{0}{0}", ca.certificate_pem());
+        assert!(not_after_of(&two).is_err());
     }
 
     #[test]
