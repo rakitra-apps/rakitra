@@ -28,7 +28,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
 | M7 | Multi-server | 5 | ✅ 5/5 |
-| M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
+| M8 | Alpine/OpenRC + `rakitra-run` | 5 | 🔄 (8.1 selesai) |
 | M9 | DNS-01 | 4 | ⬜ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
 
@@ -237,12 +237,12 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 
 ## M8 · Alpine/OpenRC + `rakitra-run`
 
-- [ ] **8.1** 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
+- [x] **8.1** ✅ 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
   ([ADR 0039](../adr/0039-rakitra-run.md)), dipecah:
-  - [x] **8.1a** 📝 Kerangka `rakitra-run`: berkas spec (`UnitSpec`) dibaca aman, rencana penguncian murni, `--check`. Peluncuran ditolak sampai 8.1d.
+  - [x] **8.1a** 📝 Kerangka `rakitra-run`: berkas spec (`UnitSpec`) dibaca aman, rencana penguncian murni, `--check`. 
   - [x] **8.1b** 🔒 Cgroup v2 (batas ditulis ke direktori uji), akun `rk-<app>` dari `/etc/passwd`, env file, `no_new_privs`, buang bounding set dan capability, lalu diperiksa ulang.
   - [x] **8.1c** 🔒 Mount namespace (root read-only, `/tmp` dan `/dev` privat) dan Landlock (aturan file + bind TCP, ABI 4, fail-closed).
-  - [ ] **8.1d** 🔒 Seccomp, target fuzz, anggaran RAM.
+  - [x] **8.1d** 🔒 Seccomp (allowlist, `clone` tanpa flag namespace, `clone3` → `ENOSYS`), `exec` dengan lingkungan bersih, target fuzz `run_inputs`. Anggaran RAM: launcher hanya hidup sampai `exec`, jadi pengukuran RSS ikut suite sistem 8.3.
 - [ ] **8.2** Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC.
 - [ ] **8.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC; fitur yang tidak setara ditampilkan jelas di UI.
 - [ ] **8.4** Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).

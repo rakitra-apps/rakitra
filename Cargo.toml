@@ -126,6 +126,10 @@ toml = { version = "1.2.1", default-features = false, features = ["std", "serde"
 # the crate wraps the syscalls, so `unsafe` stays in the dependency.
 landlock = { version = "0.4.8", default-features = false }
 
+# seccomp-bpf for rakitra-run (ADR 0039, approved by the owner 2026-12-23):
+# compiles the filter in Rust and installs it; `unsafe` stays in the crate.
+seccompiler = { version = "0.5", default-features = false }
+
 # Dev-only
 proptest = { version = "1.12", default-features = false, features = ["std"] }
 tempfile = { version = "3.27", default-features = false }
