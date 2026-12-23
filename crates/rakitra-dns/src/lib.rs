@@ -14,6 +14,7 @@ mod name;
 mod provider;
 mod registry;
 mod txt;
+mod wire;
 
 #[cfg(any(test, feature = "testing"))]
 mod fake;
@@ -22,6 +23,9 @@ pub use name::{NameError, RecordName, ZoneName};
 pub use provider::{BoxFuture, DnsError, DnsProvider, HandleError, RecordHandle};
 pub use registry::Registry;
 pub use txt::{TxtError, TxtValue};
+pub use wire::{
+    Data, Kind, MESSAGE_MAX, Rcode, Record, Response, WireError, decode_response, encode_query,
+};
 
 #[cfg(any(test, feature = "testing"))]
 pub use fake::FakeProvider;
