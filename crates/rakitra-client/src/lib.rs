@@ -218,12 +218,29 @@ pub struct Client {
 }
 
 /// A byte stream a connection can go over.
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
+/// The connection of one request, once it is open.
+pub type Dial<'a> = Pin<Box<dyn Future<Output = io::Result<Box<dyn Io>>> + Send + 'a>>;
+
+/// Opens the byte stream of each request, for a server that is not at a
+/// Unix socket of this machine: a TLS connection to the panel's domain.
+/// A connector does its own deadline for what it does after the dial; the
+/// client bounds the whole of it by [`CONNECT_TIMEOUT`].
+pub trait Connector: Send + Sync {
+    /// The `Host` header of every request: the name the server is reached by.
+    fn host(&self) -> String;
+
+    /// A new connection to the server.
+    fn connect(&self) -> Dial<'_>;
+}
+
 /// Where the connection of each request goes.
 enum Peer {
+    /// A new connection from the connector for every request.
+    Dialed(Arc<dyn Connector>),
     /// The socket at `path`. `first` is the connection made by
     /// [`Client::connect`], for the first request.
     Socket {
@@ -252,6 +269,7 @@ enum Turn {
 impl fmt::Debug for Peer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Dialed(_) => f.write_str("Dialed"),
             Self::Socket { path, .. } => f.debug_tuple("Socket").field(path).finish(),
             Self::Stream { last, .. } => f.debug_tuple("Stream").field(last).finish(),
         }
@@ -332,6 +350,14 @@ impl Client {
         })
     }
 
+    /// A client that gets the connection of each request from `connector`.
+    pub fn dialing(connector: impl Connector + 'static) -> Self {
+        Self {
+            peer: Peer::Dialed(Arc::new(connector)),
+            token: None,
+        }
+    }
+
     /// Speaks HTTP/1.1 over `io`, a byte stream that reaches rakitrad,
     /// one request after the other.
     pub fn over<T>(io: T) -> Self
@@ -350,6 +376,10 @@ impl Client {
     /// A connection for one request, and the task that drives it.
     async fn open(&mut self) -> Result<(SendRequest<RequestBody>, Driver), Error> {
         let io: Box<dyn Io> = match &mut self.peer {
+            Peer::Dialed(connector) => tokio::time::timeout(CONNECT_TIMEOUT, connector.connect())
+                .await
+                .map_err(|_| Error::Timeout)?
+                .map_err(Error::Connect)?,
             Peer::Socket { path, first } => {
                 let stream = match first.take() {
                     Some(stream) => stream,
@@ -650,10 +680,14 @@ impl Client {
         if !path.starts_with('/') {
             return Err(Error::InvalidPath);
         }
+        let host = match &self.peer {
+            Peer::Dialed(connector) => connector.host(),
+            Peer::Socket { .. } | Peer::Stream { .. } => HOST.to_owned(),
+        };
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
-            .header(header::HOST, HOST)
+            .header(header::HOST, host)
             .header(header::ACCEPT, "application/json");
         if let Some(kind) = kind {
             builder = builder.header(header::CONTENT_TYPE, kind);

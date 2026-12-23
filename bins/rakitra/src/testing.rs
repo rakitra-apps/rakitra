@@ -116,6 +116,7 @@ impl Script {
                 bridge_input: None,
                 log_reopen: std::time::Duration::ZERO,
                 stdout_check: crate::STDOUT_CHECK,
+                tls: crate::Tls::default(),
             },
             dir,
             thread,
@@ -241,6 +242,7 @@ pub(crate) fn nowhere() -> (PrivateDir, Context) {
         bridge_input: None,
         log_reopen: std::time::Duration::ZERO,
         stdout_check: crate::STDOUT_CHECK,
+        tls: crate::Tls::default(),
     };
     (dir, context)
 }

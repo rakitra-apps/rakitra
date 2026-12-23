@@ -104,8 +104,8 @@ fn anything_this_build_does_not_know_is_refused() {
             "`prod` has the address of `local`",
         ),
         (
-            r#"{"remotes":{"prod":{"address":"https://x.example"}}}"#.to_owned(),
-            "the address of `prod`: https://",
+            r#"{"remotes":{"prod":{"address":"http://x.example"}}}"#.to_owned(),
+            "the address of `prod`: http:// is refused",
         ),
         (
             r#"{"remotes":{"prod":{"address":"ssh://-x"}}}"#.to_owned(),
@@ -182,11 +182,8 @@ fn a_config_is_written_as_it_is_read() {
     assert_eq!(config.to_bytes(), b"{\n  \"remotes\": {}\n}\n");
 }
 
-fn prod() -> SshAddress {
-    match "ssh://ana@prod".parse() {
-        Ok(Address::Ssh(ssh)) => ssh,
-        other => panic!("{other:?}"),
-    }
+fn prod() -> Address {
+    "ssh://ana@prod".parse().unwrap()
 }
 
 #[test]

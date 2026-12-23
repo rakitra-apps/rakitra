@@ -91,7 +91,7 @@ fn default_budgets_are_four_mib_of_rss_and_six_mib_of_binary() {
     ]);
 
     assert_eq!(result.code, Some(1), "{}", result.stdout);
-    assert!(result.stdout.contains("   6144\n"), "{}", result.stdout);
+    assert!(result.stdout.contains("   8192\n"), "{}", result.stdout);
     assert!(result.stdout.contains("   4096\n"), "{}", result.stdout);
     assert!(
         result.stdout.contains("over budget: binary size "),
@@ -99,7 +99,7 @@ fn default_budgets_are_four_mib_of_rss_and_six_mib_of_binary() {
         result.stdout
     );
     assert!(
-        result.stdout.contains(" KiB > 6144 KiB"),
+        result.stdout.contains(" KiB > 8192 KiB"),
         "{}",
         result.stdout
     );

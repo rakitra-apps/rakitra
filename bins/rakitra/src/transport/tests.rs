@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{BufRead, Cursor};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use rakitra_testkit::PrivateDir;
 use rustix::termios::LocalModes;
@@ -63,6 +64,7 @@ cat "$d/answer"
             bridge_input: None,
             log_reopen: crate::LOG_REOPEN,
             stdout_check: crate::STDOUT_CHECK,
+            tls: crate::Tls::default(),
         };
         Self { dir, context }
     }
@@ -70,10 +72,10 @@ cat "$d/answer"
     /// With `prod` at `address` in the config, signed in or not.
     fn with_prod(self, address: &str, token: Option<&str>) -> Self {
         let mut config = Config::default();
-        let Ok(Address::Ssh(address)) = address.parse() else {
-            panic!("{address} is no ssh address");
-        };
-        config.add("prod".parse::<RemoteName>().unwrap(), address);
+        config.add(
+            "prod".parse::<RemoteName>().unwrap(),
+            address.parse().unwrap(),
+        );
         config.set_token(
             "prod",
             token.map(|token| SessionToken::new(secrecy::SecretString::from(token)).unwrap()),
@@ -385,4 +387,232 @@ fn modes_differ_in_any_of_the_flags_a_prompt_changes() {
         change(&mut other);
         assert!(!same_mode(&mode, &other));
     }
+}
+
+/// A TLS server on this machine with a certificate of its own for
+/// `localhost`: answers `answers`, one per connection, and keeps what
+/// each request looked like up to the end of its head.
+struct TlsServer {
+    port: u16,
+    root: Vec<u8>,
+    seen: std::thread::JoinHandle<Vec<String>>,
+}
+
+impl TlsServer {
+    fn start(answers: Vec<String>) -> Self {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let root = cert.der().to_vec();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let mut seen = Vec::new();
+                for answer in answers {
+                    let accepted =
+                        tokio::time::timeout(Duration::from_secs(20), listener.accept()).await;
+                    let Ok(Ok((tcp, _))) = accepted else { break };
+                    let Ok(mut tls) = acceptor.accept(tcp).await else {
+                        seen.push(String::new());
+                        continue;
+                    };
+                    let mut head = Vec::new();
+                    let mut byte = [0_u8; 1];
+                    while !head.ends_with(b"\r\n\r\n") {
+                        if tls.read_exact(&mut byte).await.is_err() {
+                            break;
+                        }
+                        head.push(byte[0]);
+                    }
+                    let _ = tls.write_all(answer.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                    seen.push(String::from_utf8_lossy(&head).into_owned());
+                }
+                seen
+            })
+        });
+        Self { port, root, seen }
+    }
+
+    /// A context in a private directory, with `prod` signed in at the
+    /// server, and the server's certificate trusted when `trusted`.
+    fn context(&self, trusted: bool) -> (PrivateDir, Context) {
+        let (dir, mut context) = crate::testing::nowhere();
+        let path = dir
+            .path()
+            .join("config")
+            .join("rakitra")
+            .join("config.json");
+        let mut config = Config::default();
+        let address = format!("https://localhost:{}", self.port).parse().unwrap();
+        config.add("prod".parse::<RemoteName>().unwrap(), address);
+        config.set_token(
+            "prod",
+            Some(SessionToken::new(secrecy::SecretString::from(TOKEN)).unwrap()),
+        );
+        config::save(&path, &config).unwrap();
+        context.config = Some(path);
+        if trusted {
+            context.tls.roots = vec![self.root.clone()];
+        }
+        (dir, context)
+    }
+}
+
+#[test]
+fn a_request_goes_over_tls_to_a_server_whose_certificate_is_trusted() {
+    let server = TlsServer::start(vec![reply("200 OK", VERSION_BODY)]);
+    let (_dir, context) = server.context(true);
+
+    let outcome = rakitra(&["--remote", "prod", "version"], &context, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert_eq!(
+        outcome.stdout,
+        "version  0.1.0\napi      v1\nipc      3\nschema   7\n"
+    );
+    let seen = server.seen.join().unwrap();
+    assert_eq!(seen.len(), 1);
+    let head = seen[0].to_lowercase();
+    assert!(head.starts_with("get /v1/version http/1.1\r\n"), "{head}");
+    assert!(
+        head.contains(&format!("host: localhost:{}\r\n", server.port)),
+        "{head}"
+    );
+}
+
+#[test]
+fn the_token_of_the_remote_goes_over_tls() {
+    let body = r#"{"error":{"code":"not_found","message":"no such thing"}}"#;
+    let server = TlsServer::start(vec![reply("404 Not Found", body)]);
+    let (_dir, context) = server.context(true);
+
+    let outcome = rakitra(&["--remote", "prod", "logout"], &context, None);
+
+    assert_eq!(outcome.code, EXIT_NOT_FOUND, "{}", outcome.stderr);
+    let seen = server.seen.join().unwrap();
+    let head = seen[0].to_lowercase();
+    assert!(
+        head.starts_with("delete /v1/session http/1.1\r\n"),
+        "{head}"
+    );
+    assert!(
+        head.contains(&format!("authorization: bearer {}", TOKEN.to_lowercase())),
+        "{head}"
+    );
+}
+
+#[test]
+fn a_certificate_nobody_trusts_is_refused_and_no_request_is_sent() {
+    let server = TlsServer::start(vec![reply("200 OK", VERSION_BODY)]);
+    let (_dir, context) = server.context(false);
+
+    let outcome = rakitra(&["--remote", "prod", "version"], &context, None);
+
+    assert_ne!(outcome.code, EXIT_OK);
+    assert!(outcome.stdout.is_empty(), "{}", outcome.stdout);
+    assert!(
+        outcome.stderr.to_lowercase().contains("certificate"),
+        "{}",
+        outcome.stderr
+    );
+    let seen = server.seen.join().unwrap();
+    assert!(seen.iter().all(String::is_empty), "{seen:?}");
+}
+
+#[test]
+fn every_request_over_tls_has_its_own_connection() {
+    let server = TlsServer::start(vec![
+        reply("200 OK", VERSION_BODY),
+        reply("200 OK", VERSION_BODY),
+    ]);
+    let (_dir, context) = server.context(true);
+
+    for _ in 0..2 {
+        let outcome = rakitra(&["--remote", "prod", "version"], &context, None);
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    }
+
+    assert_eq!(server.seen.join().unwrap().len(), 2);
+}
+
+#[test]
+fn login_at_an_https_address_keeps_the_remote_and_its_token() {
+    let body = format!(
+        r#"{{"session":{{"id":"s1","user":{{"id":"u1","username":"ana","role":"owner"}},"created_at_unix_ms":1,"last_seen_at_unix_ms":1,"expires_at_unix_ms":2,"sudo_until_unix_ms":null,"source":"proxy:ip=203.0.113.9","user_agent":null}},"token":"{TOKEN}","csrf_token":null}}"#
+    );
+    let server = TlsServer::start(vec![reply("200 OK", &body)]);
+    let (_dir, context) = server.context(true);
+    let address = format!("https://localhost:{}", server.port);
+
+    let outcome = rakitra(
+        &["login", &address, "--as", "panel", "--username", "ana"],
+        &context,
+        Some("pw\n"),
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let config = config::load(context.config.as_deref().unwrap()).unwrap();
+    let remote = config.remote("panel").unwrap();
+    assert_eq!(remote.address.to_string(), address);
+    assert_eq!(config.token("panel").map(SessionToken::expose), Some(TOKEN));
+    let seen = server.seen.join().unwrap();
+    assert!(
+        seen[0].starts_with("POST /v1/session HTTP/1.1\r\n"),
+        "{}",
+        seen[0]
+    );
+}
+
+#[test]
+fn login_at_an_http_address_is_refused_before_anything_is_asked() {
+    let (_dir, context) = crate::testing::nowhere();
+
+    let outcome = rakitra(
+        &["login", "http://panel.example.com", "--username", "ana"],
+        &context,
+        Some("pw\n"),
+    );
+
+    assert_ne!(outcome.code, EXIT_OK);
+    assert!(outcome.stderr.contains("unencrypted"), "{}", outcome.stderr);
+}
+
+#[test]
+fn an_address_trusted_nowhere_has_no_root_to_check_against() {
+    let tls = Tls {
+        roots: vec![vec![1, 2, 3]],
+    };
+    let address = match "https://localhost:1".parse::<Address>().unwrap() {
+        Address::Https(address) => address,
+        other => panic!("{other}"),
+    };
+
+    let refused = tls_connector(&tls, &address);
+
+    let Err(failure) = refused else {
+        panic!("a certificate that is not one was trusted");
+    };
+    assert!(failure.message.contains("not valid"), "{}", failure.message);
 }

@@ -1135,11 +1135,14 @@ dependencies = [
  "rakitra-client",
  "rakitra-core",
  "rustix",
+ "rustls",
+ "rustls-native-certs",
  "secrecy",
  "serde",
  "serde_json",
  "tar",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

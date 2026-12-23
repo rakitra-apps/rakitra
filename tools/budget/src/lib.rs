@@ -73,8 +73,9 @@ const PROXY_MAX_SIZE_KIB: &str = "6144";
 /// `rakitra bridge`'s RSS budget in KiB, idle and under load: 4 MiB.
 const BRIDGE_MAX_RSS_KIB: &str = "4096";
 
-/// `rakitra`'s binary size budget in KiB: 6 MiB.
-const RAKITRA_MAX_SIZE_KIB: &str = "6144";
+/// `rakitra`'s binary size budget in KiB: 8 MiB (raised from 6 MiB in
+/// step 5.7e, when TLS joined for `https://` remotes; ADR 0022).
+const RAKITRA_MAX_SIZE_KIB: &str = "8192";
 
 /// How long the measured process may take to start or to answer.
 const DEFAULT_PATIENCE_MS: &str = "10000";

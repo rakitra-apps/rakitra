@@ -1,5 +1,11 @@
 //! How a request reaches rakitrad ([ADR 0016]): its socket on this
-//! machine, or `ssh <host> rakitra bridge` for an `ssh://` remote.
+//! machine, `ssh <host> rakitra bridge` for an `ssh://` remote, or TLS to
+//! the panel's domain for an `https://` remote.
+//!
+//! - TLS trusts the certificates of the operating system and nothing else
+//!   (no flag skips the check), speaks HTTP/1.1, and opens a new
+//!   connection for every request: the proxy in front keeps no promise
+//!   about how long one lives.
 //!
 //! - `ssh` is the one on `PATH`, run without a shell, with the arguments
 //!   of [`SshAddress::ssh_args`], and `-o BatchMode=yes` with
@@ -23,13 +29,16 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
-use rakitra_client::{Client, SessionToken};
+use rakitra_client::{Client, Connector, Dial, Io, SessionToken};
 use rustix::termios::{self, OptionalActions, Termios};
+use rustls::RootCertStore;
+use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::process::Command;
 
-use crate::remote::{Address, SshAddress};
+use crate::remote::{Address, HttpsAddress, SshAddress};
 use crate::{Context, EXIT_FAILURE, Failure};
 
 /// How long `ssh` may take to end after the request is done.
@@ -60,6 +69,15 @@ impl Default for Ssh {
     }
 }
 
+/// What an `https://` remote is trusted with: the operating system's
+/// certificates, and the ones listed here. Tests add the one of the
+/// server they run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tls {
+    /// Certificates in DER, trusted besides the system's.
+    pub roots: Vec<Vec<u8>>,
+}
+
 /// Connects to rakitrad at `address`, with `token` when given, and runs
 /// `call` on a runtime of its own.
 pub(crate) fn request<T>(
@@ -86,7 +104,84 @@ pub(crate) fn request<T>(
                     .map_err(|error| Failure::from(&error))
             }
             Address::Ssh(ssh) => over_ssh(&context.ssh, ssh, token, call).await,
+            Address::Https(https) => {
+                let mut client = Client::dialing(tls_connector(&context.tls, https)?);
+                if let Some(token) = token {
+                    client.set_token(token);
+                }
+                call(&mut client)
+                    .await
+                    .map_err(|error| Failure::from(&error))
+            }
         }
+    })
+}
+
+/// Where the connection of each request goes: the panel's domain, with
+/// the certificate checked against the trust roots.
+struct TlsConnector {
+    host: String,
+    port: u16,
+    name: ServerName<'static>,
+    config: Arc<rustls::ClientConfig>,
+}
+
+impl Connector for TlsConnector {
+    fn host(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        if self.port == 443 {
+            host
+        } else {
+            format!("{host}:{}", self.port)
+        }
+    }
+
+    fn connect(&self) -> Dial<'_> {
+        Box::pin(async move {
+            let tcp = tokio::net::TcpStream::connect((self.host.as_str(), self.port)).await?;
+            let tls = tokio_rustls::TlsConnector::from(Arc::clone(&self.config))
+                .connect(self.name.clone(), tcp)
+                .await?;
+            let tls: Box<dyn Io> = Box::new(tls);
+            Ok(tls)
+        })
+    }
+}
+
+/// The connector to `address`, trusting the system's roots and `tls`'s.
+fn tls_connector(tls: &Tls, address: &HttpsAddress) -> Result<TlsConnector, Failure> {
+    let mut roots = RootCertStore::empty();
+    let system = rustls_native_certs::load_native_certs();
+    roots.add_parsable_certificates(system.certs);
+    for der in &tls.roots {
+        roots
+            .add(CertificateDer::from(der.clone()))
+            .map_err(|error| transport(format!("a trusted certificate is not valid: {error}")))?;
+    }
+    if roots.is_empty() {
+        return Err(transport(
+            "this machine trusts no certificate authority, so no https:// server can be checked"
+                .to_owned(),
+        ));
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| transport(format!("cannot set up TLS: {error}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let host = address.host();
+    let name = ServerName::try_from(host.clone())
+        .map_err(|error| transport(format!("`{host}` is not a name TLS can check: {error}")))?;
+    Ok(TlsConnector {
+        host,
+        port: address.port(),
+        name,
+        config: Arc::new(config),
     })
 }
 

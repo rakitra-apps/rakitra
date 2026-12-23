@@ -85,6 +85,18 @@ Berjalan setelah `deploy` di VM yang sama (app `web` dan domain `web.test` sudah
 
 Batas tunggu sama dengan `deploy`. Kalau gagal, journal `rakitrad` dan kedua Pebble ditulis ke `session.log`. Yang belum diuji di sini: koneksi TLS dari klien ke proxy (`rakitra-vm-app` tidak punya klien TLS), diuji di tingkat crate.
 
+## Skenario `panel`
+
+Berjalan setelah `acme` di VM yang sama ([ADR 0022](../../docs/adr/0022-panel-mode.md), [ADR 0023](../../docs/adr/0023-panel-domain-row.md)). `panel.test` diarahkan ke `127.0.0.1` di `/etc/hosts` (ditulis oleh `acme`, sebelum Pebble hidup, karena Pebble menyimpan file itu beberapa detik) dan sertifikatnya dipesan dari instance Pebble `ALPN`:
+
+1. Owner masuk lagi (jendela sudo dari `deploy` sudah lewat), lalu `rakitra panel domain panel.test` diulang sampai domain punya `valid until`. `rakitra panel status` harus menunjukkan `mode: private`.
+2. `rakitra panel mode public` oleh owner harus ditolak (`second factor`): tidak ada owner dengan TOTP.
+3. Root tanpa sesi (jalur darurat, `XDG_CONFIG_HOME` kosong) memindahkan panel ke `public` tanpa konfirmasi.
+4. Python mengambil root Pebble dari `https://127.0.0.1:15001/roots/0` (tanpa verifikasi, sekali) ke `/opt/pebble/panel-root.pem`. `rakitra login https://panel.test:8443` dengan `SSL_CERT_FILE` ke root itu harus sampai ke panel dan ditolak karena owner tanpa TOTP tidak boleh masuk lewat `panel.sock`; tanpa `SSL_CERT_FILE`, login ditolak karena sertifikatnya tidak dipercaya.
+5. Owner memindahkan panel ke `private`; `rakitra panel status` menunjukkan `waiting: goes back to public`, `rakitra panel confirm` menyelesaikannya.
+
+Yang tidak bisa diuji di sini: tidak ada perintah CLI untuk mendaftarkan TOTP, jadi owner yang masuk lewat HTTPS, konfirmasi lewat jalur baru, dan pengembalian otomatis setelah 5 menit hanya diuji di tingkat crate.
+
 ## Isolasi
 
 - QEMU berjalan sebagai user biasa dengan sandbox seccomp-nya (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).

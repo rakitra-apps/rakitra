@@ -29,7 +29,7 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
 pub use crate::remote::LOCAL;
-use crate::remote::{Address, RemoteName, SshAddress};
+use crate::remote::{Address, RemoteName};
 
 /// The largest config file read, in bytes.
 pub const MAX_CONFIG: usize = 64 * 1024;
@@ -59,7 +59,7 @@ impl Config {
     ///
     /// [`ConfigError`] when they are not a config: not JSON, a field this
     /// build does not know, a remote name or address that is not valid,
-    /// `local` with an address, another remote without an `ssh://` one, a
+    /// `local` with an address, another remote without an `ssh://` or `https://` one, a
     /// token that is not a session token, or a default remote that is not
     /// in the list.
     pub fn parse(bytes: &[u8]) -> Result<Self, ConfigError> {
@@ -80,7 +80,7 @@ impl Config {
                     )));
                 }
                 (false, Some(text)) => match text.parse() {
-                    Ok(Address::Ssh(ssh)) => Address::Ssh(ssh),
+                    Ok(address @ (Address::Ssh(_) | Address::Https(_))) => address,
                     Ok(Address::Local) => {
                         return Err(ConfigError::new(format!(
                             "`{name}` has the address of `{LOCAL}`; only `{LOCAL}` has it"
@@ -143,7 +143,9 @@ impl Config {
                         RemoteFormat {
                             address: match &remote.address {
                                 Address::Local => None,
-                                Address::Ssh(ssh) => Some(ssh.to_string()),
+                                address @ (Address::Ssh(_) | Address::Https(_)) => {
+                                    Some(address.to_string())
+                                }
                             },
                             token: remote.token.as_ref().map(|token| token.expose().to_owned()),
                         },
@@ -197,11 +199,11 @@ impl Config {
 
     /// Keeps `remote` at `address`, without a token: a new remote, or one
     /// whose address changed, starts signed out.
-    pub fn add(&mut self, name: RemoteName, address: SshAddress) {
+    pub fn add(&mut self, name: RemoteName, address: Address) {
         self.remotes.insert(
             name,
             Remote {
-                address: Address::Ssh(address),
+                address,
                 token: None,
             },
         );
