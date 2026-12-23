@@ -8,7 +8,7 @@ x86_64 dan aarch64. Binary dibuild statis (musl) agar jalan di semua distro, ter
 
 | Tier | Distro | Arti |
 |---|---|---|
-| 1 | Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+ | Diuji penuh di CI setiap PR & rilis |
+| 1 | Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25 ([installer](adr/0041-alpine-installer.md)) | Diuji penuh di CI setiap PR & rilis |
 | 2 | Rocky/Alma/RHEL 9+, Fedora | Diuji di CI setiap rilis, bug diperbaiki dengan prioritas normal |
 | 3 | Arch, openSUSE, Gentoo | Best effort / komunitas |
 

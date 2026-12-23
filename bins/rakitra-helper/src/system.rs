@@ -432,6 +432,10 @@ pub(crate) mod tests {
                     swap: root.join("swap/rakitra.swap"),
                     fstab: root.join("fstab"),
                     unattended: root.join("unattended-upgrade"),
+                    periodic: root.join("periodic/rakitra-security-updates"),
+                    crond: root.join("crond"),
+                    revert_script: root.join("run/firewall-revert.sh"),
+                    revert_pid: root.join("run/firewall-revert.pid"),
                 },
             };
             for made in [

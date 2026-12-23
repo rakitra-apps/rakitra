@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# Rakitra daemon (API, deploys, certificates). The master key is a file only
+# rakitrad reads (docs/adr/0041-alpine-installer.md): OpenRC has no
+# credentials, so --key-dir takes the place of LoadCredential=.
+description="Rakitra daemon (API, deploys, certificates)"
+
+supervisor=supervise-daemon
+command=/usr/local/libexec/rakitra/rakitrad
+command_args="--proxy-uid @PROXY_UID@ --key-dir /etc/rakitra/keys"
+command_user="rakitrad:rakitrad"
+umask=0077
+respawn_delay=2
+respawn_max=0
+
+depend() {
+	need net rakitra-helper
+	use rakitra-proxy
+}

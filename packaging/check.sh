@@ -66,6 +66,27 @@ if "$here/install-files.sh" --release "$release" --root "$scratch/bad" --role bo
     fail "an unknown role was accepted"
 fi
 
+# OpenRC: scripts instead of units, no placeholder left, and the key is
+# rakitrad's own file because there is no credential to hand it over.
+alpine=$scratch/alpine
+"$here/install-files.sh" --release "$release" --root "$alpine" --init openrc >/dev/null
+for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
+    [ -x "$alpine/etc/init.d/$name" ] || fail "etc/init.d/$name was not laid out"
+    head -n 1 "$alpine/etc/init.d/$name" | grep -q '^#!/sbin/openrc-run$' || fail "$name has no openrc-run shebang"
+    sh -n "$alpine/etc/init.d/$name" || fail "$name does not parse"
+done
+[ ! -e "$alpine/etc/systemd" ] || fail "OpenRC got systemd units"
+if grep -n '@[A-Z_]*@' "$alpine"/etc/init.d/rakitra*; then
+    fail "a placeholder is left in an OpenRC script"
+fi
+grep -q -- '--key-dir /etc/rakitra/keys' "$alpine/etc/init.d/rakitrad" || fail "rakitrad does not read the key directory"
+[ "$(stat -c %a "$alpine/etc/rakitra/keys/master-1.key")" = 400 ] || fail "the OpenRC master key is not 0400"
+grep -q 'checkpath -d -m 2750 -o rakitrad:rakitra /run/rakitra/rakitrad' "$alpine/etc/init.d/rakitra-helper" ||
+    fail "the helper script does not make the API socket directory"
+if "$here/install-files.sh" --release "$release" --root "$scratch/badinit" --init runit >/dev/null 2>&1; then
+    fail "an unknown init system was accepted"
+fi
+
 # Running it again keeps the key.
 before=$(cksum <"$root/etc/rakitra/keys/master-1.key")
 "$here/install-files.sh" --release "$release" --root "$root" >/dev/null
