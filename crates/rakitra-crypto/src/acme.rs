@@ -15,7 +15,7 @@ use chacha20poly1305::{AeadInOut, Tag, XNonce};
 use rakitra_core::failpoint;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::env::{HEADER_LEN, MIN_SEALED_LEN, NONCE_LEN, TAG_LEN, header, split_header};
+use crate::env::{HEADER_LEN, MIN_SEALED_LEN, header, split_sealed};
 use crate::keyring::{ACME_ACCOUNT_CONTEXT, Purpose, fill_random};
 use crate::{CryptoError, Keyring};
 
@@ -82,13 +82,7 @@ impl Keyring {
         if !(MIN_SEALED_ACME_ACCOUNT_LEN..=MAX_SEALED_ACME_ACCOUNT_LEN).contains(&sealed.len()) {
             return Err(CryptoError::Malformed);
         }
-        let (id, header, rest) = split_header(sealed)?;
-        let (nonce, rest) = rest
-            .split_first_chunk::<NONCE_LEN>()
-            .ok_or(CryptoError::Malformed)?;
-        let (body, tag) = rest
-            .split_last_chunk::<TAG_LEN>()
-            .ok_or(CryptoError::Malformed)?;
+        let (id, header, nonce, body, tag) = split_sealed(sealed)?;
         let cipher = self.cipher(id, Purpose::AcmeAccount)?;
         let aad = associated_data(*header, directory);
         let mut plain = Zeroizing::new(body.to_vec());
