@@ -22,7 +22,7 @@ Worker menyambung ke main lewat mTLS ([arsitektur](../01-architecture.md)). Main
 
 ## Konsekuensi
 
-- **Belum ada pembaruan sertifikat**: setelah 1 tahun worker harus di-join ulang (hapus lalu tambah). Pembaruan menyusul.
+- **Pembaruan sertifikat** lewat kanal: [ADR 0038](0038-worker-certificate-renewal.md).
 - **Rotasi master key belum menyegel ulang kunci CA**; sampai itu ditambahkan, rotasi master key mengharuskan CA dibuat ulang.
 - Listener mTLS di main (yang memakai CA ini) dibuat di 7.2; sampai itu sertifikat belum dipakai untuk apa pun.
 - Belum diuji di VM sungguhan (10.2).

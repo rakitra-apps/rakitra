@@ -24,7 +24,8 @@ mod error;
 mod token;
 
 pub use ca::{
-    CA_VALIDITY_SECS, Ca, Identity, Issued, WORKER_VALIDITY_SECS, WorkerRequest, identity_of,
+    CA_VALIDITY_SECS, Ca, Identity, Issued, RENEW_ALLOWED_SECS, RENEW_WITHIN_SECS,
+    WORKER_VALIDITY_SECS, WorkerRequest, identity_of, not_after_of,
 };
 pub use error::PkiError;
 pub use token::{JOIN_TOKEN_TTL_SECS, JoinToken, TOKEN_PREFIX};

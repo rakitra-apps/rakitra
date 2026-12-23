@@ -61,3 +61,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0035](0035-worker-status-logs.md) | Status dan log app di worker dibaca lewat kanal | Diterima |
 | [0036](0036-worker-join-client.md) | Klien join di worker: `rakitra join` | Diterima |
 | [0037](0037-agent-unit-installer.md) | Unit agent dan `install.sh join` | Diterima |
+| [0038](0038-worker-certificate-renewal.md) | Pembaruan sertifikat worker lewat kanal | Diterima |

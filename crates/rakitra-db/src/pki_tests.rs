@@ -435,3 +435,45 @@ async fn removing_a_worker_removes_its_box_key() {
 
     assert_eq!(f.db.worker_box_key(id).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_renewal_adds_a_certificate_and_keeps_the_old_one() {
+    let f = fixture().await;
+    let id = worker(&f.db, "edge-1").await;
+    f.db.set_join_token(&owner(), id, [1; 32], now() + HOUR)
+        .await
+        .unwrap();
+    f.db.redeem_join_token(&owner(), [1; 32], SERIAL, now() + 24 * HOUR, [7; 32])
+        .await
+        .unwrap();
+
+    f.db.renew_certificate(&owner(), id, OTHER_SERIAL, now() + 48 * HOUR)
+        .await
+        .unwrap();
+
+    for serial in [SERIAL, OTHER_SERIAL] {
+        let holder = f.db.worker_of_certificate(serial, now()).await.unwrap();
+        assert_eq!(holder.unwrap().id, id);
+    }
+    assert_eq!(
+        f.db.certificate_not_after(SERIAL)
+            .await
+            .unwrap()
+            .map(|ms| ms > now()),
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_serial_has_no_end_and_a_removed_worker_cannot_renew() {
+    let f = fixture().await;
+    let id = worker(&f.db, "edge-1").await;
+    f.db.remove_server(&owner(), id).await.unwrap();
+
+    let renewed =
+        f.db.renew_certificate(&owner(), id, SERIAL, now() + HOUR)
+            .await;
+
+    assert!(matches!(renewed, Err(DbError::NotFound { .. })));
+    assert!(f.db.certificate_not_after(SERIAL).await.unwrap().is_none());
+}

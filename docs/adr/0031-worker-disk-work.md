@@ -21,5 +21,5 @@
 ## Konsekuensi
 
 - Sumber upload belum lewat kanal: unggahan dialirkan per potongan di 7.5c, bersama pemilihan target oleh mesin deploy. Sumber Git tidak butuh byte lewat kanal: helper worker mengambilnya sendiri, lalu `copy_fetch` menyalinnya.
-- Nama worker di `stage_env` diambil dari permintaan; konteks sealed box mengikat nilai ke nama itu, jadi nilai yang disegel untuk worker lain tidak terbuka, tetapi worker tidak memeriksa sendiri nama itu terhadap sertifikatnya. Jalur itu ditutup di 7.5e saat worker mengenal namanya sendiri.
+- Nama worker di `stage_env` diambil dari permintaan; konteks sealed box mengikat nilai ke nama itu, jadi nilai yang disegel untuk worker lain tidak terbuka, tetapi worker tidak memeriksa sendiri nama itu terhadap sertifikatnya. Celah ini belum ditutup ([ADR 0038](0038-worker-certificate-renewal.md)).
 - Kunci `box.key` hanya dilindungi mode 0600 dan user `rakitrad`; siapa pun yang menjadi user itu di worker dapat membaca secret app yang ditempatkan di sana. Itu sama dengan master key di main.

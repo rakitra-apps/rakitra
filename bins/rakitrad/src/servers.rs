@@ -9,7 +9,7 @@
 use rakitra_core::{ServerId, ServerName};
 use rakitra_crypto::{Keyring, WorkerPublicKey};
 use rakitra_db::{Actor, Database, DbError, Server, ServerRole};
-use rakitra_pki::{Ca, JOIN_TOKEN_TTL_SECS, JoinToken, PkiError};
+use rakitra_pki::{Ca, JOIN_TOKEN_TTL_SECS, JoinToken, PkiError, RENEW_ALLOWED_SECS};
 use tracing::{info, warn};
 
 use crate::access::{Authorized, ops};
@@ -198,4 +198,71 @@ pub(crate) async fn join(
         certificate_pem: issued.certificate_pem,
         ca_pem: stored.certificate_pem,
     })
+}
+
+/// A new certificate for the worker `name` that holds the certificate
+/// `serial`, when it asks within the renewal window (ADR 0038): the PEM, or
+/// `None` when main declines. A refusal says nothing about why; the worker
+/// tries again later.
+///
+/// The old certificate is not revoked: the worker may not have received the
+/// new one yet, and it keeps the same key.
+pub(crate) async fn renew(
+    database: &Database,
+    keyring: &Keyring,
+    name: &ServerName,
+    serial: &str,
+    csr_pem: &str,
+    now_ms: i64,
+) -> Option<String> {
+    match try_renew(database, keyring, name, serial, csr_pem, now_ms).await {
+        Ok(issued) => issued,
+        Err(cause) => {
+            warn!(server = %name, error = %cause, "a renewal failed");
+            None
+        }
+    }
+}
+
+async fn try_renew(
+    database: &Database,
+    keyring: &Keyring,
+    name: &ServerName,
+    serial: &str,
+    csr_pem: &str,
+    now_ms: i64,
+) -> anyhow::Result<Option<String>> {
+    let Some(server) = database.worker_of_certificate(serial, now_ms).await? else {
+        return Ok(None);
+    };
+    if server.name != *name {
+        return Ok(None);
+    }
+    let Some(not_after_ms) = database.certificate_not_after(serial).await? else {
+        return Ok(None);
+    };
+    let left_secs = secs(not_after_ms).saturating_sub(secs(now_ms));
+    if left_secs > RENEW_ALLOWED_SECS {
+        return Ok(None);
+    }
+    let Some(stored) = database.ca(keyring).await? else {
+        return Ok(None);
+    };
+    let ca = Ca::from_pem(&stored.certificate_pem, &stored.key_pem)?;
+    let issued = match ca.sign_worker(csr_pem, name, secs(now_ms)) {
+        Ok(issued) => issued,
+        Err(PkiError::BadRequest) => return Ok(None),
+        Err(other) => return Err(other.into()),
+    };
+    let actor = Actor::new(JOINER, name.as_str())?;
+    database
+        .renew_certificate(
+            &actor,
+            server.id,
+            &issued.serial,
+            issued.not_after.saturating_mul(1000),
+        )
+        .await?;
+    info!(server = %name, "a worker's certificate was renewed");
+    Ok(Some(issued.certificate_pem))
 }

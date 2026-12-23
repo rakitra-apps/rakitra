@@ -31,6 +31,7 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, info, warn};
 
 use crate::fleet::{CallError, Fleet, OPEN_CALLS, Outgoing, Task};
+use crate::servers;
 use crate::socket::Bound;
 
 /// The name of the socket inside the agent directory.
@@ -348,6 +349,20 @@ where
                         break Ended::Failed(LinkError::Unexpected);
                     }
                 },
+                Some(Ok(Message::Renew { csr_pem })) => {
+                    let certificate_pem = servers::renew(
+                        &endpoint.database,
+                        &endpoint.keyring,
+                        name,
+                        serial,
+                        &csr_pem,
+                        (endpoint.clock)(),
+                    )
+                    .await;
+                    if let Err(error) = write(&mut writer, &Message::Renewed { certificate_pem }).await {
+                        break Ended::Failed(error);
+                    }
+                }
                 Some(Ok(other)) => {
                     warn!(server = %name, message = ?other, "a worker sent a message it should not");
                     break Ended::Failed(LinkError::Unexpected);
@@ -737,5 +752,94 @@ mod tests {
         assert!(served.await.unwrap().is_ok());
         assert!(receive(&mut tls).await.is_err());
         let _ = &f.keyring;
+    }
+
+    const DAY_MS: i64 = 24 * 3600 * 1000;
+
+    /// A worker whose certificate was issued `age_ms` ago, with its key and
+    /// the serial of that certificate.
+    async fn aged_worker(f: &Fixture, name: &str, age_ms: i64) -> (String, String, ServerName) {
+        let name: ServerName = name.parse().unwrap();
+        let server = f
+            .database
+            .add_server(&actor(), &name, ServerRole::Worker)
+            .await
+            .unwrap();
+        let request = WorkerRequest::generate(&name).unwrap();
+        let issued =
+            f.ca.sign_worker(&request.csr_pem, &name, (clock() - age_ms) / 1000)
+                .unwrap();
+        let hash = rakitra_pki::JoinToken::generate().unwrap().hash();
+        f.database
+            .set_join_token(&actor(), server.id, hash, clock() + 60_000)
+            .await
+            .unwrap();
+        f.database
+            .redeem_join_token(
+                &actor(),
+                hash,
+                &issued.serial,
+                issued.not_after.saturating_mul(1000),
+                [7; 32],
+            )
+            .await
+            .unwrap();
+        (issued.serial, request.key_pem.to_string(), name)
+    }
+
+    #[tokio::test]
+    async fn a_worker_near_the_end_of_its_certificate_gets_a_new_one() {
+        let f = fixture().await;
+        let (serial, key, name) = aged_worker(&f, "edge-1", 340 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let renewed = servers::renew(&f.database, &f.keyring, &name, &serial, &csr, clock()).await;
+
+        let pem = renewed.unwrap();
+        // A year from now, not from the old certificate's day.
+        let ends = rakitra_pki::not_after_of(&pem).unwrap();
+        assert!(ends > clock() / 1000 + 360 * DAY_MS / 1000);
+        // The old certificate still works.
+        let held = f
+            .database
+            .worker_of_certificate(&serial, clock())
+            .await
+            .unwrap();
+        assert_eq!(held.unwrap().name, name);
+    }
+
+    #[tokio::test]
+    async fn a_worker_far_from_the_end_is_turned_down() {
+        let f = fixture().await;
+        let (serial, key, name) = aged_worker(&f, "edge-1", 10 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let renewed = servers::renew(&f.database, &f.keyring, &name, &serial, &csr, clock()).await;
+
+        assert!(renewed.is_none());
+    }
+
+    #[tokio::test]
+    async fn only_the_holder_of_a_certificate_renews_it() {
+        let f = fixture().await;
+        let (serial, key, _name) = aged_worker(&f, "edge-1", 340 * DAY_MS).await;
+        let (_, _, other) = aged_worker(&f, "edge-2", 340 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let stolen = servers::renew(&f.database, &f.keyring, &other, &serial, &csr, clock()).await;
+        let unknown = servers::renew(
+            &f.database,
+            &f.keyring,
+            &other,
+            "00000000000000000000000000000000",
+            &csr,
+            clock(),
+        )
+        .await;
+        let junk = servers::renew(&f.database, &f.keyring, &other, &serial, "junk", clock()).await;
+
+        assert!(stolen.is_none());
+        assert!(unknown.is_none());
+        assert!(junk.is_none());
     }
 }

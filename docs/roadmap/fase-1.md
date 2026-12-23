@@ -27,7 +27,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
-| M7 | Multi-server | 5 | 🟨 4/5 |
+| M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
 | M9 | DNS-01 | 4 | ⬜ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
@@ -220,7 +220,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [ADR 0028](../adr/0028-agent-role.md): direktori state `/var/lib/rakitra-agent`, kanal disambung ulang dengan backoff, desired state `<versi>.json` ditulis atomik dan jatuh ke versi sebelumnya bila rusak. `rakitra-budget agent` (≤ 15 MiB) memakai main palsu. Pesan desired state, unit systemd, dan `join` menyusul di 7.5.
 - [x] **7.4** ✅ 🔒 📝 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
   - [ADR 0029](../adr/0029-worker-secrets.md): worker membuat kunci X25519 terpisah dan mengirim bagian publiknya saat `join`; main menyegel tiap env var (ECDH efemeral + HKDF + XChaCha20-Poly1305, terikat ke worker, app, dan nama) hanya untuk app yang ada di worker itu. Migrasi 0022; `aws-lc-rs` dependensi langsung. Pesan di kanal dan klien `join` menyusul di 7.5.
-- [ ] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
+- [x] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
   - [ADR 0030](../adr/0030-remote-execution.md): mesin deploy tetap di main; pekerjaannya (build, unit, file) dikerjakan helper worker atas perintah main.
   - [x] **7.5a** 🔒 📝 `Call`/`Reply` di kanal: main memerintah helper worker; firewall dan hardening tidak ikut.
   - [x] **7.5b** 🔒 📝 Pekerjaan disk di worker lewat kanal (`work`/`worked`, [ADR 0031](../adr/0031-worker-disk-work.md)): salin fetch, build, dan sumber ke rilis, titik `current`, hapus, daftar, dan env file dari secret tersegel. Unggahan per potongan menyusul di 7.5c.
@@ -230,10 +230,10 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
     - [x] **7.5c-3** 🔒 📝 Unggahan sumber dialirkan per potongan ke worker.
     - [x] **7.5c-4** 🔒 📝 Route dan sertifikat proxy di worker, satu proxy per server ([ADR 0034](../adr/0034-worker-proxy.md)): tabel dan sertifikat dibatasi per server, relay `proxy`/`proxied` di kanal (protokol 6), pengirim per worker, tantangan ACME ke semua worker.
   - [x] **7.5d** 🔒 📝 Status dan log app di worker dibaca lewat kanal ([ADR 0035](../adr/0035-worker-status-logs.md), protokol 7). Metrik menunggu fitur metrik di main.
-  - [ ] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat, dipecah:
+  - [x] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat, dipecah:
     - [x] **7.5e-1** 🔒 📝 Klien join di worker: `rakitra join` ([ADR 0036](../adr/0036-worker-join-client.md)).
     - [x] **7.5e-2** 📦 Unit systemd agent, direktori status, `install.sh join` ([ADR 0037](../adr/0037-agent-unit-installer.md)).
-    - [ ] **7.5e-3** 🔒 📝 Pembaruan sertifikat worker.
+    - [x] **7.5e-3** 🔒 📝 Pembaruan sertifikat worker lewat kanal ([ADR 0038](../adr/0038-worker-certificate-renewal.md)).
 
 ## M8 · Alpine/OpenRC + `rakitra-run`
 

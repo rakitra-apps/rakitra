@@ -16,7 +16,7 @@
 //! - `desired/`: the versions of the desired state ([`crate::desired`]).
 
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,6 +29,7 @@ use rakitra_link::{
     Backoff, DiskOutcome, IDLE_LIMIT, LinkError, Message, Outcome, ProxyOutcome, may_relay,
     receive, send,
 };
+use rakitra_pki::{RENEW_WITHIN_SECS, WorkerRequest, not_after_of};
 use rakitra_runtime::HelperClient;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::sleep;
@@ -148,12 +149,15 @@ pub(crate) async fn run(
     })
     .await
     .context("reading the agent's state")??;
-    let config = rakitra_link::client_config(
-        &credentials.ca_pem,
-        &credentials.certificate_pem,
-        credentials.key_pem.expose_secret(),
-    )
-    .context("the agent's credentials do not fit together")?;
+    let (mut credentials, mut config) = {
+        let config = rakitra_link::client_config(
+            &credentials.ca_pem,
+            &credentials.certificate_pem,
+            credentials.key_pem.expose_secret(),
+        )
+        .context("the agent's credentials do not fit together")?;
+        (credentials, config)
+    };
     let key = {
         let dir = state_dir.clone();
         tokio::task::spawn_blocking(move || load_box_key(&dir, owner))
@@ -170,6 +174,19 @@ pub(crate) async fn run(
     let mut backoff = Backoff::new();
     let mut shutdown = shutdown;
     loop {
+        // A renewed certificate is on disk by now: read the credentials
+        // again, and keep the ones in hand when they cannot be used.
+        let reloaded = {
+            let dir = state_dir.clone();
+            tokio::task::spawn_blocking(move || reload(&dir, owner))
+                .await
+                .context("reading the agent's credentials")?
+        };
+        match reloaded {
+            Ok((fresh, fresh_config)) => (credentials, config) = (fresh, fresh_config),
+            Err(error) => warn!(%error, "the agent's credentials could not be read again"),
+        }
+        let renewing = renewal(&state_dir, &credentials, unix_secs());
         let attempt = async {
             let opened = rakitra_link::connect(
                 &credentials.main,
@@ -182,11 +199,12 @@ pub(crate) async fn run(
                 Ok(channel) => {
                     backoff.reset();
                     info!("connected to main");
-                    let ended = answer(
+                    let ended = answer_renewing(
                         channel,
                         Arc::clone(&helper),
                         Arc::clone(&disks),
                         proxy.clone(),
+                        renewing,
                     )
                     .await;
                     warn!(reason = %ended, "the channel to main ended");
@@ -201,6 +219,84 @@ pub(crate) async fn run(
         }
     }
     info!("rakitrad agent stopping");
+    Ok(())
+}
+
+/// The credentials in `dir` and the TLS configuration they make.
+fn reload(dir: &Path, owner: u32) -> Result<(Credentials, Arc<rustls::ClientConfig>)> {
+    let credentials = Credentials::load(dir, owner)?;
+    let config = rakitra_link::client_config(
+        &credentials.ca_pem,
+        &credentials.certificate_pem,
+        credentials.key_pem.expose_secret(),
+    )
+    .context("the agent's credentials do not fit together")?;
+    Ok((credentials, config))
+}
+
+/// Seconds since the Unix epoch.
+fn unix_secs() -> i64 {
+    crate::now_unix_ms().div_euclid(1000)
+}
+
+/// What the agent needs to ask for a new certificate and keep the answer
+/// (ADR 0038).
+struct Renewing {
+    dir: PathBuf,
+    csr_pem: String,
+    ca_pem: String,
+    key_pem: SecretString,
+}
+
+/// A renewal, when the certificate in `credentials` ends within
+/// [`RENEW_WITHIN_SECS`] of `now_secs`. A certificate that cannot be read
+/// or a key that makes no request is not renewed: the connection will fail
+/// on its own account.
+fn renewal(dir: &Path, credentials: &Credentials, now_secs: i64) -> Option<Renewing> {
+    let not_after = not_after_of(&credentials.certificate_pem).ok()?;
+    if not_after.saturating_sub(now_secs) > RENEW_WITHIN_SECS {
+        return None;
+    }
+    let csr_pem = WorkerRequest::renewal(credentials.key_pem.expose_secret()).ok()?;
+    Some(Renewing {
+        dir: dir.to_owned(),
+        csr_pem,
+        ca_pem: credentials.ca_pem.clone(),
+        key_pem: credentials.key_pem.clone(),
+    })
+}
+
+/// Checks the certificate main sent and replaces `worker.pem` with it: the
+/// new file is written beside the old one and moved over it, so the old
+/// one stays whole if anything fails. The key does not change.
+fn install_certificate(renewing: &Renewing, pem: &str) -> Result<()> {
+    ensure!(
+        u64::try_from(pem.len()).is_ok_and(|len| len <= FILE_LIMIT),
+        "the new certificate is too large"
+    );
+    not_after_of(pem).map_err(|error| anyhow::anyhow!("the new certificate: {error}"))?;
+    rakitra_link::client_config(&renewing.ca_pem, pem, renewing.key_pem.expose_secret())
+        .context("the new certificate does not fit the key and the CA")?;
+    let (target, scratch) = (
+        renewing.dir.join("worker.pem"),
+        renewing.dir.join("worker.pem.new"),
+    );
+    match fs::remove_file(&scratch) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("clearing an earlier renewal"),
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .custom_flags(crate::keys::OPEN_FLAGS)
+        .open(&scratch)
+        .context("creating the new certificate file")?;
+    file.write_all(pem.as_bytes())
+        .and_then(|()| file.sync_all())
+        .context("writing the new certificate")?;
+    fs::rename(&scratch, &target).context("replacing worker.pem")?;
     Ok(())
 }
 
@@ -253,11 +349,29 @@ where
 /// Pings are answered at once. A call is passed on to the helper unless
 /// [`may_relay`] says no; up to [`RELAYED_AT_ONCE`] run together and the
 /// next is answered `busy`, so a slow build never holds up the heartbeat.
+#[cfg(test)]
 async fn answer<S, H>(
     channel: S,
     helper: Arc<H>,
     disks: Arc<Disks>,
     proxy: Option<Arc<ProxyLink>>,
+) -> LinkError
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    H: Helper,
+{
+    answer_renewing(channel, helper, disks, proxy, None).await
+}
+
+/// [`answer`], asking main once for a new certificate when `renewing` is
+/// given. The new one is written to disk and used from the next connection:
+/// the open channel runs on the old one, which stays valid.
+async fn answer_renewing<S, H>(
+    channel: S,
+    helper: Arc<H>,
+    disks: Arc<Disks>,
+    proxy: Option<Arc<ProxyLink>>,
+    mut renewing: Option<Renewing>,
 ) -> LinkError
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -277,6 +391,15 @@ where
     });
     let (answers, mut finished) = tokio::sync::mpsc::channel(RELAYED_AT_ONCE.saturating_mul(2));
     let permits = Arc::new(tokio::sync::Semaphore::new(RELAYED_AT_ONCE));
+    if let Some(due) = &renewing {
+        let ask = Message::Renew {
+            csr_pem: due.csr_pem.clone(),
+        };
+        if let Err(error) = write_to_main(&mut writer, &ask).await {
+            reading.abort();
+            return error;
+        }
+    }
     let ended = loop {
         // What goes to main: the answer to a message of main's, or the
         // answer of a call that has finished.
@@ -367,6 +490,28 @@ where
                     Some(outcome) => Message::Proxied { id, outcome },
                     None => continue,
                 }
+            }
+            Message::Renewed { certificate_pem } => {
+                // Only an answer to a request of ours.
+                let Some(asked) = renewing.take() else {
+                    break LinkError::Unexpected;
+                };
+                match certificate_pem {
+                    Some(pem) => {
+                        let installed =
+                            tokio::task::spawn_blocking(move || install_certificate(&asked, &pem))
+                                .await;
+                        match installed {
+                            Ok(Ok(())) => info!("the worker's certificate was renewed"),
+                            Ok(Err(error)) => warn!(%error, "the renewed certificate was not kept"),
+                            Err(error) => {
+                                warn!(%error, "installing the renewed certificate failed")
+                            }
+                        }
+                    }
+                    None => warn!("main declined to renew the worker's certificate"),
+                }
+                continue;
             }
             _ => break LinkError::Unexpected,
         };
@@ -844,5 +989,201 @@ mod tests {
         assert!(load_box_key(dir.path(), owner).unwrap().is_some());
         write(dir.path(), "box.key", "not a key", 0o600);
         assert!(load_box_key(dir.path(), owner).is_err());
+    }
+
+    const DAY: i64 = 24 * 3600;
+
+    /// A worker `edge-1` with a certificate issued at `issued_at`, in a
+    /// state directory, and the CA's certificate.
+    fn enrolled(issued_at: i64) -> (tempfile::TempDir, rakitra_pki::Ca, WorkerRequest) {
+        let (ca, _key) = rakitra_pki::Ca::generate(issued_at).unwrap();
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let request = WorkerRequest::generate(&name).unwrap();
+        let issued = ca.sign_worker(&request.csr_pem, &name, issued_at).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "main", "main.example.com:443\n", 0o644);
+        write(dir.path(), "ca.pem", ca.certificate_pem(), 0o644);
+        write(dir.path(), "worker.pem", &issued.certificate_pem, 0o644);
+        write(dir.path(), "worker.key", &request.key_pem, 0o600);
+        (dir, ca, request)
+    }
+
+    fn due(dir: &Path, now_secs: i64) -> Option<Renewing> {
+        renewal(dir, &Credentials::load(dir, me()).unwrap(), now_secs)
+    }
+
+    #[test]
+    fn a_certificate_is_renewed_only_inside_the_window() {
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, _ca, _request) = enrolled(issued_at);
+        let end = issued_at + rakitra_pki::WORKER_VALIDITY_SECS;
+
+        assert!(due(dir.path(), issued_at).is_none());
+        assert!(due(dir.path(), end - RENEW_WITHIN_SECS - 1).is_none());
+        assert!(due(dir.path(), end - RENEW_WITHIN_SECS).is_some());
+        assert!(due(dir.path(), end + DAY).is_some());
+    }
+
+    #[test]
+    fn a_certificate_that_cannot_be_read_is_not_renewed() {
+        let (dir, _ca, _request) = enrolled(crate::now_unix_ms() / 1000);
+        write(dir.path(), "worker.pem", "not a certificate", 0o644);
+        let credentials = Credentials::load(dir.path(), me()).unwrap();
+
+        assert!(renewal(dir.path(), &credentials, i64::MAX).is_none());
+    }
+
+    #[test]
+    fn a_renewed_certificate_replaces_the_old_one_whole() {
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, ca, request) = enrolled(issued_at);
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let csr = WorkerRequest::renewal(&request.key_pem).unwrap();
+        let renewed = ca.sign_worker(&csr, &name, issued_at + 340 * DAY).unwrap();
+        let end = issued_at + rakitra_pki::WORKER_VALIDITY_SECS;
+        let renewing = due(dir.path(), end).unwrap();
+
+        install_certificate(&renewing, &renewed.certificate_pem).unwrap();
+
+        let kept = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
+        assert_eq!(kept, renewed.certificate_pem);
+        let mode = fs::metadata(dir.path().join("worker.pem")).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o644);
+        assert!(!dir.path().join("worker.pem.new").exists());
+        assert!(due(dir.path(), end).is_none());
+    }
+
+    #[test]
+    fn a_bad_certificate_leaves_the_old_one_alone() {
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, _ca, _request) = enrolled(issued_at);
+        let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
+        let end = issued_at + rakitra_pki::WORKER_VALIDITY_SECS;
+        let renewing = due(dir.path(), end).unwrap();
+        let huge = "A".repeat(usize::try_from(FILE_LIMIT).unwrap() + 1);
+
+        for bad in ["", "junk", huge.as_str()] {
+            assert!(install_certificate(&renewing, bad).is_err(), "{bad:.10?}");
+        }
+
+        assert_eq!(
+            fs::read_to_string(dir.path().join("worker.pem")).unwrap(),
+            before
+        );
+    }
+
+    #[test]
+    fn a_leftover_scratch_file_does_not_block_a_renewal() {
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, ca, request) = enrolled(issued_at);
+        write(dir.path(), "worker.pem.new", "left by a crash", 0o644);
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let csr = WorkerRequest::renewal(&request.key_pem).unwrap();
+        let renewed = ca.sign_worker(&csr, &name, issued_at + 340 * DAY).unwrap();
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS).unwrap();
+
+        install_certificate(&renewing, &renewed.certificate_pem).unwrap();
+
+        assert!(!dir.path().join("worker.pem.new").exists());
+    }
+
+    #[tokio::test]
+    async fn the_agent_asks_once_and_keeps_the_certificate_main_sends() {
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, ca, _request) = enrolled(issued_at);
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS);
+        let (mut main, worker) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(answer_renewing(
+            worker,
+            fake(Duration::ZERO, false),
+            nowhere(),
+            None,
+            renewing,
+        ));
+
+        let Message::Renew { csr_pem } = receive(&mut main).await.unwrap() else {
+            panic!("the agent did not ask to renew");
+        };
+        let renewed = ca
+            .sign_worker(&csr_pem, &name, issued_at + 340 * DAY)
+            .unwrap();
+        send(
+            &mut main,
+            &Message::Renewed {
+                certificate_pem: Some(renewed.certificate_pem.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        // A ping, answered after the renewal was handled.
+        send(&mut main, &Message::Ping { seq: 1 }).await.unwrap();
+
+        assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 1 });
+        let kept = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
+        assert_eq!(kept, renewed.certificate_pem);
+    }
+
+    #[tokio::test]
+    async fn a_declined_renewal_changes_nothing_and_an_unasked_one_ends_the_channel() {
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, _ca, _request) = enrolled(issued_at);
+        let before = fs::read_to_string(dir.path().join("worker.pem")).unwrap();
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS);
+        let (mut main, worker) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(answer_renewing(
+            worker,
+            fake(Duration::ZERO, false),
+            nowhere(),
+            None,
+            renewing,
+        ));
+        assert!(matches!(
+            receive(&mut main).await.unwrap(),
+            Message::Renew { .. }
+        ));
+
+        send(
+            &mut main,
+            &Message::Renewed {
+                certificate_pem: None,
+            },
+        )
+        .await
+        .unwrap();
+        send(&mut main, &Message::Ping { seq: 2 }).await.unwrap();
+        assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 2 });
+        // The request is spent: a second answer is not one the agent asked for.
+        send(
+            &mut main,
+            &Message::Renewed {
+                certificate_pem: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(receive(&mut main).await.is_err());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("worker.pem")).unwrap(),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_did_not_ask_refuses_an_answer() {
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
+
+        send(
+            &mut main,
+            &Message::Renewed {
+                certificate_pem: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(receive(&mut main).await.is_err());
     }
 }
