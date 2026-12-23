@@ -271,7 +271,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [x] **10.0c** ✅ Pengaman OOM untuk gate: `systemd-inhibit` dan `MemoryMax`, keluaran ke scratchpad.
 
 ### B · Gate kode (10.4)
-- [ ] **10.4a** `cargo test` seluruh workspace, lalu `just check` (fmt, clippy, coverage ≥ 95 %, `cargo deny`, lint web).
+- [ ] **10.4a** (putaran 1: 64 test gagal dari 2.555, lihat `target/gates/b1-test-all.log`) `cargo test` seluruh workspace, lalu `just check` (fmt, clippy, coverage ≥ 95 %, `cargo deny`, lint web).
 - [ ] **10.4b** `just long`, `just mutants-all` (tanpa mutant selamat), `just fuzz-all`, `just h2spec`.
 - [ ] **10.4c** Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
 - [ ] **10.4d** `/code-review high` atas seluruh diff; putaran kedua `medium` atas diff perbaikan saja.

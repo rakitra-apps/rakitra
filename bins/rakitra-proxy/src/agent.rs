@@ -120,6 +120,7 @@ fn report(copied: io::Result<(u64, u64)>) {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use rustls::{ClientConfig, RootCertStore};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -241,8 +242,13 @@ mod tests {
         client.read_exact(&mut back).await.unwrap();
 
         assert_eq!((&got, &back), (b"to rakitrad", b"to worker"));
+        // Each side ends the copy only once the other has closed too.
         drop(client);
-        bridged.await.unwrap();
+        drop(inner);
+        tokio::time::timeout(Duration::from_secs(10), bridged)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
