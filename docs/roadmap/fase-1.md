@@ -27,7 +27,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
-| M7 | Multi-server | 5 | 🟨 3/5 |
+| M7 | Multi-server | 5 | 🟨 4/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
 | M9 | DNS-01 | 4 | ⬜ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
@@ -218,7 +218,8 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [ADR 0027](../adr/0027-agent-channel.md): worker membawa ALPN `rakitra-agent/1` ke 443, proxy meneruskan byte mentahnya ke `agent.sock` dan mTLS berakhir di rakitrad (sertifikat dicocokkan dengan baris database, dicek ulang tiap 5 detik). Crate `rakitra-link` (pesan, `Backoff`, `connect`); sisi worker dijalankan oleh 7.3.
 - [x] **7.3** ✅ 📝 `rakitrad --role agent`: tanpa SQLite dan Web UI, desired state disimpan sebagai file berversi, app & proxy tetap jalan saat main mati. Gate anggaran RAM untuk role agent.
   - [ADR 0028](../adr/0028-agent-role.md): direktori state `/var/lib/rakitra-agent`, kanal disambung ulang dengan backoff, desired state `<versi>.json` ditulis atomik dan jatuh ke versi sebelumnya bila rusak. `rakitra-budget agent` (≤ 15 MiB) memakai main palsu. Pesan desired state, unit systemd, dan `join` menyusul di 7.5.
-- [ ] **7.4** 🔒 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
+- [x] **7.4** ✅ 🔒 📝 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
+  - [ADR 0029](../adr/0029-worker-secrets.md): worker membuat kunci X25519 terpisah dan mengirim bagian publiknya saat `join`; main menyegel tiap env var (ECDH efemeral + HKDF + XChaCha20-Poly1305, terikat ke worker, app, dan nama) hanya untuk app yang ada di worker itu. Migrasi 0022; `aws-lc-rs` dependensi langsung. Pesan di kanal dan klien `join` menyusul di 7.5.
 - [ ] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
 
 ## M8 · Alpine/OpenRC + `rakitra-run`

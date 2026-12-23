@@ -52,3 +52,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0026](0026-internal-ca-and-join.md) | CA internal, token join, dan pencabutan worker | Diterima |
 | [0027](0027-agent-channel.md) | Kanal agent: ALPN di 443, mTLS berakhir di rakitrad | Diterima |
 | [0028](0028-agent-role.md) | Peran agent dan desired state berupa file berversi | Diterima |
+| [0029](0029-worker-secrets.md) | Secret untuk worker: disegel ke kunci publik worker | Diterima |
