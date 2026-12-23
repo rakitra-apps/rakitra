@@ -46,6 +46,7 @@ pub use providers::desec::Desec;
 pub use providers::digitalocean::DigitalOcean;
 pub use providers::hetzner::Hetzner;
 pub use providers::linode::Linode;
+pub use providers::route53::Route53;
 pub use providers::vultr::Vultr;
 pub use registry::Registry;
 pub use rfc2136::Rfc2136;

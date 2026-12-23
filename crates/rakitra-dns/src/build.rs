@@ -16,6 +16,7 @@ pub const KINDS: &[&str] = &[
     "vultr",
     "linode",
     "desec",
+    "route53",
 ];
 
 /// Why a provider could not be built.
@@ -77,6 +78,7 @@ pub fn build_with(
         "vultr" => Ok(Arc::new(crate::Vultr::new(config, credentials, http()?)?)),
         "linode" => Ok(Arc::new(crate::Linode::new(config, credentials, http()?)?)),
         "desec" => Ok(Arc::new(crate::Desec::new(config, credentials, http()?)?)),
+        "route53" => Ok(Arc::new(crate::Route53::new(config, credentials, http()?)?)),
         "acme-dns" => Ok(Arc::new(crate::AcmeDns::new(config, credentials, http()?)?)),
         other => Err(BuildError::UnknownKind(other.to_owned())),
     }

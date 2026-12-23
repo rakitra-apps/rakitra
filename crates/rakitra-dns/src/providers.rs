@@ -11,6 +11,7 @@ pub(crate) mod desec;
 pub(crate) mod digitalocean;
 pub(crate) mod hetzner;
 pub(crate) mod linode;
+pub(crate) mod route53;
 pub(crate) mod vultr;
 
 use serde::Deserialize;
