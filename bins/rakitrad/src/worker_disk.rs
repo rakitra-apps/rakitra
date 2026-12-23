@@ -483,6 +483,115 @@ mod tests {
         ));
     }
 
+    fn every_request(app: &str, deployment: &str, release: &str) -> Vec<DiskRequest> {
+        let (app, deployment, release) =
+            (app.to_owned(), deployment.to_owned(), release.to_owned());
+        let bounds = CopyBounds {
+            max_bytes: 1 << 20,
+            max_entries: 100,
+        };
+        vec![
+            DiskRequest::PointCurrent {
+                app: app.clone(),
+                release: release.clone(),
+            },
+            DiskRequest::RemoveCurrent { app: app.clone() },
+            DiskRequest::RemoveRelease {
+                app: app.clone(),
+                release: release.clone(),
+            },
+            DiskRequest::HasSource {
+                app: app.clone(),
+                deployment: deployment.clone(),
+            },
+            DiskRequest::RemoveSource {
+                app: app.clone(),
+                deployment: deployment.clone(),
+            },
+            DiskRequest::Sources { app: app.clone() },
+            DiskRequest::PartialSources { app: app.clone() },
+            DiskRequest::Releases { app: app.clone() },
+            DiskRequest::Apps,
+            DiskRequest::Units,
+            DiskRequest::CopyFetch {
+                app: app.clone(),
+                deployment: deployment.clone(),
+                bounds,
+            },
+            DiskRequest::CopyBuild {
+                app: app.clone(),
+                release: release.clone(),
+                bounds,
+            },
+            DiskRequest::CopySource {
+                app: app.clone(),
+                deployment,
+                release,
+                bounds,
+            },
+            DiskRequest::RemoveApp { app: app.clone() },
+            DiskRequest::RemoveEnv { app },
+            DiskRequest::ClearEnvStaging,
+        ]
+    }
+
+    #[test]
+    fn no_request_with_a_name_that_does_not_parse_does_anything() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        let valid_id = DeploymentId::generate().to_string();
+        let mut refused = 0;
+
+        for (app, deployment, release) in [
+            ("../x", valid_id.as_str(), "1"),
+            ("shop", "../x", "1"),
+            ("shop", valid_id.as_str(), "../x"),
+        ] {
+            for request in every_request(app, deployment, release) {
+                if matches!(disks.run(request), DiskOutcome::Failed { .. }) {
+                    refused += 1;
+                }
+            }
+        }
+
+        // `Apps`, `Units` and `ClearEnvStaging` carry no name.
+        assert!(refused >= 3 * 6, "{refused}");
+    }
+
+    #[test]
+    fn a_disk_that_cannot_be_read_fails_every_request_that_reads_it() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("not-a-directory");
+        std::fs::write(&root, "a file where the layout lives").unwrap();
+        let disks = Disks::new(layout_in(&root), None);
+        let id = DeploymentId::generate().to_string();
+        let mut failed = Vec::new();
+
+        for request in every_request("shop", &id, "1") {
+            let shown = format!("{request:?}");
+            if matches!(disks.run(request), DiskOutcome::Failed { .. }) {
+                failed.push(shown);
+            }
+        }
+
+        // Removing what is not there is not a failure; reading is.
+        for must in [
+            "HasSource",
+            "Sources",
+            "PartialSources",
+            "Releases",
+            "Apps",
+            "Units",
+        ] {
+            assert!(
+                failed.iter().any(|f| f.starts_with(must)),
+                "{must}: {failed:?}"
+            );
+        }
+    }
+
     #[test]
     fn stray_entries_are_skipped_and_removing_current_is_idempotent() {
         rakitra_testkit::log::init();
