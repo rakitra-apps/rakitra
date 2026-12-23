@@ -23,6 +23,8 @@ Dipilih saat `rakitra setup`.
 | **standard** | Seperti strict, tetapi SSH tetap terbuka (key-only, password login dimatikan, root login dimatikan). Panel mode **public** dengan MFA wajib untuk admin. |
 | **custom** | Pengguna memilih sendiri setiap item. |
 
+Cara firewall dan item di bawah diterapkan, termasuk jalan kembali otomatis 60 detik dan penolakan mematikan password SSH tanpa kunci: [ADR 0024](adr/0024-host-hardening.md). Sampai WireGuard ada (M7), port SSH selalu terbuka, juga di profil strict.
+
 Item hardening lain: sysctl jaringan (syncookies, rp_filter, dll.), swap file otomatis di server ≤1 GB, sinkronisasi waktu, update keamanan otomatis (`unattended-upgrades`, `dnf-automatic`, atau cron `apk upgrade` sesuai distro).
 
 > **Catatan port:** WireGuard butuh UDP. Agar tetap "hanya 80 & 443", WireGuard dijalankan di **UDP 443**. Konsekuensinya HTTP/3 (QUIC, juga UDP 443) tidak bisa aktif bersamaan. Untuk MVP ini wajar karena HTTP/3 bukan prioritas.

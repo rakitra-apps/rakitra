@@ -39,7 +39,7 @@ for file in \
     usr/lib/sysusers.d/rakitra.conf usr/lib/tmpfiles.d/rakitra.conf \
     etc/rakitra/keys/master-1.key \
     etc/systemd/system/rakitra-helper.service etc/systemd/system/rakitra-proxy.service \
-    etc/systemd/system/rakitrad.service; do
+    etc/systemd/system/rakitrad.service etc/systemd/system/rakitra-firewall.service; do
     [ -f "$root/$file" ] || fail "$file was not laid out"
 done
 [ "$(wc -c <"$root/etc/rakitra/keys/master-1.key")" -eq 32 ] || fail "the master key is not 32 bytes"

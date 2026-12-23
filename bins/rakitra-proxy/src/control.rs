@@ -510,7 +510,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_to_a_client_that_hung_up_is_logged() {
         let id = RequestId::generate();
-        let payload = format!(r#"{{"v":12,"id":"{id}","body":"status"}}"#);
+        let payload = format!(r#"{{"v":13,"id":"{id}","body":"status"}}"#);
 
         let log = handle_after_hang_up(payload.as_bytes()).await;
 
@@ -538,7 +538,7 @@ mod tests {
             r#""reload""#.to_owned(),
         ];
         for body in bodies {
-            let payload = format!(r#"{{"v":12,"id":"{id}","body":{body}}}"#);
+            let payload = format!(r#"{{"v":13,"id":"{id}","body":{body}}}"#);
 
             let result = send_raw(&proxy.path, payload.as_bytes()).await;
 

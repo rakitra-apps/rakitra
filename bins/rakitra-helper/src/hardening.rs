@@ -1,0 +1,970 @@
+//! Hardens the host (ADR 0024): the firewall and the steps of
+//! [`HardenStep`].
+//!
+//! Every file and every command line here is fixed text. The only values
+//! that come from `rakitrad` are the SSH port, a number checked by
+//! [`SshPort`], and the choice of a step.
+//!
+//! The firewall is the one change that can cut the administrator off, so
+//! it is loaded on probation: [`apply_firewall`] schedules the way back
+//! first, as a transient systemd timer that the helper does not have to
+//! outlive, and only [`confirm_firewall`] saves the rules and cancels it.
+
+use std::io::{ErrorKind, Read as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+
+use rakitra_ipc::helper::{FIREWALL_CONFIRM_WINDOW, HardenStep, HelperFailure, SshPort};
+use tracing::info;
+
+use crate::runner::{
+    FALLOCATE, MKSWAP, NFT, RunError, Runner, SSHD, SWAPON, SYSCTL, SYSTEMCTL, SYSTEMD_RUN,
+    SystemCommand,
+};
+use crate::system::{Failure, System, blocking, write_atomic};
+
+/// Where the host-wide files are. The real places are fixed; only tests
+/// move them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostPaths {
+    /// The saved firewall rules, `/etc/rakitra/firewall.nft`, which the
+    /// unit `rakitra-firewall.service` loads at boot.
+    pub(crate) firewall: PathBuf,
+    /// The kernel settings, `/etc/sysctl.d/90-rakitra.conf`.
+    pub(crate) sysctl: PathBuf,
+    /// The `sshd` settings, `/etc/ssh/sshd_config.d/00-rakitra.conf`: the
+    /// `00` makes them the first, and `sshd` keeps the first value it reads.
+    pub(crate) sshd: PathBuf,
+    /// The settings of automatic updates,
+    /// `/etc/apt/apt.conf.d/52rakitra-auto-upgrades`.
+    pub(crate) apt: PathBuf,
+    /// The swap file, `/var/swap/rakitra.swap`.
+    pub(crate) swap: PathBuf,
+    /// The file systems table, `/etc/fstab`.
+    pub(crate) fstab: PathBuf,
+    /// The program of automatic updates, which must be installed.
+    pub(crate) unattended: PathBuf,
+}
+
+impl HostPaths {
+    /// The real places.
+    pub(crate) fn system() -> Self {
+        Self {
+            firewall: PathBuf::from("/etc/rakitra/firewall.nft"),
+            sysctl: PathBuf::from("/etc/sysctl.d/90-rakitra.conf"),
+            sshd: PathBuf::from("/etc/ssh/sshd_config.d/00-rakitra.conf"),
+            apt: PathBuf::from("/etc/apt/apt.conf.d/52rakitra-auto-upgrades"),
+            swap: PathBuf::from("/var/swap/rakitra.swap"),
+            fstab: PathBuf::from("/etc/fstab"),
+            unattended: PathBuf::from("/usr/bin/unattended-upgrade"),
+        }
+    }
+}
+
+/// The transient timer that puts the old rules back.
+const REVERT_TIMER: &str = "rakitra-firewall-revert.timer";
+
+/// The unit that loads the saved rules at boot.
+const BOOT_UNIT: &str = "rakitra-firewall.service";
+
+/// The size of the swap file: 1 GiB.
+const SWAP_SIZE: &str = "1G";
+
+/// The most of an `authorized_keys` file that is read.
+const MAX_KEYS_LEN: u64 = 64 * 1024;
+
+/// The kernel settings. `sysctl -e` skips a key this kernel does not have.
+const SYSCTL_CONF: &str = "\
+# Written by rakitra-helper (ADR 0024). Changes are overwritten.
+net.ipv4.conf.all.rp_filter = 1
+net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.all.accept_source_route = 0
+net.ipv6.conf.all.accept_source_route = 0
+net.ipv4.tcp_syncookies = 1
+net.ipv4.icmp_echo_ignore_broadcasts = 1
+kernel.kptr_restrict = 2
+kernel.dmesg_restrict = 1
+kernel.unprivileged_bpf_disabled = 1
+fs.protected_hardlinks = 1
+fs.protected_symlinks = 1
+fs.suid_dumpable = 0
+";
+
+/// The `sshd` settings. Sessions that are open keep running when `sshd`
+/// reloads them.
+const SSHD_CONF: &str = "\
+# Written by rakitra-helper (ADR 0024). Changes are overwritten.
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+PermitEmptyPasswords no
+X11Forwarding no
+MaxAuthTries 3
+LoginGraceTime 30
+";
+
+/// Automatic security updates.
+const APT_CONF: &str = "\
+// Written by rakitra-helper (ADR 0024). Changes are overwritten.
+APT::Periodic::Update-Package-Lists \"1\";
+APT::Periodic::Unattended-Upgrade \"1\";
+";
+
+/// The firewall rules: everything is refused unless it is listed. The
+/// ports of the apps are closed to the network; the proxy reaches them over
+/// the loopback. The first two lines make loading the file replace the
+/// table whether or not it exists.
+pub(crate) fn ruleset(ssh_port: SshPort) -> String {
+    let apps = rakitra_ipc::helper::APP_PORT_RANGE;
+    format!(
+        "\
+add table inet rakitra
+delete table inet rakitra
+table inet rakitra {{
+\tchain input {{
+\t\ttype filter hook input priority 0; policy drop;
+\t\tiif \"lo\" accept
+\t\tct state invalid drop
+\t\tct state established,related accept
+\t\ttcp dport {first}-{last} drop
+\t\tmeta l4proto ipv6-icmp accept
+\t\ticmp type echo-request limit rate 10/second accept
+\t\ttcp dport {{ 80, 443, {ssh} }} accept
+\t}}
+}}
+",
+        first = apps.start(),
+        last = apps.end(),
+        ssh = ssh_port.get(),
+    )
+}
+
+fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
+    SystemCommand::new(
+        SYSTEMCTL,
+        ["--no-ask-password", "--quiet"].into_iter().chain(args),
+    )
+}
+
+/// Writes `text` to `path` as one file replace, making its directory.
+async fn write_text(path: &Path, text: String, mode: u32) -> Result<(), Failure> {
+    let path = path.to_owned();
+    blocking(move || {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+        else {
+            return Err(Failure::new(
+                HelperFailure::Io,
+                format!("no directory or name in {}", path.display()),
+            ));
+        };
+        std::fs::create_dir_all(dir).map_err(Failure::io_with("creating", dir))?;
+        write_atomic(dir, name, text.as_bytes(), mode)
+    })
+    .await
+}
+
+async fn write_file(path: &Path, text: &str, mode: u32) -> Result<(), Failure> {
+    write_text(path, text.to_owned(), mode).await
+}
+
+/// The file the rules wait in until they are confirmed.
+fn pending_path(saved: &Path) -> PathBuf {
+    let mut name = saved.as_os_str().to_owned();
+    name.push(".pending");
+    PathBuf::from(name)
+}
+
+/// Whether the way back is still scheduled: `systemctl is-active` succeeds
+/// only for a timer that has not fired.
+async fn revert_scheduled<R: Runner>(system: &System<R>) -> bool {
+    system
+        .runner
+        .run(&systemctl(["is-active", REVERT_TIMER]))
+        .await
+        .is_ok()
+}
+
+async fn exists(path: PathBuf) -> Result<bool, Failure> {
+    blocking(move || match std::fs::symlink_metadata(&path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(Failure::io("looking at", &path, &error)),
+    })
+    .await
+}
+
+/// Loads the rules for [`FIREWALL_CONFIRM_WINDOW`], with the way back
+/// scheduled before they are loaded.
+pub(crate) async fn apply_firewall<R: Runner>(
+    system: &System<R>,
+    ssh_port: SshPort,
+) -> Result<(), Failure> {
+    let saved = &system.paths.host.firewall;
+    let pending = pending_path(saved);
+    if revert_scheduled(system).await {
+        return Err(Failure::new(
+            HelperFailure::FirewallPending,
+            "the last firewall change is not confirmed yet",
+        ));
+    }
+    write_text(&pending, ruleset(ssh_port), 0o600).await?;
+    let loaded = load(system, saved, &pending).await;
+    if loaded.is_err() {
+        // The rules were never loaded, or loading them failed: nothing to
+        // keep.
+        let _ = std::fs::remove_file(&pending);
+    }
+    loaded
+}
+
+async fn load<R: Runner>(system: &System<R>, saved: &Path, pending: &Path) -> Result<(), Failure> {
+    system
+        .runner
+        .run(&SystemCommand::new(
+            NFT,
+            [Path::new("-c"), Path::new("-f"), pending],
+        ))
+        .await
+        .map_err(|error| Failure::run("nft -c", &error))?;
+    // The way back first: if the helper dies after the rules are in, the
+    // timer still fires.
+    let back: Vec<std::ffi::OsString> = if exists(saved.to_owned()).await? {
+        vec!["-f".into(), saved.as_os_str().to_owned()]
+    } else {
+        ["delete", "table", "inet", "rakitra"]
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    };
+    let mut schedule: Vec<std::ffi::OsString> = vec![
+        "--quiet".into(),
+        "--unit=rakitra-firewall-revert".into(),
+        format!("--on-active={}s", FIREWALL_CONFIRM_WINDOW.as_secs()).into(),
+        "--timer-property=AccuracySec=1s".into(),
+        NFT.into(),
+    ];
+    schedule.extend(back);
+    system
+        .runner
+        .run(&SystemCommand::new(SYSTEMD_RUN, schedule))
+        .await
+        .map_err(|error| Failure::run("systemd-run (the way back)", &error))?;
+    let loaded = system
+        .runner
+        .run(&SystemCommand::new(NFT, [Path::new("-f"), pending]))
+        .await;
+    if let Err(error) = loaded {
+        if let Err(stop) = system.runner.run(&systemctl(["stop", REVERT_TIMER])).await {
+            info!(%stop, "stopping the way back after a failed load did nothing");
+        }
+        return Err(Failure::run("nft -f", &error));
+    }
+    Ok(())
+}
+
+/// Saves the rules that are on probation and cancels the way back.
+pub(crate) async fn confirm_firewall<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+    let saved = system.paths.host.firewall.clone();
+    let pending = pending_path(&saved);
+    if !revert_scheduled(system).await || !exists(pending.clone()).await? {
+        return Err(Failure::new(
+            HelperFailure::NothingPending,
+            "no firewall change is waiting to be confirmed",
+        ));
+    }
+    {
+        let (saved, pending) = (saved.clone(), pending.clone());
+        blocking(move || {
+            std::fs::rename(&pending, &saved).map_err(Failure::io_with("renaming over", &saved))?;
+            match saved.parent().map(std::fs::File::open) {
+                Some(Ok(dir)) => dir.sync_all().map_err(Failure::io_with("flushing", &saved)),
+                _ => Ok(()),
+            }
+        })
+        .await?;
+    }
+    system
+        .runner
+        .run(&systemctl(["enable", BOOT_UNIT]))
+        .await
+        .map_err(|error| Failure::run("systemctl enable", &error))?;
+    system
+        .runner
+        .run(&systemctl(["stop", REVERT_TIMER]))
+        .await
+        .map_err(|error| Failure::run("systemctl stop", &error))
+}
+
+/// Carries out one hardening step.
+pub(crate) async fn harden<R: Runner>(system: &System<R>, step: HardenStep) -> Result<(), Failure> {
+    match step {
+        HardenStep::Sysctl => sysctl(system).await,
+        HardenStep::Swap => swap(system).await,
+        HardenStep::AutoUpdates => auto_updates(system).await,
+        HardenStep::Ssh => ssh(system).await,
+    }
+}
+
+async fn sysctl<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+    let path = &system.paths.host.sysctl;
+    write_file(path, SYSCTL_CONF, 0o644).await?;
+    system
+        .runner
+        .run(&SystemCommand::new(
+            SYSCTL,
+            [Path::new("-e"), Path::new("-q"), Path::new("-p"), path],
+        ))
+        .await
+        .map_err(|error| Failure::run("sysctl -p", &error))
+}
+
+async fn auto_updates<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+    if !exists(system.paths.host.unattended.clone()).await? {
+        return Err(Failure::new(
+            HelperFailure::NotInstalled,
+            "unattended-upgrades is not installed",
+        ));
+    }
+    write_file(&system.paths.host.apt, APT_CONF, 0o644).await?;
+    system
+        .runner
+        .run(&systemctl([
+            "enable",
+            "--now",
+            "apt-daily.timer",
+            "apt-daily-upgrade.timer",
+        ]))
+        .await
+        .map_err(|error| Failure::run("systemctl enable --now", &error))
+}
+
+/// Makes the swap file once: a file that is there already counts as done.
+async fn swap<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+    let path = system.paths.host.swap.clone();
+    if exists(path.clone()).await? {
+        return Ok(());
+    }
+    {
+        let path = path.clone();
+        blocking(move || {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(Failure::io_with("creating", dir))?;
+            }
+            // Root's alone from the first byte: swap holds memory.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .map(drop)
+                .map_err(Failure::io_with("creating", &path))
+        })
+        .await?;
+    }
+    let made = make_swap(system, &path).await;
+    if made.is_err() {
+        // A half-made file would count as done next time.
+        let _ = std::fs::remove_file(&path);
+        return made;
+    }
+    add_to_fstab(system, path).await
+}
+
+async fn make_swap<R: Runner>(system: &System<R>, path: &Path) -> Result<(), Failure> {
+    system
+        .runner
+        .run(&SystemCommand::new(
+            FALLOCATE,
+            [Path::new("-l"), Path::new(SWAP_SIZE), path],
+        ))
+        .await
+        .map_err(|error| Failure::run("fallocate", &error))?;
+    system
+        .runner
+        .run(&SystemCommand::new(MKSWAP, [path]))
+        .await
+        .map_err(|error| Failure::run("mkswap", &error))?;
+    system
+        .runner
+        .run(&SystemCommand::new(SWAPON, [path]))
+        .await
+        .map_err(|error| Failure::run("swapon", &error))
+}
+
+/// Adds the swap file to `/etc/fstab` unless it is there.
+async fn add_to_fstab<R: Runner>(system: &System<R>, swap: PathBuf) -> Result<(), Failure> {
+    let fstab = system.paths.host.fstab.clone();
+    blocking(move || {
+        let mut text = match std::fs::read_to_string(&fstab) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(Failure::io("reading", &fstab, &error)),
+        };
+        let name = swap.to_string_lossy();
+        if text
+            .lines()
+            .any(|line| line.split_whitespace().next() == Some(name.as_ref()))
+        {
+            return Ok(());
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&name);
+        text.push_str(" none swap sw 0 0\n");
+        let (Some(dir), Some(file)) = (fstab.parent(), fstab.file_name().and_then(|n| n.to_str()))
+        else {
+            return Err(Failure::new(
+                HelperFailure::Io,
+                "no directory in fstab path",
+            ));
+        };
+        write_atomic(dir, file, text.as_bytes(), 0o644)
+    })
+    .await
+}
+
+/// Whether some login has an authorized key. A login is root or a user
+/// from uid 1000 with a shell; a key is a line in a regular
+/// `authorized_keys` file that starts with a key type.
+fn has_login_key(passwd: &Path) -> Result<bool, Failure> {
+    let text = std::fs::read_to_string(passwd).map_err(Failure::io_with("reading", passwd))?;
+    for line in text.lines() {
+        let fields: Vec<&str> = line.split(':').collect();
+        let [_, _, uid, _, _, home, shell] = fields.as_slice() else {
+            continue;
+        };
+        let login = uid.parse::<u32>().is_ok_and(|uid| uid == 0 || uid >= 1000)
+            && !shell.ends_with("nologin")
+            && !shell.ends_with("/false");
+        if !login || !Path::new(home).is_absolute() {
+            continue;
+        }
+        let keys = Path::new(home).join(".ssh/authorized_keys");
+        let is_file = std::fs::symlink_metadata(&keys).is_ok_and(|m| m.file_type().is_file());
+        if !is_file {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if std::fs::File::open(&keys)
+            .and_then(|file| file.take(MAX_KEYS_LEN).read_to_end(&mut bytes))
+            .is_err()
+        {
+            continue;
+        }
+        let found = String::from_utf8_lossy(&bytes).lines().any(|line| {
+            let line = line.trim_start();
+            ["ssh-", "ecdsa-", "sk-"]
+                .iter()
+                .any(|kind| line.starts_with(kind))
+        });
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Turns passwords off in `sshd`, after checking that a key can still get
+/// in and that `sshd` accepts the new file.
+async fn ssh<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+    let passwd = system.paths.passwd.clone();
+    if !blocking(move || has_login_key(&passwd)).await? {
+        return Err(Failure::new(
+            HelperFailure::NoSshKey,
+            "no login has an authorized key; turning passwords off would lock everyone out",
+        ));
+    }
+    let path = system.paths.host.sshd.clone();
+    let old = {
+        let path = path.clone();
+        blocking(move || match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Failure::io("reading", &path, &error)),
+        })
+        .await?
+    };
+    write_file(&path, SSHD_CONF, 0o644).await?;
+    let checked = system.runner.run(&SystemCommand::new(SSHD, ["-t"])).await;
+    if let Err(error) = checked {
+        restore(&path, old).await?;
+        return Err(Failure::run("sshd -t", &error));
+    }
+    system
+        .runner
+        .run(&systemctl(["reload", "ssh.service"]))
+        .await
+        .map_err(|error: RunError| Failure::run("systemctl reload", &error))
+}
+
+/// Puts `old` back where `path` was, or removes the file that was not there.
+async fn restore(path: &Path, old: Option<Vec<u8>>) -> Result<(), Failure> {
+    let path = path.to_owned();
+    blocking(move || match old {
+        None => std::fs::remove_file(&path).map_err(Failure::io_with("removing", &path)),
+        Some(bytes) => {
+            let (Some(dir), Some(name)) =
+                (path.parent(), path.file_name().and_then(|n| n.to_str()))
+            else {
+                return Ok(());
+            };
+            write_atomic(dir, name, &bytes, 0o644)
+        }
+    })
+    .await
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use rakitra_ipc::helper::{HelperRequest, HelperResponse};
+
+    use super::*;
+    use crate::system::tests::Fixture;
+
+    const TIMER: &str =
+        "/usr/bin/systemctl --no-ask-password --quiet is-active rakitra-firewall-revert.timer";
+    const STOP: &str =
+        "/usr/bin/systemctl --no-ask-password --quiet stop rakitra-firewall-revert.timer";
+
+    fn ssh_port(port: u16) -> SshPort {
+        SshPort::try_from(port).unwrap()
+    }
+
+    fn failed(reason: HelperFailure) -> HelperResponse {
+        HelperResponse::Failed { reason }
+    }
+
+    fn apply(port: u16) -> HelperRequest {
+        HelperRequest::ApplyFirewall {
+            ssh_port: ssh_port(port),
+        }
+    }
+
+    fn harden_request(step: HardenStep) -> HelperRequest {
+        HelperRequest::Harden { step }
+    }
+
+    #[test]
+    fn the_ruleset_denies_by_default_and_opens_three_ports() {
+        let rules = ruleset(ssh_port(2222));
+
+        assert!(rules.contains("policy drop;"));
+        assert!(rules.contains("tcp dport { 80, 443, 2222 } accept"));
+        // The apps' ports are dropped before any accept can reach them, and
+        // the loopback is accepted before that.
+        let lo = rules.find("iif \"lo\" accept").unwrap();
+        let apps = rules.find("tcp dport 20000-29999 drop").unwrap();
+        let open = rules.find("tcp dport { 80").unwrap();
+        assert!(lo < apps && apps < open);
+        // Loading it replaces the table, whether or not it exists.
+        assert!(rules.starts_with("add table inet rakitra\ndelete table inet rakitra\n"));
+    }
+
+    #[test]
+    fn the_ssh_port_is_checked() {
+        for port in [0, 80, 443, 20_000, 25_000, 29_999] {
+            assert!(SshPort::try_from(port).is_err(), "{port}");
+        }
+        for port in [1, 22, 2222, 19_999, 30_000, 65_535] {
+            assert_eq!(SshPort::try_from(port).unwrap().get(), port);
+        }
+        assert!("22".parse::<SshPort>().is_ok());
+        assert!("x".parse::<SshPort>().is_err());
+        assert!("65536".parse::<SshPort>().is_err());
+        assert!(serde_json::from_str::<SshPort>("20001").is_err());
+        assert!(serde_json::from_str::<SshPort>("-1").is_err());
+        assert!(serde_json::from_str::<SshPort>("\"22\"").is_err());
+        assert_eq!(serde_json::from_str::<SshPort>("22").unwrap().get(), 22);
+    }
+
+    #[tokio::test]
+    async fn a_firewall_change_schedules_its_way_back_before_loading() {
+        let fixture = Fixture::new();
+        fixture.runner().fail_next(TIMER, Some(3));
+
+        let response = fixture.ask(apply(22)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        let pending = pending_path(&fixture.system.paths.host.firewall);
+        assert_eq!(
+            std::fs::read_to_string(&pending).unwrap(),
+            ruleset(ssh_port(22))
+        );
+        assert_eq!(
+            std::fs::metadata(&pending).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let ran = fixture.ran();
+        assert!(ran[0].ends_with("is-active rakitra-firewall-revert.timer"));
+        assert!(ran[1].starts_with("/usr/sbin/nft -c -f "));
+        // Nothing saved yet: the way back deletes the table.
+        assert!(ran[2].starts_with(
+            "/usr/bin/systemd-run --quiet --unit=rakitra-firewall-revert --on-active=60s"
+        ));
+        assert!(ran[2].ends_with("/usr/sbin/nft delete table inet rakitra"));
+        assert!(ran[3].starts_with("/usr/sbin/nft -f "));
+        assert_eq!(ran.len(), 4);
+        // Not saved until it is confirmed.
+        assert!(!fixture.system.paths.host.firewall.exists());
+    }
+
+    #[tokio::test]
+    async fn the_way_back_loads_the_saved_rules_when_there_are_some() {
+        let fixture = Fixture::new();
+        let saved = fixture.system.paths.host.firewall.clone();
+        std::fs::write(&saved, "old").unwrap();
+        fixture.runner().fail_next(TIMER, Some(3));
+
+        assert_eq!(fixture.ask(apply(22)).await, HelperResponse::Done);
+
+        let schedule = &fixture.ran()[2];
+        assert!(schedule.ends_with(&format!("/usr/sbin/nft -f {}", saved.display())));
+    }
+
+    #[tokio::test]
+    async fn a_second_change_waits_for_the_first_to_be_confirmed() {
+        let fixture = Fixture::new();
+
+        let response = fixture.ask(apply(22)).await;
+
+        // is-active succeeded: the timer is still running.
+        assert_eq!(response, failed(HelperFailure::FirewallPending));
+        assert_eq!(fixture.ran(), [TIMER]);
+        assert!(!pending_path(&fixture.system.paths.host.firewall).exists());
+    }
+
+    #[tokio::test]
+    async fn rules_that_nft_refuses_are_neither_scheduled_nor_kept() {
+        let fixture = Fixture::new();
+        fixture.runner().fail_next(TIMER, Some(3));
+        fixture.runner().fail_next("nft -c", Some(1));
+
+        let response = fixture.ask(apply(22)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        assert_eq!(fixture.ran().len(), 2);
+        assert!(!pending_path(&fixture.system.paths.host.firewall).exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_load_cancels_its_way_back() {
+        let fixture = Fixture::new();
+        fixture.runner().fail_next(TIMER, Some(3));
+        fixture.runner().fail_next("nft -f", Some(1));
+
+        let response = fixture.ask(apply(22)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        assert_eq!(fixture.ran().last().unwrap(), STOP);
+        assert!(!pending_path(&fixture.system.paths.host.firewall).exists());
+    }
+
+    #[tokio::test]
+    async fn a_way_back_that_cannot_be_scheduled_stops_the_change() {
+        let fixture = Fixture::new();
+        fixture.runner().fail_next(TIMER, Some(3));
+        fixture.runner().fail_next("systemd-run", Some(1));
+
+        let response = fixture.ask(apply(22)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        // The rules were never loaded.
+        assert!(fixture.ran().iter().all(|line| !line.contains("nft -f")));
+    }
+
+    #[tokio::test]
+    async fn confirming_saves_the_rules_and_cancels_the_way_back() {
+        let fixture = Fixture::new();
+        let saved = fixture.system.paths.host.firewall.clone();
+        std::fs::write(pending_path(&saved), "rules").unwrap();
+
+        let response = fixture.ask(HelperRequest::ConfirmFirewall).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "rules");
+        assert!(!pending_path(&saved).exists());
+        assert_eq!(
+            fixture.ran(),
+            [
+                TIMER,
+                "/usr/bin/systemctl --no-ask-password --quiet enable rakitra-firewall.service",
+                STOP
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn confirming_after_the_window_ran_out_is_refused() {
+        let fixture = Fixture::new();
+        let saved = fixture.system.paths.host.firewall.clone();
+        std::fs::write(pending_path(&saved), "rules").unwrap();
+        fixture.runner().fail_next(TIMER, Some(3));
+
+        let response = fixture.ask(HelperRequest::ConfirmFirewall).await;
+
+        assert_eq!(response, failed(HelperFailure::NothingPending));
+        // The old rules are back, so these must not be saved.
+        assert!(!saved.exists());
+    }
+
+    #[tokio::test]
+    async fn confirming_with_nothing_loaded_is_refused() {
+        let fixture = Fixture::new();
+
+        let response = fixture.ask(HelperRequest::ConfirmFirewall).await;
+
+        assert_eq!(response, failed(HelperFailure::NothingPending));
+        assert_eq!(fixture.ran(), [TIMER]);
+    }
+
+    #[tokio::test]
+    async fn sysctl_writes_fixed_settings_and_loads_them() {
+        let fixture = Fixture::new();
+
+        let response = fixture.ask(harden_request(HardenStep::Sysctl)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        let path = &fixture.system.paths.host.sysctl;
+        assert_eq!(std::fs::read_to_string(path).unwrap(), SYSCTL_CONF);
+        assert_eq!(
+            fixture.ran(),
+            [format!("/usr/sbin/sysctl -e -q -p {}", path.display())]
+        );
+        assert!(!SYSCTL_CONF.contains("ip_forward"));
+    }
+
+    #[tokio::test]
+    async fn auto_updates_need_the_package() {
+        let fixture = Fixture::new();
+
+        let response = fixture.ask(harden_request(HardenStep::AutoUpdates)).await;
+
+        assert_eq!(response, failed(HelperFailure::NotInstalled));
+        assert!(!fixture.system.paths.host.apt.exists());
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn auto_updates_are_written_and_the_timers_started() {
+        let fixture = Fixture::new();
+        std::fs::write(&fixture.system.paths.host.unattended, "").unwrap();
+
+        let response = fixture.ask(harden_request(HardenStep::AutoUpdates)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.system.paths.host.apt).unwrap(),
+            APT_CONF
+        );
+        assert_eq!(
+            fixture.ran(),
+            [
+                "/usr/bin/systemctl --no-ask-password --quiet enable --now apt-daily.timer apt-daily-upgrade.timer"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn swap_is_made_once_and_put_in_fstab() {
+        let fixture = Fixture::new();
+        let host = fixture.system.paths.host.clone();
+        std::fs::write(&host.fstab, "UUID=x / ext4 defaults 0 1").unwrap();
+
+        assert_eq!(
+            fixture.ask(harden_request(HardenStep::Swap)).await,
+            HelperResponse::Done
+        );
+
+        let swap = host.swap.display().to_string();
+        assert_eq!(
+            std::fs::metadata(&host.swap).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fixture.ran(),
+            [
+                format!("/usr/bin/fallocate -l 1G {swap}"),
+                format!("/usr/sbin/mkswap {swap}"),
+                format!("/usr/sbin/swapon {swap}"),
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&host.fstab).unwrap(),
+            format!("UUID=x / ext4 defaults 0 1\n{swap} none swap sw 0 0\n")
+        );
+        // Asking again changes nothing.
+        assert_eq!(
+            fixture.ask(harden_request(HardenStep::Swap)).await,
+            HelperResponse::Done
+        );
+        assert_eq!(fixture.ran().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn swap_that_cannot_be_made_leaves_no_file_to_count_as_done() {
+        let fixture = Fixture::new();
+        fixture.runner().fail_next("mkswap", Some(1));
+
+        let response = fixture.ask(harden_request(HardenStep::Swap)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        assert!(!fixture.system.paths.host.swap.exists());
+        assert!(!fixture.system.paths.host.fstab.exists());
+    }
+
+    #[tokio::test]
+    async fn swap_already_in_fstab_is_not_added_twice() {
+        let fixture = Fixture::new();
+        let host = fixture.system.paths.host.clone();
+        let line = format!("{} none swap sw 0 0\n", host.swap.display());
+        std::fs::write(&host.fstab, &line).unwrap();
+
+        assert_eq!(
+            fixture.ask(harden_request(HardenStep::Swap)).await,
+            HelperResponse::Done
+        );
+
+        assert_eq!(std::fs::read_to_string(&host.fstab).unwrap(), line);
+    }
+
+    /// A passwd with a login whose home is `home`.
+    fn login(fixture: &Fixture, uid: u32, shell: &str, keys: Option<&str>) {
+        let home = fixture.dir.path().join(format!("home-{uid}"));
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        if let Some(keys) = keys {
+            std::fs::write(home.join(".ssh/authorized_keys"), keys).unwrap();
+        }
+        fixture.passwd(&format!(
+            "u{uid}:x:{uid}:{uid}::{}:{shell}\n",
+            home.display()
+        ));
+    }
+
+    #[tokio::test]
+    async fn ssh_is_hardened_when_a_login_has_a_key() {
+        let fixture = Fixture::new();
+        login(
+            &fixture,
+            1000,
+            "/bin/bash",
+            Some("# note\nssh-ed25519 AAAA me\n"),
+        );
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.system.paths.host.sshd).unwrap(),
+            SSHD_CONF
+        );
+        assert_eq!(
+            fixture.ran(),
+            [
+                "/usr/sbin/sshd -t",
+                "/usr/bin/systemctl --no-ask-password --quiet reload ssh.service"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ssh_is_refused_without_a_key() {
+        for keys in [
+            None,
+            Some(""),
+            Some("# only a comment\n"),
+            Some("password-looking line\n"),
+        ] {
+            let fixture = Fixture::new();
+            login(&fixture, 1000, "/bin/bash", keys);
+
+            let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+            assert_eq!(response, failed(HelperFailure::NoSshKey), "{keys:?}");
+            assert!(!fixture.system.paths.host.sshd.exists());
+            assert_eq!(fixture.ran(), Vec::<String>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn keys_of_accounts_that_cannot_log_in_do_not_count() {
+        for (uid, shell) in [
+            (1000, "/usr/sbin/nologin"),
+            (1000, "/bin/false"),
+            (999, "/bin/bash"),
+        ] {
+            let fixture = Fixture::new();
+            login(&fixture, uid, shell, Some("ssh-ed25519 AAAA me\n"));
+
+            let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+            assert_eq!(response, failed(HelperFailure::NoSshKey), "{uid} {shell}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_key_file_that_is_a_symlink_does_not_count() {
+        let fixture = Fixture::new();
+        login(&fixture, 1000, "/bin/bash", None);
+        let home = fixture.dir.path().join("home-1000/.ssh");
+        let target = fixture.dir.path().join("elsewhere");
+        std::fs::write(&target, "ssh-ed25519 AAAA me\n").unwrap();
+        std::os::unix::fs::symlink(&target, home.join("authorized_keys")).unwrap();
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, failed(HelperFailure::NoSshKey));
+    }
+
+    #[tokio::test]
+    async fn a_config_that_sshd_refuses_is_taken_back() {
+        let fixture = Fixture::new();
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        let path = fixture.system.paths.host.sshd.clone();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "old\n").unwrap();
+        fixture.runner().fail_next("sshd -t", Some(255));
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+        assert_eq!(fixture.ran(), ["/usr/sbin/sshd -t"]);
+    }
+
+    #[tokio::test]
+    async fn a_new_config_that_sshd_refuses_is_removed() {
+        let fixture = Fixture::new();
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        fixture.runner().fail_next("sshd -t", Some(255));
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+        assert!(!fixture.system.paths.host.sshd.exists());
+    }
+
+    #[test]
+    fn the_real_places_are_fixed() {
+        let host = HostPaths::system();
+
+        assert_eq!(host.firewall, Path::new("/etc/rakitra/firewall.nft"));
+        assert_eq!(
+            host.sshd,
+            Path::new("/etc/ssh/sshd_config.d/00-rakitra.conf")
+        );
+        assert_eq!(host.swap, Path::new("/var/swap/rakitra.swap"));
+        assert_eq!(
+            pending_path(&host.firewall),
+            Path::new("/etc/rakitra/firewall.nft.pending")
+        );
+    }
+}

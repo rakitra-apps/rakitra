@@ -262,6 +262,22 @@ pub enum HelperRequest {
         /// The static releases the database keeps.
         keep: SiteKeep,
     },
+    /// Loads the host firewall (ADR 0024): default deny, ports 80 and 443,
+    /// and the SSH port. The old rules come back by themselves after
+    /// [`FIREWALL_CONFIRM_WINDOW`] unless [`Self::ConfirmFirewall`] comes
+    /// first, so a mistake never cuts the administrator off.
+    ApplyFirewall {
+        /// The port `sshd` listens on, which stays open.
+        ssh_port: SshPort,
+    },
+    /// Keeps the rules [`Self::ApplyFirewall`] loaded: they are saved and
+    /// loaded again at boot.
+    ConfirmFirewall,
+    /// Applies one step of the host hardening (ADR 0024).
+    Harden {
+        /// Which step.
+        step: HardenStep,
+    },
 }
 
 impl HelperRequest {
@@ -274,6 +290,9 @@ impl HelperRequest {
             Self::PublishSite { .. } => site_answer_limits(),
             Self::Ping
             | Self::Version
+            | Self::ApplyFirewall { .. }
+            | Self::ConfirmFirewall
+            | Self::Harden { .. }
             | Self::CreateAppUser { .. }
             | Self::DeleteAppUser { .. }
             | Self::WriteUnit { .. }
@@ -286,6 +305,79 @@ impl HelperRequest {
             | Self::PruneSites { .. } => helper_answer_limits(),
         }
     }
+}
+
+/// How long the rules of [`HelperRequest::ApplyFirewall`] wait to be
+/// confirmed before the old ones come back.
+pub const FIREWALL_CONFIRM_WINDOW: Duration = Duration::from_secs(60);
+
+/// The ports of an app's instances: the firewall never opens them, and the
+/// SSH port may not be one of them.
+pub const APP_PORT_RANGE: std::ops::RangeInclusive<u16> = 20_000..=29_999;
+
+/// The port `sshd` listens on: 1 to 65535, outside the apps' ports and not
+/// 80 or 443, which belong to the proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct SshPort(u16);
+
+impl SshPort {
+    /// The port number.
+    #[must_use]
+    pub fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// A port that cannot be the SSH port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the SSH port is 1 to 65535, not 80, not 443, and not one of the apps' ports (20000-29999)"
+)]
+pub struct BadSshPort;
+
+impl TryFrom<u16> for SshPort {
+    type Error = BadSshPort;
+
+    fn try_from(port: u16) -> Result<Self, Self::Error> {
+        if port == 0 || port == 80 || port == 443 || APP_PORT_RANGE.contains(&port) {
+            return Err(BadSshPort);
+        }
+        Ok(Self(port))
+    }
+}
+
+impl std::str::FromStr for SshPort {
+    type Err = BadSshPort;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        text.parse::<u16>()
+            .map_err(|_| BadSshPort)
+            .and_then(Self::try_from)
+    }
+}
+
+impl<'de> Deserialize<'de> for SshPort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::try_from(u16::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+/// One step of the host hardening. Each writes fixed content: nothing in
+/// the request reaches a file or a command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HardenStep {
+    /// Kernel settings for a server: no redirects, SYN cookies, hidden
+    /// kernel pointers and logs, protected links.
+    Sysctl,
+    /// A 1 GiB swap file, once.
+    Swap,
+    /// Automatic security updates.
+    AutoUpdates,
+    /// `sshd` without passwords and without root passwords. Refused when
+    /// no login has an authorized key, so it cannot lock everyone out.
+    Ssh,
 }
 
 /// What one instance of an app runs, as the helper writes it into a unit.
@@ -527,6 +619,16 @@ pub enum HelperFailure {
     SiteInvalid,
     /// The folder to publish has more entries or bytes than a site may.
     SiteTooLarge,
+    /// A firewall change is already waiting to be confirmed.
+    FirewallPending,
+    /// There is no firewall change to confirm: none was made, or its
+    /// window ran out and the old rules are back.
+    NothingPending,
+    /// Hardening `sshd` was refused: no login has an authorized key, so
+    /// turning passwords off would lock everyone out.
+    NoSshKey,
+    /// A program the step needs is not installed.
+    NotInstalled,
 }
 
 #[cfg(test)]
@@ -675,6 +777,22 @@ mod tests {
         let cases = [
             (HelperRequest::Ping, r#""ping""#.to_owned()),
             (HelperRequest::Version, r#""version""#.to_owned()),
+            (
+                HelperRequest::ApplyFirewall {
+                    ssh_port: SshPort::try_from(2222).unwrap(),
+                },
+                r#"{"apply_firewall":{"ssh_port":2222}}"#.to_owned(),
+            ),
+            (
+                HelperRequest::ConfirmFirewall,
+                r#""confirm_firewall""#.to_owned(),
+            ),
+            (
+                HelperRequest::Harden {
+                    step: HardenStep::AutoUpdates,
+                },
+                r#"{"harden":{"step":"auto_updates"}}"#.to_owned(),
+            ),
             (
                 HelperRequest::CreateAppUser { app: app() },
                 r#"{"create_app_user":{"app":"web"}}"#.to_owned(),
@@ -1108,5 +1226,30 @@ b""#,
                 "{json}"
             );
         }
+    }
+
+    #[test]
+    fn host_requests_refuse_what_they_do_not_name() {
+        for json in [
+            r#"{"apply_firewall":{"ssh_port":80}}"#,
+            r#"{"apply_firewall":{"ssh_port":22000}}"#,
+            r#"{"apply_firewall":{"ssh_port":0}}"#,
+            r#"{"apply_firewall":{"ssh_port":22,"extra":1}}"#,
+            r#"{"apply_firewall":{}}"#,
+            r#"{"harden":{"step":"reboot"}}"#,
+            r#"{"harden":{"step":"ssh","path":"/etc/passwd"}}"#,
+            r#"{"confirm_firewall":{}}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<HelperRequest>(json).is_err(),
+                "{json}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_firewall_window_is_a_minute() {
+        assert_eq!(FIREWALL_CONFIRM_WINDOW, Duration::from_secs(60));
+        assert!(APP_PORT_RANGE.contains(&20_000) && APP_PORT_RANGE.contains(&29_999));
     }
 }

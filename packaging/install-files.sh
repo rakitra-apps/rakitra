@@ -61,7 +61,7 @@ done
 for file in \
     packaging/sysusers.d/rakitra.conf packaging/tmpfiles.d/rakitra.conf \
     packaging/systemd/rakitra-helper.service packaging/systemd/rakitra-proxy.service \
-    packaging/systemd/rakitrad.service; do
+    packaging/systemd/rakitrad.service packaging/systemd/rakitra-firewall.service; do
     [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
 done
 
@@ -146,7 +146,7 @@ else
     rakitrad_gid=990
     proxy_uid=991
 fi
-for name in rakitra-helper rakitra-proxy rakitrad; do
+for name in rakitra-helper rakitra-proxy rakitrad rakitra-firewall; do
     mkdir -p -- "$units"
     sed \
         -e "s|@RAKITRAD_UID@|$rakitrad_uid|g" \

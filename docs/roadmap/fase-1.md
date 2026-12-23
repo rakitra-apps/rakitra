@@ -26,7 +26,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M3 | Runtime native systemd (single-server) | 7 | ✅ 7/7 |
 | M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
-| M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | 🔄 2/4 |
+| M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | 🔄 3/4 |
 | M7 | Multi-server | 5 | ⬜ |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ⬜ |
 | M9 | DNS-01 | 4 | ⬜ |
@@ -206,7 +206,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **6.2** ✅ 🔒 `install.sh` (POSIX sh, lolos shellcheck): deteksi distro & arsitektur, unduh rilis, verifikasi cosign + SHA-256 sebelum memasang, gagal tertutup bila verifikasi tidak bisa dilakukan.
   - [`installer/install.sh`](../../installer/install.sh): `--version`, `--no-start`; hanya Debian 12/13 dan Ubuntu 22.04/24.04 di x86_64 dan aarch64 (distro lain ditolak dengan pesan). Urutannya: cek host, unduh arsip + `SHA256SUMS` + bundle, verifikasi tanda tangan (cosign v3.1.6 diunduh dengan SHA-256 terpaku), cocokkan hash arsip, periksa path di dalam arsip, baru jalankan `packaging/install-files.sh`. Penyajian lewat `get.rakitra.app` menyusul di Fase 5; sampai itu skrip diambil dari repo.
   - Pemeriksaan tanpa jaringan di [`installer/check.sh`](../../installer/check.sh) (`just packaging`): rilis baik terpasang; tanda tangan salah, hash tidak cocok, arsip dengan path keluar, distro atau versi tidak didukung, dan cosign yang tidak ada semuanya ditolak sebelum satu file pun diletakkan. `join` ditolak sampai M7.
-- [ ] **6.3** 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443, dan port app 20000–29999 hanya dari loopback di semua profil, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert).
+- [x] **6.3** ✅ 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443, dan port app 20000–29999 hanya dari loopback di semua profil, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert), [ADR 0024](../adr/0024-host-hardening.md). Request `apply_firewall`, `confirm_firewall`, `harden`; protokol IPC 13; unit `rakitra-firewall.service`.
 - [ ] **6.4** `rakitra setup`: wizard profil strict/standard/custom, admin pertama + TOTP, domain panel, mode panel. Bisa diulang tanpa merusak (idempoten) dan bisa non-interaktif.
 
 ## M7 · Multi-server

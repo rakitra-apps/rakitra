@@ -36,6 +36,23 @@ pub(crate) const CP: &str = "/bin/cp";
 pub(crate) const GIT: &str = "/usr/bin/git";
 
 /// `journalctl`, which reads an app's log from the journal.
+pub(crate) const NFT: &str = "/usr/sbin/nft";
+
+/// Loads kernel settings from a file.
+pub(crate) const SYSCTL: &str = "/usr/sbin/sysctl";
+
+/// Checks the `sshd` configuration.
+pub(crate) const SSHD: &str = "/usr/sbin/sshd";
+
+/// Reserves the blocks of the swap file.
+pub(crate) const FALLOCATE: &str = "/usr/bin/fallocate";
+
+/// Formats the swap file.
+pub(crate) const MKSWAP: &str = "/usr/sbin/mkswap";
+
+/// Turns the swap file on.
+pub(crate) const SWAPON: &str = "/usr/sbin/swapon";
+
 pub(crate) const JOURNALCTL: &str = "/usr/bin/journalctl";
 
 /// How long one program may run. `systemctl stop` waits for the app to stop,
