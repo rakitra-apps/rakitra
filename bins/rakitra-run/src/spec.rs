@@ -69,7 +69,13 @@ pub enum SpecError {
 ///
 /// A [`SpecError`] for each way the file can be refused.
 pub fn load(path: &Path) -> Result<UnitSpec, SpecError> {
-    let (shown, text) = read_trusted(path)?;
+    load_owned_by(path, 0)
+}
+
+/// [`load`] for a file owned by `owner`: root in production, the test's own
+/// user in the tests, which cannot make a file owned by root.
+fn load_owned_by(path: &Path, owner: u32) -> Result<UnitSpec, SpecError> {
+    let (shown, text) = read_trusted(path, owner)?;
     let spec: UnitSpec = serde_json::from_slice(&text).map_err(|source| SpecError::Invalid {
         path: shown.clone(),
         source,
@@ -85,7 +91,12 @@ pub fn load(path: &Path) -> Result<UnitSpec, SpecError> {
 ///
 /// A [`SpecError`] for each way the file can be refused.
 pub fn load_job(path: &Path) -> Result<JobSpec, SpecError> {
-    let (shown, text) = read_trusted(path)?;
+    load_job_owned_by(path, 0)
+}
+
+/// [`load_job`] for a file owned by `owner`, as [`load_owned_by`].
+fn load_job_owned_by(path: &Path, owner: u32) -> Result<JobSpec, SpecError> {
+    let (shown, text) = read_trusted(path, owner)?;
     let spec: JobSpec = serde_json::from_slice(&text).map_err(|source| SpecError::Invalid {
         path: shown.clone(),
         source,
@@ -129,8 +140,8 @@ fn check_name(path: &Path, shown: String, expected: String) -> Result<(), SpecEr
 }
 
 /// The text of the file at `path` and its name for messages, once it is
-/// known to be what only root writes.
-fn read_trusted(path: &Path) -> Result<(String, Vec<u8>), SpecError> {
+/// known to be what only `owner` writes.
+fn read_trusted(path: &Path, owner: u32) -> Result<(String, Vec<u8>), SpecError> {
     let shown = path.display().to_string();
     let io_error = |source| SpecError::Io {
         path: shown.clone(),
@@ -150,7 +161,7 @@ fn read_trusted(path: &Path) -> Result<(String, Vec<u8>), SpecError> {
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
         return Err(untrusted("not a regular file"));
     }
-    if stat.st_uid != 0 {
+    if stat.st_uid != owner {
         return Err(untrusted("not owned by root"));
     }
     if stat.st_mode & 0o022 != 0 {
@@ -287,5 +298,136 @@ mod tests {
             load_job(&dir.path().join("none.json")),
             Err(SpecError::Io { .. })
         ));
+    }
+
+    fn me() -> u32 {
+        rustix::process::getuid().as_raw()
+    }
+
+    #[test]
+    fn a_spec_owned_by_the_trusted_user_and_named_after_itself_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(dir.path(), "web--20001.json", &json(), 0o640);
+
+        let spec = load_owned_by(&path, me()).unwrap();
+
+        assert_eq!(spec.app.as_str(), "web");
+        assert_eq!(spec.port.get(), 20001);
+    }
+
+    #[test]
+    fn a_spec_of_another_owner_is_refused_even_when_it_is_well_formed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(dir.path(), "web--20001.json", &json(), 0o600);
+
+        let error = load_owned_by(&path, me().wrapping_add(1)).unwrap_err();
+
+        assert!(
+            matches!(
+                error,
+                SpecError::Untrusted {
+                    what: "not owned by root",
+                    ..
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_spec_under_another_name_or_with_bad_json_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let renamed = write(dir.path(), "web--20002.json", &json(), 0o600);
+        let broken = write(dir.path(), "web--20001.json", "{", 0o600);
+
+        assert!(matches!(
+            load_owned_by(&renamed, me()),
+            Err(SpecError::WrongName { .. })
+        ));
+        assert!(matches!(
+            load_owned_by(&broken, me()),
+            Err(SpecError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn a_spec_longer_than_the_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = " ".repeat(usize::try_from(MAX_SPEC_LEN).unwrap() + 1);
+        let path = write(dir.path(), "web--20001.json", &big, 0o600);
+
+        assert!(matches!(
+            load_owned_by(&path, me()),
+            Err(SpecError::Untrusted {
+                what: "too large",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_job_with_absolute_paths_loads_and_a_relative_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = write(
+            dir.path(),
+            "build-web.json",
+            &job_json("/bin/cp", r#""/usr""#),
+            0o600,
+        );
+        assert_eq!(load_job_owned_by(&ok, me()).unwrap().program, "/bin/cp");
+
+        for (program, readable, what) in [
+            ("npm", "", "the program"),
+            ("/bin/cp", r#""relative""#, "a readable path"),
+        ] {
+            let path = write(
+                dir.path(),
+                "build-web.json",
+                &job_json(program, readable),
+                0o600,
+            );
+            match load_job_owned_by(&path, me()).unwrap_err() {
+                SpecError::Relative { what: got, .. } => assert_eq!(got, what),
+                other => panic!("{other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_under_another_name_or_with_bad_json_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let renamed = write(
+            dir.path(),
+            "build-api.json",
+            &job_json("/bin/cp", ""),
+            0o600,
+        );
+        let broken = write(dir.path(), "build-web.json", "{", 0o600);
+
+        assert!(matches!(
+            load_job_owned_by(&renamed, me()),
+            Err(SpecError::WrongName { .. })
+        ));
+        assert!(matches!(
+            load_job_owned_by(&broken, me()),
+            Err(SpecError::Invalid { .. })
+        ));
+    }
+
+    #[test]
+    fn the_env_file_and_the_working_directory_must_be_absolute_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = job_json("/bin/cp", "").replace(r#""env_file":null"#, r#""env_file":"rel.env""#);
+        let path = write(dir.path(), "build-web.json", &text, 0o600);
+        match load_job_owned_by(&path, me()).unwrap_err() {
+            SpecError::Relative { what, .. } => assert_eq!(what, "the env file"),
+            other => panic!("{other}"),
+        }
+        let text = job_json("/bin/cp", "").replace(r#""workdir":"/tmp""#, r#""workdir":"tmp""#);
+        let path = write(dir.path(), "build-web.json", &text, 0o600);
+        match load_job_owned_by(&path, me()).unwrap_err() {
+            SpecError::Relative { what, .. } => assert_eq!(what, "the working directory"),
+            other => panic!("{other}"),
+        }
     }
 }
