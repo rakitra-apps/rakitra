@@ -12,3 +12,13 @@ reason = "rcgen key, request and signature calls fail only on a broken random so
 file = "crates/rakitra-pki/src/token.rs"
 items = ["random_bytes"]
 reason = "getrandom fails only when the kernel has no entropy source."
+
+[[exclusion]]
+file = "crates/rakitra-link/src/tls.rs"
+items = ["verifier", "server_builder", "client_builder", "server_name"]
+reason = "rustls builders fail only for a provider without the needed protocol versions or a constant that is not a DNS name; both are fixed at build time."
+
+[[exclusion]]
+file = "crates/rakitra-link/src/message.rs"
+items = ["limits", "encode"]
+reason = "the limits are constants the library accepts, and serde_json cannot fail on these plain message types."
