@@ -2438,3 +2438,33 @@ async fn a_switch_is_left_to_the_next_start_without_the_database() {
 
     assert!(!told.has_changed().unwrap());
 }
+
+/// Whichever database call fails while a rollback runs, the deployment is
+/// left queued, live or failed, never half way, and the engine goes on.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_rollback_half_done() {
+    let mut walked = false;
+    for n in 0..200 {
+        let f = fixture().await;
+        let old = f.live_release(f.app.id).await;
+        let _newer = f.live_release(f.app.id).await;
+        let deployment = f.rollback(old.id).await;
+
+        f.db().fail_call(n);
+        f.deployer.drain().await;
+        if f.db().calls_made() <= n {
+            walked = true;
+            break;
+        }
+
+        let state = f.stored(&deployment).await.state;
+        assert!(
+            matches!(
+                state,
+                DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+            ),
+            "call {n} left the deployment {state:?}"
+        );
+    }
+    assert!(walked, "the rollback made more than 200 database calls");
+}
