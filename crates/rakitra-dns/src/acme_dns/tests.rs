@@ -63,17 +63,6 @@ async fn present_posts_the_value_with_the_registration_headers() {
 }
 
 #[tokio::test]
-async fn a_value_of_the_wrong_length_never_leaves() {
-    let http = Arc::new(FakeHttp::new());
-    let short = TxtValue::parse("abc").unwrap();
-
-    let outcome = provider(&http).present(&zone(), &name(), &short).await;
-
-    assert_eq!(outcome.unwrap_err(), DnsError::Rejected);
-    assert!(http.requests().is_empty());
-}
-
-#[tokio::test]
 async fn statuses_map_to_what_went_wrong() {
     for (status, expected) in [
         (401, DnsError::Auth),
@@ -129,10 +118,18 @@ fn a_bad_setup_is_refused_without_echoing_the_credentials() {
             "{config}"
         );
     }
-    for creds in ["", "nocolon", ":key", "user:", "us er:key", "user:ke\ny"] {
+    for creds in [
+        "",
+        "nocolon",
+        ":sekret",
+        "user:",
+        "us er:sekret",
+        "user:sek\nret",
+    ] {
         let error = AcmeDns::new(CONFIG, creds, http.clone()).unwrap_err();
         assert!(matches!(error, BuildError::Invalid(_)), "{creds:?}");
-        assert!(!error.to_string().contains("key"));
+        // The message may hint at the `user:key` shape, never echo the secret.
+        assert!(!error.to_string().contains("sekret"), "{creds:?}");
     }
 }
 

@@ -323,7 +323,7 @@ mod tests {
     const KEY: &[u8] = &[7; 32];
 
     fn message() -> Vec<u8> {
-        let mut out = vec![0x12, 0x34, 0x28, 0, 0, 1, 0, 0, 0, 1, 0, 0];
+        let mut out = vec![0x12, 0x34, 0x28, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         name_wire("example.com", &mut out);
         out.extend_from_slice(&[0, 6, 0, 1]);
         out

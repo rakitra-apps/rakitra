@@ -552,14 +552,14 @@ mod tests {
 
     #[test]
     fn two_pointers_cannot_loop() {
-        // The question is a pointer back to a label that points forward again.
-        let mut m = header(1, QR_AA, [1, 1, 0, 0]);
-        question(&mut m, "a.com", 16);
-        let at = m.len();
-        m.extend_from_slice(&[0xC0, 12]);
-        m.extend_from_slice(&[0, 16, 0, 1, 0, 0, 0, 1, 0, 0]);
-        m.extend_from_slice(&[0xC0, u8::try_from(at).unwrap()]);
-        assert!(decode_response(&m).is_err());
+        // A pointer is only followed backwards, so two pointers can never
+        // lead back to each other: the second one, aimed forward, is refused.
+        let mut m = header(1, QR_AA, [1, 0, 0, 0]);
+        let first = m.len();
+        m.extend_from_slice(&[0xC0, u8::try_from(first + 2).unwrap()]);
+        m.extend_from_slice(&[0xC0, u8::try_from(first).unwrap()]);
+        m.extend_from_slice(&[0, 16, 0, 1]);
+        assert_eq!(decode_response(&m), Err(WireError::Malformed));
     }
 
     #[test]

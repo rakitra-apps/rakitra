@@ -113,6 +113,9 @@ impl DnsProvider for FakeProvider {
             state
                 .records
                 .push((handle.clone(), zone.clone(), name.clone(), value.clone()));
+            if let Some(dns) = &self.dns {
+                dns.publish(name, value);
+            }
             Ok(handle)
         })();
         Box::pin(async move { result })

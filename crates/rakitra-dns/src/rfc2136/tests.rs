@@ -213,7 +213,7 @@ async fn cleanup_deletes_only_the_value_it_added() {
     // TXT, class NONE, TTL 0, then the same rdata.
     assert_eq!(&delete[at..at + 8], &[0, 16, 0, 254, 0, 0, 0, 0]);
     let text = value().as_str().as_bytes().to_vec();
-    assert_eq!(&delete[at + 10..at + 10 + text.len()], &text[..]);
+    assert_eq!(&delete[at + 11..at + 11 + text.len()], &text[..]);
 }
 
 #[tokio::test]

@@ -33,8 +33,9 @@ pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
         }
         let bytes = bits.to_be_bytes();
         out.extend_from_slice(bytes.get(1..4_usize.checked_sub(pad)?)?);
-        // The unused bits of the last symbol must be zero.
-        if pad > 0 && bits & ((1 << (pad * 2)) - 1) != 0 {
+        // The unused bits of the last symbol, just above the padding's own
+        // zero bits, must be zero.
+        if pad > 0 && bits & (((1 << (pad * 2)) - 1) << (pad * 6)) != 0 {
             return None;
         }
     }

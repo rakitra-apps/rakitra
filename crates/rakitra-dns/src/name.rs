@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn a_name_of_253_bytes_fits_and_254_does_not() {
-        let label = "a".repeat(61);
+        let label = "a".repeat(63);
         let name = |len: usize| {
             let mut s = format!("{label}.{label}.{label}.");
             s.push_str(&"b".repeat(len - s.len()));
