@@ -39,6 +39,7 @@ mod challenge_relay;
 mod deploy;
 pub mod deployments;
 mod desired;
+mod dns_providers;
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the deploy engine asks workers from step 7.5b")

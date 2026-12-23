@@ -354,7 +354,7 @@ impl std::io::Write for Counter {
 
 /// The file of `--from-file`, at most `max` bytes, less one final newline
 /// when `trim` says so.
-fn read_file(file: &Path, max: usize, trim: bool) -> Result<SecretString, Failure> {
+pub(crate) fn read_file(file: &Path, max: usize, trim: bool) -> Result<SecretString, Failure> {
     let mut opened = File::open(file)
         .map_err(|error| usage(format!("--from-file: cannot open the file: {error}")))?;
     read_all(&mut opened, "--from-file", max, trim)

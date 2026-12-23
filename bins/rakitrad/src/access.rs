@@ -65,7 +65,7 @@ pub enum Operation {
     DeleteProject,
     /// Read an env var's value.
     ViewSecret,
-    /// Add, change or remove servers.
+    /// Add, change or remove servers and DNS providers.
     ManageServers,
     /// Create or delete users, or change their role.
     ManageUsers,
