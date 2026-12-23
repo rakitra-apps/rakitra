@@ -140,14 +140,11 @@ pub const UPLOAD_CHUNK: usize = 24 * 1024;
 /// `bytes` as lowercase hex.
 #[must_use]
 pub fn encode_chunk(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    use std::fmt::Write as _;
     let mut text = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
-        for nibble in [byte >> 4, byte & 0x0f] {
-            if let Some(digit) = DIGITS.get(usize::from(nibble)) {
-                text.push(char::from(*digit));
-            }
-        }
+        // Writing to a string cannot fail.
+        let _ = write!(text, "{byte:02x}");
     }
     text
 }
@@ -508,11 +505,19 @@ pub enum Refusal {
 /// # Panics
 ///
 /// Never: the constants are valid limits, which a test checks.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn limits() -> Limits {
     match Limits::new(FRAME_LIMIT, IDLE_LIMIT) {
         Ok(limits) => limits,
         Err(_) => unreachable!("the frame limit is within MAX_FRAME_LEN"),
     }
+}
+
+/// `message` as JSON. A message of this protocol always serializes; the
+/// refusal is there for the type system.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn encode(message: &Message) -> Result<Vec<u8>, LinkError> {
+    serde_json::to_vec(message).map_err(|_| LinkError::Malformed)
 }
 
 /// Sends `message`.
@@ -524,7 +529,7 @@ pub async fn send<W>(writer: &mut W, message: &Message) -> Result<(), LinkError>
 where
     W: AsyncWrite + Unpin + ?Sized,
 {
-    let payload = serde_json::to_vec(message).map_err(|_| LinkError::Malformed)?;
+    let payload = encode(message)?;
     write_frame(writer, &payload, limits())
         .await
         .map_err(LinkError::Ipc)
@@ -993,5 +998,131 @@ mod tests {
         })
         .unwrap();
         assert!(text.len() < FRAME_LIMIT, "{} bytes", text.len());
+    }
+
+    #[test]
+    fn a_chunk_of_hex_decodes_only_when_it_is_whole_lowercase_hex() {
+        assert_eq!(decode_chunk("00ff10"), Some(vec![0, 255, 16]));
+        assert_eq!(decode_chunk(""), Some(Vec::new()));
+        assert_eq!(decode_chunk("abc"), None, "odd length");
+        assert_eq!(decode_chunk("AB"), None, "upper case");
+        assert_eq!(decode_chunk("zz"), None, "not hex");
+        assert_eq!(decode_chunk("0g"), None, "one digit not hex");
+        let largest = "ab".repeat(UPLOAD_CHUNK);
+        assert_eq!(
+            decode_chunk(&largest).map(|bytes| bytes.len()),
+            Some(UPLOAD_CHUNK)
+        );
+        let too_large = "ab".repeat(UPLOAD_CHUNK + 1);
+        assert_eq!(decode_chunk(&too_large), None, "one byte over");
+    }
+
+    #[tokio::test]
+    async fn a_hello_that_is_not_a_hello_is_refused_and_told_so() {
+        let (mut main, mut worker) = duplex(4096);
+        send(&mut worker, &Message::Ping { seq: 1 }).await.unwrap();
+
+        let outcome = accept_hello(&mut main, 5).await;
+
+        assert!(matches!(
+            outcome,
+            Err(LinkError::Refused(Refusal::ExpectedHello))
+        ));
+        assert_eq!(
+            receive(&mut worker).await.unwrap(),
+            Message::Refused {
+                reason: Refusal::ExpectedHello
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hello_of_another_version_is_refused_and_told_the_supported_one() {
+        let (mut main, mut worker) = duplex(4096);
+        let hello = Message::Hello {
+            version: PROTOCOL_VERSION + 1,
+            agent: "0.1.0".to_owned(),
+        };
+        send(&mut worker, &hello).await.unwrap();
+
+        let outcome = accept_hello(&mut main, 5).await;
+
+        let supported = Refusal::UnsupportedVersion {
+            supported: PROTOCOL_VERSION,
+        };
+        assert!(matches!(outcome, Err(LinkError::Refused(ref reason)) if *reason == supported));
+        assert_eq!(
+            receive(&mut worker).await.unwrap(),
+            Message::Refused { reason: supported }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_hello_is_welcomed_with_the_agent_reported() {
+        let (mut main, mut worker) = duplex(4096);
+        let hello = Message::Hello {
+            version: PROTOCOL_VERSION,
+            agent: "0.1.0".to_owned(),
+        };
+        send(&mut worker, &hello).await.unwrap();
+
+        assert_eq!(accept_hello(&mut main, 5).await.unwrap(), "0.1.0");
+        assert_eq!(
+            receive(&mut worker).await.unwrap(),
+            Message::Welcome {
+                version: PROTOCOL_VERSION,
+                unix_ms: 5
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_leaves_before_the_answer_ends_the_greeting_in_an_error() {
+        let wrong_version = Message::Hello {
+            version: PROTOCOL_VERSION + 1,
+            agent: "x".to_owned(),
+        };
+        let right_version = Message::Hello {
+            version: PROTOCOL_VERSION,
+            agent: "x".to_owned(),
+        };
+        for first in [Message::Ping { seq: 1 }, wrong_version, right_version] {
+            // The buffer holds the hello but the worker's end is gone before
+            // main writes: the write fails.
+            let (mut main, mut worker) = duplex(4096);
+            send(&mut worker, &first).await.unwrap();
+            drop(worker);
+            let outcome = accept_hello(&mut main, 5).await;
+            assert!(matches!(outcome, Err(LinkError::Ipc(_))), "{first:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_says_nothing_ends_the_greeting() {
+        let (mut main, worker) = duplex(64);
+        drop(worker);
+
+        assert!(matches!(
+            accept_hello(&mut main, 5).await,
+            Err(LinkError::Ipc(IpcError::Closed))
+        ));
+    }
+
+    #[test]
+    fn a_frame_error_becomes_a_channel_error() {
+        assert!(matches!(
+            LinkError::from(IpcError::Closed),
+            LinkError::Ipc(IpcError::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_frame_that_is_not_a_message_is_malformed() {
+        let (mut a, mut b) = duplex(1024);
+        rakitra_ipc::write_frame(&mut a, br#"{"type":"nope"}"#, limits())
+            .await
+            .unwrap();
+
+        assert!(matches!(receive(&mut b).await, Err(LinkError::Malformed)));
     }
 }
