@@ -93,10 +93,11 @@ mutants:
     git diff "$(git merge-base {{base}} HEAD)" -- '*.rs' > target/mutants.diff
     CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features --in-diff target/mutants.diff
 
-# The files that install the release (packaging/): units, users, directories
-# and the script that lays them out, checked under a scratch root.
+# The files that install the release (packaging/) and the installer that
+# verifies and lays them out (installer/), each tried under a scratch root.
 packaging:
     sh packaging/check.sh
+    sh installer/check.sh
 
 # The binaries that ship, as release builds for `arch`'s static musl target
 # (docs/09-platform-support.md): each must ask for no program interpreter

@@ -182,7 +182,7 @@ Simpan salinan setiap key (bukan file `.cred`, yang hanya bisa dibuka di server 
   sha256sum --check --ignore-missing SHA256SUMS
   ```
 
-  Installer (Fase 1) melakukan pemeriksaan yang sama sebelum memasang.
+  `installer/install.sh` melakukan pemeriksaan yang sama sebelum memasang, dalam urutan ini: tanda tangan `SHA256SUMS` (identitas harus `release.yml` di tag versi yang dipasang), lalu hash arsip terhadap `SHA256SUMS`, lalu isi arsip (tidak ada path yang keluar dari direktorinya). Tidak ada isi arsip yang dijalankan sebelum semuanya lolos, dan host yang tidak bisa memeriksanya ditolak, tidak dipasang tanpa pemeriksaan. cosign diunduh installer sendiri dengan SHA-256 yang dipaku di skrip (v3.1.6, sama dengan workflow), jadi host tidak perlu memasangnya. Skrip itu sendiri datang lewat HTTPS dari `get.rakitra.app`; yang ingin lebih hati-hati mengunduhnya dulu dan membacanya sebelum menjalankannya.
 - Build reproducible di CI, SBOM disertakan, `cargo audit` + `cargo deny` di CI.
 - `unsafe` dilarang di semua crate milik sendiri (`unsafe_code = "forbid"`); pengecualian butuh ADR.
 - Sesuai AGPL-3.0 pasal 13, pengguna yang berinteraksi lewat jaringan bisa melihat tautan kode sumber versi yang sedang berjalan. Di Fase 1 (fokus CLI) lewat `rakitra version`, yang menampilkan tautan "Source"; Web UI menampilkannya mulai Fase 2.
