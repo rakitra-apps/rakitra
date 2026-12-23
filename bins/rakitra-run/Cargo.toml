@@ -10,9 +10,11 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+libc.workspace = true
 rakitra-core.workspace = true
 rakitra-ipc.workspace = true
 rustix = { workspace = true, features = ["fs", "mount", "thread"] }
+seccompiler.workspace = true
 serde_json.workspace = true
 landlock.workspace = true
 thiserror.workspace = true

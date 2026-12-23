@@ -1392,9 +1392,11 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "landlock",
+ "libc",
  "rakitra-core",
  "rakitra-ipc",
  "rustix",
+ "seccompiler",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -1673,6 +1675,15 @@ name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "secrecy"

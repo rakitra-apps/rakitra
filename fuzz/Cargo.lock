@@ -460,6 +460,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
+name = "enumflags2"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1027f7680c853e056ebcec683615fb6fbbc07dbaa13b4d5d9442b146ded4ecef"
+dependencies = [
+ "enumflags2_derive",
+]
+
+[[package]]
+name = "enumflags2_derive"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -868,6 +888,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "landlock"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03795bb5dba9d001e861618f7301289e3ad0bb146d0a8192ff5fd8b06d069087"
+dependencies = [
+ "enumflags2",
+ "libc",
+ "thiserror",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1134,6 +1165,8 @@ dependencies = [
  "rakitra-api",
  "rakitra-client",
  "rakitra-core",
+ "rakitra-crypto",
+ "rakitra-pki",
  "rustix",
  "rustls",
  "rustls-native-certs",
@@ -1143,6 +1176,7 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-rustls",
+ "zeroize",
 ]
 
 [[package]]
@@ -1217,6 +1251,7 @@ dependencies = [
 name = "rakitra-crypto"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "chacha20poly1305",
  "getrandom 0.4.3",
  "hkdf",
@@ -1258,6 +1293,7 @@ dependencies = [
  "rakitra-helper",
  "rakitra-ipc",
  "rakitra-proxy",
+ "rakitra-run",
  "rakitra-testkit",
  "rakitrad",
  "secrecy",
@@ -1299,6 +1335,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "rakitra-link"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rakitra-ipc",
+ "rustls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "rakitra-pki"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "rakitra-core",
+ "rcgen",
+ "secrecy",
+ "sha2",
+ "thiserror",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
 name = "rakitra-proxy"
 version = "0.1.0"
 dependencies = [
@@ -1318,6 +1382,24 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "x509-parser",
+ "zeroize",
+]
+
+[[package]]
+name = "rakitra-run"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "landlock",
+ "libc",
+ "rakitra-core",
+ "rakitra-ipc",
+ "rustix",
+ "seccompiler",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
  "zeroize",
 ]
 
@@ -1358,6 +1440,8 @@ dependencies = [
  "rakitra-crypto",
  "rakitra-db",
  "rakitra-ipc",
+ "rakitra-link",
+ "rakitra-pki",
  "rakitra-runtime",
  "rcgen",
  "rustls",
@@ -1366,6 +1450,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "zeroize",
@@ -1568,6 +1653,15 @@ name = "schannel"
 version = "0.1.31"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
+name = "seccompiler"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4ae55de56877481d112a559bbc12667635fdaf5e005712fd4e2b2fa50ffc884"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "secrecy"

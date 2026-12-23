@@ -2,13 +2,15 @@
 //! app (ADR 0039). `OpenRC` has no unit directives for a sandbox, so this is
 //! where the app gets the isolation systemd gives through its unit.
 //!
-//! 8.1a–8.1c: the spec, the plan, `--check`, the cgroup, the identity, the
-//! mounts and Landlock. Seccomp and the exec follow in 8.1d; until then a
-//! launch is refused, so no app ever runs with half a sandbox.
+//! The spec, the plan, `--check`, the cgroup, the identity, the mounts,
+//! Landlock, seccomp, and the exec. A step that fails stops the launch, so
+//! no app ever runs with half a sandbox.
 
 pub mod cgroup;
 pub mod confine;
 pub mod envfile;
+pub mod exec;
+pub mod filter;
 pub mod identity;
 pub mod mounts;
 pub mod passwd;
@@ -142,15 +144,16 @@ pub enum RunError {
     /// Root could not be given up.
     #[error(transparent)]
     Identity(#[from] identity::IdentityError),
-    /// The lockdown is not complete in this build.
-    #[error("the sandbox is not complete in this build; refusing to start {app} unsandboxed")]
-    Incomplete {
-        /// The app that was not started.
-        app: String,
-    },
+    /// The seccomp filter could not be installed.
+    #[error(transparent)]
+    Filter(#[from] filter::FilterError),
+    /// The app could not be started.
+    #[error(transparent)]
+    Exec(#[from] exec::ExecError),
 }
 
-/// Reads the spec and, unless only checking, launches the app.
+/// Reads the spec and, unless only checking, launches the app. Returns only
+/// on failure: on success the process has become the app.
 fn run(options: &Options) -> Result<(), RunError> {
     let spec = spec::load(&options.spec)?;
     let plan = Plan::new(&spec);
@@ -165,12 +168,7 @@ fn run(options: &Options) -> Result<(), RunError> {
     if options.check {
         return Ok(());
     }
-    if !SANDBOX_COMPLETE {
-        return Err(RunError::Incomplete {
-            app: plan.app.to_string(),
-        });
-    }
-    let _env = envfile::load(&plan.env_file)?;
+    let env = envfile::load(&plan.env_file)?;
     let root = Path::new(plan::CGROUP_ROOT);
     cgroup::ensure_unified(root)?;
     cgroup::apply(root, &plan)?;
@@ -181,15 +179,12 @@ fn run(options: &Options) -> Result<(), RunError> {
     for missing in landlock.enforce(options.allow_degraded)? {
         warn!(missing, "degraded");
     }
-    Ok(())
+    filter::install()?;
+    Err(exec::exec(&plan, &account, &env).into())
 }
 
 /// The account database.
 const PASSWD: &str = "/etc/passwd";
-
-/// Whether every step of the lockdown is in this build. Until 8.1d it is
-/// not, and no launch is attempted (ADR 0039).
-const SANDBOX_COMPLETE: bool = false;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -224,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_is_refused_while_the_sandbox_is_incomplete() {
+    fn a_launch_with_a_missing_spec_is_refused() {
         let options = Options {
             spec: PathBuf::from("/nonexistent/web--20001.json"),
             allow_degraded: true,
