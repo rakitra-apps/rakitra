@@ -10,6 +10,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
+mod acme_dns;
 mod b64;
 mod build;
 mod http;
@@ -27,8 +28,11 @@ mod wire;
 mod fake;
 #[cfg(any(test, feature = "testing"))]
 mod fake_dns;
+#[cfg(any(test, feature = "testing"))]
+mod fake_http;
 
-pub use build::{BuildError, KINDS, build};
+pub use acme_dns::AcmeDns;
+pub use build::{BuildError, KINDS, build, build_with};
 pub use http::{
     BODY_MAX, CALL_WAIT, Http, HttpError, Https, Method, Request as HttpRequest,
     Response as HttpResponse,
@@ -48,3 +52,5 @@ pub use wire::{
 pub use fake::FakeProvider;
 #[cfg(any(test, feature = "testing"))]
 pub use fake_dns::{Behavior, FakeDns, RESOLVER};
+#[cfg(any(test, feature = "testing"))]
+pub use fake_http::FakeHttp;

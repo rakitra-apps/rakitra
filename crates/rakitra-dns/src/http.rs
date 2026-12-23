@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::BoxFuture;
+use crate::{BoxFuture, DnsError};
 
 /// The largest response body read, in bytes.
 pub const BODY_MAX: usize = 1 << 20;
@@ -133,6 +133,25 @@ pub enum HttpError {
     /// The request cannot be written (a header or target that is not valid).
     #[error("the request is not valid")]
     Invalid,
+}
+
+/// What a failed status means for a provider call. Every provider API
+/// answers in these terms, give or take the odd code.
+#[must_use]
+pub(crate) const fn error_for(status: u16) -> DnsError {
+    match status {
+        401 | 403 => DnsError::Auth,
+        404 => DnsError::ZoneNotFound,
+        429 => DnsError::RateLimited,
+        400 | 409 | 422 => DnsError::Rejected,
+        _ => DnsError::Unavailable,
+    }
+}
+
+/// [`error_for`] of a call that produced no response.
+#[must_use]
+pub(crate) const fn transport_error(_error: HttpError) -> DnsError {
+    DnsError::Unavailable
 }
 
 /// Makes calls. Providers hold one as `Arc<dyn Http>`.
