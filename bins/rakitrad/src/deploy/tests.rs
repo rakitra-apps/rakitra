@@ -2468,3 +2468,93 @@ async fn a_database_call_that_fails_never_leaves_a_rollback_half_done() {
     }
     assert!(walked, "the rollback made more than 200 database calls");
 }
+
+/// Whichever database call fails while an upload is built and started, the
+/// deployment ends live, failed or still queued.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_an_upload_half_done() {
+    let mut walked = false;
+    for n in 0..300 {
+        let f = fixture().await;
+        let deployment = f.node_upload().await;
+
+        f.db().fail_call(n);
+        f.deployer.drain().await;
+        if f.db().calls_made() <= n {
+            walked = true;
+            break;
+        }
+
+        let state = f.stored(&deployment).await.state;
+        assert!(
+            matches!(
+                state,
+                DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+            ),
+            "call {n} left the deployment {state:?}"
+        );
+    }
+    assert!(walked, "the upload made more than 300 database calls");
+}
+
+/// The same for an upload that needs no build.
+#[tokio::test]
+async fn a_database_call_that_fails_never_leaves_a_binary_upload_half_done() {
+    let mut walked = false;
+    for n in 0..300 {
+        let f = fixture().await;
+        let deployment = f.binary_upload().await;
+
+        f.db().fail_call(n);
+        f.deployer.drain().await;
+        if f.db().calls_made() <= n {
+            walked = true;
+            break;
+        }
+
+        let state = f.stored(&deployment).await.state;
+        assert!(
+            matches!(
+                state,
+                DeploymentState::Queued | DeploymentState::Live | DeploymentState::Failed
+            ),
+            "call {n} left the deployment {state:?}"
+        );
+    }
+    assert!(walked, "the upload made more than 300 database calls");
+}
+
+/// Recovery goes through whatever database call fails, and a second round
+/// with a sound database finishes the job.
+#[tokio::test]
+async fn a_database_call_that_fails_does_not_stop_recovery_for_good() {
+    let mut walked = false;
+    for n in 0..300 {
+        let f = fixture().await;
+        let live = f.live_release(f.app.id).await;
+        let _other = f.live_release(f.app.id).await;
+        let cut = f.rollback(live.id).await;
+        f.db().take_queued_deployment(f.app.id).await.unwrap();
+        let _next = f.db().open_next_instance(cut.id).await.unwrap();
+        let stray = ReleaseId::generate();
+        fs::create_dir_all(f.release_dir(stray)).unwrap();
+
+        f.db().fail_call(n);
+        f.deployer.recover().await;
+        let reached = f.db().calls_made() > n;
+        f.deployer.recover().await;
+
+        let stored = f.stored(&cut).await;
+        assert_eq!(
+            stored.failure,
+            Some(DeploymentFailure::Interrupted),
+            "call {n}"
+        );
+        assert!(!f.release_dir(stray).exists(), "call {n}");
+        if !reached {
+            walked = true;
+            break;
+        }
+    }
+    assert!(walked, "recovery made more than 300 database calls");
+}
