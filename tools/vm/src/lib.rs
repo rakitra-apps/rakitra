@@ -24,6 +24,7 @@ pub mod deploy;
 pub mod exec;
 pub mod guest;
 pub mod image;
+pub mod isolation;
 pub mod panel;
 pub mod smoke;
 pub mod tools;
@@ -47,6 +48,7 @@ use deploy::DeployError;
 use exec::{Runner, System};
 use guest::{Accel, Boot, Spec, Timeouts, Vm, VmError};
 use image::{IMAGES, Image, ImageError};
+use isolation::IsolationError;
 use panel::PanelError;
 use smoke::{Binaries, SmokeError};
 use tools::Tools;
@@ -105,6 +107,9 @@ pub enum Error {
     /// The `panel` scenario failed.
     #[error(transparent)]
     Panel(#[from] PanelError),
+    /// The `isolation` scenario failed.
+    #[error(transparent)]
+    Isolation(#[from] IsolationError),
 }
 
 /// What `smoke` was asked to do.
@@ -124,6 +129,9 @@ pub struct SmokeRequest {
     pub cli: PathBuf,
     /// The test app build, `rakitra-vm-app`.
     pub app: PathBuf,
+    /// The `rakitra-run` release build; the `isolation` scenario runs when
+    /// it is given.
+    pub run: Option<PathBuf>,
     /// The VM's size and acceleration.
     pub spec: Spec,
     /// The KVM device to check, unless emulating.
@@ -171,6 +179,13 @@ fn command() -> Command {
                 .arg(file("proxy", "the rakitra-proxy release build"))
                 .arg(file("cli", "the rakitra (CLI) release build"))
                 .arg(file("app", "the rakitra-vm-app release build"))
+                .arg(
+                    Arg::new("run")
+                        .long("run")
+                        .value_name("PATH")
+                        .help("the rakitra-run release build: runs the isolation scenario")
+                        .value_parser(value_parser!(PathBuf)),
+                )
                 .arg(work_dir)
                 .arg(
                     Arg::new("tcg")
@@ -308,6 +323,7 @@ fn smoke_request(sub: &ArgMatches) -> Option<SmokeRequest> {
         proxy: path("proxy"),
         cli: path("cli"),
         app: path("app"),
+        run: sub.get_one::<PathBuf>("run").cloned(),
         spec: Spec {
             cpus: sub.get_one::<u8>("cpus").copied().unwrap_or(1),
             memory_mib: sub.get_one::<u32>("memory-mib").copied().unwrap_or(512),
@@ -389,7 +405,10 @@ pub fn smoke(
         &request.proxy,
         &request.cli,
         &request.app,
-    ] {
+    ]
+    .into_iter()
+    .chain(request.run.as_ref())
+    {
         if !path.is_file() {
             return Err(Error::Binary { path: path.clone() });
         }
@@ -447,6 +466,12 @@ pub fn smoke(
         let _ = writeln!(out, "{name}: {line}");
     }
     let _ = writeln!(out, "{name}: smoke passed");
+    if let Some(launcher) = &request.run {
+        for line in isolation::run(&mut vm, launcher, &request.app)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: isolation passed");
+    }
     if request.image.init == image::Init::Systemd {
         let binaries = deploy::Binaries {
             proxy: &request.proxy,
@@ -778,6 +803,7 @@ mod tests {
                 proxy: "/p".into(),
                 cli: "/c".into(),
                 app: "/a".into(),
+                run: None,
                 spec: Spec {
                     cpus: 2,
                     memory_mib: 1024,
@@ -991,6 +1017,7 @@ mod tests {
             proxy: bin.clone(),
             cli: bin.clone(),
             app: bin,
+            run: None,
             spec: Spec {
                 accel: Accel::Tcg,
                 ..Spec::default()

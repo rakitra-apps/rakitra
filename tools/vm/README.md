@@ -42,6 +42,10 @@ Memastikan image memenuhi [kebutuhan minimum](../../docs/09-platform-support.md#
 
 Fakta yang dibutuhkan langkah berikutnya juga dicatat tanpa menggagalkan run: apakah cgroup v2 sudah menjadi hierarki di `/sys/fs/cgroup`, LSM yang aktif (Landlock), dan ada tidaknya `nft`. Cgroup v2 tidak diwajibkan ter-mount karena OpenRC di Alpine memasang hierarki hybrid secara default. `rakitra setup` yang akan mengubahnya menjadi `unified` (langkah 8.4).
 
+## Skenario `isolation`
+
+Berjalan setelah `smoke` di **semua** image (systemd dan OpenRC) bila `--run <rakitra-run>` diberikan (`just system` selalu memberikannya). `rakitra-run` sama di kedua init, jadi suite-nya sama: skenario membuat akun `rk-probe`, menjalankan `rakitra-run --job` pada mode `probe` dari `rakitra-vm-app`, lalu memeriksa apa yang dilihat proses di dalam sandbox: uid app, `no_new_privs=1`, capability kosong, seccomp mode 2, cgroup `rakitra/build-probe`, root dan `/etc` read-only, `/tmp` dan direktori data bisa ditulis, dan file di luar izin tidak bisa dibaca. Terakhir cgroup-nya di-`cgroup.kill` dan dihapus seperti yang dilakukan helper setelah build. Di Alpine skenario ini butuh cgroup v2 di `/sys/fs/cgroup` (`rc_cgroup_mode="unified"`, langkah 8.4); tanpa itu `rakitra-run` menolak (fail-closed) dan pesan galatnya menyebut 8.4.
+
 ## Skenario `deploy`
 
 Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (OpenRC) skenario ini dilewati dengan catatan, karena runtime native untuk OpenRC baru ada di M8. Skenario ini memastikan app yang di-deploy lewat CLI bisa dijangkau pengunjung lewat `rakitra-proxy` ([ADR 0017](../../docs/adr/0017-proxy-config.md)):

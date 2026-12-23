@@ -13,7 +13,7 @@ base := "develop"
 
 # The x86_64 musl builds `rakitra-vm smoke` runs in the VM.
 musl := "target/x86_64-unknown-linux-musl"
-system_bins := "--rakitrad " + musl + "/release/rakitrad --helper " + musl + "/release-helper/rakitra-helper --proxy " + musl + "/release/rakitra-proxy --cli " + musl + "/release/rakitra --app " + musl + "/release/rakitra-vm-app"
+system_bins := "--rakitrad " + musl + "/release/rakitrad --helper " + musl + "/release-helper/rakitra-helper --proxy " + musl + "/release/rakitra-proxy --cli " + musl + "/release/rakitra --app " + musl + "/release/rakitra-vm-app --run " + musl + "/release/rakitra-run"
 
 # Run every gate.
 check: fmt clippy test doc coverage shipped-coverage mutants build packaging budget fuzz-build deny audit commits changelog links tokens
@@ -159,6 +159,7 @@ h2spec:
 # The binaries the system tests run in the VM: those that ship, and the
 # test app the deploy scenario deploys, also static.
 system-build: (build "x86_64")
+    cargo build --locked --release -p rakitra-run --target x86_64-unknown-linux-musl
     cargo build --locked --release -p rakitra-vm --bin rakitra-vm-app --target x86_64-unknown-linux-musl
     if readelf --program-headers --wide target/x86_64-unknown-linux-musl/release/rakitra-vm-app | grep -q INTERP; then \
         echo "rakitra-vm-app is not static: it needs a program interpreter"; exit 1; \
