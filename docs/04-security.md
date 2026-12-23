@@ -185,7 +185,7 @@ Simpan salinan setiap key (bukan file `.cred`, yang hanya bisa dibuka di server 
   Installer (Fase 1) melakukan pemeriksaan yang sama sebelum memasang.
 - Build reproducible di CI, SBOM disertakan, `cargo audit` + `cargo deny` di CI.
 - `unsafe` dilarang di semua crate milik sendiri (`unsafe_code = "forbid"`); pengecualian butuh ADR.
-- Sesuai AGPL-3.0 pasal 13, Web UI menampilkan tautan "Source" ke kode sumber versi yang sedang berjalan.
+- Sesuai AGPL-3.0 pasal 13, pengguna yang berinteraksi lewat jaringan bisa melihat tautan kode sumber versi yang sedang berjalan. Di Fase 1 (fokus CLI) lewat `rakitra version`, yang menampilkan tautan "Source"; Web UI menampilkannya mulai Fase 2.
 
 ## Mode panel: public & private
 
