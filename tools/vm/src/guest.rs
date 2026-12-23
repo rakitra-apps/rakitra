@@ -631,6 +631,32 @@ impl<'r> Vm<'r> {
         self.timeouts.wait_attempts
     }
 
+    /// Reboots the VM and waits until it can be logged in to again.
+    ///
+    /// # Errors
+    ///
+    /// [`VmError::BootTimeout`] when it does not come back, or as
+    /// [`Vm::exec`].
+    pub fn reboot(&mut self) -> Result<(), VmError> {
+        // The connection drops while the VM goes down, so the result of the
+        // command says nothing; the VM must first stop answering, or the
+        // login below would reach the system that is shutting down.
+        let _ = self.exec(&["reboot"], None);
+        let probe = self.ssh.clone().arg(quote("true")?);
+        for _ in 0..self.timeouts.boot_attempts {
+            self.runner.pause(self.timeouts.retry);
+            match self.runner.run(&probe, self.timeouts.probe) {
+                Ok(output) if output.success() => {}
+                Ok(_) | Err(ExecError::TimedOut { .. }) => break,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let console = self.console.clone();
+        self.wait_for_ssh(&console)?;
+        self.check_with(&["cloud-init", "status", "--wait"], self.timeouts.ready)?;
+        Ok(())
+    }
+
     /// Powers the VM off, and kills QEMU if it does not exit in time.
     ///
     /// # Errors

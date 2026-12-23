@@ -28,7 +28,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
 | M7 | Multi-server | 5 | ✅ 5/5 |
-| M8 | Alpine/OpenRC + `rakitra-run` | 5 | 🔄 (8.1–8.4 selesai) |
+| M8 | Alpine/OpenRC + `rakitra-run` | 5 | 🔄 (8.1–8.5 selesai) |
 | M9 | DNS-01 | 4 | ⬜ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
 
@@ -250,7 +250,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
   - [x] **8.2d** 🔒 Build di OpenRC: mode job `rakitra-run --job`, `cgroup.kill` setelah tiap langkah.
 - [x] **8.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC (skenario `isolation` di `tools/vm`, ditulis; dijalankan di akhir fase); fitur yang tidak setara dicatat di [09-platform-support](../09-platform-support.md#fitur-yang-tidak-setara-di-openrc). Web UI pindah ke Fase 2, jadi tampilan di UI mengikuti di sana; CLI dan API sudah mengirim `restarts` 0 dan `priority` kosong.
 - [x] **8.4** ✅ 📝 [ADR 0041](../adr/0041-alpine-installer.md) Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`): skrip OpenRC di `packaging/openrc/`, cabang Alpine di `install.sh` dan `install-files.sh`, master key berupa file milik `rakitrad`, dan `hardening.rs` untuk OpenRC (jalan kembali firewall lewat `start-stop-daemon`, `rc-service sshd reload`, `apk upgrade` harian lewat `crond`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
-- [ ] **8.5** Uji sistem penuh di Alpine: main dan worker.
+- [x] **8.5** ✅ Uji sistem di Alpine: main dan worker. Skenario `alpine` di `tools/vm` (ditulis; dijalankan di akhir fase) menjalankan `install-files.sh` yang asli di image OpenRC: layanan main naik dan bertahan setelah reboot cgroup v2, direktori, kunci, dan capability benar, lalu peran worker. **Belum tercakup**: `deploy`, `acme`, dan `panel` di OpenRC (ketiganya menyalakan daemon lewat `systemd-run`); porting ke skrip OpenRC dicatat sebagai pekerjaan lanjutan di 10.4.
 
 ## M9 · DNS-01
 

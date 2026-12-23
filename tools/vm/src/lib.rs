@@ -19,6 +19,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 pub mod acme;
+pub mod alpine;
 pub mod app;
 pub mod deploy;
 pub mod exec;
@@ -44,6 +45,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
 use thiserror::Error;
 
 use acme::AcmeError;
+use alpine::AlpineError;
 use deploy::DeployError;
 use exec::{Runner, System};
 use guest::{Accel, Boot, Spec, Timeouts, Vm, VmError};
@@ -110,6 +112,9 @@ pub enum Error {
     /// The `isolation` scenario failed.
     #[error(transparent)]
     Isolation(#[from] IsolationError),
+    /// The `alpine` scenario failed.
+    #[error(transparent)]
+    Alpine(#[from] AlpineError),
 }
 
 /// What `smoke` was asked to do.
@@ -132,6 +137,9 @@ pub struct SmokeRequest {
     /// The `rakitra-run` release build; the `isolation` scenario runs when
     /// it is given.
     pub run: Option<PathBuf>,
+    /// The `packaging/` directory; the `alpine` scenario runs on `OpenRC`
+    /// images when it is given.
+    pub packaging: Option<PathBuf>,
     /// The VM's size and acceleration.
     pub spec: Spec,
     /// The KVM device to check, unless emulating.
@@ -184,6 +192,13 @@ fn command() -> Command {
                         .long("run")
                         .value_name("PATH")
                         .help("the rakitra-run release build: runs the isolation scenario")
+                        .value_parser(value_parser!(PathBuf)),
+                )
+                .arg(
+                    Arg::new("packaging")
+                        .long("packaging")
+                        .value_name("DIR")
+                        .help("the packaging directory: runs the alpine scenario on OpenRC images")
                         .value_parser(value_parser!(PathBuf)),
                 )
                 .arg(work_dir)
@@ -324,6 +339,7 @@ fn smoke_request(sub: &ArgMatches) -> Option<SmokeRequest> {
         cli: path("cli"),
         app: path("app"),
         run: sub.get_one::<PathBuf>("run").cloned(),
+        packaging: sub.get_one::<PathBuf>("packaging").cloned(),
         spec: Spec {
             cpus: sub.get_one::<u8>("cpus").copied().unwrap_or(1),
             memory_mib: sub.get_one::<u32>("memory-mib").copied().unwrap_or(512),
@@ -466,6 +482,21 @@ pub fn smoke(
         let _ = writeln!(out, "{name}: {line}");
     }
     let _ = writeln!(out, "{name}: smoke passed");
+    // The installer comes first on OpenRC: it sets cgroup v2, which the
+    // isolation scenario needs.
+    if let (Some(packaging), image::Init::OpenRc) = (&request.packaging, request.image.init) {
+        let release = alpine::Release {
+            rakitrad: &request.rakitrad,
+            helper: &request.helper,
+            proxy: &request.proxy,
+            cli: &request.cli,
+            packaging,
+        };
+        for line in alpine::run(&mut vm, &release)? {
+            let _ = writeln!(out, "{name}: {line}");
+        }
+        let _ = writeln!(out, "{name}: alpine passed");
+    }
     if let Some(launcher) = &request.run {
         for line in isolation::run(&mut vm, launcher, &request.app)? {
             let _ = writeln!(out, "{name}: {line}");
@@ -495,7 +526,7 @@ pub fn smoke(
     } else {
         let _ = writeln!(
             out,
-            "{name}: deploy skipped: the native runtime is not available for OpenRC yet (M8)"
+            "{name}: deploy, acme and panel skipped: they start their daemons with systemd-run, which OpenRC does not have"
         );
     }
     vm.shutdown()?;
@@ -804,6 +835,7 @@ mod tests {
                 cli: "/c".into(),
                 app: "/a".into(),
                 run: None,
+                packaging: None,
                 spec: Spec {
                     cpus: 2,
                     memory_mib: 1024,
@@ -1018,6 +1050,7 @@ mod tests {
             cli: bin.clone(),
             app: bin,
             run: None,
+            packaging: None,
             spec: Spec {
                 accel: Accel::Tcg,
                 ..Spec::default()
