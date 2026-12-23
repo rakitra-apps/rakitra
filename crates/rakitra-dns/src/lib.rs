@@ -12,6 +12,7 @@
 
 mod b64;
 mod build;
+mod http;
 mod name;
 mod propagation;
 mod provider;
@@ -28,6 +29,10 @@ mod fake;
 mod fake_dns;
 
 pub use build::{BuildError, KINDS, build};
+pub use http::{
+    BODY_MAX, CALL_WAIT, Http, HttpError, Https, Method, Request as HttpRequest,
+    Response as HttpResponse,
+};
 pub use name::{NameError, RecordName, ZoneName};
 pub use propagation::{Propagation, PropagationError, Resolve, System, Timing, parse_resolv_conf};
 pub use provider::{BoxFuture, DnsError, DnsProvider, HandleError, RecordHandle};
