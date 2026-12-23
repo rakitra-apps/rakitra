@@ -863,6 +863,25 @@ impl Database {
         }))
     }
 
+    /// Whether a user has a TOTP secret, without opening it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of reading.
+    pub async fn has_totp(&self, id: UserId) -> Result<bool, DbError> {
+        let key = id.to_string();
+        self.read(move |conn| {
+            one(
+                conn,
+                sql::CREDENTIAL,
+                params![key, "totp"],
+                |(_, _, _): (Vec<u8>, Option<i64>, Option<i64>)| Ok(()),
+            )
+        })
+        .await
+        .map(|found| found.is_some())
+    }
+
     /// Takes TOTP step `step` for a user, if it is later than the last one
     /// taken and the stored secret is still the one in `totp`, the one the
     /// code was checked against. `false` means the step was taken already,

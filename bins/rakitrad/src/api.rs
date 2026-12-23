@@ -61,6 +61,7 @@ pub(crate) use logs::read_request as read_log_request;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod matrix;
+mod panel;
 mod session;
 mod users;
 mod workloads;
@@ -146,6 +147,8 @@ pub(crate) struct App {
     throttle: Arc<Throttle>,
     enrollments: Arc<Enrollments>,
     receivers: Arc<hooks::Receivers>,
+    /// Webhook deliveries that failed, per client, on `panel.sock`.
+    hook_failures: Arc<crate::throttle::Failures>,
     log_streams: Arc<logs::LogStreams>,
     /// Told when a domain is added or removed, so the proxy follows.
     routes: RoutesChanged,
@@ -167,6 +170,7 @@ impl App {
             throttle,
             enrollments: Arc::default(),
             receivers: Arc::default(),
+            hook_failures: Arc::default(),
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             routes: RoutesChanged::default(),
             ordering: false,
@@ -227,6 +231,28 @@ impl App {
 /// The routes, with `app` as their state and every request limited to
 /// `timeout`.
 pub(crate) fn router(app: App, timeout: Duration) -> Router {
+    routes()
+        .with_state(app)
+        .layer(middleware::from_fn_with_state(timeout, guard))
+}
+
+/// [`router`] as `panel.sock` serves it: behind the gate of the panel's
+/// mode and client address (ADR 0022).
+pub(crate) fn panel_router(app: App, timeout: Duration) -> Router {
+    // Its own sign-in throttle: the internet cannot make the local socket,
+    // the way back in after a lockout, wait.
+    let app = App {
+        throttle: Arc::new(Throttle::new(app.now())),
+        ..app
+    };
+    routes()
+        .with_state(app.clone())
+        .layer(middleware::from_fn_with_state(app, panel::gate))
+        .layer(middleware::from_fn_with_state(timeout, guard))
+}
+
+/// Every path of the API.
+fn routes() -> Router<App> {
     Router::new()
         .route(HEALTH_PATH, get(health))
         .route(VERSION_PATH, get(version))
@@ -318,8 +344,6 @@ pub(crate) fn router(app: App, timeout: Duration) -> Router {
         .route(GITLAB_HOOK_PATH, post(hooks::gitlab))
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
-        .with_state(app)
-        .layer(middleware::from_fn_with_state(timeout, guard))
 }
 
 /// Refuses bodies a request may not carry, limits the time a request may

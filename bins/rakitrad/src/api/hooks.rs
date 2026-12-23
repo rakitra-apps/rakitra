@@ -25,8 +25,10 @@ use secrecy::SecretBox;
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
-use super::{App, failure, has_type, path_segment};
+use super::{App, failure, has_type, path_segment, throttled};
+use crate::access::Peer;
 use crate::hooks;
+use crate::throttle::Pending;
 
 /// The audit actor of every webhook; its source names the Git host.
 const ACTOR: &str = "webhook";
@@ -69,9 +71,30 @@ pub(super) async fn gitlab(State(app): State<App>, request: Request) -> Response
     receive(&app, WebhookProvider::Gitlab, request).await
 }
 
+/// Through the panel, deliveries come from anywhere: a client that keeps
+/// failing the signature is made to wait (ADR 0022). `None` for a delivery
+/// on the local socket.
+fn admit_client<'a>(app: &'a App, request: &Request) -> Result<Option<Pending<'a>>, Response> {
+    let Some(client) = request
+        .extensions()
+        .get::<Peer>()
+        .and_then(|peer| peer.client())
+    else {
+        return Ok(None);
+    };
+    app.hook_failures
+        .admit(&client.to_string(), app.now())
+        .map(Some)
+        .map_err(|wait| throttled(wait.secs()))
+}
+
 /// Checks a delivery from `provider` and, when it is a push to the Git
 /// source's branch, records it (ADR 0014, "Endpoint penerima").
 async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Response {
+    let pending = match admit_client(app, &request) {
+        Ok(pending) => pending,
+        Err(refused) => return refused,
+    };
     let Ok(place) = app.receivers.reads.try_acquire() else {
         if !app.receivers.warned_busy.swap(true, Ordering::Relaxed) {
             warn!(
@@ -118,6 +141,9 @@ async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Resp
         WebhookProvider::Gitlab => secret.verify_gitlab(signature),
     };
     let (Some(id), Some((branch, _)), true) = (id, found, signed) else {
+        if let Some(pending) = pending {
+            pending.failed();
+        }
         return failure(ErrorCode::Unauthorized);
     };
     // Before the event, so a hook set to send a form fails on its first
@@ -146,6 +172,16 @@ async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Resp
         }
         Err(cause) => Err(cause),
     };
+    answer(app, recorded, id, provider)
+}
+
+/// The answer to a push once it was recorded, or failed to be.
+fn answer(
+    app: &App,
+    recorded: Result<WebhookPush, DbError>,
+    id: AppId,
+    provider: WebhookProvider,
+) -> Response {
     match recorded {
         Ok(push) => {
             if matches!(push, WebhookPush::Queued(_)) {

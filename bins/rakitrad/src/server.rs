@@ -12,6 +12,7 @@
 //! it knows its caller may: an upload takes longer than any other request.
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,6 +42,9 @@ const MAX_HEAD: usize = 16 * 1024;
 pub(crate) struct Settings {
     /// Connections beyond this are closed at once, which bounds memory.
     pub(crate) max_connections: usize,
+    /// The only uid whose connections are served, or `None` for any that
+    /// the socket's permissions let in.
+    pub(crate) only_uid: Option<u32>,
     /// How long a client may take to send its request headers.
     pub(crate) header_timeout: Duration,
     /// How long one connection may stay open in all.
@@ -72,6 +76,10 @@ pub(crate) async fn serve(
                     let Some(peer) = admitted(Peer::of(&stream)) else {
                         continue;
                     };
+                    if settings.only_uid.is_some_and(|uid| uid != peer.uid) {
+                        warn!(uid = peer.uid, "refused a connection: only rakitra-proxy uses this socket");
+                        continue;
+                    }
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
                         warn!(max_connections = settings.max_connections, "too many connections, closing a new one");
                         continue;
@@ -118,6 +126,9 @@ pub(crate) async fn serve(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer {
     uid: u32,
+    /// The client rakitra-proxy named, for a request on `panel.sock`
+    /// (ADR 0022).
+    client: Option<IpAddr>,
 }
 
 /// The peer the kernel reported, or `None` (logged) when it reported
@@ -138,26 +149,50 @@ impl Peer {
     /// a peer comes only from the kernel.
     #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) const fn new(uid: u32) -> Self {
-        Self { uid }
+        Self { uid, client: None }
     }
 
     /// The peer of `stream`.
     pub(crate) fn of(stream: &UnixStream) -> std::io::Result<Self> {
         Ok(Self {
             uid: stream.peer_cred()?.uid(),
+            client: None,
         })
     }
 
     /// The source its requests are audited and throttled under.
     #[must_use]
     pub fn source(self) -> String {
-        format!("socket:uid={}", self.uid)
+        match self.client {
+            Some(client) => client.to_string(),
+            None => format!("socket:uid={}", self.uid),
+        }
     }
 
-    /// Whether it runs as root.
+    /// This peer, passing on a request of `client` on `panel.sock`.
+    pub(crate) const fn on_panel(self, client: IpAddr) -> Self {
+        Self {
+            uid: self.uid,
+            client: Some(client),
+        }
+    }
+
+    /// Whether the request came over `panel.sock`, and so from the
+    /// network.
+    #[must_use]
+    pub const fn on_panel_socket(self) -> bool {
+        self.client.is_some()
+    }
+
+    /// The client's address, for a request on `panel.sock`.
+    pub(crate) const fn client(self) -> Option<IpAddr> {
+        self.client
+    }
+
+    /// Whether it runs as root. A request from the network never does.
     #[must_use]
     pub fn is_root(self) -> bool {
-        self.uid == crate::socket::ROOT_UID
+        self.client.is_none() && self.uid == crate::socket::ROOT_UID
     }
 }
 
@@ -429,6 +464,7 @@ pub(crate) mod tests {
 
     pub(crate) fn settings() -> Settings {
         Settings {
+            only_uid: None,
             max_connections: 4,
             header_timeout: Duration::from_secs(5),
             connection_timeout: Duration::from_secs(30),
@@ -648,6 +684,42 @@ pub(crate) mod tests {
             "{text}"
         );
         running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn only_the_uid_a_socket_is_for_is_served() {
+        let log = rakitra_testkit::log::capture();
+        let mut other = settings();
+        other.only_uid = Some(own_uid() + 1);
+        let mut own = settings();
+        own.only_uid = Some(own_uid());
+        let refused = start(other, Duration::from_secs(5));
+        let served = start(own, Duration::from_secs(5));
+        let request = b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n";
+
+        let no = exchange(&refused.path, request).await;
+        let yes = exchange(&served.path, request).await;
+
+        assert!(no.is_none(), "{no:?}");
+        assert_eq!(yes.unwrap().status, 200);
+        assert!(
+            log.text()
+                .contains("refused a connection: only rakitra-proxy uses this socket"),
+            "{}",
+            log.text()
+        );
+        refused.stop().await;
+        served.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_request_on_the_panel_has_no_root_peer() {
+        let peer = Peer::new(0).on_panel("203.0.113.7".parse().unwrap());
+
+        assert!(!peer.is_root());
+        assert!(peer.on_panel_socket());
+        assert_eq!(peer.source(), "203.0.113.7");
+        assert!(!Peer::new(0).on_panel_socket());
     }
 
     #[tokio::test]

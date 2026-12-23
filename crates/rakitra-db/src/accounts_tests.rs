@@ -481,6 +481,20 @@ async fn a_totp_secret_is_sealed_for_its_user_and_opens_back() {
     assert_eq!(actions(&f.db, 1).await[0].0, "user.totp.set");
 }
 
+#[tokio::test]
+async fn a_user_has_totp_once_a_secret_is_set() {
+    let f = fixture().await;
+
+    let before = f.db.has_totp(f.user.id).await.unwrap();
+    f.db.set_totp(&owner(), &ring(&[1]), f.user.id, &secret(), None, None)
+        .await
+        .unwrap();
+    let after = f.db.has_totp(f.user.id).await.unwrap();
+
+    assert!(!before);
+    assert!(after);
+}
+
 /// The user's TOTP secret as read now.
 async fn read_totp(f: &Fixture) -> crate::Totp {
     f.db.totp(&ring(&[1]), f.user.id).await.unwrap().unwrap()

@@ -25,6 +25,7 @@ use std::sync::Arc;
 use axum::http::{HeaderMap, Method};
 use rakitra_db::{Actor, Clock, Database, Keep, Role};
 
+use crate::panel::{self, Mode};
 pub use crate::server::Peer;
 use crate::session::{AuthError, Authenticated, authenticate, time};
 
@@ -47,6 +48,8 @@ pub struct Caller {
     /// their session, which must still be in sudo mode when each change is
     /// written.
     sudo_actor: Actor,
+    /// Whether the request came over `panel.sock`.
+    on_panel: bool,
 }
 
 /// What a caller asks to do.
@@ -231,6 +234,17 @@ impl Caller {
             Err(AuthError::Missing) if peer.is_root() => Principal::Root,
             Err(error) => return Err(error),
         };
+        // Through the panel, only an account with a second factor is served,
+        // however its session was opened (ADR 0022).
+        if let Principal::User(found) = &principal
+            && peer.on_panel_socket()
+            && !database
+                .has_totp(found.session.user.id)
+                .await
+                .map_err(AuthError::Database)?
+        {
+            return Err(AuthError::Invalid);
+        }
         let name = match &principal {
             Principal::User(found) => found.session.user.username.as_str(),
             Principal::Root => "root",
@@ -247,6 +261,7 @@ impl Caller {
             principal,
             actor,
             sudo_actor,
+            on_panel: peer.on_panel_socket(),
         })
     }
 
@@ -273,6 +288,19 @@ impl Caller {
             .await
             .map_err(AuthError::Database)?
             .ok_or(AuthError::Invalid)?;
+        // An answer under way through the panel ends once the panel is
+        // closed or the account lost its second factor.
+        if self.on_panel {
+            let public = panel::mode(database).await.map_err(AuthError::Database)? == Mode::Public;
+            if !public
+                || !database
+                    .has_totp(found.session.user.id)
+                    .await
+                    .map_err(AuthError::Database)?
+            {
+                return Err(AuthError::Invalid);
+            }
+        }
         Ok(())
     }
 
@@ -645,6 +673,77 @@ mod tests {
     async fn a_refreshed_caller_sees_a_failed_database() {
         let f = fixture().await;
         let mut user = caller(&f, 1000, &bearer(&f.token)).await.unwrap();
+        f.db.clone().close().await.unwrap();
+
+        let error = user.refresh(&f.db, NOW + 2).await.unwrap_err();
+
+        assert!(matches!(error, AuthError::Database(_)), "{error:?}");
+    }
+
+    /// `ops` with a TOTP secret, and the panel's mode set to `mode`.
+    async fn on_the_panel(f: &Fixture, mode: Option<&str>) -> Result<Caller, AuthError> {
+        use rakitra_crypto::{KeyId, Keyring, MasterKey};
+        let local = caller(f, 1000, &bearer(&f.token)).await.unwrap();
+        let Principal::User(found) = &local.principal else {
+            panic!("a session was sent");
+        };
+        let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
+        let keyring = Keyring::new([key]).unwrap();
+        let totp = rakitra_auth::TotpSecret::from_bytes(b"12345678901234567890").unwrap();
+        f.db.set_totp(
+            &actor("owner", "socket"),
+            &keyring,
+            found.session.user.id,
+            &totp,
+            None,
+            Some(Keep {
+                session: found.session.id,
+                clock: Arc::new(|| NOW + 1),
+            }),
+        )
+        .await
+        .unwrap();
+        if let Some(mode) = mode {
+            f.db.set_setting(&panel::MODE_KEY.parse().unwrap(), mode)
+                .await
+                .unwrap();
+        }
+        let clock: Clock = Arc::new(|| NOW + 1);
+        let peer = Peer::new(1000).on_panel("203.0.113.7".parse().unwrap());
+        Caller::of(&f.db, peer, &Method::POST, &bearer(&f.token), &clock).await
+    }
+
+    #[tokio::test]
+    async fn a_panel_caller_without_totp_is_refused() {
+        let f = fixture().await;
+        let clock: Clock = Arc::new(|| NOW + 1);
+        let peer = Peer::new(1000).on_panel("203.0.113.7".parse().unwrap());
+
+        let error = Caller::of(&f.db, peer, &Method::POST, &bearer(&f.token), &clock)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, AuthError::Invalid), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_panel_caller_is_kept_only_while_the_panel_is_public() {
+        let f = fixture().await;
+        let mut user = on_the_panel(&f, Some("public")).await.unwrap();
+
+        user.refresh(&f.db, NOW + 2).await.unwrap();
+        f.db.set_setting(&panel::MODE_KEY.parse().unwrap(), "private")
+            .await
+            .unwrap();
+        let closed = user.refresh(&f.db, NOW + 3).await.unwrap_err();
+
+        assert!(matches!(closed, AuthError::Invalid), "{closed:?}");
+    }
+
+    #[tokio::test]
+    async fn a_panel_caller_sees_a_failed_database() {
+        let f = fixture().await;
+        let mut user = on_the_panel(&f, Some("public")).await.unwrap();
         f.db.clone().close().await.unwrap();
 
         let error = user.refresh(&f.db, NOW + 2).await.unwrap_err();

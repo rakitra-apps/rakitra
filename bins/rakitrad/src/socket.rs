@@ -26,6 +26,12 @@ use tokio::net::UnixListener;
 /// The socket's file name inside the socket directory.
 pub(crate) const SOCKET_NAME: &str = "api.sock";
 
+/// The socket rakitra-proxy reaches the panel by (ADR 0022).
+pub(crate) const PANEL_SOCKET_NAME: &str = "panel.sock";
+
+/// The group that shares the panel directory: rakitra-proxy only.
+pub(crate) const PANEL_GROUP: &str = "rakitra-proxy";
+
 /// The lock file that keeps a second rakitrad off the same socket.
 pub(crate) const LOCK_NAME: &str = "api.lock";
 
@@ -184,6 +190,21 @@ pub(crate) fn prepare_dir(
     owner: u32,
     group: impl FnOnce() -> Result<Option<u32>>,
 ) -> Result<()> {
+    prepare_dir_for(dir, owner, SOCKET_GROUP, group)
+}
+
+/// [`prepare_dir`] for a directory shared with the group `name` instead of
+/// `rakitra`, such as the panel's, shared with `rakitra-proxy`.
+///
+/// # Errors
+///
+/// As [`prepare_dir`].
+pub(crate) fn prepare_dir_for(
+    dir: &SocketDir,
+    owner: u32,
+    name: &str,
+    group: impl FnOnce() -> Result<Option<u32>>,
+) -> Result<()> {
     let dir = dir.as_path();
     for ancestor in dir.ancestors().skip(1) {
         let meta = fs::symlink_metadata(ancestor).with_context(failed("reading", ancestor))?;
@@ -197,7 +218,7 @@ pub(crate) fn prepare_dir(
         Err(error) => return Err(error).with_context(failed("creating", dir)),
     }
     let meta = fs::symlink_metadata(dir).with_context(failed("reading", dir))?;
-    check_socket_dir(dir, &meta, owner, group)
+    check_socket_dir(dir, &meta, owner, name, group)
 }
 
 /// The group the socket is shared with (ADR 0009).
@@ -263,6 +284,7 @@ fn check_socket_dir(
     path: &Path,
     meta: &Metadata,
     owner: u32,
+    name: &str,
     group: impl FnOnce() -> Result<Option<u32>>,
 ) -> Result<()> {
     ensure!(
@@ -293,11 +315,11 @@ fn check_socket_dir(
     let group = group()?;
     ensure!(
         group == Some(meta.gid()),
-        "{} belongs to group {}; only the group {SOCKET_GROUP} may be given the socket{}",
+        "{} belongs to group {}; only the group {name} may be given the socket{}",
         path.display(),
         meta.gid(),
         group.map_or_else(
-            || format!(", and there is no group {SOCKET_GROUP}"),
+            || format!(", and there is no group {name}"),
             |gid| format!(" (gid {gid})")
         ),
     );
@@ -316,9 +338,18 @@ fn check_socket_dir(
 /// When another rakitrad holds the lock, the path holds something that is
 /// not a socket, or binding fails.
 pub(crate) fn bind(dir: &SocketDir) -> Result<Bound> {
+    bind_as(dir, SOCKET_NAME)
+}
+
+/// [`bind`] for a socket called `name`, such as the panel's.
+///
+/// # Errors
+///
+/// As [`bind`].
+pub(crate) fn bind_as(dir: &SocketDir, name: &str) -> Result<Bound> {
     let dir = dir.as_path();
     let lock = lock(dir)?;
-    let path = dir.join(SOCKET_NAME);
+    let path = dir.join(name);
     // Any error here other than "not found" makes the bind below fail too,
     // with its own message.
     if let Ok(meta) = fs::symlink_metadata(&path) {
@@ -588,6 +619,7 @@ mod tests {
             dir.as_path(),
             &fs::symlink_metadata(dir.as_path()).unwrap(),
             stranger(),
+            SOCKET_GROUP,
             || Ok(None),
         );
 
