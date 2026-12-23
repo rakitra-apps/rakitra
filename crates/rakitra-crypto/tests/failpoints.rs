@@ -6,7 +6,7 @@
 #![cfg(feature = "failpoints")]
 
 use rakitra_core::failpoint;
-use rakitra_crypto::{CryptoError, KeyId, Keyring, MasterKey};
+use rakitra_crypto::{CryptoError, KeyId, Keyring, MasterKey, WorkerSecretKey};
 use secrecy::SecretString;
 use support::{app, domain, git_token, key, name, totp_secret, user};
 use zeroize::Zeroizing;
@@ -92,6 +92,56 @@ fn a_failing_encryption_returns_no_bytes() {
         .unwrap_err();
 
     for error in [env, totp, git, certificate] {
+        assert!(matches!(error, CryptoError::Encrypt), "{error:?}");
+    }
+}
+
+fn text() -> Zeroizing<String> {
+    Zeroizing::new("{}".to_owned())
+}
+
+fn provider() -> rakitra_core::DnsProviderId {
+    "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e09".parse().unwrap()
+}
+
+#[test]
+fn a_failing_random_source_seals_no_ca_key_account_provider_or_box() {
+    let _serial = failpoint::serial();
+    let ring = Keyring::new([key()]).unwrap();
+    let public = WorkerSecretKey::generate().unwrap().public().unwrap();
+    let _armed = failpoint::arm("crypto.random");
+
+    let errors = [
+        ring.seal_ca_key("ca", &text()).unwrap_err(),
+        ring.seal_acme_account("dir", &text()).unwrap_err(),
+        ring.seal_dns_provider(provider(), &text()).unwrap_err(),
+        public
+            .seal(&SecretString::from("v".to_owned()), b"ctx")
+            .unwrap_err(),
+    ];
+
+    for error in errors {
+        assert!(matches!(error, CryptoError::Random(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn a_failing_encryption_seals_no_ca_key_account_provider_or_box() {
+    let _serial = failpoint::serial();
+    let ring = Keyring::new([key()]).unwrap();
+    let public = WorkerSecretKey::generate().unwrap().public().unwrap();
+    let _armed = failpoint::arm("crypto.encrypt");
+
+    let errors = [
+        ring.seal_ca_key("ca", &text()).unwrap_err(),
+        ring.seal_acme_account("dir", &text()).unwrap_err(),
+        ring.seal_dns_provider(provider(), &text()).unwrap_err(),
+        public
+            .seal(&SecretString::from("v".to_owned()), b"ctx")
+            .unwrap_err(),
+    ];
+
+    for error in errors {
         assert!(matches!(error, CryptoError::Encrypt), "{error:?}");
     }
 }

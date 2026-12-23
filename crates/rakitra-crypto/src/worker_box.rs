@@ -113,10 +113,14 @@ fn decode_hex(text: &str) -> Result<[u8; BOX_KEY_LEN], CryptoError> {
     {
         return Err(CryptoError::KeyLength);
     }
+    // Every byte is a lowercase hex digit, checked above.
+    let value = |digit: u8| match digit {
+        b'0'..=b'9' => digit.wrapping_sub(b'0'),
+        _ => digit.wrapping_sub(b'a').wrapping_add(10),
+    };
     let mut bytes = [0_u8; BOX_KEY_LEN];
-    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks(2)) {
-        let digits = std::str::from_utf8(pair).map_err(|_| CryptoError::KeyLength)?;
-        *byte = u8::from_str_radix(digits, 16).map_err(|_| CryptoError::KeyLength)?;
+    for (byte, [high, low]) in bytes.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
+        *byte = (value(*high) << 4) | value(*low);
     }
     Ok(bytes)
 }
