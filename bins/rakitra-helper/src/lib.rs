@@ -22,6 +22,7 @@ mod app_dirs;
 mod build;
 mod env_file;
 mod fetch;
+mod filelog;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzzing;

@@ -117,6 +117,9 @@ pub(crate) async fn remove_app_data<R: Runner>(
     let build = system.paths.build_cache.join(app.as_str());
     let env_dir = system.paths.env.clone();
     let env = env_dir.join(file_name(app));
+    // The log of an OpenRC app is a file of its own; the journal's is not.
+    let logs = (system.init == crate::manager::Init::OpenRc)
+        .then(|| (system.paths.log_dir.clone(), app.clone()));
     let temporaries = format!("{}.", file_name(app));
     blocking(move || {
         // remove_dir_all does not follow symlinks inside the tree, and on
@@ -132,6 +135,9 @@ pub(crate) async fn remove_app_data<R: Runner>(
         }
         // Copies of the secrets a failed install left behind go too.
         remove_temporaries(&env_dir, &temporaries)?;
+        if let Some((dir, app)) = &logs {
+            crate::filelog::remove_logs(dir, app)?;
+        }
         remove_if_present(&env)
     })
     .await

@@ -147,7 +147,14 @@ pub const MAX_LOG_ENTRIES_LEN: usize = 48 * 1024;
 /// so the name always splits back into the app and the port.
 #[must_use]
 pub fn unit_name(app: &AppName, port: AppPort) -> String {
-    format!("{}{}.service", unit_prefix(app), port.get())
+    format!("{}.service", instance_name(app, port))
+}
+
+/// The name of one instance without the unit suffix: what OpenRC calls its
+/// service (ADR 0040).
+#[must_use]
+pub fn instance_name(app: &AppName, port: AppPort) -> String {
+    format!("{}{}", unit_prefix(app), port.get())
 }
 
 /// What the names of an app's units start with.

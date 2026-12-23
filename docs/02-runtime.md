@@ -21,6 +21,7 @@ Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` 
   - mount namespace: root filesystem read-only, `/tmp` privat, hanya direktori app & `data/` yang writable
   - **Landlock** untuk membatasi akses file, **seccomp** (profil setara `@system-service`)
   - helper menulis satu script `/etc/init.d/rakitra-<app>--<port>` per instance (`supervise-daemon`, hanya memanggil `rakitra-run` dengan path spec) dan spec `/etc/rakitra/run/<app>--<port>.json` (root, `0600`); start/stop lewat `rc-service` dan `rc-update` pada runlevel `default` ([ADR 0040](adr/0040-openrc-service-manager.md)). `--allow-degraded` hanya aktif bila owner membuat `/etc/rakitra/run.allow-degraded`
+  - status dibaca `rakitrad` tanpa root lewat `rc-service <unit> status`; log dibaca helper dari `/var/log/rakitra/<app>.log` (rotasi 8 MiB, satu salinan `.1`). Di OpenRC log tidak punya prioritas dan waktu entri adalah waktu tulis berkas; tidak ada hitungan restart
   - tujuannya level isolasi yang kurang lebih sama dengan versi systemd, dan diuji dengan test suite yang sama
 - Aplikasi hanya listen di `127.0.0.1:<port>` (port dialokasikan dari range 20000–29999) atau di unix socket. Hanya proxy yang boleh terbuka ke publik.
 - Struktur file app ([ADR 0010](adr/0010-native-runtime-systemd.md)). Data dir `rakitrad` (`/var/lib/rakitra`, mode `0700`) tidak dipakai, karena user `rk-<app>` tidak bisa masuk ke sana:

@@ -21,10 +21,14 @@ use rakitra_ipc::helper::{BuildSpec, FetchSpec, HelperFailure, LogEntry, SiteKee
 
 mod client;
 mod native;
+mod rc_status;
+mod source;
 mod status;
 
 pub use client::{DEFAULT_HELPER_SOCKET, HelperClient};
 pub use native::NativeDriver;
+pub use rc_status::RcService;
+pub use source::StatusSource;
 pub use status::{InstanceState, InstanceStatus, StatusError, Systemctl};
 
 /// Why the runtime could not do what it was asked.

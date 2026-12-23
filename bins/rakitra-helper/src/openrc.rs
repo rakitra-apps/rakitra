@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as 
 use std::path::{Path, PathBuf};
 
 use rakitra_core::{AppName, AppPort};
-use rakitra_ipc::helper::{HelperFailure, ServiceAction, UnitSpec, unit_prefix};
+use rakitra_ipc::helper::{HelperFailure, ServiceAction, UnitSpec, instance_name, unit_prefix};
 use tracing::{info, warn};
 
 use crate::manager::ServiceManager;
@@ -46,7 +46,7 @@ const LAUNCHER: &str = "/usr/libexec/rakitra/rakitra-run";
 
 /// The name of an instance's script, which OpenRC also calls its service.
 pub(crate) fn service_name(app: &AppName, port: AppPort) -> String {
-    format!("{}{}", unit_prefix(app), port.get())
+    instance_name(app, port)
 }
 
 /// The file name of an instance's spec, which `rakitra-run` requires to be
@@ -210,6 +210,7 @@ impl ServiceManager for OpenRc {
         let service = service_name(app, port);
         match action {
             ServiceAction::Start => {
+                rotate_log(system, app).await?;
                 enable(system, &service).await?;
                 run(system, rc_service(&service, "start"), "rc-service start").await
             }
@@ -218,6 +219,7 @@ impl ServiceManager for OpenRc {
                 disable(system, &service).await
             }
             ServiceAction::Restart => {
+                rotate_log(system, app).await?;
                 run(
                     system,
                     rc_service(&service, "restart"),
@@ -251,6 +253,12 @@ impl ServiceManager for OpenRc {
         })
         .await
     }
+}
+
+/// Rotates the app's log if it grew too large, before its next start.
+async fn rotate_log<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
+    let (dir, app) = (system.paths.log_dir.clone(), app.clone());
+    blocking(move || crate::filelog::rotate(&dir, &app)).await
 }
 
 /// Runs `command`, naming it `what` when it fails.

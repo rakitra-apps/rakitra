@@ -1,0 +1,333 @@
+use std::io::Write as _;
+
+use super::*;
+use crate::manager::Init;
+use crate::system::tests::{Fixture, app};
+use rakitra_ipc::helper::HelperRequest;
+
+struct Dirs {
+    _tmp: tempfile::TempDir,
+    log: PathBuf,
+    init_d: PathBuf,
+}
+
+fn dirs() -> Dirs {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("log");
+    let init_d = tmp.path().join("init.d");
+    std::fs::create_dir_all(&log).unwrap();
+    std::fs::create_dir_all(&init_d).unwrap();
+    std::fs::write(init_d.join("rakitra-web--3000"), "").unwrap();
+    Dirs {
+        _tmp: tmp,
+        log,
+        init_d,
+    }
+}
+
+fn append(dirs: &Dirs, text: &str) {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dirs.log.join("web.log"))
+        .unwrap()
+        .write_all(text.as_bytes())
+        .unwrap();
+}
+
+fn max(count: u8) -> LogLines {
+    LogLines::try_from(count).unwrap()
+}
+
+fn get(dirs: &Dirs, after: Option<&LogCursor>, count: u8) -> (Vec<String>, Option<LogCursor>) {
+    match read(&dirs.log, &dirs.init_d, &app(), after, max(count)).unwrap() {
+        HelperResponse::Logs { entries, cursor } => (
+            entries.into_iter().map(|entry| entry.message).collect(),
+            cursor,
+        ),
+        other => panic!("not logs: {other:?}"),
+    }
+}
+
+fn cursor(text: &str) -> LogCursor {
+    text.parse().unwrap()
+}
+
+#[test]
+fn a_read_without_a_cursor_gives_the_last_lines_and_a_cursor_after_them() {
+    let dirs = dirs();
+    append(&dirs, "one\ntwo\nthree\n");
+    let (lines, next) = get(&dirs, None, 2);
+    assert_eq!(lines, ["two", "three"]);
+    assert_eq!(next, Some(cursor("g=0;o=14")));
+}
+
+#[test]
+fn a_read_with_a_cursor_gives_only_what_came_after() {
+    let dirs = dirs();
+    append(&dirs, "one\ntwo\n");
+    let (_, next) = get(&dirs, None, 10);
+    append(&dirs, "three\nfour\n");
+    let (lines, next) = get(&dirs, next.as_ref(), 10);
+    assert_eq!(lines, ["three", "four"]);
+    assert_eq!(next, Some(cursor("g=0;o=19")));
+    let (lines, again) = get(&dirs, next.as_ref(), 10);
+    assert!(lines.is_empty());
+    assert_eq!(again, next);
+}
+
+#[test]
+fn the_max_stops_the_read_and_the_cursor_stays_at_the_last_line_given() {
+    let dirs = dirs();
+    append(&dirs, "a\nb\nc\nd\n");
+    let (lines, next) = get(&dirs, Some(&cursor("g=0;o=0")), 2);
+    assert_eq!(lines, ["a", "b"]);
+    assert_eq!(next, Some(cursor("g=0;o=4")));
+    let (lines, _) = get(&dirs, next.as_ref(), 2);
+    assert_eq!(lines, ["c", "d"]);
+}
+
+#[test]
+fn a_last_line_without_its_newline_waits() {
+    let dirs = dirs();
+    append(&dirs, "done\nhalf");
+    let (lines, next) = get(&dirs, Some(&cursor("g=0;o=0")), 10);
+    assert_eq!(lines, ["done"]);
+    assert_eq!(next, Some(cursor("g=0;o=5")));
+    append(&dirs, " a line\n");
+    let (lines, _) = get(&dirs, next.as_ref(), 10);
+    assert_eq!(lines, ["half a line"]);
+}
+
+#[test]
+fn a_tail_never_gives_a_line_that_is_not_finished() {
+    let dirs = dirs();
+    append(&dirs, "done\nhalf");
+    let (lines, next) = get(&dirs, None, 10);
+    assert_eq!(lines, ["done"]);
+    assert_eq!(next, Some(cursor("g=0;o=5")));
+}
+
+#[test]
+fn no_log_or_no_instance_gives_an_empty_answer() {
+    let dirs = dirs();
+    let (lines, next) = get(&dirs, None, 10);
+    assert!(lines.is_empty());
+    assert!(next.is_some());
+    std::fs::remove_file(dirs.init_d.join("rakitra-web--3000")).unwrap();
+    append(&dirs, "x\n");
+    let after = cursor("g=0;o=0");
+    let (lines, next) = get(&dirs, Some(&after), 10);
+    assert!(lines.is_empty());
+    assert_eq!(next, Some(after));
+}
+
+#[test]
+fn a_cursor_of_another_form_starts_over() {
+    let dirs = dirs();
+    append(&dirs, "x\ny\n");
+    for text in ["s=1;i=2;b=3", "g=1", "g=a;o=1", "g=0;o=-1", "o=1;g=0"] {
+        let (lines, _) = get(&dirs, Some(&cursor(text)), 10);
+        // Over from the start (a future generation) or from the tail.
+        assert_eq!(lines, ["x", "y"], "{text}");
+    }
+}
+
+#[test]
+fn a_cursor_past_the_end_of_the_file_starts_at_its_beginning() {
+    let dirs = dirs();
+    append(&dirs, "x\n");
+    let (lines, next) = get(&dirs, Some(&cursor("g=0;o=9999")), 10);
+    assert_eq!(lines, ["x"]);
+    assert_eq!(next, Some(cursor("g=0;o=2")));
+}
+
+#[test]
+fn lines_are_cut_cleaned_and_lossy() {
+    let dirs = dirs();
+    let long = "é".repeat(MAX_LOG_MESSAGE_LEN);
+    append(&dirs, &format!("{long}\r\n"));
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(dirs.log.join("web.log"))
+        .unwrap()
+        .write_all(b"bad \xff byte\n")
+        .unwrap();
+    let (lines, _) = get(&dirs, None, 10);
+    assert!(lines[0].len() <= MAX_LOG_MESSAGE_LEN);
+    assert!(lines[0].chars().all(|c| c == 'é'));
+    assert_eq!(lines[1], "bad \u{fffd} byte");
+}
+
+#[test]
+fn a_line_past_the_limit_is_cut_and_skipped_without_holding_the_logs_up() {
+    let dirs = dirs();
+    append(
+        &dirs,
+        &format!("{}\nafter\n", "x".repeat(MAX_LINE * 3 + 10)),
+    );
+    let (lines, next) = get(&dirs, Some(&cursor("g=0;o=0")), 10);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].len(), MAX_LOG_MESSAGE_LEN);
+    assert_eq!(lines[1], "after");
+    assert_eq!(
+        next,
+        Some(cursor(&format!("g=0;o={}", MAX_LINE * 3 + 10 + 1 + 6)))
+    );
+}
+
+#[test]
+fn an_answer_stops_before_it_passes_the_size_of_one_frame() {
+    let dirs = dirs();
+    let line = "y".repeat(4000);
+    for _ in 0..40 {
+        append(&dirs, &format!("{line}\n"));
+    }
+    let (lines, _) = get(&dirs, Some(&cursor("g=0;o=0")), 200);
+    assert!(!lines.is_empty() && lines.len() < 40);
+    let size: usize = lines.iter().map(|line| line.len() + ENTRY_OVERHEAD).sum();
+    assert!(size <= MAX_LOG_ENTRIES_LEN);
+}
+
+#[test]
+fn entries_carry_the_newest_instances_port_no_priority_and_the_files_time() {
+    let dirs = dirs();
+    std::fs::write(dirs.init_d.join("rakitra-web--3001"), "").unwrap();
+    std::fs::write(dirs.init_d.join("rakitra-web2--3002"), "").unwrap();
+    std::fs::write(dirs.init_d.join("rakitra-web--bad"), "").unwrap();
+    append(&dirs, "x\n");
+    match read(&dirs.log, &dirs.init_d, &app(), None, max(5)).unwrap() {
+        HelperResponse::Logs { entries, .. } => {
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].port.get(), 3001);
+            assert_eq!(entries[0].priority, None);
+            assert!(entries[0].time > 1_700_000_000_000_000);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A log past the size of rotation, ending in `tail`.
+fn big(dirs: &Dirs, tail: &str) {
+    let filler = vec![b'f'; usize::try_from(MAX_LOG_FILE).unwrap()];
+    std::fs::write(dirs.log.join("web.log"), &filler).unwrap();
+    append(dirs, &format!("\n{tail}"));
+}
+
+#[test]
+fn a_log_past_the_limit_is_rotated_and_the_old_lines_are_still_read() {
+    let dirs = dirs();
+    append(&dirs, "before\n");
+    let (_, next) = get(&dirs, None, 10);
+    big(&dirs, "last of the old\n");
+    // The old file now ends in a line the cursor has not seen.
+    let (lines, next) = get(&dirs, next.as_ref(), 10);
+    assert_eq!(lines.last().unwrap(), "last of the old");
+    assert_eq!(
+        std::fs::metadata(dirs.log.join("web.log")).unwrap().len(),
+        0
+    );
+    assert!(dirs.log.join("web.log.1").exists());
+    assert_eq!(
+        std::fs::read_to_string(dirs.log.join("web.gen")).unwrap(),
+        "1"
+    );
+    append(&dirs, "fresh\n");
+    let (lines, _) = get(&dirs, next.as_ref(), 10);
+    assert_eq!(lines, ["fresh"]);
+}
+
+#[test]
+fn a_cursor_one_generation_old_continues_in_the_old_file_then_the_new_one() {
+    let dirs = dirs();
+    append(&dirs, "a\n");
+    let (_, next) = get(&dirs, None, 10);
+    append(&dirs, "b\n");
+    rotate_now(&dirs);
+    append(&dirs, "c\n");
+    let (lines, next) = get(&dirs, next.as_ref(), 10);
+    assert_eq!(lines[..2], ["b", "c"]);
+    assert_eq!(next, Some(cursor("g=1;o=2")));
+}
+
+/// Rotates whatever the log holds, as a log past the limit would be.
+fn rotate_now(dirs: &Dirs) {
+    let log = dirs.log.join("web.log");
+    let mut text = std::fs::read(&log).unwrap();
+    text.resize(usize::try_from(MAX_LOG_FILE).unwrap(), b'\n');
+    std::fs::write(&log, text).unwrap();
+    rotate(&dirs.log, &app()).unwrap();
+}
+
+#[test]
+fn a_cursor_many_generations_old_starts_at_the_oldest_line_kept() {
+    let dirs = dirs();
+    append(&dirs, "old\n");
+    rotate_now(&dirs);
+    append(&dirs, "mid\n");
+    rotate_now(&dirs);
+    append(&dirs, "new\n");
+    let (lines, _) = get(&dirs, Some(&cursor("g=0;o=0")), 200);
+    assert!(lines.contains(&"mid".to_owned()));
+    assert!(lines.contains(&"new".to_owned()));
+    assert!(!lines.contains(&"old".to_owned()));
+}
+
+#[test]
+fn a_tail_after_a_rotation_fills_up_from_the_old_file() {
+    let dirs = dirs();
+    big(&dirs, "kept\n");
+    rotate(&dirs.log, &app()).unwrap();
+    append(&dirs, "new\n");
+    let (lines, _) = get(&dirs, None, 3);
+    assert_eq!(lines, ["kept", "new"]);
+}
+
+#[test]
+fn a_small_log_is_not_rotated() {
+    let dirs = dirs();
+    append(&dirs, "x\n");
+    rotate(&dirs.log, &app()).unwrap();
+    assert!(!dirs.log.join("web.log.1").exists());
+    assert!(!dirs.log.join("web.gen").exists());
+    // And none at all is no error.
+    std::fs::remove_file(dirs.log.join("web.log")).unwrap();
+    rotate(&dirs.log, &app()).unwrap();
+}
+
+#[test]
+fn removing_the_logs_takes_every_file_of_the_app_only() {
+    let dirs = dirs();
+    for name in ["web.log", "web.log.1", "web.gen", "web2.log"] {
+        std::fs::write(dirs.log.join(name), "x").unwrap();
+    }
+    remove_logs(&dirs.log, &app()).unwrap();
+    assert!(!dirs.log.join("web.log").exists());
+    assert!(!dirs.log.join("web.log.1").exists());
+    assert!(!dirs.log.join("web.gen").exists());
+    assert!(dirs.log.join("web2.log").exists());
+    // Already gone is fine.
+    remove_logs(&dirs.log, &app()).unwrap();
+}
+
+#[tokio::test]
+async fn read_logs_on_openrc_reads_the_file_and_never_runs_journalctl() {
+    let mut fixture = Fixture::new();
+    fixture.system.init = Init::OpenRc;
+    let paths = &fixture.system.paths;
+    std::fs::create_dir_all(&paths.log_dir).unwrap();
+    std::fs::create_dir_all(&paths.init_d).unwrap();
+    std::fs::write(paths.init_d.join("rakitra-web--3000"), "").unwrap();
+    std::fs::write(paths.log_dir.join("web.log"), "hello\n").unwrap();
+    let request = HelperRequest::ReadLogs {
+        app: app(),
+        after: None,
+        max: max(10),
+    };
+    let response = fixture.system.answer(&request).await;
+    match response {
+        HelperResponse::Logs { entries, .. } => assert_eq!(entries[0].message, "hello"),
+        other => panic!("{other:?}"),
+    }
+    assert!(fixture.system.runner.lines().is_empty());
+}
