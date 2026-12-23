@@ -64,6 +64,7 @@ mod host;
 mod matrix;
 mod panel;
 mod panel_mode;
+mod servers;
 mod session;
 mod users;
 mod workloads;
@@ -81,16 +82,17 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use rakitra_api::{
-    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, API_VERSION, APP_DEPLOYMENTS_PATH,
-    APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH, APP_GIT_TOKEN_PATH,
-    APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH, APP_RELEASES_PATH,
-    APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH,
-    ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH,
-    HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
-    MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH,
-    PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
-    RECOVERY_CODES_PATH, SERVERS_PATH, SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH,
-    USER_SECOND_FACTOR_PATH, USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
+    ACCOUNT_SESSION_PATH, ACCOUNT_SESSIONS_PATH, AGENT_JOIN_PATH, API_VERSION,
+    APP_DEPLOYMENTS_PATH, APP_DOMAINS_PATH, APP_ENV_PATH, APP_ENV_VAR_PATH, APP_GIT_PATH,
+    APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH,
+    APP_RELEASES_PATH, APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH,
+    ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH, ErrorBody, ErrorCode, GITHUB_HOOK_PATH,
+    GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH,
+    HOST_HARDEN_PATH, Health, JSON, MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH,
+    PANEL_DOMAIN_PATH, PANEL_MODE_PATH, PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH,
+    PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH, RECOVERY_CODES_PATH, SERVER_PATH, SERVERS_PATH,
+    SESSION_PATH, TOTP_PATH, USER_PASSWORD_PATH, USER_PATH, USER_SECOND_FACTOR_PATH,
+    USER_SESSIONS_PATH, USERS_PATH, VERSION_PATH, VersionInfo,
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{Database, SCHEMA_VERSION};
@@ -153,6 +155,8 @@ pub(crate) struct App {
     receivers: Arc<hooks::Receivers>,
     /// Webhook deliveries that failed, per client, on `panel.sock`.
     hook_failures: Arc<crate::throttle::Failures>,
+    /// The same for joins of workers.
+    join_failures: Arc<crate::throttle::Failures>,
     log_streams: Arc<logs::LogStreams>,
     /// How the host's firewall and hardening are asked of the helper.
     helper: HelperClient,
@@ -177,6 +181,7 @@ impl App {
             enrollments: Arc::default(),
             receivers: Arc::default(),
             hook_failures: Arc::default(),
+            join_failures: Arc::default(),
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             helper: HelperClient::default(),
             routes: RoutesChanged::default(),
@@ -313,7 +318,12 @@ fn routes() -> Router<App> {
         )
         .route(APPS_PATH, get(workloads::app_listings))
         .route(APP_PATH, get(workloads::app).delete(workloads::delete_app))
-        .route(SERVERS_PATH, get(workloads::servers))
+        .route(
+            SERVERS_PATH,
+            get(workloads::servers).post(workloads::add_server),
+        )
+        .route(SERVER_PATH, delete(workloads::remove_server))
+        .route(AGENT_JOIN_PATH, post(servers::join))
         .route(
             APP_DOMAINS_PATH,
             get(app_config::domains).post(app_config::add_domain),

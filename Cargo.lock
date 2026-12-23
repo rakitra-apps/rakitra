@@ -1387,6 +1387,7 @@ dependencies = [
  "rakitra-crypto",
  "rakitra-db",
  "rakitra-ipc",
+ "rakitra-pki",
  "rakitra-runtime",
  "rakitra-testkit",
  "rcgen",
