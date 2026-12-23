@@ -24,6 +24,7 @@ mod app_config;
 mod audit;
 mod deployments;
 mod hooks;
+mod host;
 mod logs;
 mod panel;
 mod workloads;
@@ -59,6 +60,10 @@ pub use deployments::{
     Releases,
 };
 pub use hooks::{GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, MAX_HOOK_BODY_BYTES};
+pub use host::{
+    FirewallRequest, HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH,
+    HardenRequest, HardenStep,
+};
 pub use logs::{
     APP_LOG_STREAM_PATH, APP_LOGS_PATH, DEFAULT_LOG_LINES, EVENT_STREAM, LogEntryInfo, Logs,
     MAX_LOG_LINES, MAX_LOG_STREAM_SECS, MAX_LOG_STREAMS,
@@ -156,6 +161,9 @@ pub const PATHS: &[&str] = &[
     HEALTH_PATH,
     GITHUB_HOOK_PATH,
     GITLAB_HOOK_PATH,
+    HOST_FIREWALL_PATH,
+    HOST_FIREWALL_CONFIRM_PATH,
+    HOST_HARDEN_PATH,
     PANEL_PATH,
     PANEL_CONFIRM_PATH,
     PANEL_DOMAIN_PATH,
@@ -899,6 +907,9 @@ impl ErrorCode {
     GitWebhookSecret,
     AuditEventInfo,
     AuditEvents,
+    FirewallRequest,
+    HardenStep,
+    HardenRequest,
     PanelDomain,
     PanelDomainRequest,
     PanelMode,
@@ -966,8 +977,10 @@ pub fn openapi() -> OpenApi {
 
 /// Every path of the API.
 fn paths() -> utoipa::openapi::Paths {
-    logs::add_paths(panel::add_paths(hooks::add_paths(deployments::add_paths(
-        audit::add_paths(app_config::add_paths(workloads::add_paths(account_paths()))),
+    host::add_paths(logs::add_paths(panel::add_paths(hooks::add_paths(
+        deployments::add_paths(audit::add_paths(app_config::add_paths(
+            workloads::add_paths(account_paths()),
+        ))),
     ))))
     .build()
 }
@@ -1951,6 +1964,9 @@ mod tests {
                 (HEALTH_PATH.to_owned(), set(&["get"])),
                 (GITHUB_HOOK_PATH.to_owned(), set(&["post"])),
                 (GITLAB_HOOK_PATH.to_owned(), set(&["post"])),
+                (HOST_FIREWALL_PATH.to_owned(), set(&["post"])),
+                (HOST_FIREWALL_CONFIRM_PATH.to_owned(), set(&["post"])),
+                (HOST_HARDEN_PATH.to_owned(), set(&["post"])),
                 (PANEL_PATH.to_owned(), set(&["get"])),
                 (PANEL_CONFIRM_PATH.to_owned(), set(&["post"])),
                 (PANEL_DOMAIN_PATH.to_owned(), set(&["get", "put"])),
@@ -2045,6 +2061,9 @@ mod tests {
             (USER_SECOND_FACTOR_PATH, "delete"),
             (USER_SESSIONS_PATH, "delete"),
             (PANEL_MODE_PATH, "put"),
+            (HOST_FIREWALL_PATH, "post"),
+            (HOST_FIREWALL_CONFIRM_PATH, "post"),
+            (HOST_HARDEN_PATH, "post"),
         ];
         let (mut signed, mut by_root) = (0, 0);
 
@@ -2062,7 +2081,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!((signed, by_root), (52, 6));
+        assert_eq!((signed, by_root), (52, 9));
     }
 
     #[test]
