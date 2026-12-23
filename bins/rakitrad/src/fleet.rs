@@ -1,0 +1,338 @@
+//! The workers that are connected now, and asking their helpers to do
+//! things (ADR 0030).
+//!
+//! Each open channel registers itself under its worker's name. [`Fleet::ask`]
+//! hands a request to that channel's session, which sends it as a
+//! [`rakitra_link::Message::Call`] and gives back the worker's answer. A
+//! worker that is not connected, or that stops being, is an error the
+//! caller sees at once: nothing is queued for a worker that is away.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rakitra_core::ServerName;
+use rakitra_ipc::helper::{HelperRequest, HelperResponse};
+use rakitra_link::Outcome;
+use tokio::sync::{mpsc, oneshot};
+
+/// How many calls may wait to be sent on one channel.
+pub(crate) const QUEUE: usize = 16;
+
+/// How many calls may be open on one channel at once.
+pub(crate) const OPEN_CALLS: usize = 32;
+
+/// Why a call to a worker did not get an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CallError {
+    /// The worker is not connected.
+    Away,
+    /// The channel is already carrying as many calls as it takes.
+    Busy,
+    /// The worker did not answer in time.
+    TimedOut,
+    /// The worker could not reach its helper in time.
+    Unavailable,
+    /// The worker does not pass this request on.
+    NotAllowed,
+    /// The channel closed before the answer came.
+    Closed,
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Away => "the worker is not connected",
+            Self::Busy => "the worker has too many calls open",
+            Self::TimedOut => "the worker did not answer in time",
+            Self::Unavailable => "the worker could not reach its helper",
+            Self::NotAllowed => "the worker does not pass this request on",
+            Self::Closed => "the channel to the worker closed",
+        })
+    }
+}
+
+impl std::error::Error for CallError {}
+
+/// A call on its way to a session.
+pub(crate) struct Outgoing {
+    pub(crate) request: HelperRequest,
+    pub(crate) answer: oneshot::Sender<Result<HelperResponse, CallError>>,
+}
+
+impl Outgoing {
+    /// Delivers what came of the call.
+    pub(crate) fn finish(self, outcome: Outcome) {
+        let result = match outcome {
+            Outcome::Answered { response } => Ok(response),
+            Outcome::Unavailable => Err(CallError::Unavailable),
+            Outcome::NotAllowed => Err(CallError::NotAllowed),
+            Outcome::Busy => Err(CallError::Busy),
+        };
+        // The asker may have given up.
+        let _ = self.answer.send(result);
+    }
+
+    /// Delivers a failure.
+    pub(crate) fn fail(self, error: CallError) {
+        let _ = self.answer.send(Err(error));
+    }
+}
+
+struct Link {
+    generation: u64,
+    calls: mpsc::Sender<Outgoing>,
+}
+
+#[derive(Default)]
+struct Table {
+    next: u64,
+    links: HashMap<String, Link>,
+}
+
+/// The connected workers.
+#[derive(Default)]
+pub(crate) struct Fleet {
+    table: Mutex<Table>,
+}
+
+/// A channel's place in the [`Fleet`]; leaving it empties the place, unless
+/// a newer channel of the same worker already took it.
+pub(crate) struct Registration {
+    fleet: Arc<Fleet>,
+    name: String,
+    generation: u64,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut table = self
+            .fleet
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if table
+            .links
+            .get(&self.name)
+            .is_some_and(|link| link.generation == self.generation)
+        {
+            table.links.remove(&self.name);
+        }
+    }
+}
+
+impl Fleet {
+    /// A fleet with no worker in it.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// Enters a new channel of `name`. A channel of the same worker that is
+    /// still open is replaced: its calls fail with [`CallError::Closed`]
+    /// when its session ends.
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        name: &ServerName,
+    ) -> (Registration, mpsc::Receiver<Outgoing>) {
+        let (calls, incoming) = mpsc::channel(QUEUE);
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        table.next = table.next.wrapping_add(1);
+        let generation = table.next;
+        table
+            .links
+            .insert(name.as_str().to_owned(), Link { generation, calls });
+        drop(table);
+        (
+            Registration {
+                fleet: Arc::clone(self),
+                name: name.as_str().to_owned(),
+                generation,
+            },
+            incoming,
+        )
+    }
+
+    /// Whether `name` is connected.
+    pub(crate) fn is_connected(&self, name: &ServerName) -> bool {
+        self.table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .links
+            .contains_key(name.as_str())
+    }
+
+    /// Asks the helper of worker `name` to carry out `request`, waiting at
+    /// most `timeout` for the answer.
+    ///
+    /// # Errors
+    ///
+    /// [`CallError`], by what went wrong.
+    pub(crate) async fn ask(
+        &self,
+        name: &ServerName,
+        request: HelperRequest,
+        timeout: Duration,
+    ) -> Result<HelperResponse, CallError> {
+        let calls = self
+            .table
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .links
+            .get(name.as_str())
+            .map(|link| link.calls.clone())
+            .ok_or(CallError::Away)?;
+        let (answer, waiting) = oneshot::channel();
+        calls
+            .try_send(Outgoing { request, answer })
+            .map_err(|error| match error {
+                mpsc::error::TrySendError::Full(_) => CallError::Busy,
+                mpsc::error::TrySendError::Closed(_) => CallError::Away,
+            })?;
+        match tokio::time::timeout(timeout, waiting).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(CallError::Closed),
+            Err(_) => Err(CallError::TimedOut),
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn name(text: &str) -> ServerName {
+        text.parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_is_not_connected_is_away() {
+        let fleet = Fleet::new();
+
+        let asked = fleet
+            .ask(&name("edge-1"), HelperRequest::Ping, Duration::from_secs(1))
+            .await;
+
+        assert_eq!(asked, Err(CallError::Away));
+        assert!(!fleet.is_connected(&name("edge-1")));
+    }
+
+    #[tokio::test]
+    async fn a_call_reaches_the_session_and_its_answer_comes_back() {
+        let fleet = Fleet::new();
+        let (_registration, mut incoming) = fleet.register(&name("edge-1"));
+        let session = tokio::spawn(async move {
+            let call = incoming.recv().await.unwrap();
+            assert_eq!(call.request, HelperRequest::Version);
+            call.finish(Outcome::Answered {
+                response: HelperResponse::Pong,
+            });
+        });
+
+        let asked = fleet
+            .ask(
+                &name("edge-1"),
+                HelperRequest::Version,
+                Duration::from_secs(5),
+            )
+            .await;
+
+        assert_eq!(asked, Ok(HelperResponse::Pong));
+        session.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_outcome_is_its_own_error() {
+        let cases = [
+            (Outcome::Unavailable, CallError::Unavailable),
+            (Outcome::NotAllowed, CallError::NotAllowed),
+            (Outcome::Busy, CallError::Busy),
+        ];
+        for (outcome, expected) in cases {
+            let fleet = Fleet::new();
+            let (_registration, mut incoming) = fleet.register(&name("edge-1"));
+            tokio::spawn(async move { incoming.recv().await.unwrap().finish(outcome) });
+
+            let asked = fleet
+                .ask(&name("edge-1"), HelperRequest::Ping, Duration::from_secs(5))
+                .await;
+
+            assert_eq!(asked, Err(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_fails_the_call() {
+        let fleet = Fleet::new();
+        let (registration, mut incoming) = fleet.register(&name("edge-1"));
+        tokio::spawn(async move {
+            let call = incoming.recv().await.unwrap();
+            drop(call);
+            drop(registration);
+        });
+
+        let asked = fleet
+            .ask(&name("edge-1"), HelperRequest::Ping, Duration::from_secs(5))
+            .await;
+
+        assert_eq!(asked, Err(CallError::Closed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_worker_that_does_not_answer_times_out() {
+        let fleet = Fleet::new();
+        let (_registration, _incoming) = fleet.register(&name("edge-1"));
+
+        let asked = fleet
+            .ask(&name("edge-1"), HelperRequest::Ping, Duration::from_secs(5))
+            .await;
+
+        assert_eq!(asked, Err(CallError::TimedOut));
+    }
+
+    #[tokio::test]
+    async fn a_full_queue_is_busy_and_does_not_wait() {
+        let fleet = Fleet::new();
+        let (_registration, _incoming) = fleet.register(&name("edge-1"));
+        let mut waiting = Vec::new();
+        for _ in 0..QUEUE {
+            let fleet = Arc::clone(&fleet);
+            waiting.push(tokio::spawn(async move {
+                fleet
+                    .ask(
+                        &name("edge-1"),
+                        HelperRequest::Ping,
+                        Duration::from_secs(60),
+                    )
+                    .await
+            }));
+        }
+        tokio::task::yield_now().await;
+
+        let asked = fleet
+            .ask(
+                &name("edge-1"),
+                HelperRequest::Ping,
+                Duration::from_secs(60),
+            )
+            .await;
+
+        assert_eq!(asked, Err(CallError::Busy));
+        for task in waiting {
+            task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn leaving_empties_the_place_but_not_a_newer_channels() {
+        let fleet = Fleet::new();
+        let (old, _old_incoming) = fleet.register(&name("edge-1"));
+        let (new, _new_incoming) = fleet.register(&name("edge-1"));
+
+        drop(old);
+        assert!(fleet.is_connected(&name("edge-1")));
+        drop(new);
+
+        assert!(!fleet.is_connected(&name("edge-1")));
+    }
+}

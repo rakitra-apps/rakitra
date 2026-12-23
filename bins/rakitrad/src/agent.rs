@@ -23,7 +23,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use rakitra_link::{Backoff, LinkError, Message, receive, send};
+use rakitra_ipc::helper::{BUILD_ANSWER_TIMEOUT, HelperRequest, HelperResponse};
+use rakitra_link::{Backoff, IDLE_LIMIT, LinkError, Message, Outcome, may_relay, receive, send};
+use rakitra_runtime::HelperClient;
 use secrecy::{ExposeSecret, SecretString};
 use tokio::time::sleep;
 use tracing::{info, warn};
@@ -142,6 +144,7 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
     info!(main = %credentials.main, desired = ?kept, "rakitrad agent started");
     ready();
     let agent = format!("rakitrad/{}", env!("CARGO_PKG_VERSION"));
+    let helper = Arc::new(HelperClient::default());
     let mut backoff = Backoff::new();
     let mut shutdown = shutdown;
     loop {
@@ -154,10 +157,10 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
             )
             .await;
             match opened {
-                Ok(mut channel) => {
+                Ok(channel) => {
                     backoff.reset();
                     info!("connected to main");
-                    let ended = answer(&mut channel).await;
+                    let ended = answer(channel, Arc::clone(&helper)).await;
                     warn!(reason = %ended, "the channel to main ended");
                 }
                 Err(error) => warn!(%error, "connecting to main failed"),
@@ -173,23 +176,111 @@ pub(crate) async fn run(dir: &Path, owner: u32, ready: Ready, shutdown: Shutdown
     Ok(())
 }
 
-/// Answers main on an open channel until it ends; why it ended.
-async fn answer<S>(channel: &mut S) -> LinkError
+/// How many of main's calls the agent works on at once.
+const RELAYED_AT_ONCE: usize = 4;
+
+/// Whatever answers main's calls: `rakitra-helper`, or a stand-in in tests.
+pub(crate) trait Helper: Send + Sync + 'static {
+    /// Carries out `request`; `None` when the helper cannot be reached.
+    fn ask(
+        &self,
+        request: HelperRequest,
+    ) -> impl std::future::Future<Output = Option<HelperResponse>> + Send;
+}
+
+impl Helper for HelperClient {
+    async fn ask(&self, request: HelperRequest) -> Option<HelperResponse> {
+        HelperClient::ask(self, request).await.ok()
+    }
+}
+
+async fn write_to_main<W>(writer: &mut W, message: &Message) -> Result<(), LinkError>
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
 {
-    loop {
-        match receive(channel).await {
-            Ok(Message::Ping { seq }) => {
-                if let Err(error) = send(channel, &Message::Pong { seq }).await {
-                    return error;
+    tokio::time::timeout(IDLE_LIMIT, send(writer, message))
+        .await
+        .map_err(|_| LinkError::TimedOut(IDLE_LIMIT))?
+}
+
+/// Answers main on an open channel until it ends; why it ended.
+///
+/// Pings are answered at once. A call is passed on to the helper unless
+/// [`may_relay`] says no; up to [`RELAYED_AT_ONCE`] run together and the
+/// next is answered `busy`, so a slow build never holds up the heartbeat.
+async fn answer<S, H>(channel: S, helper: Arc<H>) -> LinkError
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    H: Helper,
+{
+    let (mut reader, mut writer) = tokio::io::split(channel);
+    // `receive` is not cancel-safe, so one task owns the reading.
+    let (inbox, mut messages) = tokio::sync::mpsc::channel(8);
+    let reading = tokio::spawn(async move {
+        loop {
+            let message = receive(&mut reader).await;
+            let failed = message.is_err();
+            if inbox.send(message).await.is_err() || failed {
+                return;
+            }
+        }
+    });
+    let (answers, mut finished) = tokio::sync::mpsc::channel(RELAYED_AT_ONCE.saturating_mul(2));
+    let permits = Arc::new(tokio::sync::Semaphore::new(RELAYED_AT_ONCE));
+    let ended = loop {
+        // What goes to main: the answer to a message of main's, or the
+        // answer of a call that has finished.
+        let message = tokio::select! {
+            received = messages.recv() => match received {
+                Some(Ok(message)) => Some(message),
+                Some(Err(error)) => break error,
+                None => break LinkError::Unexpected,
+            },
+            Some(reply) = finished.recv() => {
+                if let Err(error) = write_to_main(&mut writer, &reply).await {
+                    break error;
+                }
+                continue;
+            }
+        };
+        let Some(message) = message else { continue };
+        let outgoing = match message {
+            Message::Ping { seq } => Message::Pong { seq },
+            Message::Pong { .. } => continue,
+            Message::Call { id, request } => {
+                let outcome = if !may_relay(&request) {
+                    Some(Outcome::NotAllowed)
+                } else if let Ok(permit) = Arc::clone(&permits).try_acquire_owned() {
+                    let (helper, answers) = (Arc::clone(&helper), answers.clone());
+                    tokio::spawn(async move {
+                        let outcome =
+                            match tokio::time::timeout(BUILD_ANSWER_TIMEOUT, helper.ask(request))
+                                .await
+                            {
+                                Ok(Some(response)) => Outcome::Answered { response },
+                                _ => Outcome::Unavailable,
+                            };
+                        drop(permit);
+                        // Main may be gone by now.
+                        let _ = answers.send(Message::Reply { id, outcome }).await;
+                    });
+                    None
+                } else {
+                    Some(Outcome::Busy)
+                };
+                match outcome {
+                    Some(outcome) => Message::Reply { id, outcome },
+                    None => continue,
                 }
             }
-            Ok(Message::Pong { .. }) => {}
-            Ok(_) => return LinkError::Unexpected,
-            Err(error) => return error,
+            _ => break LinkError::Unexpected,
+        };
+        if let Err(error) = write_to_main(&mut writer, &outgoing).await {
+            break error;
         }
-    }
+    };
+    reading.abort();
+    ended
 }
 
 #[cfg(test)]
@@ -382,5 +473,128 @@ mod tests {
         assert!(rakitra_link::accept_hello(&mut second, 1).await.is_ok());
         stop.send(()).unwrap();
         agent.await.unwrap().unwrap();
+    }
+
+    /// A helper that answers `pong` after `delay`, and counts what it was
+    /// asked.
+    struct Fake {
+        asked: std::sync::Mutex<Vec<HelperRequest>>,
+        delay: Duration,
+        gone: bool,
+    }
+
+    impl Helper for Fake {
+        async fn ask(&self, request: HelperRequest) -> Option<HelperResponse> {
+            self.asked.lock().unwrap().push(request);
+            tokio::time::sleep(self.delay).await;
+            (!self.gone).then_some(HelperResponse::Pong)
+        }
+    }
+
+    fn fake(delay: Duration, gone: bool) -> Arc<Fake> {
+        Arc::new(Fake {
+            asked: std::sync::Mutex::new(Vec::new()),
+            delay,
+            gone,
+        })
+    }
+
+    async fn call(main: &mut tokio::io::DuplexStream, id: u64, request: HelperRequest) {
+        send(main, &Message::Call { id, request }).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_call_is_passed_to_the_helper_and_answered() {
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        let helper = fake(Duration::ZERO, false);
+        tokio::spawn(answer(worker, Arc::clone(&helper)));
+
+        call(&mut main, 5, HelperRequest::Version).await;
+
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Reply {
+                id: 5,
+                outcome: Outcome::Answered {
+                    response: HelperResponse::Pong
+                }
+            }
+        );
+        assert_eq!(*helper.asked.lock().unwrap(), [HelperRequest::Version]);
+    }
+
+    #[tokio::test]
+    async fn the_firewall_never_travels_the_channel() {
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        let helper = fake(Duration::ZERO, false);
+        tokio::spawn(answer(worker, Arc::clone(&helper)));
+
+        call(&mut main, 1, HelperRequest::ConfirmFirewall).await;
+
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Reply {
+                id: 1,
+                outcome: Outcome::NotAllowed
+            }
+        );
+        assert!(helper.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_cannot_be_reached_is_unavailable() {
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(answer(worker, fake(Duration::ZERO, true)));
+
+        call(&mut main, 2, HelperRequest::Ping).await;
+
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Reply {
+                id: 2,
+                outcome: Outcome::Unavailable
+            }
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn too_many_calls_at_once_are_busy_and_pings_still_get_answered() {
+        let (mut main, worker) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(answer(worker, fake(Duration::from_secs(60), false)));
+        for id in 0..=RELAYED_AT_ONCE as u64 {
+            call(&mut main, id, HelperRequest::Ping).await;
+        }
+        send(&mut main, &Message::Ping { seq: 3 }).await.unwrap();
+
+        let first = receive(&mut main).await.unwrap();
+        let second = receive(&mut main).await.unwrap();
+
+        let busy = Message::Reply {
+            id: RELAYED_AT_ONCE as u64,
+            outcome: Outcome::Busy,
+        };
+        assert_eq!(first, busy);
+        assert_eq!(second, Message::Pong { seq: 3 });
+    }
+
+    #[tokio::test]
+    async fn a_message_only_the_worker_sends_ends_the_channel() {
+        for message in [
+            Message::Reply {
+                id: 1,
+                outcome: Outcome::Busy,
+            },
+            Message::Welcome {
+                version: 2,
+                unix_ms: 0,
+            },
+        ] {
+            let (mut main, worker) = tokio::io::duplex(16 * 1024);
+            let ended = tokio::spawn(answer(worker, fake(Duration::ZERO, false)));
+
+            send(&mut main, &message).await.unwrap();
+
+            assert!(matches!(ended.await.unwrap(), LinkError::Unexpected));
+        }
     }
 }
