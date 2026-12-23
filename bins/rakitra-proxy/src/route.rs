@@ -197,7 +197,7 @@ pub(crate) mod tests {
     fn port(found: Option<Found<'_>>) -> Option<u16> {
         match found?.upstream? {
             Upstream::Loopback(port) => Some(port.get()),
-            Upstream::Site(_) => None,
+            Upstream::Site(_) | Upstream::Panel => None,
         }
     }
 

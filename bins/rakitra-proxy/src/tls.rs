@@ -95,7 +95,7 @@ mod tests {
     use crate::conn::{Limits, Listener, tls_connection};
     use crate::forward::Forwarder;
     use crate::forward::tests::{
-        Answer, App, OK, Proxy, app, eventually, proxy_on, read_answer, soon, values,
+        Answer, App, OK, Proxy, app, eventually, proxy_for, proxy_on, read_answer, soon, values,
     };
     use crate::route::tests::{redirecting, table_of};
     use crate::table::Routes;
@@ -718,5 +718,110 @@ mod tests {
         assert_eq!(&hello, b"hello");
         drop(stream);
         proxy.stop().await;
+    }
+
+    /// A table with the panel's route alone, for `panel.example`.
+    fn panel_table() -> RouteTable {
+        serde_json::from_str(
+            r#"{"revision":1,"routes":[{"host":"panel.example","path_prefix":"/","strip_prefix":false,"upstreams":["panel"]}]}"#,
+        )
+        .unwrap()
+    }
+
+    /// Serves the panel's table over TLS; `socket` is where its requests go.
+    async fn serve_panel(f: &Fixture, socket: Option<std::path::PathBuf>) -> Proxy {
+        let certificates = Arc::clone(&f.certificates);
+        let mut forwarder = Forwarder::new(
+            Arc::new(Routes::new(Some(panel_table()))),
+            Some(Arc::clone(&f.certificates)),
+            Limits::STANDARD,
+        );
+        if let Some(socket) = socket {
+            forwarder = forwarder.with_panel(socket);
+        }
+        proxy_for(forwarder, Limits::STANDARD, |socket| {
+            Listener::tls(socket, certificates)
+        })
+        .await
+    }
+
+    /// Answers each connection on `listener` once: `ok` after reading the
+    /// head, which is sent on `heads`; the connection then closes.
+    fn panel_answers(
+        listener: tokio::net::UnixListener,
+        heads: tokio::sync::mpsc::Sender<String>,
+    ) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut head = Vec::new();
+                let mut byte = [0; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read_exact(&mut byte).await.is_err() {
+                        break;
+                    }
+                    head.push(byte[0]);
+                }
+                let _ = heads
+                    .send(String::from_utf8_lossy(&head).into_owned())
+                    .await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                    .await;
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn the_panel_is_reached_on_its_socket_with_the_visitors_address_and_never_kept() {
+        let put = certificate("panel.example");
+        let f = fixture(&[&put]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("panel.sock");
+        let (heads, mut seen) = tokio::sync::mpsc::channel(4);
+        let server = panel_answers(tokio::net::UnixListener::bind(&path).unwrap(), heads);
+        let proxy = serve_panel(&f, Some(path)).await;
+        let config = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+        let mut stream = connect(&proxy, &config, "panel.example").await.unwrap();
+
+        for _ in 0..2 {
+            stream
+                .write_all(
+                    b"GET /v1/health HTTP/1.1\r\nHost: panel.example\r\nX-Real-IP: 6.6.6.6\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            let answer = read_answer(&mut stream).await;
+            assert_eq!((answer.status, answer.body.as_str()), (200, "ok"));
+        }
+
+        // Two requests, two connections: `rakitrad` answers one on each.
+        for _ in 0..2 {
+            let head = soon(seen.recv()).await.unwrap().to_lowercase();
+            assert!(head.starts_with("get /v1/health http/1.1"), "{head}");
+            assert!(head.contains("x-real-ip: 127.0.0.1\r\n"), "{head}");
+            assert!(!head.contains("6.6.6.6"), "{head}");
+        }
+        server.abort();
+        proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_panel_that_does_not_answer_is_a_bad_gateway() {
+        let put = certificate("panel.example");
+        let f = fixture(&[&put]);
+        let dir = tempfile::tempdir().unwrap();
+        // One without a socket, one whose socket nobody listens on.
+        for socket in [None, Some(dir.path().join("none.sock"))] {
+            let proxy = serve_panel(&f, socket).await;
+            let config = Arc::new(visitor(&[&put], 2026, rustls::DEFAULT_VERSIONS));
+            let mut stream = connect(&proxy, &config, "panel.example").await.unwrap();
+            stream
+                .write_all(b"GET / HTTP/1.1\r\nHost: panel.example\r\n\r\n")
+                .await
+                .unwrap();
+
+            assert_eq!(read_answer(&mut stream).await.status, 502);
+            proxy.stop().await;
+        }
     }
 }

@@ -40,6 +40,16 @@ Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). 
 - Setelah `101`, byte disalin ke dua arah tanpa diperiksa, dengan buffer 2 KiB per arah supaya WebSocket yang diam tetap murah. Koneksi WebSocket ke app tidak pernah dipakai ulang, dan tetap dihitung dalam batas 1.024 koneksi sampai tunnel selesai. Paling banyak 512 WebSocket terbuka bersamaan; upgrade berikutnya dijawab `503` tanpa menghubungi app, sehingga request biasa selalu punya sisa slot.
 - Tunnel ditutup setelah 1 jam tanpa byte ke arah mana pun, atau segera setelah kedua sisi menutup. Saat proxy berhenti, tunnel ditutup segera tanpa menunggu 10 detik, karena WebSocket bisa hidup berjam-jam; client WebSocket diharapkan menyambung ulang.
 
+### Panel (5.7c)
+
+Route dengan upstream `"panel"` (tanpa `app_id`, tanpa redirect, tanpa strip, upstream tunggal; paling banyak satu per table) diteruskan ke `panel.sock` di `--panel-dir` (bawaan `/run/rakitra/panel`, sama dengan flag `rakitrad`) ([ADR 0022](adr/0022-panel-mode.md)). Detailnya:
+
+- Hanya lewat HTTPS. Request HTTP biasa ke host panel dijawab 308 ke `https://` tanpa menghubungi `rakitrad`.
+- Satu koneksi untuk satu request: `rakitrad` menjawab satu request lalu menutup, jadi koneksi panel tidak pernah disimpan untuk dipakai ulang.
+- Header `X-Real-IP` ditulis proxy seperti untuk app (nilai dari client dibuang), dan itulah IP yang dipercaya `rakitrad` di `panel.sock`.
+- Socket tidak ada atau tidak menjawab: 502. Proxy yang dijalankan tanpa route panel tidak membuka koneksi apa pun ke socket itu.
+- `PROTOCOL_VERSION` naik ke 12.
+
 ### Sisi `rakitrad` (5.1d)
 
 Aturan lengkapnya ada di [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad). Detail yang dipilih saat implementasi:

@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 use crate::database::now_unix_ms;
 use crate::env::Rekeyed;
 use crate::model::Actor;
+use crate::repository::domain_owner;
 use crate::repository::{change, find, one, rows};
 use crate::sealed::{MAX_REKEY_BATCHES, PerOwner, REKEY_BATCH, stored_key_id};
 use crate::workload::{self, domain_host, domain_target, parse};
@@ -135,13 +136,12 @@ impl Database {
             change(conn, &actor, "certificate.set", now, |tx| {
                 let key = domain_id.to_string();
                 let domain = find(tx, sql::DOMAIN, [&key], workload::domain, "domain")?;
-                let app = domain.app_id.to_string();
-                let owner = find(tx, sql::APP, [&app], workload::app, "app")?;
+                let owner = domain_owner(tx, &domain)?;
                 let row = params![key, id, chain, sealed, key_id, not_before, not_after, now];
                 tx.execute(sql::SET_CERTIFICATE, row)?;
                 // A certificate ends the run of failed orders for the domain.
                 tx.execute(sql::DELETE_CERTIFICATE_ATTEMPT, params![key])?;
-                Ok(((), domain_target(&domain.host, &owner.name)))
+                Ok(((), domain_target(&domain.host, &owner)))
             })
         })
         .await

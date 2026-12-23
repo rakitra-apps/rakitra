@@ -30,7 +30,7 @@ use crate::route::{Found, request_host, request_port};
 use crate::screen;
 use crate::site::{FileBody, Refused, Served, Sites, Wants};
 use crate::table::Routes;
-use crate::upstream::{Cut, Failure, Lease, Pool};
+use crate::upstream::{Cut, Failure, Lease, Pool, Target};
 use crate::websocket;
 
 /// Headers that describe one hop, never passed on (RFC 9110, 7.6.1), plus
@@ -173,6 +173,12 @@ impl Forwarder {
             sites: None,
             sites_unavailable: Sparingly::default(),
         }
+    }
+
+    /// Sends the panel's requests to the socket at `path` (ADR 0022).
+    pub(crate) fn with_panel(mut self, path: std::path::PathBuf) -> Self {
+        self.pool = self.pool.with_panel(path);
+        self
     }
 
     /// Serves the static sites of `sites`.
@@ -496,8 +502,14 @@ impl Forwarder {
                 HeaderValue::try_from(location).map_or(StatusCode::BAD_REQUEST.into(), Turned::To)
             );
         }
-        let port = match found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)? {
-            Upstream::Loopback(port) => port,
+        let target = match found.upstream.ok_or(StatusCode::SERVICE_UNAVAILABLE)? {
+            Upstream::Loopback(port) => Target::App(port.get()),
+            // Plain HTTP never reaches the panel: the visitor moves to HTTPS.
+            Upstream::Panel if !secure => {
+                return Err(HeaderValue::try_from(format!("https://{hostname}{target}"))
+                    .map_or(StatusCode::BAD_REQUEST.into(), Turned::To));
+            }
+            Upstream::Panel => Target::Panel,
             Upstream::Site(release) => {
                 let rest = found.route.path_prefix.rest_of(target).unwrap_or_default();
                 return Ok(Forwarded::Site(
@@ -511,14 +523,18 @@ impl Forwarder {
         };
         let outgoing = outgoing(request, found.route, host, visitor, websocket)?;
         self.pool
-            .send(port.get(), outgoing, working)
+            .send(target, outgoing, working)
             .await
             .map(|(response, lease)| Forwarded::App(response, lease))
             .map_err(|failure| {
-                let port = port.get();
+                let port = target.port();
+                let app = found
+                    .route
+                    .app_id
+                    .map_or_else(|| "panel".to_owned(), |id| id.to_string());
                 let status = match failure {
                     Failure::Visitor(cut) => {
-                        debug!(app = %found.route.app_id, port, error = %failure, "a request body did not arrive whole");
+                        debug!(app = %app, port, error = %failure, "a request body did not arrive whole");
                         return Turned::Away(match cut {
                             Cut::BrokenOff => StatusCode::BAD_REQUEST,
                             Cut::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -529,9 +545,9 @@ impl Forwarder {
                     Failure::Connect(_) | Failure::Exchange(_) => StatusCode::BAD_GATEWAY,
                 };
                 if self.warnings.allow(port) {
-                    warn!(app = %found.route.app_id, port, error = %failure, "the app did not answer");
+                    warn!(app = %app, port, error = %failure, "the app did not answer");
                 } else {
-                    debug!(app = %found.route.app_id, port, error = %failure, "the app did not answer");
+                    debug!(app = %app, port, error = %failure, "the app did not answer");
                 }
                 status.into()
             })
@@ -1208,7 +1224,7 @@ pub(crate) mod tests {
     }
 
     /// Like [`proxy_on`], for a forwarder made by the test.
-    async fn proxy_for(
+    pub(crate) async fn proxy_for(
         forwarder: Forwarder,
         limits: Limits,
         open: impl FnOnce(TcpListener) -> conn::Listener,
@@ -2821,5 +2837,34 @@ pub(crate) mod tests {
             assert!(app.request().await.starts_with(&format!("GET {target} ")));
         }
         proxy.stop().await;
+    }
+
+    #[tokio::test]
+    async fn plain_http_never_reaches_the_panel_and_moves_to_https() {
+        let table: RouteTable = serde_json::from_str(
+            r#"{"revision":1,"routes":[{"host":"panel.example","path_prefix":"/","strip_prefix":false,"upstreams":["panel"]}]}"#,
+        )
+        .unwrap();
+        // A socket that would answer if the request were sent on.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("panel.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let forwarder = Forwarder::new(Arc::new(Routes::new(Some(table))), None, Limits::STANDARD)
+            .with_panel(path);
+        let proxy = proxy_for(forwarder, Limits::STANDARD, conn::Listener::plain).await;
+
+        let answer = proxy.get("panel.example", "/a%20b?c=d").await;
+
+        assert_eq!(answer.status, 308);
+        assert_eq!(
+            values(&answer.head, "location"),
+            ["https://panel.example/a%20b?c=d"]
+        );
+        // Once the proxy is stopped, a connection it had made is queued.
+        proxy.stop().await;
+        let asked =
+            std::future::poll_fn(|cx| std::task::Poll::Ready(listener.poll_accept(cx).is_ready()))
+                .await;
+        assert!(!asked, "the panel was asked");
     }
 }

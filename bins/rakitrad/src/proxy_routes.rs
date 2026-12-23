@@ -34,6 +34,8 @@ use tokio::net::UnixStream;
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
+use crate::panel::{self, Mode};
+
 // Every certificate that can be stored can be sent.
 const _: () = assert!(MAX_CERTIFICATE_CHAIN_LEN == MAX_CHAIN_PEM_LEN);
 const _: () = assert!(MAX_CERTIFICATE_KEY_LEN == MAX_KEY_PEM_LEN);
@@ -150,8 +152,14 @@ impl ProxyLink {
     }
 }
 
-/// One route for each domain, in the same order.
-fn routes(served: Vec<ServedDomain>) -> Result<Vec<Route>> {
+/// One route for each domain, in the same order. The panel's own domain
+/// has one only in public mode: in private mode the proxy does not know the
+/// host (ADR 0022).
+fn routes(served: Vec<ServedDomain>, mode: Mode) -> Result<Vec<Route>> {
+    let served: Vec<ServedDomain> = served
+        .into_iter()
+        .filter(|served| served.domain.app_id.is_some() || mode == Mode::Public)
+        .collect();
     let places: HashMap<&Hostname, usize> = served
         .iter()
         .enumerate()
@@ -186,6 +194,16 @@ fn routes(served: Vec<ServedDomain>) -> Result<Vec<Route>> {
 /// so every route is under `/`. A site's files are counted from the prefix,
 /// so its route strips it (ADR 0020).
 fn route(served: ServedDomain, redirect_to: Option<u16>) -> Route {
+    if served.domain.app_id.is_none() {
+        return Route {
+            app_id: None,
+            host: served.domain.host,
+            path_prefix: PathPrefix::root(),
+            strip_prefix: false,
+            upstreams: Upstreams::from(Upstream::Panel),
+            redirect_to: None,
+        };
+    }
     let (upstreams, strip_prefix) = match (served.site, served.live) {
         (Some(release), _) => (Upstreams::from(Upstream::Site(release)), true),
         (None, Some(port)) => (Upstreams::from(Upstream::Loopback(port)), false),
@@ -300,8 +318,11 @@ impl Sender {
             .served_domains()
             .await
             .context("reading the domains")?;
+        let mode = panel::mode(database)
+            .await
+            .context("reading the panel mode")?;
         let table = self
-            .table(routes(served)?)
+            .table(routes(served, mode)?)
             .context("building the route table")?;
         let (revision, routes) = (table.revision(), table.routes().len());
         match self.link.ask(ProxyRequest::ApplyRoutes(table)).await? {
@@ -330,10 +351,23 @@ impl Sender {
         database: &Database,
         changed: &watch::Receiver<u64>,
     ) -> Result<()> {
-        let stored = database
+        let mut stored = database
             .certificates()
             .await
             .context("reading the certificates")?;
+        // The panel's certificate waits in the database while the panel is
+        // private; the proxy does not get it, so it cannot answer for the host.
+        if panel::mode(database)
+            .await
+            .context("reading the panel mode")?
+            == Mode::Private
+            && let Some(panel) = database
+                .panel_domain()
+                .await
+                .context("reading the panel domain")?
+        {
+            stored.retain(|certificate| certificate.host != panel.host);
+        }
         // Those replaced or removed are not worth remembering.
         self.unusable = stored
             .iter()
@@ -786,7 +820,7 @@ mod tests {
 
     fn route_to(host: &str, upstream: Option<u16>) -> Route {
         Route {
-            app_id: AppId::generate(),
+            app_id: Some(AppId::generate()),
             host: host.parse().unwrap(),
             path_prefix: PathPrefix::root(),
             strip_prefix: false,
@@ -887,7 +921,7 @@ mod tests {
                 };
                 let host = format!("{first}.{label}.{label}.{label}");
                 Route {
-                    app_id,
+                    app_id: Some(app_id),
                     redirect_to,
                     ..route_to(&host, Some(29_999))
                 }
@@ -922,7 +956,7 @@ mod tests {
         assert_eq!(table.revision(), 1);
         assert_eq!(hosts(&table), ["shop.test", "*.shop.test"]);
         for route in table.routes() {
-            assert_eq!(route.app_id, f.app);
+            assert_eq!(route.app_id, Some(f.app));
             assert!(route.path_prefix.is_root());
             assert!(!route.strip_prefix);
             assert!(route.upstreams.as_slice().is_empty(), "no live instance");
@@ -946,7 +980,7 @@ mod tests {
                 .unwrap();
         }
 
-        let built = routes(f.database.served_domains().await.unwrap()).unwrap();
+        let built = routes(f.database.served_domains().await.unwrap(), Mode::Private).unwrap();
         let table = RouteTable::new(1, built).unwrap();
 
         let seen: Vec<(String, Option<&str>)> = table
@@ -1012,7 +1046,7 @@ mod tests {
         let mut served = f.database.served_domains().await.unwrap();
         served.retain(|served| served.domain.redirect_to.is_some());
 
-        let refused = routes(served).unwrap_err();
+        let refused = routes(served, Mode::Private).unwrap_err();
 
         assert_eq!(
             refused.to_string(),
@@ -1247,6 +1281,87 @@ mod tests {
             id: renewed,
         };
         assert_eq!(certificates.lists[2], [left]);
+    }
+
+    async fn go_public(f: &Fixture) {
+        let key: rakitra_db::SettingKey = panel::MODE_KEY.parse().unwrap();
+        f.database.set_setting(&key, "public").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_panel_domain_is_routed_to_the_panel_only_in_public_mode() {
+        let f = fixture().await;
+        f.add_domain("shop.test").await;
+        f.database
+            .set_panel_domain(&owner(), &"panel.test".parse().unwrap())
+            .await
+            .unwrap();
+        let served = || f.database.served_domains();
+
+        let private = routes(served().await.unwrap(), Mode::Private).unwrap();
+        let public = routes(served().await.unwrap(), Mode::Public).unwrap();
+
+        assert_eq!(private.len(), 1, "the host is unknown to the proxy");
+        assert_eq!(public.len(), 2);
+        let panel = public.iter().find(|r| r.host.to_string() == "panel.test");
+        let panel = panel.unwrap();
+        assert_eq!(panel.app_id, None);
+        assert_eq!(panel.upstreams.as_slice(), [Upstream::Panel]);
+        assert!(!panel.strip_prefix && panel.redirect_to.is_none());
+        // The table with the panel route passes the proxy's own checks.
+        RouteTable::new(1, public).unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirect_places_stay_right_when_the_panel_route_is_left_out() {
+        let f = fixture().await;
+        f.database
+            .set_panel_domain(&owner(), &"a-panel.test".parse().unwrap())
+            .await
+            .unwrap();
+        f.add_domain("shop.test").await;
+        f.database
+            .add_redirect(
+                &owner(),
+                f.app,
+                &"www.shop.test".parse().unwrap(),
+                &"shop.test".parse().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let built = routes(f.database.served_domains().await.unwrap(), Mode::Private).unwrap();
+        let table = RouteTable::new(1, built).unwrap();
+
+        let target = table
+            .routes()
+            .iter()
+            .find_map(|route| table.redirect_target(route))
+            .unwrap();
+        assert_eq!(target.as_str(), "shop.test");
+    }
+
+    #[tokio::test]
+    async fn the_panel_certificate_goes_to_the_proxy_only_in_public_mode() {
+        let f = fixture().await;
+        let shop = f.add_domain("shop.test").await;
+        let panel = f
+            .database
+            .set_panel_domain(&owner(), &"panel.test".parse().unwrap())
+            .await
+            .unwrap();
+        f.certify(shop, 1).await;
+        f.certify(panel.id, 1).await;
+        let mut proxy = FakeProxy::start(Vec::new());
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+        let changed = RoutesChanged::default().subscribe();
+
+        proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts(), ["shop.test"]);
+
+        go_public(&f).await;
+        proxy.round(&mut sender, &f.database, &changed).await;
+        assert_eq!(proxy.puts(), ["shop.test", "panel.test"]);
     }
 
     #[tokio::test]

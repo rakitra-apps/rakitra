@@ -539,3 +539,32 @@ async fn rotation_passes_a_private_key_it_cannot_open_and_the_wrong_key_is_found
     let good = ring(&[1, 3, 4]);
     assert_eq!(f.db.certificate_keys_that_fail(&good).await.unwrap(), []);
 }
+
+#[tokio::test]
+async fn the_panel_domain_has_a_certificate_like_any_other_and_loses_it_with_the_domain() {
+    let f = fixture().await;
+    let panel =
+        f.db.set_panel_domain(&owner(), &"panel.example.com".parse().unwrap())
+            .await
+            .unwrap();
+
+    f.set(&panel, &certificate(1)).await;
+
+    let hosts: Vec<_> =
+        f.db.certificates()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|stored| stored.host.to_string())
+            .collect();
+    assert_eq!(hosts, ["panel.example.com"]);
+    let events = f.db.audit_events(0, 1000).await.unwrap();
+    let last = events.last().unwrap();
+    assert_eq!(last.action, "certificate.set");
+    assert_eq!(last.target.as_deref(), Some("panel.example.com (panel)"));
+
+    f.db.set_panel_domain(&owner(), &"other.example.com".parse().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(f.db.certificates().await.unwrap(), []);
+}
