@@ -34,6 +34,7 @@ mod panel;
 pub mod prompt;
 pub mod remote;
 mod session;
+mod setup;
 mod table;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -297,6 +298,7 @@ where
         Some(("rollback", sub)) => deploys::rollback(context, &options, sub, &mut io),
         Some(("domain", sub)) => domains::domain(context, &options, sub, &mut io),
         Some(("panel", sub)) => panel::panel(context, &options, sub, &mut io),
+        Some(("setup", sub)) => setup::setup(context, &options, sub, &mut io),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
         Some(("user", sub)) => users::user(context, &options, sub, &mut io),
         Some(("session", sub)) => account::session(context, &options, sub, &mut io),
@@ -400,6 +402,7 @@ fn command() -> Command {
         .subcommand(logs::command())
         .subcommand(domains::command())
         .subcommand(panel::command())
+        .subcommand(setup::command())
         .subcommand(users::command())
         .subcommand(account::session_command())
         .subcommand(account::audit_command())

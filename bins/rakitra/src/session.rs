@@ -91,7 +91,7 @@ pub(crate) fn login(
 }
 
 /// The answer of a sign-in or a re-authentication, and the token in it.
-fn session_of(raw: &[u8]) -> Result<(SignedIn, SessionToken), Failure> {
+pub(crate) fn session_of(raw: &[u8]) -> Result<(SignedIn, SessionToken), Failure> {
     let mut signed: SignedIn = serde_json::from_slice(raw)
         .map_err(|error| Failure::from(&rakitra_client::Error::Decode(error)))?;
     let token = signed
@@ -464,7 +464,11 @@ fn end_previous(
 }
 
 /// The body of a sign-in.
-fn sign_in(username: &str, password: &SecretString, code: Option<&SecretString>) -> SignInRequest {
+pub(crate) fn sign_in(
+    username: &str,
+    password: &SecretString,
+    code: Option<&SecretString>,
+) -> SignInRequest {
     SignInRequest {
         username: username.to_owned(),
         password: Secret::new(password.expose_secret().to_owned()),
