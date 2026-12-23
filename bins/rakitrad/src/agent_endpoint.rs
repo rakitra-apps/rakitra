@@ -870,4 +870,231 @@ mod tests {
         assert!(unknown.is_none());
         assert!(junk.is_none());
     }
+
+    use rakitra_ipc::proxy::{ProxyRequest, ProxyResponse};
+    use rakitra_link::{DiskOutcome, DiskRequest};
+
+    #[tokio::test]
+    async fn disk_and_proxy_calls_reach_the_worker_and_their_replies_come_back() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        let fleet = Arc::clone(&f.endpoint.fleet);
+        let (disk_name, disk_fleet) = (name.clone(), Arc::clone(&fleet));
+        let disk = tokio::spawn(async move {
+            disk_fleet
+                .work(
+                    &disk_name,
+                    DiskRequest::Apps,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+        });
+        let Message::Work { id, request } = receive(&mut tls).await.unwrap() else {
+            panic!("work was expected");
+        };
+        assert_eq!(request, DiskRequest::Apps);
+        send(
+            &mut tls,
+            &Message::Worked {
+                id,
+                outcome: DiskOutcome::Done,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(disk.await.unwrap(), Ok(DiskOutcome::Done));
+
+        let proxy = tokio::spawn(async move {
+            fleet
+                .proxy(
+                    &name,
+                    ProxyRequest::Status,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+        });
+        let Message::Proxy { id, request } = receive(&mut tls).await.unwrap() else {
+            panic!("a proxy call was expected");
+        };
+        assert_eq!(request, ProxyRequest::Status);
+        send(
+            &mut tls,
+            &Message::Proxied {
+                id,
+                outcome: rakitra_link::ProxyOutcome::Answered {
+                    response: ProxyResponse::Stored,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(proxy.await.unwrap(), Ok(ProxyResponse::Stored));
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_the_wrong_kind_ends_the_channel_and_fails_the_call() {
+        for kind in 0..3 {
+            let f = fixture().await;
+            let (cert, key, _) = worker(&f, "edge-1").await;
+            let (opened, _halt, served) = open(&f, &cert, &key).await;
+            let mut tls = opened.unwrap();
+            let name: ServerName = "edge-1".parse().unwrap();
+            let fleet = Arc::clone(&f.endpoint.fleet);
+            let asked = tokio::spawn(async move {
+                fleet
+                    .ask(
+                        &name,
+                        HelperRequest::Ping,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+            });
+            let Message::Call { id, .. } = receive(&mut tls).await.unwrap() else {
+                panic!("a call was expected");
+            };
+            // A helper call answered as disk work, as a proxy call, or by
+            // a reply of the wrong kind in a message that is not an answer.
+            let wrong = match kind {
+                0 => Message::Worked {
+                    id,
+                    outcome: DiskOutcome::Done,
+                },
+                1 => Message::Proxied {
+                    id,
+                    outcome: rakitra_link::ProxyOutcome::Busy,
+                },
+                _ => Message::Welcome {
+                    unix_ms: 0,
+                    version: rakitra_link::PROTOCOL_VERSION,
+                },
+            };
+            send(&mut tls, &wrong).await.unwrap();
+
+            served.await.unwrap().unwrap();
+            assert_eq!(asked.await.unwrap(), Err(CallError::Closed));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_beyond_the_open_limit_is_turned_away_as_busy() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        let ask = |fleet: Arc<Fleet>, name: ServerName| {
+            tokio::spawn(async move {
+                fleet
+                    .ask(
+                        &name,
+                        HelperRequest::Ping,
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+            })
+        };
+        // Each call is seen by the worker before the next one is asked, so
+        // exactly `OPEN_CALLS` are open when the last one arrives.
+        let mut open_calls = Vec::new();
+        for _ in 0..OPEN_CALLS {
+            let task = ask(Arc::clone(&f.endpoint.fleet), name.clone());
+            let Message::Call { id, .. } = receive(&mut tls).await.unwrap() else {
+                panic!("a call was expected");
+            };
+            open_calls.push((id, task));
+        }
+
+        let over = ask(Arc::clone(&f.endpoint.fleet), name.clone());
+        assert_eq!(over.await.unwrap(), Err(CallError::Busy));
+
+        for (id, task) in open_calls {
+            send(
+                &mut tls,
+                &Message::Reply {
+                    id,
+                    outcome: rakitra_link::Outcome::Answered {
+                        response: HelperResponse::Pong,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(task.await.unwrap(), Ok(HelperResponse::Pong));
+        }
+    }
+
+    /// An endpoint over a database with no CA, as before any worker is added.
+    fn endpoint_without_ca(dir: &std::path::Path) -> Arc<Endpoint> {
+        let database = Database::open(&dir.join("data")).unwrap();
+        let key = MasterKey::from_bytes(KeyId::new(1).unwrap(), &[1; 32]).unwrap();
+        Arc::new(Endpoint::new(
+            database,
+            Arc::new(Keyring::new([key]).unwrap()),
+            clock,
+            Fleet::new(),
+        ))
+    }
+
+    fn bound_in(dir: &std::path::Path) -> Bound {
+        let sockets = dir.join("sockets");
+        std::fs::create_dir(&sockets).unwrap();
+        let dir = crate::socket::SocketDir::new(&sockets).unwrap();
+        crate::socket::bind_as(&dir, "agent.sock").unwrap()
+    }
+
+    #[tokio::test]
+    async fn only_the_proxys_user_is_served_on_the_agent_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint_without_ca(dir.path());
+        let bound = bound_in(dir.path());
+        let path = bound.path().to_path_buf();
+        let me = crate::socket::own_uid().unwrap();
+        let (halt, stopped) = watch::channel(false);
+        // Another uid is the proxy's: this process is refused.
+        let served = tokio::spawn(serve(endpoint, bound, me.wrapping_add(1), stopped));
+
+        let mut refused = UnixStream::connect(&path).await.unwrap();
+        let mut byte = [0_u8; 1];
+        let read = tokio::io::AsyncReadExt::read(&mut refused, &mut byte).await;
+
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        halt.send(true).unwrap();
+        served.await.unwrap();
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_connection_from_the_proxy_without_a_ca_is_closed_and_stopping_closes_the_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint_without_ca(dir.path());
+        let bound = bound_in(dir.path());
+        let path = bound.path().to_path_buf();
+        let me = crate::socket::own_uid().unwrap();
+        let (halt, stopped) = watch::channel(false);
+        let served = tokio::spawn(serve(endpoint, bound, me, stopped));
+
+        let mut client = UnixStream::connect(&path).await.unwrap();
+        let mut byte = [0_u8; 1];
+        let read = tokio::io::AsyncReadExt::read(&mut client, &mut byte).await;
+
+        assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        halt.send(true).unwrap();
+        served.await.unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_channel_says_why_it_ended() {
+        for (ended, text) in [
+            (Ended::Stopped, "stopping"),
+            (Ended::Revoked, "no longer valid"),
+            (Ended::Silent, "quiet"),
+            (Ended::Failed(LinkError::Unexpected), "unexpected"),
+        ] {
+            assert!(ended.to_string().contains(text), "{ended}");
+        }
+    }
 }
