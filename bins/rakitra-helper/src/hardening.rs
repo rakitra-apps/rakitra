@@ -17,9 +17,10 @@ use std::path::{Path, PathBuf};
 use rakitra_ipc::helper::{FIREWALL_CONFIRM_WINDOW, HardenStep, HelperFailure, SshPort};
 use tracing::info;
 
+use crate::manager::Init;
 use crate::runner::{
-    FALLOCATE, MKSWAP, NFT, RunError, Runner, SSHD, SWAPON, SYSCTL, SYSTEMCTL, SYSTEMD_RUN,
-    SystemCommand,
+    FALLOCATE, MKSWAP, NFT, RC_SERVICE, RC_UPDATE, RunError, Runner, SSHD, SWAPON, SYSCTL,
+    SYSTEMCTL, SYSTEMD_RUN, SystemCommand,
 };
 use crate::system::{Failure, System, blocking, write_atomic};
 
@@ -44,6 +45,18 @@ pub(crate) struct HostPaths {
     pub(crate) fstab: PathBuf,
     /// The program of automatic updates, which must be installed.
     pub(crate) unattended: PathBuf,
+    /// OpenRC: the script `crond` runs daily for automatic updates,
+    /// `/etc/periodic/daily/rakitra-security-updates`.
+    pub(crate) periodic: PathBuf,
+    /// OpenRC: the program that runs the daily scripts, `/usr/sbin/crond`,
+    /// which must be installed.
+    pub(crate) crond: PathBuf,
+    /// OpenRC: the script that puts the old firewall rules back,
+    /// `/run/rakitra/firewall-revert.sh`.
+    pub(crate) revert_script: PathBuf,
+    /// OpenRC: the pid file of that script while it waits,
+    /// `/run/rakitra/firewall-revert.pid`.
+    pub(crate) revert_pid: PathBuf,
 }
 
 impl HostPaths {
@@ -57,6 +70,10 @@ impl HostPaths {
             swap: PathBuf::from("/var/swap/rakitra.swap"),
             fstab: PathBuf::from("/etc/fstab"),
             unattended: PathBuf::from("/usr/bin/unattended-upgrade"),
+            periodic: PathBuf::from("/etc/periodic/daily/rakitra-security-updates"),
+            crond: PathBuf::from("/usr/sbin/crond"),
+            revert_script: PathBuf::from("/run/rakitra/firewall-revert.sh"),
+            revert_pid: PathBuf::from("/run/rakitra/firewall-revert.pid"),
         }
     }
 }
@@ -66,6 +83,24 @@ const REVERT_TIMER: &str = "rakitra-firewall-revert.timer";
 
 /// The unit that loads the saved rules at boot.
 const BOOT_UNIT: &str = "rakitra-firewall.service";
+
+/// The OpenRC script that does the same.
+const OPENRC_FIREWALL: &str = "rakitra-firewall";
+
+/// OpenRC's program that starts a process in the background and keeps its pid.
+const START_STOP_DAEMON: &str = "/sbin/start-stop-daemon";
+
+/// The shell that runs the way back under OpenRC: it runs one fixed script.
+const SH: &str = "/bin/sh";
+
+/// The script `crond` runs every day under OpenRC (Alpine has no
+/// `unattended-upgrades`). `apk` has no security-only upgrade: every package
+/// is brought to the version of its release branch.
+const PERIODIC_SCRIPT: &str = "\
+#!/bin/sh
+# Written by rakitra-helper (ADR 0041). Changes are overwritten.
+exec /sbin/apk upgrade --quiet --no-progress
+";
 
 /// The size of the swap file: 1 GiB.
 const SWAP_SIZE: &str = "1G";
@@ -144,6 +179,32 @@ table inet rakitra {{
     )
 }
 
+/// The path of a program that is not in the same place on every distro.
+fn tool(init: Init, systemd: &'static str, openrc: &'static str) -> &'static str {
+    match init {
+        Init::Systemd => systemd,
+        Init::OpenRc => openrc,
+    }
+}
+
+/// `rc-update add SERVICE RUNLEVEL`.
+fn rc_add(service: &str, runlevel: &str) -> SystemCommand {
+    SystemCommand::new(RC_UPDATE, ["add", service, runlevel])
+}
+
+/// `start-stop-daemon` acting on the pid file of the way back.
+fn revert_daemon(pid_file: &Path, verb: &str) -> SystemCommand {
+    SystemCommand::new(
+        START_STOP_DAEMON,
+        [
+            std::ffi::OsString::from(verb),
+            "--quiet".into(),
+            "--pidfile".into(),
+            pid_file.as_os_str().to_owned(),
+        ],
+    )
+}
+
 fn systemctl<'a>(args: impl IntoIterator<Item = &'a str>) -> SystemCommand {
     SystemCommand::new(
         SYSTEMCTL,
@@ -182,11 +243,78 @@ fn pending_path(saved: &Path) -> PathBuf {
 /// Whether the way back is still scheduled: `systemctl is-active` succeeds
 /// only for a timer that has not fired.
 async fn revert_scheduled<R: Runner>(system: &System<R>) -> bool {
+    let check = match system.init {
+        Init::Systemd => systemctl(["is-active", REVERT_TIMER]),
+        Init::OpenRc => revert_daemon(&system.paths.host.revert_pid, "--status"),
+    };
+    system.runner.run(&check).await.is_ok()
+}
+
+/// Cancels the way back.
+async fn cancel_revert<R: Runner>(system: &System<R>) -> Result<(), RunError> {
+    let stop = match system.init {
+        Init::Systemd => systemctl(["stop", REVERT_TIMER]),
+        Init::OpenRc => revert_daemon(&system.paths.host.revert_pid, "--stop"),
+    };
+    system.runner.run(&stop).await
+}
+
+/// Schedules `nft args` to run in [`FIREWALL_CONFIRM_WINDOW`], so that it
+/// happens even if the helper dies. systemd: a transient timer. OpenRC: a
+/// fixed script, started in the background by `start-stop-daemon`.
+async fn schedule_revert<R: Runner>(
+    system: &System<R>,
+    back: Vec<std::ffi::OsString>,
+) -> Result<(), Failure> {
+    let window = FIREWALL_CONFIRM_WINDOW.as_secs();
+    if system.init == Init::OpenRc {
+        let mut line = String::new();
+        for word in &back {
+            let word = word.to_str().filter(|w| !w.contains('\'')).ok_or_else(|| {
+                Failure::new(HelperFailure::Io, "a path of the firewall cannot be quoted")
+            })?;
+            line.push_str(" '");
+            line.push_str(word);
+            line.push('\'');
+        }
+        let script = format!(
+            "#!/bin/sh\n# Written by rakitra-helper (ADR 0041).\nsleep {window}\nexec {NFT}{line}\n"
+        );
+        write_text(&system.paths.host.revert_script, script, 0o700).await?;
+        let start = SystemCommand::new(
+            START_STOP_DAEMON,
+            [
+                std::ffi::OsString::from("--start"),
+                "--quiet".into(),
+                "--background".into(),
+                "--make-pidfile".into(),
+                "--pidfile".into(),
+                system.paths.host.revert_pid.as_os_str().to_owned(),
+                "--exec".into(),
+                SH.into(),
+                "--".into(),
+                system.paths.host.revert_script.as_os_str().to_owned(),
+            ],
+        );
+        return system
+            .runner
+            .run(&start)
+            .await
+            .map_err(|error| Failure::run("start-stop-daemon (the way back)", &error));
+    }
+    let mut schedule: Vec<std::ffi::OsString> = vec![
+        "--quiet".into(),
+        "--unit=rakitra-firewall-revert".into(),
+        format!("--on-active={window}s").into(),
+        "--timer-property=AccuracySec=1s".into(),
+        NFT.into(),
+    ];
+    schedule.extend(back);
     system
         .runner
-        .run(&systemctl(["is-active", REVERT_TIMER]))
+        .run(&SystemCommand::new(SYSTEMD_RUN, schedule))
         .await
-        .is_ok()
+        .map_err(|error| Failure::run("systemd-run (the way back)", &error))
 }
 
 async fn exists(path: PathBuf) -> Result<bool, Failure> {
@@ -241,25 +369,13 @@ async fn load<R: Runner>(system: &System<R>, saved: &Path, pending: &Path) -> Re
             .map(Into::into)
             .collect()
     };
-    let mut schedule: Vec<std::ffi::OsString> = vec![
-        "--quiet".into(),
-        "--unit=rakitra-firewall-revert".into(),
-        format!("--on-active={}s", FIREWALL_CONFIRM_WINDOW.as_secs()).into(),
-        "--timer-property=AccuracySec=1s".into(),
-        NFT.into(),
-    ];
-    schedule.extend(back);
-    system
-        .runner
-        .run(&SystemCommand::new(SYSTEMD_RUN, schedule))
-        .await
-        .map_err(|error| Failure::run("systemd-run (the way back)", &error))?;
+    schedule_revert(system, back).await?;
     let loaded = system
         .runner
         .run(&SystemCommand::new(NFT, [Path::new("-f"), pending]))
         .await;
     if let Err(error) = loaded {
-        if let Err(stop) = system.runner.run(&systemctl(["stop", REVERT_TIMER])).await {
+        if let Err(stop) = cancel_revert(system).await {
             info!(%stop, "stopping the way back after a failed load did nothing");
         }
         return Err(Failure::run("nft -f", &error));
@@ -288,16 +404,28 @@ pub(crate) async fn confirm_firewall<R: Runner>(system: &System<R>) -> Result<()
         })
         .await?;
     }
-    system
-        .runner
-        .run(&systemctl(["enable", BOOT_UNIT]))
+    let enable = match system.init {
+        Init::Systemd => Some(systemctl(["enable", BOOT_UNIT])),
+        // `rc-update add` of a script that is added already is not an error
+        // worth running; look first.
+        Init::OpenRc => {
+            if exists(system.paths.runlevel.join(OPENRC_FIREWALL)).await? {
+                None
+            } else {
+                Some(rc_add(OPENRC_FIREWALL, "default"))
+            }
+        }
+    };
+    if let Some(enable) = enable {
+        system
+            .runner
+            .run(&enable)
+            .await
+            .map_err(|error| Failure::run("enabling the firewall at boot", &error))?;
+    }
+    cancel_revert(system)
         .await
-        .map_err(|error| Failure::run("systemctl enable", &error))?;
-    system
-        .runner
-        .run(&systemctl(["stop", REVERT_TIMER]))
-        .await
-        .map_err(|error| Failure::run("systemctl stop", &error))
+        .map_err(|error| Failure::run("cancelling the way back", &error))
 }
 
 /// Carries out one hardening step.
@@ -316,14 +444,44 @@ async fn sysctl<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     system
         .runner
         .run(&SystemCommand::new(
-            SYSCTL,
+            tool(system.init, SYSCTL, "/sbin/sysctl"),
             [Path::new("-e"), Path::new("-q"), Path::new("-p"), path],
         ))
         .await
         .map_err(|error| Failure::run("sysctl -p", &error))
 }
 
+/// OpenRC: a daily `apk upgrade` through `crond`, which is made sure to run.
+async fn auto_updates_openrc<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+    if !exists(system.paths.host.crond.clone()).await? {
+        return Err(Failure::new(
+            HelperFailure::NotInstalled,
+            "crond is not installed",
+        ));
+    }
+    write_file(&system.paths.host.periodic, PERIODIC_SCRIPT, 0o755).await?;
+    if !exists(system.paths.runlevel.join("crond")).await? {
+        system
+            .runner
+            .run(&rc_add("crond", "default"))
+            .await
+            .map_err(|error| Failure::run("rc-update add crond", &error))?;
+    }
+    let running = SystemCommand::new(RC_SERVICE, ["crond", "status"]);
+    if system.runner.run(&running).await.is_err() {
+        system
+            .runner
+            .run(&SystemCommand::new(RC_SERVICE, ["crond", "start"]))
+            .await
+            .map_err(|error| Failure::run("rc-service crond start", &error))?;
+    }
+    Ok(())
+}
+
 async fn auto_updates<R: Runner>(system: &System<R>) -> Result<(), Failure> {
+    if system.init == Init::OpenRc {
+        return auto_updates_openrc(system).await;
+    }
     if !exists(system.paths.host.unattended.clone()).await? {
         return Err(Failure::new(
             HelperFailure::NotInstalled,
@@ -386,12 +544,18 @@ async fn make_swap<R: Runner>(system: &System<R>, path: &Path) -> Result<(), Fai
         .map_err(|error| Failure::run("fallocate", &error))?;
     system
         .runner
-        .run(&SystemCommand::new(MKSWAP, [path]))
+        .run(&SystemCommand::new(
+            tool(system.init, MKSWAP, "/sbin/mkswap"),
+            [path],
+        ))
         .await
         .map_err(|error| Failure::run("mkswap", &error))?;
     system
         .runner
-        .run(&SystemCommand::new(SWAPON, [path]))
+        .run(&SystemCommand::new(
+            tool(system.init, SWAPON, "/sbin/swapon"),
+            [path],
+        ))
         .await
         .map_err(|error| Failure::run("swapon", &error))
 }
@@ -496,11 +660,15 @@ async fn ssh<R: Runner>(system: &System<R>) -> Result<(), Failure> {
         restore(&path, old).await?;
         return Err(Failure::run("sshd -t", &error));
     }
+    let reload = match system.init {
+        Init::Systemd => systemctl(["reload", "ssh.service"]),
+        Init::OpenRc => SystemCommand::new(RC_SERVICE, ["sshd", "reload"]),
+    };
     system
         .runner
-        .run(&systemctl(["reload", "ssh.service"]))
+        .run(&reload)
         .await
-        .map_err(|error: RunError| Failure::run("systemctl reload", &error))
+        .map_err(|error: RunError| Failure::run("reloading sshd", &error))
 }
 
 /// Puts `old` back where `path` was, or removes the file that was not there.
@@ -950,6 +1118,101 @@ mod tests {
 
         assert_eq!(response, failed(HelperFailure::CommandFailed));
         assert!(!fixture.system.paths.host.sshd.exists());
+    }
+
+    #[tokio::test]
+    async fn openrc_schedules_the_way_back_as_a_script() {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+        fixture
+            .runner()
+            .fail_next("/sbin/start-stop-daemon", Some(3));
+
+        let response = fixture.ask(apply(22)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        let script = std::fs::read_to_string(&fixture.system.paths.host.revert_script).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains("\nsleep 60\n"));
+        assert!(script.ends_with("exec /usr/sbin/nft 'delete' 'table' 'inet' 'rakitra'\n"));
+        assert_eq!(
+            std::fs::metadata(&fixture.system.paths.host.revert_script)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        let ran = fixture.ran();
+        assert!(ran[0].starts_with("/sbin/start-stop-daemon --status --quiet --pidfile "));
+        assert!(
+            ran[2]
+                .starts_with("/sbin/start-stop-daemon --start --quiet --background --make-pidfile")
+        );
+        assert!(ran[2].contains(" --exec /bin/sh -- "));
+        assert!(ran.iter().all(|line| !line.contains("systemd")));
+    }
+
+    #[tokio::test]
+    async fn openrc_confirms_by_adding_the_script_and_stopping_the_wait() {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+        let pending = pending_path(&fixture.system.paths.host.firewall);
+        std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+        std::fs::write(&pending, "rules").unwrap();
+
+        let response = fixture.ask(HelperRequest::ConfirmFirewall).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        let ran = fixture.ran();
+        assert_eq!(ran[1], "/sbin/rc-update add rakitra-firewall default");
+        assert!(ran[2].starts_with("/sbin/start-stop-daemon --stop --quiet --pidfile "));
+    }
+
+    #[tokio::test]
+    async fn openrc_updates_come_from_a_daily_apk_upgrade() {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+
+        let missing = fixture.ask(harden_request(HardenStep::AutoUpdates)).await;
+        assert_eq!(missing, failed(HelperFailure::NotInstalled));
+
+        std::fs::write(&fixture.system.paths.host.crond, "").unwrap();
+        fixture.runner().fail_next("/sbin/rc-service", Some(3));
+        let response = fixture.ask(harden_request(HardenStep::AutoUpdates)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(
+            std::fs::read_to_string(&fixture.system.paths.host.periodic).unwrap(),
+            PERIODIC_SCRIPT
+        );
+        assert_eq!(
+            std::fs::metadata(&fixture.system.paths.host.periodic)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fixture.ran(),
+            [
+                "/sbin/rc-update add crond default",
+                "/sbin/rc-service crond status",
+                "/sbin/rc-service crond start",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn openrc_uses_the_paths_of_alpine() {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+
+        let response = fixture.ask(harden_request(HardenStep::Sysctl)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert!(fixture.ran()[0].starts_with("/sbin/sysctl -e -q -p "));
     }
 
     #[test]
