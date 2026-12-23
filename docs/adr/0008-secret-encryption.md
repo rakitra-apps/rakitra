@@ -26,7 +26,7 @@ Batasan:
 - `unsafe` dilarang di crate milik sendiri.
 - RAM `rakitrad` ≤ 25 MB, dan binary-nya ≤ 4 MB (sekarang 3,5 MB).
 - `rakitrad` berjalan sebagai user biasa. Hanya `rakitra-helper` yang root.
-- Distro tier 1 memakai systemd (Debian, Ubuntu) dan OpenRC (Alpine, M9).
+- Distro tier 1 memakai systemd (Debian, Ubuntu) dan OpenRC (Alpine, M7).
 - Tanpa versi crate ganda (`deny.toml`).
 
 ## Pilihan yang dipertimbangkan
@@ -42,7 +42,7 @@ Batasan:
 
 ## Keputusan
 
-XChaCha20-Poly1305. Untuk master key: pilihan 3 di systemd, dengan antarmuka yang netral sehingga OpenRC bisa memakai cara lain di M9.
+XChaCha20-Poly1305. Untuk master key: pilihan 3 di systemd, dengan antarmuka yang netral sehingga OpenRC bisa memakai cara lain di M7.
 
 ### Crate `rakitra-crypto`
 
@@ -83,7 +83,7 @@ versi (1 byte, 0x01) ‖ key id (4 byte, big-endian) ‖ nonce (24 byte) ‖ cip
   - tidak bisa dibaca user lain.
 
   Default `--key-dir` adalah `$CREDENTIALS_DIRECTORY` kalau di-set oleh systemd.
-- Installer (M6) membuat `master-1` dengan `systemd-creds encrypt` dan menulis `LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred` di unit `rakitrad`. Hasilnya, key at-rest terenkripsi ke TPM2 kalau ada, dan ke host key milik root kalau tidak. Cara memuat key di OpenRC diputuskan di M9. Kandidatnya: helper atau `rakitra-run` memberikan isinya lewat file descriptor saat start.
+- Installer (M9) membuat `master-1` dengan `systemd-creds encrypt` dan menulis `LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred` di unit `rakitrad`. Hasilnya, key at-rest terenkripsi ke TPM2 kalau ada, dan ke host key milik root kalau tidak. Cara memuat key di OpenRC diputuskan di M7. Kandidatnya: helper atau `rakitra-run` memberikan isinya lewat file descriptor saat start.
 - `rakitrad` **menolak start** dalam dua keadaan: tidak ada key sama sekali, atau `env_vars` memakai key id yang tidak dimuat. Pesannya menyebut id yang hilang. Secret yang tidak bisa dibuka lebih baik ketahuan saat start daripada saat deploy.
 - `rakitrad` tidak pernah menulis key ke disk, log, atau API.
 
@@ -92,7 +92,7 @@ versi (1 byte, 0x01) ‖ key id (4 byte, big-endian) ‖ nonce (24 byte) ‖ cip
 - Key baru mendapat id terbesar + 1 dan menjadi key **aktif**: semua enkripsi baru memakainya. Key lama tetap dipakai untuk membuka baris lama.
 - Setelah key baru dimuat, `rakitrad` mengenkripsi ulang baris yang masih memakai key lama. Prosesnya berjalan per batch dalam transaksi, masing-masing dengan entri audit `env.rekey` (jumlah dan key id, tanpa nama atau nilai).
 - Key lama boleh dibuang setelah tidak ada lagi baris yang memakainya. API menunjukkan jumlah baris per key id.
-- Membuat dan memasang key baru butuh root, jadi dilakukan lewat installer atau CLI root (M4/M6), bukan lewat API.
+- Membuat dan memasang key baru butuh root, jadi dilakukan lewat installer atau CLI root (M4/M9), bukan lewat API.
 
 ### Yang dilindungi dan yang tidak
 
@@ -104,7 +104,7 @@ versi (1 byte, 0x01) ‖ key id (4 byte, big-endian) ‖ nonce (24 byte) ‖ cip
 - **Tidak dilindungi:**
   - eksekusi kode di dalam `rakitrad`. `rakitrad` memegang key di memori, karena dibutuhkan untuk menulis env file app dan menampilkan secret setelah re-auth;
   - root di server;
-  - memori `rakitrad` yang masuk swap. Mitigasinya `MemorySwapMax=0` di unit, yang ditulis installer (M6). `mlock` butuh `unsafe` dan tidak dipakai.
+  - memori `rakitrad` yang masuk swap. Mitigasinya `MemorySwapMax=0` di unit, yang ditulis installer (M9). `mlock` butuh `unsafe` dan tidak dipakai.
 - **Kehilangan key berarti secret hilang.** Backup database tanpa key tidak bisa memulihkan env var. Installer dan dokumentasi meminta owner menyimpan salinan key di tempat terpisah.
 
 ### Dependensi baru (butuh persetujuan owner)

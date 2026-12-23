@@ -24,17 +24,18 @@ Setiap fase punya kriteria selesai. Fase berikutnya baru dimulai setelah kriteri
 - Env vars terenkripsi, log, zero-downtime deploy, rollback
 - Auth: password + TOTP, sesi aman, audit log
 - Mode panel public & private (private via SSH tunnel)
-- CLI lengkap + Web UI dasar
+- CLI lengkap (Web UI dasar menyusul di Fase 2)
 - Dokumentasi pengguna minimum di `docs/` (instalasi, deploy pertama, troubleshooting)
 
-Urutan pengerjaan di dalam fase ini: single-server Debian/Ubuntu → proxy + ACME → multi-server → Alpine/OpenRC → DNS provider tambahan. Dengan urutan ini, setiap langkah sudah bisa dipakai sendiri.
+Urutan pengerjaan di dalam fase ini: single-server Debian/Ubuntu → proxy + ACME → multi-server → Alpine/OpenRC → DNS provider tambahan → installer & `rakitra setup` → uji akhir, dokumentasi, rilis. Selama pengerjaan, server dipasang dengan skrip uji di VM; installer sebenarnya baru dibuat setelah semua fiturnya ada.
 
 **Selesai bila**: app Node dan static site bisa di-deploy ke main dan worker di ketiga distro tier 1, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
 
 Rincian langkah dan progresnya: [roadmap/fase-1.md](roadmap/fase-1.md).
 
-## Fase 2: Container, database, auth lengkap
+## Fase 2: Container, database, auth lengkap, Web UI dasar
 
+- Web UI dasar (SvelteKit `adapter-static` di `web/`, asset di-embed ke `rakitrad` dengan CSP ketat, client TypeScript dari OpenAPI, gate lint web + axe): login + TOTP, overview server, apps, deployments (log build live), domains & SSL, env & secrets, servers, DNS, audit log, settings (akses panel), sesi aktif, dan tautan "Source" (AGPL pasal 13)
 - Driver Podman & Docker, Dockerfile, Compose
 - Database terkelola + backup S3
 - Passkey, API token, RBAC

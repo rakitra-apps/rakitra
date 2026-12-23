@@ -47,7 +47,7 @@ Pilihan **A2, B1, dan C1**. Rinciannya sebagai berikut.
 ### Tata letak
 
 ```
-/srv/rakitra/sites/                     # root:rakitra-proxy, 0750, dibuat installer (6.1) dan helper bila belum ada
+/srv/rakitra/sites/                     # root:rakitra-proxy, 0750, dibuat installer (9.1) dan helper bila belum ada
   <release-id>/                         # root:rakitra-proxy, direktori 0750, file 0640, tidak berubah lagi
   .<release-id>.part/                   # salinan yang sedang dibuat
 ```
@@ -162,7 +162,7 @@ Jenis upstream baru di route table ([ADR 0017](0017-proxy-config.md#route-table)
 - Batas privilege: helper mendapat dua request baru yang membaca pohon milik `rakitrad` sebagai root. Penyalinan tanpa symlink dan batas ukuran adalah syarat, dan keduanya punya test negatif (symlink, hard link, device, nama aneh, pohon terlalu besar) serta fuzz target.
 - Proxy tidak bisa membaca apa pun di luar `sites/`, dan tidak bisa menulis ke sana.
 - Deploy static tidak menyentuh `releases/<id>`, `current`, atau unit systemd, jadi pemulihan 3.3 tidak berubah untuk app biasa.
-- Installer (6.1) harus membuat `/srv/rakitra/sites` dan grup `rakitra-proxy`. Sampai itu ada, helper membuat direktori `sites` bila belum ada dan gagal dengan pesan jelas bila grupnya tidak ada.
+- Installer (9.1) harus membuat `/srv/rakitra/sites` dan grup `rakitra-proxy`. Sampai itu ada, helper membuat direktori `sites` bila belum ada dan gagal dengan pesan jelas bila grupnya tidak ada.
 - Dokumen yang diperbarui bersama kodenya (5.5b sampai 5.5e), bukan bersama ADR ini: [02-runtime](../02-runtime.md) (tata letak, alur deploy), [06-interfaces](../06-interfaces.md) (`[static]`, nama dan path), [08-data](../08-data.md) (tabel baru), [04-security](../04-security.md) (permukaan helper dan proxy).
 
 ## Amandemen 5.5b

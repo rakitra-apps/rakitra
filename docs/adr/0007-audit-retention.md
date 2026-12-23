@@ -71,7 +71,7 @@ Semua ini sudah dicoba di SQLite 3.54 dengan `trusted_schema=OFF`. `unixepoch()`
 ### Yang dijamin dan yang tidak
 
 - **Dijamin:** tidak ada entri yang berumur kurang dari 90 hari yang hilang lewat SQL. Tidak ada lubang di tengah riwayat. Entri lama tidak bisa ditimpa. Setiap penghapusan meninggalkan entri `audit.purge` di transaksi yang sama.
-- **Bergantung pada jam sistem:** kalau jam server melompat jauh ke depan, entri bisa dianggap tua lebih cepat. Jam yang mundur hanya menunda penghapusan. Server dianjurkan memakai NTP (catatan instalasi di M6).
+- **Bergantung pada jam sistem:** kalau jam server melompat jauh ke depan, entri bisa dianggap tua lebih cepat. Jam yang mundur hanya menunda penghapusan. Server dianjurkan memakai NTP (catatan instalasi di M9).
 - **Salinan tetap ada:** entri yang sudah dihapus masih ada di backup pra-migrasi sampai backup itu dirotasi, dan di file WAL sampai checkpoint. Di file utama, `secure_delete=ON` menimpa halaman yang dihapus.
 - **Di luar jangkauan:** proses yang punya akses langsung ke file database, atau root yang mengubah argumen `rakitrad`. Ekspor log audit ke tempat lain dibahas bersama backup S3 di fase 2.
 

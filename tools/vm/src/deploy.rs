@@ -17,7 +17,7 @@
 //! it (roadmap step 5.5e).
 //!
 //! It needs systemd: on `OpenRC` images the native runtime does not exist
-//! yet (M9), so the caller skips it there.
+//! yet (M7), so the caller skips it there.
 
 use std::fs;
 use std::io;

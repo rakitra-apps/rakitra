@@ -77,7 +77,7 @@ Request yang membawa keduanya, atau membawa lebih dari satu cookie sesi, ditolak
 ## Konsekuensi
 
 - `rakitra bridge` dan CLI lokal bisa dipakai anggota grup `rakitra` tanpa `sudo`. Tanpa login, mereka hanya bisa memakai `health`, `version`, dan login itu sendiri.
-- Unit tmpfiles dari installer (M6) menjadi `d /run/rakitra/rakitrad 2750 rakitrad rakitra`, dan installer membuat grup `rakitra`.
+- Unit tmpfiles dari installer (M9) menjadi `d /run/rakitra/rakitrad 2750 rakitrad rakitra`, dan installer membuat grup `rakitra`.
 - Root kehilangan akses penuh tanpa login yang ia punya di fase 0. Operasi lain sebagai root butuh `rakitra login` seperti user lain.
 - Pemeriksaan direktori socket di `rakitrad` dan test-nya diubah di 2.4.
 - Dokumen yang diperbarui: [01-architecture](../01-architecture.md) (aturan socket), [04-security](../04-security.md) (autentikasi dan otorisasi), [06-interfaces](../06-interfaces.md) (CLI), dan status ADR 0004.

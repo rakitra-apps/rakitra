@@ -124,7 +124,7 @@ Pengecekan otorisasi terjadi di lapisan service (`rakitrad::access`), bukan hany
 ## Secrets
 
 - Environment variable & kredensial dienkripsi at-rest dengan XChaCha20-Poly1305 di crate `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryption.md)). Setiap nilai terikat ke app dan nama variabelnya lewat AAD, jadi nilai yang dipindah ke app atau nama lain tidak bisa dibuka.
-- Master key (32 byte acak) diberikan ke `rakitrad` sebagai systemd credential (`LoadCredentialEncrypted`): at-rest terenkripsi ke TPM2 kalau ada, atau ke host key milik root, dan user `rakitrad` tidak bisa membaca sumbernya di disk. Key per tujuan diturunkan dengan HKDF-SHA256. Setiap ciphertext menyimpan id key-nya, sehingga key bisa dirotasi tanpa membuat nilai lama tak terbaca. Cara memuat key di OpenRC diputuskan di M9.
+- Master key (32 byte acak) diberikan ke `rakitrad` sebagai systemd credential (`LoadCredentialEncrypted`): at-rest terenkripsi ke TPM2 kalau ada, atau ke host key milik root, dan user `rakitrad` tidak bisa membaca sumbernya di disk. Key per tujuan diturunkan dengan HKDF-SHA256. Setiap ciphertext menyimpan id key-nya, sehingga key bisa dirotasi tanpa membuat nilai lama tak terbaca. Cara memuat key di OpenRC diputuskan di M7.
 - Batas perlindungannya: file database dan salinannya yang bocor tanpa key tetap aman, tetapi eksekusi kode di dalam `rakitrad` dan root di server bisa membaca secret, karena `rakitrad` memegang key di memori. Kehilangan key berarti secret hilang, jadi salinan key disimpan terpisah dari backup database.
 - Secrets tidak pernah ditampilkan ulang secara utuh di UI tanpa re-auth.
 - Secret disuntikkan ke aplikasi native lewat env file `/etc/rakitra/env/<app>.env` milik root dengan mode `0600`, yang dibaca systemd sebelum proses app berjalan, bukan lewat argumen command line. App sendiri tidak bisa membaca atau mengubah file itu. Helper yang memasangnya, karena systemd membaca file itu sebagai root dan path milik `rakitrad` bisa diganti symlink ke file root ([ADR 0010](adr/0010-native-runtime-systemd.md)).
@@ -137,7 +137,7 @@ Pengecekan otorisasi terjadi di lapisan service (`rakitrad::access`), bukan hany
 
 `rakitrad` tidak mau start tanpa master key. Key dibaca dari direktori `--key-dir <DIR>` (path absolut tanpa `..`). Kalau argumen itu tidak ada, `rakitrad` memakai `$CREDENTIALS_DIRECTORY` yang di-set systemd. Kalau keduanya tidak ada, `rakitrad` berhenti dengan status 2.
 
-Di systemd (yang nanti dipasang installer di M6):
+Di systemd (yang nanti dipasang installer di M9):
 
 ```sh
 # Sekali, sebagai root: buat key acak 32 byte, lalu enkripsi ke TPM2 atau host key.
