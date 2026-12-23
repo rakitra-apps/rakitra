@@ -20,3 +20,9 @@ Mesin deploy tetap di main ([ADR 0030](0030-remote-execution.md)), tetapi sumber
 
 - Situs statis di worker ditunda: `remove_site` dan `prune_sites` tidak membawa app, jadi server yang memilikinya belum diketahui.
 - Main memercayai worker atas isi rencana, tetapi setiap bagiannya divalidasi, dan semua pekerjaan lanjutan tetap lewat helper worker yang membatasi dirinya sendiri.
+
+## Pelaksanaan c-2
+
+- Mesin memegang satu `Seat` per pekerjaan: `Home` memakai driver dan `Layout` mesin seperti sebelumnya, `Worker` mengirim operasi yang sama lewat `Fleet::ask` (helper) dan `Fleet::work` (disk). Tempat app dibaca dari database setiap kali (`app.server_id`, lalu peran server); app yang tidak dikenal jatuh ke `Home`.
+- Secret dikirim tersegel ke kunci `box` worker dengan konteks nama server, nama app, dan nama variabel, sama dengan pembukanya di worker.
+- Status dan log worker (`status`, `logs`) baru ada di 7.5d, jadi deploy ke worker belum bisa selesai sebelum itu; situs statis di worker menjawab galat jelas. Pemulihan saat start, pembersihan situs, dan sisa app yang sudah dihapus masih hanya untuk server main.

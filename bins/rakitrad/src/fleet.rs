@@ -157,6 +157,12 @@ impl Drop for Registration {
     }
 }
 
+impl std::fmt::Debug for Fleet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fleet").finish_non_exhaustive()
+    }
+}
+
 impl Fleet {
     /// A fleet with no worker in it.
     pub(crate) fn new() -> Arc<Self> {

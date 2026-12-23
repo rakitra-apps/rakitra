@@ -12,6 +12,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::fleet::Fleet;
 use crate::proxy_routes::RoutesChanged;
 use anyhow::Context as _;
 use rakitra_build::{CopyLimits, Toolchain, Toolchains};
@@ -21,7 +22,7 @@ use rakitra_core::{
 use rakitra_crypto::Keyring;
 use rakitra_db::{
     Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState,
-    Failed, InstanceRole, SiteLive, StartCommand, StartProgram, WentLive,
+    Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram, WentLive,
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
@@ -37,6 +38,7 @@ pub(crate) mod env_file;
 pub(crate) mod health;
 pub(crate) mod layout;
 pub(crate) mod plan;
+mod seat;
 pub(crate) mod upload;
 
 pub(crate) use layout::Layout;
@@ -327,7 +329,8 @@ impl Deploys {
         max: LogLines,
     ) -> Option<Result<AppLog, RuntimeError>> {
         let engine = self.engine.as_ref()?;
-        Some(engine.driver.logs(app, after, max).await)
+        let seat = engine.seat_named(app).await;
+        Some(seat.logs(app, after, max).await)
     }
 
     /// The fake runtime of an engine [`Self::with_fake_engine`] made.
@@ -364,6 +367,9 @@ pub(crate) struct Deployer {
     /// Told whenever an app switches, so the proxy follows; `None` without
     /// a proxy to send tables to, and then there is nothing to wait for.
     routes: Option<RoutesChanged>,
+    /// The channel to the workers, or `None` when main takes none: then
+    /// every app is at home.
+    fleet: Option<Arc<Fleet>>,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -401,12 +407,45 @@ impl Deployer {
             drain: DRAIN,
             uploads: upload::upload_slots(),
             routes: None,
+            fleet: None,
         })
     }
 
     /// The same engine, telling `routes` whenever an app switches.
     pub(crate) fn with_routes(self, routes: Option<RoutesChanged>) -> Self {
         Self { routes, ..self }
+    }
+
+    /// The same engine, reaching workers through `fleet`.
+    pub(crate) fn with_fleet(self, fleet: Option<Arc<Fleet>>) -> Self {
+        Self { fleet, ..self }
+    }
+
+    /// The engine's hands where `app` lives.
+    async fn seat_of(&self, app: &App) -> Result<seat::Seat<'_>, DbError> {
+        let place = match self.database.server(app.server_id).await? {
+            Some(server) if server.role == ServerRole::Worker => seat::Place::Worker {
+                id: server.id,
+                name: server.name,
+            },
+            _ => seat::Place::Home,
+        };
+        Ok(seat::Seat::new(self, place, self.fleet.as_ref()))
+    }
+
+    /// The engine's hands where the app named `app` lives. An app the
+    /// database does not know any more, and one it cannot read, count as
+    /// at home: that is where what is left of a deleted app is looked for.
+    async fn seat_named(&self, app: &AppName) -> seat::Seat<'_> {
+        match self.database.app_by_name(app).await {
+            Ok(Some(found)) => match self.seat_of(&found).await {
+                Ok(seat) => return seat,
+                Err(error) => warn!(%error, %app, "reading the app's server failed"),
+            },
+            Ok(None) => {}
+            Err(error) => warn!(%error, %app, "reading the app failed"),
+        }
+        seat::Seat::new(self, seat::Place::Home, self.fleet.as_ref())
     }
 
     /// The handle the API holds.
@@ -468,7 +507,8 @@ impl Deployer {
     /// its staged env file. Whether all of it went.
     async fn forget(&self, app: &AppName) -> bool {
         info!(%app, "cleaning up after a deleted app");
-        let mut done = match on_disk(&self.layout, Layout::units).await {
+        let seat = self.seat_named(app).await;
+        let mut done = match seat.units().await {
             Ok(units) => {
                 let mut all = true;
                 for (_, port) in units.into_iter().filter(|(owner, _)| owner == app) {
@@ -480,16 +520,11 @@ impl Deployer {
         };
         done &= log_failure(
             &format!("removing {app}'s data and user"),
-            self.driver.remove_app(app).await,
+            seat.remove_app(app).await,
         );
-        let name = app.clone();
         done &= log_failure(
             &format!("removing {app}'s directories"),
-            on_disk(&self.layout, move |layout| {
-                layout.remove_app(&name)?;
-                layout.remove_env(&name)
-            })
-            .await,
+            seat.remove_app_dirs(app).await,
         );
         done
     }
@@ -558,14 +593,18 @@ impl Deployer {
             Ok(None) => return Err(build_failed("reading the app", &"it is gone")),
             Err(error) => return Err(build_failed("reading the app", &error)),
         };
+        let seat = self
+            .seat_of(&app)
+            .await
+            .map_err(|e| build_failed("reading the app's server", &e))?;
         let built = match deployment.kind {
-            DeploymentKind::Git => match self.fetch_source(&app, deployment.id).await {
-                Ok(()) => self.build_source(&app, deployment.id).await,
+            DeploymentKind::Git => match self.fetch_source(&seat, &app, deployment.id).await {
+                Ok(()) => self.build_source(&seat, &app, deployment.id).await,
                 Err(failure) => Err(failure),
             },
-            _ => self.build_source(&app, deployment.id).await,
+            _ => self.build_source(&seat, &app, deployment.id).await,
         };
-        self.remove_source(&app.name, deployment.id).await;
+        self.remove_source(&seat, &app.name, deployment.id).await;
         match built? {
             Built::Program(release, start, health) => match self
                 .database
@@ -594,7 +633,12 @@ impl Deployer {
 
     /// Has the helper fetch the app's Git source, as it is now, and copies
     /// the fetch into the deployment's source (ADR 0011, amendment 3.5c).
-    async fn fetch_source(&self, app: &App, deployment: DeploymentId) -> Result<(), Failure> {
+    async fn fetch_source(
+        &self,
+        seat: &seat::Seat<'_>,
+        app: &App,
+        deployment: DeploymentId,
+    ) -> Result<(), Failure> {
         let what = "reading the Git source";
         let (source, auth) = match self.database.git_fetch(&self.keyring, app.id).await {
             Ok(Some(found)) => found,
@@ -618,61 +662,55 @@ impl Deployer {
                 token: auth.token,
             }),
         };
-        self.driver
-            .prepare_app(&app.name)
+        seat.prepare_app(&app.name)
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         info!(app = %app.name, %deployment, "fetching the repository");
         // The helper's one slot may be held by a build of any app, the
         // longest work it does: a fetch waits as long as a build would.
-        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || {
-            self.driver.fetch_git(&spec)
-        })
-        .await
-        .map_err(|error| match error {
-            RuntimeError::Refused(HelperFailure::FetchFailed) => build_failed(
-                "fetching the repository",
-                &"the fetch failed; its log is in the journal",
-            ),
-            error => helper_failed("fetching the repository", &error),
-        })?;
-        let name = app.name.clone();
-        on_disk(&self.layout, move |layout| {
-            layout.copy_fetch(&name, deployment, &FETCH_LIMITS)
-        })
-        .await
-        .map_err(|e| build_failed("copying the repository", &format!("{e:#}")))
+        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || seat.fetch_git(&spec))
+            .await
+            .map_err(|error| match error {
+                RuntimeError::Refused(HelperFailure::FetchFailed) => build_failed(
+                    "fetching the repository",
+                    &"the fetch failed; its log is in the journal",
+                ),
+                error => helper_failed("fetching the repository", &error),
+            })?;
+        seat.copy_fetch(&app.name, deployment, &FETCH_LIMITS)
+            .await
+            .map_err(|e| build_failed("copying the repository", &format!("{e:#}")))
     }
 
     /// Detects the project in the source, installs its toolchain, has the
     /// helper build it, and copies the build into a new release: its id
     /// and how to start it.
-    async fn build_source(&self, app: &App, deployment: DeploymentId) -> Result<Built, Failure> {
-        let planned = plan::plan_source(
-            &self.layout,
-            self.toolchains.as_ref(),
-            &app.name,
-            deployment,
-        )
-        .await?;
-        self.build_planned(app, deployment, planned).await
+    async fn build_source(
+        &self,
+        seat: &seat::Seat<'_>,
+        app: &App,
+        deployment: DeploymentId,
+    ) -> Result<Built, Failure> {
+        let planned = seat.plan(&app.name, deployment).await?;
+        self.build_planned(seat, app, deployment, planned).await
     }
 
     /// Carries out a plan: publishes the site, copies the binary, or has
     /// the helper build the program and copies the build into a release.
     async fn build_planned(
         &self,
+        seat: &seat::Seat<'_>,
         app: &App,
         deployment: DeploymentId,
         planned: plan::Planned,
     ) -> Result<Built, Failure> {
         let (spec, start, health) = match planned {
             plan::Planned::Site { dir } => {
-                return self.publish_site(app, deployment, dir).await;
+                return self.publish_site(seat, app, deployment, dir).await;
             }
             plan::Planned::Binary { start, health } => {
                 return self
-                    .copy_binary(&app.name, deployment, start)
+                    .copy_binary(seat, &app.name, deployment, start)
                     .await
                     .map(|(release, start)| Built::Program(release, start, health));
             }
@@ -682,12 +720,11 @@ impl Deployer {
                 health,
             } => (build, start, health),
         };
-        self.driver
-            .prepare_app(&app.name)
+        seat.prepare_app(&app.name)
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         info!(app = %app.name, %deployment, "building");
-        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || self.driver.build(&spec))
+        self.when_free(&app.name, BUILD_ANSWER_TIMEOUT, || seat.build(&spec))
             .await
             .map_err(|error| match error {
                 RuntimeError::Refused(HelperFailure::BuildFailed) => build_failed(
@@ -697,12 +734,9 @@ impl Deployer {
                 error => helper_failed("building", &error),
             })?;
         let release = ReleaseId::generate();
-        let name = app.name.clone();
-        on_disk(&self.layout, move |layout| {
-            layout.copy_build(&name, release, &RELEASE_LIMITS)
-        })
-        .await
-        .map_err(|e| build_failed("copying the build", &format!("{e:#}")))?;
+        seat.copy_build(&app.name, release, &RELEASE_LIMITS)
+            .await
+            .map_err(|e| build_failed("copying the build", &format!("{e:#}")))?;
         Ok(Built::Program(release, start, health))
     }
 
@@ -710,14 +744,14 @@ impl Deployer {
     /// serves it (ADR 0020): no build, no toolchain, no process.
     async fn publish_site(
         &self,
+        seat: &seat::Seat<'_>,
         app: &App,
         deployment: DeploymentId,
         dir: Option<ReleasePath>,
     ) -> Result<Built, Failure> {
         let release = ReleaseId::generate();
         info!(app = %app.name, %deployment, %release, "publishing a static site");
-        let published = self
-            .driver
+        let published = seat
             .publish_site(&app.name, deployment, release, dir.as_ref())
             .await;
         if published.is_err() {
@@ -741,31 +775,27 @@ impl Deployer {
     /// and no toolchain (ADR 0013): its id and how to start it.
     async fn copy_binary(
         &self,
+        seat: &seat::Seat<'_>,
         app: &AppName,
         deployment: DeploymentId,
         start: StartCommand,
     ) -> Result<(ReleaseId, StartCommand), Failure> {
-        self.driver
-            .prepare_app(app)
+        seat.prepare_app(app)
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         let release = ReleaseId::generate();
-        let name = app.clone();
-        on_disk(&self.layout, move |layout| {
-            layout.copy_source(&name, deployment, release, &RELEASE_LIMITS)
-        })
-        .await
-        .map_err(|e| build_failed("copying the program", &format!("{e:#}")))?;
+        seat.copy_source(app, deployment, release, &RELEASE_LIMITS)
+            .await
+            .map_err(|e| build_failed("copying the program", &format!("{e:#}")))?;
         Ok((release, start))
     }
 
     /// Removes a deployment's source, logging a failure; recovery removes
     /// it otherwise.
-    async fn remove_source(&self, app: &AppName, deployment: DeploymentId) {
-        let name = app.clone();
+    async fn remove_source(&self, seat: &seat::Seat<'_>, app: &AppName, deployment: DeploymentId) {
         log_failure(
             &format!("removing the source of {deployment}"),
-            on_disk(&self.layout, move |l| l.remove_source(&name, deployment)).await,
+            seat.remove_source(app, deployment).await,
         );
     }
 
@@ -810,8 +840,11 @@ impl Deployer {
             .release_health(release.id)
             .await
             .map_err(|e| start_failed("reading the release", &e))?;
-        self.driver
-            .prepare_app(&app.name)
+        let seat = self
+            .seat_of(&app)
+            .await
+            .map_err(|e| start_failed("reading the app's server", &e))?;
+        seat.prepare_app(&app.name)
             .await
             .map_err(|e| helper_failed("preparing the app's user", &e))?;
         // The env vars as they are now go into the env file every start
@@ -821,19 +854,14 @@ impl Deployer {
             .env_values(&self.keyring, app.id)
             .await
             .map_err(|e| start_failed("opening the env vars", &e))?;
-        let name = app.name.clone();
-        on_disk(&self.layout, move |layout| {
-            let contents = env_file::render(&vars)?;
-            layout.stage_env(&name, &contents)
-        })
-        .await
-        .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
-        let installed = self.driver.install_env(&app.name).await;
+        seat.stage_env(&app.name, vars)
+            .await
+            .map_err(|e| start_failed("staging the env file", &format!("{e:#}")))?;
+        let installed = seat.install_env(&app.name).await;
         // The values stay open only in the file the helper installed.
-        let name = app.name.clone();
         log_failure(
-            &format!("removing {name}'s staged env file"),
-            on_disk(&self.layout, move |layout| layout.remove_env(&name)).await,
+            &format!("removing {}'s staged env file", app.name),
+            seat.remove_env(&app.name).await,
         );
         installed.map_err(|e| helper_failed("installing the env file", &e))?;
         let next = self
@@ -844,25 +872,23 @@ impl Deployer {
         // A unit left on the port, of this app or of one since deleted,
         // may still run there when removing it failed after the database
         // let the port go: remove it first, or starting would reuse it.
-        let units = on_disk(&self.layout, Layout::units)
+        let units = seat
+            .units()
             .await
             .map_err(|e| start_failed("listing units", &format!("{e:#}")))?;
         for (owner, port) in units.into_iter().filter(|(_, port)| *port == next.port) {
-            self.driver
-                .remove_instance(&owner, port)
+            seat.remove_instance(&owner, port)
                 .await
                 .map_err(|e| helper_failed("removing a unit left on the port", &e))?;
         }
         let spec = unit_spec(&app, next.port, release.id, &release.start);
-        self.driver
-            .write_instance(&spec)
+        seat.write_instance(&spec)
             .await
             .map_err(|e| helper_failed("writing the unit", &e))?;
-        self.driver
-            .start(&app.name, next.port)
+        seat.start(&app.name, next.port)
             .await
             .map_err(|e| helper_failed("starting the instance", &e))?;
-        self.wait_settled(&app.name, next.port, health.as_ref())
+        self.wait_settled(&seat, &app.name, next.port, health.as_ref())
             .await?;
         let went = self
             .database
@@ -877,6 +903,7 @@ impl Deployer {
     /// within the patience.
     async fn wait_settled(
         &self,
+        seat: &seat::Seat<'_>,
         app: &AppName,
         port: AppPort,
         health: Option<&HealthPath>,
@@ -885,13 +912,13 @@ impl Deployer {
         let waited = tokio::time::timeout(self.patience, async {
             let mut active_since: Option<(tokio::time::Instant, u32)> = None;
             loop {
-                match self.driver.status(app, port).await {
+                match seat.status(app, port).await {
                     Ok(status) => match (status.state, active_since) {
                         (InstanceState::Active, Some((since, restarts)))
                             if status.restarts == restarts =>
                         {
                             if since.elapsed() >= self.settle {
-                                match self.driver.check(port, health).await {
+                                match seat.check(port, health).await {
                                     Ok(()) => return Ok(()),
                                     Err(error) => last = error,
                                 }
@@ -995,10 +1022,9 @@ impl Deployer {
 
     /// Removes an app's `current`, logging a failure.
     async fn remove_current(&self, app: &AppName) {
-        let name = app.clone();
         log_failure(
             &format!("removing {app}'s current"),
-            on_disk(&self.layout, move |l| l.remove_current(&name)).await,
+            self.seat_named(app).await.remove_current(app).await,
         );
     }
 
@@ -1056,33 +1082,25 @@ impl Deployer {
     async fn remove_instance(&self, app: &AppName, port: AppPort) -> bool {
         log_failure(
             &format!("removing instance {app} on port {}", port.get()),
-            self.driver.remove_instance(app, port).await,
+            self.seat_named(app).await.remove_instance(app, port).await,
         )
     }
 
     /// Points `current` at a release, logging a failure.
     async fn point_current(&self, app: &AppName, release: ReleaseId) {
-        let name = app.clone();
         log_failure(
             &format!("pointing {app}'s current at {release}"),
-            on_disk(&self.layout, move |l| l.point_current(&name, release)).await,
+            self.seat_named(app).await.point_current(app, release).await,
         );
     }
 
     /// Removes release directories, logging each one that fails.
     async fn remove_releases(&self, app: &AppName, releases: Vec<ReleaseId>) {
-        let name = app.clone();
-        let removed = on_disk(&self.layout, move |layout| {
-            for release in releases {
-                info!(app = %name, %release, "removing a release directory");
-                log_failure(
-                    &format!("removing release {release}"),
-                    layout.remove_release(&name, release),
-                );
-            }
-            Ok(())
-        })
-        .await;
+        let removed = self
+            .seat_named(app)
+            .await
+            .remove_releases(app, releases)
+            .await;
         log_failure("removing release directories", removed);
     }
 
@@ -1297,7 +1315,8 @@ impl Deployer {
             };
         for deployment in sources.into_iter().filter(|id| !queued.contains(id)) {
             info!(app = %name, %deployment, "removing a source no queued deployment builds");
-            self.remove_source(name, deployment).await;
+            self.remove_source(&self.seat_named(name).await, name, deployment)
+                .await;
         }
         for deployment in partial.into_iter().filter(|id| !queued.contains(id)) {
             info!(app = %name, %deployment, "removing what an upload cut short left");
