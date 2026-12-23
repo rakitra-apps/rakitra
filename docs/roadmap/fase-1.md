@@ -29,7 +29,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
 | M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ✅ 5/5 |
-| M9 | DNS-01 | 4 | ⬜ |
+| M9 | DNS-01 | 4 | ✅ |
 | M10 | Uji akhir, dokumentasi, rilis `v0.2.0` | 5 | ⬜ |
 
 ## M0 · Persiapan fase 1
@@ -257,7 +257,7 @@ Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa di
 - [x] **9.1** 📦 Crate `rakitra-dns`: trait `DnsProvider`, alur ACME DNS-01 (termasuk wildcard), cek propagasi, kredensial terenkripsi.
 - [x] **9.2** 🔒 Fallback universal: RFC 2136 (TSIG) dan acme-dns. Dites dengan server UPDATE di proses test; skenario VM dengan BIND/Knot sungguhan belum ada (utang untuk 10.4, lihat [ADR 0042](../adr/0042-dns-01.md)).
 - [x] **9.3** Provider: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Test kontrak dengan rekaman HTTP tulisan tangan dari dokumentasi API; akun sandbox tidak tersedia (utang 10.4, lihat [ADR 0042](../adr/0042-dns-01.md)).
-- [ ] **9.4** `rakitra dns add/list/remove`, validasi scope token bila provider mendukung.
+- [x] **9.4** `rakitra dns add/list/remove`; kredensial divalidasi lewat `zones()` sebelum disimpan (scope token yang terlalu sempit baru terlihat di order pertama, lihat [ADR 0042](../adr/0042-dns-01.md)).
 
 ## M10 · Uji akhir, dokumentasi, rilis `v0.2.0`
 

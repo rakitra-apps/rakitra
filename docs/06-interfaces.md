@@ -25,7 +25,9 @@ rakitra rollback web
 rakitra db create pg-main --type postgres --runtime native
 rakitra server add worker-a                     # token join untuk server baru
 rakitra app create api --server worker-a …      # deploy ke worker tertentu
-rakitra dns add cloudflare --token …            # provider DNS-01
+rakitra dns add cf --kind cloudflare            # provider DNS-01 (kredensial dari prompt)
+rakitra dns list                                # tanpa kredensial
+rakitra dns remove cf
 rakitra panel mode private                      # atau: public
 rakitra tui                                     # dashboard interaktif
 ```
