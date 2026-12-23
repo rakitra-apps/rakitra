@@ -38,7 +38,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const fn code(self) -> u16 {
+    pub(crate) const fn code(self) -> u16 {
         match self {
             Self::A => 1,
             Self::Ns => 2,
@@ -342,11 +342,11 @@ pub fn decode_response(msg: &[u8]) -> Result<Response, WireError> {
 }
 
 /// A response written by hand, for tests of this crate and its server stand-in.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 pub(crate) mod build {
     pub(crate) fn name(out: &mut Vec<u8>, text: &str) {
         for label in text.split('.').filter(|l| !l.is_empty()) {
-            out.push(u8::try_from(label.len()).unwrap());
+            out.push(u8::try_from(label.len()).unwrap_or(0));
             out.extend_from_slice(label.as_bytes());
         }
         out.push(0);
@@ -368,19 +368,30 @@ pub(crate) mod build {
     }
 
     /// A record whose owner is a pointer to offset 12 (the question name).
+    #[cfg(test)]
     pub(crate) fn record(out: &mut Vec<u8>, kind: u16, rdata: &[u8]) {
         out.extend_from_slice(&[0xC0, 12]);
         out.extend_from_slice(&kind.to_be_bytes());
         out.extend_from_slice(&1_u16.to_be_bytes());
         out.extend_from_slice(&60_u32.to_be_bytes());
-        out.extend_from_slice(&u16::try_from(rdata.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(&u16::try_from(rdata.len()).unwrap_or(0).to_be_bytes());
+        out.extend_from_slice(rdata);
+    }
+
+    /// A record with its own owner name, written out.
+    pub(crate) fn record_at(out: &mut Vec<u8>, owner: &str, kind: u16, rdata: &[u8]) {
+        name(out, owner);
+        out.extend_from_slice(&kind.to_be_bytes());
+        out.extend_from_slice(&1_u16.to_be_bytes());
+        out.extend_from_slice(&60_u32.to_be_bytes());
+        out.extend_from_slice(&u16::try_from(rdata.len()).unwrap_or(0).to_be_bytes());
         out.extend_from_slice(rdata);
     }
 
     pub(crate) fn txt(strings: &[&str]) -> Vec<u8> {
         let mut out = Vec::new();
         for s in strings {
-            out.push(u8::try_from(s.len()).unwrap());
+            out.push(u8::try_from(s.len()).unwrap_or(0));
             out.extend_from_slice(s.as_bytes());
         }
         out
