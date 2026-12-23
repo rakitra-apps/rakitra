@@ -42,6 +42,7 @@ rakitra-build = { path = "crates/rakitra-build" }
 rakitra-client = { path = "crates/rakitra-client" }
 rakitra-core = { path = "crates/rakitra-core" }
 rakitra-crypto = { path = "crates/rakitra-crypto" }
+rakitra-pki = { path = "crates/rakitra-pki" }
 rakitra-db = { path = "crates/rakitra-db" }
 rakitra-helper = { path = "bins/rakitra-helper" }
 rakitra-ipc = { path = "crates/rakitra-ipc" }
@@ -71,7 +72,7 @@ rustls-native-certs = { version = "0.8.5", default-features = false }
 x509-parser = { version = "0.18.1", default-features = false }
 # Certificates for tests and for rakitra-budget's TLS load (ADR 0018, approved by the owner
 # 2026-12-19), and the TLS-ALPN-01 challenge certificates of rakitrad (ADR 0019).
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 # The ACME client in rakitrad (ADR 0019, approved by the owner 2026-12-20). Its
 # HTTP client verifies the CA with the operating system's roots.
 # Only the fake CA in rakitrad's tests builds HTTP responses by hand.
