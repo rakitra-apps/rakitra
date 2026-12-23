@@ -7,7 +7,16 @@ use crate::Http;
 use crate::provider::DnsProvider;
 
 /// The kinds of provider that can be built, in the order they are shown.
-pub const KINDS: &[&str] = &["rfc2136", "acme-dns"];
+pub const KINDS: &[&str] = &[
+    "rfc2136",
+    "acme-dns",
+    "cloudflare",
+    "digitalocean",
+    "hetzner",
+    "vultr",
+    "linode",
+    "desec",
+];
 
 /// Why a provider could not be built.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -54,6 +63,20 @@ pub fn build_with(
 ) -> Result<Arc<dyn DnsProvider>, BuildError> {
     match kind {
         "rfc2136" => Ok(Arc::new(crate::Rfc2136::new(config, credentials)?)),
+        "cloudflare" => Ok(Arc::new(crate::Cloudflare::new(
+            config,
+            credentials,
+            http()?,
+        )?)),
+        "digitalocean" => Ok(Arc::new(crate::DigitalOcean::new(
+            config,
+            credentials,
+            http()?,
+        )?)),
+        "hetzner" => Ok(Arc::new(crate::Hetzner::new(config, credentials, http()?)?)),
+        "vultr" => Ok(Arc::new(crate::Vultr::new(config, credentials, http()?)?)),
+        "linode" => Ok(Arc::new(crate::Linode::new(config, credentials, http()?)?)),
+        "desec" => Ok(Arc::new(crate::Desec::new(config, credentials, http()?)?)),
         "acme-dns" => Ok(Arc::new(crate::AcmeDns::new(config, credentials, http()?)?)),
         other => Err(BuildError::UnknownKind(other.to_owned())),
     }
