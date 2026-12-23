@@ -299,4 +299,26 @@ mod tests {
 
         assert_eq!(w.database.worker_box_key(w.worker.id).await.unwrap(), None);
     }
+
+    #[test]
+    fn every_failure_says_what_went_wrong_and_what_caused_it() {
+        let causes = [
+            (SealError::NoKey, "no key", false),
+            (
+                SealError::BadKey(CryptoError::KeyLength),
+                "not usable",
+                true,
+            ),
+            (SealError::Seal(CryptoError::KeyLength), "sealed", true),
+            (
+                SealError::from(DbError::Corrupt { what: "key" }),
+                "reading",
+                true,
+            ),
+        ];
+        for (error, text, has_source) in causes {
+            assert!(error.to_string().contains(text), "{error}");
+            assert_eq!(std::error::Error::source(&error).is_some(), has_source);
+        }
+    }
 }
