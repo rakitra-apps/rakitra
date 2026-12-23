@@ -1153,4 +1153,46 @@ mod tests {
         let error = UploadError::Rejected(anyhow::anyhow!("a link leaves the source"));
         assert_eq!(error.failure(), DeploymentFailure::BuildFailed);
     }
+
+    #[tokio::test]
+    async fn the_native_driver_sends_every_operation_to_a_helper_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = crate::deploy::Driver::Native(rakitra_runtime::NativeDriver::new(
+            rakitra_runtime::HelperClient::new(dir.path().join("helper.sock")),
+            rakitra_runtime::StatusSource::OpenRc(rakitra_runtime::RcService::default()),
+        ));
+        let release = ReleaseId::generate();
+
+        let results = [
+            driver.prepare_app(&app()).await,
+            driver.install_env(&app()).await,
+            driver.write_instance(&unit_spec()).await,
+            driver.start(&app(), port()).await,
+            driver.remove_instance(&app(), port()).await,
+            driver.remove_app(&app()).await,
+            driver.build(&build_spec()).await,
+            driver.fetch_git(&fetch_spec()).await,
+            driver
+                .publish_site(&app(), DeploymentId::generate(), release, None)
+                .await,
+            driver.remove_site(release).await,
+            driver
+                .prune_sites(rakitra_ipc::helper::SiteKeep::default())
+                .await,
+        ];
+
+        for (n, result) in results.into_iter().enumerate() {
+            assert!(
+                matches!(result, Err(RuntimeError::Helper(_))),
+                "operation {n}: {result:?}"
+            );
+        }
+        // Status is read from the init system, not asked of the helper:
+        // a service that has no script is simply not found.
+        assert!(driver.status(&app(), port()).await.is_ok());
+        let log = driver.logs(&app(), None, LogLines::DEFAULT).await;
+        assert!(matches!(log, Err(RuntimeError::Helper(_))), "{log:?}");
+        // Nothing listens on the port.
+        assert!(driver.check(port(), None).await.is_err());
+    }
 }
