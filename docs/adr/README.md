@@ -49,3 +49,4 @@ Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel
 | [0023](0023-panel-domain-row.md) | Domain panel sebagai baris `domains` tanpa app | Diterima |
 | [0024](0024-host-hardening.md) | Hardening host lewat helper: firewall dengan konfirmasi | Diterima |
 | [0025](0025-setup-wizard.md) | Wizard `rakitra setup`: lewat rakitrad, bukan langsung ke helper | Diterima |
+| [0026](0026-internal-ca-and-join.md) | CA internal, token join, dan pencabutan worker | Diterima |
