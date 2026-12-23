@@ -19,7 +19,7 @@
 //! can drive them without a socket.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
 mod build;

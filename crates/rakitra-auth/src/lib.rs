@@ -25,7 +25,7 @@
 //! the async runtime.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // Security code never relies on wrapping or overflow (coding-standards).
 #![deny(clippy::arithmetic_side_effects)]
 

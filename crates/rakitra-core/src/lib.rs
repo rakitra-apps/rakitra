@@ -5,7 +5,7 @@
 //! the code only ever sees values that are already valid.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 mod command;
 mod domain;

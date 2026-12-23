@@ -27,7 +27,7 @@
 //!   other one of the user's when the password changes.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 // The test helpers never ship: a release build has debug assertions off.
 #[cfg(all(feature = "testing", not(debug_assertions)))]

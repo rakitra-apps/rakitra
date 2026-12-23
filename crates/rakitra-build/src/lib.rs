@@ -16,7 +16,7 @@
 //! transient systemd unit (step 3.4b): nothing here runs user code.
 
 // Lets the branch coverage job leave test code out (docs/dev/testing.md#coverage).
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 // It reads hostile archives and counts their bytes: no arithmetic may wrap.
 #![deny(clippy::arithmetic_side_effects)]
 

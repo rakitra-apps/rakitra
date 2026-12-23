@@ -17,7 +17,7 @@
 //!
 //! This crate does no I/O except reading the system's random source.
 
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 #![deny(clippy::arithmetic_side_effects)]
 
 mod ca;
