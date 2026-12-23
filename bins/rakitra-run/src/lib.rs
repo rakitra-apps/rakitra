@@ -6,11 +6,15 @@
 //! 8.1b–8.1d; until then a launch is refused, so no app ever runs with half
 //! a sandbox.
 
+pub mod cgroup;
+pub mod envfile;
+pub mod identity;
+pub mod passwd;
 pub mod plan;
 pub mod spec;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Arg, ArgAction, ArgMatches, Command};
@@ -118,6 +122,18 @@ pub enum RunError {
     /// The spec was refused.
     #[error(transparent)]
     Spec(#[from] spec::SpecError),
+    /// The app's account is missing or unusable.
+    #[error(transparent)]
+    Account(#[from] passwd::AccountError),
+    /// The env file was refused.
+    #[error(transparent)]
+    Env(#[from] envfile::EnvFileError),
+    /// The cgroup could not be set up.
+    #[error(transparent)]
+    Cgroup(#[from] cgroup::CgroupError),
+    /// Root could not be given up.
+    #[error(transparent)]
+    Identity(#[from] identity::IdentityError),
     /// The lockdown is not complete in this build.
     #[error("the sandbox is not complete in this build; refusing to start {app} unsandboxed")]
     Incomplete {
@@ -137,13 +153,29 @@ fn run(options: &Options) -> Result<(), RunError> {
         cgroup = %plan.cgroup.display(),
         "spec accepted"
     );
+    let account = passwd::lookup(Path::new(PASSWD), &plan.user)?;
     if options.check {
         return Ok(());
     }
-    Err(RunError::Incomplete {
-        app: plan.app.to_string(),
-    })
+    if !SANDBOX_COMPLETE {
+        return Err(RunError::Incomplete {
+            app: plan.app.to_string(),
+        });
+    }
+    let _env = envfile::load(&plan.env_file)?;
+    let root = Path::new(plan::CGROUP_ROOT);
+    cgroup::ensure_unified(root)?;
+    cgroup::apply(root, &plan)?;
+    identity::drop_privileges(&account)?;
+    Ok(())
 }
+
+/// The account database.
+const PASSWD: &str = "/etc/passwd";
+
+/// Whether every step of the lockdown is in this build. Until 8.1d it is
+/// not, and no launch is attempted (ADR 0039).
+const SANDBOX_COMPLETE: bool = false;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

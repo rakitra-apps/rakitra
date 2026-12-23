@@ -12,9 +12,10 @@ publish.workspace = true
 clap.workspace = true
 rakitra-core.workspace = true
 rakitra-ipc.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["thread"] }
 serde_json.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
