@@ -438,6 +438,20 @@ async fn an_error_while_waiting_for_the_validation_is_not_a_failed_validation() 
 }
 
 #[tokio::test]
+async fn an_order_called_done_before_it_was_finalized_is_not_trusted() {
+    let s = setup(Mode {
+        offer: Offer::OrderValid,
+        ..Mode::default()
+    })
+    .await;
+
+    let error = run(&s).await.err().unwrap();
+
+    assert_eq!(error.failure, Failure::Rejected);
+    assert!(s.ca.finalized() == 0, "nothing was finalized");
+}
+
+#[tokio::test]
 async fn an_authorization_that_is_valid_already_needs_no_answer() {
     let s = setup(Mode {
         offer: Offer::AlreadyValid,

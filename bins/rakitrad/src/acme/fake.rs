@@ -43,6 +43,8 @@ pub(super) enum Offer {
     Two,
     /// An authorization that is valid already.
     AlreadyValid,
+    /// An order it calls done before anything was finalized.
+    OrderValid,
 }
 
 /// How the connection to the CA fails.
@@ -264,6 +266,7 @@ impl FakeCa {
 fn order_status(state: &State, n: u32) -> &'static str {
     match state.validated.get(&n) {
         _ if state.mode.never_validates => "pending",
+        _ if state.mode.offer == Offer::OrderValid => "valid",
         None | Some((_, true)) if state.finalized.contains(&n) => "valid",
         None if state.mode.offer == Offer::AlreadyValid => "ready",
         None => "pending",
