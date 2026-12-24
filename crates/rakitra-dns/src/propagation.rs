@@ -539,6 +539,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_name_that_is_in_no_zone_is_looked_up_on_each_parent_but_not_the_top_label() {
+        let dns = world();
+        let outside = name("x.example.org");
+        assert_eq!(
+            check(&dns).zone_of(&outside).await,
+            Err(PropagationError::ZoneNotFound)
+        );
+        let asked: Vec<String> = dns
+            .queries()
+            .into_iter()
+            .filter(|(_, _, kind, _)| *kind == 6)
+            .map(|(_, asked, _, _)| asked)
+            .collect();
+        assert_eq!(asked, ["x.example.org", "example.org"]);
+    }
+
+    #[tokio::test]
+    async fn at_most_sixteen_name_servers_are_kept() {
+        let dns = Arc::new(FakeDns::new());
+        let hosts: Vec<(String, IpAddr)> = (1..=17_u8)
+            .map(|n| {
+                (
+                    format!("ns{n}.example.net"),
+                    IpAddr::V4(Ipv4Addr::new(203, 0, 113, n)),
+                )
+            })
+            .collect();
+        let servers: Vec<(&str, IpAddr)> = hosts
+            .iter()
+            .map(|(host, ip)| (host.as_str(), *ip))
+            .collect();
+        let zone = ZoneName::parse("example.com").unwrap();
+        dns.add_zone(&zone, &servers);
+
+        let found = check(&dns).nameservers(&zone).await.unwrap();
+
+        assert_eq!(found.len(), 16);
+    }
+
+    /// A transport that answers every query with a CNAME owned by another
+    /// name than the one asked about.
+    struct Stranger;
+
+    impl Transport for Stranger {
+        fn udp<'a>(
+            &'a self,
+            _server: SocketAddr,
+            query: &'a [u8],
+        ) -> crate::BoxFuture<'a, std::io::Result<Vec<u8>>> {
+            Box::pin(async move {
+                let (id, _, asked, kind) = crate::fake_dns::parse_query(query).unwrap();
+                let mut rdata = Vec::new();
+                crate::wire::build::name(&mut rdata, "evil.example.net");
+                let answers = [("other.example.com".to_owned(), 5_u16, rdata)];
+                Ok(crate::fake_dns::reply(
+                    id,
+                    0x8180,
+                    &asked,
+                    kind,
+                    &answers,
+                    &[],
+                ))
+            })
+        }
+
+        fn tcp<'a>(
+            &'a self,
+            server: SocketAddr,
+            query: &'a [u8],
+        ) -> crate::BoxFuture<'a, std::io::Result<Vec<u8>>> {
+            self.udp(server, query)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_alias_of_another_name_is_not_the_alias_asked_about() {
+        let dns = world();
+        let check = Propagation::new(Arc::new(Stranger), dns, vec![RESOLVER]);
+        assert_eq!(check.cname_target(&name("a.example.com")).await, Ok(None));
+    }
+
+    #[tokio::test]
     async fn no_alias_means_no_target() {
         let dns = world();
         assert_eq!(

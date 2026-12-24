@@ -196,7 +196,7 @@ impl FakeDns {
     }
 }
 
-fn parse_query(query: &[u8]) -> Option<(u16, bool, String, u16)> {
+pub(crate) fn parse_query(query: &[u8]) -> Option<(u16, bool, String, u16)> {
     let id = u16::from_be_bytes([*query.first()?, *query.get(1)?]);
     let rd = query.get(2)? & 1 != 0;
     let mut at = 12_usize;
@@ -218,7 +218,7 @@ fn parse_query(query: &[u8]) -> Option<(u16, bool, String, u16)> {
     Some((id, rd, name, kind))
 }
 
-fn reply(
+pub(crate) fn reply(
     id: u16,
     flags: u16,
     name: &str,

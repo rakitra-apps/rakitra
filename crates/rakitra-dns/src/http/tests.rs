@@ -107,6 +107,20 @@ async fn a_body_over_the_limit_is_refused() {
 }
 
 #[tokio::test]
+async fn a_body_cut_short_is_a_connect_error_not_a_too_large_one() {
+    let cut = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nshort".to_vec();
+    let (port, _) = serve(cut).await;
+
+    let error = Https::plain(port)
+        .unwrap()
+        .call(local(Method::Get, "/"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, HttpError::Connect);
+}
+
+#[tokio::test]
 async fn a_body_at_the_limit_is_read() {
     let exact = "a".repeat(BODY_MAX);
     let (port, _) = serve(ok(&exact)).await;

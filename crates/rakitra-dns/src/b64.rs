@@ -64,10 +64,8 @@ const URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 pub(crate) fn encode_url(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3).saturating_mul(4));
     for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk.first().copied().unwrap_or(0));
-        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
-        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
-        let bits = (b0 << 16) | (b1 << 8) | b2;
+        let byte = |at: usize| chunk.get(at).copied().unwrap_or(0);
+        let bits = u32::from_be_bytes([0, byte(0), byte(1), byte(2)]);
         let symbols = chunk.len().saturating_add(1);
         for index in 0..symbols {
             let shift = 18_u32.saturating_sub(u32::try_from(index).unwrap_or(0).saturating_mul(6));
@@ -122,6 +120,8 @@ mod tests {
             "Zm9=",
             "Zm 9v",
             "Zm9_",
+            "Zm9vY",
+            "Zg==Zm9v",
             "Zm9\u{e9}",
         ] {
             assert_eq!(decode(text), None, "{text:?}");
