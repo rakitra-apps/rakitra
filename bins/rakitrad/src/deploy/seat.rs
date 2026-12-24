@@ -1150,6 +1150,80 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty());
     }
 
+    /// A worker `edge-1` the database knows, with the key it joined with.
+    async fn keyed_worker(engine: &Deployer) -> Place {
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        let name: rakitra_core::ServerName = "edge-1".parse().unwrap();
+        let server = engine
+            .database
+            .add_server(&actor, &name, rakitra_db::ServerRole::Worker)
+            .await
+            .unwrap();
+        engine
+            .database
+            .set_join_token(&actor, server.id, [1; 32], i64::MAX / 2)
+            .await
+            .unwrap();
+        let key = rakitra_crypto::WorkerSecretKey::generate().unwrap();
+        engine
+            .database
+            .redeem_join_token(
+                &actor,
+                [1; 32],
+                "0123456789abcdef0123456789abcdef",
+                i64::MAX / 2,
+                *key.public().unwrap().as_bytes(),
+            )
+            .await
+            .unwrap();
+        Place::Worker {
+            id: server.id,
+            name,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_worker_gets_its_secrets_sealed_to_its_key() {
+        let (engine, _dir) = engine();
+        let place = keyed_worker(&engine).await;
+        let (fleet, _registration, seen) = scripted(Reply::Disk(DiskOutcome::Done));
+        let seat = Seat::new(&engine, place, Some(&fleet));
+        let vars = vec![(
+            "TOKEN".parse().unwrap(),
+            SecretString::from("hunter2".to_owned()),
+        )];
+
+        seat.stage_env(&app(), vars).await.unwrap();
+
+        let seen = seen.lock().unwrap();
+        let [crate::fleet::Task::Disk(DiskRequest::StageEnv { vars, .. })] = seen.as_slice() else {
+            panic!("one StageEnv expected, got {seen:?}");
+        };
+        assert_eq!(vars.len(), 1);
+        assert!(!format!("{vars:?}").contains("hunter2"));
+    }
+
+    #[tokio::test]
+    async fn a_worker_removes_an_app_in_two_steps_and_stops_at_the_first_failure() {
+        let (engine, _dir) = engine();
+        let (fleet, _registration, seen) = scripted(Reply::Disk(DiskOutcome::Done));
+        let seat = Seat::new(&engine, worker(), Some(&fleet));
+        seat.remove_app_dirs(&app()).await.unwrap();
+        seat.remove_env(&app()).await.unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 3);
+
+        let busy = scripted(Reply::Disk(DiskOutcome::Busy));
+        let seat = Seat::new(&engine, worker(), Some(&busy.0));
+        let error = seat.remove_app_dirs(&app()).await.unwrap_err();
+        assert!(format!("{error:#}").contains("too many"), "{error:#}");
+        assert_eq!(
+            busy.2.lock().unwrap().len(),
+            1,
+            "the second step is not tried"
+        );
+        seat.remove_env(&app()).await.unwrap_err();
+    }
+
     #[test]
     fn a_rejection_by_the_worker_fails_the_build_not_the_server() {
         let error = UploadError::Rejected(anyhow::anyhow!("a link leaves the source"));

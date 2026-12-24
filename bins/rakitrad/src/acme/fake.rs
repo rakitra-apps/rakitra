@@ -52,6 +52,8 @@ pub(super) enum Fault {
     Down,
     /// A request is taken and never answered.
     Hang,
+    /// The first this many requests are answered; every later one fails.
+    DownAfter(usize),
 }
 
 #[derive(Debug, Default)]
@@ -109,6 +111,12 @@ impl FakeCa {
     }
 
     /// From now on a request is taken and never answered.
+    pub(super) fn set_fault(&self, fault: Option<Fault>) {
+        let mut state = self.state();
+        state.log.clear();
+        state.mode.fault = fault;
+    }
+
     pub(super) fn set_hang(&self) {
         self.state().mode.fault = Some(Fault::Hang);
     }
@@ -149,7 +157,10 @@ impl FakeCa {
     fn answer(&self, method: &str, path: &str) -> Result<Reply, Error> {
         let mut state = self.state();
         state.log.push(format!("{method} {path}"));
-        if state.mode.fault == Some(Fault::Down) {
+        let served = state.log.len() - 1;
+        if matches!(state.mode.fault, Some(Fault::DownAfter(n)) if served >= n)
+            || state.mode.fault == Some(Fault::Down)
+        {
             return Err(Error::Other(Box::new(std::io::Error::other(
                 "connection refused",
             ))));

@@ -998,6 +998,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn work_and_proxy_calls_are_turned_away_when_no_slot_is_free() {
+        rakitra_testkit::log::init();
+        let none = Arc::new(tokio::sync::Semaphore::new(0));
+        let (answers, _unread) = tokio::sync::mpsc::channel(1);
+        let link = Arc::new(ProxyLink {
+            socket: PathBuf::from("/nonexistent/proxy.sock"),
+            uid: 1,
+        });
+
+        let work = relay_work(
+            3,
+            rakitra_link::DiskRequest::Apps,
+            &none,
+            &nowhere(),
+            &answers,
+        );
+        let proxied = relay_proxy(
+            4,
+            rakitra_ipc::proxy::ProxyRequest::Status,
+            &none,
+            Some(&link),
+            &answers,
+        );
+
+        assert_eq!(
+            work,
+            Some(Message::Worked {
+                id: 3,
+                outcome: DiskOutcome::Busy
+            })
+        );
+        assert_eq!(
+            proxied,
+            Some(Message::Proxied {
+                id: 4,
+                outcome: ProxyOutcome::Busy
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_main_that_hangs_up_before_the_answer_ends_the_channel() {
+        rakitra_testkit::log::init();
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        send(&mut main, &Message::Ping { seq: 1 }).await.unwrap();
+        drop(main);
+
+        let ended = answer(worker, fake(Duration::ZERO, false), nowhere(), None).await;
+
+        assert!(
+            !ended.to_string().is_empty(),
+            "the channel says why it ended"
+        );
+    }
+
+    #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_unavailable() {
         rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);

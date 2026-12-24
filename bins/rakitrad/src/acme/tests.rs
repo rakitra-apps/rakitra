@@ -12,7 +12,7 @@ use rakitra_db::{Actor, Database};
 use rakitra_ipc::proxy::ChallengeList;
 use tokio::sync::watch;
 
-use super::fake::{DIRECTORY, FakeCa, Mode, Offer};
+use super::fake::{DIRECTORY, FakeCa, Fault, Mode, Offer};
 use super::orderer::{CaOrderer, builder_for};
 use super::{
     AccountSpec, Failure, Publisher, Timing, alpn_certificate, issue, open_account, validity_ms,
@@ -90,6 +90,18 @@ async fn setup_with(mode: Mode, broken: bool) -> Setup {
         account,
         watching,
     }
+}
+
+/// The account is made while the CA is well; the fault starts afterwards.
+async fn setup_with_account_first(mode: Mode) -> Setup {
+    let fault = mode.fault;
+    let s = setup(Mode {
+        fault: None,
+        ..mode
+    })
+    .await;
+    s.ca.set_fault(fault);
+    s
 }
 
 async fn new_account(ca: &FakeCa) -> Account {
@@ -356,6 +368,34 @@ async fn an_order_that_hangs_is_cut_off_as_unreachable() {
     assert_eq!(error.failure, Failure::Unreachable);
     assert_eq!(error.weight, 1);
     assert_eq!(s.ca.orders(), 0, "a hung CA gets no second order");
+}
+
+/// The CA stops answering after `n` requests, for each `n` an order takes.
+#[tokio::test]
+async fn a_ca_that_goes_away_at_any_step_fails_the_order_and_never_hangs() {
+    for offer in [Offer::Normal, Offer::NoHttp] {
+        let mut failed_at = 0;
+        for n in 0..40 {
+            let mode = Mode {
+                offer,
+                fault: Some(Fault::DownAfter(n)),
+                rejects: if offer == Offer::NoHttp {
+                    vec![]
+                } else {
+                    vec!["http-01"]
+                },
+                ..Mode::default()
+            };
+            let s = setup_with_account_first(mode).await;
+            if run(&s).await.is_err() {
+                failed_at = n;
+            }
+        }
+        assert!(
+            failed_at > 3,
+            "the order needs several requests, not {failed_at}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -785,6 +825,49 @@ async fn a_client_that_cannot_be_set_up_is_an_error() {
     assert!(format!("{error:#}").contains("setting up the ACME client"));
 }
 
+#[tokio::test]
+async fn a_stored_account_that_is_not_an_account_is_an_error() {
+    let (_dir, database) = database();
+    let ca = fresh_ca();
+    database
+        .set_acme_account(
+            &owner(),
+            &ring(1),
+            DIRECTORY,
+            &zeroize::Zeroizing::new("not json".to_owned()),
+        )
+        .await
+        .unwrap();
+
+    let error = open(&database, &ring(1), &ca, spec(None))
+        .await
+        .err()
+        .unwrap();
+
+    assert!(format!("{error:#}").contains("reading the stored ACME account"));
+    assert_eq!(ca.log().len(), 0);
+}
+
+#[tokio::test]
+async fn a_database_that_fails_at_any_step_fails_the_account_and_never_hangs() {
+    let mut walked = false;
+    for n in 0..12 {
+        let (_dir, database) = database();
+        let ca = fresh_ca();
+        database.fail_call(n);
+
+        let result = open(&database, &ring(1), &ca, spec(Some("ops@example.com"))).await;
+
+        if database.calls_made() <= n {
+            assert!(result.is_ok(), "no call failed, so the account opens");
+            walked = true;
+            break;
+        }
+        assert!(result.is_err(), "call {n} failed and the account did not");
+    }
+    assert!(walked, "the walk reached the end of the operation");
+}
+
 // --- The orderer ----------------------------------------------------------------
 
 fn orderer(
@@ -925,4 +1008,23 @@ async fn a_round_with_the_real_orderer_books_a_failed_order_against_its_domain()
 
     let failure = database.certificate_attempt(domain).await.unwrap().unwrap();
     assert_eq!(failure.failures, 1);
+}
+
+#[test]
+fn a_moment_beyond_the_calendar_has_no_milliseconds() {
+    use rustls::pki_types::UnixTime;
+    let late = UnixTime::since_unix_epoch(Duration::from_secs(u64::MAX));
+
+    assert_eq!(super::millis(late), None);
+    assert_eq!(
+        super::millis(UnixTime::since_unix_epoch(Duration::from_secs(
+            i64::MAX as u64
+        ))),
+        None,
+        "the milliseconds would overflow"
+    );
+    assert_eq!(
+        super::millis(UnixTime::since_unix_epoch(Duration::from_secs(2))),
+        Some(2000)
+    );
 }
