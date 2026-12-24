@@ -18,6 +18,10 @@ pub mod passwd;
 pub mod plan;
 pub mod spec;
 
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod nstests;
+
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -292,5 +296,21 @@ mod tests {
             run(&options),
             Err(RunError::Spec(spec::SpecError::Io { .. }))
         ));
+    }
+
+    #[test]
+    fn help_and_version_succeed_and_a_usage_error_exits_with_two() {
+        assert_eq!(main_with_args(args(&["--help"])), ExitCode::SUCCESS);
+        assert_eq!(main_with_args(args(&["--version"])), ExitCode::SUCCESS);
+        assert_eq!(main_with_args(args(&[])), ExitCode::from(2));
+        assert_eq!(main_with_args(args(&["--shell", "x"])), ExitCode::from(2));
+    }
+
+    #[test]
+    fn a_launch_that_is_refused_exits_with_failure() {
+        assert_eq!(
+            main_with_args(args(&["--check", "/nonexistent/web--20001.json"])),
+            ExitCode::FAILURE
+        );
     }
 }

@@ -117,7 +117,7 @@ pub fn kept_flags(have: StatVfsMountFlags) -> MountFlags {
 }
 
 /// Makes the mount at `point` read-only, keeping its other flags.
-fn make_read_only(point: &Path) -> Result<(), MountError> {
+pub(crate) fn make_read_only(point: &Path) -> Result<(), MountError> {
     let have = rustix::fs::statvfs(point)
         .map_err(io::Error::from)
         .map_err(call(format!("looking at the mount {}", point.display())))?;
@@ -131,7 +131,7 @@ fn make_read_only(point: &Path) -> Result<(), MountError> {
 }
 
 /// Mounts a tmpfs on `target`.
-fn tmpfs(target: &Path, data: &str) -> Result<(), MountError> {
+pub(crate) fn tmpfs(target: &Path, data: &str) -> Result<(), MountError> {
     let data = CString::new(data).map_err(|_| MountError::MountInfo)?;
     mount(
         "tmpfs",
