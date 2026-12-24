@@ -43,6 +43,9 @@ mod table;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod testing;
 mod transport;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod unlucky;
 mod users;
 mod workloads;
 

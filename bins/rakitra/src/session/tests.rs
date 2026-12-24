@@ -1246,7 +1246,11 @@ fn a_config_that_cannot_be_read_stops_every_command_that_changes_it() {
     ] {
         let outcome = rakitra(args, &context, None, None);
         assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}: {}", outcome.stderr);
-        assert!(outcome.stderr.contains("config"), "{args:?}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("config"),
+            "{args:?}: {}",
+            outcome.stderr
+        );
     }
     assert!(forget(&context, &prod).is_err());
 }
@@ -1270,7 +1274,11 @@ fn a_config_that_cannot_be_written_fails_the_commands_that_change_it() {
 
         fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
         assert_eq!(outcome.code, EXIT_FAILURE, "{args:?}: {}", outcome.stderr);
-        assert!(outcome.stderr.contains("cannot write"), "{args:?}: {}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("cannot write"),
+            "{args:?}: {}",
+            outcome.stderr
+        );
     }
 }
 
@@ -1280,7 +1288,13 @@ fn forgetting_a_token_that_cannot_be_saved_is_an_error() {
     two_remotes(&context);
     let config = load_config(&context);
     let prod = crate::target(&config, Some("prod")).unwrap();
-    let dir = context.config.clone().unwrap().parent().unwrap().to_path_buf();
+    let dir = context
+        .config
+        .clone()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
     fs::set_permissions(&dir, Permissions::from_mode(0o500)).unwrap();
     let result = forget(&context, &prod);
     fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
