@@ -342,6 +342,39 @@ mod tests {
         assert!(matches!(error, StatusError::Io(_)), "{error:?}");
     }
 
+    #[test]
+    fn a_word_of_exactly_the_longest_is_read_and_one_more_is_not() {
+        let longest = "a".repeat(MAX_WORD_LEN);
+        assert_eq!(parse(&format!("status: {longest}")).unwrap(), longest);
+        assert!(matches!(
+            parse(&format!("status: {longest}a")),
+            Err(StatusError::Malformed(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn output_of_exactly_the_most_bytes_is_read_and_one_more_is_not() {
+        // The fake adds a newline.
+        let status = " * status: started";
+        let pad = |total: usize| format!("{status}{}", " ".repeat(total - status.len() - 1));
+        let fake = Fake::new(&pad(usize::try_from(MAX_OUTPUT).unwrap()), 0);
+        assert_eq!(
+            fake.service().show("web").await.unwrap().sub_state,
+            "started"
+        );
+        let fake = Fake::new(&pad(usize::try_from(MAX_OUTPUT).unwrap() + 1), 0);
+        let error = fake.service().show("web").await.unwrap_err();
+        assert!(matches!(error, StatusError::TooLarge), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_script_that_cannot_be_looked_at_is_an_error_not_a_missing_one() {
+        let fake = Fake::new(" * status: started", 0);
+        // `web` is a file, so nothing can be below it.
+        let error = fake.service().show("web/status").await.unwrap_err();
+        assert!(matches!(error, StatusError::Io(_)), "{error:?}");
+    }
+
     #[tokio::test]
     async fn more_output_than_a_status_is_too_large() {
         let fake = Fake::new(&"x".repeat(5000), 0);

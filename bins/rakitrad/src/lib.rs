@@ -1195,6 +1195,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_agent_socket_is_bound_only_with_a_proxy_and_serves_its_uid() {
+        let (parent, mut config) = fixture();
+        assert!(bind_agent(&config, own_uid()).unwrap().is_none());
+
+        let socket = parent.path().join("proxy.sock");
+        config.proxy = Some(proxy_routes::ProxyLink {
+            socket,
+            uid: own_uid().wrapping_add(1),
+        });
+        let (agent, only) = bind_agent(&config, own_uid()).unwrap().unwrap();
+
+        assert_eq!(only, own_uid().wrapping_add(1));
+        assert!(agent.path().exists());
+        assert!(agent.path().starts_with(config.agent_dir.as_path()));
+    }
+
+    #[tokio::test]
     async fn the_panel_socket_exists_only_with_a_proxy_and_only_it_is_served() {
         let (parent, mut config) = fixture();
         let socket = parent.path().join("proxy.sock");

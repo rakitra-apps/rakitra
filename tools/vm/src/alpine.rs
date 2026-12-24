@@ -549,6 +549,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_vm_still_answering_is_probed_again_until_it_stops() {
+        let mounted = Rc::new(Cell::new(false));
+        let answers = Rc::new(Cell::new(0_usize));
+        let seen = Rc::clone(&answers);
+        let (result, lines) = scenario(move |line, _| {
+            if line.contains("'-f' '-c' '%T'") {
+                return Ok(ok(if mounted.get() {
+                    "cgroup2fs\n"
+                } else {
+                    "tmpfs\n"
+                }));
+            }
+            if line.contains("'reboot'") {
+                mounted.set(true);
+                return Ok(ok(""));
+            }
+            // It answers twice more, then refuses once.
+            if line == "'true'" {
+                seen.set(seen.get().saturating_add(1));
+                if seen.get() == 3 {
+                    return Ok(failed(255, "refused"));
+                }
+            }
+            Ok(healthy(line))
+        });
+
+        result.unwrap();
+        // Three probes (the third one refused), then the login that waits
+        // for SSH.
+        let probes = lines.iter().filter(|line| *line == "'true'").count();
+        assert_eq!(probes, 4, "{lines:?}");
+    }
+
+    #[test]
     fn a_vm_that_stays_on_the_hybrid_layout_fails() {
         let down = Rc::new(Cell::new(true));
         let (result, _) = scenario(move |line, _| {
