@@ -908,6 +908,43 @@ fn orderer(
 }
 
 #[tokio::test]
+async fn wildcards_can_be_ordered_only_with_a_dns_provider_that_works() {
+    rakitra_testkit::log::init();
+    let (_dir, database) = database();
+    let ca = fresh_ca();
+    let mut orderer = orderer(&database, &ca);
+
+    // No provider, fixed or read at each order.
+    assert!(!orderer.wildcards().await);
+    orderer.live_dns = true;
+    assert!(!orderer.wildcards().await);
+
+    let keyring = ring(1);
+    database
+        .add_dns_provider(
+            &Actor::new("owner", "socket").unwrap(),
+            &keyring,
+            rakitra_db::NewDnsProvider {
+                id: rakitra_core::DnsProviderId::generate(),
+                name: "main".to_owned(),
+                kind: "cloudflare".to_owned(),
+                config: "{}".to_owned(),
+                credentials: zeroize::Zeroizing::new("a-token-long-enough".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+
+    // One added later counts at once when they are read at each order...
+    assert!(orderer.wildcards().await);
+    // ...and a fixed set is what it was when the orderer was made.
+    orderer.live_dns = false;
+    assert!(!orderer.wildcards().await);
+    orderer.dns = super::dns::Dns::load(&database, &keyring).await;
+    assert!(orderer.wildcards().await);
+}
+
+#[tokio::test]
 async fn the_orderer_registers_the_account_once_and_orders_with_it_each_time() {
     let (_dir, database) = database();
     let (_, watching) = watch::channel(ChallengeList::default());
