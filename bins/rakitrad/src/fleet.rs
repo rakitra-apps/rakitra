@@ -321,6 +321,11 @@ impl Fleet {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_fleet_prints_its_name_and_not_its_workers() {
+        assert_eq!(format!("{:?}", Fleet::new()), "Fleet { .. }");
+    }
+
     fn name(text: &str) -> ServerName {
         text.parse().unwrap()
     }

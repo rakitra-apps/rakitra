@@ -209,6 +209,17 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_store_that_already_exists_keeps_what_it_holds() {
+        rakitra_testkit::log::init();
+        let (parent, store) = store();
+        store.commit(1, b"{}").unwrap();
+
+        let again = Store::open(&parent.path().join("desired")).unwrap();
+
+        assert_eq!(again.latest().unwrap().unwrap().version, 1);
+    }
+
+    #[test]
     fn the_size_limit_is_one_mebibyte() {
         assert_eq!(SPEC_LIMIT, 1_048_576);
     }
