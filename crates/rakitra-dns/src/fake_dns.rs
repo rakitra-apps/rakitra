@@ -343,7 +343,7 @@ mod tests {
         let apex = decode_response(&ask(&dns, RESOLVER, "example.com", Kind::Soa)).unwrap();
         assert_eq!(apex.answers.len(), 1);
         let below = decode_response(&ask(&dns, RESOLVER, "a.example.com", Kind::Soa)).unwrap();
-        assert!(below.answers.is_empty());
+        assert!(below.answers.is_empty(), "{:?}", below.answers);
         assert_eq!(below.authority.len(), 1);
     }
 
