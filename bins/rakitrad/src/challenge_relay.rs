@@ -381,6 +381,17 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_a_worker_that_did_not_take_the_list_is_logged() {
+        let log = rakitra_testkit::log::capture();
+        let (fleet, _registrations, _seen) = workers();
+        tell_workers(&fleet, &one()).await;
+        let text = log.text();
+        assert!(text.contains("did not take the ACME challenges"), "{text}");
+        assert!(text.contains("edge-2"), "{text}");
+        assert!(!text.contains("edge-1"), "{text}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_empty_list_after_clear() {
         rakitra_testkit::log::init();
         let mut proxy = FakeProxy::start(ProxyResponse::Stored);
