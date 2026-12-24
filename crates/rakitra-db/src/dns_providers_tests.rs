@@ -110,7 +110,7 @@ async fn names_kinds_configs_and_secrets_that_break_a_rule_are_refused() {
         let refused = f.db.add_dns_provider(&owner(), &keyring, new).await;
         assert!(matches!(refused, Err(DbError::Invalid { .. })), "{kind:?}");
     }
-    for config in ["", "[]", "text", long_config.as_str()] {
+    for config in ["", "[]", "text", "{open", "closed}", long_config.as_str()] {
         let mut new = provider("ok", "t");
         new.config = config.to_owned();
         let refused = f.db.add_dns_provider(&owner(), &keyring, new).await;
@@ -133,6 +133,35 @@ async fn names_kinds_configs_and_secrets_that_break_a_rule_are_refused() {
         "{:?}",
         f.db.dns_providers().await.unwrap()
     );
+}
+
+#[tokio::test]
+async fn a_config_of_exactly_the_most_bytes_is_kept() {
+    let f = fixture().await;
+    let fill = MAX_DNS_PROVIDER_CONFIG_LEN - r#"{"k":""}"#.len();
+    let mut new = provider("ok", "t");
+    new.config = format!(r#"{{"k":"{}"}}"#, "v".repeat(fill));
+    assert_eq!(new.config.len(), MAX_DNS_PROVIDER_CONFIG_LEN);
+
+    f.db.add_dns_provider(&owner(), &ring(&[1]), new)
+        .await
+        .unwrap();
+
+    assert_eq!(f.db.dns_providers().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_provider_that_opens_is_debugged_without_its_secret() {
+    let f = fixture().await;
+    let keyring = ring(&[1]);
+    add(&f.db, &keyring, "main-dns", "super secret token").await;
+
+    let opened = f.db.open_dns_providers(&keyring).await.unwrap();
+
+    let text = format!("{opened:?}");
+    assert!(text.contains("OpenedDnsProvider"), "{text}");
+    assert!(text.contains("opens: true"), "{text}");
+    assert!(!text.contains("super secret"), "{text}");
 }
 
 #[tokio::test]
