@@ -70,7 +70,7 @@ join_name=''
 while [ $# -gt 0 ]; do
     case $1 in
     install) action=install; shift ;;
-    join) action=join; shift ;;
+    join) action='join'; shift ;;
     --version)
         [ $# -ge 2 ] || die "--version needs a version, such as 0.2.0"
         version=$2
