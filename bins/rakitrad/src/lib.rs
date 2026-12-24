@@ -1630,6 +1630,12 @@ mod tests {
 
         stop_resealing(None).await;
         stop_resealing(Some(done)).await;
+        // A rotation that panicked was not cut short by anyone.
+        let panicked = tokio::spawn(async { panic!("the rotation failed") });
+        while !panicked.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        stop_resealing(Some(panicked)).await;
         assert!(!log.text().contains("re-sealing"), "{}", log.text());
         stop_resealing(Some(running)).await;
 

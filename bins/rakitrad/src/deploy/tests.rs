@@ -1606,6 +1606,36 @@ async fn an_unrecorded_failure_still_removes_the_next_instance() {
 }
 
 #[tokio::test]
+async fn an_unrecorded_failure_with_no_next_instance_removes_nothing() {
+    let f = fixture().await;
+    let release = f.live_release(f.app.id).await;
+    f.rollback(release.id).await;
+    let taken = f
+        .db()
+        .take_queued_deployment(f.app.id)
+        .await
+        .unwrap()
+        .unwrap();
+    f.db()
+        .force_deployment_state(taken.id, DeploymentState::Live)
+        .await
+        .unwrap();
+
+    f.deployer
+        .fail(&taken, (DeploymentFailure::StartFailed, "test".to_owned()))
+        .await;
+
+    assert!(
+        !f.driver()
+            .calls()
+            .iter()
+            .any(|call| call.starts_with("remove web ")),
+        "{:?}",
+        f.driver().calls()
+    );
+}
+
+#[tokio::test]
 async fn cleanup_that_fails_after_going_live_is_only_logged() {
     let f = fixture().await;
     let old = f.live_release(f.app.id).await;
