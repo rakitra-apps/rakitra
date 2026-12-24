@@ -594,6 +594,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_certificate_is_renewed_from_exactly_the_allowed_time_before_its_end() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (name, serial, key) = joined(&w, "edge-1", 31 * DAY_MS).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+        assert!(renewed.is_some(), "31 days left is within the window");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_a_second_outside_the_window_is_not_renewed() {
+        rakitra_testkit::log::init();
+        let w = world();
+        let (name, serial, key) = joined(&w, "edge-1", 31 * DAY_MS + 1000).await;
+        let csr = WorkerRequest::renewal(&key).unwrap();
+
+        let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+        assert!(renewed.is_none());
+    }
+
+    #[tokio::test]
     async fn a_certificate_near_its_end_is_renewed_for_its_owner_only() {
         rakitra_testkit::log::init();
         let w = world();
