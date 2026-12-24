@@ -849,4 +849,19 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
             );
         }
     }
+
+    #[test]
+    fn a_hosted_zone_with_an_empty_or_odd_id_is_not_listed() {
+        let zone =
+            |id: &str| format!("<HostedZone><Id>{id}</Id><Name>example.com.</Name></HostedZone>");
+        let text = format!(
+            "<HostedZones>{}{}{}</HostedZones>",
+            zone("/hostedzone/"),
+            zone("/hostedzone/Z-1"),
+            zone("/hostedzone/Z9"),
+        );
+        let found = hosted_zones(&text);
+        let ids: Vec<&str> = found.iter().map(|(_, id)| id.as_str()).collect();
+        assert_eq!(ids, ["Z9"]);
+    }
 }

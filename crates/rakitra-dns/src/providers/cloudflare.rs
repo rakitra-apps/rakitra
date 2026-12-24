@@ -259,6 +259,8 @@ mod tests {
     #[test]
     fn debug_hides_the_token() {
         let http = Arc::new(FakeHttp::new());
-        assert!(!format!("{:?}", provider(&http)).contains("cf-token"));
+        let shown = format!("{:?}", provider(&http));
+        assert!(!shown.contains("cf-token"));
+        assert_eq!(shown, "Cloudflare { .. }");
     }
 }

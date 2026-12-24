@@ -727,4 +727,30 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn a_set_of_another_type_or_name_is_not_the_set_to_extend() {
+        let existing = json!({"rrsets":[
+            {"name":"_acme-challenge.example.com.","type":"CNAME","ttl":300,"rrdatas":["x.example.net."]},
+            {"name":"_acme-challenge.other.example.com.","type":"TXT","ttl":300,"rrdatas":["\"other\""]},
+        ]})
+        .to_string();
+        let http = Arc::new(
+            FakeHttp::new()
+                .reply(200, TOKEN)
+                .reply(200, ZONES)
+                .reply(200, &existing)
+                .reply(200, "{}"),
+        );
+        provider(&http)
+            .present(&zone(), &name(), &value())
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&http.requests()[3].body).unwrap();
+        assert!(body.get("deletions").is_none(), "{body}");
+        assert_eq!(
+            body["additions"][0]["rrdatas"],
+            json!([format!("\"{VALUE}\"")])
+        );
+    }
 }

@@ -64,3 +64,32 @@ impl Http for FakeHttp {
         Box::pin(async move { next })
     }
 }
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    fn request() -> HttpRequest {
+        HttpRequest {
+            method: crate::Method::Get,
+            host: "example.com".to_owned(),
+            target: "/".to_owned(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_queued_failure_comes_back_as_it_was_queued() {
+        let http = FakeHttp::new()
+            .fail(HttpError::Timeout)
+            .reply(204, "")
+            .fail(HttpError::TooLarge);
+        assert_eq!(http.call(request()).await, Err(HttpError::Timeout));
+        assert_eq!(http.call(request()).await.unwrap().status, 204);
+        assert_eq!(http.call(request()).await, Err(HttpError::TooLarge));
+        // Nothing queued: the connection fails.
+        assert_eq!(http.call(request()).await, Err(HttpError::Connect));
+    }
+}

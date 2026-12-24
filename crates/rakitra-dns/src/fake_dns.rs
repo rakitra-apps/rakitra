@@ -123,10 +123,12 @@ impl FakeDns {
             return Some(vec![0xDE, 0xAD]);
         }
         let id = if behavior.wrong_id { id ^ 0xFFFF } else { id };
-        let mut flags = 0x8000_u16;
-        if !behavior.not_authoritative {
-            flags |= 0x0400;
-        }
+        // QR, plus AA unless the server answers like a cache.
+        let flags = if behavior.not_authoritative {
+            0x8000_u16
+        } else {
+            0x8400
+        };
         if behavior.truncate_udp && !tcp {
             return Some(reply(id, flags | 0x0200, &name, kind, &[], &[]));
         }
@@ -269,5 +271,95 @@ impl Resolve for FakeDns {
     fn addresses<'a>(&'a self, host: &'a str) -> BoxFuture<'a, io::Result<Vec<IpAddr>>> {
         let found = self.lock().hosts.get(host).cloned();
         Box::pin(async move { found.ok_or_else(|| io::ErrorKind::NotFound.into()) })
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+    use crate::Kind;
+    use crate::wire::{Rcode, decode_response, encode_query};
+
+    const NS: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 1));
+
+    fn world() -> FakeDns {
+        let dns = FakeDns::new();
+        dns.add_zone(
+            &ZoneName::parse("example.com").unwrap(),
+            &[("ns1.example.net", NS)],
+        );
+        dns
+    }
+
+    fn ask(dns: &FakeDns, server: SocketAddr, name: &str, kind: Kind) -> Vec<u8> {
+        let query = encode_query(0x1234, &RecordName::parse(name).unwrap(), kind, false);
+        dns.answer(server, &query, false).unwrap()
+    }
+
+    fn at(ip: IpAddr) -> SocketAddr {
+        SocketAddr::new(ip, 53)
+    }
+
+    #[test]
+    fn a_server_answers_with_the_query_id_and_the_authority_flag() {
+        let dns = world();
+        let wire = ask(&dns, at(NS), "example.com", Kind::Txt);
+        assert_eq!(&wire[..2], &0x1234_u16.to_be_bytes());
+        assert!(decode_response(&wire).unwrap().authoritative);
+    }
+
+    #[test]
+    fn a_wrong_id_is_the_query_id_flipped() {
+        let dns = world();
+        dns.behave(
+            NS,
+            Behavior {
+                wrong_id: true,
+                ..Behavior::default()
+            },
+        );
+        let wire = ask(&dns, at(NS), "example.com", Kind::Txt);
+        assert_eq!(&wire[..2], &(!0x1234_u16).to_be_bytes());
+    }
+
+    #[test]
+    fn a_cache_answers_without_the_authority_flag() {
+        let dns = world();
+        dns.behave(
+            NS,
+            Behavior {
+                not_authoritative: true,
+                ..Behavior::default()
+            },
+        );
+        let wire = ask(&dns, at(NS), "example.com", Kind::Txt);
+        assert!(!decode_response(&wire).unwrap().authoritative);
+    }
+
+    #[test]
+    fn the_resolver_puts_the_soa_in_the_answer_at_the_apex_and_in_authority_below() {
+        let dns = world();
+        let apex = decode_response(&ask(&dns, RESOLVER, "example.com", Kind::Soa)).unwrap();
+        assert_eq!(apex.answers.len(), 1);
+        let below = decode_response(&ask(&dns, RESOLVER, "a.example.com", Kind::Soa)).unwrap();
+        assert!(below.answers.is_empty());
+        assert_eq!(below.authority.len(), 1);
+    }
+
+    #[test]
+    fn a_name_in_a_zone_is_no_error_and_a_name_in_none_is_nxdomain() {
+        let dns = world();
+        let inside = decode_response(&ask(&dns, RESOLVER, "a.example.com", Kind::Txt)).unwrap();
+        assert_eq!(inside.rcode, Rcode::NoError);
+        let outside = decode_response(&ask(&dns, RESOLVER, "a.example.org", Kind::Txt)).unwrap();
+        assert_eq!(outside.rcode, Rcode::NxDomain);
+        // An alias outside every zone is an answer, not a missing name.
+        dns.add_cname(
+            &RecordName::parse("w.example.org").unwrap(),
+            &RecordName::parse("t.example.com").unwrap(),
+        );
+        let alias = decode_response(&ask(&dns, RESOLVER, "w.example.org", Kind::Cname)).unwrap();
+        assert_eq!(alias.rcode, Rcode::NoError);
     }
 }
