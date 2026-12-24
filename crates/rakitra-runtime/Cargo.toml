@@ -14,6 +14,11 @@ rakitra-ipc.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
 
+[features]
+# A client that expects a helper that is not root, for the tests of rakitrad.
+# Never in a release build.
+testing = []
+
 [dev-dependencies]
 rakitra-testkit.workspace = true
 tempfile.workspace = true

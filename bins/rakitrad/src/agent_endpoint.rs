@@ -86,7 +86,7 @@ impl Endpoint {
             let guard = self.config.lock().unwrap_or_else(PoisonError::into_inner);
             guard
                 .as_ref()
-                .filter(|(at, _)| at.elapsed() < CONFIG_TTL)
+                .filter(|(at, _)| is_fresh(at.elapsed()))
                 .map(|(_, config)| Arc::clone(config))
         };
         if cached.is_some() {
@@ -386,8 +386,17 @@ where
         .map_err(|_| LinkError::TimedOut(IDLE_LIMIT))?
 }
 
-async fn read_messages<S>(mut reader: ReadHalf<S>, inbox: mpsc::Sender<Result<Message, LinkError>>)
-where
+/// Whether a configuration made `age` ago is still kept.
+fn is_fresh(age: Duration) -> bool {
+    age < CONFIG_TTL
+}
+
+/// Reads messages into `inbox` until the channel breaks, and delivers the
+/// error that broke it as the last one.
+pub(crate) async fn read_messages<S>(
+    mut reader: ReadHalf<S>,
+    inbox: mpsc::Sender<Result<Message, LinkError>>,
+) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     loop {
@@ -409,6 +418,64 @@ mod tests {
     use rakitra_pki::WorkerRequest;
     use tokio::io::duplex;
     use tokio_rustls::TlsConnector;
+
+    #[test]
+    fn a_configuration_is_kept_for_an_hour_not_a_moment_longer() {
+        assert_eq!(CONFIG_TTL, Duration::from_secs(3600));
+        assert!(is_fresh(Duration::from_secs(3599)));
+        assert!(!is_fresh(CONFIG_TTL));
+    }
+
+    #[tokio::test]
+    async fn reading_stops_after_the_error_that_broke_the_channel() {
+        let (near, mut far) = duplex(1024);
+        let (reader, _writer) = tokio::io::split(near);
+        let (inbox, mut messages) = mpsc::channel(8);
+        let reading = tokio::spawn(read_messages(reader, inbox));
+        send(&mut far, &Message::Ping { seq: 1 }).await.unwrap();
+        drop(far);
+
+        assert_eq!(
+            messages.recv().await.unwrap().unwrap(),
+            Message::Ping { seq: 1 }
+        );
+        assert!(messages.recv().await.unwrap().is_err());
+        // Nothing follows the error, and the reader is done.
+        assert!(messages.recv().await.is_none());
+        reading.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_connects_to_the_socket_is_welcomed() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let me = crate::socket::own_uid().unwrap();
+        let (_parent, path, halt, served) = listening(&f, me);
+        let stream = UnixStream::connect(&path).await.unwrap();
+        let config = rakitra_link::client_config(&f.ca_pem, &cert, &key).unwrap();
+        let name = rustls::pki_types::ServerName::try_from(SERVER_NAME).unwrap();
+
+        let mut tls = TlsConnector::from(config)
+            .connect(name, stream)
+            .await
+            .unwrap();
+        send(
+            &mut tls,
+            &Message::Hello {
+                version: rakitra_link::PROTOCOL_VERSION,
+                agent: "test".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            receive(&mut tls).await.unwrap(),
+            Message::Welcome { .. }
+        ));
+        halt.send(true).unwrap();
+        served.await.unwrap();
+    }
 
     fn clock() -> i64 {
         crate::now_unix_ms()

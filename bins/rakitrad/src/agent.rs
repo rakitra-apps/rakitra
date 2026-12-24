@@ -484,15 +484,7 @@ where
     let (mut reader, mut writer) = tokio::io::split(channel);
     // `receive` is not cancel-safe, so one task owns the reading.
     let (inbox, mut messages) = tokio::sync::mpsc::channel(8);
-    let reading = tokio::spawn(async move {
-        loop {
-            let message = receive(&mut reader).await;
-            let failed = message.is_err();
-            if inbox.send(message).await.is_err() || failed {
-                return;
-            }
-        }
-    });
+    let reading = tokio::spawn(crate::agent_endpoint::read_messages(reader, inbox));
     let (answers, mut finished) = tokio::sync::mpsc::channel(RELAYED_AT_ONCE.saturating_mul(2));
     let permits = Arc::new(tokio::sync::Semaphore::new(RELAYED_AT_ONCE));
     if let Some(due) = &renewing {
@@ -978,6 +970,140 @@ mod tests {
             }
         ));
         assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 4 });
+    }
+
+    #[test]
+    fn the_credential_files_are_read_up_to_64_kib() {
+        assert_eq!(FILE_LIMIT, 65_536);
+    }
+
+    #[test]
+    fn the_time_is_in_seconds_since_the_epoch() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let read = u64::try_from(unix_secs()).unwrap();
+        assert!(read.abs_diff(now) <= 5, "{read} {now}");
+    }
+
+    #[tokio::test]
+    async fn a_pong_is_taken_without_an_answer() {
+        rakitra_testkit::log::init();
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        let ended = tokio::spawn(answer(worker, fake(Duration::ZERO, false), nowhere(), None));
+
+        send(&mut main, &Message::Pong { seq: 1 }).await.unwrap();
+        send(&mut main, &Message::Ping { seq: 2 }).await.unwrap();
+
+        assert_eq!(receive(&mut main).await.unwrap(), Message::Pong { seq: 2 });
+        ended.abort();
+    }
+
+    #[tokio::test]
+    async fn the_real_helper_client_answers_through_the_trait() {
+        use rakitra_ipc::helper::helper_limits;
+        use rakitra_ipc::{Envelope, receive as receive_frame, send as send_frame};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("helper.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let serving = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: Envelope<HelperRequest> =
+                receive_frame(&mut stream, helper_limits()).await.unwrap();
+            let reply = Envelope::new(request.id(), HelperResponse::Pong);
+            send_frame(&mut stream, &reply, helper_limits())
+                .await
+                .unwrap();
+        });
+        let client = HelperClient::expecting_uid(socket.clone(), me());
+
+        assert_eq!(
+            Helper::ask(&client, HelperRequest::Ping).await,
+            Some(HelperResponse::Pong)
+        );
+        serving.await.unwrap();
+        let gone = HelperClient::expecting_uid(dir.path().join("none.sock"), me());
+        assert_eq!(Helper::ask(&gone, HelperRequest::Ping).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_answers_is_relayed_and_one_that_does_not_is_unavailable() {
+        use rakitra_ipc::proxy::{ProxyResponse, proxy_limits};
+        use rakitra_ipc::{Envelope, receive as receive_frame, send as send_frame};
+
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("proxy.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let serving = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request: Envelope<ProxyRequest> =
+                receive_frame(&mut stream, proxy_limits()).await.unwrap();
+            let reply = Envelope::new(
+                request.id(),
+                ProxyResponse::Status {
+                    revision: None,
+                    routes: 3,
+                },
+            );
+            send_frame(&mut stream, &reply, proxy_limits())
+                .await
+                .unwrap();
+        });
+        let link = Arc::new(ProxyLink {
+            socket: socket.clone(),
+            uid: me(),
+        });
+        let (mut main, worker) = tokio::io::duplex(16 * 1024);
+        tokio::spawn(answer(
+            worker,
+            fake(Duration::ZERO, false),
+            nowhere(),
+            Some(Arc::clone(&link)),
+        ));
+
+        send(
+            &mut main,
+            &Message::Proxy {
+                id: 1,
+                request: ProxyRequest::Status,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Proxied {
+                id: 1,
+                outcome: ProxyOutcome::Answered {
+                    response: ProxyResponse::Status {
+                        revision: None,
+                        routes: 3
+                    }
+                }
+            }
+        );
+        serving.await.unwrap();
+
+        // Nobody listens any more.
+        send(
+            &mut main,
+            &Message::Proxy {
+                id: 2,
+                request: ProxyRequest::Status,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            receive(&mut main).await.unwrap(),
+            Message::Proxied {
+                id: 2,
+                outcome: ProxyOutcome::Unavailable
+            }
+        );
     }
 
     #[tokio::test]
