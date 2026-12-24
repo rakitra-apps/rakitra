@@ -117,7 +117,7 @@ fn padded_answer(request: &[u8], rcode: u16, key: &[u8], time: u64, pad: usize) 
         // A NULL record of class ANY at the root.
         message.extend_from_slice(&[0, 0, 10, 0, 255, 0, 0, 0, 0]);
         message.extend_from_slice(&u16::try_from(pad).unwrap().to_be_bytes());
-        message.resize(message.len() + pad, 0);
+        message.resize(message.len().saturating_add(pad), 0);
     }
     let mut variables = wire_name("rakitra-key");
     variables.extend_from_slice(&255_u16.to_be_bytes());
@@ -419,7 +419,7 @@ async fn a_message_that_is_too_short_is_unavailable() {
 fn answer_of_size(request: &[u8], size: usize) -> Vec<u8> {
     let base = padded_answer(request, 0, KEY, NOW, 1).len();
     // One data byte is already in `base`; the record's own header is fixed.
-    let pad = size - base + 1;
+    let pad = size.saturating_sub(base).saturating_add(1);
     let wire = padded_answer(request, 0, KEY, NOW, pad);
     assert_eq!(wire.len(), size);
     wire
