@@ -339,3 +339,136 @@ async fn read_logs_on_openrc_reads_the_file_and_never_runs_journalctl() {
     let ran = fixture.system.runner.lines();
     assert!(ran.is_empty(), "{ran:?}");
 }
+
+fn read_error(dirs: &Dirs, after: Option<&LogCursor>) -> Failure {
+    read(&dirs.log, &dirs.init_d, &app(), after, max(10)).unwrap_err()
+}
+
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn files_that_cannot_be_removed_or_looked_at_are_errors() {
+    let dirs = dirs();
+    // A directory with something in it is not removed as a file.
+    std::fs::create_dir_all(dirs.log.join("web.log")).unwrap();
+    std::fs::write(dirs.log.join("web.log").join("x"), "").unwrap();
+    let error = remove_logs(&dirs.log, &app()).unwrap_err();
+    assert!(error.detail.contains("removing"), "{error:?}");
+
+    // A log below a file cannot even be measured.
+    let file = dirs.log.join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let error = rotate(&file, &app()).unwrap_err();
+    assert!(error.detail.contains("reading"), "{error:?}");
+}
+
+#[test]
+fn every_step_of_a_rotation_can_fail() {
+    for step in ["copy", "old", "gen part", "gen", "truncate"] {
+        let dirs = dirs();
+        big(&dirs, "x\n");
+        match step {
+            "copy" => std::fs::create_dir(dirs.log.join("web.log.1.part")).unwrap(),
+            "old" => {
+                std::fs::create_dir_all(dirs.log.join("web.log.1")).unwrap();
+                std::fs::write(dirs.log.join("web.log.1").join("x"), "").unwrap();
+            }
+            "gen part" => std::fs::create_dir(dirs.log.join("web.gen.part")).unwrap(),
+            "gen" => {
+                std::fs::create_dir_all(dirs.log.join("web.gen")).unwrap();
+                std::fs::write(dirs.log.join("web.gen").join("x"), "").unwrap();
+            }
+            _ => mode(&dirs.log.join("web.log"), 0o444),
+        }
+        let error = rotate(&dirs.log, &app()).unwrap_err();
+        assert!(error.detail.contains("ing"), "{step}: {error:?}");
+        if step == "truncate" {
+            mode(&dirs.log.join("web.log"), 0o644);
+        }
+    }
+}
+
+#[test]
+fn a_log_that_cannot_be_opened_or_read_fails_a_read() {
+    let dirs = dirs();
+    append(&dirs, "x\n");
+    mode(&dirs.log.join("web.log"), 0);
+    let error = read_error(&dirs, None);
+    assert!(error.detail.contains("opening"), "{error:?}");
+    let error = read_error(&dirs, Some(&cursor("g=0;o=0")));
+    assert!(error.detail.contains("opening"), "{error:?}");
+    mode(&dirs.log.join("web.log"), 0o644);
+
+    // A directory opens, and then cannot be read.
+    std::fs::remove_file(dirs.log.join("web.log")).unwrap();
+    std::fs::create_dir(dirs.log.join("web.log")).unwrap();
+    let error = read_error(&dirs, None);
+    assert!(error.detail.contains("reading"), "{error:?}");
+    let error = read_error(&dirs, Some(&cursor("g=0;o=0")));
+    assert!(error.detail.contains("reading"), "{error:?}");
+}
+
+#[test]
+fn an_old_log_that_cannot_be_read_fails_a_tail_that_needs_it() {
+    let dirs = dirs();
+    append(&dirs, "x\n");
+    std::fs::create_dir(dirs.log.join("web.log.1")).unwrap();
+    let error = read_error(&dirs, None);
+    assert!(error.detail.contains("reading"), "{error:?}");
+}
+
+#[test]
+fn the_instance_scripts_must_be_listable() {
+    let dirs = dirs();
+    let file = dirs._tmp.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let error = read(&dirs.log, &file, &app(), None, max(10)).unwrap_err();
+    assert!(error.detail.contains("listing"), "{error:?}");
+}
+
+#[test]
+fn the_newest_instance_script_names_the_port_whatever_the_listing_order() {
+    let dirs = dirs();
+    let old = std::fs::File::create(dirs.init_d.join("rakitra-web--20002")).unwrap();
+    old.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    let new = std::fs::File::options()
+        .write(true)
+        .open(dirs.init_d.join("rakitra-web--20001"))
+        .unwrap();
+    new.set_modified(std::time::SystemTime::now()).unwrap();
+    // Not an instance of the app, or without a port.
+    std::fs::write(dirs.init_d.join("rakitra-web--x"), "").unwrap();
+    std::fs::write(dirs.init_d.join("other"), "").unwrap();
+    let port = newest_port(&dirs.init_d, &app()).unwrap().unwrap();
+    assert_eq!(port.to_string(), "20001");
+    new.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    old.set_modified(std::time::SystemTime::now()).unwrap();
+    let port = newest_port(&dirs.init_d, &app()).unwrap().unwrap();
+    assert_eq!(port.to_string(), "20002");
+}
+
+#[test]
+fn cursors_from_other_generations_and_missing_files_read_what_there_is() {
+    let dirs = dirs();
+    // No file at all behind a cursor of the file now.
+    let (lines, next) = get(&dirs, Some(&cursor("g=0;o=0")), 10);
+    assert!(lines.is_empty());
+    assert_eq!(next, Some(cursor("g=0;o=0")));
+
+    // A counter that was lost: the cursor is from the future.
+    append(&dirs, "now\n");
+    let (lines, _) = get(&dirs, Some(&cursor("g=9;o=3")), 10);
+    assert_eq!(lines, ["now"]);
+}
+
+#[test]
+fn a_tail_that_starts_inside_a_line_without_any_newline_gives_nothing() {
+    let dirs = dirs();
+    let len = usize::try_from(tail_window()).unwrap() + 100;
+    std::fs::write(dirs.log.join("web.log"), vec![b'x'; len]).unwrap();
+    let (lines, _) = get(&dirs, None, 10);
+    assert!(lines.is_empty(), "{lines:?}");
+}
