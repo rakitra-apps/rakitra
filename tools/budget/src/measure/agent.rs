@@ -214,4 +214,52 @@ mod tests {
         };
         assert_eq!((who, detail.as_str()), ("agent", "boom"));
     }
+
+    /// Runs the fake main's pings against an agent that answers each ping
+    /// with `answer(seq)`; the agent stops when the pings do.
+    fn ping_with(answer: fn(u64) -> u64) -> Result<u64, Fault> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let now = now_secs();
+        let main = fake_main(now).unwrap();
+        let client =
+            rakitra_link::client_config(&main.ca, &main.worker_pem, &main.worker_key).unwrap();
+        let address = format!("127.0.0.1:{}", main.port);
+        let acceptor = tokio_rustls::TlsAcceptor::from(main.server);
+        runtime.block_on(async move {
+            let far = tokio::spawn(async move {
+                let mut stream =
+                    rakitra_link::connect(&address, client, "test", Duration::from_secs(20))
+                        .await
+                        .unwrap();
+                while let Ok(Message::Ping { seq }) = receive(&mut stream).await {
+                    if send(&mut stream, &Message::Pong { seq: answer(seq) })
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+            let answered = ping_agent(main.listener, acceptor, now, Duration::from_secs(20)).await;
+            far.abort();
+            answered
+        })
+    }
+
+    #[test]
+    fn every_pong_that_comes_back_right_is_counted() {
+        assert_eq!(ping_with(|seq| seq).unwrap(), PINGS);
+    }
+
+    #[test]
+    fn a_pong_for_another_ping_is_a_wrong_answer() {
+        let Err(Fault::WrongAnswer { who, detail }) = ping_with(|seq| seq.saturating_add(1)) else {
+            panic!("a wrong pong was accepted");
+        };
+        assert_eq!(who, "agent");
+        assert!(detail.contains("Pong"), "{detail}");
+    }
 }

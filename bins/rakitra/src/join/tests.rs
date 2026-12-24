@@ -131,6 +131,34 @@ fn only_a_certificate_passes() {
 }
 
 #[test]
+fn a_certificate_may_be_64_kib_and_not_a_byte_more() {
+    let frame = |len: usize| {
+        let (head, tail) = (
+            "-----BEGIN CERTIFICATE-----\n",
+            "\n-----END CERTIFICATE-----",
+        );
+        let fill = len - head.len() - tail.len();
+        format!("{head}{}{tail}", "A".repeat(fill))
+    };
+    assert!(is_certificate(&frame(64 * 1024)));
+    assert!(!is_certificate(&frame(64 * 1024 + 1)));
+}
+
+#[test]
+fn a_directory_that_cannot_be_read_is_not_made() {
+    let parent = rakitra_testkit::private_dir().unwrap();
+    let file = parent.path().join("file");
+    fs::write(&file, "x").unwrap();
+    // Below a file the error is "not a directory", not "not found".
+    let failure = check_dir(&file.join("agent")).unwrap_err();
+    assert!(
+        failure.message.contains("cannot read"),
+        "{}",
+        failure.message
+    );
+}
+
+#[test]
 fn a_directory_that_already_holds_credentials_is_kept() {
     let dir = rakitra_testkit::private_dir().unwrap();
     for file in FILES {

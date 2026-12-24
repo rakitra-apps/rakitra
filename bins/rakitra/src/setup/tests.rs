@@ -15,6 +15,45 @@ fn memory_is_read_from_meminfo() {
 }
 
 #[test]
+fn a_swap_file_is_for_servers_up_to_1_5_gib() {
+    assert!(super::is_small_memory(1_572_864));
+    assert!(!super::is_small_memory(1_572_865));
+    assert!(super::is_small_memory(1));
+}
+
+#[test]
+fn a_refused_step_says_what_may_have_refused_it() {
+    let refuse = |step: &str, code: &str| {
+        super::refused(
+            step,
+            crate::Failure {
+                exit: EXIT_FAILURE,
+                code: code.to_owned(),
+                message: "no".to_owned(),
+            },
+        )
+        .message
+    };
+    assert_eq!(
+        refuse("ssh", "conflict"),
+        "ssh: no; SSH passwords stay on until a login has a key in authorized_keys"
+    );
+    assert_eq!(
+        refuse("swap", "conflict"),
+        "swap: no; see what waits with: rakitra audit list"
+    );
+    assert_eq!(
+        refuse("ssh", "forbidden"),
+        "ssh: no; run this as root on the server: sudo -i"
+    );
+    assert_eq!(
+        refuse("swap", "unauthorized"),
+        "swap: no; run this as root on the server: sudo -i"
+    );
+    assert_eq!(refuse("swap", "other"), "swap: no");
+}
+
+#[test]
 fn memory_is_unknown_when_meminfo_has_no_total_or_a_bad_number() {
     assert_eq!(memory_kib(""), None);
     assert_eq!(memory_kib("MemFree: 5 kB\n"), None);

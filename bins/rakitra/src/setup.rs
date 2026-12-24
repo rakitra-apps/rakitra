@@ -271,11 +271,16 @@ fn with_swap_when_small(steps: Vec<Step>) -> Vec<Step> {
     let small = std::fs::read_to_string("/proc/meminfo")
         .ok()
         .and_then(|text| memory_kib(&text))
-        .is_none_or(|kib| kib <= SMALL_MEMORY_KIB);
+        .is_none_or(is_small_memory);
     steps
         .into_iter()
         .filter(|step| *step != Step::Swap || small)
         .collect()
+}
+
+/// Whether a server with `kib` of memory is small enough for a swap file.
+fn is_small_memory(kib: u64) -> bool {
+    kib <= SMALL_MEMORY_KIB
 }
 
 /// `MemTotal` of a `/proc/meminfo`, in KiB.

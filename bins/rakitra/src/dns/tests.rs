@@ -231,6 +231,32 @@ fn add_refuses_a_config_over_2048_bytes() {
 }
 
 #[test]
+fn add_takes_a_config_of_exactly_2048_bytes() {
+    let (_dir, context) = nowhere();
+    let fill = 2048 - r#"{"k":""}"#.len();
+    let exact = format!(r#"{{"k":"{}"}}"#, "v".repeat(fill));
+    assert_eq!(exact.len(), 2048);
+
+    let outcome = rakitra(
+        &[
+            "dns",
+            "add",
+            "cf",
+            "--kind",
+            "cloudflare",
+            "--config",
+            &exact,
+        ],
+        &context,
+        Some("x\n"),
+        None,
+    );
+
+    // Past the config check: the server is what cannot be reached.
+    assert_ne!(outcome.code, EXIT_USAGE, "{}", outcome.stderr);
+}
+
+#[test]
 fn add_takes_one_config_source_only() {
     let (_dir, context) = nowhere();
 
