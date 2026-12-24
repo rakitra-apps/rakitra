@@ -132,6 +132,65 @@ fn the_mounts_get_as_far_as_the_devices_which_a_namespace_cannot_make() {
 }
 
 #[test]
+fn the_steps_of_the_mounts_each_do_what_they_say() {
+    in_namespace("the_steps_of_the_mounts_each_do_what_they_say", || {
+        let plan = plan();
+        make_places(&plan);
+
+        crate::mounts::enter_namespace().unwrap();
+        crate::mounts::bind_writable(&plan).unwrap();
+        // The host's own mounts are not for a user namespace to walk: the
+        // table holds only the ones this test made.
+        let table = format!(
+            "1 0 0:1 / /srv rw - tmpfs tmpfs rw\n2 1 0:1 / {} rw - tmpfs tmpfs rw\n3 1 0:1 / /tmp rw - tmpfs tmpfs rw\n",
+            plan.data_dir.display()
+        );
+        crate::mounts::seal_table(&plan, &table).unwrap();
+        let error = crate::mounts::seal_table(&plan, "1 0 0:1 / /nowhere rw - tmpfs tmpfs rw\n")
+            .unwrap_err();
+        assert!(
+            error.to_string().starts_with("looking at the mount"),
+            "{error}"
+        );
+        let error = crate::mounts::seal_table(&plan, "garbage").unwrap_err();
+        assert!(
+            matches!(error, crate::mounts::MountError::MountInfo),
+            "{error}"
+        );
+
+        assert!(fs::write(plan.data_dir.join("f"), "x").is_ok());
+        assert!(fs::write("/tmp/f", "x").is_ok());
+        assert!(fs::write(plan.release_dir.join("f"), "x").is_err());
+    });
+}
+
+#[test]
+fn the_proc_sys_tree_is_bound_or_the_refusal_names_it() {
+    in_namespace("the_proc_sys_tree_is_bound_or_the_refusal_names_it", || {
+        crate::mounts::enter_namespace().unwrap();
+
+        // A user namespace may refuse this bind on some kernels; root of
+        // the real system does not.
+        match crate::mounts::bind_proc_sys() {
+            Ok(()) => {}
+            Err(error) => assert!(
+                error.to_string().starts_with("binding /proc/sys"),
+                "{error}"
+            ),
+        }
+    });
+}
+
+#[test]
+fn a_data_directory_that_is_not_there_cannot_be_bound() {
+    in_namespace("a_data_directory_that_is_not_there_cannot_be_bound", || {
+        let error = crate::mounts::bind_writable(&plan()).unwrap_err();
+
+        assert!(error.to_string().starts_with("binding"), "{error}");
+    });
+}
+
+#[test]
 fn a_mount_is_made_read_only_with_its_flags_kept() {
     in_namespace("a_mount_is_made_read_only_with_its_flags_kept", || {
         tmpfs_on("/srv");
@@ -341,6 +400,46 @@ fn an_env_file_that_is_refused_stops_the_launch_before_the_cgroup() {
             .unwrap_err();
 
             assert!(matches!(error, crate::RunError::Env(_)), "{error}");
+        },
+    );
+}
+
+#[test]
+fn an_env_file_open_to_others_or_too_large_is_refused() {
+    in_namespace("an_env_file_open_to_others_or_too_large_is_refused", || {
+        let dir = tempfile::tempdir().unwrap();
+        let open = dir.path().join("open.env");
+        fs::write(&open, "A=\"b\"\n").unwrap();
+        fs::set_permissions(&open, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        let big = dir.path().join("big.env");
+        write_private(&big, &"A=\"b\"\n".repeat(400_000));
+        let good = dir.path().join("good.env");
+        write_private(&good, "A=\"b\"\n");
+
+        let open = crate::envfile::load(&open).unwrap_err().to_string();
+        let big = crate::envfile::load(&big).unwrap_err().to_string();
+
+        assert!(open.contains("open to group or others"), "{open}");
+        assert!(big.contains("too large"), "{big}");
+        assert_eq!(crate::envfile::load(&good).unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn a_spec_that_group_or_others_can_write_is_refused_and_one_of_root_is_accepted() {
+    in_namespace(
+        "a_spec_that_group_or_others_can_write_is_refused_and_one_of_root_is_accepted",
+        || {
+            let dir = tempfile::tempdir().unwrap();
+            let spec = dir.path().join("web--20001.json");
+            write_private(&spec, SPEC);
+            assert_eq!(crate::spec::load(&spec).unwrap().port.get(), 20001);
+            fs::set_permissions(&spec, std::os::unix::fs::PermissionsExt::from_mode(0o664))
+                .unwrap();
+
+            let error = crate::spec::load(&spec).unwrap_err().to_string();
+
+            assert!(error.contains("writable by group or others"), "{error}");
         },
     );
 }

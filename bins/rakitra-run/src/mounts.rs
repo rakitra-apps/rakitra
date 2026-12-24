@@ -171,6 +171,16 @@ fn private_dev() -> Result<(), MountError> {
 /// A [`MountError`] for the first call that fails; nothing is left half
 /// done that matters, since the namespace dies with the process.
 pub fn apply(plan: &Plan) -> Result<(), MountError> {
+    enter_namespace()?;
+    // Writable spots first, so the walk below leaves them alone.
+    bind_writable(plan)?;
+    private_dev()?;
+    bind_proc_sys()?;
+    seal(plan)
+}
+
+/// A private mount namespace of the process's own.
+pub(crate) fn enter_namespace() -> Result<(), MountError> {
     // Only NEWNS: the one flag `unshare` is safe with, which is why rustix
     // marks the function deprecated in favour of an unsafe one.
     #[allow(
@@ -185,26 +195,38 @@ pub fn apply(plan: &Plan) -> Result<(), MountError> {
         MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
     )
     .map_err(io::Error::from)
-    .map_err(call("making the mounts private"))?;
+    .map_err(call("making the mounts private"))
+}
 
-    // Writable spots first, so the walk below leaves them alone.
+/// The app's data directory as a mount of its own, and a private `/tmp`.
+pub(crate) fn bind_writable(plan: &Plan) -> Result<(), MountError> {
     mount_bind(&plan.data_dir, &plan.data_dir)
         .map_err(io::Error::from)
         .map_err(call(format!("binding {}", plan.data_dir.display())))?;
-    tmpfs(Path::new("/tmp"), TMP_SIZE)?;
-    private_dev()?;
-    {
-        let tree = "/proc/sys";
-        if Path::new(tree).exists() {
-            mount_bind(tree, tree)
-                .map_err(io::Error::from)
-                .map_err(call(format!("binding {tree}")))?;
-        }
-    }
+    tmpfs(Path::new("/tmp"), TMP_SIZE)
+}
 
+/// `/proc/sys` as a mount of its own, so it can be made read-only.
+pub(crate) fn bind_proc_sys() -> Result<(), MountError> {
+    let tree = "/proc/sys";
+    if Path::new(tree).exists() {
+        mount_bind(tree, tree)
+            .map_err(io::Error::from)
+            .map_err(call(format!("binding {tree}")))?;
+    }
+    Ok(())
+}
+
+/// Makes every mount read-only but the data directory and `/tmp`.
+pub(crate) fn seal(plan: &Plan) -> Result<(), MountError> {
     let table =
         std::fs::read_to_string("/proc/self/mountinfo").map_err(call("reading the mount table"))?;
-    let points = mount_points(&table)?;
+    seal_table(plan, &table)
+}
+
+/// [`seal`] for the mounts of `table`, in the form of `/proc/self/mountinfo`.
+pub(crate) fn seal_table(plan: &Plan, table: &str) -> Result<(), MountError> {
+    let points = mount_points(table)?;
     for point in read_only_points(&points, &[plan.data_dir.as_path(), Path::new("/tmp")]) {
         make_read_only(&point)?;
     }

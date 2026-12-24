@@ -257,4 +257,58 @@ mod tests {
             Err(CgroupError::Io { .. })
         ));
     }
+
+    #[test]
+    fn every_control_file_that_cannot_be_written_stops_the_launch() {
+        use std::os::unix::fs::PermissionsExt;
+
+        for broken in ["memory.max", "cpu.max", "pids.max", "cgroup.procs"] {
+            let root = fake_root("cpu memory pids");
+            let parent = root.path().join("rakitra");
+            let instance = parent.join("web--20001");
+            populate(&parent, false);
+            populate(&instance, true);
+            // A directory cannot be opened for writing.
+            fs::remove_file(instance.join(broken)).unwrap();
+            fs::create_dir(instance.join(broken)).unwrap();
+
+            let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+
+            assert!(
+                matches!(&error, CgroupError::Io { what, .. } if what.contains(broken)),
+                "{broken}: {error}"
+            );
+        }
+
+        // The parent without its controllers file, and one that closed.
+        let root = fake_root("cpu memory pids");
+        let parent = root.path().join("rakitra");
+        fs::create_dir(&parent).unwrap();
+        let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+        assert!(
+            matches!(&error, CgroupError::Io { what, .. } if what.contains("cgroup.controllers")),
+            "{error}"
+        );
+        populate(&parent, false);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+        let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            matches!(&error, CgroupError::Io { what, .. } if what.contains("creating")),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_parent_that_cannot_be_made_stops_the_launch() {
+        let root = fake_root("cpu memory pids");
+        fs::write(root.path().join("rakitra"), "").unwrap();
+
+        let error = apply(root.path(), &plan("null", "null")).unwrap_err();
+
+        // An existing name is taken for the cgroup, and the next step fails.
+        assert!(matches!(error, CgroupError::Io { .. }), "{error}");
+        let gone = root.path().join("sub");
+        assert!(make_dir(&gone.join("deeper")).is_err());
+    }
 }
