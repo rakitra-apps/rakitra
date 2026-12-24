@@ -222,6 +222,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_empty_log_has_nothing_to_remove_or_report() {
+        let f = fixture();
+        let log = rakitra_testkit::log::capture();
+
+        once(&f.database).await;
+
+        assert!(f.database.audit_events(0, 10).await.unwrap().is_empty());
+        assert_eq!(log.text(), "");
+    }
+
+    #[tokio::test]
     async fn an_oldest_event_dated_in_the_future_is_reported() {
         let f = fixture();
         let log = rakitra_testkit::log::capture();

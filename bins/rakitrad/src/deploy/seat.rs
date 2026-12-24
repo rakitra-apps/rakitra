@@ -79,15 +79,15 @@ impl<'a> Seat<'a> {
         }
     }
 
-    /// The worker, and the fleet that reaches it; `None` at home.
-    fn far(&self) -> Option<Result<(&ServerName, &Fleet), RuntimeError>> {
+    /// The worker, and the fleet that reaches it. At home there is no
+    /// channel to carry anything through.
+    fn far(&self) -> Result<(&ServerName, &Fleet), RuntimeError> {
         match &self.place {
-            Place::Home => None,
-            Place::Worker { name, .. } => Some(
-                self.fleet
-                    .map(|fleet| (name, &**fleet))
-                    .ok_or_else(|| remote("this installation has no channel to workers")),
-            ),
+            Place::Home => Err(RuntimeError::UnexpectedAnswer),
+            Place::Worker { name, .. } => self
+                .fleet
+                .map(|fleet| (name, &**fleet))
+                .ok_or_else(|| remote("this installation has no channel to workers")),
         }
     }
 
@@ -96,10 +96,7 @@ impl<'a> Seat<'a> {
         request: HelperRequest,
         timeout: Duration,
     ) -> Result<(), RuntimeError> {
-        let Some(far) = self.far() else {
-            unreachable!("only a worker's requests are carried out through the channel");
-        };
-        let (name, fleet) = far?;
+        let (name, fleet) = self.far()?;
         match fleet.ask(name, request, timeout).await.map_err(remote)? {
             HelperResponse::Done => Ok(()),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
@@ -108,10 +105,7 @@ impl<'a> Seat<'a> {
     }
 
     async fn work(&self, request: DiskRequest, timeout: Duration) -> anyhow::Result<DiskOutcome> {
-        let Some(far) = self.far() else {
-            unreachable!("only a worker's disk work goes through the channel");
-        };
-        let (name, fleet) = far.map_err(anyhow::Error::new)?;
+        let (name, fleet) = self.far().map_err(anyhow::Error::new)?;
         let outcome = fleet
             .work(name, request, timeout)
             .await
@@ -287,10 +281,7 @@ impl<'a> Seat<'a> {
             after,
             max,
         };
-        let Some(far) = self.far() else {
-            return Err(RuntimeError::UnexpectedAnswer);
-        };
-        let (name, fleet) = far?;
+        let (name, fleet) = self.far()?;
         match fleet.ask(name, request, QUICK).await.map_err(remote)? {
             HelperResponse::Logs { entries, cursor } => Ok(AppLog { entries, cursor }),
             HelperResponse::Failed { reason } => Err(RuntimeError::Refused(reason)),
