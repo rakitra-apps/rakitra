@@ -95,6 +95,11 @@ pub(crate) async fn kill_all<R: Runner>(system: &System<R>) -> Result<(), Failur
 /// Writes `1` to the cgroup's `cgroup.kill` and waits for `cgroup.procs`
 /// to be empty. A cgroup that is not there has nothing to kill.
 fn kill_dir(dir: &std::path::Path) -> Result<(), Failure> {
+    kill_dir_waiting(dir, EMPTY_LOOKS, EMPTY_WAIT)
+}
+
+/// [`kill_dir`], looking `looks` times, `wait` apart.
+fn kill_dir_waiting(dir: &std::path::Path, looks: u32, wait: Duration) -> Result<(), Failure> {
     let kill = dir.join("cgroup.kill");
     match std::fs::OpenOptions::new().write(true).open(&kill) {
         Ok(mut file) => {
@@ -105,10 +110,10 @@ fn kill_dir(dir: &std::path::Path) -> Result<(), Failure> {
         Err(error) => return Err(Failure::io("opening", &kill, &error)),
     }
     let procs = dir.join("cgroup.procs");
-    for _ in 0..EMPTY_LOOKS {
+    for _ in 0..looks {
         match std::fs::read(&procs) {
             Ok(text) if text.iter().all(u8::is_ascii_whitespace) => return Ok(()),
-            Ok(_) => std::thread::sleep(EMPTY_WAIT),
+            Ok(_) => std::thread::sleep(wait),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(Failure::io("reading", &procs, &error)),
         }
