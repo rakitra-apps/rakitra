@@ -206,7 +206,7 @@ impl<'a> Reader<'a> {
                     let low = *self.msg.get(at).ok_or(WireError::Malformed)?;
                     at = at.checked_add(1).ok_or(WireError::Malformed)?;
                     resume.get_or_insert(at);
-                    let target = usize::from(len & 0x3F) << 8 | usize::from(low);
+                    let target = usize::from(u16::from_be_bytes([len & 0x3F, low]));
                     // Strictly backwards: a pointer can never loop.
                     if target >= start {
                         return Err(WireError::Malformed);
