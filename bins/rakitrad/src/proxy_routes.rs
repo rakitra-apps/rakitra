@@ -1490,6 +1490,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_proxy_here_is_not_given_the_certificate_of_a_domain_on_a_worker() {
+        let f = fixture().await;
+        let near = f.add_domain("near.test").await;
+        f.certify(near, 1).await;
+        far_worker(&f).await;
+        let far = f
+            .database
+            .served_domains()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|served| served.domain.host.to_string() == "far.test")
+            .unwrap()
+            .domain
+            .id;
+        f.certify(far, 1).await;
+        let mut proxy = FakeProxy::start(Vec::new());
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), TOLD);
+        let changed = RoutesChanged::default().subscribe();
+
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(proxy.puts(), ["near.test"]);
+    }
+
+    #[tokio::test]
     async fn a_database_call_that_fails_only_delays_the_round() {
         let mut walked = false;
         for n in 0..60 {

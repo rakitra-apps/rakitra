@@ -777,6 +777,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_panel_caller_that_loses_its_second_factor_is_ended() {
+        let f = fixture().await;
+        let mut user = on_the_panel(&f, Some("public")).await.unwrap();
+        let Principal::User(found) = &user.principal else {
+            panic!("a session was sent");
+        };
+        let (id, session) = (found.session.user.id, found.session.id);
+        f.db.remove_totp(
+            &actor("owner", "socket"),
+            id,
+            Some(Keep {
+                session,
+                clock: Arc::new(|| NOW + 1),
+            }),
+        )
+        .await
+        .unwrap();
+
+        let error = user.refresh(&f.db, NOW + 2).await.unwrap_err();
+
+        assert!(matches!(error, AuthError::Invalid), "{error:?}");
+    }
+
+    #[tokio::test]
     async fn a_panel_caller_sees_a_failed_database() {
         let f = fixture().await;
         let mut user = on_the_panel(&f, Some("public")).await.unwrap();
