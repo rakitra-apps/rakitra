@@ -435,8 +435,10 @@ impl Sender {
             .filter(|served| self.scope.holds(served.worker.as_ref()))
             .map(|served| &served.domain.host)
             .collect();
+        // A host is one domain, so it is on one server: the main server
+        // keeps what no worker serves, a worker what is served on it.
         stored.retain(|certificate| match &self.scope {
-            Scope::Home => !others.contains(&certificate.host) || ours.contains(&certificate.host),
+            Scope::Home => !others.contains(&certificate.host),
             Scope::Worker(_) => ours.contains(&certificate.host),
         });
         // The panel's certificate waits in the database while the panel is
@@ -1721,6 +1723,83 @@ mod tests {
         let again = soon(tables.recv()).await.unwrap();
         assert_eq!(hosts(&again), ["far.test"]);
         assert_eq!(again.revision(), 1);
+        keeping.abort();
+    }
+
+    #[tokio::test]
+    async fn a_worker_replaced_by_one_of_the_same_name_is_sent_its_own_table() {
+        let f = fixture().await;
+        far_worker(&f).await;
+        let fleet = Fleet::new();
+        let (_link, mut tables) = connect_edge(&fleet);
+        let keeping = tokio::spawn(keep_workers_in_step(
+            f.database.clone(),
+            ring(&[1]),
+            Arc::clone(&fleet),
+            RoutesChanged::default(),
+            TOLD,
+            Duration::from_millis(5),
+        ));
+        let first = soon(tables.recv()).await.unwrap();
+        assert_eq!(hosts(&first), ["far.test"]);
+        // While it stays the same worker, its keeper is left alone: no
+        // table is sent again.
+        let again = tokio::time::timeout(Duration::from_millis(100), tables.recv()).await;
+        assert!(again.is_err(), "{again:?}");
+
+        // The worker is removed and another is made with its name, while
+        // its channel stays open.
+        let actor = owner();
+        let old = f
+            .database
+            .servers()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|server| server.role == ServerRole::Worker)
+            .unwrap();
+        let project = f
+            .database
+            .projects()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|project| project.name.to_string() == "edge")
+            .unwrap();
+        let environment = f.database.environments(project.id).await.unwrap().remove(0);
+        for app in f.database.apps(environment.id).await.unwrap() {
+            for domain in f.database.domains(app.id).await.unwrap() {
+                f.database.remove_domain(&actor, domain.id).await.unwrap();
+            }
+            f.database.delete_app(&actor, app.id).await.unwrap();
+        }
+        f.database.remove_server(&actor, old.id).await.unwrap();
+        let new = f
+            .database
+            .add_server(&actor, &"edge-1".parse().unwrap(), ServerRole::Worker)
+            .await
+            .unwrap();
+        let placed = NewApp {
+            environment_id: environment.id,
+            server_id: new.id,
+            name: "near".parse().unwrap(),
+            memory: None,
+            cpu: None,
+        };
+        let app = f.database.create_app(&actor, &placed).await.unwrap();
+        let host: DomainHost = "again.test".parse().unwrap();
+        f.database.add_domain(&actor, app.id, &host).await.unwrap();
+
+        let again = soon(async {
+            loop {
+                let table = tables.recv().await.unwrap();
+                if hosts(&table) == ["again.test"] {
+                    break table;
+                }
+            }
+        })
+        .await;
+        assert_eq!(again.revision(), 1, "a new sender starts afresh");
         keeping.abort();
     }
 
