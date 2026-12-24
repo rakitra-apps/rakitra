@@ -288,7 +288,7 @@ pub fn run(vm: &mut Vm<'_>, release: &Release<'_>) -> Result<Vec<String>, Alpine
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use crate::exec::Output;
@@ -299,7 +299,7 @@ mod tests {
     type Reply = Result<Output, crate::exec::ExecError>;
 
     /// What a healthy Alpine VM answers to `line`.
-    fn healthy(line: &str) -> Output {
+    pub(crate) fn healthy(line: &str) -> Output {
         for (path, expected) in RUN_DIRS {
             if line.ends_with(&format!("'{path}'")) && line.contains("'stat' '-c'") {
                 return ok(&format!("{expected}\n"));
@@ -477,7 +477,11 @@ mod tests {
     #[test]
     fn what_the_installer_leaves_wrong_is_named() {
         for (needle, answer, what) in [
-            ("'/run/rakitra/proxy'", "2755 root:root\n", "/run/rakitra/proxy"),
+            (
+                "'/run/rakitra/proxy'",
+                "2755 root:root\n",
+                "/run/rakitra/proxy",
+            ),
             ("master-1.key'", "644 root:root\n", "master-1.key"),
             ("'getcap'", "\n", "capability"),
             ("'rc-update' 'show'", "rakitrad\n", "rc-update"),
@@ -489,7 +493,9 @@ mod tests {
                 Ok(healthy(line))
             });
             match result {
-                Err(AlpineError::Fact { what: named, found, .. }) => {
+                Err(AlpineError::Fact {
+                    what: named, found, ..
+                }) => {
                     assert!(named.contains(what), "{named}");
                     assert_eq!(found, answer.trim());
                 }
@@ -520,7 +526,11 @@ mod tests {
         let down = Rc::new(Cell::new(false));
         let (result, lines) = scenario(move |line, _| {
             if line.contains("'-f' '-c' '%T'") {
-                return Ok(ok(if mounted.get() { "cgroup2fs\n" } else { "tmpfs\n" }));
+                return Ok(ok(if mounted.get() {
+                    "cgroup2fs\n"
+                } else {
+                    "tmpfs\n"
+                }));
             }
             if line.contains("'reboot'") {
                 mounted.set(true);

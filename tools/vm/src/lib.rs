@@ -1373,4 +1373,82 @@ mod tests {
             "/x is not a file; build it first (just build)"
         );
     }
+
+    /// A request for an `OpenRC` image with both optional scenarios.
+    fn openrc_request(dir: &Path) -> SmokeRequest {
+        let bin = dir.join("bin");
+        fs::write(&bin, "ELF").unwrap();
+        SmokeRequest {
+            image: image::find("alpine-3.25").unwrap(),
+            work_dir: dir.to_owned(),
+            rakitrad: bin.clone(),
+            helper: bin.clone(),
+            proxy: bin.clone(),
+            cli: bin.clone(),
+            app: bin.clone(),
+            run: Some(bin),
+            packaging: Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging")),
+            spec: Spec::default(),
+            kvm_device: "/nonexistent".into(),
+        }
+    }
+
+    fn openrc_answer(line: &str, _: usize) -> Result<Output, ExecError> {
+        Ok(if line.contains("'--job'") {
+            isolation::tests::healthy(line)
+        } else {
+            alpine::tests::healthy(line)
+        })
+    }
+
+    #[test]
+    fn scenarios_on_openrc_run_the_installer_then_isolation_and_skip_the_rest() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let request = openrc_request(dir.path());
+        let mut out = Vec::new();
+        let (result, _) =
+            crate::fake::with_vm(openrc_answer, |vm| scenarios(vm, &request, None, &mut out));
+        result.unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let alpine = out.find("alpine-3.25: alpine passed").unwrap();
+        let isolation = out.find("alpine-3.25: isolation passed").unwrap();
+        assert!(alpine < isolation, "{out}");
+        assert!(
+            out.contains("alpine-3.25: main: the installer ran twice"),
+            "{out}"
+        );
+        assert!(out.contains("deploy, acme and panel skipped"), "{out}");
+    }
+
+    #[test]
+    fn a_failing_installer_or_sandbox_ends_the_scenarios_with_its_own_error() {
+        let dir = rakitra_testkit::private_dir().unwrap();
+        let request = openrc_request(dir.path());
+        let (result, _) = crate::fake::with_vm(
+            |line, _| {
+                if line.contains("install-files.sh") && line.contains("'sh'") {
+                    return Ok(failed(1, "no"));
+                }
+                openrc_answer(line, 0)
+            },
+            |vm| scenarios(vm, &request, None, &mut Vec::new()),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Alpine(AlpineError::Install { .. }))
+        ));
+        let (result, _) = crate::fake::with_vm(
+            |line, _| {
+                if line.contains("'--job'") {
+                    return Ok(failed(1, "no"));
+                }
+                openrc_answer(line, 0)
+            },
+            |vm| scenarios(vm, &request, None, &mut Vec::new()),
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Isolation(IsolationError::Launch { .. }))
+        ));
+    }
 }

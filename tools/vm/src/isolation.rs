@@ -197,7 +197,7 @@ pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, 
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn good() -> String {
@@ -213,7 +213,7 @@ mod tests {
 
     type Reply = Result<Output, ExecError>;
 
-    fn healthy(line: &str) -> Output {
+    pub(crate) fn healthy(line: &str) -> Output {
         if line.contains("'--job'") {
             return ok(&good());
         }
@@ -293,7 +293,10 @@ mod tests {
         });
         assert!(matches!(
             result,
-            Err(IsolationError::Fact { fact: "write_root", .. })
+            Err(IsolationError::Fact {
+                fact: "write_root",
+                ..
+            })
         ));
         assert!(!lines.iter().any(|l| l.contains("cgroup.kill")));
     }
