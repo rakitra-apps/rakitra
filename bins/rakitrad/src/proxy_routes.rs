@@ -774,6 +774,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     enum Answer {
         Applied,
+        Unchanged,
         Failed,
         Status,
         Certificates,
@@ -829,6 +830,10 @@ mod tests {
                         Answer::Applied | Answer::OtherId => ProxyResponse::Applied {
                             revision: table.revision(),
                             changed: true,
+                        },
+                        Answer::Unchanged => ProxyResponse::Applied {
+                            revision: table.revision(),
+                            changed: false,
                         },
                         Answer::Failed => ProxyResponse::Failed,
                         Answer::Status => ProxyResponse::Status {
@@ -1309,6 +1314,28 @@ mod tests {
 
         assert_eq!(revisions, [1, 1, 1]);
         task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_table_the_proxy_already_has_is_not_logged_as_new() {
+        let log = rakitra_testkit::log::capture();
+        let f = fixture().await;
+        f.add_domain("a.test").await;
+        let mut proxy = FakeProxy::start(vec![Answer::Applied, Answer::Unchanged]);
+        let mut sender = Sender::new(proxy.link(), ring(&[1]), PACE);
+        let changed = RoutesChanged::default().subscribe();
+
+        proxy.round(&mut sender, &f.database, &changed).await;
+        let first = log.text().matches("applied a new route table").count();
+        proxy.round(&mut sender, &f.database, &changed).await;
+
+        assert_eq!(first, 1, "{}", log.text());
+        assert_eq!(
+            log.text().matches("applied a new route table").count(),
+            1,
+            "{}",
+            log.text()
+        );
     }
 
     #[tokio::test]

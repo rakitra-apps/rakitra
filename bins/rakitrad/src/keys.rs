@@ -1333,6 +1333,39 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn dns_provider_credentials_on_a_key_that_is_not_loaded_are_warned_about() {
+        let parent = private();
+        let dir = parent.path().join("keys");
+        let (database, _app) = database_with_app(parent.path()).await;
+        let actor = rakitra_db::Actor::new("owner", "socket").unwrap();
+        database
+            .add_dns_provider(
+                &actor,
+                &keyring(&[2]),
+                rakitra_db::NewDnsProvider {
+                    id: rakitra_core::DnsProviderId::generate(),
+                    name: "main".to_owned(),
+                    kind: "cloudflare".to_owned(),
+                    config: "{}".to_owned(),
+                    credentials: zeroize::Zeroizing::new("a-token-long-enough".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        let log = rakitra_testkit::log::capture();
+
+        let warned = check_in_use(&database, &keyring(&[3]), &dir).await;
+        database.close().await.unwrap();
+
+        assert!(warned.unwrap());
+        let text = log.text();
+        assert!(
+            text.contains("DNS provider credentials are sealed with a key that is not loaded; wildcard and DNS-01 orders through them fail until the providers are added again key=2 count=1"),
+            "{text}"
+        );
+    }
+
+    #[tokio::test]
     async fn certificate_keys_are_checked_as_webhook_secrets_are() {
         let parent = private();
         let dir = parent.path().join("keys");
