@@ -6,7 +6,6 @@
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-top=$(dirname -- "$here")
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT INT TERM
 
