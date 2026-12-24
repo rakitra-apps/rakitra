@@ -1204,6 +1204,164 @@ mod tests {
         );
     }
 
+    fn openrc() -> Fixture {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+        fixture
+    }
+
+    fn with_firewall_window(fixture: Fixture) -> Fixture {
+        fixture.runner().fail_next(TIMER, Some(3));
+        fixture
+    }
+
+    fn pending_rules(fixture: Fixture) -> Fixture {
+        let pending = pending_path(&fixture.system.paths.host.firewall);
+        std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+        std::fs::write(&pending, "rules").unwrap();
+        fixture
+    }
+
+    fn saved_rules(fixture: Fixture) -> Fixture {
+        std::fs::write(&fixture.system.paths.host.firewall, "old").unwrap();
+        with_firewall_window(fixture)
+    }
+
+    fn openrc_window() -> Fixture {
+        let fixture = openrc();
+        fixture
+            .runner()
+            .fail_next("/sbin/start-stop-daemon", Some(3));
+        fixture
+    }
+
+    fn with_login() -> Fixture {
+        let fixture = Fixture::new();
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        fixture
+    }
+
+    fn openrc_login() -> Fixture {
+        let mut fixture = with_login();
+        fixture.system.init = Init::OpenRc;
+        fixture
+    }
+
+    fn with_unattended() -> Fixture {
+        let fixture = Fixture::new();
+        std::fs::write(&fixture.system.paths.host.unattended, "").unwrap();
+        fixture
+    }
+
+    fn with_crond() -> Fixture {
+        let fixture = openrc();
+        std::fs::write(&fixture.system.paths.host.crond, "").unwrap();
+        fixture.runner().fail_next("/sbin/rc-service", Some(3));
+        fixture
+    }
+
+    fn with_fstab() -> Fixture {
+        let fixture = Fixture::new();
+        std::fs::write(
+            &fixture.system.paths.host.fstab,
+            "UUID=x / ext4 defaults 0 1",
+        )
+        .unwrap();
+        fixture
+    }
+
+    /// A request goes through the same steps on a clean run and when any
+    /// one command fails to start, exits with a code or times out: it
+    /// stops with an answer, never with `Done`, except for the commands
+    /// that only ask a question the request is built to hear "no" to.
+    #[tokio::test]
+    async fn a_failing_command_stops_every_step_that_depends_on_it() {
+        type Case = (
+            &'static str,
+            Box<dyn Fn() -> Fixture>,
+            HelperRequest,
+            Option<&'static str>,
+        );
+        let step = |step| harden_request(step);
+        let cases: Vec<Case> = vec![
+            (
+                "apply",
+                Box::new(|| with_firewall_window(Fixture::new())),
+                apply(22),
+                Some("is-active"),
+            ),
+            (
+                "apply-saved",
+                Box::new(|| saved_rules(Fixture::new())),
+                apply(22),
+                Some("is-active"),
+            ),
+            (
+                "apply-openrc",
+                Box::new(openrc_window),
+                apply(22),
+                Some("--status"),
+            ),
+            (
+                "confirm",
+                Box::new(|| pending_rules(Fixture::new())),
+                HelperRequest::ConfirmFirewall,
+                None,
+            ),
+            (
+                "confirm-openrc",
+                Box::new(|| pending_rules(openrc())),
+                HelperRequest::ConfirmFirewall,
+                None,
+            ),
+            (
+                "sysctl",
+                Box::new(Fixture::new),
+                step(HardenStep::Sysctl),
+                None,
+            ),
+            (
+                "sysctl-openrc",
+                Box::new(openrc),
+                step(HardenStep::Sysctl),
+                None,
+            ),
+            (
+                "updates",
+                Box::new(with_unattended),
+                step(HardenStep::AutoUpdates),
+                None,
+            ),
+            (
+                "updates-openrc",
+                Box::new(with_crond),
+                step(HardenStep::AutoUpdates),
+                Some("crond status"),
+            ),
+            ("swap", Box::new(with_fstab), step(HardenStep::Swap), None),
+            ("ssh", Box::new(with_login), step(HardenStep::Ssh), None),
+            (
+                "ssh-openrc",
+                Box::new(openrc_login),
+                step(HardenStep::Ssh),
+                None,
+            ),
+        ];
+        for (name, setup, request, question) in cases {
+            let (clean, walked) = Fixture::walk(setup, &request).await;
+            assert_eq!(clean, HelperResponse::Done, "{name}");
+            assert!(!walked.is_empty(), "{name}");
+            for (line, response) in walked {
+                let asks = question.is_some_and(|q| line.contains(q));
+                assert_eq!(
+                    response == HelperResponse::Done,
+                    asks,
+                    "{name}: {line}: {response:?}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn openrc_uses_the_paths_of_alpine() {
         let mut fixture = Fixture::new();

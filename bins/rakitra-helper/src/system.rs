@@ -476,6 +476,41 @@ pub(crate) mod tests {
         pub(crate) fn ran(&self) -> Vec<String> {
             self.system.runner.lines()
         }
+
+        /// Asks `request` on a fixture made by `setup`, then again on
+        /// fresh ones where each command it ran fails to start, exits
+        /// with a code, and times out in turn. Returns the answer of the
+        /// clean run, and for every other run the command that failed
+        /// (as `piece`, the part of its line that is not the fixture's
+        /// directory) and the answer.
+        pub(crate) async fn walk(
+            setup: impl Fn() -> Self,
+            request: &HelperRequest,
+        ) -> (HelperResponse, Vec<(String, HelperResponse)>) {
+            let base = setup();
+            let clean = base.ask(request.clone()).await;
+            let root = base.dir.path().display().to_string();
+            let lines = base.ran();
+            let mut walked = Vec::new();
+            for (index, line) in lines.iter().enumerate() {
+                let piece = line
+                    .split(root.as_str())
+                    .max_by_key(|piece| piece.len())
+                    .unwrap_or_default()
+                    .to_owned();
+                let earlier = lines[..index]
+                    .iter()
+                    .filter(|before| before.contains(&piece))
+                    .count();
+                let leaked: &'static str = Box::leak(piece.clone().into_boxed_str());
+                for code in [Some(1), Some(-1), None] {
+                    let fixture = setup();
+                    fixture.runner().fail_after(leaked, earlier, code);
+                    walked.push((line.clone(), fixture.ask(request.clone()).await));
+                }
+            }
+            (clean, walked)
+        }
     }
 
     #[tokio::test]
