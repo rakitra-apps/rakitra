@@ -383,6 +383,15 @@ async fn load<R: Runner>(system: &System<R>, saved: &Path, pending: &Path) -> Re
     Ok(())
 }
 
+/// Flushes the directory of `path`, so a rename into it survives a crash.
+fn sync_parent(path: &Path) -> Result<(), Failure> {
+    path.parent().map_or(Ok(()), |dir| {
+        std::fs::File::open(dir)
+            .and_then(|dir| dir.sync_all())
+            .map_err(Failure::io_with("flushing", dir))
+    })
+}
+
 /// Saves the rules that are on probation and cancels the way back.
 pub(crate) async fn confirm_firewall<R: Runner>(system: &System<R>) -> Result<(), Failure> {
     let saved = system.paths.host.firewall.clone();
@@ -397,10 +406,7 @@ pub(crate) async fn confirm_firewall<R: Runner>(system: &System<R>) -> Result<()
         let (saved, pending) = (saved.clone(), pending.clone());
         blocking(move || {
             std::fs::rename(&pending, &saved).map_err(Failure::io_with("renaming over", &saved))?;
-            match saved.parent().map(std::fs::File::open) {
-                Some(Ok(dir)) => dir.sync_all().map_err(Failure::io_with("flushing", &saved)),
-                _ => Ok(()),
-            }
+            sync_parent(&saved)
         })
         .await?;
     }
@@ -1544,5 +1550,38 @@ mod tests {
             pending_path(&host.firewall),
             Path::new("/etc/rakitra/firewall.nft.pending")
         );
+    }
+
+    #[tokio::test]
+    async fn a_key_far_down_a_long_authorized_keys_file_is_still_found() {
+        let fixture = Fixture::new();
+        // Past 2 KiB of comments, well inside the 64 KiB that are read.
+        let keys = format!("{}ssh-ed25519 AAAA me\n", "# note\n".repeat(400));
+        login(&fixture, 1000, "/bin/bash", Some(&keys));
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn an_sshd_config_that_cannot_be_read_stops_the_ssh_step() {
+        let fixture = Fixture::new();
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        // A directory where the file goes: reading it is an error, not absence.
+        std::fs::create_dir_all(&fixture.system.paths.host.sshd).unwrap();
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, failed(HelperFailure::Io));
+        assert!(fixture.ran().is_empty(), "{:?}", fixture.ran());
+    }
+
+    #[test]
+    fn a_directory_that_cannot_be_flushed_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        sync_parent(&dir.path().join("file")).unwrap();
+        assert!(sync_parent(&dir.path().join("gone/file")).is_err());
+        assert!(sync_parent(Path::new("/")).is_ok());
     }
 }

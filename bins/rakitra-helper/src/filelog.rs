@@ -452,9 +452,8 @@ fn newest_port(init_d: &Path, app: &AppName) -> Result<Option<AppPort>, Failure>
         let Ok(time) = entry.metadata().and_then(|meta| meta.modified()) else {
             continue;
         };
-        if newest.is_none_or(|(best, _)| time > best) {
-            newest = Some((time, port));
-        }
+        // The newest script; of two made in the same instant, the higher port.
+        newest = newest.max(Some((time, port)));
     }
     Ok(newest.map(|(_, port)| port))
 }

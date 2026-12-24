@@ -495,3 +495,65 @@ fn a_tail_that_the_log_fills_does_not_look_at_the_old_file() {
 
     assert_eq!(lines, ["a", "b"]);
 }
+
+#[test]
+fn the_log_is_rotated_at_8_mib() {
+    assert_eq!(MAX_LOG_FILE, 8_388_608);
+}
+
+#[test]
+fn a_taken_set_is_full_at_the_most_a_reply_carries() {
+    // A message of this length takes exactly the whole of the budget.
+    let fills = (MAX_LOG_ENTRIES_LEN - ENTRY_OVERHEAD) / 2;
+    assert_eq!(fills * 2 + ENTRY_OVERHEAD, MAX_LOG_ENTRIES_LEN);
+    let mut taken = Taken::new(10);
+    assert!(taken.push("x".repeat(fills)));
+    assert!(!taken.push(String::new()));
+    // One byte more does not fit.
+    assert!(!Taken::new(10).push("x".repeat(fills + 1)));
+}
+
+#[test]
+fn a_cursor_generations_behind_skips_nothing_of_the_oldest_file_kept() {
+    let dirs = dirs();
+    append(&dirs, "old\n");
+    rotate_now(&dirs);
+    append(&dirs, "mid\n");
+    rotate_now(&dirs);
+    append(&dirs, "new\n");
+    let (lines, _) = get(&dirs, Some(&cursor("g=0;o=2")), 200);
+    assert!(lines.contains(&"mid".to_owned()), "{}", lines.len());
+    assert!(lines.contains(&"new".to_owned()));
+}
+
+#[test]
+fn a_missing_init_directory_is_no_instance() {
+    let dirs = dirs();
+    append(&dirs, "one\n");
+    std::fs::remove_dir_all(&dirs.init_d).unwrap();
+    let (lines, next) = get(&dirs, None, 10);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(next, None);
+}
+
+#[test]
+fn the_newest_script_wins_and_a_tie_goes_to_the_higher_port() {
+    let dirs = dirs();
+    std::fs::write(dirs.init_d.join("rakitra-web--20002"), "").unwrap();
+    std::fs::write(dirs.init_d.join("rakitra-web--20003"), "").unwrap();
+    let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    for name in [
+        "rakitra-web--20001",
+        "rakitra-web--20002",
+        "rakitra-web--20003",
+    ] {
+        std::fs::File::options()
+            .write(true)
+            .open(dirs.init_d.join(name))
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+    let port = newest_port(&dirs.init_d, &app()).unwrap().unwrap();
+    assert_eq!(port.get(), 20003);
+}

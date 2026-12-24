@@ -123,14 +123,15 @@ impl FakeDns {
             return Some(vec![0xDE, 0xAD]);
         }
         let id = if behavior.wrong_id { id ^ 0xFFFF } else { id };
-        // QR, plus AA unless the server answers like a cache.
-        let flags = if behavior.not_authoritative {
-            0x8000_u16
+        // QR, plus AA unless the server answers like a cache; and the same
+        // with TC, for an answer that was cut.
+        let (flags, cut) = if behavior.not_authoritative {
+            (0x8000_u16, 0x8200_u16)
         } else {
-            0x8400
+            (0x8400, 0x8600)
         };
         if behavior.truncate_udp && !tcp {
-            return Some(reply(id, flags | 0x0200, &name, kind, &[], &[]));
+            return Some(reply(id, cut, &name, kind, &[], &[]));
         }
         let mut answers = Vec::new();
         if kind == 16 && !behavior.lagging {
@@ -321,6 +322,39 @@ mod tests {
         );
         let wire = ask(&dns, at(NS), "example.com", Kind::Txt);
         assert_eq!(&wire[..2], &(!0x1234_u16).to_be_bytes());
+    }
+
+    #[test]
+    fn a_cut_answer_has_the_tc_flag_on_udp_only_and_keeps_its_records() {
+        let dns = world();
+        let name = RecordName::parse("_acme-challenge.example.com").unwrap();
+        dns.publish(
+            &name,
+            &TxtValue::parse("LPsIwTo7o8BoG0-vjCyGQGBWSVIPxI-i_X336eUOQZo").unwrap(),
+        );
+        dns.behave(
+            NS,
+            Behavior {
+                truncate_udp: true,
+                ..Behavior::default()
+            },
+        );
+        let query = encode_query(1, &name, Kind::Txt, false);
+        let udp = decode_response(&dns.answer(at(NS), &query, false).unwrap()).unwrap();
+        assert!(udp.truncated && udp.authoritative && udp.answers.is_empty());
+        let tcp = decode_response(&dns.answer(at(NS), &query, true).unwrap()).unwrap();
+        assert!(!tcp.truncated);
+        assert_eq!(tcp.answers.len(), 1);
+        dns.behave(
+            NS,
+            Behavior {
+                truncate_udp: true,
+                not_authoritative: true,
+                ..Behavior::default()
+            },
+        );
+        let cache = decode_response(&dns.answer(at(NS), &query, false).unwrap()).unwrap();
+        assert!(cache.truncated && !cache.authoritative);
     }
 
     #[test]

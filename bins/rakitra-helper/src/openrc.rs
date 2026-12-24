@@ -739,4 +739,32 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn a_path_below_a_file_is_an_error_not_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(!exists(dir.path().join("gone")).await.unwrap());
+        assert!(exists(file.clone()).await.unwrap());
+        assert!(exists(file.join("below")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_start_and_a_restart_rotate_a_log_that_grew_too_large() {
+        for action in [ServiceAction::Start, ServiceAction::Restart] {
+            let fixture = fixture();
+            let dir = fixture.system.paths.log_dir.clone();
+            std::fs::create_dir_all(&dir).unwrap();
+            let log = std::fs::File::create(dir.join("web.log")).unwrap();
+            log.set_len(crate::filelog::MAX_LOG_FILE).unwrap();
+
+            OpenRc
+                .service(&fixture.system, &app(), port(), action)
+                .await
+                .unwrap();
+
+            assert!(dir.join("web.log.1").exists(), "{action:?}");
+        }
+    }
 }
