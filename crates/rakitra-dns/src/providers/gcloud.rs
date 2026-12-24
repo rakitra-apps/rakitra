@@ -686,4 +686,45 @@ mod tests {
         );
         assert_eq!(pem_der("Zm9v"), None);
     }
+
+    #[test]
+    fn the_real_clock_is_past_2020() {
+        assert!(unix_seconds() > 1_577_836_800);
+    }
+
+    #[tokio::test]
+    async fn a_call_that_fails_at_any_step_fails_present_and_cleanup() {
+        let both = json!({"rrsets":[{"name":"_acme-challenge.example.com.","type":"TXT","ttl":60,
+            "rrdatas":["\"other\"", format!("\"{VALUE}\"")]}]})
+        .to_string();
+        let handle =
+            RecordHandle::new(&format!("public-one|_acme-challenge.example.com|{VALUE}")).unwrap();
+        let steps = [TOKEN, ZONES, r#"{"rrsets":[]}"#, "{}"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http)
+                    .present(&zone(), &name(), &value())
+                    .await
+                    .is_err(),
+                "present after {ok}"
+            );
+        }
+        let steps = [TOKEN, &both, "{}"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http).cleanup(&zone(), &handle).await.is_err(),
+                "cleanup after {ok}"
+            );
+        }
+    }
 }

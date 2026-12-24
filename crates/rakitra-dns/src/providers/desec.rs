@@ -322,4 +322,12 @@ mod tests {
         assert!(Desec::new(r#"{"a":1}"#, "desec-token-1234", http.clone()).is_err());
         assert!(Desec::new("{}", "no", http).is_err());
     }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!("{:?}", Desec::new("{}", "desec-token-1234", http).unwrap());
+        assert!(shown.contains("Desec"));
+        assert!(!shown.contains("token-1234"));
+    }
 }

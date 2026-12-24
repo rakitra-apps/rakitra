@@ -216,4 +216,15 @@ mod tests {
         assert!(Linode::new(r#"{"a":1}"#, "linode-token-1234", http.clone()).is_err());
         assert!(Linode::new("{}", "no", http).is_err());
     }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!(
+            "{:?}",
+            Linode::new("{}", "linode-token-1234", http).unwrap()
+        );
+        assert!(shown.contains("Linode"));
+        assert!(!shown.contains("token-1234"));
+    }
 }

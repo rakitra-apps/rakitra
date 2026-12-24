@@ -212,4 +212,15 @@ mod tests {
         assert!(Hetzner::new(r#"{"a":1}"#, "hetzner-token-1234", http.clone()).is_err());
         assert!(Hetzner::new("{}", "no", http).is_err());
     }
+
+    #[test]
+    fn debug_output_names_the_provider_and_hides_the_token() {
+        let http: Arc<dyn Http> = Arc::new(FakeHttp::new());
+        let shown = format!(
+            "{:?}",
+            Hetzner::new("{}", "hetzner-token-1234", http).unwrap()
+        );
+        assert!(shown.contains("Hetzner"));
+        assert!(!shown.contains("token-1234"));
+    }
 }

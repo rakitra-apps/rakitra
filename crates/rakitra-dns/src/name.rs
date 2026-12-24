@@ -273,4 +273,12 @@ mod tests {
         );
         assert_eq!(RecordName::challenge(""), Err(NameError::Length));
     }
+
+    #[test]
+    fn a_record_name_prints_as_it_was_parsed() {
+        assert_eq!(
+            RecordName::parse("a.example.com").unwrap().to_string(),
+            "a.example.com"
+        );
+    }
 }

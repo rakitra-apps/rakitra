@@ -35,9 +35,10 @@ impl FakeHttp {
     }
 
     fn push(self, outcome: Result<HttpResponse, HttpError>) -> Self {
-        if let Ok(mut script) = self.script.lock() {
-            script.push_back(outcome);
-        }
+        self.script
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push_back(outcome);
         self
     }
 
@@ -50,9 +51,10 @@ impl FakeHttp {
 
 impl Http for FakeHttp {
     fn call(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, HttpError>> {
-        if let Ok(mut seen) = self.seen.lock() {
-            seen.push(request);
-        }
+        self.seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(request);
         let next = self
             .script
             .lock()

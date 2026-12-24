@@ -158,7 +158,7 @@ struct Cursor<'a> {
 
 impl<'a> Cursor<'a> {
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let end = self.pos.checked_add(n)?;
+        let end = self.pos.saturating_add(n);
         let bytes = self.msg.get(self.pos..end)?;
         self.pos = end;
         Some(bytes)
@@ -177,14 +177,14 @@ impl<'a> Cursor<'a> {
         // A pointer loop ends here.
         for _ in 0..128 {
             let len = usize::from(*self.msg.get(at)?);
-            at = at.checked_add(1)?;
+            at = at.saturating_add(1);
             match len & 0xC0 {
                 0 => {
                     if len == 0 {
                         self.pos = resume.unwrap_or(at);
                         return Some(out);
                     }
-                    let end = at.checked_add(len)?;
+                    let end = at.saturating_add(len);
                     let label = self.msg.get(at..end)?;
                     at = end;
                     if !out.is_empty() {
@@ -195,7 +195,7 @@ impl<'a> Cursor<'a> {
                 0xC0 => {
                     let low = usize::from(*self.msg.get(at)?);
                     if resume.is_none() {
-                        resume = Some(at.checked_add(1)?);
+                        resume = Some(at.saturating_add(1));
                     }
                     at = ((len & 0x3F) << 8) | low;
                 }
@@ -571,5 +571,24 @@ mod tests {
 
         assert_eq!(cursor.name().as_deref(), Some("abc"));
         assert_eq!(cursor.pos, 9);
+    }
+
+    #[test]
+    fn a_tsig_whose_data_is_cut_short_is_never_split() {
+        let (wire, _) = signed();
+        // After the body: the key name (11 bytes), type, class, TTL, RDLENGTH.
+        let rdlen_at = message().len() + 11 + 8;
+        let data_at = rdlen_at + 2;
+
+        for length in 0..wire.len() - data_at {
+            let mut cut = wire[..data_at + length].to_vec();
+            cut[rdlen_at..data_at].copy_from_slice(&u16::try_from(length).unwrap().to_be_bytes());
+            assert!(split(&cut).is_none(), "{length}");
+        }
+        for (at, byte) in [(rdlen_at - 8, 1), (rdlen_at - 6, 1)] {
+            let mut other = wire.clone();
+            other[at] = byte;
+            assert!(split(&other).is_none(), "type or class at {at}");
+        }
     }
 }

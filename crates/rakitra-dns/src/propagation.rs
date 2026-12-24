@@ -872,4 +872,53 @@ mod tests {
             &value
         ));
     }
+
+    async fn ask(dns: &FakeDns, ip: IpAddr, text: &str, kind: Kind) -> Response {
+        let query = crate::wire::encode_query(7, &name(text), kind, false);
+        let raw = dns.tcp(SocketAddr::new(ip, 53), &query).await.unwrap();
+        crate::wire::decode_response(&raw).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_server_answers_only_for_what_it_holds() {
+        let dns = world();
+        let challenge = name("_acme-challenge.example.com");
+        dns.unpublish(&challenge, &value("never published"));
+        dns.publish(&challenge, &value("one"));
+        dns.publish(&name("_acme-challenge.other.example.com"), &value("two"));
+
+        let txt = ask(&dns, NS1, "_acme-challenge.example.com", Kind::Txt).await;
+        assert_eq!(txt.answers.len(), 1);
+        let none = ask(&dns, NS1, "_acme-challenge.www.example.com", Kind::Txt).await;
+        assert!(none.answers.is_empty());
+        let a = ask(&dns, NS1, "_acme-challenge.example.com", Kind::A).await;
+        assert!(a.answers.is_empty());
+        let below = ask(&dns, NS1, "www.example.com", Kind::Ns).await;
+        assert!(below.answers.is_empty());
+        dns.unpublish(&challenge, &value("one"));
+        let gone = ask(&dns, NS1, "_acme-challenge.example.com", Kind::Txt).await;
+        assert!(gone.answers.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resolver_that_is_silent_stops_every_question() {
+        let dns = world();
+        let silent: SocketAddr = "203.0.113.99:53".parse().unwrap();
+        let check = Propagation::new(dns.clone(), dns.clone(), vec![silent]);
+        let zone = ZoneName::parse("example.com").unwrap();
+        let target = name("_acme-challenge.example.com");
+
+        assert_eq!(
+            check.cname_target(&target).await,
+            Err(PropagationError::Unavailable)
+        );
+        assert_eq!(
+            check.nameservers(&zone).await,
+            Err(PropagationError::Unavailable)
+        );
+        assert_eq!(
+            check.wait(&target, &value("v")).await,
+            Err(PropagationError::Unavailable)
+        );
+    }
 }

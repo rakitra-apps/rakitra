@@ -801,4 +801,52 @@ Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
             segments("<V>unclosed", "V")
         );
     }
+
+    #[test]
+    fn the_real_clock_is_past_2020() {
+        assert!(unix_seconds() > 1_577_836_800);
+    }
+
+    #[test]
+    fn debug_output_names_the_key_id_but_not_the_secret() {
+        let http = Arc::new(FakeHttp::new());
+        let shown = format!("{:?}", provider(&http));
+        assert!(shown.contains("Route53"));
+        assert!(!shown.contains("secret"));
+    }
+
+    #[tokio::test]
+    async fn a_call_that_fails_at_any_step_fails_present_and_cleanup() {
+        let none = "<ListResourceRecordSetsResponse><ResourceRecordSets/></ListResourceRecordSetsResponse>";
+        let both = rrsets(&["&quot;other&quot;", &format!("&quot;{VALUE}&quot;")]);
+        let handle =
+            RecordHandle::new(&format!("example.com|_acme-challenge.example.com|{VALUE}")).unwrap();
+        let steps = [ZONES, none, "<x/>"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http)
+                    .present(&zone(), &name(), &value())
+                    .await
+                    .is_err(),
+                "present after {ok}"
+            );
+        }
+        let steps = [ZONES, &both, "<x/>"];
+        for ok in 0..steps.len() {
+            let mut http = FakeHttp::new();
+            for step in &steps[..ok] {
+                http = http.reply(200, step);
+            }
+            let http = Arc::new(http.fail(crate::HttpError::Timeout));
+            assert!(
+                provider(&http).cleanup(&zone(), &handle).await.is_err(),
+                "cleanup after {ok}"
+            );
+        }
+    }
 }
