@@ -299,7 +299,9 @@ async fn disable<R: Runner>(system: &System<R>, service: &str) -> Result<(), Fai
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use rakitra_ipc::helper::{Program, UnitArgs};
+    use rakitra_ipc::helper::{HelperRequest, HelperResponse, Program, UnitArgs};
+
+    use crate::manager::Init;
 
     use super::*;
     use crate::system::tests::{Fixture, app, port};
@@ -628,5 +630,113 @@ mod tests {
         assert!(!OpenRc.any_left(&fixture.system, &app()).await.unwrap());
         std::fs::write(init_d.join(SERVICE), "").unwrap();
         assert!(OpenRc.any_left(&fixture.system, &app()).await.unwrap());
+    }
+
+    fn on_openrc() -> Fixture {
+        let mut fixture = fixture();
+        fixture.system.init = Init::OpenRc;
+        fixture
+    }
+
+    #[tokio::test]
+    async fn the_init_dispatch_reaches_openrc_for_every_operation() {
+        use rakitra_ipc::helper::ServiceAction;
+
+        let fixture = on_openrc();
+        let ask = |request| fixture.ask(request);
+        assert_eq!(
+            ask(HelperRequest::WriteUnit { spec: spec() }).await,
+            HelperResponse::Done
+        );
+        assert!(fixture.system.paths.init_d.join(SERVICE).exists());
+        for action in [
+            ServiceAction::Start,
+            ServiceAction::Stop,
+            ServiceAction::Restart,
+        ] {
+            let request = HelperRequest::Service {
+                app: app(),
+                port: port(),
+                action,
+            };
+            assert_eq!(ask(request).await, HelperResponse::Done, "{action:?}");
+        }
+        assert!(
+            Init::OpenRc
+                .any_left(&fixture.system, &app())
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            ask(HelperRequest::RemoveUnit {
+                app: app(),
+                port: port()
+            })
+            .await,
+            HelperResponse::Done
+        );
+        assert!(
+            !Init::OpenRc
+                .any_left(&fixture.system, &app())
+                .await
+                .unwrap()
+        );
+    }
+
+    /// Every command of a write, a start and a removal that fails stops
+    /// that request.
+    #[tokio::test]
+    async fn a_failing_command_stops_each_openrc_request() {
+        use rakitra_ipc::helper::ServiceAction;
+
+        for (name, request) in [
+            (
+                "start",
+                HelperRequest::Service {
+                    app: app(),
+                    port: port(),
+                    action: ServiceAction::Start,
+                },
+            ),
+            (
+                "stop",
+                HelperRequest::Service {
+                    app: app(),
+                    port: port(),
+                    action: ServiceAction::Stop,
+                },
+            ),
+            (
+                "restart",
+                HelperRequest::Service {
+                    app: app(),
+                    port: port(),
+                    action: ServiceAction::Restart,
+                },
+            ),
+            (
+                "remove",
+                HelperRequest::RemoveUnit {
+                    app: app(),
+                    port: port(),
+                },
+            ),
+        ] {
+            let setup = || {
+                let fixture = on_openrc();
+                let system = &fixture.system;
+                std::fs::create_dir_all(&system.paths.run_specs).unwrap();
+                std::fs::write(system.paths.init_d.join(SERVICE), "").unwrap();
+                std::fs::write(system.paths.run_specs.join("web--20001.json"), "{}").unwrap();
+                std::fs::write(system.paths.runlevel.join(SERVICE), "").unwrap();
+                fixture
+            };
+            let (clean, walked) = Fixture::walk(setup, &request).await;
+            assert_eq!(clean, HelperResponse::Done, "{name}");
+            assert!(!walked.is_empty(), "{name}");
+            for (line, response) in walked {
+                assert_ne!(response, HelperResponse::Done, "{name}: {line}");
+            }
+        }
     }
 }

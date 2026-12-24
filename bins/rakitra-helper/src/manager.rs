@@ -182,6 +182,16 @@ mod tests {
     }
 
     #[test]
+    fn no_init_system_says_what_is_needed() {
+        let dir = run_dir(&[]);
+        let error = Init::detect(dir.path()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "neither systemd nor OpenRC is running: Rakitra needs one of them"
+        );
+    }
+
+    #[test]
     fn systemd_is_found_by_its_runtime_directory() {
         let dir = run_dir(&["systemd/system"]);
         assert_eq!(Init::detect(dir.path()), Ok(Init::Systemd));
