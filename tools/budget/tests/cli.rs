@@ -908,3 +908,92 @@ fn agent_without_credentials_fails_before_it_is_ready() {
         result.stdout
     );
 }
+
+#[test]
+fn agent_that_starts_but_never_dials_fails_after_the_patience() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "300",
+        "/bin/sh",
+        "-c",
+        "echo 'rakitrad agent started' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn proxy_that_is_ready_without_saying_where_visitors_go_fails() {
+    let socket = tempfile::tempdir().unwrap();
+    let result = run(&[
+        "proxy",
+        "--patience-ms",
+        "2000",
+        "--socket-dir",
+        socket.path().to_str().unwrap(),
+        "/bin/sh",
+        "-c",
+        "echo 'rakitra-proxy listening' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_whose_state_directory_cannot_be_made_fails() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "2000",
+        "--socket-dir",
+        "/proc/no-such-parent/state",
+        "/bin/sh",
+        "-c",
+        "exit 0",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.contains("creating the state directory"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_that_dials_without_speaking_tls_fails_the_handshake() {
+    // $4 is the state directory the tool passes after `--role agent --agent-state-dir`.
+    let script = r#"echo 'rakitrad agent started' >&2
+port=$(cut -d: -f2 "$4/main")
+exec 3<>/dev/tcp/127.0.0.1/$port
+echo 'not tls' >&3
+exec 3>&-
+exec tail -f /dev/null"#;
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "5000",
+        "/bin/bash",
+        "-c",
+        script,
+        "bash",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}

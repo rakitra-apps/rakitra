@@ -37,11 +37,68 @@ fn now_secs() -> i64 {
         .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(0))
 }
 
-/// Fails with a message about a PKI step that went wrong.
-fn pki(what: &str, error: impl std::fmt::Display) -> Fault {
-    Fault::WrongAnswer {
+/// What the fake main holds: its listener, its TLS configuration, and the
+/// credentials the agent under test is given.
+struct FakeMain {
+    listener: std::net::TcpListener,
+    port: u16,
+    server: std::sync::Arc<rustls::ServerConfig>,
+    ca: String,
+    worker_pem: String,
+    worker_key: String,
+}
+
+impl FakeMain {
+    fn ca_pem(&self) -> &str {
+        &self.ca
+    }
+}
+
+/// A test authority, the agent's credentials from it, and a loopback listener
+/// for the fake main.
+// Left out of the shipped-coverage gate (coverage-exclusions.toml): every step
+// fails only on a broken random source or a machine without loopback.
+#[cfg_attr(coverage_nightly, coverage(off))]
+fn fake_main(now: i64) -> Result<FakeMain, Fault> {
+    let pki = |what: &str, error: &dyn std::fmt::Display| Fault::WrongAnswer {
         who: "test authority",
         detail: format!("{what}: {error}"),
+    };
+    let (ca, _key) = Ca::generate(now).map_err(|e| pki("creating the authority", &e))?;
+    let name: rakitra_core::ServerName = "edge-1".parse().map_err(|e| pki("naming", &e))?;
+    let request = WorkerRequest::generate(&name).map_err(|e| pki("creating a worker key", &e))?;
+    let issued = ca
+        .sign_worker(&request.csr_pem, &name, now)
+        .map_err(|e| pki("signing the worker", &e))?;
+    let (cert, key) = ca
+        .issue_endpoint(rakitra_link::SERVER_NAME, now)
+        .map_err(|e| pki("issuing main's certificate", &e))?;
+    let server = server_config(ca.certificate_pem(), &cert, &key)
+        .map_err(|e| pki("building main's configuration", &e))?;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(Fault::io("listening as the fake main"))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(Fault::io("making the listener non-blocking"))?;
+    let port = listener
+        .local_addr()
+        .map_err(Fault::io("reading the listener's port"))?
+        .port();
+    Ok(FakeMain {
+        listener,
+        port,
+        server,
+        ca: ca.certificate_pem().to_owned(),
+        worker_pem: issued.certificate_pem,
+        worker_key: request.key_pem.as_str().to_owned(),
+    })
+}
+
+/// The agent said something the fake main cannot accept.
+fn wrong(detail: impl std::fmt::Display) -> Fault {
+    Fault::WrongAnswer {
+        who: "agent",
+        detail: detail.to_string(),
     }
 }
 
@@ -69,27 +126,18 @@ async fn ping_agent(
             .map_err(Fault::io("handshaking with the agent"))?;
         accept_hello(&mut tls, now.saturating_mul(1000))
             .await
-            .map_err(|e| Fault::WrongAnswer {
-                who: "agent",
-                detail: e.to_string(),
-            })?;
+            .map_err(wrong)?;
         let mut answered = 0_u64;
         for seq in 0..PINGS {
             send(&mut tls, &Message::Ping { seq })
                 .await
-                .map_err(|e| Fault::WrongAnswer {
-                    who: "agent",
-                    detail: e.to_string(),
-                })?;
+                .map_err(wrong)?;
             match receive(&mut tls).await {
                 Ok(Message::Pong { seq: back }) if back == seq => {
                     answered = answered.saturating_add(1);
                 }
                 other => {
-                    return Err(Fault::WrongAnswer {
-                        who: "agent",
-                        detail: format!("{other:?}"),
-                    });
+                    return Err(wrong(format!("{other:?}")));
                 }
             }
         }
@@ -114,34 +162,15 @@ pub(crate) fn agent(
         .build()
         .map_err(Fault::io("starting the fake main's runtime"))?;
     let now = now_secs();
-    let (ca, _key) = Ca::generate(now).map_err(|e| pki("creating the authority", e))?;
-    let name: rakitra_core::ServerName = "edge-1".parse().map_err(|e| pki("naming", e))?;
-    let request = WorkerRequest::generate(&name).map_err(|e| pki("creating a worker key", e))?;
-    let issued = ca
-        .sign_worker(&request.csr_pem, &name, now)
-        .map_err(|e| pki("signing the worker", e))?;
-    let (cert, key) = ca
-        .issue_endpoint(rakitra_link::SERVER_NAME, now)
-        .map_err(|e| pki("issuing main's certificate", e))?;
-    let server = server_config(ca.certificate_pem(), &cert, &key)
-        .map_err(|e| pki("building main's configuration", e))?;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(Fault::io("listening as the fake main"))?;
-    listener
-        .set_nonblocking(true)
-        .map_err(Fault::io("making the listener non-blocking"))?;
-    let port = listener
-        .local_addr()
-        .map_err(Fault::io("reading the listener's port"))?
-        .port();
+    let main = fake_main(now)?;
 
     let state = state_dir.unwrap_or_else(|| parent.path().join("agent"));
     if !state.exists() {
         fs::create_dir(&state).map_err(Fault::io("creating the state directory"))?;
-        put(&state, "main", &format!("127.0.0.1:{port}"), 0o644)?;
-        put(&state, "ca.pem", ca.certificate_pem(), 0o644)?;
-        put(&state, "worker.pem", &issued.certificate_pem, 0o644)?;
-        put(&state, "worker.key", &request.key_pem, 0o600)?;
+        put(&state, "main", &format!("127.0.0.1:{}", main.port), 0o644)?;
+        put(&state, "ca.pem", main.ca_pem(), 0o644)?;
+        put(&state, "worker.pem", &main.worker_pem, 0o644)?;
+        put(&state, "worker.key", &main.worker_key, 0o600)?;
     }
     let (running, size) = start(
         program,
@@ -155,8 +184,8 @@ pub(crate) fn agent(
         patience,
     )?;
 
-    let acceptor = tokio_rustls::TlsAcceptor::from(server);
-    let answered = runtime.block_on(ping_agent(listener, acceptor, now, patience))?;
+    let acceptor = tokio_rustls::TlsAcceptor::from(main.server);
+    let answered = runtime.block_on(ping_agent(main.listener, acceptor, now, patience))?;
     if answered == 0 {
         return Err(Fault::NothingAnswered { who: "agent" });
     }
@@ -171,4 +200,18 @@ pub(crate) fn agent(
             ..Tally::default()
         },
     })
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_agent_got_wrong_is_named() {
+        let Fault::WrongAnswer { who, detail } = wrong("boom") else {
+            panic!("not a wrong answer");
+        };
+        assert_eq!((who, detail.as_str()), ("agent", "boom"));
+    }
 }
