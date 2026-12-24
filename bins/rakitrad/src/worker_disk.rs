@@ -874,6 +874,15 @@ mod tests {
         assert_eq!(begin, DiskOutcome::Done);
         assert_eq!(chunk, DiskOutcome::Done);
         assert!(failed(&finish), "{finish:?}");
+        // The piece reached the upload (it did not drop it): the failure is
+        // the archive's, not "no such upload".
+        let DiskOutcome::Failed { reason } = &finish else {
+            panic!("{finish:?}");
+        };
+        assert!(
+            reason.starts_with(crate::worker_upload::ARCHIVE_PREFIX),
+            "{reason}"
+        );
         assert_eq!(abort, DiskOutcome::Done);
     }
 
@@ -976,6 +985,22 @@ mod tests {
         ] {
             assert!(failed(&disks.run(request.clone())), "{request:?}");
         }
+    }
+
+    #[test]
+    fn as_many_secrets_as_an_app_may_have_are_staged() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let vars: Vec<_> = (0..MAX_VARS)
+            .map(|n| sealed(&key, "edge-1", "shop", &format!("V{n}"), "x"))
+            .collect();
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+
+        let outcome = disks.run(request(stage(vars)));
+
+        assert_eq!(outcome, DiskOutcome::Done);
+        assert!(dir.path().join("env-staging/shop.env").exists());
     }
 
     #[test]

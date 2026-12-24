@@ -516,6 +516,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_upload_that_reaches_the_limit_exactly_goes_on() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(dir.path());
+        let uploads = Uploads::default();
+        let id = deployment();
+        uploads.begin(&layout, web(), id).await;
+        uploads
+            .open
+            .lock()
+            .unwrap()
+            .get_mut(&key(&web(), id))
+            .unwrap()
+            .received = MAX_UPLOAD_BYTES - 1;
+
+        let outcome = uploads
+            .chunk(&layout, &web(), id, &encode_chunk(b"x"))
+            .await;
+
+        assert_eq!(outcome, DiskOutcome::Done);
+        assert_eq!(uploads.open.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_is_not_quiet_until_the_idle_time_has_passed() {
+        rakitra_testkit::log::init();
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_in(dir.path());
+        let uploads = Uploads::default();
+        let first = deployment();
+        uploads.begin(&layout, web(), first).await;
+        for _ in 1..MAX_UPLOADS {
+            uploads.begin(&layout, web(), deployment()).await;
+        }
+        tokio::time::advance(UPLOAD_IDLE).await;
+
+        let refused = uploads.begin(&layout, web(), deployment()).await;
+
+        assert!(matches!(refused, DiskOutcome::Failed { .. }), "{refused:?}");
+        assert_eq!(uploads.open.lock().unwrap().len(), MAX_UPLOADS);
+    }
+
+    #[tokio::test]
     async fn an_unpacking_that_ends_early_says_why_on_the_next_piece() {
         rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
