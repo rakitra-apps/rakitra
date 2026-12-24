@@ -208,6 +208,96 @@ mod tests {
         )
     }
 
+    use crate::exec::{ExecError, Output};
+    use crate::fake::{failed, ok, unrunnable, with_vm};
+
+    type Reply = Result<Output, ExecError>;
+
+    fn healthy(line: &str) -> Output {
+        if line.contains("'--job'") {
+            return ok(&good());
+        }
+        ok("")
+    }
+
+    fn scenario(
+        answer: impl FnMut(&str, usize) -> Reply + 'static,
+    ) -> (Result<Vec<String>, IsolationError>, Vec<String>) {
+        let files = rakitra_testkit::private_dir().unwrap();
+        let launcher = files.path().join("rakitra-run");
+        let app = files.path().join("rakitra-vm-app");
+        std::fs::write(&launcher, "ELF").unwrap();
+        std::fs::write(&app, "ELF").unwrap();
+        with_vm(answer, |vm| run(vm, &launcher, &app))
+    }
+
+    #[test]
+    fn a_healthy_vm_reports_the_sandbox_and_the_cleanup() {
+        let (result, lines) = scenario(|line, _| Ok(healthy(line)));
+        let report = result.unwrap();
+        assert_eq!(report.len(), 2);
+        assert!(report[0].contains(USER));
+        assert!(report[1].contains("killed and removed"));
+        assert!(lines.iter().any(|l| l.contains("'--job'")));
+        assert!(lines.last().unwrap().contains(CGROUP));
+    }
+
+    #[test]
+    fn a_command_that_cannot_run_or_fails_stops_the_scenario_wherever_it_is() {
+        let (_, lines) = scenario(|line, _| Ok(healthy(line)));
+        for at in 0..lines.len() {
+            let (result, _) = scenario(move |line, index| {
+                if index == at {
+                    Err(unrunnable())
+                } else {
+                    Ok(healthy(line))
+                }
+            });
+            assert!(matches!(result, Err(IsolationError::Vm(_))), "{at}");
+            let (result, _) = scenario(move |line, index| {
+                if index == at {
+                    Ok(failed(2, "boom"))
+                } else {
+                    Ok(healthy(line))
+                }
+            });
+            assert!(result.is_err(), "{at}");
+        }
+    }
+
+    #[test]
+    fn a_launcher_that_fails_says_what_it_printed_and_how_to_fix_it() {
+        let (result, _) = scenario(|line, _| {
+            if line.contains("'--job'") {
+                return Ok(failed(1, "cgroup v2 is needed"));
+            }
+            Ok(healthy(line))
+        });
+        match result {
+            Err(error @ IsolationError::Launch { .. }) => {
+                let text = error.to_string();
+                assert!(text.contains("cgroup v2 is needed"));
+                assert!(text.contains("rc_cgroup_mode"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_probe_that_shows_a_hole_in_the_sandbox_fails_the_scenario() {
+        let (result, lines) = scenario(|line, _| {
+            if line.contains("'--job'") {
+                return Ok(ok(&good().replace("write_root=no", "write_root=yes")));
+            }
+            Ok(healthy(line))
+        });
+        assert!(matches!(
+            result,
+            Err(IsolationError::Fact { fact: "write_root", .. })
+        ));
+        assert!(!lines.iter().any(|l| l.contains("cgroup.kill")));
+    }
+
     #[test]
     fn the_job_is_valid_json_for_the_probe() {
         let job = job_json();

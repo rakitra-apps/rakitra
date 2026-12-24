@@ -291,6 +291,285 @@ pub fn run(vm: &mut Vm<'_>, release: &Release<'_>) -> Result<Vec<String>, Alpine
 mod tests {
     use super::*;
 
+    use crate::exec::Output;
+    use crate::fake::{failed, ok, unrunnable, with_vm};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    type Reply = Result<Output, crate::exec::ExecError>;
+
+    /// What a healthy Alpine VM answers to `line`.
+    fn healthy(line: &str) -> Output {
+        for (path, expected) in RUN_DIRS {
+            if line.ends_with(&format!("'{path}'")) && line.contains("'stat' '-c'") {
+                return ok(&format!("{expected}\n"));
+            }
+        }
+        if line.contains("'stat' '-c'") && line.ends_with("master-1.key'") {
+            return ok("400 rakitrad:rakitrad\n");
+        }
+        if line.contains("'-f' '-c' '%T'") {
+            return ok("cgroup2fs\n");
+        }
+        if line.contains("'getcap'") {
+            return ok("/usr/local/libexec/rakitra/rakitra-proxy cap_net_bind_service=ep\n");
+        }
+        if line.contains("'cksum'") {
+            return ok("123 45 /etc/rakitra/keys/master-1.key\n");
+        }
+        if line.contains("'status'") {
+            return ok(" * status: started\n");
+        }
+        if line.contains("'rc-update' 'show'") {
+            return ok("rakitra-agent | default\n");
+        }
+        if line.contains("'rakitra-agent' 'start'") {
+            return failed(1, "not joined");
+        }
+        ok("")
+    }
+
+    struct Fixture {
+        _bins: rakitra_testkit::PrivateDir,
+        rakitrad: PathBuf,
+        helper: PathBuf,
+        proxy: PathBuf,
+        cli: PathBuf,
+        packaging: PathBuf,
+    }
+
+    fn fixture() -> Fixture {
+        let bins = rakitra_testkit::private_dir().unwrap();
+        let make = |name: &str| {
+            let path = bins.path().join(name);
+            std::fs::write(&path, "ELF").unwrap();
+            path
+        };
+        Fixture {
+            rakitrad: make("rakitrad"),
+            helper: make("rakitra-helper"),
+            proxy: make("rakitra-proxy"),
+            cli: make("rakitra"),
+            packaging: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging"),
+            _bins: bins,
+        }
+    }
+
+    impl Fixture {
+        fn release(&self) -> Release<'_> {
+            Release {
+                rakitrad: &self.rakitrad,
+                helper: &self.helper,
+                proxy: &self.proxy,
+                cli: &self.cli,
+                packaging: &self.packaging,
+            }
+        }
+    }
+
+    fn scenario(
+        answer: impl FnMut(&str, usize) -> Reply + 'static,
+    ) -> (Result<Vec<String>, AlpineError>, Vec<String>) {
+        let files = fixture();
+        with_vm(answer, |vm| run(vm, &files.release()))
+    }
+
+    #[test]
+    fn a_healthy_vm_passes_all_three_roles() {
+        let (result, lines) = scenario(|line, _| Ok(healthy(line)));
+        let report = result.unwrap();
+        assert_eq!(report.len(), 4);
+        assert!(report[0].starts_with("main:"));
+        assert!(report[2].starts_with("cgroup: v2"));
+        assert!(report[3].starts_with("worker:"));
+        assert!(lines.iter().any(|l| l.contains("'--role' 'main'")));
+        assert!(lines.iter().any(|l| l.contains("'--role' 'worker'")));
+        assert!(!lines.iter().any(|l| l.contains("'reboot'")));
+    }
+
+    #[test]
+    fn a_command_that_cannot_run_stops_the_scenario_wherever_it_is() {
+        let (healthy_run, lines) = scenario(|line, _| Ok(healthy(line)));
+        healthy_run.unwrap();
+        for at in 0..lines.len() {
+            let (result, _) = scenario(move |line, index| {
+                if index == at {
+                    Err(unrunnable())
+                } else {
+                    Ok(healthy(line))
+                }
+            });
+            assert!(matches!(result, Err(AlpineError::Vm(_))), "command {at}");
+        }
+    }
+
+    #[test]
+    fn a_command_that_fails_stops_the_scenario_unless_the_scenario_expects_it() {
+        let (_, lines) = scenario(|line, _| Ok(healthy(line)));
+        for at in 0..lines.len() {
+            let (result, _) = scenario(move |line, index| {
+                if index == at {
+                    Ok(failed(2, "boom"))
+                } else {
+                    Ok(healthy(line))
+                }
+            });
+            // `rc-service ... status` is looked at again, and the agent's
+            // refusal is what the worker role wants.
+            let tolerated = lines[at].contains("'status'") || lines[at].contains("'start'");
+            assert_eq!(result.is_ok(), tolerated, "command {at}: {}", lines[at]);
+        }
+    }
+
+    #[test]
+    fn a_missing_packaging_file_is_named_before_anything_is_sent() {
+        let empty = rakitra_testkit::private_dir().unwrap();
+        let files = fixture();
+        let (result, lines) = with_vm(
+            |line, _| Ok(healthy(line)),
+            |vm| {
+                let release = Release {
+                    packaging: empty.path(),
+                    ..files.release()
+                };
+                run(vm, &release)
+            },
+        );
+        assert!(matches!(result, Err(AlpineError::Packaging { .. })));
+        assert!(lines.is_empty());
+    }
+
+    #[test]
+    fn an_installer_that_fails_reports_its_output() {
+        let (result, _) = scenario(|line, _| {
+            if line.contains("'sh' '/root/release/packaging/install-files.sh'") {
+                return Ok(failed(3, "no such user"));
+            }
+            Ok(healthy(line))
+        });
+        match result {
+            Err(AlpineError::Install { code, output }) => {
+                assert_eq!(code, Some(3));
+                assert!(output.contains("no such user"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_service_that_never_starts_is_reported_with_its_last_status() {
+        let (result, lines) = scenario(|line, _| {
+            if line.contains("'status'") {
+                return Ok(ok(" * status: crashed\n"));
+            }
+            Ok(healthy(line))
+        });
+        match result {
+            Err(AlpineError::Fact { what, found, .. }) => {
+                assert!(what.contains("rakitra-helper"));
+                assert_eq!(found, "* status: crashed");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(lines.iter().filter(|l| l.contains("'status'")).count(), 60);
+    }
+
+    #[test]
+    fn what_the_installer_leaves_wrong_is_named() {
+        for (needle, answer, what) in [
+            ("'/run/rakitra/proxy'", "2755 root:root\n", "/run/rakitra/proxy"),
+            ("master-1.key'", "644 root:root\n", "master-1.key"),
+            ("'getcap'", "\n", "capability"),
+            ("'rc-update' 'show'", "rakitrad\n", "rc-update"),
+        ] {
+            let (result, _) = scenario(move |line, _| {
+                if line.contains(needle) && !line.contains("'cksum'") {
+                    return Ok(ok(answer));
+                }
+                Ok(healthy(line))
+            });
+            match result {
+                Err(AlpineError::Fact { what: named, found, .. }) => {
+                    assert!(named.contains(what), "{named}");
+                    assert_eq!(found, answer.trim());
+                }
+                other => panic!("{needle}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_that_changes_on_the_second_run_is_caught() {
+        let sums = Rc::new(Cell::new(0));
+        let (result, _) = scenario(move |line, _| {
+            if line.contains("'cksum'") {
+                sums.set(sums.get() + 1);
+                return Ok(ok(&format!("{}\n", sums.get())));
+            }
+            Ok(healthy(line))
+        });
+        assert!(matches!(
+            result,
+            Err(AlpineError::Fact { ref what, .. }) if what.contains("second run")
+        ));
+    }
+
+    #[test]
+    fn a_hybrid_image_is_rebooted_and_must_come_back_on_cgroup_v2() {
+        let mounted = Rc::new(Cell::new(false));
+        let down = Rc::new(Cell::new(false));
+        let (result, lines) = scenario(move |line, _| {
+            if line.contains("'-f' '-c' '%T'") {
+                return Ok(ok(if mounted.get() { "cgroup2fs\n" } else { "tmpfs\n" }));
+            }
+            if line.contains("'reboot'") {
+                mounted.set(true);
+                down.set(true);
+                return Ok(ok(""));
+            }
+            // After the reboot command the VM stops answering once.
+            if line == "'true'" && down.replace(false) {
+                return Ok(failed(255, "refused"));
+            }
+            Ok(healthy(line))
+        });
+        let report = result.unwrap();
+        assert!(report.iter().any(|l| l.contains("rebooted")));
+        assert!(lines.iter().any(|l| l.contains("'cloud-init' 'status'")));
+    }
+
+    #[test]
+    fn a_vm_that_stays_on_the_hybrid_layout_fails() {
+        let down = Rc::new(Cell::new(true));
+        let (result, _) = scenario(move |line, _| {
+            if line.contains("'-f' '-c' '%T'") {
+                return Ok(ok("tmpfs\n"));
+            }
+            if line == "'true'" && down.replace(false) {
+                return Ok(failed(255, "refused"));
+            }
+            Ok(healthy(line))
+        });
+        assert!(matches!(
+            result,
+            Err(AlpineError::Fact { ref what, .. }) if what == "/sys/fs/cgroup"
+        ));
+    }
+
+    #[test]
+    fn an_agent_that_starts_before_the_join_is_caught() {
+        let (result, _) = scenario(|line, _| {
+            if line.contains("'rakitra-agent' 'start'") {
+                return Ok(ok(""));
+            }
+            Ok(healthy(line))
+        });
+        assert!(matches!(
+            result,
+            Err(AlpineError::Fact { ref expected, .. }) if expected == "a refusal"
+        ));
+    }
+
     #[test]
     fn a_started_service_is_recognised() {
         assert!(started(" * status: started\n"));

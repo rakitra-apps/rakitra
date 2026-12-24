@@ -169,3 +169,64 @@ pub(crate) fn failed(code: i32, stderr: &str) -> Output {
         stderr: stderr.as_bytes().to_vec(),
     }
 }
+
+/// Boots a [`Vm`] on a fake host and runs `body` on it.
+///
+/// `answer` gets every command line sent to the VM after the boot, with its
+/// index counted from zero, and says what the VM did. Returns what `body`
+/// returned and every command line the VM got after the boot.
+pub(crate) fn with_vm<R>(
+    mut answer: impl FnMut(&str, usize) -> Result<Output, ExecError> + 'static,
+    body: impl FnOnce(&mut crate::guest::Vm<'_>) -> R,
+) -> (R, Vec<String>) {
+    use crate::guest::{Accel, Boot, Spec, Timeouts, Vm};
+    use std::cell::Cell;
+
+    let (tools_dir, tools) = fake_tools();
+    let run_dir = rakitra_testkit::private_dir().unwrap();
+    let log = rakitra_testkit::private_dir().unwrap();
+    let live = Rc::new(Cell::new(false));
+    let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let (live_in, seen_in) = (Rc::clone(&live), Rc::clone(&seen));
+    let mut runner = FakeRunner::new(move |cmd: &Cmd| {
+        let program = cmd.program().file_name().unwrap().to_str().unwrap();
+        if program == "ssh-keygen" {
+            let path = std::path::PathBuf::from(cmd.argv().last().unwrap());
+            fs::write(
+                &path,
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+            )
+            .unwrap();
+            fs::write(path.with_extension("pub"), "ssh-ed25519 AAAA rakitra-vm\n").unwrap();
+        }
+        if !live_in.get() || program != "ssh" {
+            return Ok(ok(""));
+        }
+        let line = cmd.argv().last().unwrap().to_string_lossy().into_owned();
+        let index = seen_in.borrow().len();
+        seen_in.borrow_mut().push(line.clone());
+        answer(&line, index)
+    });
+    let boot = Boot {
+        image: Path::new("/images/base.qcow2"),
+        run_dir: run_dir.path(),
+        log_dir: log.path(),
+        spec: Spec::default(),
+        timeouts: Timeouts::for_accel(Accel::Kvm),
+    };
+    let result = {
+        let mut vm = Vm::boot(&mut runner, &tools, &boot).unwrap();
+        live.set(true);
+        body(&mut vm)
+    };
+    drop(tools_dir);
+    let lines = seen.borrow().clone();
+    (result, lines)
+}
+
+/// An error a fake host gives where the program cannot even be run.
+pub(crate) fn unrunnable() -> ExecError {
+    ExecError::NotAbsolute {
+        program: "ssh".into(),
+    }
+}
