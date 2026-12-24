@@ -1362,6 +1362,163 @@ mod tests {
         }
     }
 
+    /// A path below a regular file: every look at it fails with an error
+    /// that is not "not found".
+    fn below_a_file(fixture: &Fixture) -> PathBuf {
+        let file = fixture.dir.path().join("a-file");
+        std::fs::write(&file, "").unwrap();
+        file.join("below")
+    }
+
+    #[tokio::test]
+    async fn a_path_that_cannot_be_looked_at_is_an_error_not_an_absence() {
+        let mut fixture = Fixture::new();
+        let path = below_a_file(&fixture);
+
+        let error = exists(path.clone()).await.unwrap_err();
+        assert!(error.detail.contains("looking at"), "{error:?}");
+
+        fixture.system.paths.host.sshd.clone_from(&path);
+        login(&fixture, 1000, "/bin/bash", Some("ssh-ed25519 AAAA me\n"));
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+        assert_eq!(response, failed(HelperFailure::Io));
+        assert_eq!(fixture.ran(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_path_without_a_directory_or_name_is_refused_everywhere() {
+        let root = Path::new("/");
+        let error = write_text(root, String::new(), 0o600).await.unwrap_err();
+        assert!(error.detail.contains("no directory or name"), "{error:?}");
+        // Taking a file back that has no place is a no-op.
+        restore(root, Some(b"old".to_vec())).await.unwrap();
+        // A file that was not there and is not now cannot be removed.
+        let fixture = Fixture::new();
+        let missing = fixture.dir.path().join("none");
+        restore(&missing, None).await.unwrap_err();
+        let below = below_a_file(&fixture);
+        let error = write_text(&below, String::new(), 0o600).await.unwrap_err();
+        assert!(error.detail.contains("creating"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn fstab_is_made_read_and_appended_to_whatever_it_holds() {
+        for (before, expected) in [
+            (None, "SWAP none swap sw 0 0\n"),
+            (Some("a\n"), "a\nSWAP none swap sw 0 0\n"),
+            (Some("a"), "a\nSWAP none swap sw 0 0\n"),
+        ] {
+            let fixture = Fixture::new();
+            let fstab = fixture.system.paths.host.fstab.clone();
+            if let Some(text) = before {
+                std::fs::write(&fstab, text).unwrap();
+            }
+            add_to_fstab(&fixture.system, PathBuf::from("SWAP"))
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(&fstab).unwrap(), expected);
+        }
+        let mut fixture = Fixture::new();
+        fixture.system.paths.host.fstab = PathBuf::from("/");
+        let error = add_to_fstab(&fixture.system, PathBuf::from("SWAP"))
+            .await
+            .unwrap_err();
+        assert!(error.detail.contains("reading"), "{error:?}");
+        fixture.system.paths.host.fstab = PathBuf::new();
+        let error = add_to_fstab(&fixture.system, PathBuf::from("SWAP"))
+            .await
+            .unwrap_err();
+        assert!(error.detail.contains("no directory"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_swap_file_without_a_directory_is_made_where_it_is() {
+        let mut fixture = Fixture::new();
+        fixture.system.paths.host.swap = PathBuf::from("rakitra-test-swap-never-made");
+        std::fs::write(&fixture.system.paths.host.fstab, "").unwrap();
+        fixture.runner().fail_next("fallocate", Some(1));
+        let response = fixture.ask(harden_request(HardenStep::Swap)).await;
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+    }
+
+    #[tokio::test]
+    async fn a_way_back_that_cannot_be_stopped_does_not_hide_the_failed_load() {
+        let fixture = Fixture::new();
+        fixture.runner().fail_next(TIMER, Some(3));
+        fixture.runner().fail_next("nft -f", Some(1));
+        fixture.runner().fail_next(STOP, Some(1));
+
+        let response = fixture.ask(apply(22)).await;
+
+        assert_eq!(response, failed(HelperFailure::CommandFailed));
+    }
+
+    #[tokio::test]
+    async fn a_firewall_already_added_to_the_runlevel_is_not_added_again() {
+        let fixture = pending_rules(openrc());
+        let link = fixture.system.paths.runlevel.join(OPENRC_FIREWALL);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(link, "").unwrap();
+
+        let response = fixture.ask(HelperRequest::ConfirmFirewall).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert!(!fixture.ran().iter().any(|line| line.contains("rc-update")));
+    }
+
+    #[tokio::test]
+    async fn crond_that_runs_and_is_added_needs_neither_add_nor_start() {
+        let fixture = openrc();
+        std::fs::write(&fixture.system.paths.host.crond, "").unwrap();
+        let link = fixture.system.paths.runlevel.join("crond");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(link, "").unwrap();
+
+        let response = fixture.ask(harden_request(HardenStep::AutoUpdates)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+        assert_eq!(fixture.ran(), ["/sbin/rc-service crond status"]);
+    }
+
+    #[tokio::test]
+    async fn only_real_logins_with_a_readable_key_file_count() {
+        let fixture = Fixture::new();
+        let home = |name: &str, keys: Option<&str>| {
+            let home = fixture.dir.path().join(name);
+            std::fs::create_dir_all(home.join(".ssh")).unwrap();
+            if let Some(keys) = keys {
+                std::fs::write(home.join(".ssh/authorized_keys"), keys).unwrap();
+            }
+            home
+        };
+        let unreadable = home("unreadable", Some("ssh-ed25519 AAAA me\n"));
+        std::fs::set_permissions(
+            unreadable.join(".ssh/authorized_keys"),
+            std::fs::Permissions::from_mode(0),
+        )
+        .unwrap();
+        let good = home("good", Some("ecdsa-sha2-nistp256 AAAA me\n"));
+        let relative = "rel";
+        fixture.passwd(&format!(
+            "short:x:1\nnobody:x:abc:1::{0}:/bin/bash\nrel:x:1000:1000::{relative}:/bin/bash\n\
+             u:x:1001:1001::{1}:/bin/bash\nroot:x:0:0::{2}:/bin/bash\n",
+            good.display(),
+            unreadable.display(),
+            good.display()
+        ));
+
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+
+        assert_eq!(response, HelperResponse::Done);
+    }
+
+    #[tokio::test]
+    async fn a_passwd_that_cannot_be_read_stops_the_ssh_step() {
+        let fixture = Fixture::new();
+        let response = fixture.ask(harden_request(HardenStep::Ssh)).await;
+        assert_eq!(response, failed(HelperFailure::Io));
+    }
+
     #[tokio::test]
     async fn openrc_uses_the_paths_of_alpine() {
         let mut fixture = Fixture::new();
