@@ -332,13 +332,20 @@ pub fn allowed() -> Vec<i64> {
     calls
 }
 
+fn compile_error(error: impl std::fmt::Display) -> FilterError {
+    FilterError::Compile(error.to_string())
+}
+
 fn compile(filter: SeccompFilter) -> Result<BpfProgram, FilterError> {
-    BpfProgram::try_from(filter).map_err(|error| FilterError::Compile(error.to_string()))
+    BpfProgram::try_from(filter).map_err(compile_error)
+}
+
+fn arch_error(_: impl std::fmt::Debug) -> FilterError {
+    FilterError::Arch(std::env::consts::ARCH)
 }
 
 fn target() -> Result<TargetArch, FilterError> {
-    TargetArch::try_from(std::env::consts::ARCH)
-        .map_err(|_| FilterError::Arch(std::env::consts::ARCH))
+    TargetArch::try_from(std::env::consts::ARCH).map_err(arch_error)
 }
 
 /// The two filters to install, in order.
@@ -363,7 +370,7 @@ pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
         SeccompAction::Errno(u32::try_from(libc::ENOSYS).unwrap_or(38)),
         arch,
     )
-    .map_err(|error| FilterError::Compile(error.to_string()))?;
+    .map_err(compile_error)?;
 
     let no_namespaces = SeccompRule::new(vec![
         SeccompCondition::new(
@@ -372,9 +379,9 @@ pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
             SeccompCmpOp::MaskedEq(NAMESPACE_FLAGS),
             0,
         )
-        .map_err(|error| FilterError::Compile(error.to_string()))?,
+        .map_err(compile_error)?,
     ])
-    .map_err(|error| FilterError::Compile(error.to_string()))?;
+    .map_err(compile_error)?;
     let clone = libc::SYS_clone;
     let rules: BTreeMap<i64, Vec<SeccompRule>> = allowed()
         .into_iter()
@@ -393,7 +400,7 @@ pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
         SeccompAction::Allow,
         arch,
     )
-    .map_err(|error| FilterError::Compile(error.to_string()))?;
+    .map_err(compile_error)?;
     Ok(vec![compile(enosys)?, compile(allowlist)?])
 }
 
@@ -505,5 +512,19 @@ mod tests {
         assert_eq!(NAMESPACE_FLAGS.count_ones(), 8);
         assert_eq!(NAMESPACE_FLAGS & 0x0000_0100, 0, "CLONE_VM is not one");
         assert_eq!(NAMESPACE_FLAGS & 0x0001_0000, 0, "CLONE_THREAD is not one");
+    }
+
+    #[test]
+    fn a_filter_that_fails_to_build_names_what_went_wrong() {
+        let error = compile_error("bad rule");
+
+        assert_eq!(
+            error.to_string(),
+            FilterError::Compile("bad rule".to_owned()).to_string()
+        );
+        assert!(
+            matches!(arch_error("sparc"), FilterError::Arch(arch) if arch == std::env::consts::ARCH)
+        );
+        assert!(target().is_ok());
     }
 }

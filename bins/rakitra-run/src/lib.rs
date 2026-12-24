@@ -5,7 +5,7 @@
 //! The spec, the plan, `--check`, the cgroup, the identity, the mounts,
 //! Landlock, seccomp, and the exec. A step that fails stops the launch, so
 //! no app ever runs with half a sandbox.
-#![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 pub mod cgroup;
 pub mod confine;
@@ -211,6 +211,7 @@ fn run(options: &Options) -> Result<(), RunError> {
 }
 
 /// Confines the process as `plan` says and becomes the program.
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn launch(
     options: &Options,
     plan: &Plan,

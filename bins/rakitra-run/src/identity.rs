@@ -46,48 +46,58 @@ fn call<T>(
 ///
 /// An [`IdentityError`] for a failed call, or for anything left over.
 pub fn drop_privileges(account: &Account) -> Result<(), IdentityError> {
-    call("setting no_new_privs", thread::set_no_new_privs(true))?;
+    let gid = Gid::from_raw(account.gid);
+    let uid = Uid::from_raw(account.uid);
+    let steps: [(&'static str, &dyn Fn() -> rustix::io::Result<()>); 6] = [
+        ("setting no_new_privs", &|| thread::set_no_new_privs(true)),
+        (
+            "dropping a capability from the bounding set",
+            &drop_bounding,
+        ),
+        ("clearing supplementary groups", &|| {
+            thread::set_thread_groups(&[])
+        }),
+        ("setting the group", &|| {
+            thread::set_thread_res_gid(gid, gid, gid)
+        }),
+        ("setting the user", &|| {
+            thread::set_thread_res_uid(uid, uid, uid)
+        }),
+        ("clearing ambient capabilities", &|| {
+            thread::clear_ambient_capability_set()
+        }),
+    ];
+    for (what, step) in steps {
+        call(what, step())?;
+    }
+    verify(uid)
+}
+
+/// Empties the bounding set.
+fn drop_bounding() -> rustix::io::Result<()> {
     for capability in CapabilitySet::all().iter() {
         // A capability the kernel does not know is an error here: skipped.
         if thread::capability_is_in_bounding_set(capability) == Ok(true) {
-            call(
-                "dropping a capability from the bounding set",
-                thread::remove_capability_from_bounding_set(capability),
-            )?;
+            thread::remove_capability_from_bounding_set(capability)?;
         }
     }
-    let gid = Gid::from_raw(account.gid);
-    let uid = Uid::from_raw(account.uid);
-    call(
-        "clearing supplementary groups",
-        thread::set_thread_groups(&[]),
-    )?;
-    call(
-        "setting the group",
-        thread::set_thread_res_gid(gid, gid, gid),
-    )?;
-    call(
-        "setting the user",
-        thread::set_thread_res_uid(uid, uid, uid),
-    )?;
-    call(
-        "clearing ambient capabilities",
-        thread::clear_ambient_capability_set(),
-    )?;
-    verify(uid)
+    Ok(())
 }
 
 /// Checks the result: the UID is the account's, root cannot be had back,
 /// and no capability remains.
-fn verify(uid: Uid) -> Result<(), IdentityError> {
-    if rustix::process::getuid() != uid || rustix::process::geteuid() != uid {
+pub(crate) fn verify(uid: Uid) -> Result<(), IdentityError> {
+    if (rustix::process::getuid(), rustix::process::geteuid()) != (uid, uid) {
         return Err(IdentityError::StillPrivileged("the UID is not the app's"));
     }
     if thread::set_thread_uid(Uid::ROOT).is_ok() {
         return Err(IdentityError::StillPrivileged("root can be had back"));
     }
     let sets = call("reading capabilities", thread::capabilities(None))?;
-    if !(sets.effective.is_empty() && sets.permitted.is_empty() && sets.inheritable.is_empty()) {
+    if [sets.effective, sets.permitted, sets.inheritable]
+        .iter()
+        .any(|set| !set.is_empty())
+    {
         return Err(IdentityError::StillPrivileged("capabilities remain"));
     }
     Ok(())

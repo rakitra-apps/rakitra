@@ -112,15 +112,19 @@ pub fn apply(root: &Path, plan: &Plan) -> Result<(), CgroupError> {
     delegate(&parent)?;
     let instance = parent.join(plan.cgroup.file_name().unwrap_or_default());
     make_dir(&instance)?;
-    write_control(
-        &instance.join("memory.max"),
-        &plan
-            .memory_max
-            .map_or_else(|| "max".to_owned(), |bytes| bytes.to_string()),
-    )?;
-    write_control(&instance.join("cpu.max"), &plan.cpu_max)?;
-    write_control(&instance.join("pids.max"), &plan.pids_max.to_string())?;
-    write_control(&instance.join("cgroup.procs"), "0")
+    let memory = plan
+        .memory_max
+        .map_or_else(|| "max".to_owned(), |bytes| bytes.to_string());
+    let pids = plan.pids_max.to_string();
+    for (file, text) in [
+        ("memory.max", memory.as_str()),
+        ("cpu.max", plan.cpu_max.as_str()),
+        ("pids.max", pids.as_str()),
+        ("cgroup.procs", "0"),
+    ] {
+        write_control(&instance.join(file), text)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

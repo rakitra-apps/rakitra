@@ -443,3 +443,52 @@ fn a_spec_that_group_or_others_can_write_is_refused_and_one_of_root_is_accepted(
         },
     );
 }
+
+#[test]
+fn the_check_after_dropping_refuses_the_wrong_user_and_a_root_that_can_come_back() {
+    in_namespace(
+        "the_check_after_dropping_refuses_the_wrong_user_and_a_root_that_can_come_back",
+        || {
+            let wrong = crate::identity::verify(rustix::process::Uid::from_raw(5)).unwrap_err();
+            let root = crate::identity::verify(rustix::process::Uid::ROOT).unwrap_err();
+
+            assert!(
+                wrong.to_string().contains("the UID is not the app's"),
+                "{wrong}"
+            );
+            assert!(root.to_string().contains("root can be had back"), "{root}");
+        },
+    );
+}
+
+#[test]
+fn a_tree_the_system_does_not_have_is_not_bound() {
+    in_namespace("a_tree_the_system_does_not_have_is_not_bound", || {
+        crate::mounts::enter_namespace().unwrap();
+
+        assert!(crate::mounts::bind_tree("/nonexistent/tree").is_ok());
+    });
+}
+
+#[test]
+fn a_job_without_an_env_file_launches_without_reading_one() {
+    in_namespace(
+        "a_job_without_an_env_file_launches_without_reading_one",
+        || {
+            passwd_with_the_app();
+            let dir = tempfile::tempdir().unwrap();
+            let job = dir.path().join("build-web.json");
+            write_private(&job, JOB);
+
+            let error = crate::run(&Options {
+                spec: job,
+                allow_degraded: false,
+                check: false,
+                job: true,
+            })
+            .unwrap_err();
+
+            assert!(matches!(error, crate::RunError::Cgroup(_)), "{error}");
+        },
+    );
+}

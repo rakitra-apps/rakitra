@@ -101,8 +101,11 @@ pub fn rules(plan: &Plan) -> Vec<Rule> {
             .iter()
             .map(|(name, _, _)| rule(&format!("/dev/{name}"), Right::ReadWrite, false)),
     );
-    if let Ok(rest) = plan.program.strip_prefix(TOOLCHAINS_DIR)
-        && let Some(toolchain) = rest.components().next()
+    if let Some(toolchain) = plan
+        .program
+        .strip_prefix(TOOLCHAINS_DIR)
+        .ok()
+        .and_then(|rest| rest.components().next())
     {
         rules.push(Rule {
             path: Path::new(TOOLCHAINS_DIR).join(toolchain),
@@ -459,5 +462,19 @@ mod tests {
         assert!(is_directory(Path::new("/")));
         assert!(!is_directory(Path::new("/proc/self/stat")));
         assert!(!is_directory(Path::new("/nonexistent")));
+    }
+
+    #[test]
+    fn an_optional_path_that_cannot_be_opened_for_another_reason_is_still_an_error() {
+        // A file is not a directory: ENOTDIR, not ENOENT.
+        let rules = [Rule {
+            path: PathBuf::from("/proc/self/stat/none"),
+            right: Right::Read,
+            optional: true,
+        }];
+
+        let error = prepare(&rules, 20001).unwrap_err();
+
+        assert!(matches!(error, ConfineError::Path { .. }), "{error}");
     }
 }

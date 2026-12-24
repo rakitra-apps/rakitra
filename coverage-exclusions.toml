@@ -22,3 +22,8 @@ reason = "rustls builders fail only for a provider without the needed protocol v
 file = "crates/rakitra-link/src/message.rs"
 items = ["limits", "encode"]
 reason = "the limits are constants the library accepts, and serde_json cannot fail on these plain message types."
+
+[[exclusion]]
+file = "bins/rakitra-run/src/lib.rs"
+items = ["launch"]
+reason = "the sequence that ends in exec of the app: it needs a real root and a delegated cgroup, which a test cannot have. Each step is tested on its own (in a user namespace where one can run); the whole is covered by the system tests of 8.1d and 8.2."

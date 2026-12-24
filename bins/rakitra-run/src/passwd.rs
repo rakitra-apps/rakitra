@@ -152,4 +152,18 @@ mod tests {
             Err(AccountError::Io(_))
         ));
     }
+
+    #[test]
+    fn a_passwd_path_that_cannot_be_read_is_an_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+
+        assert!(matches!(
+            lookup(dir.path(), "rk-web"),
+            Err(AccountError::Io(_))
+        ));
+        assert!(matches!(
+            lookup(&dir.path().join("none"), "rk-web"),
+            Err(AccountError::Io(_))
+        ));
+    }
 }

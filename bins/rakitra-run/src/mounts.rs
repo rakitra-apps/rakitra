@@ -50,6 +50,16 @@ fn call(what: impl Into<String>) -> impl FnOnce(io::Error) -> MountError {
     move |source| MountError::Call { what, source }
 }
 
+/// Runs `list` in order, stopping at the first call the system refuses.
+fn steps(list: &[(String, &dyn Fn() -> rustix::io::Result<()>)]) -> Result<(), MountError> {
+    for (what, step) in list {
+        step()
+            .map_err(io::Error::from)
+            .map_err(call(what.as_str()))?;
+    }
+    Ok(())
+}
+
 /// Undoes the escapes of `mountinfo` paths: a space, tab, newline, and
 /// backslash are written as `\040`, `\011`, `\012`, and `\134`.
 fn unescape(field: &str) -> Option<String> {
@@ -181,40 +191,45 @@ pub fn apply(plan: &Plan) -> Result<(), MountError> {
 
 /// A private mount namespace of the process's own.
 pub(crate) fn enter_namespace() -> Result<(), MountError> {
-    // Only NEWNS: the one flag `unshare` is safe with, which is why rustix
-    // marks the function deprecated in favour of an unsafe one.
-    #[allow(
-        deprecated,
-        reason = "CLONE_NEWNS only; the unsafe variant adds nothing"
-    )]
-    rustix::thread::unshare(UnshareFlags::NEWNS)
-        .map_err(io::Error::from)
-        .map_err(call("unsharing the mount namespace"))?;
-    mount_change(
-        "/",
-        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-    )
-    .map_err(io::Error::from)
-    .map_err(call("making the mounts private"))
+    steps(&[
+        ("unsharing the mount namespace".to_owned(), &|| {
+            // Only NEWNS: the one flag `unshare` is safe with, which is why
+            // rustix marks the function deprecated in favour of an unsafe
+            // one.
+            #[allow(
+                deprecated,
+                reason = "CLONE_NEWNS only; the unsafe variant adds nothing"
+            )]
+            rustix::thread::unshare(UnshareFlags::NEWNS)
+        }),
+        ("making the mounts private".to_owned(), &|| {
+            mount_change(
+                "/",
+                MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
+            )
+        }),
+    ])
 }
 
 /// The app's data directory as a mount of its own, and a private `/tmp`.
 pub(crate) fn bind_writable(plan: &Plan) -> Result<(), MountError> {
-    mount_bind(&plan.data_dir, &plan.data_dir)
-        .map_err(io::Error::from)
-        .map_err(call(format!("binding {}", plan.data_dir.display())))?;
+    steps(&[(format!("binding {}", plan.data_dir.display()), &|| {
+        mount_bind(&plan.data_dir, &plan.data_dir)
+    })])?;
     tmpfs(Path::new("/tmp"), TMP_SIZE)
 }
 
 /// `/proc/sys` as a mount of its own, so it can be made read-only.
 pub(crate) fn bind_proc_sys() -> Result<(), MountError> {
-    let tree = "/proc/sys";
-    if Path::new(tree).exists() {
-        mount_bind(tree, tree)
-            .map_err(io::Error::from)
-            .map_err(call(format!("binding {tree}")))?;
+    bind_tree("/proc/sys")
+}
+
+/// `tree` as a mount of its own, when the system has it.
+pub(crate) fn bind_tree(tree: &str) -> Result<(), MountError> {
+    if !Path::new(tree).exists() {
+        return Ok(());
     }
-    Ok(())
+    steps(&[(format!("binding {tree}"), &|| mount_bind(tree, tree))])
 }
 
 /// Makes every mount read-only but the data directory and `/tmp`.
@@ -268,6 +283,8 @@ mod tests {
             Some("a\tb\nc\\d")
         );
         assert_eq!(unescape("plain").as_deref(), Some("plain"));
+        // An escape cut inside a multi-byte character is not text.
+        assert_eq!(unescape("\\é€"), None);
     }
 
     #[test]
