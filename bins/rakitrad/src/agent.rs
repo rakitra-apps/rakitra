@@ -1054,6 +1054,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_renewal_cannot_be_asked_of_a_main_that_is_gone() {
+        rakitra_testkit::log::init();
+        let issued_at = crate::now_unix_ms() / 1000;
+        let (dir, _ca, _request) = enrolled(issued_at);
+        let renewing = due(dir.path(), issued_at + rakitra_pki::WORKER_VALIDITY_SECS);
+        let (main, worker) = tokio::io::duplex(16 * 1024);
+        drop(main);
+
+        let ended = answer_renewing(
+            worker,
+            fake(Duration::ZERO, false),
+            nowhere(),
+            None,
+            renewing,
+        )
+        .await;
+
+        assert!(!ended.to_string().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_proxy_that_cannot_be_reached_is_unavailable() {
         rakitra_testkit::log::init();
         let (mut main, worker) = tokio::io::duplex(16 * 1024);

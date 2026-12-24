@@ -1087,6 +1087,35 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[tokio::test]
+    async fn channels_that_ended_are_reaped_and_a_socket_that_is_gone_is_warned_about() {
+        let dir = tempfile::tempdir().unwrap();
+        let endpoint = endpoint_without_ca(dir.path());
+        let bound = bound_in(dir.path());
+        let path = bound.path().to_path_buf();
+        let me = crate::socket::own_uid().unwrap();
+        let (halt, stopped) = watch::channel(false);
+        let log = rakitra_testkit::log::capture();
+        let served = tokio::spawn(serve(endpoint, bound, me, stopped));
+
+        // Each connection ends at once, and the next one finds it finished.
+        for _ in 0..3 {
+            let mut client = UnixStream::connect(&path).await.unwrap();
+            let mut byte = [0_u8; 1];
+            let read = tokio::io::AsyncReadExt::read(&mut client, &mut byte).await;
+            assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        halt.send(true).unwrap();
+        served.await.unwrap();
+
+        assert!(
+            log.text().contains("closing the agent socket failed"),
+            "{}",
+            log.text()
+        );
+    }
+
     fn name_of(text: &str) -> ServerName {
         text.parse().unwrap()
     }
