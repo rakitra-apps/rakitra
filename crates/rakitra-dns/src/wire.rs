@@ -401,7 +401,7 @@ pub(crate) mod build {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use super::build::{header, name, question, record, txt};
+    use super::build::{header, name, question, record, record_at, txt};
     use super::*;
 
     const QR_AA: u16 = 0x8400;
@@ -455,6 +455,59 @@ mod tests {
         assert_eq!(r.answers.len(), 1);
         assert_eq!(r.answers[0].name, "_acme-challenge.example.com");
         assert_eq!(r.answers[0].data, Data::Txt("abcdef".into()));
+    }
+
+    #[test]
+    fn a_pointer_reaches_a_name_past_offset_255() {
+        let mut m = header(7, QR_AA, [1, 3, 0, 0]);
+        question(&mut m, "q.example.com", 16);
+        // A first record with a large rdata moves the next owner past 255.
+        let strings = ["a".repeat(200), "b".repeat(100)];
+        let big = txt(&[strings[0].as_str(), strings[1].as_str()]);
+        record(&mut m, 16, &big);
+        let owner_at = m.len();
+        assert!(owner_at > 300, "{owner_at}");
+        record_at(&mut m, "far.example.org", 16, &txt(&["x"]));
+        let mut pointer = Vec::new();
+        pointer.extend_from_slice(&(0xC000_u16 | u16::try_from(owner_at).unwrap()).to_be_bytes());
+        pointer.extend_from_slice(&16_u16.to_be_bytes());
+        pointer.extend_from_slice(&1_u16.to_be_bytes());
+        pointer.extend_from_slice(&60_u32.to_be_bytes());
+        pointer.extend_from_slice(&1_u16.to_be_bytes());
+        pointer.extend_from_slice(&txt(&[""]));
+        m.extend_from_slice(&pointer);
+
+        let r = decode_response(&m).unwrap();
+
+        assert_eq!(r.answers[2].name, "far.example.org");
+    }
+
+    #[test]
+    fn a_name_of_253_bytes_decodes_and_one_more_does_not() {
+        for (length, ok) in [(253_usize, true), (254, false)] {
+            // Three labels of 63, then the rest.
+            let rest = length - 3 * 63 - 3;
+            let text = format!(
+                "{}.{}.{}.{}",
+                "a".repeat(63),
+                "b".repeat(63),
+                "c".repeat(63),
+                "d".repeat(rest)
+            );
+            assert_eq!(text.len(), length);
+            let mut m = header(7, QR_AA, [1, 0, 0, 0]);
+            question(&mut m, &text, 16);
+            assert_eq!(decode_response(&m).is_ok(), ok, "{length}");
+        }
+    }
+
+    #[test]
+    fn a_message_of_exactly_the_most_bytes_is_decoded_and_one_more_is_too_large() {
+        let mut m = txt_response(&["abc"]);
+        m.resize(MESSAGE_MAX, 0);
+        assert!(decode_response(&m).is_ok());
+        m.push(0);
+        assert_eq!(decode_response(&m), Err(WireError::TooLarge));
     }
 
     #[test]
