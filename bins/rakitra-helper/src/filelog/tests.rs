@@ -468,3 +468,30 @@ fn a_tail_that_starts_inside_a_line_without_any_newline_gives_nothing() {
     let (lines, _) = get(&dirs, None, 10);
     assert!(lines.is_empty(), "{lines:?}");
 }
+
+#[test]
+fn the_tail_window_is_twice_the_most_a_reply_carries() {
+    assert_eq!(tail_window(), wide(MAX_LOG_ENTRIES_LEN) * 2);
+}
+
+#[test]
+fn a_taken_set_holds_exactly_its_max() {
+    let mut taken = Taken::new(2);
+    assert!(taken.push("a".to_owned()));
+    assert!(taken.push("b".to_owned()));
+    assert!(!taken.push("c".to_owned()));
+    assert_eq!(taken.lines, ["a", "b"]);
+    assert!(!Taken::new(0).push("a".to_owned()));
+}
+
+#[test]
+fn a_tail_that_the_log_fills_does_not_look_at_the_old_file() {
+    let dirs = dirs();
+    append(&dirs, "a\nb\n");
+    // A directory in place of the old file cannot be read.
+    std::fs::create_dir(dirs.log.join("web.log.1")).unwrap();
+
+    let (lines, _) = get(&dirs, None, 2);
+
+    assert_eq!(lines, ["a", "b"]);
+}

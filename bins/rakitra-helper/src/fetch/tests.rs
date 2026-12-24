@@ -1020,3 +1020,13 @@ async fn on_openrc_a_clone_that_runs_out_of_time_is_a_fetch_failure() {
         }
     );
 }
+
+#[test]
+fn a_clone_that_timed_out_blames_the_fetch_only_without_systemd() {
+    let own = clone_failed(&spec(), &RunError::TimedOut, true);
+    assert_eq!(own.reason, HelperFailure::FetchFailed);
+    assert_eq!(own.detail, "the fetch ran out of time");
+    // With systemd a clone that outlived the limit is the host's problem.
+    let host = clone_failed(&spec(), &RunError::TimedOut, false);
+    assert_ne!(host.detail, "the fetch ran out of time");
+}

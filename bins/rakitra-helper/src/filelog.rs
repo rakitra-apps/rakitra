@@ -250,17 +250,18 @@ fn forward(
 ) -> Result<Option<Position>, Failure> {
     let mut cursor = Some(from);
     let mut segments: Vec<(&Path, u64, u64)> = Vec::new();
-    if from.generation == generation {
-        segments.push((&files.log, generation, from.offset));
-    } else if from.generation.saturating_add(1) == generation {
-        segments.push((&files.old, from.generation, from.offset));
-        segments.push((&files.log, generation, 0));
-    } else if from.generation < generation {
-        segments.push((&files.old, generation.saturating_sub(1), 0));
-        segments.push((&files.log, generation, 0));
-    } else {
+    match from.generation.cmp(&generation) {
+        std::cmp::Ordering::Equal => segments.push((&files.log, generation, from.offset)),
+        std::cmp::Ordering::Less if from.generation.saturating_add(1) == generation => {
+            segments.push((&files.old, from.generation, from.offset));
+            segments.push((&files.log, generation, 0));
+        }
+        std::cmp::Ordering::Less => {
+            segments.push((&files.old, generation.saturating_sub(1), 0));
+            segments.push((&files.log, generation, 0));
+        }
         // From the future: the counter was lost. Start over.
-        segments.push((&files.log, generation, 0));
+        std::cmp::Ordering::Greater => segments.push((&files.log, generation, 0)),
     }
     for (path, segment_generation, offset) in segments {
         let Some(mut file) = open(path)? else {
