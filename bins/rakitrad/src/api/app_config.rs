@@ -1042,6 +1042,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_database_that_fails_at_any_step_does_not_accept_the_renewal() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..40 {
+            let (f, web, auth) = ordering_fixture().await;
+            let id = add_host(&f, &web, &auth, "shop.example.com").await;
+            f.app.database.fail_call(n);
+
+            let answer = f
+                .send("POST", &at(DOMAIN_RENEW_PATH, &id), &auth, None)
+                .await;
+
+            if f.app.database.calls_made() <= n {
+                assert_eq!(answer.status, 202, "{n}: {answer:?}");
+                walked = true;
+                break;
+            }
+            assert_ne!(
+                answer.status, 202,
+                "call {n} failed and the renewal did not"
+            );
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
     async fn a_server_that_does_not_order_refuses_a_renewal() {
         rakitra_testkit::log::init();
         let f = fixture().await;

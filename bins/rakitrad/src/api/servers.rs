@@ -257,6 +257,70 @@ mod tests {
         assert_eq!(good.status, 200, "{good:?}");
     }
 
+    /// A join as `proxy` would pass it on from the network.
+    fn panel_join(body: &Value) -> axum::extract::Request {
+        axum::http::Request::builder()
+            .method("POST")
+            .uri(AGENT_JOIN_PATH)
+            .header("Content-Type", "application/json")
+            .extension(crate::access::Peer::new(1000).on_panel("203.0.113.7".parse().unwrap()))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn through_panel(f: &Fixture, body: &Value) -> u16 {
+        super::join(axum::extract::State(f.app.clone()), panel_join(body))
+            .await
+            .status()
+            .as_u16()
+    }
+
+    #[tokio::test]
+    async fn a_join_from_the_network_that_fails_is_counted_against_its_client() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let token = token_of(&add(&f, &auth, "edge-1").await);
+        let unknown = format!("rjt1_{}", "0".repeat(64));
+        let bad_body = json!({"token": "t", "csr_pem": "c", "box_public_key": 7});
+        let unknown_token =
+            json!({"token": unknown, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+        let bad_csr =
+            json!({"token": token, "csr_pem": "not a request", "box_public_key": BOX_KEY});
+        let good = json!({"token": token, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+
+        let statuses = [
+            through_panel(&f, &bad_body).await,
+            through_panel(&f, &unknown_token).await,
+            through_panel(&f, &bad_csr).await,
+            through_panel(&f, &good).await,
+        ];
+
+        assert_eq!(statuses[..3], [400, 401, 400]);
+        // Failures so far make this client wait, even with the right token.
+        assert!(matches!(statuses[3], 200 | 429), "{statuses:?}");
+    }
+
+    #[tokio::test]
+    async fn a_join_is_turned_away_while_all_places_are_taken() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let held = f
+            .app
+            .receivers
+            .joins
+            .try_acquire_many(u32::try_from(super::MAX_JOIN_READS).unwrap())
+            .unwrap();
+
+        let answer = f
+            .send("POST", AGENT_JOIN_PATH, &[], Some(&json!({"token": "t"})))
+            .await;
+        drop(held);
+
+        assert_eq!(answer.status, 503, "{answer:?}");
+    }
+
     #[tokio::test]
     async fn a_join_without_a_box_key_is_refused() {
         rakitra_testkit::log::init();
