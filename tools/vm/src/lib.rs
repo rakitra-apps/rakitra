@@ -1393,12 +1393,12 @@ mod tests {
         }
     }
 
-    fn openrc_answer(line: &str, _: usize) -> Result<Output, ExecError> {
-        Ok(if line.contains("'--job'") {
+    fn openrc_answer(line: &str) -> Output {
+        if line.contains("'--job'") {
             isolation::tests::healthy(line)
         } else {
             alpine::tests::healthy(line)
-        })
+        }
     }
 
     #[test]
@@ -1406,8 +1406,10 @@ mod tests {
         let dir = rakitra_testkit::private_dir().unwrap();
         let request = openrc_request(dir.path());
         let mut out = Vec::new();
-        let (result, _) =
-            crate::fake::with_vm(openrc_answer, |vm| scenarios(vm, &request, None, &mut out));
+        let (result, _) = crate::fake::with_vm(
+            |line, _| Ok(openrc_answer(line)),
+            |vm| scenarios(vm, &request, None, &mut out),
+        );
         result.unwrap();
         let out = String::from_utf8(out).unwrap();
         let alpine = out.find("alpine-3.25: alpine passed").unwrap();
@@ -1429,7 +1431,7 @@ mod tests {
                 if line.contains("install-files.sh") && line.contains("'sh'") {
                     return Ok(failed(1, "no"));
                 }
-                openrc_answer(line, 0)
+                Ok(openrc_answer(line))
             },
             |vm| scenarios(vm, &request, None, &mut Vec::new()),
         );
@@ -1442,7 +1444,7 @@ mod tests {
                 if line.contains("'--job'") {
                     return Ok(failed(1, "no"));
                 }
-                openrc_answer(line, 0)
+                Ok(openrc_answer(line))
             },
             |vm| scenarios(vm, &request, None, &mut Vec::new()),
         );

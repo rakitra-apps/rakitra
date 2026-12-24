@@ -228,7 +228,10 @@ mod tests {
 
         once(&f.database).await;
 
-        assert!(f.database.audit_events(0, 10).await.unwrap().is_empty());
+        assert_eq!(
+            f.database.audit_events(0, 10).await.unwrap(),
+            Vec::<rakitra_db::AuditEvent>::new()
+        );
         assert_eq!(log.text(), "");
     }
 

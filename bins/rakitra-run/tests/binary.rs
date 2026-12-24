@@ -2,6 +2,7 @@
 
 use std::process::Command;
 
+#[cfg(test)]
 fn run(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_rakitra-run"))
         .args(args)

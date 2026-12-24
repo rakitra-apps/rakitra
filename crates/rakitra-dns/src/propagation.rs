@@ -890,14 +890,14 @@ mod tests {
         let txt = ask(&dns, NS1, "_acme-challenge.example.com", Kind::Txt).await;
         assert_eq!(txt.answers.len(), 1);
         let none = ask(&dns, NS1, "_acme-challenge.www.example.com", Kind::Txt).await;
-        assert!(none.answers.is_empty());
+        assert_eq!(none.answers, []);
         let a = ask(&dns, NS1, "_acme-challenge.example.com", Kind::A).await;
-        assert!(a.answers.is_empty());
+        assert_eq!(a.answers, []);
         let below = ask(&dns, NS1, "www.example.com", Kind::Ns).await;
-        assert!(below.answers.is_empty());
+        assert_eq!(below.answers, []);
         dns.unpublish(&challenge, &value("one"));
         let gone = ask(&dns, NS1, "_acme-challenge.example.com", Kind::Txt).await;
-        assert!(gone.answers.is_empty());
+        assert_eq!(gone.answers, []);
     }
 
     #[tokio::test(start_paused = true)]

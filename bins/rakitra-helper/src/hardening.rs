@@ -1494,7 +1494,7 @@ mod tests {
         let unreadable = home("unreadable", Some("ssh-ed25519 AAAA me\n"));
         std::fs::set_permissions(
             unreadable.join(".ssh/authorized_keys"),
-            std::fs::Permissions::from_mode(0),
+            std::fs::Permissions::from_mode(0o0),
         )
         .unwrap();
         let good = home("good", Some("ecdsa-sha2-nistp256 AAAA me\n"));

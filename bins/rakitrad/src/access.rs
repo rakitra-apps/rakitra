@@ -418,9 +418,9 @@ mod tests {
 
     /// `ops` signed in at `NOW`, in sudo mode until `NOW + SUDO_WINDOW_MS`.
     async fn fixture() -> Fixture {
-        rakitra_testkit::log::init();
         // Hashed once: tests at once would otherwise fill Argon2id's queue.
         static HASH: std::sync::OnceLock<PasswordHash> = std::sync::OnceLock::new();
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let db = Database::open(&dir.path().join("data")).unwrap();
         let actor = Actor::new("owner", "socket").unwrap();

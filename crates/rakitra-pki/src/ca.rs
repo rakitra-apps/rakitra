@@ -244,7 +244,7 @@ fn stamp_and_sign(
     params.not_before = at!(now);
     params.not_after = at!(not_after);
     params.serial_number = Some(SerialNumber::from_slice(&serial));
-    let certificate = sign_request(&request, &issuer)?;
+    let certificate = sign_request(&request, issuer)?;
     Ok(Issued {
         certificate_pem: certificate.pem(),
         serial: hex(&serial),

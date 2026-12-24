@@ -509,7 +509,10 @@ mod tests {
         };
         assert!(reason.starts_with(ARCHIVE_PREFIX), "{reason}");
         assert!(uploads.open.lock().unwrap().is_empty());
-        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+        assert_eq!(
+            layout.partial_sources(&web()).unwrap(),
+            Vec::<rakitra_core::DeploymentId>::new()
+        );
     }
 
     #[tokio::test]
@@ -539,7 +542,10 @@ mod tests {
         };
         assert!(reason.starts_with(ARCHIVE_PREFIX), "{reason}");
         assert!(uploads.open.lock().unwrap().is_empty());
-        assert!(layout.partial_sources(&web()).unwrap().is_empty());
+        assert_eq!(
+            layout.partial_sources(&web()).unwrap(),
+            Vec::<rakitra_core::DeploymentId>::new()
+        );
     }
 
     #[tokio::test]

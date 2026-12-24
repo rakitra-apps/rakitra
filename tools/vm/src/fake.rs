@@ -202,10 +202,10 @@ pub(crate) fn with_vm<R>(
         if !live_in.get() || program != "ssh" {
             return Ok(ok(""));
         }
-        let line = cmd.argv().last().unwrap().to_string_lossy().into_owned();
+        let typed = cmd.argv().last().unwrap().to_string_lossy().into_owned();
         let index = seen_in.borrow().len();
-        seen_in.borrow_mut().push(line.clone());
-        answer(&line, index)
+        seen_in.borrow_mut().push(typed.clone());
+        answer(&typed, index)
     });
     let boot = Boot {
         image: Path::new("/images/base.qcow2"),

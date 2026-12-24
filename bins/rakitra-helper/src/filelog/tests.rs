@@ -6,7 +6,7 @@ use crate::system::tests::{Fixture, app};
 use rakitra_ipc::helper::HelperRequest;
 
 struct Dirs {
-    _tmp: tempfile::TempDir,
+    tmp: tempfile::TempDir,
     log: PathBuf,
     init_d: PathBuf,
 }
@@ -18,11 +18,7 @@ fn dirs() -> Dirs {
     std::fs::create_dir_all(&log).unwrap();
     std::fs::create_dir_all(&init_d).unwrap();
     std::fs::write(init_d.join("rakitra-web--20001"), "").unwrap();
-    Dirs {
-        _tmp: tmp,
-        log,
-        init_d,
-    }
+    Dirs { tmp, log, init_d }
 }
 
 fn append(dirs: &Dirs, text: &str) {
@@ -423,7 +419,7 @@ fn an_old_log_that_cannot_be_read_fails_a_tail_that_needs_it() {
 #[test]
 fn the_instance_scripts_must_be_listable() {
     let dirs = dirs();
-    let file = dirs._tmp.path().join("a-file");
+    let file = dirs.tmp.path().join("a-file");
     std::fs::write(&file, "").unwrap();
     let error = read(&dirs.log, &file, &app(), None, max(10)).unwrap_err();
     assert!(error.detail.contains("listing"), "{error:?}");
@@ -455,7 +451,7 @@ fn cursors_from_other_generations_and_missing_files_read_what_there_is() {
     let dirs = dirs();
     // No file at all behind a cursor of the file now.
     let (lines, next) = get(&dirs, Some(&cursor("g=0;o=0")), 10);
-    assert!(lines.is_empty());
+    assert_eq!(lines, Vec::<std::string::String>::new());
     assert_eq!(next, Some(cursor("g=0;o=0")));
 
     // A counter that was lost: the cursor is from the future.

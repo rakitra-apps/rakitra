@@ -406,7 +406,7 @@ pub(crate) mod tests {
     #[test]
     fn a_command_that_fails_stops_the_scenario_unless_the_scenario_expects_it() {
         let (_, lines) = scenario(|line, _| Ok(healthy(line)));
-        for at in 0..lines.len() {
+        for (at, sent) in lines.iter().enumerate() {
             let (result, _) = scenario(move |line, index| {
                 if index == at {
                     Ok(failed(2, "boom"))
@@ -416,8 +416,8 @@ pub(crate) mod tests {
             });
             // `rc-service ... status` is looked at again, and the agent's
             // refusal is what the worker role wants.
-            let tolerated = lines[at].contains("'status'") || lines[at].contains("'start'");
-            assert_eq!(result.is_ok(), tolerated, "command {at}: {}", lines[at]);
+            let tolerated = sent.contains("'status'") || sent.contains("'start'");
+            assert_eq!(result.is_ok(), tolerated, "command {at}: {sent}");
         }
     }
 
@@ -436,7 +436,7 @@ pub(crate) mod tests {
             },
         );
         assert!(matches!(result, Err(AlpineError::Packaging { .. })));
-        assert!(lines.is_empty());
+        assert_eq!(lines, Vec::<String>::new());
     }
 
     #[test]

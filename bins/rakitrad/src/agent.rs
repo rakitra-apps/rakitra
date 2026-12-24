@@ -1079,7 +1079,7 @@ mod tests {
         )
         .await;
 
-        assert!(!ended.to_string().is_empty());
+        assert_ne!(ended.to_string(), "");
     }
 
     #[tokio::test]
@@ -1466,7 +1466,7 @@ mod tests {
         fs::create_dir_all(dir.path().join("worker.pem/inner")).unwrap();
         let error = install_certificate(&renewing, &renewed.certificate_pem).unwrap_err();
         assert!(format!("{error:#}").contains("replacing"), "{error:#}");
-        assert!(!before.is_empty());
+        assert_ne!(before, "");
 
         // A directory that is no longer there: the file cannot be made.
         let gone = Renewing {

@@ -159,7 +159,7 @@ impl FakeCa {
     fn answer(&self, method: &str, path: &str) -> Result<Reply, Error> {
         let mut state = self.state();
         state.log.push(format!("{method} {path}"));
-        let served = state.log.len() - 1;
+        let served = state.log.len().saturating_sub(1);
         if matches!(state.mode.fault, Some(Fault::DownAfter(n)) if served >= n)
             || state.mode.fault == Some(Fault::Down)
         {

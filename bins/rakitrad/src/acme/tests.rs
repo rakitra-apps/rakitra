@@ -1032,7 +1032,7 @@ fn a_moment_beyond_the_calendar_has_no_milliseconds() {
     assert_eq!(super::millis(late), None);
     assert_eq!(
         super::millis(UnixTime::since_unix_epoch(Duration::from_secs(
-            i64::MAX as u64
+            u64::try_from(i64::MAX).unwrap()
         ))),
         None,
         "the milliseconds would overflow"

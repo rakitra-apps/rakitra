@@ -248,7 +248,10 @@ fn landlock_with_no_degradation_allowed_is_enforced_on_this_kernel() {
             let prepared =
                 crate::confine::prepare(&crate::confine::rules(&plan), plan.port).unwrap();
 
-            assert!(prepared.enforce(false).unwrap().is_empty());
+            assert_eq!(
+                prepared.enforce(false).unwrap(),
+                Vec::<std::string::String>::new()
+            );
         },
     );
 }

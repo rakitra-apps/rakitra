@@ -315,13 +315,12 @@ mod tests {
         assert!(down.contains("no socket"), "{down}");
     }
 
+    /// What each worker was asked, in order.
+    type Asked = Arc<std::sync::Mutex<Vec<(String, crate::fleet::Task)>>>;
+
     /// A fleet of two workers: `edge-1` takes lists, `edge-2` cannot be
     /// reached by its proxy. What each was asked is kept.
-    fn workers() -> (
-        Arc<Fleet>,
-        Vec<crate::fleet::Registration>,
-        Arc<std::sync::Mutex<Vec<(String, crate::fleet::Task)>>>,
-    ) {
+    fn workers() -> (Arc<Fleet>, Vec<crate::fleet::Registration>, Asked) {
         use rakitra_link::ProxyOutcome;
         let fleet = Fleet::new();
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));

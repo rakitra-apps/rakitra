@@ -391,7 +391,7 @@ mod tests {
         address
     }
 
-    async fn worker_config(pki: &Pki) -> Arc<ClientConfig> {
+    fn worker_config(pki: &Pki) -> Arc<ClientConfig> {
         let (cert, key) = worker(&pki.ca, "edge-1");
         client_config(pki.ca.certificate_pem(), &cert, &key).unwrap()
     }
@@ -400,7 +400,7 @@ mod tests {
     async fn a_main_that_does_not_choose_the_alpn_protocol_is_not_main() {
         let pki = pki();
         let address = scripted_main(&pki, Vec::new(), |_| async {}).await;
-        let config = worker_config(&pki).await;
+        let config = worker_config(&pki);
 
         let outcome = connect(&address, config, "0.1.0", Duration::from_secs(5)).await;
 
@@ -424,7 +424,7 @@ mod tests {
             .await;
         })
         .await;
-        let config = worker_config(&pki).await;
+        let config = worker_config(&pki);
 
         let outcome = connect(&address, config, "0.1.0", Duration::from_secs(5)).await;
 
@@ -442,7 +442,7 @@ mod tests {
             let _ = send(&mut stream, &Message::Ping { seq: 1 }).await;
         })
         .await;
-        let config = worker_config(&pki).await;
+        let config = worker_config(&pki);
 
         let outcome = connect(&address, config, "0.1.0", Duration::from_secs(5)).await;
 
@@ -456,7 +456,7 @@ mod tests {
             drop(stream);
         })
         .await;
-        let config = worker_config(&pki).await;
+        let config = worker_config(&pki);
 
         let outcome = connect(&address, config, "0.1.0", Duration::from_secs(5)).await;
 
@@ -472,7 +472,7 @@ mod tests {
             std::future::pending::<()>().await;
         })
         .await;
-        let config = worker_config(&pki).await;
+        let config = worker_config(&pki);
 
         let outcome = connect(&address, config, "0.1.0", Duration::from_millis(200)).await;
 

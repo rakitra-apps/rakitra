@@ -403,7 +403,7 @@ mod tests {
     fn a_fully_enforced_ruleset_lacks_nothing() {
         let missing = assess(true, available(), true, false).unwrap();
 
-        assert!(missing.is_empty());
+        assert_eq!(missing, Vec::<std::string::String>::new());
     }
 
     #[test]

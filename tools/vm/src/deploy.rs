@@ -788,7 +788,7 @@ mod tests {
                     if host.unrunnable_at == Some(sent) {
                         return Err(crate::fake::unrunnable());
                     }
-                    sent += 1;
+                    sent = sent.saturating_add(1);
                 }
                 if let Some(path) = cmd.stdin_file() {
                     stdins

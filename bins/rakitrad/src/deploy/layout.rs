@@ -854,8 +854,8 @@ mod tests {
 
     #[test]
     fn names_that_are_not_text_are_skipped() {
-        rakitra_testkit::log::init();
         use std::os::unix::ffi::OsStrExt as _;
+        rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
         let odd = std::ffi::OsStr::from_bytes(b"web\xff");
         fs::write(dir.path().join(odd), "").unwrap();

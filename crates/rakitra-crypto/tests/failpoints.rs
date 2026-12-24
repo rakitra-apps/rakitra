@@ -100,6 +100,7 @@ fn text() -> Zeroizing<String> {
     Zeroizing::new("{}".to_owned())
 }
 
+#[cfg(test)]
 fn provider() -> rakitra_core::DnsProviderId {
     "0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e09".parse().unwrap()
 }
