@@ -125,10 +125,12 @@ impl Store {
             .custom_flags(crate::keys::OPEN_FLAGS)
             .open(&path)
             .context("opening")?;
-        file.metadata()
-            .ok()
-            .filter(std::fs::Metadata::is_file)
-            .context("not a regular file")?;
+        let meta = file.metadata().context("reading the size")?;
+        ensure!(meta.is_file(), "not a regular file");
+        ensure!(
+            usize::try_from(meta.len()).is_ok_and(|len| len <= SPEC_LIMIT),
+            "too large"
+        );
         let mut spec = Vec::new();
         std::io::Read::read_to_end(
             &mut std::io::Read::take(
