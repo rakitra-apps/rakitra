@@ -85,13 +85,16 @@ fn unescape(field: &str) -> Option<String> {
 ///
 /// # Errors
 ///
-/// [`MountError::MountInfo`] for a line with fewer than five fields or a bad
-/// escape.
+/// [`MountError::MountInfo`] for a line with fewer than five fields, a bad
+/// escape, or a mount point that is not an absolute path.
 pub fn mount_points(text: &str) -> Result<Vec<PathBuf>, MountError> {
     let mut points: Vec<PathBuf> = Vec::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let field = line.split(' ').nth(4).ok_or(MountError::MountInfo)?;
-        let point = PathBuf::from(unescape(field).ok_or(MountError::MountInfo)?);
+        let point = unescape(field)
+            .map(PathBuf::from)
+            .filter(|point| point.is_absolute())
+            .ok_or(MountError::MountInfo)?;
         if !points.contains(&point) {
             points.push(point);
         }
@@ -288,12 +291,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_escape_or_a_short_line_is_refused() {
+    fn a_bad_escape_a_short_line_or_a_relative_mount_point_is_refused() {
         for text in [
             "1 2 3 4\n",
             "1 2 3 4 /a\\04\n",
             "1 2 3 4 /a\\9zz\n",
             "1 2 3 4 /a\\\n",
+            "1 2 3 4 relative\n",
+            "1 2 3 4 ./a\n",
         ] {
             assert!(
                 matches!(mount_points(text), Err(MountError::MountInfo)),
