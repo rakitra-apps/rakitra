@@ -749,6 +749,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_socket_name_too_long_for_the_kernel_is_an_error_naming_the_path() {
+        let (_parent, dir) = fixture();
+        prepare_dir(&dir, own(), || Ok(None)).unwrap();
+        let name = "s".repeat(120);
+
+        let text = match bind_as(&dir, &name) {
+            Ok(_) => panic!("a 120-byte socket name cannot be bound"),
+            Err(error) => format!("{error:#}"),
+        };
+
+        assert!(text.contains("binding"), "{text}");
+    }
+
+    #[tokio::test]
     async fn a_second_rakitrad_cannot_take_over_a_live_socket() {
         let (_parent, dir) = fixture();
         prepare_dir(&dir, own(), || Ok(None)).unwrap();

@@ -522,6 +522,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_database_that_fails_at_any_step_fails_the_join_and_spends_nothing() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..20 {
+            let w = world();
+            let (server, token) = invited(&w, "edge-1").await;
+            let request = WorkerRequest::generate(&server.name).unwrap();
+            w.database.fail_call(n);
+
+            let result = join(
+                &w.database,
+                &w.keyring,
+                token.expose(),
+                &request.csr_pem,
+                &box_key(),
+                NOW,
+            )
+            .await;
+
+            if w.database.calls_made() <= n {
+                assert!(result.is_ok(), "no call failed: {result:?}");
+                walked = true;
+                break;
+            }
+            assert!(result.is_err(), "call {n} failed and the join did not");
+            assert!(
+                w.database
+                    .worker_box_key(server.id)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "a failed join stores no key"
+            );
+        }
+        assert!(walked, "the walk reached the end of the join");
+    }
+
+    #[tokio::test]
+    async fn a_database_that_fails_at_any_step_declines_the_renewal() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..20 {
+            let w = world();
+            let (name, serial, key) = joined(&w, "edge-1", 10 * DAY_MS).await;
+            let csr = WorkerRequest::renewal(&key).unwrap();
+            w.database.fail_call(n);
+
+            let renewed = renew(&w.database, &w.keyring, &name, &serial, &csr, NOW).await;
+
+            if w.database.calls_made() <= n {
+                assert!(renewed.is_some(), "no call failed");
+                walked = true;
+                break;
+            }
+            assert!(renewed.is_none(), "call {n} failed and the renewal did not");
+        }
+        assert!(walked, "the walk reached the end of the renewal");
+    }
+
+    #[tokio::test]
     async fn a_certificate_far_from_its_end_is_not_renewed() {
         rakitra_testkit::log::init();
         let w = world();

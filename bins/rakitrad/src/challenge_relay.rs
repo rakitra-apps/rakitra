@@ -315,6 +315,72 @@ mod tests {
         assert!(down.contains("no socket"), "{down}");
     }
 
+    /// A fleet of two workers: `edge-1` takes lists, `edge-2` cannot be
+    /// reached by its proxy. What each was asked is kept.
+    fn workers() -> (
+        Arc<Fleet>,
+        Vec<crate::fleet::Registration>,
+        Arc<std::sync::Mutex<Vec<(String, crate::fleet::Task)>>>,
+    ) {
+        use rakitra_link::ProxyOutcome;
+        let fleet = Fleet::new();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut registrations = Vec::new();
+        for (name, takes) in [("edge-1", true), ("edge-2", false)] {
+            let (registration, mut incoming) = fleet.register(&name.parse().unwrap());
+            registrations.push(registration);
+            let record = Arc::clone(&seen);
+            tokio::spawn(async move {
+                while let Some(call) = incoming.recv().await {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push((name.to_owned(), call.task.clone()));
+                    call.finish_proxy(if takes {
+                        ProxyOutcome::Answered {
+                            response: ProxyResponse::Stored,
+                        }
+                    } else {
+                        ProxyOutcome::Unavailable
+                    });
+                }
+            });
+        }
+        (fleet, registrations, seen)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_connected_worker_is_told_and_one_that_cannot_take_it_does_not_stop_the_order() {
+        rakitra_testkit::log::init();
+        let mut proxy = FakeProxy::start(ProxyResponse::Stored);
+        let (fleet, _registrations, seen) = workers();
+        let (relay, keeper) = ChallengeRelay::with_fleet(proxy.link(), Some(fleet));
+        let keeper = tokio::spawn(keeper);
+
+        relay.put(one()).await.unwrap();
+        proxy.arrival().await;
+        relay.clear();
+        proxy.arrival().await;
+
+        let seen = seen.lock().unwrap();
+        for name in ["edge-1", "edge-2"] {
+            let asked: Vec<_> = seen
+                .iter()
+                .filter(|(who, _)| who == name)
+                .map(|(_, task)| task.clone())
+                .collect();
+            assert_eq!(
+                asked,
+                vec![
+                    crate::fleet::Task::Proxy(sent(one())),
+                    crate::fleet::Task::Proxy(sent(ChallengeList::default())),
+                ],
+                "{name}: the list, then its removal by the keeper"
+            );
+        }
+        keeper.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_keeper_sends_an_empty_list_after_clear() {
         rakitra_testkit::log::init();
