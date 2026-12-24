@@ -674,6 +674,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_host_name_longer_than_a_name_can_be_is_refused() {
+        rakitra_testkit::log::init();
+        let longest = "a".repeat(253);
+        assert!(address(&format!("{longest}:443")).is_ok());
+        assert!(address(&format!("{longest}a:443")).is_err());
+    }
+
     /// A state directory for a worker `edge-1` of `ca`, and main's server
     /// configuration, listening on a local port.
     fn world() -> (
