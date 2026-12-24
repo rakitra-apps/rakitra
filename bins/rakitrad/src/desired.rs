@@ -209,6 +209,11 @@ mod tests {
     }
 
     #[test]
+    fn the_size_limit_is_one_mebibyte() {
+        assert_eq!(SPEC_LIMIT, 1_048_576);
+    }
+
+    #[test]
     fn an_empty_store_has_nothing() {
         rakitra_testkit::log::init();
         let (_parent, store) = store();
