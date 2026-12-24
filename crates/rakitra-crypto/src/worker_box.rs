@@ -120,7 +120,7 @@ fn decode_hex(text: &str) -> Result<[u8; BOX_KEY_LEN], CryptoError> {
     };
     let mut bytes = [0_u8; BOX_KEY_LEN];
     for (byte, [high, low]) in bytes.iter_mut().zip(text.as_bytes().as_chunks::<2>().0) {
-        *byte = (value(*high) << 4) | value(*low);
+        *byte = value(*high).wrapping_mul(16).wrapping_add(value(*low));
     }
     Ok(bytes)
 }
@@ -385,6 +385,18 @@ mod tests {
             public.seal(&secret("v"), b"c").unwrap(),
             public.seal(&secret("v"), b"c").unwrap()
         );
+    }
+
+    #[test]
+    fn a_sealed_value_is_exactly_as_long_as_the_format_says() {
+        let public = WorkerSecretKey::generate().unwrap().public().unwrap();
+        // Version, ephemeral key, nonce, the value, tag.
+        let fixed = 1 + 32 + 24 + 16;
+
+        assert_eq!(MIN_SEALED_BOX_LEN, fixed + 1);
+        assert_eq!(MAX_SEALED_BOX_LEN, fixed + MAX_ENV_VALUE_LEN);
+        assert_eq!(public.seal(&secret("v"), b"c").unwrap().len(), 74);
+        assert_eq!(public.seal(&secret("vv"), b"c").unwrap().len(), 75);
     }
 
     #[test]

@@ -132,6 +132,23 @@ mod tests {
     }
 
     #[test]
+    fn a_sealed_ca_key_is_exactly_as_long_as_the_format_says() {
+        let keyring = keyring_of_one();
+        // Header, nonce and tag around the key.
+        let fixed = 5 + 24 + 16;
+
+        assert_eq!(MAX_CA_KEY_LEN, 16_384);
+        assert_eq!(MIN_SEALED_CA_KEY_LEN, fixed + 1);
+        assert_eq!(MAX_SEALED_CA_KEY_LEN, fixed + 16_384);
+        let one = Zeroizing::new("a".to_owned());
+        assert_eq!(keyring.seal_ca_key("rakitra", &one).unwrap().len(), 46);
+        let biggest = Zeroizing::new("a".repeat(MAX_CA_KEY_LEN));
+        let sealed = keyring.seal_ca_key("rakitra", &biggest).unwrap();
+        assert_eq!(sealed.len(), 16_384 + 45);
+        assert_eq!(*keyring.open_ca_key("rakitra", &sealed).unwrap(), *biggest);
+    }
+
+    #[test]
     fn a_ca_key_of_no_bytes_or_too_many_is_refused() {
         let keyring = keyring_of_one();
 
