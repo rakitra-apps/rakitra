@@ -104,6 +104,7 @@ mod tests {
     async fn the_deepest_zone_wins_inside_one_provider() {
         let mut registry = Registry::new();
         registry.add(provider(&["example.com", "sub.example.com"]));
+        assert!(!registry.is_empty());
         let (_, zone) = registry
             .choose(&name("_acme-challenge.x.sub.example.com"))
             .await

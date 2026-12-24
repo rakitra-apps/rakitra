@@ -176,7 +176,8 @@ impl<'a> Cursor<'a> {
         let mut resume = None;
         // A pointer loop ends here.
         for _ in 0..128 {
-            let len = usize::from(*self.msg.get(at)?);
+            let first = *self.msg.get(at)?;
+            let len = usize::from(first);
             at = at.saturating_add(1);
             match len & 0xC0 {
                 0 => {
@@ -193,11 +194,11 @@ impl<'a> Cursor<'a> {
                     out.push_str(std::str::from_utf8(label).ok()?);
                 }
                 0xC0 => {
-                    let low = usize::from(*self.msg.get(at)?);
+                    let low = *self.msg.get(at)?;
                     if resume.is_none() {
                         resume = Some(at.saturating_add(1));
                     }
-                    at = ((len & 0x3F) << 8) | low;
+                    at = usize::from(u16::from_be_bytes([first & 0x3F, low]));
                 }
                 _ => return None,
             }
@@ -250,10 +251,9 @@ pub(crate) fn split(message: &[u8]) -> Option<Signed<'_>> {
     record.take(4)?;
     record.u16()?;
     let algorithm = record.name()?.to_ascii_lowercase();
-    let time = record
-        .take(6)?
-        .iter()
-        .fold(0_u64, |time, &byte| (time << 8) | u64::from(byte));
+    let mut time_bytes = [0_u8; 8];
+    time_bytes.get_mut(2..)?.copy_from_slice(record.take(6)?);
+    let time = u64::from_be_bytes(time_bytes);
     let fudge = record.u16()?;
     let size = usize::from(record.u16()?);
     let mac = record.take(size)?;
@@ -427,6 +427,26 @@ mod tests {
     /// An answer to the request whose MAC is `request_mac`, signed with
     /// `mac_of` over what the answer's MAC covers, and carrying `error`.
     fn answer(request_mac: &[u8], algorithm: Algorithm, time: u64, error: u16) -> Vec<u8> {
+        answer_as(
+            request_mac,
+            algorithm,
+            time,
+            error,
+            "k.example",
+            algorithm.name(),
+        )
+    }
+
+    /// An answer whose MAC is right for key `k.example` and `algorithm`,
+    /// but that names `wire_key` and `wire_algorithm` in its TSIG record.
+    fn answer_as(
+        request_mac: &[u8],
+        algorithm: Algorithm,
+        time: u64,
+        error: u16,
+        wire_key: &str,
+        wire_algorithm: &str,
+    ) -> Vec<u8> {
         let body = message();
         let vars = variables("k.example", algorithm, time, FUDGE);
         let len = u16::try_from(request_mac.len()).unwrap().to_be_bytes();
@@ -434,12 +454,12 @@ mod tests {
             .mac(KEY, &[&len, request_mac, &body, &vars])
             .unwrap();
         let mut record = Vec::new();
-        name_wire("k.example", &mut record);
+        name_wire(wire_key, &mut record);
         record.extend_from_slice(&TYPE_TSIG.to_be_bytes());
         record.extend_from_slice(&CLASS_ANY.to_be_bytes());
         record.extend_from_slice(&0_u32.to_be_bytes());
         let mut rdata = Vec::new();
-        name_wire(algorithm.name(), &mut rdata);
+        name_wire(wire_algorithm, &mut rdata);
         rdata.extend_from_slice(&time_wire(time));
         rdata.extend_from_slice(&FUDGE.to_be_bytes());
         rdata.extend_from_slice(&u16::try_from(mac.len()).unwrap().to_be_bytes());
@@ -545,6 +565,58 @@ mod tests {
             0x1234,
             1000
         ));
+    }
+
+    #[test]
+    fn a_tsig_that_names_another_key_or_algorithm_is_refused_even_with_a_right_mac() {
+        let request_mac = [9_u8; 32];
+        let other_key = answer_as(
+            &request_mac,
+            Algorithm::Sha256,
+            1000,
+            0,
+            "m.example",
+            "hmac-sha256",
+        );
+        let other_algorithm = answer_as(
+            &request_mac,
+            Algorithm::Sha256,
+            1000,
+            0,
+            "k.example",
+            "hmac-sha384",
+        );
+        let right = answer(&request_mac, Algorithm::Sha256, 1000, 0);
+        for (wire, accepted) in [
+            (&other_key, false),
+            (&other_algorithm, false),
+            (&right, true),
+        ] {
+            assert_eq!(
+                verify_answer(
+                    wire,
+                    "k.example",
+                    Algorithm::Sha256,
+                    KEY,
+                    &request_mac,
+                    0x1234,
+                    1000
+                ),
+                accepted
+            );
+        }
+    }
+
+    #[test]
+    fn a_pointer_reaches_an_offset_past_255() {
+        let mut msg = vec![0_u8; 260];
+        msg.extend_from_slice(&[3, b'a', b'b', b'c', 0]);
+        let at = msg.len();
+        msg.extend_from_slice(&[0xC1, 0x04]);
+        let mut cursor = Cursor { msg: &msg, pos: at };
+
+        assert_eq!(cursor.name().as_deref(), Some("abc"));
+        assert_eq!(cursor.pos, at + 2);
     }
 
     #[test]

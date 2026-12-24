@@ -385,4 +385,36 @@ mod tests {
         let result = client.ask(server, &name(), Kind::Txt, false).await;
         assert_eq!(result, Err(QueryError::Wire(WireError::TooLarge)));
     }
+
+    /// A server on a local port that answers any query with a message of
+    /// `size` bytes, framed for TCP.
+    async fn serve_answer_of(size: usize) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut prefix = [0_u8; 2];
+            stream.read_exact(&mut prefix).await.unwrap();
+            let mut query = vec![0_u8; usize::from(u16::from_be_bytes(prefix))];
+            stream.read_exact(&mut query).await.unwrap();
+            stream
+                .write_all(&u16::try_from(size).unwrap().to_be_bytes())
+                .await
+                .unwrap();
+            // The body may not be read when the prefix is refused.
+            let _ = stream.write_all(&vec![7_u8; size]).await;
+        });
+        address
+    }
+
+    #[tokio::test]
+    async fn a_tcp_answer_of_exactly_the_most_bytes_is_read_and_one_more_is_not() {
+        let address = serve_answer_of(MESSAGE_MAX).await;
+        let answer = Network.tcp(address, b"query").await.unwrap();
+        assert_eq!(answer.len(), MESSAGE_MAX);
+
+        let address = serve_answer_of(MESSAGE_MAX + 1).await;
+        let error = Network.tcp(address, b"query").await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 }

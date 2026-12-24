@@ -92,6 +92,11 @@ fn wire_name(text: &str) -> Vec<u8> {
 /// echoed, `rcode`, and a TSIG built from the layout of RFC 8945 here, not
 /// with the code under test.
 fn answer(request: &[u8], rcode: u16, key: &[u8], time: u64) -> Vec<u8> {
+    padded_answer(request, rcode, key, time, 0)
+}
+
+/// [`answer`] with a prerequisite record of `pad` data bytes before the TSIG.
+fn padded_answer(request: &[u8], rcode: u16, key: &[u8], time: u64, pad: usize) -> Vec<u8> {
     let signed = tsig::split(request).expect("the request is signed");
     // The zone section is the first question of the request.
     let mut at = 12;
@@ -103,8 +108,17 @@ fn answer(request: &[u8], rcode: u16, key: &[u8], time: u64) -> Vec<u8> {
     at = at.saturating_add(1 + 4);
     let mut message = request[..2].to_vec();
     message.extend_from_slice(&(0x8000_u16 | (5 << 11) | rcode).to_be_bytes());
-    message.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+    let prerequisites = u16::from(pad > 0);
+    message.extend_from_slice(&[0, 1]);
+    message.extend_from_slice(&prerequisites.to_be_bytes());
+    message.extend_from_slice(&[0, 0, 0, 0]);
     message.extend_from_slice(&request[12..at]);
+    if pad > 0 {
+        // A NULL record of class ANY at the root.
+        message.extend_from_slice(&[0, 0, 10, 0, 255, 0, 0, 0, 0]);
+        message.extend_from_slice(&u16::try_from(pad).unwrap().to_be_bytes());
+        message.resize(message.len() + pad, 0);
+    }
     let mut variables = wire_name("rakitra-key");
     variables.extend_from_slice(&255_u16.to_be_bytes());
     variables.extend_from_slice(&0_u32.to_be_bytes());
@@ -399,6 +413,32 @@ async fn a_message_that_is_too_short_is_unavailable() {
 
         assert_eq!(error, DnsError::Unavailable, "{length}");
     }
+}
+
+/// A signed NOERROR answer of exactly `size` bytes.
+fn answer_of_size(request: &[u8], size: usize) -> Vec<u8> {
+    let base = padded_answer(request, 0, KEY, NOW, 1).len();
+    // One data byte is already in `base`; the record's own header is fixed.
+    let pad = size - base + 1;
+    let wire = padded_answer(request, 0, KEY, NOW, pad);
+    assert_eq!(wire.len(), size);
+    wire
+}
+
+#[tokio::test]
+async fn an_answer_of_exactly_the_most_bytes_is_believed_and_one_more_is_not() {
+    let server = Server::new(|request| Ok(answer_of_size(request, MESSAGE_MAX)));
+    provider(&server)
+        .present(&zone(), &name(), &value())
+        .await
+        .unwrap();
+
+    let server = Server::new(|request| Ok(answer_of_size(request, MESSAGE_MAX + 1)));
+    let error = provider(&server)
+        .present(&zone(), &name(), &value())
+        .await
+        .unwrap_err();
+    assert_eq!(error, DnsError::Unavailable);
 }
 
 #[tokio::test]

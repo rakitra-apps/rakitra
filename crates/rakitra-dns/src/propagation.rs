@@ -824,7 +824,8 @@ mod tests {
         let n = name("_acme-challenge.example.com");
         let start = Instant::now();
         let _ = check(&dns).wait(&n, &value("k")).await;
-        assert!(Instant::now() - start <= Duration::from_secs(120));
+        // The last round is the one that starts exactly at the deadline.
+        assert_eq!(Instant::now() - start, Duration::from_secs(120));
     }
 
     #[tokio::test(start_paused = true)]
