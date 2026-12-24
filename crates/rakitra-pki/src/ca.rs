@@ -357,12 +357,17 @@ fn worker_name(
 fn random_serial() -> Result<[u8; 16], PkiError> {
     let mut serial = [0_u8; 16];
     getrandom::fill(&mut serial).map_err(PkiError::Random)?;
+    Ok(positive(serial))
+}
+
+/// `serial` with the top bit clear and the next one set, so it is positive
+/// and never starts with a zero byte after encoding.
+fn positive(mut serial: [u8; 16]) -> [u8; 16] {
     if let Some(first) = serial.first_mut() {
         *first &= 0x7f;
-        // A serial must not start with a zero byte after encoding.
         *first |= 0x40;
     }
-    Ok(serial)
+    serial
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -380,6 +385,27 @@ mod tests {
     use rcgen::PublicKeyData as _;
 
     const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn the_lifetimes_are_ten_years_a_year_and_the_renewal_windows() {
+        let day = 24 * 3600;
+        assert_eq!(CA_VALIDITY_SECS, 3650 * day);
+        assert_eq!(WORKER_VALIDITY_SECS, 365 * day);
+        assert_eq!(RENEW_WITHIN_SECS, 30 * day);
+        assert_eq!(RENEW_ALLOWED_SECS, 31 * day);
+    }
+
+    #[test]
+    fn a_serial_is_positive_and_never_starts_with_zero() {
+        for first in 0..=u8::MAX {
+            let mut serial = [0xab_u8; 16];
+            serial[0] = first;
+            let made = positive(serial);
+            assert_eq!(made[0] & 0x80, 0, "{first:#x}");
+            assert_eq!(made[0] & 0x40, 0x40, "{first:#x}");
+            assert_eq!(made[1..], serial[1..]);
+        }
+    }
 
     fn name(text: &str) -> ServerName {
         text.parse().unwrap()

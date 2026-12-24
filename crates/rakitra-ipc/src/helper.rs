@@ -683,6 +683,12 @@ mod tests {
     use crate::Envelope;
 
     #[test]
+    fn an_ssh_port_gives_back_the_number_it_was_made_from() {
+        assert_eq!(SshPort::try_from(2222).unwrap().get(), 2222);
+        assert_eq!(SshPort::try_from(22).unwrap().get(), 22);
+    }
+
+    #[test]
     fn unit_names_are_built_from_the_app_and_port() {
         assert_eq!(unit_name(&app(), port()), "rakitra-web--20001.service");
         assert_eq!(unit_prefix(&app()), "rakitra-web--");

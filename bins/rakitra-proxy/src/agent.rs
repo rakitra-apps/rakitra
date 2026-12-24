@@ -6,7 +6,6 @@
 //! the raw bytes to `agent.sock`. It never terminates that TLS, holds no
 //! key for it and reads no message of it: rakitrad checks the certificate.
 
-use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -110,14 +109,12 @@ pub(crate) async fn bridge(
         }
     };
     tokio::select! {
-        copied = copy_bidirectional(&mut stream, &mut onward) => report(copied),
+        copied = copy_bidirectional(&mut stream, &mut onward) => {
+            if let Err(error) = copied {
+                debug!(%error, "a worker connection ended with an error");
+            }
+        }
         _ = stopping.wait_for(|stop| *stop) => {}
-    }
-}
-
-fn report(copied: io::Result<(u64, u64)>) {
-    if let Err(error) = copied {
-        debug!(%error, "a worker connection ended with an error");
     }
 }
 
@@ -220,6 +217,27 @@ mod tests {
 
         assert!(is_worker(&server).await);
         let _ = late.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_buffer_of_half_a_hello_is_refused_at_once() {
+        let mut bytes = vec![0x16, 0x03, 0x01, 0x7f, 0xff, 0x01];
+        bytes.resize(PEEK_LIMIT + 100, 0);
+        let (server, _client) = connected(bytes).await;
+        let began = Instant::now();
+
+        assert!(!is_worker(&server).await);
+        assert!(began.elapsed() < PEEK_PAUSE);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn half_a_hello_that_never_finishes_is_waited_for_until_the_deadline() {
+        let bytes = hello(&[ALPN]);
+        let (server, _client) = connected(bytes[..10].to_vec()).await;
+        let began = Instant::now();
+
+        assert!(!is_worker(&server).await);
+        assert!(began.elapsed() >= PEEK_DEADLINE.saturating_sub(PEEK_PAUSE));
     }
 
     #[tokio::test(start_paused = true)]

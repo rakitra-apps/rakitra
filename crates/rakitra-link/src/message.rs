@@ -169,7 +169,7 @@ pub fn decode_chunk(text: &str) -> Option<Vec<u8>> {
         .as_chunks::<2>()
         .0
         .iter()
-        .map(|[high, low]| Some((value(*high)? << 4) | value(*low)?))
+        .map(|[high, low]| value(*high)?.checked_shl(4)?.checked_add(value(*low)?))
         .collect()
 }
 
@@ -608,6 +608,11 @@ impl From<IpcError> for LinkError {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    #[test]
+    fn an_upload_chunk_is_24_kib() {
+        assert_eq!(UPLOAD_CHUNK, 24_576);
+    }
+
     use tokio::io::duplex;
 
     use super::*;

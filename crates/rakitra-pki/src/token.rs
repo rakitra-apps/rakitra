@@ -28,8 +28,7 @@ impl JoinToken {
         let mut text = String::with_capacity(TOKEN_PREFIX.len().saturating_add(BODY_HEX_LEN));
         text.push_str(TOKEN_PREFIX);
         for byte in bytes.iter() {
-            text.push(hex_digit(byte >> 4));
-            text.push(hex_digit(byte & 0x0f));
+            push_hex(&mut text, *byte);
         }
         Ok(Self(SecretString::from(text)))
     }
@@ -75,6 +74,11 @@ fn random_bytes() -> Result<zeroize::Zeroizing<[u8; BODY_HEX_LEN / 2]>, PkiError
     Ok(bytes)
 }
 
+fn push_hex(text: &mut String, byte: u8) {
+    text.push(hex_digit(byte >> 4));
+    text.push(hex_digit(byte & 0x0f));
+}
+
 fn hex_digit(nibble: u8) -> char {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     DIGITS
@@ -87,6 +91,26 @@ fn hex_digit(nibble: u8) -> char {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_token_lives_15_minutes() {
+        assert_eq!(JOIN_TOKEN_TTL_SECS, 900);
+    }
+
+    #[test]
+    fn a_byte_is_two_lowercase_hex_digits_high_nibble_first() {
+        for (byte, text) in [
+            (0x00, "00"),
+            (0x1f, "1f"),
+            (0xa5, "a5"),
+            (0xf0, "f0"),
+            (0xff, "ff"),
+        ] {
+            let mut out = String::new();
+            push_hex(&mut out, byte);
+            assert_eq!(out, text);
+        }
+    }
 
     #[test]
     fn a_generated_token_has_the_shape_and_parses_back() {
