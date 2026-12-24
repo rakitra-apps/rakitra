@@ -28,7 +28,7 @@ use rakitra_ipc::helper::{BUILD_ANSWER_TIMEOUT, HelperRequest, HelperResponse};
 use rakitra_ipc::proxy::ProxyRequest;
 use rakitra_link::{
     Backoff, DiskOutcome, DiskRequest, IDLE_LIMIT, LinkError, Message, Outcome, ProxyOutcome,
-    may_relay, receive, send,
+    may_relay, send,
 };
 use rakitra_pki::{RENEW_WITHIN_SECS, WorkerRequest, not_after_of};
 use rakitra_runtime::HelperClient;
@@ -481,7 +481,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     H: Helper,
 {
-    let (mut reader, mut writer) = tokio::io::split(channel);
+    let (reader, mut writer) = tokio::io::split(channel);
     // `receive` is not cancel-safe, so one task owns the reading.
     let (inbox, mut messages) = tokio::sync::mpsc::channel(8);
     let reading = tokio::spawn(crate::agent_endpoint::read_messages(reader, inbox));
@@ -557,6 +557,8 @@ where
 mod tests {
     use std::fmt::Write as _;
     use std::os::unix::fs::PermissionsExt;
+
+    use rakitra_link::receive;
 
     use super::*;
 
