@@ -149,7 +149,10 @@ fn read_trusted(path: &Path, owner: u32) -> Result<(String, Vec<u8>), SpecError>
     };
     let fd = rustix::fs::open(
         path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        OFlags::RDONLY
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK)
+            .union(OFlags::CLOEXEC),
         Mode::empty(),
     )
     .map_err(|errno| io_error(errno.into()))?;
@@ -172,15 +175,27 @@ fn read_trusted(path: &Path, owner: u32) -> Result<(String, Vec<u8>), SpecError>
         .take(MAX_SPEC_LEN.saturating_add(1))
         .read_to_end(&mut text)
         .map_err(io_error)?;
-    if u64::try_from(text.len()).map_or(true, |len| len > MAX_SPEC_LEN) {
+    if too_large(text.len()) {
         return Err(untrusted("too large"));
     }
     Ok((shown, text))
 }
 
+/// Whether a spec file of `len` bytes is past [`MAX_SPEC_LEN`].
+fn too_large(len: usize) -> bool {
+    u64::try_from(len).map_or(true, |len| len > MAX_SPEC_LEN)
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    #[test]
+    fn a_spec_of_exactly_the_most_bytes_is_read_and_one_more_is_not() {
+        assert_eq!(super::MAX_SPEC_LEN, 65_536);
+        assert!(!super::too_large(65_536));
+        assert!(super::too_large(65_537));
+    }
+
     use std::fs;
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 

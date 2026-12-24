@@ -299,14 +299,21 @@ const NATIVE: &[libc::c_long] = &[];
 /// The `clone` flags that make a new namespace: `CLONE_NEWTIME`,
 /// `CLONE_NEWNS`, `CLONE_NEWCGROUP`, `CLONE_NEWUTS`, `CLONE_NEWIPC`,
 /// `CLONE_NEWUSER`, `CLONE_NEWPID`, and `CLONE_NEWNET`.
-const NAMESPACE_FLAGS: u64 = 0x0000_0080
-    | 0x0002_0000
-    | 0x0200_0000
-    | 0x0400_0000
-    | 0x0800_0000
-    | 0x1000_0000
-    | 0x2000_0000
-    | 0x4000_0000;
+const NAMESPACE_BITS: [u64; 8] = [
+    0x0000_0080,
+    0x0002_0000,
+    0x0200_0000,
+    0x0400_0000,
+    0x0800_0000,
+    0x1000_0000,
+    0x2000_0000,
+    0x4000_0000,
+];
+
+/// The bits of [`NAMESPACE_BITS`] together (they share none).
+fn namespace_flags() -> u64 {
+    NAMESPACE_BITS.iter().sum()
+}
 
 /// Why the filter could not be built or installed.
 #[derive(Debug, thiserror::Error)]
@@ -376,7 +383,7 @@ pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
         SeccompCondition::new(
             0,
             SeccompCmpArgLen::Qword,
-            SeccompCmpOp::MaskedEq(NAMESPACE_FLAGS),
+            SeccompCmpOp::MaskedEq(namespace_flags()),
             0,
         )
         .map_err(compile_error)?,
@@ -509,9 +516,14 @@ mod tests {
 
     #[test]
     fn the_namespace_flags_are_the_eight_clone_new_flags() {
-        assert_eq!(NAMESPACE_FLAGS.count_ones(), 8);
-        assert_eq!(NAMESPACE_FLAGS & 0x0000_0100, 0, "CLONE_VM is not one");
-        assert_eq!(NAMESPACE_FLAGS & 0x0001_0000, 0, "CLONE_THREAD is not one");
+        assert_eq!(namespace_flags(), 0x7e02_0080);
+        assert_eq!(namespace_flags().count_ones(), 8);
+        assert_eq!(namespace_flags() & 0x0000_0100, 0, "CLONE_VM is not one");
+        assert_eq!(
+            namespace_flags() & 0x0001_0000,
+            0,
+            "CLONE_THREAD is not one"
+        );
     }
 
     #[test]

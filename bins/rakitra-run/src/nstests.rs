@@ -82,6 +82,13 @@ fn root_is_given_up_and_cannot_be_had_back() {
 
         crate::identity::drop_privileges(&account).unwrap();
 
+        for capability in rustix::thread::CapabilitySet::all().iter() {
+            assert_ne!(
+                rustix::thread::capability_is_in_bounding_set(capability),
+                Ok(true),
+                "{capability:?}"
+            );
+        }
         assert_eq!(rustix::process::getuid().as_raw(), 1001);
         assert_eq!(rustix::process::getgid().as_raw(), 1001);
         // Nothing is left to change the identity a second time.
@@ -492,6 +499,57 @@ fn a_job_without_an_env_file_launches_without_reading_one() {
             .unwrap_err();
 
             assert!(matches!(error, crate::RunError::Cgroup(_)), "{error}");
+        },
+    );
+}
+
+#[test]
+fn the_mount_namespace_is_a_new_one_and_a_tree_is_a_mount_of_its_own() {
+    in_namespace(
+        "the_mount_namespace_is_a_new_one_and_a_tree_is_a_mount_of_its_own",
+        || {
+            let before = fs::read_link("/proc/thread-self/ns/mnt").unwrap();
+            crate::mounts::enter_namespace().unwrap();
+            assert_ne!(fs::read_link("/proc/thread-self/ns/mnt").unwrap(), before);
+
+            tmpfs_on("/srv");
+            fs::create_dir("/srv/tree").unwrap();
+            let listed = |point: &str| {
+                fs::read_to_string("/proc/thread-self/mountinfo")
+                    .unwrap()
+                    .lines()
+                    .any(|line| line.split(' ').nth(4) == Some(point))
+            };
+            assert!(!listed("/srv/tree"));
+            crate::mounts::bind_tree("/srv/tree").unwrap();
+            assert!(listed("/srv/tree"));
+            crate::mounts::bind_tree("/srv/absent").unwrap();
+            assert!(!listed("/srv/absent"));
+
+            if crate::mounts::bind_proc_sys().is_ok() {
+                assert!(listed("/proc/sys"));
+            }
+        },
+    );
+}
+
+#[test]
+fn sealing_makes_the_release_read_only_or_names_the_mount_it_could_not() {
+    in_namespace(
+        "sealing_makes_the_release_read_only_or_names_the_mount_it_could_not",
+        || {
+            let plan = plan();
+            make_places(&plan);
+            crate::mounts::enter_namespace().unwrap();
+            crate::mounts::bind_writable(&plan).unwrap();
+
+            match crate::mounts::seal(&plan) {
+                Ok(()) => assert!(fs::write(plan.release_dir.join("f"), "x").is_err()),
+                Err(error) => assert!(
+                    matches!(error, crate::mounts::MountError::Call { .. }),
+                    "{error}"
+                ),
+            }
         },
     );
 }

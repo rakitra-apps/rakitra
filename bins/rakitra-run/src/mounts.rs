@@ -126,7 +126,7 @@ pub fn kept_flags(have: StatVfsMountFlags) -> MountFlags {
     ]
     .into_iter()
     .filter(|(flag, _)| have.contains(*flag))
-    .fold(MountFlags::empty(), |all, (_, kept)| all | kept)
+    .fold(MountFlags::empty(), |all, (_, kept)| all.union(kept))
 }
 
 /// Makes the mount at `point` read-only, keeping its other flags.
@@ -136,7 +136,9 @@ pub(crate) fn make_read_only(point: &Path) -> Result<(), MountError> {
         .map_err(call(format!("looking at the mount {}", point.display())))?;
     mount_remount(
         point,
-        MountFlags::BIND | MountFlags::RDONLY | kept_flags(have.f_flag),
+        MountFlags::BIND
+            .union(MountFlags::RDONLY)
+            .union(kept_flags(have.f_flag)),
         c"",
     )
     .map_err(io::Error::from)
@@ -150,7 +152,7 @@ pub(crate) fn tmpfs(target: &Path, data: &str) -> Result<(), MountError> {
         "tmpfs",
         target,
         "tmpfs",
-        MountFlags::NOSUID | MountFlags::NODEV,
+        MountFlags::NOSUID.union(MountFlags::NODEV),
         Some(data.as_c_str()),
     )
     .map_err(io::Error::from)
@@ -208,7 +210,7 @@ pub(crate) fn enter_namespace() -> Result<(), MountError> {
         ("making the mounts private".to_owned(), &|| {
             mount_change(
                 "/",
-                MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
+                MountPropagationFlags::PRIVATE.union(MountPropagationFlags::REC),
             )
         }),
     ])
