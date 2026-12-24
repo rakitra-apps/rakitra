@@ -195,6 +195,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_change_that_is_made_is_answered_even_when_its_record_cannot_be_kept() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let actor = Actor::new("root", "socket").unwrap();
+
+        let recorded = finish(
+            &f.app,
+            &actor,
+            "host.harden",
+            "swap",
+            Ok(HelperResponse::Done),
+        )
+        .await;
+        assert_eq!(recorded.status(), StatusCode::NO_CONTENT);
+        assert!(
+            f.app
+                .database
+                .audit_events(0, 1000)
+                .await
+                .unwrap()
+                .iter()
+                .any(|event| event.action == "host.harden")
+        );
+
+        f.app.database.fail_call(0);
+        let unrecorded = finish(
+            &f.app,
+            &actor,
+            "host.firewall",
+            "22",
+            Ok(HelperResponse::Done),
+        )
+        .await;
+        assert_eq!(
+            unrecorded.status(),
+            StatusCode::NO_CONTENT,
+            "the change stands"
+        );
+        assert!(
+            f.app
+                .database
+                .audit_events(0, 1000)
+                .await
+                .unwrap()
+                .iter()
+                .all(|event| event.action != "host.firewall")
+        );
+    }
+
+    #[tokio::test]
     async fn root_without_a_session_reaches_the_helper_and_finds_it_missing() {
         rakitra_testkit::log::init();
         let f = fixture().await;

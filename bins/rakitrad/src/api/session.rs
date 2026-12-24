@@ -630,6 +630,37 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn a_database_that_fails_at_any_step_does_not_sign_out_and_says_so() {
+        rakitra_testkit::log::init();
+        let mut walked = false;
+        for n in 0..30 {
+            let f = fixture().await;
+            let signed = f.signed_in("bearer").await;
+            f.app.database.fail_call(n);
+
+            let answer = f
+                .send("DELETE", SESSION_PATH, &[bearer(&signed)], None)
+                .await;
+
+            if f.app.database.calls_made() <= n {
+                assert_eq!(answer.status, 204, "{n}: {answer:?}");
+                walked = true;
+                break;
+            }
+            assert_ne!(
+                answer.status, 204,
+                "call {n} failed and the sign-out did not"
+            );
+            assert_eq!(
+                f.current(&[bearer(&signed)]).await.status,
+                200,
+                "{n}: the session is still there"
+            );
+        }
+        assert!(walked);
+    }
+
+    #[tokio::test]
     async fn signing_out_a_cookie_session_needs_its_csrf_token_and_drops_the_cookie() {
         let f = fixture().await;
         let signed = f.signed_in("cookie").await;
