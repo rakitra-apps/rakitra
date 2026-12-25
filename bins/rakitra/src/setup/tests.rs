@@ -418,6 +418,9 @@ fn a_new_owner_is_made_and_enrolls_the_second_factor_at_a_terminal() {
     assert!(outcome.stdout.contains("owner: created ana"));
     assert!(outcome.stdout.contains("second factor: enrolled"));
     assert!(outcome.stderr.contains("otpauth://totp/Rakitra:ana"));
+    for code in ["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"] {
+        assert!(outcome.stdout.contains(code), "{code} was not shown");
+    }
     assert_eq!(prompt.asked[0].0, "First owner's username: ");
     assert!(!prompt.asked[0].1);
     assert!(prompt.asked[1].1, "the password is not echoed");
@@ -430,6 +433,50 @@ fn a_new_owner_is_made_and_enrolls_the_second_factor_at_a_terminal() {
     );
     assert_eq!(seen[6].body, r#"{"code":"123456"}"#);
     assert!(seen[7].head.starts_with("delete /v1/session"));
+}
+
+#[test]
+fn the_enrollment_is_shown_and_the_codes_are_kept_in_json_output() {
+    let signed = good();
+    let script = Script::new(&[
+        ("204 No Content", ""),
+        ("200 OK", NO_USERS),
+        ("201 Created", "{}"),
+        ("200 OK", PRIVATE),
+        ("200 OK", &signed),
+        ("200 OK", ENROLLMENT),
+        ("200 OK", CODES),
+        ("204 No Content", ""),
+    ]);
+    let mut prompt = FakePrompt::lines(&[
+        "ana",
+        "correct horse battery",
+        "correct horse battery",
+        "123 456",
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "setup",
+            "--profile",
+            "custom",
+            "--steps",
+            "sysctl",
+            "--json",
+        ],
+        &script.context,
+        None,
+        Some(&mut prompt),
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let shown: serde_json::Value = serde_json::from_str(&outcome.stdout).unwrap();
+    assert_eq!(
+        shown["recovery_codes"],
+        serde_json::json!(["AAAA-BBBB-CCCC-DDDD", "EEEE-FFFF-GGGG-HHHH"])
+    );
+    assert!(outcome.stderr.contains("otpauth://totp/Rakitra:ana"));
+    script.seen();
 }
 
 #[test]

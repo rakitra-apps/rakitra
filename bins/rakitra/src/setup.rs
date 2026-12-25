@@ -334,6 +334,14 @@ impl Report {
         for (what, how) in &self.lines {
             let _ = writeln!(text, "{what}: {how}");
         }
+        if !self.codes.is_empty() {
+            text.push_str(
+                "\nRecovery codes (shown once, each works once; keep them somewhere safe):\n",
+            );
+            for code in &self.codes {
+                let _ = writeln!(text, "  {}", sanitize(code));
+            }
+        }
         if !self.next.is_empty() {
             text.push_str("\nNext:\n");
             for command in &self.next {
@@ -344,12 +352,16 @@ impl Report {
     }
 
     fn json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut json = serde_json::json!({
             "steps": self.lines.iter()
                 .map(|(what, how)| serde_json::json!({"step": what, "result": how}))
                 .collect::<Vec<_>>(),
             "next": self.next,
-        })
+        });
+        if !self.codes.is_empty() {
+            json["recovery_codes"] = serde_json::json!(self.codes);
+        }
+        json
     }
 }
 
@@ -603,12 +615,11 @@ fn enroll(
     })
     .map_err(|failure| refused("second factor", failure))?;
     let enrollment: TotpEnrollment = decode(&started)?;
-    say(
-        run,
-        &format!(
-            "Add this to an authenticator app, as a QR code or by typing it in:\n  {}",
-            sanitize(&enrollment.otpauth_uri.expose())
-        ),
+    // Also with --json: the code asked for next cannot be had without it.
+    let _ = writeln!(
+        run.io.stderr,
+        "Add this to an authenticator app, as a QR code or by typing it in:\n  {}",
+        sanitize(&enrollment.otpauth_uri.expose())
     );
     let code = run
         .input()
