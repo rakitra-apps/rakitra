@@ -45,7 +45,7 @@ print("  rps=%.0f ok=%.4f p50=%sms p95=%sms p99=%sms status=%s errors=%s" % (
 snapshot() {
     say "-- $1"
     guest sh <<'SNAP' | tee -a "$out/$log"
-for pid in $(pgrep -f '^(/usr/local/(bin|libexec/rakitra)/rakitra|/var/lib/rakitra/apps)' || true); do
+for pid in $(pgrep -f '^(/usr/local/(bin|libexec/rakitra)/rakitra|/srv/rakitra/apps/)' || true); do
     name=$(tr '\0' ' ' <"/proc/$pid/cmdline" | cut -d' ' -f1)
     echo "  ${name##*/}: rss=$(awk '/VmRSS/{print $2}' /proc/$pid/status)KiB hwm=$(awk '/VmHWM/{print $2}' /proc/$pid/status)KiB fds=$(ls /proc/$pid/fd | wc -l) threads=$(awk '/Threads/{print $2}' /proc/$pid/status) cpu_ticks=$(awk '{print $14+$15}' /proc/$pid/stat) wakeups=$(awk '/^voluntary/{print $2}' /proc/$pid/status)"
 done
