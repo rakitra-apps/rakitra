@@ -21,6 +21,14 @@ Dokumen di folder ini adalah sumber kebenaran untuk desain Rakitra. Kode harus m
 | 11 | [Risiko](11-risks.md) | Risiko dan mitigasinya |
 | — | [ADR](adr/README.md) | Catatan keputusan arsitektur |
 
+## Panduan pengguna
+
+| Panduan | Isi |
+|---|---|
+| [Instalasi](panduan/instalasi.md) | Pasang di server, amankan, hubungkan CLI, tambah worker |
+| [Deploy pertama](panduan/deploy-pertama.md) | App, sumber, env, domain, rollback |
+| [Troubleshooting](panduan/troubleshooting.md) | Kegagalan umum dan tindakannya |
+
 ## Proses pengembangan
 
 | Dokumen | Isi |

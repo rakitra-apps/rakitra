@@ -311,7 +311,7 @@ Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per pro
 - [ ] **10.8c** Hasil mentah dan ringkasan di `docs/benchmark/`, dengan tabel perbandingan.
 
 ### G · Dokumentasi dan rilis
-- [ ] **10.3** Dokumentasi pengguna di `docs/`: instalasi, deploy pertama, troubleshooting.
+- [x] **10.3** Dokumentasi pengguna di `docs/panduan/`: [instalasi](../panduan/instalasi.md), [deploy pertama](../panduan/deploy-pertama.md), [troubleshooting](../panduan/troubleshooting.md). Perintah dicocokkan dengan bantuan CLI; alur penuh di server baru dibuktikan di 10.2.
 - [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis) (butuh persetujuan owner untuk `release/*` dan tag).
 
 ## Keputusan owner
