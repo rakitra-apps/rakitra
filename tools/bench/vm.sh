@@ -91,7 +91,7 @@ set -eu
 umask 077
 head -c 24 /dev/urandom | base64 >/root/password
 umask 022
-for _ in $(seq 50); do [ -S /run/rakitra/api.sock ] && break; sleep 0.2; done
+for _ in $(seq 50); do [ -S /run/rakitra/rakitrad/api.sock ] && break; sleep 0.2; done
 rk() { /usr/local/bin/rakitra --no-input "$@"; }
 rk user create owner </root/password
 rk login --username owner </root/password
