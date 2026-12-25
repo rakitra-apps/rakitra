@@ -9,6 +9,8 @@ Type=exec
 User=rakitra-proxy
 Group=rakitra-proxy
 ExecStart=/usr/local/libexec/rakitra/rakitra-proxy --allowed-uid @RAKITRAD_UID@
+# No core dumps: a dump would hold keys and secrets in the clear.
+LimitCORE=0
 Restart=on-failure
 RestartSec=2
 # Ports 80 and 443, and nothing else (ADR 0017).

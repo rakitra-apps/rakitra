@@ -93,6 +93,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - Domain proyek pindah ke `rakitra.app`. Kerentanan kini dilaporkan ke `security@rakitra.app` atau lewat GitHub Security Advisories. (#23)
 
 ### Security
+- Rakitra services can no longer write core dumps, which would hold keys and secrets in the clear.
 - Login dan autentikasi ulang yang sedang berjalan saat password akun diganti kini gagal. Sebelumnya, login dengan password lama yang masih menunggu pemeriksaan bisa membuka sesi baru sesaat setelah penggantian password mencabut semua sesi lain. ([detail](docs/04-security.md#autentikasi-web-ui--api)) (#109)
 - `rakitra-proxy` kini membatasi body request sampai 1 GiB (lebih dari itu dijawab 413), memutus upload yang lebih lambat dari 8 KiB per 30 detik (408), dan menerima paling banyak 256 koneksi bersamaan dari satu alamat IP (IPv6: satu jaringan /64); kelebihannya ditutup. Pengunjung di belakang satu NAT atau load balancer berbagi satu jatah. ([detail](docs/adr/0017-proxy-config.md#amandemen-52b)) (#107)
 - `rakitra-proxy` kini memutus pengunjung yang mengambil jawaban lebih lambat dari 16 KiB per 60 detik, juga saat app sedang diam di tengah jawaban. Waktu app menyiapkan jawaban tidak dihitung. ([detail](docs/adr/0017-proxy-config.md#amandemen-52d)) (#110)

@@ -120,6 +120,12 @@ grep -q '^d /var/lib/rakitra-proxy  *0750  *root ' "$here/tmpfiles.d/rakitra.con
 ! grep -q '^RestrictSUIDSGID=' "$root/etc/systemd/system/rakitra-proxy.service" ||
     fail "rakitra-proxy.service sets RestrictSUIDSGID, which takes openat2 away"
 
+# No Rakitra service may write a core dump, which would hold its secrets.
+for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent; do
+    grep -q '^LimitCORE=0$' "$here/systemd/$name.service" || fail "$name.service allows core dumps"
+    grep -q '^rc_ulimit=".*-c 0"$' "$here/openrc/$name" || fail "the OpenRC $name allows core dumps"
+done
+
 if command -v systemd-analyze >/dev/null 2>&1; then
     # The binaries are only stand-ins: what is checked is the unit syntax.
     mkdir -p "$scratch/bin"

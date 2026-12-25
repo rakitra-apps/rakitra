@@ -103,7 +103,17 @@ Tidak diubah:
 - Tidak ada nilai mirip secret yang tertanam di `.rs`, `.toml`, `.sh`, atau `.md`.
 - Belum diuji secara dinamis: crash dump, `/proc/<pid>/environ` app, isi backup.
 
+## Isolasi (10.6b) dan kebocoran secret (10.6f) di VM
+
+`tools/pentest/vm_isolation.sh`, dijalankan di VM Debian 12 yang dipasang dengan installer (2026-12-25). Semua cek lolos.
+
+- Kunci master dan env file app hanya terbaca root. Database hanya rakitrad, state proxy dan sites hanya proxy. App tidak bisa masuk direktori app lain, menulis release-nya sendiri, atau membuka socket Rakitra mana pun. Setiap socket hanya menerima pemakai yang dimaksud.
+- rakitrad dan app berjalan tanpa capability; proxy hanya `CAP_NET_BIND_SERVICE`; ketiganya `no_new_privs` dan seccomp. Helper berjalan sebagai root (disengaja) dengan seccomp dan capability set yang dikurangi.
+- Nilai env penanda sampai ke app, tidak terbaca pengguna lain lewat `/proc/<pid>/environ`, dan tidak muncul di argumen proses, journal, `/var/log`, database, state, atau release. Password dan token sesi juga tidak.
+- `SIGSEGV` pada tiga daemon tidak menghasilkan core dump. **Temuan 🟢:** batas soft core sudah 0, tetapi batas hard `unlimited`, jadi proses bisa menaikkannya sendiri. Unit systemd kini `LimitCORE=0` dan skrip OpenRC `ulimit -c 0`.
+- Cadangan database hanya dibuat sebelum migrasi dan merupakan salinan database yang secret-nya tersegel. Instalasi baru tidak punya cadangan, jadi tidak diperiksa terpisah.
+- Di Alpine, layanan terbukti start dengan `rc_ulimit` baru, tetapi nilai batasnya tidak diukur.
+
 ## Belum dikerjakan
 
-- 10.6b di VM: batas privilege dan capability pada proses yang berjalan, setgid per app.
-- 10.6e multi-server; 10.6f secara dinamis (crash dump, `environ`, backup); 10.6g dengan Miri atau sanitizer.
+- 10.6e multi-server; 10.6g dengan Miri atau sanitizer.
