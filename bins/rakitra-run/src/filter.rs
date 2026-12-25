@@ -371,7 +371,7 @@ fn target() -> Result<TargetArch, FilterError> {
 ///
 /// 1. `clone3` answers `ENOSYS`, as under systemd's `RestrictNamespaces=`:
 ///    its flags sit behind a pointer a filter cannot read, so C libraries
-///    fall back to `clone`, whose flags it can. The calls in [`UNSUPPORTED`]
+///    fall back to `clone`, whose flags it can. The calls in `UNSUPPORTED`
 ///    answer the same.
 /// 2. The allowlist, with `clone` allowed only when its flags make no
 ///    namespace.

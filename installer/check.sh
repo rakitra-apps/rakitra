@@ -46,11 +46,11 @@ aarch64 | arm64) arch=aarch64 ;;
 *) fail "this check runs on x86_64 or aarch64" ;;
 esac
 
-# A release: four stand-in binaries and packaging/, as release.yml makes it.
+# A release: the stand-in binaries and packaging/, as release.yml makes it.
 make_release() { # <version> <dir> <bundle text>
     name=rakitra-$1-$arch-linux-musl
     mkdir -p "$2/v$1" "$scratch/build/$name"
-    for binary in rakitrad rakitra-helper rakitra-proxy rakitra; do
+    for binary in rakitrad rakitra-helper rakitra-proxy rakitra rakitra-run; do
         printf '#!/bin/sh\n' >"$scratch/build/$name/$binary"
     done
     cp -R "$top/packaging" "$scratch/build/$name/packaging"
