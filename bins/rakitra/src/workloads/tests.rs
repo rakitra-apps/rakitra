@@ -1009,6 +1009,78 @@ fn app_create_with_flags_sends_its_limits() {
     );
 }
 
+fn servers() -> String {
+    format!(
+        r#"{{"servers":[{{"id":"{ENVIRONMENT}","name":"edge-1","role":"worker","created_at_unix_ms":{CREATED}}}]}}"#
+    )
+}
+
+#[test]
+fn app_create_on_a_server_sends_its_id() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("200 OK", &servers()),
+        ("201 Created", &app_info()),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "app", "create", "web", "-p", "shop", "-e", "prod", "--server", "edge-1",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    let seen = script.seen();
+    assert_eq!(lines(&seen)[2], "get /v1/servers");
+    assert_eq!(
+        seen[3].body,
+        format!(r#"{{"name":"web","server_id":"{ENVIRONMENT}"}}"#)
+    );
+}
+
+#[test]
+fn app_create_on_a_server_that_does_not_exist_creates_nothing() {
+    let script = Script::new(&[
+        ("200 OK", &projects()),
+        ("200 OK", &environments()),
+        ("200 OK", &servers()),
+    ]);
+
+    let outcome = rakitra(
+        &[
+            "app", "create", "web", "-p", "shop", "-e", "prod", "--server", "edge-2",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_ne!(outcome.code, EXIT_OK);
+    assert!(outcome.stderr.contains("edge-2"), "{}", outcome.stderr);
+    assert_eq!(script.seen().len(), 3);
+}
+
+#[test]
+fn app_create_refuses_a_bad_server_name_before_sending() {
+    let script = Script::new(&[]);
+
+    let outcome = rakitra(
+        &[
+            "app", "create", "web", "-p", "s", "-e", "p", "--server", "a b",
+        ],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_ne!(outcome.code, EXIT_OK);
+    assert!(script.seen().is_empty());
+}
+
 const GIT_URL: &str = "https://github.com/shop/web.git";
 
 fn git_source(branch: &str) -> String {

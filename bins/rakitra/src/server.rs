@@ -98,7 +98,7 @@ pub(crate) fn server(
 }
 
 /// The server called `name`.
-async fn lookup(client: &mut Client, name: &ServerName) -> Result<ServerInfo, Error> {
+pub(crate) async fn lookup(client: &mut Client, name: &ServerName) -> Result<ServerInfo, Error> {
     let servers: Servers = client.get(SERVERS_PATH).await?;
     servers
         .servers

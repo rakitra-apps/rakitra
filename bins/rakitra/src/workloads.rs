@@ -14,7 +14,9 @@ use rakitra_api::{
     PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, Projects,
 };
 use rakitra_client::Bytes;
-use rakitra_core::{AppName, CpuQuota, EnvironmentName, GitUrl, MemorySize, ProjectName};
+use rakitra_core::{
+    AppName, CpuQuota, EnvironmentName, GitUrl, MemorySize, ProjectName, ServerName,
+};
 use serde::de::DeserializeOwned;
 
 use crate::app_config;
@@ -75,15 +77,22 @@ pub(crate) fn commands() -> [Command; 3] {
             .about("List, show, create and delete apps")
             .subcommand_required(true)
             .subcommand(Command::new("list").about("List every app"))
+            .subcommand(Command::new("show").about("Show an app").arg(name("APP")))
+            .subcommand(app_create_command())
             .subcommand(
-                Command::new("show")
-                    .about("Show an app")
-                    .arg(name("APP")),
-            )
-            .subcommand(
-                Command::new("create")
+                Command::new("delete")
+                    .about("Delete an app and stop it")
+                    .arg(name("APP"))
+                    .arg(yes()),
+            ),
+    ]
+}
+
+/// `rakitra app create` and its flags.
+fn app_create_command() -> Command {
+    Command::new("create")
                     .about("Create an app in an environment")
-                    .arg(name("NAME"))
+                    .arg(Arg::new("name").value_name("NAME").required(true))
                     .arg(
                         Arg::new("project")
                             .long("project")
@@ -97,6 +106,12 @@ pub(crate) fn commands() -> [Command; 3] {
                             .short('e')
                             .value_name("ENVIRONMENT")
                             .help("Its environment in the project [default: asked]"),
+                    )
+                    .arg(
+                        Arg::new("server")
+                            .long("server")
+                            .value_name("NAME")
+                            .help("The server it runs on, see rakitra server list [default: the main server]"),
                     )
                     .arg(
                         Arg::new("memory")
@@ -116,15 +131,7 @@ pub(crate) fn commands() -> [Command; 3] {
                             .value_name("URL")
                             .help("The repository its deployments fetch [default: none, set it later with rakitra git set]"),
                     )
-                    .arg(app_config::branch().requires("git")),
-            )
-            .subcommand(
-                Command::new("delete")
-                    .about("Delete an app and stop it")
-                    .arg(name("APP"))
-                    .arg(yes()),
-            ),
-    ]
+                    .arg(app_config::branch().requires("git"))
 }
 
 /// `rakitra project ...`.
@@ -301,6 +308,10 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
         .get_one::<String>("cpu")
         .map(|text| parse::<CpuQuota>(text, "--cpu"))
         .transpose()?;
+    let server = matches
+        .get_one::<String>("server")
+        .map(|text| parse::<ServerName>(text, "--server"))
+        .transpose()?;
     let git = matches
         .get_one::<String>("git")
         .map(|text| {
@@ -322,12 +333,16 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
     let raw = run.call(&async |client| {
         let found = call::project(client, &project).await?;
         let found = call::environment(client, &found, &environment).await?;
+        let server_id = match &server {
+            Some(server) => Some(crate::server::lookup(client, server).await?.id),
+            None => None,
+        };
         client
             .post_raw(
                 &path(ENVIRONMENT_APPS_PATH, &found.id)?,
                 &NewAppRequest {
                     name: name.to_string(),
-                    server_id: None,
+                    server_id,
                     memory: memory.map(|memory| memory.to_string()),
                     cpu: cpu.map(|cpu| cpu.to_string()),
                 },
