@@ -279,7 +279,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [ ] **10.4f** Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
 
 ### C · Keamanan aktif (10.6)
-- [ ] **10.6a** Audit dependensi dan supply chain: `cargo deny`, `cargo audit`, audit pnpm.
+- [x] **10.6a** Audit dependensi dan supply chain: `cargo deny`, `cargo audit`, audit pnpm (pnpm belum punya lockfile; lihat [temuan](../security/m10-temuan.md)).
 - [ ] **10.6b** Verifikasi isolasi di VM: batas privilege, capability, seccomp/Landlock, setgid per app, permission file kunci.
 - [ ] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser.
 - [ ] **10.6d** Pentest panel dan API: brute force login, bypass TOTP, session fixation, CSRF, IDOR, injeksi, path traversal.
