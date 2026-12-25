@@ -24,13 +24,17 @@ impl JoinToken {
     ///
     /// [`PkiError::Random`] when the random source fails.
     pub fn generate() -> Result<Self, PkiError> {
-        let bytes = random_bytes()?;
+        random_bytes().map(|bytes| Self::from_bytes(&bytes))
+    }
+
+    /// The token whose body is `bytes` in hex.
+    fn from_bytes(bytes: &[u8; BODY_HEX_LEN / 2]) -> Self {
         let mut text = String::with_capacity(TOKEN_PREFIX.len().saturating_add(BODY_HEX_LEN));
         text.push_str(TOKEN_PREFIX);
-        for byte in bytes.iter() {
+        for byte in bytes {
             push_hex(&mut text, *byte);
         }
-        Ok(Self(SecretString::from(text)))
+        Self(SecretString::from(text))
     }
 
     /// Reads a token a worker sent; `None` unless it has the exact shape,

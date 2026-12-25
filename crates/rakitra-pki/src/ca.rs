@@ -363,10 +363,9 @@ fn random_serial() -> Result<[u8; 16], PkiError> {
 /// `serial` with the top bit clear and the next one set, so it is positive
 /// and never starts with a zero byte after encoding.
 fn positive(mut serial: [u8; 16]) -> [u8; 16] {
-    if let Some(first) = serial.first_mut() {
-        *first &= 0x7f;
-        *first |= 0x40;
-    }
+    let [first, ..] = &mut serial;
+    *first &= 0x7f;
+    *first |= 0x40;
     serial
 }
 
