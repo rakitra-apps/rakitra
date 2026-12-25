@@ -34,6 +34,8 @@ Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama
 | Waktu entri log | per baris | waktu tulis terakhir berkas log |
 | Penyimpanan log | journal | `/var/log/rakitra/<app>.log`, 2 × 8 MiB per app |
 | `ProtectClock`, `ProtectHostname` mandiri | ya | tidak |
+| `/dev/shm` di dalam sandbox app | ada | tidak ada |
+| Build dan menjalankan app Node | ya | belum: binary Node yang dipin dibangun untuk glibc ([ADR 0012](adr/0012-builds-and-toolchains.md)). Go, binary, dan situs statis berjalan |
 
 Kolom `restarts` dan `priority` di API adalah `null` atau 0 di OpenRC; klien yang menampilkannya wajib menulis "tidak tersedia di OpenRC", bukan angka 0 yang menyesatkan.
 

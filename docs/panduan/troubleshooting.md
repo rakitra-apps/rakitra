@@ -30,6 +30,8 @@ rc-service rakitrad status                                         # OpenRC
 
 Di Alpine, setelah instalasi pertama **boot ulang sekali** agar cgroup `unified` aktif.
 
+Di Alpine, **app Node belum bisa dibuild atau dijalankan**: binary Node yang dipakai dibangun untuk glibc ([dukungan platform](../09-platform-support.md)). Pakai Debian atau Ubuntu untuk app Node; Go, binary, dan situs statis berjalan di Alpine.
+
 ## Terkunci dari SSH
 
 Firewall dari `rakitra setup` dibatalkan otomatis bila tidak dikonfirmasi dalam 60 detik. Tunggu satu menit, lalu sambung lagi dan ulangi dengan `--ssh-port` yang benar.
