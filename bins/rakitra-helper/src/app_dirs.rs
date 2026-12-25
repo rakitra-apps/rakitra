@@ -7,6 +7,8 @@
 //! - `/var/cache/rakitra-build/<app>` belongs to the app's user with
 //!   `rakitrad`'s group, mode `0750`. Builds write there as the app's user,
 //!   and `rakitrad` reads the result through its group.
+//! - `/var/lib/rakitra-apps/<app>`, on OpenRC only (under systemd the unit's
+//!   `StateDirectory=` makes it), belongs to the app's user, mode `0700`.
 //!
 //! Each directory is opened without following a link, checked, and changed
 //! through that handle, so a link or a directory swapped in after the check
@@ -23,6 +25,7 @@ use std::path::{Path, PathBuf};
 use rakitra_core::AppName;
 use rakitra_ipc::helper::HelperFailure;
 
+use crate::manager::Init;
 use crate::system::{Failure, System, blocking};
 
 /// The mode of an app's directories: the owner may change them, the group
@@ -32,6 +35,9 @@ const SHARED_MODE: u32 = 0o750;
 /// The mode the build cache's top directory is made with. The umask may
 /// take bits off it; only the one `rakitrad` needs is put back.
 const CACHE_ROOT_MODE: u32 = 0o755;
+
+/// The mode of an app's data directory: its own user's alone.
+const PRIVATE_MODE: u32 = 0o700;
 
 /// The bit that lets others, `rakitrad` among them, enter a directory.
 const OTHERS_ENTER: u32 = 0o001;
@@ -78,6 +84,8 @@ struct Plan {
     app_dir: PathBuf,
     cache_root: PathBuf,
     cache_dir: PathBuf,
+    /// The data directory, when making it is the helper's job.
+    data_dir: Option<PathBuf>,
     rakitrad: Ids,
     helper_uid: u32,
     user: Ids,
@@ -94,6 +102,7 @@ pub(crate) async fn prepare<R>(
         app_dir: system.paths.apps.join(app.as_str()),
         cache_root: system.paths.build_cache.clone(),
         cache_dir: system.paths.build_cache.join(app.as_str()),
+        data_dir: (system.init == Init::OpenRc).then(|| system.paths.app_data.join(app.as_str())),
         rakitrad: system.rakitrad,
         helper_uid: system.helper_uid,
         user,
@@ -150,7 +159,43 @@ fn carry_out(plan: &Plan) -> Result<(), Failure> {
         &cache_dir.file,
         plan.user.uid,
         plan.rakitrad.gid,
-    )
+    )?;
+
+    match &plan.data_dir {
+        Some(data_dir) => make_data_dir(plan, data_dir),
+        None => Ok(()),
+    }
+}
+
+/// Makes the app's data directory, and the root-only directory that holds
+/// every app's.
+fn make_data_dir(plan: &Plan, data_dir: &Path) -> Result<(), Failure> {
+    if let Some(root) = data_dir.parent() {
+        let opened = make_dir(root, CACHE_ROOT_MODE)?;
+        check_cache_root(root, &opened.metadata, plan.helper_uid)?;
+        // The app must be able to enter it, whatever the umask was.
+        opened
+            .file
+            .set_permissions(Permissions::from_mode(
+                opened.metadata.mode() & 0o7777 | OTHERS_ENTER,
+            ))
+            .map_err(Failure::io_with("setting the mode of", root))?;
+    }
+    let data = make_dir(data_dir, PRIVATE_MODE)?;
+    check_owner(
+        data_dir,
+        &data,
+        Owners {
+            expected: plan.user.uid,
+            helper: plan.helper_uid,
+            helper_always: true,
+        },
+    )?;
+    fchown(&data.file, Some(plan.user.uid), Some(plan.user.gid))
+        .map_err(Failure::io_with("changing the owner of", data_dir))?;
+    data.file
+        .set_permissions(Permissions::from_mode(PRIVATE_MODE))
+        .map_err(Failure::io_with("setting the mode of", data_dir))
 }
 
 /// A directory opened without following a link.
@@ -281,6 +326,42 @@ mod tests {
             mode_and_owner(&paths.build_cache),
             (0o755, own.uid, own.gid)
         );
+    }
+
+    #[tokio::test]
+    async fn on_openrc_the_data_directory_is_made_for_the_app_alone() {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+        fixture.passwd(&user_line("rakitra app web"));
+        let own = own();
+
+        assert_eq!(create(&fixture).await, HelperResponse::Done);
+
+        assert_eq!(
+            mode_and_owner(&fixture.system.paths.app_data.join("web")),
+            (0o700, own.uid, own.gid)
+        );
+    }
+
+    #[tokio::test]
+    async fn under_systemd_the_data_directory_is_left_to_the_unit() {
+        let fixture = Fixture::new();
+        fixture.passwd(&user_line("rakitra app web"));
+
+        assert_eq!(create(&fixture).await, HelperResponse::Done);
+
+        assert!(!fixture.system.paths.app_data.join("web").exists());
+    }
+
+    #[tokio::test]
+    async fn a_link_where_the_data_directory_goes_is_refused() {
+        let mut fixture = Fixture::new();
+        fixture.system.init = Init::OpenRc;
+        fixture.passwd(&user_line("rakitra app web"));
+        let elsewhere = fixture.system.paths.apps.clone();
+        std::os::unix::fs::symlink(&elsewhere, fixture.system.paths.app_data.join("web")).unwrap();
+
+        assert_eq!(create(&fixture).await, failed(HelperFailure::Io));
     }
 
     #[tokio::test]

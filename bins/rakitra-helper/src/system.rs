@@ -447,6 +447,12 @@ pub(crate) mod tests {
             ] {
                 std::fs::create_dir(made).unwrap();
             }
+            // As root would have made it, whatever the test's umask.
+            std::fs::set_permissions(
+                &paths.app_data,
+                <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+            )
+            .unwrap();
             std::fs::create_dir(root.join("etc-rakitra")).unwrap();
             let system = System {
                 init: Init::Systemd,
