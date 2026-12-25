@@ -271,7 +271,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [x] **10.0c** ✅ Pengaman OOM untuk gate: `systemd-inhibit` dan `MemoryMax`, keluaran ke scratchpad.
 
 ### B · Gate kode (10.4)
-- [ ] **10.4a** (putaran 1: 64 test gagal dari 2.555, lihat `target/gates/b1-test-all.log`) `cargo test` seluruh workspace, lalu `just check` (fmt, clippy, coverage ≥ 95 %, `cargo deny`, lint web).
+- [x] **10.4a** (2026-12-25; putaran 1: 64 test gagal dari 2.555, sudah diperbaiki) `cargo test` seluruh workspace dan gate lokal hijau: fmt, clippy, coverage (stable dan shipped, pengecualian di `coverage-exclusions.toml`), doc, build, packaging, anggaran, build fuzz, `cargo deny`, `cargo audit`, tautan, design token. `just check` tidak dijalankan utuh karena memuat mutation (dilewati atas perintah owner). Gate `commits` dan `changelog` baru bisa hijau saat squash-merge (butuh `Signed-off-by` dan nomor PR). Lint web tidak berlaku (belum ada `package.json`).
 - [x] **10.4b** `just long` (29 target fuzz × 1 jam tanpa temuan, proptest 100 k hijau), `just fuzz-all`, `just h2spec` (147/147). `just mutants-all` dilewati atas perintah owner (2026-12-25): mutation hanya dijalankan bila owner memintanya.
 - [x] **10.4c** (2026-12-25, dikerjakan subagent review atas semua modul; temuan di `docs/security/m10-temuan.md`) Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
 - [x] **10.4d** (2026-12-25) `/code-review high` atas seluruh diff (2 temuan penting diperbaiki di `c828800`); putaran kedua atas diff perbaikan dikerjakan subagent review, bukan perintah `/code-review medium`.
