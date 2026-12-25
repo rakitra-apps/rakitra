@@ -286,7 +286,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [x] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan. (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
 - [x] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup. (2026-12-25, core dump, `/proc`, journal, database; lihat [temuan](../security/m10-temuan.md))
 - [x] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur. AddressSanitizer (Rust dan C) tanpa error memori; Miri tidak dijalankan ([m10-temuan](../security/m10-temuan.md#addresssanitizer-106g)).
-- [ ] **10.6h** Laporan keamanan di `docs/security/`: temuan, perbaikan, risiko tersisa.
+- [x] **10.6h** Laporan keamanan di `docs/security/`: temuan, perbaikan, risiko tersisa. (2026-12-25, [laporan Fase 1](../security/laporan-fase-1.md))
 
 ### D · Uji sistem dan penerimaan (10.1, 10.2)
 - [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`. Di komputer ini aarch64 hanya lewat emulasi QEMU TCG dan dicatat sebagai emulasi, bukan perangkat keras asli.

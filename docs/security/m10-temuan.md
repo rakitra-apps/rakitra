@@ -1,6 +1,6 @@
-# Temuan keamanan M10 (sementara)
+# Temuan keamanan M10
 
-Laporan ini dilengkapi di langkah 10.6h. Isinya baru bagian yang sudah dikerjakan; yang belum ditandai jelas.
+Catatan rinci per pengujian. Ringkasan, risiko tersisa, dan yang belum diuji ada di [laporan Fase 1](laporan-fase-1.md).
 
 ## Selesai
 
