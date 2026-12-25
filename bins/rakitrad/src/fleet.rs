@@ -311,6 +311,8 @@ impl Fleet {
                 mpsc::error::TrySendError::Full(_) => CallError::Busy,
                 mpsc::error::TrySendError::Closed(_) => CallError::Away,
             })?;
+        // Held while waiting, it would keep a replaced channel open.
+        drop(calls);
         match tokio::time::timeout(timeout, waiting).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(CallError::Closed),

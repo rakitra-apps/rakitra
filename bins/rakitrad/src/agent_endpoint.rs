@@ -187,6 +187,7 @@ enum Ended {
     Stopped,
     Revoked,
     Silent,
+    Replaced,
     Failed(LinkError),
 }
 
@@ -196,6 +197,7 @@ impl std::fmt::Display for Ended {
             Self::Stopped => f.write_str("rakitrad is stopping"),
             Self::Revoked => f.write_str("the certificate is no longer valid"),
             Self::Silent => f.write_str("the worker went quiet or closed"),
+            Self::Replaced => f.write_str("a newer channel of the worker took its place"),
             Self::Failed(error) => write!(f, "{error}"),
         }
     }
@@ -303,7 +305,11 @@ where
                 // Askers that gave up leave no call behind.
                 open.retain(|_, call| !call.answer.is_closed());
             }
-            Some(call) = outgoing.recv() => {
+            call = outgoing.recv() => {
+                // The fleet lets go of a channel when a newer one of the
+                // same worker takes its place. Ending here keeps one
+                // certificate from holding more than one channel.
+                let Some(call) = call else { break Ended::Replaced };
                 if open.len() >= OPEN_CALLS {
                     call.fail(CallError::Busy);
                     continue;
@@ -736,6 +742,38 @@ mod tests {
         served.await.unwrap().unwrap();
         let name: ServerName = "edge-1".parse().unwrap();
         assert!(!f.endpoint.fleet.is_connected(&name));
+    }
+
+    #[tokio::test]
+    async fn a_second_channel_of_a_worker_closes_the_first() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _first_halt, first_served) = open(&f, &cert, &key).await;
+        let mut first = opened.unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        let limit = std::time::Duration::from_secs(600);
+        let fleet = Arc::clone(&f.endpoint.fleet);
+        let asking = name.clone();
+        let asked =
+            tokio::spawn(async move { fleet.ask(&asking, HelperRequest::Ping, limit).await });
+        let _call = receive(&mut first).await.unwrap();
+
+        let (opened, _second_halt, _second_served) = open(&f, &cert, &key).await;
+        let mut second = opened.unwrap();
+
+        let bound = std::time::Duration::from_secs(10);
+        tokio::time::timeout(bound, first_served)
+            .await
+            .expect("the first channel stayed open")
+            .unwrap()
+            .unwrap();
+        assert_eq!(asked.await.unwrap(), Err(CallError::Closed));
+        assert!(f.endpoint.fleet.is_connected(&name));
+        send(&mut second, &Message::Ping { seq: 3 }).await.unwrap();
+        assert_eq!(
+            receive(&mut second).await.unwrap(),
+            Message::Pong { seq: 3 }
+        );
     }
 
     #[tokio::test]
