@@ -279,10 +279,10 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [ ] **10.4f** Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
 
 ### C · Keamanan aktif (10.6)
-- [ ] **10.6a** Audit dependensi dan supply chain: `cargo deny`, `cargo audit`, audit pnpm (pnpm belum punya lockfile; lihat [temuan](../security/m10-temuan.md)).
+- [x] **10.6a** (2026-12-25) Audit dependensi dan supply chain: `cargo deny check` dan `cargo audit` bersih. Audit pnpm tidak berlaku: repo belum punya `package.json` maupun dependensi npm (panel web belum dibuat). Lihat [temuan](../security/m10-temuan.md).
 - [ ] **10.6b** Verifikasi isolasi di VM: batas privilege, capability, seccomp/Landlock, setgid per app, permission file kunci.
 - [x] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser. Hasil di [m10-temuan](../security/m10-temuan.md), dijalankan terhadap build debug lokal.
-- [ ] **10.6d** Pentest panel dan API: brute force login, bypass TOTP, session fixation, CSRF, IDOR, injeksi, path traversal.
+- [x] **10.6d** (2026-12-25) Pentest API panel: brute force login, bypass TOTP, session fixation, CSRF, IDOR (matriks otorisasi), injeksi, path traversal; tanpa temuan. UI web belum ada. Hasil di [m10-temuan](../security/m10-temuan.md).
 - [ ] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan.
 - [ ] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup.
 - [ ] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur.

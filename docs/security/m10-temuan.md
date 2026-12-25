@@ -6,7 +6,7 @@ Laporan ini dilengkapi di langkah 10.6h. Isinya baru bagian yang sudah dikerjaka
 
 | Langkah | Hasil |
 |---|---|
-| 10.6a Dependensi | `cargo audit` (249 crate) dan `cargo deny` bersih. `web/` belum punya `pnpm-lock.yaml`, jadi audit pnpm belum bisa dijalankan; ini harus ada sebelum rilis. |
+| 10.6a Dependensi | `cargo audit` (249 crate) dan `cargo deny` bersih. Repo belum punya `package.json` maupun dependensi npm (panel web belum dibuat), jadi audit pnpm tidak berlaku sampai UI ditambahkan. |
 | 10.4 `/security-review` | Tidak ada temuan berkeyakinan tinggi. |
 | 10.4 `/code-review high` | Dua temuan penting dan enam nit, semuanya diperbaiki. |
 | 10.6b Seccomp | Allowlist dibaca per syscall. **Temuan:** `clone3` tidak ada di allowlist, jadi proses yang membuat thread lewat glibc modern dibunuh (`SIGSYS`), bukan dijawab `ENOSYS`. Diperbaiki, dengan test yang gagal sebelum perbaikan (`an_app_can_still_start_a_thread_under_the_filters`). |
@@ -45,12 +45,18 @@ Catatan: dua deviasi informasional, bukan celah. Request dengan LF tanpa CR dite
 - Path: `..`, `%2e%2e`, `%00`, path 10 KB, traversal ke `/etc/passwd`: 404. TRACE, CONNECT, PATCH: 405.
 - Cookie sesi `__Host-rakitra-session`: `Secure; HttpOnly; SameSite=Strict`. Penulisan tanpa token CSRF 403 `csrf_failed`; dari Origin asing 403.
 - Logout (204) langsung mencabut token (401).
-- Belum diuji: bypass TOTP, reauth, tanda tangan webhook (sudah ada test unit dan fuzz).
+- Session fixation: cookie yang ditanam penyerang diganti saat login, dan cookie tanaman itu dijawab 401.
+- TOTP (`totp_pentest.py`, 13 dari 13 lulus): kode salah 422, password saja 401 `second_factor_required`, kode konfirmasi tidak bisa diulang, tiap kode sekali pakai, kode basi ditolak, kode pemulihan sekali pakai, reauth butuh faktor kedua, tebakan berulang 429.
+- IDOR dan peran: matriks otorisasi (`bins/rakitrad/src/api/matrix.rs`) lulus di `cargo test --workspace`.
+- Panel web belum dibuat; yang diuji adalah API panel. Tanda tangan webhook hanya dicakup test unit dan fuzz.
 
 ## Cacat nyata yang ditemukan di sesi ini
 
 - Seccomp: `clone3` tidak ada di allowlist, sehingga app yang membuat thread lewat glibc modern mati dengan `SIGSYS` (commit `3b803b5`, ada test regresi).
 - Test `a_worker_replaced_by_one_of_the_same_name_is_sent_its_own_table` race: gagal sekitar satu dari tiga kali bila `watch` berjalan di antara `add_server` dan `add_domain`. Diperbaiki dengan `RoutesChanged::notify`.
+
+- `rakitra-run` gagal di server yang punya mount di bawah `/dev` (misalnya `/dev/pts`): setelah `tmpfs` privat menutup `/dev`, penyegelan masih mencoba membaca mount yang tertutup itu. Ditemukan `just system-all`; ada di `develop` sejak M8. Gagalnya tertutup (job ditolak, bukan berjalan tanpa isolasi). Diperbaiki.
+- Handle record DNS dibatasi 256 byte, lebih kecil dari nama terpanjang: DNS-01 untuk host panjang selalu gagal. Diperbaiki (600 byte).
 
 ## Memory safety (10.6g) dan kebocoran secret (10.6f), pemeriksaan statis
 
@@ -64,5 +70,3 @@ Catatan: dua deviasi informasional, bukan celah. Request dengan LF tanpa CR dite
 
 - 10.6b di VM: batas privilege dan capability pada proses yang berjalan, setgid per app.
 - 10.6e multi-server; 10.6f secara dinamis (crash dump, `environ`, backup); 10.6g dengan Miri atau sanitizer.
-- 10.6a: `pnpm audit` butuh `web/pnpm-lock.yaml`, yang belum ada.
-- File yang belum dibaca per baris: `conn.rs`, `http2.rs`, `strict.rs`, dan sebagian `forward.rs` di proxy; sebagian besar `rakitra-crypto` dan penyedia DNS.
