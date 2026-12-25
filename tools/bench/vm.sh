@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Resilience and load profiles against a whole Rakitra server in one lab VM
+# (roadmap M10, step 10.7): 1 vCPU / 512 MiB, installed from the release
+# layout with packaging/install-files.sh, loaded from the host.
+#
+#   vm.sh setup [image]      start the VM, install, deploy a site and an app
+#   vm.sh idle [seconds]     resources with no traffic
+#   vm.sh load               minimal, medium and extreme request profiles
+#   vm.sh soak [seconds]     medium load for a long time, sampled each minute
+#   vm.sh chaos              kill -9, full disk, no memory, reboot
+#   vm.sh down
+#
+# Needs the static release binaries (`just system-build`), `lab.sh net-up`,
+# oha and curl. Results go to target/lab/results/.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+lab="$root/tools/lab/lab.sh"
+bin="$root/target/x86_64-unknown-linux-musl/release"
+out="$root/target/lab/results"
+vm=bench
+ip=10.77.0.11
+site=site.lab
+app=app.lab
+mkdir -p "$out"
+
+guest() { "$lab" ssh "$vm" "$@"; }
+say() { echo "$*" | tee -a "$out/$log"; }
+
+oha_run() { # host, then oha arguments
+    local host=$1
+    shift
+    taskset -c 8-13 oha --no-tui --output-format json -H "Host: $host" "$@" "http://$ip/" |
+        python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+s, p = d["summary"], d["latencyPercentiles"]
+ms = lambda x: "n/a" if x is None else "%.2f" % (x * 1e3)
+print("  rps=%.0f ok=%.4f p50=%sms p95=%sms p99=%sms status=%s errors=%s" % (
+    s["requestsPerSec"], s["successRate"], ms(p.get("p50")), ms(p.get("p95")), ms(p.get("p99")),
+    d["statusCodeDistribution"], d["errorDistribution"]))'
+}
+
+# One line per Rakitra process and app, and the memory of the whole VM.
+snapshot() {
+    say "-- $1"
+    guest sh <<'SNAP' | tee -a "$out/$log"
+for pid in $(pgrep -f '^(/usr/local/(bin|libexec/rakitra)/rakitra|/var/lib/rakitra/apps)' || true); do
+    name=$(tr '\0' ' ' <"/proc/$pid/cmdline" | cut -d' ' -f1)
+    echo "  ${name##*/}: rss=$(awk '/VmRSS/{print $2}' /proc/$pid/status)KiB hwm=$(awk '/VmHWM/{print $2}' /proc/$pid/status)KiB fds=$(ls /proc/$pid/fd | wc -l) threads=$(awk '/Threads/{print $2}' /proc/$pid/status) cpu_ticks=$(awk '{print $14+$15}' /proc/$pid/stat) wakeups=$(awk '/^voluntary/{print $2}' /proc/$pid/status)"
+done
+awk '/MemTotal|MemAvailable|SwapTotal|SwapFree/{printf "  %s %s KiB\n",$1,$2}' /proc/meminfo
+echo "  oom_kills=$(awk '/^oom_kill /{print $2}' /proc/vmstat) failed_units=$(systemctl --failed --no-legend 2>/dev/null | wc -l)"
+SNAP
+}
+
+answers() { curl -s -o /dev/null -m 2 -w '%{http_code}' -H "Host: $1" "http://$ip/" || true; }
+
+# Seconds until both domains answer 200 again, at most 180.
+recovery() {
+    local start
+    start=$(date +%s.%N)
+    for _ in $(seq 1 900); do
+        if [ "$(answers $site)" = 200 ] && [ "$(answers $app)" = 200 ]; then
+            say "  recovered in $(echo "$(date +%s.%N) - $start" | bc)s"
+            return 0
+        fi
+        sleep 0.2
+    done
+    say "  NOT recovered: site=$(answers $site) app=$(answers $app)"
+    return 1
+}
+
+cmd_setup() {
+    log=setup.txt
+    : >"$out/$log"
+    local image=${1:-debian-12} rel
+    "$lab" net-up
+    "$lab" start "$vm" "$image" 11 0
+    "$lab" wait "$vm"
+    rel=$(mktemp -d)
+    cp "$bin/rakitrad" "$bin/rakitra-proxy" "$bin/rakitra" "$bin/rakitra-run" "$rel/"
+    cp "$root/target/x86_64-unknown-linux-musl/release-helper/rakitra-helper" "$rel/"
+    cp -R "$root/packaging" "$rel/packaging"
+    cp "$bin/rakitra-vm-app" "$rel/"
+    tar -C "$rel" -cf - . | guest 'mkdir -p /root/rel && tar -C /root/rel -xf -'
+    rm -rf "$rel"
+    guest 'cloud-init status --wait >/dev/null 2>&1; sh /root/rel/packaging/install-files.sh --release /root/rel' 2>&1 | tee -a "$out/$log"
+    guest sh <<'DEPLOY' 2>&1 | tee -a "$out/$log"
+set -eu
+umask 077
+head -c 24 /dev/urandom | base64 >/root/password
+umask 022
+for _ in $(seq 50); do [ -S /run/rakitra/api.sock ] && break; sleep 0.2; done
+rk() { /usr/local/bin/rakitra --no-input "$@"; }
+rk user create owner </root/password
+rk login --username owner </root/password
+rk project create demo
+rk environment create demo prod
+rk app create site -p demo -e prod
+rk domain add site site.lab
+rk app create web -p demo -e prod
+rk domain add web app.lab
+mkdir -p /root/site /root/web
+head -c 4096 /dev/urandom | base64 >/root/site/index.html
+cp /root/rel/rakitra-vm-app /root/web/
+printf '[app]\nbuild = "binary"\nstart = ["rakitra-vm-app", "serve", "v1"]\n' >/root/web/rakitra.toml
+rk deploy site --dir /root/site
+rk deploy web --dir /root/web
+DEPLOY
+    recovery
+    snapshot "after setup"
+}
+
+cmd_idle() {
+    log=idle.txt
+    : >"$out/$log"
+    local seconds=${1:-3600}
+    sleep 30
+    snapshot "idle start"
+    sleep "$seconds"
+    snapshot "idle after ${seconds}s"
+}
+
+cmd_load() {
+    log=load.txt
+    : >"$out/$log"
+    snapshot "before"
+    for run in 1 2 3; do
+        for host in $site $app; do
+            say "== minimal (100 rps, 10 conn, 30s) $host run $run"
+            oha_run "$host" -q 100 -c 10 -z 30s | tee -a "$out/$log"
+            snapshot "after"
+        done
+    done
+    for run in 1 2 3; do
+        for host in $site $app; do
+            say "== medium (200 conn, unlimited, 30s) $host run $run"
+            oha_run "$host" -c 200 -z 30s | tee -a "$out/$log"
+            snapshot "after"
+        done
+    done
+    for conns in 1000 10000; do
+        for host in $site $app; do
+            say "== extreme ($conns conn, 30s) $host"
+            (ulimit -n 65536 && oha_run "$host" -c "$conns" -z 30s -t 10s) | tee -a "$out/$log"
+            snapshot "after"
+        done
+    done
+    say "== 1 GiB request body to the app"
+    head -c 1073741824 /dev/zero |
+        curl -s -o /dev/null -m 600 -H "Host: $app" -H 'Expect:' -T - \
+            -w '  status=%{http_code} sent=%{size_upload} seconds=%{time_total}\n' "http://$ip/" |
+        tee -a "$out/$log" || say "  curl failed"
+    snapshot "after 1 GiB"
+    say "== slow requests: 2000 connections holding half a header for 60s"
+    python3 - "$ip" <<'SLOW' | tee -a "$out/$log" &
+import socket, sys, time
+held = []
+for i in range(2000):
+    try:
+        s = socket.create_connection((sys.argv[1], 80), timeout=2)
+        s.sendall(b"GET / HTTP/1.1\r\nHost: site.lab\r\nX-Slow: ")
+        held.append(s)
+    except OSError:
+        pass
+print("  held", len(held), flush=True)
+time.sleep(60)
+def open_(s):
+    s.setblocking(False)
+    try:
+        return s.recv(1) != b""
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+print("  still open after 60s", sum(map(open_, held)))
+SLOW
+    sleep 15
+    say "  an honest request meanwhile: $(answers $site)"
+    snapshot "during slow requests"
+    wait
+    say "== recovery after the extremes"
+    recovery
+    oha_run $app -q 100 -c 10 -z 10s | tee -a "$out/$log"
+    snapshot "end"
+}
+
+cmd_soak() {
+    log=soak.txt
+    : >"$out/$log"
+    local seconds=${1:-43200}
+    snapshot "soak start"
+    (oha_run $site -q 1000 -c 50 -z "${seconds}s" | tee -a "$out/$log") &
+    (oha_run $app -q 1000 -c 50 -z "${seconds}s" | tee -a "$out/$log") &
+    local end=$(($(date +%s) + seconds))
+    while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 600
+        snapshot "soak $(date -u +%H:%M)"
+    done
+    wait
+    snapshot "soak end"
+}
+
+cmd_chaos() {
+    log=chaos.txt
+    : >"$out/$log"
+    recovery
+    for process in rakitra-proxy rakitrad rakitra-helper rakitra-vm-app; do
+        say "== kill -9 $process"
+        guest "pkill -9 -f '(^|/)$process( |\$)' || echo '  nothing killed'" | tee -a "$out/$log"
+        sleep 1
+        recovery || true
+    done
+    say "== disk full"
+    # shellcheck disable=SC2016  # the guest expands it
+    guest 'fallocate -l "$(df --output=avail -B1 / | tail -1)" /root/fill 2>/dev/null || dd if=/dev/zero of=/root/fill bs=1M 2>/dev/null; df -h / | tail -1' | tee -a "$out/$log"
+    say "  requests with a full disk: site=$(answers $site) app=$(answers $app)"
+    guest 'rakitra --no-input deploy web --dir /root/web 2>&1 | tail -3' | tee -a "$out/$log" || true
+    guest 'rm /root/fill'
+    recovery || true
+    say "== memory exhausted"
+    guest 'systemd-run --scope -q -p OOMScoreAdjust=900 sh -c "tail /dev/zero" 2>&1; echo "  hog ended $?"' | tee -a "$out/$log" || true
+    recovery || true
+    snapshot "after oom"
+    say "== restart rakitrad during a deploy"
+    guest '(rakitra --no-input deploy web --dir /root/web >/root/deploy.log 2>&1 &) ; sleep 0.3; systemctl restart rakitrad; sleep 20; rakitra --no-input deploy web --dir /root/web 2>&1 | tail -3' | tee -a "$out/$log" || true
+    recovery || true
+    say "== reboot"
+    guest 'systemctl reboot' || true
+    sleep 5
+    "$lab" wait "$vm"
+    recovery || true
+    snapshot "after reboot"
+    say "== deploys and a rollback under load"
+    (oha_run $app -q 500 -c 20 -z 90s | tee -a "$out/$log") &
+    sleep 5
+    for _ in 1 2 3; do
+        guest "rakitra --no-input deploy web --dir /root/web 2>&1 | tail -1" | tee -a "$out/$log" || true
+    done
+    guest "rakitra --no-input rollback web 2>&1 | tail -1" | tee -a "$out/$log" || true
+    wait
+    snapshot "end"
+}
+
+case "${1:-}" in
+setup) shift && cmd_setup "$@" ;;
+idle) shift && cmd_idle "$@" ;;
+load) cmd_load ;;
+soak) shift && cmd_soak "$@" ;;
+chaos) cmd_chaos ;;
+down) "$lab" net-down ;;
+*) echo "usage: vm.sh setup|idle|load|soak|chaos|down" >&2 && exit 1 ;;
+esac
