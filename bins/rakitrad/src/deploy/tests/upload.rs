@@ -991,12 +991,16 @@ async fn a_deleted_apps_cleanup_reaches_its_worker_and_waits_while_it_is_away() 
         .unwrap()
         .register(&"edge-1".parse().unwrap());
     let record = Arc::clone(&seen);
+    // A unit of the deleted app is still there.
+    let unit = (f.app.name.as_str().to_owned(), 20001);
     tokio::spawn(async move {
         while let Some(call) = incoming.recv().await {
             record.lock().unwrap().push(call.task.clone());
             match call.task.clone() {
                 Task::Disk(rakitra_link::DiskRequest::Units) => {
-                    call.finish_disk(DiskOutcome::Units { units: Vec::new() });
+                    call.finish_disk(DiskOutcome::Units {
+                        units: vec![unit.clone()],
+                    });
                 }
                 Task::Disk(_) => {
                     call.finish_disk(DiskOutcome::Done);
@@ -1015,7 +1019,13 @@ async fn a_deleted_apps_cleanup_reaches_its_worker_and_waits_while_it_is_away() 
     assert_eq!(f.db().app_cleanups().await.unwrap(), []);
     assert!(f.driver().calls().is_empty(), "{:?}", f.driver().calls());
     let asked = format!("{:?}", seen.lock().unwrap());
-    for wanted in ["RemoveAppData", "DeleteAppUser", "RemoveApp", "RemoveEnv"] {
+    for wanted in [
+        "RemoveUnit",
+        "RemoveAppData",
+        "DeleteAppUser",
+        "RemoveApp",
+        "RemoveEnv",
+    ] {
         assert!(asked.contains(wanted), "{wanted}: {asked}");
     }
 }

@@ -133,6 +133,8 @@ Dijalankan 2026-12-25 dengan `nightly-2026-12-08`, seluruh workspace (`--lib --b
 `tools/lab/multi.sh`: satu main dan dua worker (Debian 12, 1 vCPU, 512 MB), dipasang dengan installer.
 
 - **Cacat 🔴 (fungsi, bukan celah):** deploy ke worker selalu gagal (`helper_failed`). Agent menaruh env file di `/var/lib/rakitra-agent/env-staging`, sedangkan unit helper yang dipasang installer selalu membaca `/var/lib/rakitra/env-staging`. Diperbaiki: installer mengisi `--env-staging-dir` sesuai role (systemd dan OpenRC), diperiksa `packaging/check.sh`. Test VM sebelumnya tidak pernah men-deploy ke worker.
+- **Cacat 🟡 (keamanan):** menghapus app di worker tidak pernah menghentikan unitnya. Daftar unit diambil dari worker, tetapi penghapusannya diarahkan ke main karena baris app sudah tidak ada. App tetap berjalan dengan env file (berisi secret) di worker, dan helper menolak menghapus direktorinya (`InUse`) berulang tiap menit. Diperbaiki di `forget()`; test regresi gagal sebelum perbaikan.
+- **Sesuai desain, perlu diketahui:** `server remove` adalah pencabutan (ADR 0026). Bila dijalankan saat bersih-bersih masih tertunda, worker yang dilepas tetap menjalankan apa yang ada padanya. Panduan instalasi kini memperingatkan ini.
 - Join hanya bisa dilakukan selagi panel public; panduan dan keluaran `rakitra server add` kini menyebutnya. Setelah panel kembali private, kanal agent tetap bekerja dan app di kedua worker menjawab 200.
 
 ## Belum dikerjakan

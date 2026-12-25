@@ -586,7 +586,12 @@ impl Deployer {
             Ok(units) => {
                 let mut all = true;
                 for (_, port) in units.into_iter().filter(|(owner, _)| owner == app) {
-                    all &= self.remove_instance(app, port).await;
+                    // Not `remove_instance`: the app's row is gone, so only
+                    // the cleanup's seat knows which server it ran on.
+                    all &= log_failure(
+                        &format!("removing instance {app} on port {}", port.get()),
+                        seat.remove_instance(app, port).await,
+                    );
                 }
                 all
             }

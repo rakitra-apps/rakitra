@@ -84,3 +84,7 @@ curl -fsSL https://get.rakitra.app | sh -s -- join https://panel.example.com --n
 ```
 
 Installer meminta token tanpa menampilkannya. Token hanya berlaku sekali.
+
+### Melepas server worker
+
+Hapus dulu domain dan app di worker itu selagi worker masih tersambung, tunggu instance-nya berhenti (paling lama sekitar satu menit), baru jalankan `rakitra server remove <nama>`. Perintah itu mencabut sertifikat worker dan membuang pekerjaan bersih-bersih yang masih tertunda. Kalau worker sedang tidak tersambung, apa yang masih berjalan di sana **terus berjalan dan melayani** sampai server itu dibersihkan atau dipasang ulang.

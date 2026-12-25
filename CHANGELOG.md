@@ -113,6 +113,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - DNS-01 kini bisa diterbitkan untuk nama host panjang (handle record DNS sampai 600 byte, sebelumnya 256).
 - `rakitra setup` kini menampilkan kode pemulihan faktor kedua (sebelumnya dibuat tetapi tidak pernah diperlihatkan), dan alamat `otpauth://` juga tampil pada mode `--json`.
 - Deploy ke server worker kini berhasil. Sebelumnya selalu gagal (`helper_failed`) pada instalasi asli, karena `rakitra-helper` di worker mencari env file di direktori data server utama.
+- Menghapus app yang berjalan di worker kini menghentikan instance-nya. Sebelumnya unit dan env file-nya tetap ada di worker, dan direktori app tidak pernah terhapus.
 - Meng-upgrade server worker tanpa `--role` tidak lagi mengubahnya menjadi server utama dengan `rakitrad` dan master key sendiri.
 - Firewall hasil hardening kini menerima jawaban DHCPv6, sehingga server yang alamat IPv6-nya dari DHCP tidak kehilangan alamat.
 - Di Alpine, aplikasi Node dan Go tidak lagi dibunuh saat start: `io_uring` dan `pidfd` kini dijawab `ENOSYS`. `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, dan `/dev/fd` tersedia di dalam sandbox.
