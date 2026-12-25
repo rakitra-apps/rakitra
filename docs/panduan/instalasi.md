@@ -75,6 +75,8 @@ Di server utama, sesudah panel punya domain:
 rakitra server add worker-a     # mencetak token, hanya sekali
 ```
 
+Join dikirim ke domain panel, jadi panel harus **public** selama join. Di mode private, domain panel tidak menjawab sama sekali. Pindahkan dengan `rakitra panel mode public` lalu `rakitra panel confirm` (lihat mode panel di [keamanan](../04-security.md#mode-panel-public--private)). Sesudah semua worker join, panel boleh dikembalikan ke private: kanal worker tetap jalan.
+
 Di server baru, sebagai root:
 
 ```sh

@@ -140,7 +140,7 @@ fn invitation(name: &ServerName, invite: &WorkerInvite) -> String {
     format!(
         "Added server {name}.\n\n\
          Join token (shown once, valid until {} UTC):\n  {}\n\n\
-         On the new server, as the user of the agent, run:\n  rakitra join https://<panel domain> --name {name}\nand paste the token when asked.\n",
+         On the new server, as the user of the agent, run:\n  rakitra join https://<panel domain> --name {name}\nand paste the token when asked.\nThe panel must be public while it joins: a private panel does not answer.\n",
         utc(invite.token_expires_at_unix_ms),
         sanitize(&invite.token),
     )
