@@ -6,7 +6,7 @@
 #   vm.sh setup [image]      start the VM, install, deploy a site and an app
 #   vm.sh idle [seconds]     resources with no traffic, three windows in a row
 #   vm.sh load               minimal, medium and extreme request profiles
-#   vm.sh soak [seconds]     medium load for a long time, sampled each minute
+#   vm.sh soak [s] [every] [rps]  load for a long time (12 h, 1000 rps each), sampled; rps 0 = unlimited
 #   vm.sh chaos              kill -9, full disk, no memory, reboot
 #   vm.sh down
 #
@@ -280,13 +280,15 @@ SLOW
 cmd_soak() {
     log=soak.txt
     : >"$out/$log"
-    local seconds=${1:-43200}
+    local seconds=${1:-43200} every=${2:-600} rate=${3:-1000}
+    local limit=()
+    [ "$rate" = 0 ] || limit=(-q "$rate")
     snapshot "soak start"
-    (oha_run $site -q 1000 -c 50 -z "${seconds}s" | tee -a "$out/$log") &
-    (oha_run $app -q 1000 -c 50 -z "${seconds}s" | tee -a "$out/$log") &
+    (oha_run $site "${limit[@]}" -c 50 -z "${seconds}s" | tee -a "$out/$log") &
+    (oha_run $app "${limit[@]}" -c 50 -z "${seconds}s" | tee -a "$out/$log") &
     local end=$(($(date +%s) + seconds))
     while [ "$(date +%s)" -lt "$end" ]; do
-        sleep 600
+        sleep "$every"
         snapshot "soak $(date -u +%H:%M)"
     done
     wait
