@@ -225,9 +225,11 @@ else
         user_exists rakitra-proxy || adduser -S -D -H -h /nonexistent -s /sbin/nologin -G rakitra-proxy -g "Rakitra proxy" rakitra-proxy
         owner_rakitrad=rakitrad:rakitrad
         owner_proxy=rakitra-proxy:rakitra-proxy
+        owner_proxy_parent=root:rakitra-proxy
     else
         owner_rakitrad=''
         owner_proxy=''
+        owner_proxy_parent=''
     fi
     # dir MODE OWNER PATH
     dir() {
@@ -241,7 +243,9 @@ else
     dir 0755 "$owner_rakitrad" "$root/srv/rakitra/apps"
     dir 0755 "$owner_rakitrad" "$root/srv/rakitra/toolchains"
     dir 0700 "$owner_rakitrad" "$root/var/lib/rakitra"
-    dir 0700 "$owner_proxy" "$root/var/lib/rakitra-proxy"
+    # Root's parent, so that no other local user reaches what the proxy wrote.
+    dir 0750 "$owner_proxy_parent" "$root/var/lib/rakitra-proxy"
+    dir 0700 "$owner_proxy" "$root/var/lib/rakitra-proxy/state"
     dir 0700 "$owner_rakitrad" "$root/var/lib/rakitra-agent"
 fi
 

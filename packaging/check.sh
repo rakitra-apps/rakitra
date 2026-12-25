@@ -108,6 +108,13 @@ if "$here/install-files.sh" --release "$release" --root "$scratch/other" >/dev/n
     fail "a release without rakitra-proxy was accepted"
 fi
 
+# The proxy's state sits below a directory of root's, which the proxy cannot
+# open to other users: that is what keeps a setuid file there out of reach.
+[ "$(stat -c %a "$alpine/var/lib/rakitra-proxy")" = 750 ] || fail "the proxy's state parent is not 0750"
+[ "$(stat -c %a "$alpine/var/lib/rakitra-proxy/state")" = 700 ] || fail "the proxy's state is not 0700"
+grep -q '^d /var/lib/rakitra-proxy  *0750  *root ' "$here/tmpfiles.d/rakitra.conf" ||
+    fail "tmpfiles.d does not give the proxy's state a parent of root's"
+
 # systemd answers openat2 with ENOSYS under RestrictSUIDSGID=, and the proxy
 # opens its static sites with openat2: it would never start.
 ! grep -q '^RestrictSUIDSGID=' "$root/etc/systemd/system/rakitra-proxy.service" ||

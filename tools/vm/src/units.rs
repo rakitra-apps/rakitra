@@ -40,6 +40,15 @@ const SERVICES: [(&str, &[&str]); 3] = [
     ),
 ];
 
+/// Where the proxy writes, and the directory above it that no one else enters.
+const PROXY_STATE: [(&str, &str); 2] = [
+    ("/var/lib/rakitra-proxy", "750 root:rakitra-proxy"),
+    (
+        "/var/lib/rakitra-proxy/state",
+        "700 rakitra-proxy:rakitra-proxy",
+    ),
+];
+
 /// What the earlier scenarios leave behind that a fresh host does not have.
 const CLEAR: &str = "systemctl stop 'rakitra-test-*' && \
     rm -rf /var/lib/rakitra /var/lib/rakitra-proxy /run/rakitra";
@@ -124,6 +133,10 @@ pub fn run(vm: &mut Vm<'_>, release: &Release<'_>) -> Result<Vec<String>, Alpine
     for (name, probe) in SERVICES {
         serves(vm, name, probe)?;
     }
+    for (path, expected) in PROXY_STATE {
+        let found = vm.check(&["stat", "-c", "%a %U:%G", path])?;
+        fact(path, expected, found.trim())?;
+    }
     Ok(vec![
         "units: helper, proxy and rakitrad serve under the shipped units, without a restart"
             .to_owned(),
@@ -144,6 +157,12 @@ mod tests {
     fn healthy(line: &str) -> Output {
         if line.contains("NRestarts") {
             return ok("0\n");
+        }
+        if line.contains("'stat'") {
+            if line.contains("rakitra-proxy/state") {
+                return ok("700 rakitra-proxy:rakitra-proxy\n");
+            }
+            return ok("750 root:rakitra-proxy\n");
         }
         ok("")
     }
@@ -250,6 +269,20 @@ mod tests {
         assert!(matches!(
             result,
             Err(AlpineError::Fact { found, .. }) if found == "2"
+        ));
+    }
+
+    #[test]
+    fn a_proxy_state_others_can_reach_is_caught() {
+        let (result, _) = scenario(|line, _| {
+            if line.contains("'stat'") {
+                return Ok(ok("700 rakitra-proxy:rakitra-proxy\n"));
+            }
+            Ok(healthy(line))
+        });
+        assert!(matches!(
+            result,
+            Err(AlpineError::Fact { what, .. }) if what == "/var/lib/rakitra-proxy"
         ));
     }
 

@@ -1154,7 +1154,16 @@ mod tests {
         let image = image::find("debian-12").unwrap();
         let mut s = setup(image);
         s.request.packaging = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging"));
-        let mut runner = healthy(image, |line| line.contains("NRestarts").then(|| ok("0\n")));
+        let mut runner = healthy(image, |line| {
+            if line.contains("NRestarts") {
+                return Some(ok("0\n"));
+            }
+            if line.contains("'%a %U:%G' '/var/lib/rakitra-proxy/state'") {
+                return Some(ok("700 rakitra-proxy:rakitra-proxy\n"));
+            }
+            line.contains("'%a %U:%G' '/var/lib/rakitra-proxy'")
+                .then(|| ok("750 root:rakitra-proxy\n"))
+        });
         runner.process.borrow_mut().life = Life::PowersOff;
         let mut out = Vec::new();
         smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap();
