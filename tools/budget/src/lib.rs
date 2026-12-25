@@ -59,12 +59,13 @@ const HELPER_MAX_SIZE_KIB: &str = "2048";
 /// `rakitrad`'s RSS budget in KiB, idle and under load: 25 MiB.
 const RAKITRAD_MAX_RSS_KIB: &str = "25600";
 
-/// `rakitrad`'s binary size budget in KiB: 12 MiB (raised from 4 MiB in
+/// `rakitrad`'s binary size budget in KiB: 15 MiB (raised from 4 MiB in
 /// step 2.5a, when sign-in made the auth stack reachable, from 5 MiB in
 /// step 3.3b, when the deploy engine and the runtime crate joined, and
-/// from 6 MiB in step 3.5a, when uploads brought gzip and tar in, and
-/// from 7 MiB in step 5.4d, when the ACME client joined; ADR 0019).
-const RAKITRAD_MAX_SIZE_KIB: &str = "12288";
+/// from 6 MiB in step 3.5a, when uploads brought gzip and tar in, from
+/// 7 MiB in step 5.4d, when the ACME client joined, and from 12 MiB at
+/// the end of phase 1, after workers and DNS-01 joined; ADR 0019).
+const RAKITRAD_MAX_SIZE_KIB: &str = "15360";
 
 /// `rakitra-proxy`'s RSS budget in KiB, idle and under load: 15 MiB.
 const PROXY_MAX_RSS_KIB: &str = "15360";
