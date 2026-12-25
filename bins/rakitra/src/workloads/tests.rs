@@ -1083,7 +1083,7 @@ fn app_create_whose_source_fails_says_the_app_exists_and_what_to_run() {
     assert_eq!(
         outcome.stderr,
         "rakitra: created app web, but its Git source was not set: unavailable said; \
-         set it with: rakitra git set web https://github.com/shop/web.git --branch main\n"
+         set it with: rakitra git set web https://github.com/shop/web.git --branch main --remote local\n"
     );
     assert_eq!(script.seen().len(), 4);
 }

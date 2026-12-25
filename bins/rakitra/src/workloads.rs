@@ -340,6 +340,7 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
         }));
     };
     // A second request: the app exists now, whatever becomes of its source.
+    let remote = run.remote_name().to_owned();
     decode::<AppInfo>(&raw)
         .and_then(|created| {
             run.call(&async |client| {
@@ -349,7 +350,7 @@ fn app_create(run: &mut Run<'_, '_, '_>, matches: &ArgMatches) -> Result<Vec<u8>
         .map_err(|failure| Failure {
             message: format!(
                 "created app {name}, but its Git source was not set: {}; set it with: \
-                 rakitra git set {name} {url} --branch {branch}",
+                 rakitra git set {name} {url} --branch {branch} --remote {remote}",
                 failure.message
             ),
             ..failure

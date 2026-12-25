@@ -62,6 +62,29 @@ fn add_prints_the_token_once_with_what_to_do() {
 }
 
 #[test]
+fn add_replaces_terminal_controls_in_the_token() {
+    let hostile = invite().replace("rjt1_abc", r"rjt1_\u001b]52;c;eA==\u0007\u009b2J\u202e");
+    let script = Script::new(&[("201 Created", &hostile)]);
+
+    let outcome = rakitra(&["server", "add", "edge-1"], &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(
+        !outcome
+            .stdout
+            .contains(['\u{1b}', '\u{7}', '\u{9b}', '\u{202e}']),
+        "{:?}",
+        outcome.stdout
+    );
+    assert!(
+        outcome.stdout.contains("rjt1_\u{fffd}]52"),
+        "{}",
+        outcome.stdout
+    );
+    script.seen();
+}
+
+#[test]
 fn add_json_prints_the_answer() {
     let script = Script::new(&[("201 Created", &invite())]);
 

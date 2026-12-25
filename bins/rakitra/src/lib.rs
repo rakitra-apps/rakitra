@@ -676,7 +676,7 @@ pub(crate) fn report(failure: &Failure, json: bool, stderr: &mut dyn Write) {
             },
         };
         // Two strings always serialize.
-        let mut text = serde_json::to_string(&body).unwrap_or_default();
+        let mut text = escape_steering(&serde_json::to_string(&body).unwrap_or_default());
         text.push('\n');
         text
     } else {
@@ -699,6 +699,23 @@ pub fn sanitize(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Serialized JSON with the characters serde leaves raw but a terminal may
+/// act on (DEL, C1 controls, bidi controls) written as `\u` escapes. They
+/// can only occur inside strings, so the value is unchanged.
+fn escape_steering(json: &str) -> String {
+    let mut text = String::with_capacity(json.len());
+    for c in json.chars() {
+        if c.is_control() || is_bidi_control(c) {
+            // All of these are in the basic multilingual plane.
+            // Writing to a string cannot fail.
+            let _ = std::fmt::Write::write_fmt(&mut text, format_args!("\\u{:04x}", u32::from(c)));
+        } else {
+            text.push(c);
+        }
+    }
+    text
 }
 
 /// The bidi marks, embeddings, overrides and isolates.

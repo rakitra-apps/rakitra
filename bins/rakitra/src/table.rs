@@ -1,7 +1,7 @@
 //! Tables and times for people ([ADR 0016]).
 //!
 //! - A table is a header row and rows of cells, each column as wide as
-//!   its widest cell, two spaces apart, and no spaces at the end of a
+//!   its widest cell (at most 256 characters), two spaces apart, and no spaces at the end of a
 //!   line. Width is counted in characters.
 //! - Every cell is passed through [`sanitize`], so text from the server
 //!   cannot steer the terminal; nor can it break the table, since newlines
@@ -11,6 +11,11 @@
 //! [ADR 0016]: https://github.com/rakitra-apps/rakitra/blob/develop/docs/adr/0016-cli.md#output-dan-exit-code
 
 use crate::sanitize;
+
+/// The widest a column is padded to. A longer cell is printed whole but
+/// does not widen the others, so one huge cell in an answer cannot make the
+/// table many times the size of the answer.
+const PADDED_WIDTH: usize = 256;
 
 /// Columns of text under a header.
 #[derive(Debug)]
@@ -52,6 +57,7 @@ impl Table {
                     .map(|cell| cell.chars().count())
                     .max()
                     .unwrap_or_default()
+                    .min(PADDED_WIDTH)
             })
             .collect();
         let mut text = String::new();
@@ -211,6 +217,20 @@ mod tests {
         assert_eq!(utc(-DAY_MS), "1969-12-31 00:00");
         // 1900-03-01 00:00 (1900 is not a leap year).
         assert_eq!(utc(-2_203_891_200_000), "1900-03-01 00:00");
+    }
+
+    #[test]
+    fn a_cell_past_the_padded_width_does_not_widen_the_column() {
+        let long = "a".repeat(PADDED_WIDTH + 100);
+        let mut table = Table::new(&["X", "Y"]);
+        table.row([long.as_str(), "1"]);
+        table.row(["b", "2"]);
+
+        let text = table.render();
+
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], format!("{long}  1"));
+        assert_eq!(lines[2], format!("b{}2", " ".repeat(PADDED_WIDTH + 1)));
     }
 
     #[test]
