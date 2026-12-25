@@ -46,13 +46,17 @@ pub enum HandleError {
 pub struct RecordHandle(String);
 
 impl RecordHandle {
+    /// Room for a zone and a record name of 253 bytes each, a 43 byte value
+    /// and the separators between them.
+    const MAX_LEN: usize = 600;
+
     /// Wraps a provider's record id.
     ///
     /// # Errors
     ///
-    /// [`HandleError`] when it is empty, longer than 256 bytes, or not printable ASCII.
+    /// [`HandleError`] when it is empty, longer than 600 bytes, or not printable ASCII.
     pub fn new(text: &str) -> Result<Self, HandleError> {
-        if text.is_empty() || text.len() > 256 {
+        if text.is_empty() || text.len() > Self::MAX_LEN {
             return Err(HandleError::Length);
         }
         if !text.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
@@ -106,10 +110,12 @@ mod tests {
     #[test]
     fn a_handle_is_1_to_256_printable_bytes() {
         assert!(RecordHandle::new("rec-1").is_ok());
-        assert!(RecordHandle::new(&"a".repeat(256)).is_ok());
+        assert!(RecordHandle::new(&"a".repeat(600)).is_ok());
+        let longest = format!("{}|{}|{}", "z".repeat(253), "n".repeat(253), "v".repeat(43));
+        assert!(RecordHandle::new(&longest).is_ok());
         assert_eq!(RecordHandle::new(""), Err(HandleError::Length));
         assert_eq!(
-            RecordHandle::new(&"a".repeat(257)),
+            RecordHandle::new(&"a".repeat(601)),
             Err(HandleError::Length)
         );
         assert_eq!(RecordHandle::new("a\nb"), Err(HandleError::Character));

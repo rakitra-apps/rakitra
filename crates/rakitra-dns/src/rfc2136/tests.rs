@@ -492,7 +492,7 @@ async fn a_handle_that_does_not_hold_a_name_is_refused() {
 }
 
 #[tokio::test]
-async fn a_name_that_does_not_fit_a_handle_is_refused_before_anything_is_sent() {
+async fn a_long_name_still_fits_its_handle() {
     let server = honest();
     let provider = provider(&server);
     let long = format!(
@@ -503,13 +503,9 @@ async fn a_name_that_does_not_fit_a_handle_is_refused_before_anything_is_sent() 
     );
     let name = RecordName::challenge(&long).unwrap();
 
-    let error = provider
-        .present(&zone(), &name, &value())
-        .await
-        .unwrap_err();
+    let handle = provider.present(&zone(), &name, &value()).await.unwrap();
 
-    assert_eq!(error, DnsError::Rejected);
-    assert!(server.seen().is_empty(), "{:?}", server.seen());
+    assert!(handle.as_str().ends_with(name.as_str()));
 }
 
 #[tokio::test]
