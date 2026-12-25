@@ -108,6 +108,9 @@ const COMMON: &[libc::c_long] = &[
     libc::SYS_munlock,
     libc::SYS_membarrier,
     libc::SYS_clone,
+    // Allowed so that the first filter can answer `ENOSYS`; with it left out,
+    // the allowlist would kill the app, and the C library never falls back.
+    libc::SYS_clone3,
     libc::SYS_execve,
     libc::SYS_execveat,
     libc::SYS_exit,

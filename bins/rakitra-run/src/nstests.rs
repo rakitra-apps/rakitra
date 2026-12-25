@@ -273,6 +273,19 @@ fn the_seccomp_filters_are_installed_on_the_thread() {
     });
 }
 
+#[test]
+fn an_app_can_still_start_a_thread_under_the_filters() {
+    in_namespace("an_app_can_still_start_a_thread_under_the_filters", || {
+        crate::filter::install().unwrap();
+
+        // The C library tries `clone3` first and falls back to `clone` on
+        // `ENOSYS`; a filter that kills on `clone3` would end the app here.
+        let value = std::thread::spawn(|| 7).join().unwrap();
+
+        assert_eq!(value, 7);
+    });
+}
+
 /// A passwd file with the app's user, over `/etc/passwd`.
 fn passwd_with_the_app() {
     tmpfs_on("/etc");
