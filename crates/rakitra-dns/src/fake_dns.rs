@@ -191,7 +191,7 @@ impl FakeDns {
         let mut message = reply(id, flags, name, kind, &answers, &authority);
         if zone.is_none() && answers.is_empty() {
             // The name is outside every zone: NXDOMAIN, without a SOA.
-            if let Some(low) = message.get_mut(3) {
+            for low in message.iter_mut().skip(3).take(1) {
                 *low |= 3;
             }
         }

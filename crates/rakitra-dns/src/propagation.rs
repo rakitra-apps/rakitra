@@ -947,9 +947,87 @@ mod tests {
             "2002:808:808::1",
             "2001:1::1",
             "100:0:0:1::1",
+            "192.1.0.1",
+            // Each segment that must be zero, one at a time.
+            "64:ff9b:0:1::808:808",
+            "64:ff9b:0:0:1::808:808",
+            "64:ff9b:0:0:0:1:808:808",
+            "64:ff9c::a00:1",
+            "64:ff9b:2::1",
+            "101::1",
+            "100:1::1",
+            "100:0:1::1",
+            "0:1::1",
+            "0:0:1::1",
+            "0:0:0:1::1",
+            "0:0:0:0:1::1",
         ] {
             assert!(!is_internal(text.parse().unwrap()), "{text}");
         }
+    }
+
+    /// A resolver that answers every question with the same records.
+    struct Crafted(Vec<(String, u16, Vec<u8>)>);
+
+    impl Crafted {
+        fn respond(&self, query: &[u8]) -> Vec<u8> {
+            let (id, _, name, kind) = crate::fake_dns::parse_query(query).unwrap();
+            crate::fake_dns::reply(id, 0x8180, &name, kind, &self.0, &[])
+        }
+    }
+
+    impl Transport for Crafted {
+        fn udp<'a>(&'a self, _: SocketAddr, query: &'a [u8]) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            let answer = self.respond(query);
+            Box::pin(async move { Ok(answer) })
+        }
+
+        fn tcp<'a>(
+            &'a self,
+            server: SocketAddr,
+            query: &'a [u8],
+        ) -> BoxFuture<'a, io::Result<Vec<u8>>> {
+            self.udp(server, query)
+        }
+    }
+
+    fn ns(owner: &str, host: &str) -> (String, u16, Vec<u8>) {
+        let mut rdata = Vec::new();
+        crate::wire::build::name(&mut rdata, host);
+        (owner.to_owned(), 2, rdata)
+    }
+
+    #[tokio::test]
+    async fn only_resolvable_name_servers_of_the_zone_itself_count() {
+        let dns = world();
+        let answers = vec![
+            (
+                "example.com".to_owned(),
+                16,
+                crate::wire::build::txt(&["not a name server"]),
+            ),
+            ns("other.com", "ns1.example.net"),
+            ns("example.com", "gone.example.net"),
+            ns("example.com", "ns1.example.net"),
+        ];
+        let check = Propagation::new(Arc::new(Crafted(answers)), dns.clone(), vec![RESOLVER]);
+
+        let found = check
+            .nameservers(&ZoneName::parse("example.com").unwrap())
+            .await;
+
+        assert_eq!(found, Ok(vec![SocketAddr::new(NS1, 53)]));
+    }
+
+    #[tokio::test]
+    async fn a_name_below_a_zone_has_no_name_servers_of_its_own() {
+        let dns = world();
+
+        let found = check(&dns)
+            .nameservers(&ZoneName::parse("www.example.com").unwrap())
+            .await;
+
+        assert_eq!(found, Err(PropagationError::NoNameserver));
     }
 
     #[tokio::test]

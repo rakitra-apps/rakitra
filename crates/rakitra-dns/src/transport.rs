@@ -227,6 +227,22 @@ mod tests {
         assert_eq!(dns.queries().len(), 1);
     }
 
+    #[tokio::test]
+    async fn a_datagram_reaches_a_server_on_ipv6() {
+        let server = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let echo = tokio::spawn(async move {
+            let mut buf = [0_u8; 16];
+            let (n, from) = server.recv_from(&mut buf).await.unwrap();
+            server.send_to(&buf[..n], from).await.unwrap();
+        });
+
+        let answer = Network.udp(addr, b"ping").await.unwrap();
+
+        assert_eq!(answer, b"ping");
+        echo.await.unwrap();
+    }
+
     /// Answers with the right id but for another question.
     struct Elsewhere {
         other_name: &'static str,

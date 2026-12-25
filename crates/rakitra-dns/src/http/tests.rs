@@ -214,3 +214,11 @@ fn the_methods_are_written_in_capitals() {
 
     assert_eq!(names, ["GET", "POST", "PUT", "PATCH", "DELETE"]);
 }
+
+#[test]
+fn a_store_that_would_trust_nothing_is_refused() {
+    let garbage = rustls::pki_types::CertificateDer::from(vec![0_u8; 8]);
+
+    assert!(matches!(root_store(&[]), Err(HttpError::Connect)));
+    assert!(matches!(root_store(&[garbage]), Err(HttpError::Connect)));
+}

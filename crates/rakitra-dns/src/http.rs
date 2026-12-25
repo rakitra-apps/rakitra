@@ -176,6 +176,19 @@ impl fmt::Debug for Https {
     }
 }
 
+/// A store trusting those of `certs` that can be read, refused when that is
+/// none of them.
+fn root_store(
+    certs: &[rustls::pki_types::CertificateDer<'static>],
+) -> Result<rustls::RootCertStore, HttpError> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(certs.iter().cloned());
+    if roots.is_empty() {
+        return Err(HttpError::Connect);
+    }
+    Ok(roots)
+}
+
 impl Https {
     /// A client that trusts the system's roots.
     ///
@@ -193,17 +206,11 @@ impl Https {
             certs
         } else {
             let certs = rustls_native_certs::load_native_certs().certs;
-            if certs.is_empty() {
-                return Err(HttpError::Connect);
-            }
+            // A store that would trust nothing is not worth keeping.
+            root_store(&certs)?;
             NATIVE.get_or_init(|| certs)
         };
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add_parsable_certificates(native.iter().cloned());
-        if roots.is_empty() {
-            return Err(HttpError::Connect);
-        }
-        Self::with_roots(roots)
+        Self::with_roots(root_store(native)?)
     }
 
     /// A client that trusts exactly `roots`.
@@ -266,10 +273,9 @@ impl Https {
             .map_err(|_| HttpError::Connect)?;
         let io: Box<dyn Io> = {
             #[cfg(test)]
-            if self.plain.is_some() {
-                Box::new(tcp)
-            } else {
-                self.tls(&request.host, tcp).await?
+            match self.plain {
+                Some(_) => Box::new(tcp),
+                None => self.tls(&request.host, tcp).await?,
             }
             #[cfg(not(test))]
             self.tls(&request.host, tcp).await?

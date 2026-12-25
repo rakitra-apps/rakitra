@@ -203,21 +203,20 @@ const fn env_cost(name: &str, sealed: usize) -> usize {
 /// frame. There is always at least one, so that an empty env is staged too.
 #[must_use]
 pub fn env_parts(server: &str, app: &str, vars: Vec<SealedVar>) -> Vec<DiskRequest> {
-    let mut parts: Vec<Vec<SealedVar>> = vec![Vec::new()];
+    let mut parts: Vec<Vec<SealedVar>> = Vec::new();
+    let mut current: Vec<SealedVar> = Vec::new();
     let mut used = 0_usize;
     let mut push = |name: &str, sealed: &[u8]| {
         let cost = env_cost(name, sealed.len());
         if used.saturating_add(cost) > ENV_PART_BUDGET && used > 0 {
-            parts.push(Vec::new());
+            parts.push(std::mem::take(&mut current));
             used = 0;
         }
         used = used.saturating_add(cost);
-        if let Some(part) = parts.last_mut() {
-            part.push(SealedVar {
-                name: name.to_owned(),
-                sealed: sealed.to_vec(),
-            });
-        }
+        current.push(SealedVar {
+            name: name.to_owned(),
+            sealed: sealed.to_vec(),
+        });
     };
     for var in vars {
         if var.sealed.is_empty() {
@@ -227,6 +226,7 @@ pub fn env_parts(server: &str, app: &str, vars: Vec<SealedVar>) -> Vec<DiskReque
             push(&var.name, piece);
         }
     }
+    parts.push(current);
     let count = parts.len();
     parts
         .into_iter()
@@ -681,6 +681,22 @@ mod tests {
     use tokio::io::duplex;
 
     use super::*;
+
+    #[test]
+    fn a_var_too_large_for_the_budget_alone_still_goes_in_the_first_part() {
+        let var = SealedVar {
+            name: "N".repeat(ENV_PART_BUDGET),
+            sealed: vec![1],
+        };
+
+        let parts = env_parts("s", "a", vec![var]);
+
+        assert_eq!(parts.len(), 1);
+        assert!(matches!(
+            &parts[0],
+            DiskRequest::StageEnv { vars, last: true, .. } if vars.len() == 1
+        ));
+    }
 
     #[test]
     fn the_limits_are_valid() {

@@ -59,13 +59,12 @@ impl Algorithm {
     /// Whether `expected` is the MAC of `parts`, compared in constant time.
     pub(crate) fn verify(self, key: &[u8], parts: &[&[u8]], expected: &[u8]) -> bool {
         fn run<M: Mac + KeyInit>(key: &[u8], parts: &[&[u8]], expected: &[u8]) -> bool {
-            let Ok(mut mac) = <M as KeyInit>::new_from_slice(key) else {
-                return false;
-            };
-            for part in parts {
-                mac.update(part);
-            }
-            mac.verify_slice(expected).is_ok()
+            <M as KeyInit>::new_from_slice(key).is_ok_and(|mut mac| {
+                for part in parts {
+                    mac.update(part);
+                }
+                mac.verify_slice(expected).is_ok()
+            })
         }
         match self {
             Self::Sha256 => run::<Hmac<Sha256>>(key, parts, expected),
@@ -303,8 +302,8 @@ pub(crate) fn verify_answer(
     }
     // The answer is digested with the id of the request it answers.
     let mut body = signed.body.clone();
-    if let Some(id) = body.get_mut(..2) {
-        id.copy_from_slice(&request_id.to_be_bytes());
+    for (to, from) in body.iter_mut().zip(request_id.to_be_bytes()) {
+        *to = from;
     }
     let Ok(len) = u16::try_from(request_mac.len()) else {
         return false;

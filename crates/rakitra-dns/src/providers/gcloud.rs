@@ -685,6 +685,7 @@ mod tests {
             None
         );
         assert_eq!(pem_der("Zm9v"), None);
+        assert_eq!(pem_der("-----BEGIN PRIVATE KEY----- Zm9v"), None);
     }
 
     #[test]

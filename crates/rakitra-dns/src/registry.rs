@@ -130,6 +130,8 @@ mod tests {
         assert!(registry.choose_delegated(&target).await.is_none());
 
         registry.add(delegating(&["example.com", "sub.example.com"]));
+        // A shallower zone found later does not replace a deeper one.
+        registry.add(delegating(&["sub.example.com", "example.com"]));
         let (_, zone) = registry.choose_delegated(&target).await.unwrap();
         assert_eq!(zone.as_str(), "example.com");
         let (_, zone) = registry
