@@ -1162,6 +1162,51 @@ mod tests {
     }
 
     #[test]
+    fn one_distinct_secret_too_many_across_parts_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        let vars: Vec<_> = (0..=MAX_VARS)
+            .map(|n| SealedVar {
+                name: format!("V{n}"),
+                sealed: Vec::new(),
+            })
+            .collect();
+
+        let outcome = disks.run(part(vars, 0, false));
+
+        assert!(failed(&outcome), "{outcome:?}");
+    }
+
+    #[tokio::test]
+    async fn only_a_step_of_an_upload_is_taken_as_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+
+        let outcome = disks.upload(DiskRequest::Apps).await;
+
+        assert!(failed(&outcome), "{outcome:?}");
+    }
+
+    #[test]
+    fn only_so_many_envs_may_be_arriving_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), None);
+        let begin = |n: usize| DiskRequest::StageEnv {
+            server: "edge-1".to_owned(),
+            app: format!("app{n}"),
+            vars: Vec::new(),
+            part: 0,
+            last: false,
+        };
+
+        for n in 0..MAX_STAGING {
+            assert_eq!(disks.run(begin(n)), DiskOutcome::Done);
+        }
+
+        assert!(failed(&disks.run(begin(MAX_STAGING))));
+    }
+
+    #[test]
     fn a_secret_list_that_is_too_long_or_badly_named_stages_nothing() {
         rakitra_testkit::log::init();
         let dir = tempfile::tempdir().unwrap();
