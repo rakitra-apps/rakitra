@@ -61,6 +61,15 @@ grep -q -- '--role agent' "$worker/etc/systemd/system/rakitra-agent.service" ||
     fail "rakitra-agent.service does not run the agent role"
 grep -q '^d /var/lib/rakitra-agent  *0700  *rakitrad ' "$here/tmpfiles.d/rakitra.conf" ||
     fail "tmpfiles.d does not make the agent's state directory"
+# The helper takes env files from where the role's caller stages them.
+grep -q -- '--env-staging-dir /var/lib/rakitra/env-staging$' "$root/etc/systemd/system/rakitra-helper.service" ||
+    fail "a main server's helper does not read rakitrad's staged env files"
+grep -q -- '--env-staging-dir /var/lib/rakitra-agent/env-staging$' "$worker/etc/systemd/system/rakitra-helper.service" ||
+    fail "a worker's helper does not read the agent's staged env files"
+openrc_worker=$scratch/openrc-worker
+"$here/install-files.sh" --release "$release" --root "$openrc_worker" --init openrc --role worker >/dev/null
+grep -q -- '--env-staging-dir /var/lib/rakitra-agent/env-staging"$' "$openrc_worker/etc/init.d/rakitra-helper" ||
+    fail "an OpenRC worker's helper does not read the agent's staged env files"
 # An upgrade without --role keeps it a worker, though no service was enabled.
 "$here/install-files.sh" --release "$release" --root "$worker" >/dev/null
 [ ! -e "$worker/etc/rakitra/keys" ] || fail "upgrading a worker without --role made it a main server"

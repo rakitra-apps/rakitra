@@ -317,6 +317,10 @@ else
 fi
 
 echo "services"
+# The helper installs env files from where its caller stages them: rakitrad's
+# data directory, or on a worker the agent's state directory.
+env_staging=/var/lib/rakitra/env-staging
+[ "$role" != worker ] || env_staging=/var/lib/rakitra-agent/env-staging
 if [ -z "$root" ]; then
     rakitrad_uid=$(id -u rakitrad)
     rakitrad_gid=$(id -g rakitrad)
@@ -334,6 +338,7 @@ if [ "$init" = openrc ]; then
             -e "s|@RAKITRAD_UID@|$rakitrad_uid|g" \
             -e "s|@RAKITRAD_GID@|$rakitrad_gid|g" \
             -e "s|@PROXY_UID@|$proxy_uid|g" \
+            -e "s|@ENV_STAGING_DIR@|$env_staging|g" \
             "$release/packaging/openrc/$name" >"$scripts/$name.new"
         chmod 0755 "$scripts/$name.new"
         mv -f -- "$scripts/$name.new" "$scripts/$name"
@@ -347,6 +352,7 @@ for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall
         -e "s|@RAKITRAD_GID@|$rakitrad_gid|g" \
         -e "s|@PROXY_UID@|$proxy_uid|g" \
         -e "s|@MASTER_KEY_CREDENTIAL@|$credential|g" \
+        -e "s|@ENV_STAGING_DIR@|$env_staging|g" \
         "$release/packaging/systemd/$name.service" >"$units/$name.service.new"
     chmod 0644 "$units/$name.service.new"
     mv -f -- "$units/$name.service.new" "$units/$name.service"

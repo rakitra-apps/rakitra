@@ -6,7 +6,7 @@ description="Rakitra helper (the only part of Rakitra that runs as root)"
 
 supervisor=supervise-daemon
 command=/usr/local/libexec/rakitra/rakitra-helper
-command_args="--allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir /var/lib/rakitra/env-staging"
+command_args="--allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir @ENV_STAGING_DIR@"
 respawn_delay=2
 respawn_max=0
 # No core dumps: a dump would hold keys and secrets in the clear.

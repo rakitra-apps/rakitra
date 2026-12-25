@@ -128,6 +128,13 @@ Dijalankan 2026-12-25 dengan `nightly-2026-12-08`, seluruh workspace (`--lib --b
 - Miri tidak dijalankan: Miri terutama memeriksa kode `unsafe`, dan Rakitra tidak punya satu pun. `unsafe` di dalam dependensi karena itu hanya dicakup oleh ASan dan fuzzing di atas, sebatas jalur yang dilalui test.
 - ThreadSanitizer dan arsitektur aarch64 tidak diuji.
 
+## Multi-server di VM (10.6e, 10.1c)
+
+`tools/lab/multi.sh`: satu main dan dua worker (Debian 12, 1 vCPU, 512 MB), dipasang dengan installer.
+
+- **Cacat 🔴 (fungsi, bukan celah):** deploy ke worker selalu gagal (`helper_failed`). Agent menaruh env file di `/var/lib/rakitra-agent/env-staging`, sedangkan unit helper yang dipasang installer selalu membaca `/var/lib/rakitra/env-staging`. Diperbaiki: installer mengisi `--env-staging-dir` sesuai role (systemd dan OpenRC), diperiksa `packaging/check.sh`. Test VM sebelumnya tidak pernah men-deploy ke worker.
+- Join hanya bisa dilakukan selagi panel public; panduan dan keluaran `rakitra server add` kini menyebutnya. Setelah panel kembali private, kanal agent tetap bekerja dan app di kedua worker menjawab 200.
+
 ## Belum dikerjakan
 
 - 10.6e multi-server.
