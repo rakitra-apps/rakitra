@@ -52,9 +52,17 @@ Catatan: dua deviasi informasional, bukan celah. Request dengan LF tanpa CR dite
 - Seccomp: `clone3` tidak ada di allowlist, sehingga app yang membuat thread lewat glibc modern mati dengan `SIGSYS` (commit `3b803b5`, ada test regresi).
 - Test `a_worker_replaced_by_one_of_the_same_name_is_sent_its_own_table` race: gagal sekitar satu dari tiga kali bila `watch` berjalan di antara `add_server` dan `add_domain`. Diperbaiki dengan `RoutesChanged::notify`.
 
+## Memory safety (10.6g) dan kebocoran secret (10.6f), pemeriksaan statis
+
+- Tidak ada satu pun blok `unsafe` di `bins/`, `crates/`, `tools/`. `unsafe_code = "forbid"` ada di workspace dan setiap crate mewarisinya (`[lints] workspace = true`), tanpa `allow` atau `expect` untuk lint itu. Jaminan ini berlaku untuk kode Rakitra; dependensi pihak ketiga (rustls, aws-lc-rs, rusqlite, hyper, dll.) memakai `unsafe` dan tidak dicakup. `cargo-geiger`, Miri, dan sanitizer belum dijalankan.
+- Tidak ada `println!`, `eprintln!`, atau `dbg!` di kode produksi. Pesan log yang menyebut `token`, `password`, atau `key` hanya memuat id dan jenis galat, tidak pernah nilainya. `Debug` untuk `SessionToken` dan hash-nya ditulis manual (disamarkan).
+- Log rakitrad dari sesi pentest API (sign-in, token palsu, brute force) tidak memuat token sesi maupun kata sandi.
+- Tidak ada nilai mirip secret yang tertanam di `.rs`, `.toml`, `.sh`, atau `.md`.
+- Belum diuji secara dinamis: crash dump, `/proc/<pid>/environ` app, isi backup.
+
 ## Belum dikerjakan
 
 - 10.6b di VM: batas privilege dan capability pada proses yang berjalan, setgid per app.
-- 10.6e multi-server, 10.6f kebocoran secret, 10.6g memory safety.
+- 10.6e multi-server; 10.6f secara dinamis (crash dump, `environ`, backup); 10.6g dengan Miri atau sanitizer.
 - 10.6a: `pnpm audit` butuh `web/pnpm-lock.yaml`, yang belum ada.
 - File yang belum dibaca per baris: `conn.rs`, `http2.rs`, `strict.rs`, dan sebagian `forward.rs` di proxy; sebagian besar `rakitra-crypto` dan penyedia DNS.
