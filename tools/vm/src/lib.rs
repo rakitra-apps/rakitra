@@ -421,6 +421,7 @@ fn scenarios(
             helper: &request.helper,
             proxy: &request.proxy,
             cli: &request.cli,
+            run: request.run.as_deref(),
             packaging,
         };
         for line in alpine::run(vm, &release)? {

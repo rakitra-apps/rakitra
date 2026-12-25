@@ -123,6 +123,7 @@ if [ "$init" = systemd ]; then
         [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
     done
 else
+    [ -f "$release/rakitra-run" ] || die "$release/rakitra-run is missing: not an unpacked release"
     for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall; do
         [ -f "$release/packaging/openrc/$name" ] || die "$release/packaging/openrc/$name is missing: not an unpacked release"
     done
@@ -188,6 +189,8 @@ put "$release/rakitrad" "$libexec/rakitrad" 0755
 put "$release/rakitra-helper" "$libexec/rakitra-helper" 0755
 put "$release/rakitra-proxy" "$libexec/rakitra-proxy" 0755
 put "$release/rakitra" "$bindir/rakitra" 0755
+# Only OpenRC starts apps through the launcher; systemd does it in the units.
+[ "$init" != openrc ] || put "$release/rakitra-run" "$libexec/rakitra-run" 0755
 
 echo "users and directories"
 if [ "$init" = systemd ]; then

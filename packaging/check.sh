@@ -24,7 +24,7 @@ fi
 # A release as install-files.sh finds it: binaries beside packaging/.
 release=$scratch/release
 mkdir -p "$release"
-for binary in rakitrad rakitra-helper rakitra-proxy rakitra; do
+for binary in rakitrad rakitra-helper rakitra-proxy rakitra rakitra-run; do
     printf '#!/bin/sh\n' >"$release/$binary"
 done
 cp -R "$here" "$release/packaging"
@@ -74,6 +74,7 @@ for name in rakitra-helper rakitra-proxy rakitrad rakitra-agent rakitra-firewall
     head -n 1 "$alpine/etc/init.d/$name" | grep -q '^#!/sbin/openrc-run$' || fail "$name has no openrc-run shebang"
     sh -n "$alpine/etc/init.d/$name" || fail "$name does not parse"
 done
+[ -x "$alpine/usr/local/libexec/rakitra/rakitra-run" ] || fail "OpenRC got no rakitra-run"
 [ ! -e "$alpine/etc/systemd" ] || fail "OpenRC got systemd units"
 if grep -n '@[A-Z_]*@' "$alpine"/etc/init.d/rakitra*; then
     fail "a placeholder is left in an OpenRC script"

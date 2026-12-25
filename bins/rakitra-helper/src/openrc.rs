@@ -42,7 +42,7 @@ pub(crate) const LOG_DIR: &str = "/var/log/rakitra";
 pub(crate) const DEGRADED_FLAG: &str = "/etc/rakitra/run.allow-degraded";
 
 /// The launcher the script runs.
-pub(crate) const LAUNCHER: &str = "/usr/libexec/rakitra/rakitra-run";
+pub(crate) const LAUNCHER: &str = "/usr/local/libexec/rakitra/rakitra-run";
 
 /// The name of an instance's script, which `OpenRC` also calls its service.
 pub(crate) fn service_name(app: &AppName, port: AppPort) -> String {
@@ -344,7 +344,7 @@ mod tests {
         let script = render_script(&spec(), false);
         assert!(script.starts_with("#!/sbin/openrc-run\n"));
         assert!(script.contains("supervisor=supervise-daemon\n"));
-        assert!(script.contains("command=\"/usr/libexec/rakitra/rakitra-run\"\n"));
+        assert!(script.contains("command=\"/usr/local/libexec/rakitra/rakitra-run\"\n"));
         assert!(script.contains("command_args=\"/etc/rakitra/run/web--20001.json\"\n"));
         assert!(script.contains("output_log=\"/var/log/rakitra/web.log\"\n"));
         assert!(script.contains("error_log=\"/var/log/rakitra/web.log\"\n"));

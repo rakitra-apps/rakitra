@@ -109,6 +109,7 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - Meng-upgrade server worker tanpa `--role` tidak lagi mengubahnya menjadi server utama dengan `rakitrad` dan master key sendiri.
 - Firewall hasil hardening kini menerima jawaban DHCPv6, sehingga server yang alamat IPv6-nya dari DHCP tidak kehilangan alamat.
 - Di Alpine, aplikasi Node dan Go tidak lagi dibunuh saat start: `io_uring` dan `pidfd` kini dijawab `ENOSYS`. `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, dan `/dev/fd` tersedia di dalam sandbox.
+- Di Alpine, aplikasi kini bisa dijalankan setelah instalasi: paket rilis menyertakan `rakitra-run`, installer menaruhnya di `/usr/local/libexec/rakitra`, dan direktori data `/var/lib/rakitra-apps/<app>` dibuat (`0700`, milik user app).
 
 ## [0.1.0] - 2026-12-10
 

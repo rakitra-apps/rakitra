@@ -58,6 +58,8 @@ pub struct Release<'a> {
     pub proxy: &'a Path,
     /// The CLI build, `rakitra`.
     pub cli: &'a Path,
+    /// The `rakitra-run` build, which `OpenRC` starts apps with.
+    pub run: Option<&'a Path>,
     /// The `packaging/` directory of the repository.
     pub packaging: &'a Path,
 }
@@ -133,6 +135,9 @@ fn upload_release(vm: &mut Vm<'_>, release: &Release<'_>) -> Result<(), AlpineEr
         (release.cli, "rakitra"),
     ] {
         vm.upload(local, &format!("{RELEASE}/{name}"))?;
+    }
+    if let Some(run) = release.run {
+        vm.upload(run, &format!("{RELEASE}/rakitra-run"))?;
     }
     for file in PACKAGING_FILES {
         vm.upload(
@@ -362,6 +367,7 @@ pub(crate) mod tests {
                 helper: &self.helper,
                 proxy: &self.proxy,
                 cli: &self.cli,
+                run: None,
                 packaging: &self.packaging,
             }
         }
