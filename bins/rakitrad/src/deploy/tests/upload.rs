@@ -1019,3 +1019,46 @@ async fn a_deleted_apps_cleanup_reaches_its_worker_and_waits_while_it_is_away() 
         assert!(asked.contains(wanted), "{wanted}: {asked}");
     }
 }
+
+#[tokio::test]
+async fn a_queued_deployment_waits_a_while_for_its_worker_to_call_back() {
+    let (f, _seen, registration) = on_a_worker(Worker::Accepting).await;
+    let deployment = f.queued_upload().await;
+    f.deployer
+        .receive(&deployment, Body::from(app_go()))
+        .await
+        .unwrap();
+    drop(registration);
+    let f = Fixture {
+        deployer: f.deployer.with_worker_grace(Duration::from_secs(3600)),
+        ..f
+    };
+
+    assert!(f.deployer.drain().await, "held, not run");
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Queued);
+
+    let f = Fixture {
+        deployer: f.deployer.with_worker_grace(Duration::ZERO),
+        ..f
+    };
+
+    assert!(!f.deployer.drain().await);
+    assert_eq!(f.stored(&deployment).await.state, DeploymentState::Failed);
+}
+
+#[tokio::test]
+async fn nothing_is_held_for_a_connected_worker() {
+    let (f, _seen, _link) = on_a_worker(Worker::Accepting).await;
+    let deployment = f.queued_upload().await;
+    f.deployer
+        .receive(&deployment, Body::from(app_go()))
+        .await
+        .unwrap();
+    let f = Fixture {
+        deployer: f.deployer.with_worker_grace(Duration::from_secs(3600)),
+        ..f
+    };
+
+    assert!(!f.deployer.drain().await);
+    assert_ne!(f.stored(&deployment).await.state, DeploymentState::Queued);
+}

@@ -67,6 +67,13 @@ const CLEANUP_RETRY: Duration = Duration::from_secs(60);
 /// waiting for the next start's recovery.
 const RECORD_TRIES: u32 = 5;
 
+/// How long after a start the queued deployments of a worker that has not
+/// called back wait for it; its agent reconnects within a minute.
+pub(crate) const WORKER_GRACE: Duration = Duration::from_secs(90);
+
+/// How often a held deployment is looked at again.
+const HELD_RECHECK: Duration = Duration::from_secs(1);
+
 /// What came of [`Deployer::with_tries`].
 #[derive(Debug)]
 enum Tried<T> {
@@ -371,6 +378,10 @@ pub(crate) struct Deployer {
     /// The channel to the workers, or `None` when main takes none: then
     /// every app is at home.
     fleet: Option<Arc<Fleet>>,
+    /// Until then an app on a worker that is away keeps its queue: a
+    /// restart of main drops every channel, and the workers take a while to
+    /// come back.
+    grace_ends: tokio::time::Instant,
 }
 
 /// Runs `work` on the layout on the blocking pool.
@@ -409,6 +420,7 @@ impl Deployer {
             uploads: upload::upload_slots(),
             routes: None,
             fleet: None,
+            grace_ends: tokio::time::Instant::now(),
         })
     }
 
@@ -420,6 +432,34 @@ impl Deployer {
     /// The same engine, reaching workers through `fleet`.
     pub(crate) fn with_fleet(self, fleet: Option<Arc<Fleet>>) -> Self {
         Self { fleet, ..self }
+    }
+
+    /// The same engine, waiting `grace` from now for workers to call back
+    /// before it gives up on their queued deployments.
+    pub(crate) fn with_worker_grace(self, grace: Duration) -> Self {
+        Self {
+            grace_ends: tokio::time::Instant::now() + grace,
+            ..self
+        }
+    }
+
+    /// Whether `app`'s deployments wait for its worker to call back. An app
+    /// that cannot be read does not: running it says what is wrong.
+    async fn awaits_worker(&self, app: AppId) -> bool {
+        let Some(fleet) = &self.fleet else {
+            return false;
+        };
+        if tokio::time::Instant::now() >= self.grace_ends {
+            return false;
+        }
+        let Ok(Some(app)) = self.database.app(app).await else {
+            return false;
+        };
+        matches!(
+            self.database.server(app.server_id).await,
+            Ok(Some(server))
+                if server.role == ServerRole::Worker && !fleet.is_connected(&server.name)
+        )
     }
 
     /// The engine's hands where `app` lives.
@@ -488,8 +528,14 @@ impl Deployer {
         loop {
             // Deployments first: a cleanup stuck on the helper must not
             // hold them up.
-            self.drain().await;
-            if self.clean_up().await {
+            let held = self.drain().await;
+            let clean = self.clean_up().await;
+            if held {
+                tokio::select! {
+                    () = self.wake.notified() => {}
+                    () = tokio::time::sleep(HELD_RECHECK) => {}
+                }
+            } else if clean {
                 self.wake.notified().await;
             } else {
                 // Some cleanup is left: try again after a while, or sooner
@@ -555,19 +601,25 @@ impl Deployer {
         done
     }
 
-    /// Runs queued deployments until none can start.
-    pub(crate) async fn drain(&self) {
+    /// Runs queued deployments until none can start; whether some are held
+    /// for a worker that has not called back yet.
+    pub(crate) async fn drain(&self) -> bool {
         loop {
             let queued = match self.database.deployments_in(DeploymentState::Queued).await {
                 Ok(queued) => queued,
                 Err(error) => {
                     warn!(%error, "reading the deployment queue failed");
-                    return;
+                    return false;
                 }
             };
             let apps: BTreeSet<_> = queued.iter().map(|d| d.app_id).collect();
             let mut ran = false;
+            let mut held = false;
             for app in apps {
+                if self.awaits_worker(app).await {
+                    held = true;
+                    continue;
+                }
                 match self.database.take_queued_deployment(app).await {
                     Ok(Some(deployment)) => {
                         self.run(&deployment).await;
@@ -578,7 +630,7 @@ impl Deployer {
                 }
             }
             if !ran {
-                return;
+                return held;
             }
         }
     }

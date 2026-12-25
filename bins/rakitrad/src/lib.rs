@@ -624,7 +624,8 @@ async fn serve(
             config.layout.clone(),
         )?
         .with_routes(config.proxy.as_ref().map(|_| routes.clone()))
-        .with_fleet(Some(Arc::clone(&fleet))),
+        .with_fleet(Some(Arc::clone(&fleet)))
+        .with_worker_grace(deploy::WORKER_GRACE),
     );
     // Before the API opens: no upload of this run is under way yet.
     deployer
