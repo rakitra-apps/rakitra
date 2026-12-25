@@ -125,6 +125,7 @@ Kode yang butuh sistem sungguhan (init system, nftables, cgroup, user Linux, roo
   - `smoke`: kebutuhan minimum platform (kernel ≥ 5.15, init system, cgroup v2) dan binary rilis berjalan;
   - `deploy` (image systemd): daemon dipasang seperti installer, app di-deploy lewat CLI, lalu dijangkau lewat `rakitra-proxy` dengan domainnya;
   - `acme` (image systemd): `rakitrad` memesan sertifikat dari Pebble (HTTP-01 dan TLS-ALPN-01), proxy mengalihkan HTTP ke HTTPS, dan perpanjangan dini ditolak. Pebble diunduh host dengan hash terpin dan dikirim ke VM, yang tetap tanpa jaringan.
+  - `alpine` (image OpenRC): host menyiapkan mirror apk lokal di VM (indeks dan paket dari rilis Alpine, diperiksa tanda tangannya oleh `apk` di VM), sehingga `apk add` milik installer dijalankan tanpa jaringan.
 
   Skenario baru ditambahkan bersama fitur yang mengujinya (helper, runtime, proxy, installer).
 - Kebutuhan mesin: QEMU, `qemu-img`, OpenSSH client, `curl`, dan akses ke `/dev/kvm` (grup `kvm`). Detailnya di [README harness](../../tools/vm/README.md#kebutuhan).

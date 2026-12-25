@@ -379,6 +379,8 @@ fn write(path: &Path, text: &str) -> Result<(), VmError> {
 pub struct Vm<'r> {
     runner: &'r mut dyn Runner,
     qemu: Box<dyn Process>,
+    /// How QEMU was started and where it logs, to start it again.
+    command: (Cmd, PathBuf),
     ssh: Cmd,
     session: File,
     console: PathBuf,
@@ -478,16 +480,19 @@ impl<'r> Vm<'r> {
             source,
         })?;
 
-        let process = runner.start(&qemu, &boot.log_dir.join("qemu.log"))?;
+        let qemu_log = boot.log_dir.join("qemu.log");
+        let process = runner.start(&qemu, &qemu_log)?;
         let mut vm = Self {
             runner,
             qemu: process,
+            command: (qemu, qemu_log),
             ssh,
             session,
             console,
             timeouts: boot.timeouts,
         };
-        vm.wait_for_ssh(&boot.log_dir.join("qemu.log"))?;
+        let qemu_log = vm.command.1.clone();
+        vm.wait_for_ssh(&qemu_log)?;
         vm.check_with(&["cloud-init", "status", "--wait"], vm.timeouts.ready)?;
         Ok(vm)
     }
@@ -513,6 +518,16 @@ impl<'r> Vm<'r> {
             attempts: self.timeouts.boot_attempts,
             log: self.console.clone(),
         })
+    }
+
+    /// Runs `cmd` on the host, for a scenario that has to fetch something
+    /// while the VM is up.
+    ///
+    /// # Errors
+    ///
+    /// [`VmError`] when the program cannot be run or takes too long.
+    pub fn host(&mut self, cmd: &Cmd, timeout: Duration) -> Result<Output, VmError> {
+        Ok(self.runner.run(cmd, timeout)?)
     }
 
     /// Runs `args` in the VM as root and returns how it ended, whatever
@@ -631,38 +646,24 @@ impl<'r> Vm<'r> {
         self.timeouts.wait_attempts
     }
 
-    /// Reboots the VM and waits until it can be logged in to again.
+    /// Powers the VM off, starts it again from the same disk and waits
+    /// until it can be logged in to. QEMU runs with `-no-reboot`, so that a
+    /// reset nobody asked for ends the run; a wanted reboot is this.
     ///
     /// # Errors
     ///
-    /// [`VmError::BootTimeout`] when it does not come back, or as
-    /// [`Vm::exec`].
+    /// [`VmError::Shutdown`] when it does not power off, or as
+    /// [`Vm::boot`].
     pub fn reboot(&mut self) -> Result<(), VmError> {
-        // The connection drops while the VM goes down, so the result of the
-        // command says nothing; the VM must first stop answering, or the
-        // login below would reach the system that is shutting down.
-        let _ = self.exec(&["reboot"], None);
-        let probe = self.ssh.clone().arg(quote("true")?);
-        for _ in 0..self.timeouts.boot_attempts {
-            self.runner.pause(self.timeouts.retry);
-            match self.runner.run(&probe, self.timeouts.probe) {
-                Ok(output) if output.success() => {}
-                Ok(_) | Err(ExecError::TimedOut { .. }) => break,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        let console = self.console.clone();
-        self.wait_for_ssh(&console)?;
+        self.power_off()?;
+        let (command, log) = self.command.clone();
+        self.qemu = self.runner.start(&command, &log)?;
+        self.wait_for_ssh(&log)?;
         self.check_with(&["cloud-init", "status", "--wait"], self.timeouts.ready)?;
         Ok(())
     }
 
-    /// Powers the VM off, and kills QEMU if it does not exit in time.
-    ///
-    /// # Errors
-    ///
-    /// [`VmError::Shutdown`] when QEMU had to be killed.
-    pub fn shutdown(mut self) -> Result<(), VmError> {
+    fn power_off(&mut self) -> Result<(), VmError> {
         // The connection usually drops while poweroff runs, so its result
         // says nothing; whether QEMU exits does.
         let _ = self.exec(&["poweroff"], None);
@@ -671,6 +672,15 @@ impl<'r> Vm<'r> {
         }
         self.qemu.kill()?;
         Err(VmError::Shutdown)
+    }
+
+    /// Powers the VM off, and kills QEMU if it does not exit in time.
+    ///
+    /// # Errors
+    ///
+    /// [`VmError::Shutdown`] when QEMU had to be killed.
+    pub fn shutdown(mut self) -> Result<(), VmError> {
+        self.power_off()
     }
 }
 
@@ -1561,5 +1571,32 @@ mod tests {
         let text = format!("{vm:?}");
         assert!(text.starts_with("Vm { ssh: Cmd {"), "{text}");
         assert!(text.ends_with(".. }"), "{text}");
+    }
+
+    #[test]
+    fn reboot_powers_off_and_starts_qemu_again_the_same_way() {
+        let dirs = dirs();
+        let mut runner = host_with(|_| ok(""));
+        runner.process.borrow_mut().life = Life::PowersOff;
+        {
+            let mut vm = Vm::boot(&mut runner, &dirs.tools, &boot_of(&dirs)).unwrap();
+            vm.reboot().unwrap();
+        }
+        assert_eq!(runner.started.len(), 2);
+        assert_eq!(runner.started[0].0.argv(), runner.started[1].0.argv());
+        assert_eq!(runner.started[0].1, runner.started[1].1);
+    }
+
+    #[test]
+    fn reboot_fails_when_the_vm_does_not_power_off() {
+        let dirs = dirs();
+        let mut runner = host_with(|_| ok(""));
+        let error = {
+            let mut vm = Vm::boot(&mut runner, &dirs.tools, &boot_of(&dirs)).unwrap();
+            vm.reboot().unwrap_err()
+        };
+        assert!(matches!(error, VmError::Shutdown), "{error:?}");
+        assert!(runner.process.borrow().killed);
+        assert_eq!(runner.started.len(), 1, "no second QEMU");
     }
 }

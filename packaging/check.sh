@@ -65,6 +65,10 @@ if "$here/install-files.sh" --release "$release" --root "$scratch/bad" --role bo
     fail "an unknown role was accepted"
 fi
 
+# checkpath is on PATH only inside openrc-run, so the installer must not ask
+# for it: every real Alpine install would stop there.
+grep -q 'for tool in .*checkpath' "$here/install-files.sh" && fail "install-files.sh looks for checkpath on PATH"
+
 # OpenRC: scripts instead of units, no placeholder left, and the key is
 # rakitrad's own file because there is no credential to hand it over.
 alpine=$scratch/alpine

@@ -26,6 +26,7 @@ pub mod exec;
 pub mod guest;
 pub mod image;
 pub mod isolation;
+pub mod mirror;
 pub mod panel;
 pub mod smoke;
 pub mod tools;
@@ -116,6 +117,9 @@ pub enum Error {
     /// The `alpine` scenario failed.
     #[error(transparent)]
     Alpine(#[from] AlpineError),
+    /// The guest's package mirror cannot be made.
+    #[error(transparent)]
+    Mirror(#[from] mirror::MirrorError),
 }
 
 /// What `smoke` was asked to do.
@@ -408,6 +412,7 @@ fn create_dir(path: &Path) -> Result<(), Error> {
 /// the installer, isolation, deploy, ACME and panel, as the image allows.
 fn scenarios(
     vm: &mut Vm,
+    tools: &Tools,
     request: &SmokeRequest,
     assets: Option<&acme::Assets>,
     out: &mut dyn Write,
@@ -424,6 +429,8 @@ fn scenarios(
             run: request.run.as_deref(),
             packaging,
         };
+        let sent = mirror::provision(vm, tools, &request.work_dir.join("apk"))?;
+        let _ = writeln!(out, "{name}: {sent} packages mirrored into the guest");
         for line in alpine::run(vm, &release)? {
             let _ = writeln!(out, "{name}: {line}");
         }
@@ -544,7 +551,7 @@ pub fn smoke(
         let _ = writeln!(out, "{name}: {line}");
     }
     let _ = writeln!(out, "{name}: smoke passed");
-    scenarios(&mut vm, request, assets.as_ref(), out)?;
+    scenarios(&mut vm, tools, request, assets.as_ref(), out)?;
     vm.shutdown()?;
     Ok(())
 }
@@ -1034,6 +1041,7 @@ mod tests {
                         ok("")
                     }
                 }
+                "curl" => crate::fake::curl_writes(cmd),
                 _ => ok(""),
             })
         })
@@ -1410,7 +1418,7 @@ mod tests {
         let mut out = Vec::new();
         let (result, _) = crate::fake::with_vm(
             |line, _| Ok(openrc_answer(line)),
-            |vm| scenarios(vm, &request, None, &mut out),
+            |vm| scenarios(vm, &fake_tools().1, &request, None, &mut out),
         );
         result.unwrap();
         let out = String::from_utf8(out).unwrap();
@@ -1435,7 +1443,7 @@ mod tests {
                 }
                 Ok(openrc_answer(line))
             },
-            |vm| scenarios(vm, &request, None, &mut Vec::new()),
+            |vm| scenarios(vm, &fake_tools().1, &request, None, &mut Vec::new()),
         );
         assert!(matches!(
             result,
@@ -1448,7 +1456,7 @@ mod tests {
                 }
                 Ok(openrc_answer(line))
             },
-            |vm| scenarios(vm, &request, None, &mut Vec::new()),
+            |vm| scenarios(vm, &fake_tools().1, &request, None, &mut Vec::new()),
         );
         assert!(matches!(
             result,

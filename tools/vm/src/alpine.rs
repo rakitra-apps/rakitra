@@ -39,6 +39,9 @@ pub const PACKAGING_FILES: &[&str] = &[
 /// The services of a main server, in the order they start.
 const MAIN_SERVICES: [&str; 3] = ["rakitra-helper", "rakitra-proxy", "rakitrad"];
 
+/// The line of `/proc/mounts` that cgroup v2 at `/sys/fs/cgroup` has.
+const MOUNTED: &str = " /sys/fs/cgroup cgroup2 ";
+
 /// The directories under `/run/rakitra`: the path, its mode and its owner.
 const RUN_DIRS: [(&str, &str); 4] = [
     ("/run/rakitra/rakitrad", "2750 rakitrad:rakitra"),
@@ -228,17 +231,25 @@ fn main_role(vm: &mut Vm<'_>, release: &Release<'_>) -> Result<Vec<String>, Alpi
     ])
 }
 
+/// Whether cgroup v2 is what is mounted at `/sys/fs/cgroup`. Read from
+/// `/proc/mounts`: busybox `stat` has no name for the file system.
+fn unified(vm: &mut Vm<'_>) -> Result<bool, AlpineError> {
+    let found = vm.exec(&["grep", "-q", MOUNTED, "/proc/mounts"], None)?;
+    Ok(found.success())
+}
+
 /// Reboots when the image booted with the hybrid cgroup layout, then checks
 /// that cgroup v2 is at `/sys/fs/cgroup` and the services came back.
 fn cgroup_v2(vm: &mut Vm<'_>) -> Result<Vec<String>, AlpineError> {
     let mut report = Vec::new();
-    let mode = vm.check(&["stat", "-f", "-c", "%T", "/sys/fs/cgroup"])?;
-    if mode.trim() != "cgroup2fs" {
+    if !unified(vm)? {
         vm.reboot()?;
         report.push("cgroup: rebooted so that rc_cgroup_mode=\"unified\" applies".to_owned());
+        if !unified(vm)? {
+            let mounts = vm.check(&["grep", "cgroup", "/proc/mounts"])?;
+            fact("/sys/fs/cgroup", "cgroup2", mounts.trim())?;
+        }
     }
-    let mode = vm.check(&["stat", "-f", "-c", "%T", "/sys/fs/cgroup"])?;
-    fact("/sys/fs/cgroup", "cgroup2fs", mode.trim())?;
     for name in MAIN_SERVICES {
         wait_started(vm, name)?;
     }
@@ -312,9 +323,6 @@ pub(crate) mod tests {
         }
         if line.contains("'stat' '-c'") && line.ends_with("master-1.key'") {
             return ok("400 rakitrad:rakitrad\n");
-        }
-        if line.contains("'-f' '-c' '%T'") {
-            return ok("cgroup2fs\n");
         }
         if line.contains("'getcap'") {
             return ok("/usr/local/libexec/rakitra/rakitra-proxy cap_net_bind_service=ep\n");
@@ -422,7 +430,9 @@ pub(crate) mod tests {
             });
             // `rc-service ... status` is looked at again, and the agent's
             // refusal is what the worker role wants.
-            let tolerated = sent.contains("'status'") || sent.contains("'start'");
+            // A first look that fails only means a reboot.
+            let tolerated =
+                sent.contains("'status'") || sent.contains("'start'") || sent.contains(MOUNTED);
             assert_eq!(result.is_ok(), tolerated, "command {at}: {sent}");
         }
     }
@@ -529,74 +539,33 @@ pub(crate) mod tests {
     #[test]
     fn a_hybrid_image_is_rebooted_and_must_come_back_on_cgroup_v2() {
         let mounted = Rc::new(Cell::new(false));
-        let down = Rc::new(Cell::new(false));
         let (result, lines) = scenario(move |line, _| {
-            if line.contains("'-f' '-c' '%T'") {
-                return Ok(ok(if mounted.get() {
-                    "cgroup2fs\n"
-                } else {
-                    "tmpfs\n"
-                }));
+            if line.contains(MOUNTED) && !mounted.get() {
+                return Ok(failed(1, ""));
             }
-            if line.contains("'reboot'") {
+            if line == "'poweroff'" {
                 mounted.set(true);
-                down.set(true);
-                return Ok(ok(""));
-            }
-            // After the reboot command the VM stops answering once.
-            if line == "'true'" && down.replace(false) {
-                return Ok(failed(255, "refused"));
             }
             Ok(healthy(line))
         });
         let report = result.unwrap();
         assert!(report.iter().any(|l| l.contains("rebooted")));
-        assert!(lines.iter().any(|l| l.contains("'cloud-init' 'status'")));
-    }
-
-    #[test]
-    fn a_vm_still_answering_is_probed_again_until_it_stops() {
-        let mounted = Rc::new(Cell::new(false));
-        let answers = Rc::new(Cell::new(0_usize));
-        let seen = Rc::clone(&answers);
-        let (result, lines) = scenario(move |line, _| {
-            if line.contains("'-f' '-c' '%T'") {
-                return Ok(ok(if mounted.get() {
-                    "cgroup2fs\n"
-                } else {
-                    "tmpfs\n"
-                }));
-            }
-            if line.contains("'reboot'") {
-                mounted.set(true);
-                return Ok(ok(""));
-            }
-            // It answers twice more, then refuses once.
-            if line == "'true'" {
-                seen.set(seen.get().saturating_add(1));
-                if seen.get() == 3 {
-                    return Ok(failed(255, "refused"));
-                }
-            }
-            Ok(healthy(line))
-        });
-
-        result.unwrap();
-        // Three probes (the third one refused), then the login that waits
-        // for SSH.
-        let probes = lines.iter().filter(|line| *line == "'true'").count();
-        assert_eq!(probes, 4, "{lines:?}");
+        let off = lines.iter().position(|l| l == "'poweroff'").unwrap();
+        assert!(
+            lines[off..]
+                .iter()
+                .any(|l| l.contains("'cloud-init' 'status'"))
+        );
     }
 
     #[test]
     fn a_vm_that_stays_on_the_hybrid_layout_fails() {
-        let down = Rc::new(Cell::new(true));
         let (result, _) = scenario(move |line, _| {
-            if line.contains("'-f' '-c' '%T'") {
-                return Ok(ok("tmpfs\n"));
+            if line.contains(MOUNTED) {
+                return Ok(failed(1, ""));
             }
-            if line == "'true'" && down.replace(false) {
-                return Ok(failed(255, "refused"));
+            if line.contains("'grep' 'cgroup'") {
+                return Ok(ok("tmpfs /sys/fs/cgroup tmpfs rw 0 0\n"));
             }
             Ok(healthy(line))
         });

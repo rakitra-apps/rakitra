@@ -155,7 +155,7 @@ if [ -z "$root" ]; then
                 break
             }
         done
-        for tool in rc-service rc-update checkpath addgroup adduser setcap nft su-exec git; do
+        for tool in rc-service rc-update addgroup adduser setcap nft su-exec git; do
             command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
         done
         # rakitra-run needs cgroup v2 at /sys/fs/cgroup, and OpenRC mounts
@@ -165,7 +165,11 @@ if [ -z "$root" ]; then
         else
             printf '\nrc_cgroup_mode="unified"\n' >>/etc/rc.conf
         fi
-        if [ "$(stat -f -c %T /sys/fs/cgroup 2>/dev/null)" != cgroup2fs ]; then
+        # The setting is read by the `cgroups` service, which not every image
+        # has in a runlevel.
+        rc-update add cgroups sysinit >/dev/null || die "cannot enable the cgroups service"
+        # /proc/mounts, because busybox `stat` has no name for cgroup2.
+        if ! grep -q ' /sys/fs/cgroup cgroup2 ' /proc/mounts; then
             echo "  /etc/rc.conf now sets rc_cgroup_mode=\"unified\"; REBOOT this host once so that"
             echo "  apps can start (rakitra-run needs cgroup v2 at /sys/fs/cgroup)."
         fi
@@ -345,16 +349,28 @@ if [ -z "$root" ] && [ "$init" = openrc ]; then
         fi
         rc-update add rakitra-helper default >/dev/null
         rc-update add rakitra-proxy default >/dev/null
+        # Stopping the helper stops the services that need it, and waits for
+        # them; `restart` would start those again in the background, where
+        # the next command collides with them.
         if [ "$role" = worker ]; then
             rc-update add rakitra-agent default >/dev/null
-            rc-service rakitra-helper restart
-            rc-service rakitra-proxy restart
+            agent=no
+            if rc-service rakitra-agent status >/dev/null 2>&1; then
+                agent=yes
+            fi
+            rc-service rakitra-helper stop
+            rc-service rakitra-helper start
+            rc-service rakitra-proxy start
+            if [ "$agent" = yes ]; then
+                rc-service rakitra-agent start
+            fi
             echo "rakitra-helper and rakitra-proxy are running; rakitra-agent starts after the join"
         else
             rc-update add rakitrad default >/dev/null
-            rc-service rakitra-helper restart
-            rc-service rakitra-proxy restart
-            rc-service rakitrad restart
+            rc-service rakitra-helper stop
+            rc-service rakitra-helper start
+            rc-service rakitra-proxy start
+            rc-service rakitrad start
             echo "rakitra-helper, rakitra-proxy and rakitrad are running"
         fi
     fi

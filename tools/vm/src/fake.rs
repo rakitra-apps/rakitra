@@ -170,13 +170,32 @@ pub(crate) fn failed(code: i32, stderr: &str) -> Output {
     }
 }
 
+/// What a successful `curl --output PATH` leaves behind.
+pub(crate) fn curl_writes(cmd: &Cmd) -> Output {
+    let argv = cmd.argv();
+    let at = argv.iter().position(|arg| arg == "--output");
+    if let Some(path) = at.and_then(|at| argv.get(at.saturating_add(1))) {
+        fs::write(path, "downloaded").unwrap();
+    }
+    ok("")
+}
+
+/// [`with_vm_host`] with a `curl` that always works.
+pub(crate) fn with_vm<R>(
+    answer: impl FnMut(&str, usize) -> Result<Output, ExecError> + 'static,
+    body: impl FnOnce(&mut crate::guest::Vm<'_>) -> R,
+) -> (R, Vec<String>) {
+    with_vm_host(answer, |cmd| Ok(curl_writes(cmd)), body)
+}
+
 /// Boots a [`Vm`] on a fake host and runs `body` on it.
 ///
 /// `answer` gets every command line sent to the VM after the boot, with its
 /// index counted from zero, and says what the VM did. Returns what `body`
 /// returned and every command line the VM got after the boot.
-pub(crate) fn with_vm<R>(
+pub(crate) fn with_vm_host<R>(
     mut answer: impl FnMut(&str, usize) -> Result<Output, ExecError> + 'static,
+    mut curl: impl FnMut(&Cmd) -> Result<Output, ExecError> + 'static,
     body: impl FnOnce(&mut crate::guest::Vm<'_>) -> R,
 ) -> (R, Vec<String>) {
     use crate::guest::{Accel, Boot, Spec, Timeouts, Vm};
@@ -199,6 +218,9 @@ pub(crate) fn with_vm<R>(
             .unwrap();
             fs::write(path.with_extension("pub"), "ssh-ed25519 AAAA rakitra-vm\n").unwrap();
         }
+        if program == "curl" {
+            return curl(cmd);
+        }
         if !live_in.get() || program != "ssh" {
             return Ok(ok(""));
         }
@@ -207,6 +229,8 @@ pub(crate) fn with_vm<R>(
         seen_in.borrow_mut().push(typed.clone());
         answer(&typed, index)
     });
+    // The guest's `poweroff` ends QEMU.
+    runner.process.borrow_mut().life = Life::PowersOff;
     let boot = Boot {
         image: Path::new("/images/base.qcow2"),
         run_dir: run_dir.path(),
