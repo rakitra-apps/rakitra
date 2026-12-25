@@ -4,11 +4,15 @@
 # layout with packaging/install-files.sh, loaded from the host.
 #
 #   vm.sh setup [image]      start the VM, install, deploy a site and an app
-#   vm.sh idle [seconds]     resources with no traffic
+#   vm.sh idle [seconds]     resources with no traffic, three windows in a row
 #   vm.sh load               minimal, medium and extreme request profiles
 #   vm.sh soak [seconds]     medium load for a long time, sampled each minute
 #   vm.sh chaos              kill -9, full disk, no memory, reboot
 #   vm.sh down
+#
+# The extreme profile is sent twice: from one address, which mostly meets the
+# proxy's limit per address, and from 40 addresses (network namespaces on the
+# lab bridge, root through sudo), which meets the server's own limits.
 #
 # Needs the static release binaries (`just system-build`), `lab.sh net-up`,
 # oha and curl. Results go to target/lab/results/.
@@ -39,6 +43,61 @@ ms = lambda x: "n/a" if x is None else "%.2f" % (x * 1e3)
 print("  rps=%.0f ok=%.4f p50=%sms p95=%sms p99=%sms status=%s errors=%s" % (
     s["requestsPerSec"], s["successRate"], ms(p.get("p50")), ms(p.get("p95")), ms(p.get("p99")),
     d["statusCodeDistribution"], d["errorDistribution"]))'
+}
+
+sources=40
+
+sources_down() {
+    local i
+    for i in $(seq 1 $sources); do
+        sudo ip netns del "rkload$i" 2>/dev/null || true
+    done
+}
+
+sources_up() {
+    local i ns
+    sources_down
+    for i in $(seq 1 $sources); do
+        ns=rkload$i
+        sudo ip netns add "$ns"
+        sudo ip link add "rkl$i" type veth peer name eth0 netns "$ns"
+        sudo ip link set "rkl$i" master rklab0 up
+        sudo ip -n "$ns" addr add "10.77.0.$((100 + i))/24" dev eth0
+        sudo ip -n "$ns" link set eth0 up
+    done
+}
+
+# host, connections in all: one oha in each namespace, summed up.
+spread_run() {
+    local host=$1 each=$(($2 / sources)) i dir
+    dir=$(mktemp -d)
+    for i in $(seq 1 $sources); do
+        # The redirect is meant to be ours: the directory is.
+        # shellcheck disable=SC2024
+        sudo ip netns exec "rkload$i" sh -c 'ulimit -n 65536; exec setpriv --reuid="$0" --regid="$1" --clear-groups taskset -c 8-13 "$2" --no-tui --output-format json -t 10s -z 30s -c "$3" -H "Host: $4" "$5"' \
+            "$(id -u)" "$(id -g)" "$(command -v oha)" "$each" "$host" "http://$ip/" >"$dir/$i.json" &
+    done
+    wait
+    python3 -I - "$dir" <<'SUM'
+import collections, glob, json, sys
+rps, p50, p99 = 0.0, [], []
+status, errors = collections.Counter(), collections.Counter()
+for name in glob.glob(sys.argv[1] + "/*.json"):
+    d = json.load(open(name))
+    rps += d["summary"]["requestsPerSec"]
+    status.update(d["statusCodeDistribution"])
+    errors.update(d["errorDistribution"])
+    for wanted, into in (("p50", p50), ("p99", p99)):
+        if d["latencyPercentiles"].get(wanted) is not None:
+            into.append(d["latencyPercentiles"][wanted] * 1e3)
+done = sum(status.values()) + sum(errors.values()) - errors.get("aborted due to deadline", 0)
+p50.sort()
+print("  sources=%d rps=%.0f ok=%.4f p50=%sms (median source) p99=%sms (worst source) status=%s errors=%s" % (
+    len(p50), rps, status.get("200", 0) / done if done else 0,
+    "%.2f" % p50[len(p50) // 2] if p50 else "n/a",
+    "%.2f" % max(p99) if p99 else "n/a", dict(status), dict(errors)))
+SUM
+    rm -rf "$dir"
 }
 
 # One line per Rakitra process and app, and the memory of the whole VM.
@@ -118,8 +177,11 @@ cmd_idle() {
     local seconds=${1:-3600}
     sleep 30
     snapshot "idle start"
-    sleep "$seconds"
-    snapshot "idle after ${seconds}s"
+    local window
+    for window in 1 2 3; do
+        sleep "$seconds"
+        snapshot "idle window $window of ${seconds}s"
+    done
 }
 
 cmd_load() {
@@ -147,6 +209,18 @@ cmd_load() {
             snapshot "after"
         done
     done
+    sources_up
+    trap sources_down EXIT
+    for run in 1 2 3; do
+        for conns in 1000 10000; do
+            for host in $site $app; do
+                say "== extreme from $sources addresses ($conns conn, 30s) $host run $run"
+                spread_run "$host" "$conns" | tee -a "$out/$log"
+                snapshot "after"
+            done
+        done
+    done
+    sources_down
     say "== 1 GiB request body to the app"
     # A file, not a pipe: with a Content-Length, which the test app reads by.
     truncate -s 1G "$out/body"
@@ -246,6 +320,8 @@ cmd_chaos() {
     done
     guest "rakitra --no-input rollback web 2>&1 | tail -1" | tee -a "$out/$log" || true
     wait
+    say "  the deployments, newest first:"
+    guest 'rakitra --no-input deployment list web | head -5' | tee -a "$out/$log" || true
     snapshot "end"
 }
 
