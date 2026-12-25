@@ -1012,7 +1012,7 @@ async fn a_deleted_apps_cleanup_reaches_its_worker_and_waits_while_it_is_away() 
 
     assert!(f.deployer.clean_up().await);
 
-    assert!(f.db().app_cleanups().await.unwrap().is_empty());
+    assert_eq!(f.db().app_cleanups().await.unwrap(), []);
     assert!(f.driver().calls().is_empty(), "{:?}", f.driver().calls());
     let asked = format!("{:?}", seen.lock().unwrap());
     for wanted in ["RemoveAppData", "DeleteAppUser", "RemoveApp", "RemoveEnv"] {

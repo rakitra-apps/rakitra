@@ -7,7 +7,7 @@
 //! - `/var/cache/rakitra-build/<app>` belongs to the app's user with
 //!   `rakitrad`'s group, mode `0750`. Builds write there as the app's user,
 //!   and `rakitrad` reads the result through its group.
-//! - `/var/lib/rakitra-apps/<app>`, on OpenRC only (under systemd the unit's
+//! - `/var/lib/rakitra-apps/<app>`, on `OpenRC` only (under systemd the unit's
 //!   `StateDirectory=` makes it), belongs to the app's user, mode `0700`.
 //!
 //! Each directory is opened without following a link, checked, and changed

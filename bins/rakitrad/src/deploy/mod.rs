@@ -438,7 +438,9 @@ impl Deployer {
     /// before it gives up on their queued deployments.
     pub(crate) fn with_worker_grace(self, grace: Duration) -> Self {
         Self {
-            grace_ends: tokio::time::Instant::now() + grace,
+            grace_ends: tokio::time::Instant::now()
+                .checked_add(grace)
+                .unwrap_or_else(tokio::time::Instant::now),
             ..self
         }
     }

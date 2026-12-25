@@ -58,6 +58,25 @@ Catatan: dua deviasi informasional, bukan celah. Request dengan LF tanpa CR dite
 - `rakitra-run` gagal di server yang punya mount di bawah `/dev` (misalnya `/dev/pts`): setelah `tmpfs` privat menutup `/dev`, penyegelan masih mencoba membaca mount yang tertutup itu. Ditemukan `just system-all`; ada di `develop` sejak M8. Gagalnya tertutup (job ditolak, bukan berjalan tanpa isolasi). Diperbaiki.
 - Handle record DNS dibatasi 256 byte, lebih kecil dari nama terpanjang: DNS-01 untuk host panjang selalu gagal. Diperbaiki (600 byte).
 
+## Temuan review 10.4c dan 10.4d (launcher, CLI, daemon)
+
+Diperbaiki, masing-masing dengan test:
+
+- `rakitra setup` tidak menampilkan kode pemulihan TOTP yang dibuatnya.
+- Upgrade di worker memasang ulang peran main.
+- Firewall hardening memblokir jawaban DHCPv6.
+- Runtime Node dan Go mati dengan `SIGSYS` pada panggilan yang hanya mereka coba (`io_uring_setup`, `pidfd_*`), dan `/dev/fd`, `stdin`, `stdout`, `stderr` tidak ada di sandbox OpenRC.
+- Di OpenRC direktori data app tidak dibuat, `rakitra-run` tidak ikut dipasang, log tidak dirotasi selama tidak dibaca, dan proses anak app selamat saat app dihentikan.
+- Deployment di worker gagal bila main baru dinyalakan ulang.
+- Satu klien lambat bisa memegang semua tempat baca webhook dan join.
+- `worker_secrets` (belum dipakai) menyegel dengan id app, padahal worker membuka dengan nama app.
+
+Diterima sebagai keterbatasan:
+
+- Node tidak bisa di-build atau dijalankan di Alpine (toolchain musl ditunda ke M8).
+- Sandbox OpenRC tidak menyediakan `/dev/shm`.
+- Empat alamat atau lebih yang sengaja lambat masih bisa membuat webhook dan join dijawab 503 selama mereka mengirim; body dibatasi waktu dan ukurannya.
+
 ## Memory safety (10.6g) dan kebocoran secret (10.6f), pemeriksaan statis
 
 - Tidak ada satu pun blok `unsafe` di `bins/`, `crates/`, `tools/`. `unsafe_code = "forbid"` ada di workspace dan setiap crate mewarisinya (`[lints] workspace = true`), tanpa `allow` atau `expect` untuk lint itu. Jaminan ini berlaku untuk kode Rakitra; dependensi pihak ketiga (rustls, aws-lc-rs, rusqlite, hyper, dll.) memakai `unsafe` dan tidak dicakup. `cargo-geiger`, Miri, dan sanitizer belum dijalankan.

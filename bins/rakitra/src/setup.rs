@@ -358,8 +358,10 @@ impl Report {
                 .collect::<Vec<_>>(),
             "next": self.next,
         });
-        if !self.codes.is_empty() {
-            json["recovery_codes"] = serde_json::json!(self.codes);
+        if !self.codes.is_empty()
+            && let Some(object) = json.as_object_mut()
+        {
+            object.insert("recovery_codes".to_owned(), serde_json::json!(self.codes));
         }
         json
     }

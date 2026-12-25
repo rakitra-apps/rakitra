@@ -1249,5 +1249,5 @@ async fn removing_a_worker_drops_what_it_still_had_to_clean_up() {
 
     f.db.remove_server(&owner(), worker.id).await.unwrap();
 
-    assert!(f.db.app_cleanups().await.unwrap().is_empty());
+    assert_eq!(f.db.app_cleanups().await.unwrap(), []);
 }

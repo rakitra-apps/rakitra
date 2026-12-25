@@ -32,7 +32,7 @@ impl Places {
         if *held >= PER_CLIENT {
             return None;
         }
-        *held += 1;
+        *held = held.saturating_add(1);
         drop(table);
         Some(Held {
             places: self.clone(),
@@ -45,7 +45,7 @@ impl Drop for Held {
     fn drop(&mut self) {
         let mut table = self.places.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = table.get_mut(&self.client) {
-            *held -= 1;
+            *held = held.saturating_sub(1);
             if *held == 0 {
                 table.remove(&self.client);
             }
