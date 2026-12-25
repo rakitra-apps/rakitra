@@ -303,6 +303,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_that_keeps_failing_to_join_from_the_network_is_made_to_wait() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let signed = f.signed_in("bearer").await;
+        let auth = [bearer(&signed)];
+        let token = token_of(&add(&f, &auth, "edge-1").await);
+        let unknown = format!("rjt1_{}", "0".repeat(64));
+        let wrong = json!({"token": unknown, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+        let good = json!({"token": token, "csr_pem": csr("edge-1"), "box_public_key": BOX_KEY});
+
+        let mut turned_away = false;
+        for _ in 0..40 {
+            if through_panel(&f, &wrong).await == 429 {
+                turned_away = true;
+                break;
+            }
+        }
+
+        assert!(turned_away, "a client that fails over and over waits");
+        assert_eq!(through_panel(&f, &good).await, 429);
+        // On the local socket nobody is a client to make wait.
+        for _ in 0..40 {
+            let local = join(&f, &unknown, &csr("edge-1")).await;
+            assert_eq!(local.status, 401, "{local:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_join_is_turned_away_while_all_places_are_taken() {
         rakitra_testkit::log::init();
         let f = fixture().await;
