@@ -297,10 +297,10 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 
 ### E · Ketahanan dan sumber daya (10.7)
 Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per proses, swap, fd, latensi p50/p95/p99, error rate, waktu pulih.
-- [ ] **10.7a** Idle (berjam-jam): baseline RAM/CPU, kebocoran, wakeup per detik.
-- [ ] **10.7b** Request minimal: sekitar 100 rps, 10 koneksi.
-- [ ] **10.7c** Request menengah: ribuan rps, ratusan koneksi, campuran static dan proxy ke app.
-- [ ] **10.7d** Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Yang dicari: degradasi anggun, tanpa OOM-kill dan crash.
+- [ ] **10.7a** Idle (berjam-jam): baseline RAM/CPU, kebocoran, wakeup per detik. Sebagian: proxy rilis 2 menit di host, bukan VM ([proxy-lokal](../benchmark/proxy-lokal.md)); berjam-jam dan komponen lain belum.
+- [ ] **10.7b** Request minimal: sekitar 100 rps, 10 koneksi. Sebagian: hanya proxy, di host ([proxy-lokal](../benchmark/proxy-lokal.md)).
+- [ ] **10.7c** Request menengah: ribuan rps, ratusan koneksi, campuran static dan proxy ke app. Sebagian: hanya proxy, di host (lihat proxy-lokal).
+- [ ] **10.7d** Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Yang dicari: degradasi anggun, tanpa OOM-kill dan crash. Sebagian: hanya proxy; body 1 GiB belum (lihat proxy-lokal).
 - [ ] **10.7e** Soak 12 jam pada beban menengah: kebocoran dan fragmentasi.
 - [ ] **10.7f** Chaos: `kill -9` tiap komponen, disk penuh, RAM habis, restart saat deploy, reboot.
 - [ ] **10.7g** Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal.
