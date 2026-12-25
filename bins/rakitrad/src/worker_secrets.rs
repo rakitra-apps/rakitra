@@ -77,16 +77,17 @@ pub(crate) async fn seal_for_worker(
         .await?
         .ok_or(SealError::NoKey)?;
     let key = WorkerPublicKey::from_bytes(&bytes).map_err(SealError::BadKey)?;
-    database
-        .server_env_values(keyring, server.id)
-        .await?
-        .into_iter()
-        .map(|(app, name, value)| {
-            let context = secret_context(server.name.as_str(), &app.to_string(), name.as_str());
-            let sealed = key.seal(&value, &context).map_err(SealError::Seal)?;
-            Ok(WorkerSecret { app, name, sealed })
-        })
-        .collect()
+    let mut secrets = Vec::new();
+    for (app, name, value) in database.server_env_values(keyring, server.id).await? {
+        // The worker opens a value under the app's name, not its id.
+        let Some(found) = database.app(app).await? else {
+            continue;
+        };
+        let context = secret_context(server.name.as_str(), found.name.as_str(), name.as_str());
+        let sealed = key.seal(&value, &context).map_err(SealError::Seal)?;
+        secrets.push(WorkerSecret { app, name, sealed });
+    }
+    Ok(secrets)
 }
 
 #[cfg(test)]
@@ -232,12 +233,12 @@ mod tests {
         assert_eq!(names, ["DATABASE_URL", "TOKEN"]);
         let first = &secrets[0];
         assert_eq!(first.app, mine);
-        let context = secret_context("edge-1", &mine.to_string(), "DATABASE_URL");
+        let context = secret_context("edge-1", "web", "DATABASE_URL");
         assert_eq!(
             key.open(&first.sealed, &context).unwrap().expose_secret(),
             "postgres://a"
         );
-        let elsewhere = secret_context("edge-1", &mine.to_string(), "TOKEN");
+        let elsewhere = secret_context("edge-1", "web", "TOKEN");
         assert!(key.open(&first.sealed, &elsewhere).is_err());
         assert!(
             !secrets
@@ -256,13 +257,13 @@ mod tests {
         );
         join(&w, &w.worker, &mine).await;
         join(&w, &w.other, &theirs).await;
-        let app_id = app(&w, &w.worker, "web", &[("A", "v")]).await;
+        app(&w, &w.worker, "web", &[("A", "v")]).await;
 
         let secrets = seal_for_worker(&w.database, &w.keyring, &w.worker)
             .await
             .unwrap();
 
-        let context = secret_context("edge-1", &app_id.to_string(), "A");
+        let context = secret_context("edge-1", "web", "A");
         assert!(theirs.open(&secrets[0].sealed, &context).is_err());
         assert!(mine.open(&secrets[0].sealed, &context).is_ok());
     }
