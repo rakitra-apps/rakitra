@@ -61,6 +61,12 @@ grep -q -- '--role agent' "$worker/etc/systemd/system/rakitra-agent.service" ||
     fail "rakitra-agent.service does not run the agent role"
 grep -q '^d /var/lib/rakitra-agent  *0700  *rakitrad ' "$here/tmpfiles.d/rakitra.conf" ||
     fail "tmpfiles.d does not make the agent's state directory"
+# An upgrade without --role keeps it a worker, though no service was enabled.
+"$here/install-files.sh" --release "$release" --root "$worker" >/dev/null
+[ ! -e "$worker/etc/rakitra/keys" ] || fail "upgrading a worker without --role made it a main server"
+if "$here/install-files.sh" --release "$release" --root "$worker" --role main >/dev/null 2>&1; then
+    fail "a worker became a main server"
+fi
 if "$here/install-files.sh" --release "$release" --root "$scratch/bad" --role boss >/dev/null 2>&1; then
     fail "an unknown role was accepted"
 fi

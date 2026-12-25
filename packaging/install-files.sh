@@ -96,7 +96,14 @@ keys=$root/etc/rakitra/keys
 
 # Without --role an installed host keeps the one it has: an upgrade must not
 # give a worker a rakitrad and a master key of its own.
+# The role is written down at install, because with --no-start no service is
+# enabled yet to tell it by.
+role_file=$root/etc/rakitra/role
 worker_host() {
+    if [ -f "$role_file" ]; then
+        [ "$(cat -- "$role_file")" = worker ]
+        return
+    fi
     [ -z "$root" ] || return 1
     if [ "$init" = systemd ]; then
         systemctl is-enabled --quiet rakitra-agent.service 2>/dev/null &&
@@ -237,6 +244,10 @@ else
     dir 0700 "$owner_proxy" "$root/var/lib/rakitra-proxy"
     dir 0700 "$owner_rakitrad" "$root/var/lib/rakitra-agent"
 fi
+
+mkdir -p -- "$root/etc/rakitra"
+printf '%s\n' "$role" >"$role_file"
+chmod 0644 "$role_file"
 
 # The master key (ADR 0008). It is made once and never replaced: a new one
 # would make every secret already stored unreadable.
