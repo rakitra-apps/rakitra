@@ -24,7 +24,7 @@ Perbedaan antar distro diisolasi lewat tiga trait di `rakitra-helper`:
 
 ### Fitur yang tidak setara di OpenRC
 
-Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama di kedua init dan diuji dengan skenario `isolation` yang sama ([ADR 0040](adr/0040-openrc-service-manager.md)). Yang berbeda ada di pengawasan proses dan log, dan harus ditampilkan apa adanya oleh CLI, API, dan Web UI (Fase 2), bukan disembunyikan:
+Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama di kedua init dan diuji dengan skenario `isolation` yang sama ([ADR 0040](adr/0040-openrc-service-manager.md)). `rakitra-run` hanya menjalankan app di OpenRC; di image systemd yang kernelnya belum punya Landlock ABI 4 (Debian 12, Ubuntu 22.04), skenario itu memastikan `rakitra-run` menolak dulu, lalu memeriksa sisa sandbox dengan `--allow-degraded`. Yang berbeda ada di pengawasan proses dan log, dan harus ditampilkan apa adanya oleh CLI, API, dan Web UI (Fase 2), bukan disembunyikan:
 
 | Fitur | systemd | OpenRC (`supervise-daemon`) |
 |---|---|---|

@@ -185,10 +185,19 @@ impl Https {
     /// authority or TLS cannot be set up.
     pub fn new() -> Result<Self, HttpError> {
         // Read once per process: the store is a few hundred certificates
-        // read from disk, and a provider is built on every order.
+        // read from disk, and a provider is built on every order. An empty
+        // read is not kept, so a store being rewritten is read again.
         static NATIVE: std::sync::OnceLock<Vec<rustls::pki_types::CertificateDer<'static>>> =
             std::sync::OnceLock::new();
-        let native = NATIVE.get_or_init(|| rustls_native_certs::load_native_certs().certs);
+        let native = if let Some(certs) = NATIVE.get() {
+            certs
+        } else {
+            let certs = rustls_native_certs::load_native_certs().certs;
+            if certs.is_empty() {
+                return Err(HttpError::Connect);
+            }
+            NATIVE.get_or_init(|| certs)
+        };
         let mut roots = rustls::RootCertStore::empty();
         roots.add_parsable_certificates(native.iter().cloned());
         if roots.is_empty() {

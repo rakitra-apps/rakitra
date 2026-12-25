@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# usage: bench.sh outfile
-R=/home/ibnusurkati/Public/project/rakitra
+# usage: proxy.sh outfile workdir
+# workdir holds the upstream binary built from upstream/main.go as `goup`,
+# and key.pem and cert.pem for pentest.test.
+R=$(cd "$(dirname "$0")/../.." && pwd)
+OUT=$(realpath "${1:?usage: proxy.sh outfile workdir}")
 P=$HOME/rk-bench; rm -rf $P; mkdir -m700 $P; mkdir -m700 $P/s $P/st
-cd /tmp/claude-1000/s/092561918517/scratchpad/pt
-OUT=$1; : > $OUT
+cd "${2:?usage: proxy.sh outfile workdir}"
+: > "$OUT"
 log(){ echo "$*" | tee -a $OUT; }
 taskset -c 4,5 ./goup & UP=$!
 systemd-run --user --scope -q -p MemoryMax=512M taskset -c 0 $R/target/release/rakitra-proxy --allowed-uid=$(id -u) --socket-dir=$P/s --state-dir=$P/st --listen=127.0.0.1:18080 --listen-tls=127.0.0.1:18443 >$P/proxy.log 2>&1 &
 sleep 2; PID=$(pgrep -u $(id -u) -f "release/rakitra-proxy" | head -1)
-python3 up.py $P/s/proxy.sock pentest.test >/dev/null 2>&1
+python3 "$R/tools/bench/up.py" $P/s/proxy.sock pentest.test >/dev/null 2>&1
 SOCK=proxy.sock; log "socket=$SOCK pid=$PID"
 snap(){ log "  $1 rss=$(awk '/VmRSS/{print $2}' /proc/$PID/status)KiB hwm=$(awk '/VmHWM/{print $2}' /proc/$PID/status)KiB fds=$(ls /proc/$PID/fd|wc -l) threads=$(awk '/Threads/{print $2}' /proc/$PID/status) cpu_ticks=$(awk '{print $14+$15}' /proc/$PID/stat) vol_ctx=$(awk '/^voluntary/{print $2}' /proc/$PID/status)"; }
 OHA="taskset -c 8-13 oha --no-tui --insecure --connect-to pentest.test:18443:127.0.0.1:18443 --output-format json"

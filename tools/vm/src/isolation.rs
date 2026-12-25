@@ -135,12 +135,25 @@ pub fn check(output: &str) -> Result<(), IsolationError> {
     Ok(())
 }
 
+/// What `rakitra-run` says when the kernel's Landlock is too old for a rule.
+const REFUSAL: &str = "cannot enforce every rule";
+
 /// Runs the scenario; the lines say what held.
+///
+/// With `old_kernel_allowed`, for an image where `rakitra-run` is not what
+/// runs apps (systemd does), a kernel too old for every Landlock rule must
+/// first be refused, and the rest of the sandbox is then looked at with
+/// `--allow-degraded`.
 ///
 /// # Errors
 ///
 /// [`IsolationError`] for the first thing that does not hold.
-pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, IsolationError> {
+pub fn run(
+    vm: &mut Vm<'_>,
+    launcher: &Path,
+    app: &Path,
+    old_kernel_allowed: bool,
+) -> Result<Vec<String>, IsolationError> {
     let rakitra_run = installed("rakitra-run");
     vm.upload(launcher, &rakitra_run)?;
     vm.upload(app, &installed("rakitra-vm-app"))?;
@@ -174,7 +187,14 @@ pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, 
     fs::write(&local, job_json())?;
     vm.put(&local, JOB, "0600")?;
 
-    let output = vm.exec(&[&rakitra_run, "--job", JOB], None)?;
+    let mut output = vm.exec(&[&rakitra_run, "--job", JOB], None)?;
+    let mut report = Vec::new();
+    if old_kernel_allowed && !output.success() && output.stderr_text().contains(REFUSAL) {
+        report.push(
+            "rakitra-run refuses a kernel whose landlock cannot enforce every rule".to_owned(),
+        );
+        output = vm.exec(&[&rakitra_run, "--allow-degraded", "--job", JOB], None)?;
+    }
     if !output.success() {
         return Err(IsolationError::Launch {
             code: output.code,
@@ -183,10 +203,10 @@ pub fn run(vm: &mut Vm<'_>, launcher: &Path, app: &Path) -> Result<Vec<String>, 
     }
     let text = output.stdout_text();
     check(&text)?;
-    let mut report = vec![format!(
+    report.push(format!(
         "rakitra-run --job: {USER} with no capabilities, no_new_privs, seccomp, its own cgroup, \
          a read-only root, a private /tmp and one writable directory"
-    )];
+    ));
 
     // What the helper does after a build step: kill the cgroup, remove it.
     vm.check(&["sh", "-c", &format!("echo 1 > {CGROUP}/cgroup.kill")])?;
@@ -228,7 +248,39 @@ pub(crate) mod tests {
         let app = files.path().join("rakitra-vm-app");
         std::fs::write(&launcher, "ELF").unwrap();
         std::fs::write(&app, "ELF").unwrap();
-        with_vm(answer, |vm| run(vm, &launcher, &app))
+        with_vm(answer, |vm| run(vm, &launcher, &app, false))
+    }
+
+    fn old_kernel(line: &str) -> Output {
+        if line.contains("'--job'") && !line.contains("--allow-degraded") {
+            return failed(1, "the kernel cannot enforce every rule (landlock ABI V2)");
+        }
+        healthy(line)
+    }
+
+    #[test]
+    fn an_old_kernel_is_refused_first_and_then_looked_at_degraded_where_allowed() {
+        let files = rakitra_testkit::private_dir().unwrap();
+        let launcher = files.path().join("rakitra-run");
+        let app = files.path().join("rakitra-vm-app");
+        std::fs::write(&launcher, "ELF").unwrap();
+        std::fs::write(&app, "ELF").unwrap();
+
+        let (result, lines) = with_vm(
+            |line, _| Ok(old_kernel(line)),
+            |vm| run(vm, &launcher, &app, true),
+        );
+        let report = result.unwrap();
+        assert_eq!(report.len(), 3);
+        assert!(report[0].contains("refuses"));
+        assert!(lines.iter().any(|l| l.contains("--allow-degraded")));
+
+        let (result, lines) = with_vm(
+            |line, _| Ok(old_kernel(line)),
+            |vm| run(vm, &launcher, &app, false),
+        );
+        assert!(matches!(result, Err(IsolationError::Launch { .. })));
+        assert!(!lines.iter().any(|l| l.contains("--allow-degraded")));
     }
 
     #[test]

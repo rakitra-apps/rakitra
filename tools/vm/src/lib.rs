@@ -429,7 +429,8 @@ fn scenarios(
         let _ = writeln!(out, "{name}: alpine passed");
     }
     if let Some(launcher) = &request.run {
-        for line in isolation::run(vm, launcher, &request.app)? {
+        let systemd = request.image.init == image::Init::Systemd;
+        for line in isolation::run(vm, launcher, &request.app, systemd)? {
             let _ = writeln!(out, "{name}: {line}");
         }
         let _ = writeln!(out, "{name}: isolation passed");

@@ -132,16 +132,17 @@ impl Dns {
             .await
             .map_err(propagation_failure)?
             .unwrap_or_else(|| name.clone());
-        let mut chosen = self
-            .registry
-            .choose(&target)
-            .await
-            .map_err(provider_failure)?;
-        if chosen.is_none() && target != name {
+        let mut listed = self.registry.choose(&target).await;
+        if !matches!(listed, Ok(Some(_))) && target != name {
             // acme-dns: the CNAME points at its own domain, which no zone
             // of the operator holds; its zones are the delegating ones.
-            chosen = self.registry.choose_delegated(&name).await;
+            // Another provider that fails to list its zones must not stop
+            // this one.
+            if let Some(found) = self.registry.choose_delegated(&name).await {
+                listed = Ok(Some(found));
+            }
         }
+        let chosen = listed.map_err(provider_failure)?;
         let (provider, zone) =
             chosen.ok_or_else(|| fail(Failure::Rejected, "no DNS provider holds the zone"))?;
         let handle = tokio::time::timeout(PRESENT_WAIT, provider.present(&zone, &target, value))

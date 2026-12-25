@@ -71,6 +71,12 @@ async fn world(mode: Mode, provider_zone: &str) -> World {
 /// As [`world`], with a provider that takes delegated challenges when
 /// `delegating`.
 async fn world_of(mode: Mode, provider_zone: &str, delegating: bool) -> World {
+    world_beside(mode, provider_zone, delegating, false).await
+}
+
+/// As [`world_of`], with another provider that cannot list its zones when
+/// `broken`.
+async fn world_beside(mode: Mode, provider_zone: &str, delegating: bool, broken: bool) -> World {
     let world = Arc::new(FakeDns::new());
     world.add_zone(
         &zone("example.com"),
@@ -80,6 +86,11 @@ async fn world_of(mode: Mode, provider_zone: &str, delegating: bool) -> World {
     let fake = FakeProvider::with_dns(vec![zone(provider_zone)], world.clone());
     let provider = Arc::new(if delegating { fake.delegating() } else { fake });
     let mut registry = Registry::new();
+    if broken {
+        let other = FakeProvider::new(vec![zone("broken.example")]);
+        other.fail_zones(rakitra_dns::DnsError::Auth);
+        registry.add(Arc::new(other));
+    }
     registry.add(provider.clone());
     let propagation = Propagation::new(world.clone(), world.clone(), vec![RESOLVER])
         .allow_private()
@@ -275,6 +286,19 @@ async fn a_cname_to_a_zone_nobody_holds_goes_to_the_provider_that_takes_delegati
     // The provider's zone is the operator's own, as acme-dns is set up: the
     // CNAME target `target.org` is held by no provider.
     let w = world_of(rejecting_the_others(), "example.com", true).await;
+    w.fake_dns.add_cname(
+        &RecordName::challenge("example.com").unwrap(),
+        &RecordName::parse("_acme-challenge.target.org").unwrap(),
+    );
+
+    assert!(run(&w).await.is_ok());
+    assert_eq!(w.provider.cleanups(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_broken_provider_does_not_stop_a_delegated_challenge() {
+    rakitra_testkit::log::init();
+    let w = world_beside(rejecting_the_others(), "example.com", true, true).await;
     w.fake_dns.add_cname(
         &RecordName::challenge("example.com").unwrap(),
         &RecordName::parse("_acme-challenge.target.org").unwrap(),
