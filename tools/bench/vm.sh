@@ -111,7 +111,19 @@ for pid in $(pgrep -f '^(/usr/local/(bin|libexec/rakitra)/rakitra|/srv/rakitra/a
 done
 awk '/MemTotal|MemAvailable|SwapTotal|SwapFree/{printf "  %s %s KiB\n",$1,$2}' /proc/meminfo
 echo "  oom_kills=$(awk '/^oom_kill /{print $2}' /proc/vmstat) failed_units=$(systemctl --failed --no-legend 2>/dev/null | wc -l)"
+systemctl --failed --no-legend --plain 2>/dev/null | sed 's/^/  failed: /'
 SNAP
+}
+
+# Waits until no deployment of web is still queued or at work.
+settled() {
+    # shellcheck disable=SC2016  # the guest expands it
+    guest 'for _ in $(seq 180); do
+    list=$(rakitra --no-input deployment list web) || exit 1
+    echo "$list" | grep -qE " (queued|building|starting|switching) " || exit 0
+    sleep 1
+done
+exit 1' || say "  a deployment is still at work"
 }
 
 answers() { curl -s -o /dev/null -m 2 -w '%{http_code}' -H "Host: $1" "http://$ip/" || true; }
@@ -307,6 +319,8 @@ cmd_chaos() {
     say "== restart rakitrad during a deploy"
     guest '(rakitra --no-input deploy web --dir /root/web >/root/deploy.log 2>&1 &) ; sleep 0.3; systemctl restart rakitrad; sleep 20; rakitra --no-input deploy web --dir /root/web 2>&1 | tail -3' | tee -a "$out/$log" || true
     recovery || true
+    settled
+    guest 'rakitra --no-input deployment list web | head -4' | tee -a "$out/$log" || true
     say "== reboot"
     guest 'systemctl reboot' || true
     sleep 5
@@ -319,8 +333,10 @@ cmd_chaos() {
     for _ in 1 2 3; do
         guest "rakitra --no-input deploy web --dir /root/web 2>&1 | tail -1" | tee -a "$out/$log" || true
     done
+    settled
     guest "rakitra --no-input rollback web 2>&1 | tail -1" | tee -a "$out/$log" || true
     wait
+    settled
     say "  the deployments, newest first:"
     guest 'rakitra --no-input deployment list web | head -5' | tee -a "$out/$log" || true
     snapshot "end"
