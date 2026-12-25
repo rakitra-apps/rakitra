@@ -19,8 +19,42 @@ Laporan ini dilengkapi di langkah 10.6h. Isinya baru bagian yang sudah dikerjaka
 - Sertifikat worker yang diperbarui membiarkan yang lama berlaku sampai kedaluwarsa (ADR 0038).
 - Batas DNS-01 yang diterima: TXT sisa setelah timeout, zona hanya halaman pertama, kredensial RFC 2136 dan acme-dns tidak diperiksa saat ditambahkan.
 
+## Pentest proxy (10.6c), build debug di lab lokal
+
+Skrip ada di `tools/pentest/`. Proxy dijalankan sebagai pengguna biasa dengan satu sertifikat self-signed dan dua upstream palsu.
+
+| Alat | Hasil |
+|---|---|
+| `testssl.sh` | Hanya TLS 1.2 dan 1.3. Semua cipher AEAD dengan forward secrecy, X25519MLKEM768 ditawarkan. Heartbleed, CCS, ROBOT, CRIME, BREACH, POODLE, SWEET32, FREAK, DROWN, LOGJAM, BEAST, LUCKY13, RC4: tidak rentan. HSTS 1 tahun, tanpa banner `Server`. Tanpa SNI handshake ditolak (disengaja). |
+| Smuggling (`smug.py`, 40 kasus lewat TLS) | Tidak ada smuggling. CL+TE, TE yang dikaburkan, CL ganda atau negatif atau `+4` atau `0x4`, obs-fold, CR liar, NUL, Host ganda atau hilang, HTTP/0.9, chunk meluap: semuanya 400. Header hop-by-hop dibuang, `X-Forwarded-For` palsu diganti, upgrade h2c dibuang, TRACE dan CONNECT 501, lebih dari 100 header 431. |
+| `slowhttptest` (slowloris, slow body, slow read) | Batas 256 koneksi per IP bekerja (256 tersambung, 744 ditutup). Koneksi lambat diputus sekitar 40 detik. Klien dari IP lain tetap dilayani saat satu IP penuh. |
+| Autobahn (247 kasus, 9.\*, 12.\* dan 13.\* dikecualikan) | 229 OK, 14 non-strict, 3 informational, 1 gagal (`7.1.5`, kode close dari server upstream Python; proxy hanya terowongan byte setelah `101`). |
+| HTTP/2 (`h2atk.py`, `pingflood.py`) | Rapid reset: koneksi ditutup setelah sekitar 859 stream. CONTINUATION flood: ditutup di sekitar 765 KiB. Banjir PING dan SETTINGS: backpressure, RSS datar. 2000 stream terbuka dan header 60 KB: proxy tetap hidup. |
+
+Catatan: dua deviasi informasional, bukan celah. Request dengan LF tanpa CR diterima (proxy menyerialkan ulang, upstream selalu melihat request bersih) dan metode huruf kecil diteruskan. RSS proxy **debug** naik dari 13,8 ke 20,2 MB saat diserang; angka build rilis diukur di bagian E.
+
+## Pentest API (10.6d), socket Unix, rakitrad debug
+
+`tools/pentest/api_ns.sh` menjalankan rakitrad di user namespace dengan root palsu (pemilik pertama hanya bisa dibuat oleh root di socket). 30 pemeriksaan lulus; 7 "gagal" di skrip adalah ekspektasi skrip yang keliru, bukan cacat (409 karena pemilik sudah ada, satu NUL dan satu spasi di URL yang ditolak klien atau server dengan 400).
+
+- Pemilik pertama hanya lewat root di socket; user kedua tanpa sesi ditolak (409).
+- Token palsu (karakter terakhir diubah, terpotong, kosong, sampah, NUL) dan Basic auth: 401 atau 400.
+- Pengguna tak dikenal dan kata sandi salah menjawab sama (401) dan butuh waktu hash yang sama (208 ms lawan 206 ms): tidak ada enumerasi akun.
+- Brute force: percobaan ke-5 dan seterusnya 429 dengan `Retry-After`; pemilik yang benar pun ditolak selama jendela itu (throttle per sumber, sesuai desain).
+- Input: field tak dikenal 400, bukan JSON 400, array 400, body 5 MB ditolak, JSON bersarang 100000 tingkat 413, SQLi di nama pengguna tidak berefek.
+- Path: `..`, `%2e%2e`, `%00`, path 10 KB, traversal ke `/etc/passwd`: 404. TRACE, CONNECT, PATCH: 405.
+- Cookie sesi `__Host-rakitra-session`: `Secure; HttpOnly; SameSite=Strict`. Penulisan tanpa token CSRF 403 `csrf_failed`; dari Origin asing 403.
+- Logout (204) langsung mencabut token (401).
+- Belum diuji: bypass TOTP, reauth, tanda tangan webhook (sudah ada test unit dan fuzz).
+
+## Cacat nyata yang ditemukan di sesi ini
+
+- Seccomp: `clone3` tidak ada di allowlist, sehingga app yang membuat thread lewat glibc modern mati dengan `SIGSYS` (commit `3b803b5`, ada test regresi).
+- Test `a_worker_replaced_by_one_of_the_same_name_is_sent_its_own_table` race: gagal sekitar satu dari tiga kali bila `watch` berjalan di antara `add_server` dan `add_domain`. Diperbaiki dengan `RoutesChanged::notify`.
+
 ## Belum dikerjakan
 
 - 10.6b di VM: batas privilege dan capability pada proses yang berjalan, setgid per app.
-- 10.6c sampai 10.6h: pentest proxy dan API (`testssl.sh`, Autobahn, smuggling, slowloris), pentest panel, serangan multi-server, kebocoran secret, memory safety. Butuh VM lab dan alat yang belum terpasang (`testssl.sh`, Autobahn, `slowhttptest`).
+- 10.6e multi-server, 10.6f kebocoran secret, 10.6g memory safety.
+- 10.6a: `pnpm audit` butuh `web/pnpm-lock.yaml`, yang belum ada.
 - File yang belum dibaca per baris: `conn.rs`, `http2.rs`, `strict.rs`, dan sebagian `forward.rs` di proxy; sebagian besar `rakitra-crypto` dan penyedia DNS.
