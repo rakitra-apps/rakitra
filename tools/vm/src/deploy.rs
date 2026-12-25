@@ -150,6 +150,18 @@ const SETUP: &[&[&str]] = &[
         "rakitra-proxy",
         "/run/rakitra/panel",
     ],
+    // And for `agent.sock`, where the proxy hands workers over (ADR 0027).
+    &[
+        "install",
+        "-d",
+        "-m",
+        "2750",
+        "-o",
+        "rakitrad",
+        "-g",
+        "rakitra-proxy",
+        "/run/rakitra/agent",
+    ],
     &[
         "install",
         "-d",
