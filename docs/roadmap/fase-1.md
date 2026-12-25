@@ -285,7 +285,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [x] **10.6d** (2026-12-25) Pentest API panel: brute force login, bypass TOTP, session fixation, CSRF, IDOR (matriks otorisasi), injeksi, path traversal; tanpa temuan. UI web belum ada. Hasil di [m10-temuan](../security/m10-temuan.md).
 - [ ] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan.
 - [x] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup. (2026-12-25, core dump, `/proc`, journal, database; lihat [temuan](../security/m10-temuan.md))
-- [ ] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur.
+- [x] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur. AddressSanitizer (Rust dan C) tanpa error memori; Miri tidak dijalankan ([m10-temuan](../security/m10-temuan.md#addresssanitizer-106g)).
 - [ ] **10.6h** Laporan keamanan di `docs/security/`: temuan, perbaikan, risiko tersisa.
 
 ### D · Uji sistem dan penerimaan (10.1, 10.2)

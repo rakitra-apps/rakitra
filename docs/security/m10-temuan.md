@@ -97,7 +97,7 @@ Tidak diubah:
 
 ## Memory safety (10.6g) dan kebocoran secret (10.6f), pemeriksaan statis
 
-- Tidak ada satu pun blok `unsafe` di `bins/`, `crates/`, `tools/`. `unsafe_code = "forbid"` ada di workspace dan setiap crate mewarisinya (`[lints] workspace = true`), tanpa `allow` atau `expect` untuk lint itu. Jaminan ini berlaku untuk kode Rakitra; dependensi pihak ketiga (rustls, aws-lc-rs, rusqlite, hyper, dll.) memakai `unsafe` dan tidak dicakup. `cargo-geiger`, Miri, dan sanitizer belum dijalankan.
+- Tidak ada satu pun blok `unsafe` di `bins/`, `crates/`, `tools/`. `unsafe_code = "forbid"` ada di workspace dan setiap crate mewarisinya (`[lints] workspace = true`), tanpa `allow` atau `expect` untuk lint itu. Jaminan ini berlaku untuk kode Rakitra; dependensi pihak ketiga (rustls, aws-lc-rs, rusqlite, hyper, dll.) memakai `unsafe` dan tidak dicakup. Hasil sanitizer ada di bagian di bawah.
 - Tidak ada `println!`, `eprintln!`, atau `dbg!` di kode produksi. Pesan log yang menyebut `token`, `password`, atau `key` hanya memuat id dan jenis galat, tidak pernah nilainya. `Debug` untuk `SessionToken` dan hash-nya ditulis manual (disamarkan).
 - Log rakitrad dari sesi pentest API (sign-in, token palsu, brute force) tidak memuat token sesi maupun kata sandi.
 - Tidak ada nilai mirip secret yang tertanam di `.rs`, `.toml`, `.sh`, atau `.md`.
@@ -114,6 +114,20 @@ Tidak diubah:
 - Cadangan database hanya dibuat sebelum migrasi dan merupakan salinan database yang secret-nya tersegel. Instalasi baru tidak punya cadangan, jadi tidak diperiksa terpisah.
 - Di Alpine, layanan terbukti start dengan `rc_ulimit` baru, tetapi nilai batasnya tidak diukur.
 
+## AddressSanitizer (10.6g)
+
+Dijalankan 2026-12-25 dengan `nightly-2026-12-08`, seluruh workspace (`--lib --bins --tests`, semua fitur), x86_64.
+
+| Run | Yang diinstrumentasi | Hasil |
+|---|---|---|
+| 1 | kode Rust, LeakSanitizer aktif | 4845 test lulus, tidak ada error memori; laporan kebocoran di 5 binary test |
+| 2 | kode Rust dan C (SQLite dan aws-lc, `CFLAGS=-fsanitize=address`), LeakSanitizer mati | 4845 test lulus, tidak ada error memori |
+
+- Semua blok kebocoran di run 1 ditelusuri ke alokasi dari kode test (`String::leak` dan `Box::leak` untuk membuat `&'static str`) atau dari alat dev `tools/vm`, yang tidak ikut dirilis. Tidak ada yang berasal dari jalur kode produksi.
+- Fuzzing 10.4b (29 target × 1 jam, ASan bawaan cargo-fuzz) tidak menemukan apa pun.
+- Miri tidak dijalankan: Miri terutama memeriksa kode `unsafe`, dan Rakitra tidak punya satu pun. `unsafe` di dalam dependensi karena itu hanya dicakup oleh ASan dan fuzzing di atas, sebatas jalur yang dilalui test.
+- ThreadSanitizer dan arsitektur aarch64 tidak diuji.
+
 ## Belum dikerjakan
 
-- 10.6e multi-server; 10.6g dengan Miri atau sanitizer.
+- 10.6e multi-server.
