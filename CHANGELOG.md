@@ -105,6 +105,10 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - Tantangan DNS-01 yang didelegasikan ke acme-dns tidak lagi gagal hanya karena penyedia DNS lain gagal mendaftar zonanya.
 - `rakitra-run` tidak lagi menolak menjalankan app atau build di server yang punya mount di bawah `/dev` (seperti `/dev/pts`), yaitu hampir semua server: mount yang sudah tertutup `/dev` privat tidak lagi diperiksa.
 - DNS-01 kini bisa diterbitkan untuk nama host panjang (handle record DNS sampai 600 byte, sebelumnya 256).
+- `rakitra setup` kini menampilkan kode pemulihan faktor kedua (sebelumnya dibuat tetapi tidak pernah diperlihatkan), dan alamat `otpauth://` juga tampil pada mode `--json`.
+- Meng-upgrade server worker tanpa `--role` tidak lagi mengubahnya menjadi server utama dengan `rakitrad` dan master key sendiri.
+- Firewall hasil hardening kini menerima jawaban DHCPv6, sehingga server yang alamat IPv6-nya dari DHCP tidak kehilangan alamat.
+- Di Alpine, aplikasi Node dan Go tidak lagi dibunuh saat start: `io_uring` dan `pidfd` kini dijawab `ENOSYS`. `/dev/stdin`, `/dev/stdout`, `/dev/stderr`, dan `/dev/fd` tersedia di dalam sandbox.
 
 ## [0.1.0] - 2026-12-10
 

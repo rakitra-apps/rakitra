@@ -342,6 +342,15 @@ pub fn allowed() -> Vec<i64> {
     calls
 }
 
+/// Calls that are denied but answer `ENOSYS`, because common runtimes try
+/// them first and have another way when the kernel lacks them: Node sets up
+/// `io_uring` as it starts, Go asks for `pidfd` to run another program.
+const UNSUPPORTED: [i64; 3] = [
+    libc::SYS_io_uring_setup,
+    libc::SYS_pidfd_open,
+    libc::SYS_pidfd_send_signal,
+];
+
 fn compile_error(error: impl std::fmt::Display) -> FilterError {
     FilterError::Compile(error.to_string())
 }
@@ -362,12 +371,13 @@ fn target() -> Result<TargetArch, FilterError> {
 ///
 /// 1. `clone3` answers `ENOSYS`, as under systemd's `RestrictNamespaces=`:
 ///    its flags sit behind a pointer a filter cannot read, so C libraries
-///    fall back to `clone`, whose flags it can.
+///    fall back to `clone`, whose flags it can. The calls in [`UNSUPPORTED`]
+///    answer the same.
 /// 2. The allowlist, with `clone` allowed only when its flags make no
 ///    namespace.
 ///
-/// The kernel runs both and the stricter answer wins, so the `clone3` that
-/// the allowlist lets through is still turned into `ENOSYS`.
+/// The kernel runs both and the stricter answer wins, so what the allowlist
+/// lets through for this is still turned into `ENOSYS`.
 ///
 /// # Errors
 ///
@@ -375,7 +385,10 @@ fn target() -> Result<TargetArch, FilterError> {
 pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
     let arch = target()?;
     let enosys = SeccompFilter::new(
-        BTreeMap::from([(libc::SYS_clone3, vec![])]),
+        std::iter::once(libc::SYS_clone3)
+            .chain(UNSUPPORTED)
+            .map(|call| (call, vec![]))
+            .collect(),
         SeccompAction::Allow,
         SeccompAction::Errno(u32::try_from(libc::ENOSYS).unwrap_or(38)),
         arch,
@@ -395,6 +408,7 @@ pub fn filters() -> Result<Vec<BpfProgram>, FilterError> {
     let clone = libc::SYS_clone;
     let rules: BTreeMap<i64, Vec<SeccompRule>> = allowed()
         .into_iter()
+        .chain(UNSUPPORTED)
         .map(|call| {
             let rules = if call == clone {
                 vec![no_namespaces.clone()]

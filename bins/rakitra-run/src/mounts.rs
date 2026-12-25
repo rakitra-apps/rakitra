@@ -175,7 +175,16 @@ pub(crate) fn tmpfs(target: &Path, data: &str) -> Result<(), MountError> {
     .map_err(call(format!("mounting a tmpfs on {}", target.display())))
 }
 
-/// Puts a private `/dev` in place: a tmpfs with the devices of [`DEVICES`].
+/// The names under `/dev` that are links to the process's own descriptors.
+const DEV_LINKS: [(&str, &str); 4] = [
+    ("fd", "/proc/self/fd"),
+    ("stdin", "/proc/self/fd/0"),
+    ("stdout", "/proc/self/fd/1"),
+    ("stderr", "/proc/self/fd/2"),
+];
+
+/// Puts a private `/dev` in place: a tmpfs with the devices of [`DEVICES`]
+/// and the links of [`DEV_LINKS`].
 fn private_dev() -> Result<(), MountError> {
     let dev = Path::new("/dev");
     tmpfs(dev, "mode=755,size=64k")?;
@@ -189,6 +198,10 @@ fn private_dev() -> Result<(), MountError> {
         )
         .map_err(io::Error::from)
         .map_err(call(format!("making /dev/{name}")))?;
+    }
+    for (name, target) in DEV_LINKS {
+        std::os::unix::fs::symlink(target, dev.join(name))
+            .map_err(call(format!("linking /dev/{name}")))?;
     }
     Ok(())
 }

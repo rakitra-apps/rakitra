@@ -288,6 +288,23 @@ fn an_app_can_still_start_a_thread_under_the_filters() {
     });
 }
 
+#[test]
+fn a_call_a_runtime_probes_for_answers_enosys_instead_of_killing() {
+    in_namespace(
+        "a_call_a_runtime_probes_for_answers_enosys_instead_of_killing",
+        || {
+            crate::filter::install().unwrap();
+
+            let answer = rustix::process::pidfd_open(
+                rustix::process::getpid(),
+                rustix::process::PidfdFlags::empty(),
+            );
+
+            assert_eq!(answer.unwrap_err(), rustix::io::Errno::NOSYS);
+        },
+    );
+}
+
 /// A passwd file with the app's user, over `/etc/passwd`.
 fn passwd_with_the_app() {
     tmpfs_on("/etc");
