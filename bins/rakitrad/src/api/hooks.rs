@@ -44,6 +44,10 @@ pub(crate) struct Receivers {
     reads: Semaphore,
     /// The places for joins (`super::servers::MAX_JOIN_READS`).
     pub(super) joins: Semaphore,
+    /// The places each client holds of either.
+    pub(super) reading: super::places::Places,
+    /// The same for joins, counted apart from deliveries.
+    pub(super) joining: super::places::Places,
     /// Whether a secret that does not open was logged: once is enough, as
     /// anyone who knows the app's id could otherwise fill the log. The
     /// start-up check counts every such secret.
@@ -58,6 +62,8 @@ impl Default for Receivers {
         Self {
             reads: Semaphore::new(MAX_HOOK_READS),
             joins: Semaphore::new(super::servers::MAX_JOIN_READS),
+            reading: super::places::Places::default(),
+            joining: super::places::Places::default(),
             warned_sealed: AtomicBool::new(false),
             warned_busy: AtomicBool::new(false),
         }
@@ -107,9 +113,14 @@ async fn receive(app: &App, provider: WebhookProvider, request: Request) -> Resp
         }
         return failure(ErrorCode::Unavailable);
     };
+    let client = request.extensions().get::<Peer>().and_then(|p| p.client());
+    let own = client.map(|client| app.receivers.reading.take(client));
+    if matches!(own, Some(None)) {
+        return failure(ErrorCode::Unavailable);
+    }
     let (parts, body) = request.into_parts();
     let read = axum::body::to_bytes(body, MAX_HOOK_BODY_BYTES).await;
-    drop(place);
+    drop((place, own));
     let Ok(body) = read else {
         return failure(ErrorCode::PayloadTooLarge);
     };

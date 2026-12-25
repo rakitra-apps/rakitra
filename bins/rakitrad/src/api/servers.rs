@@ -28,8 +28,13 @@ pub(super) async fn join(State(app): State<App>, request: Request) -> Response {
         warn!("a join was turned away: {MAX_JOIN_READS} are being read");
         return failure(ErrorCode::Unavailable);
     };
+    let client = request.extensions().get::<Peer>().and_then(|p| p.client());
+    let own = client.map(|client| app.receivers.joining.take(client));
+    if matches!(own, Some(None)) {
+        return failure(ErrorCode::Unavailable);
+    }
     let read = super::body::<JoinRequest>(request).await;
-    drop(place);
+    drop((place, own));
     let joining = match read {
         Ok(joining) => joining,
         Err(refused) => {
@@ -347,6 +352,28 @@ mod tests {
         drop(held);
 
         assert_eq!(answer.status, 503, "{answer:?}");
+    }
+
+    #[tokio::test]
+    async fn one_client_cannot_take_every_place_for_joins() {
+        rakitra_testkit::log::init();
+        let f = fixture().await;
+        let body = json!({"token": "t"});
+        let client = panel_join(&body)
+            .extensions()
+            .get::<crate::server::Peer>()
+            .and_then(|peer| peer.client())
+            .unwrap();
+        let held = [
+            f.app.receivers.joining.take(client),
+            f.app.receivers.joining.take(client),
+        ];
+
+        let answer = through_panel(&f, &body).await;
+        drop(held);
+
+        assert_eq!(answer, 503);
+        assert_ne!(through_panel(&f, &body).await, 503);
     }
 
     #[tokio::test]

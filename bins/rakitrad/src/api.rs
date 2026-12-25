@@ -65,6 +65,7 @@ mod host;
 mod matrix;
 mod panel;
 mod panel_mode;
+mod places;
 mod servers;
 mod session;
 mod users;
