@@ -23,6 +23,6 @@ Tanggal 2026-12-25. Skrip: [tools/bench/proxy.sh](../../tools/bench/proxy.sh) (b
 
 ## Temuan
 
-1. **RSS proxy melewati anggaran 15 MiB setelah beban menengah** (22,2 MiB, puncak 22,6 MiB), lalu tidak turun lagi saat idle. Penyebab dugaan: buffer koneksi dan alokator yang tidak mengembalikan halaman. Ini harus dibereskan atau anggaran diubah; keputusan di tangan owner. Baseline idle (5,6 MiB) dan beban minimal (7,9 MiB) masih di bawah anggaran.
+1. **RSS proxy 22,2 MiB setelah 200 koneksi aktif** (puncak 22,6 MiB) dan tidak turun saat idle. Ini sesuai dengan yang sudah dicatat di [02-runtime](../02-runtime.md): anggaran 15 MiB berlaku untuk beban tipikal, dan 192 request bersamaan HTTP/2 sudah 18,6 MiB. Di bawah beban menengah anggaran itu terlampaui sekitar 50 %, dibatasi oleh batas koneksi, bukan oleh anggaran. Baseline idle (5,6 MiB) dan beban minimal (7,9 MiB) di bawah anggaran. Memori yang tidak kembali setelah beban adalah kandidat perbaikan (alokator), belum diselidiki.
 2. Degradasi di bawah koneksi berlebih anggun: proxy menolak, tidak menumpuk memori, dan langsung pulih.
 3. Satu core menahan sekitar 27 ribu rps TLS ke upstream lokal.
