@@ -34,7 +34,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 release=$(dirname -- "$here")
 root=''
 start=yes
-role=main
+role=''
 init=''
 
 while [ $# -gt 0 ]; do
@@ -93,6 +93,23 @@ units=$root/etc/systemd/system
 sysusers=$root/usr/lib/sysusers.d
 tmpfiles=$root/usr/lib/tmpfiles.d
 keys=$root/etc/rakitra/keys
+
+# Without --role an installed host keeps the one it has: an upgrade must not
+# give a worker a rakitrad and a master key of its own.
+worker_host() {
+    [ -z "$root" ] || return 1
+    if [ "$init" = systemd ]; then
+        systemctl is-enabled --quiet rakitra-agent.service 2>/dev/null &&
+            ! systemctl is-enabled --quiet rakitrad.service 2>/dev/null
+    else
+        [ -e /etc/runlevels/default/rakitra-agent ] && [ ! -e /etc/runlevels/default/rakitrad ]
+    fi
+}
+if worker_host; then
+    [ "$role" != main ] || die "this host is a worker and does not become a main server"
+    role=worker
+fi
+role=${role:-main}
 
 for file in rakitrad rakitra-helper rakitra-proxy rakitra; do
     [ -f "$release/$file" ] || die "$release/$file is missing: not an unpacked release"
