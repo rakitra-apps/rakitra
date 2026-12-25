@@ -77,6 +77,21 @@ Diterima sebagai keterbatasan:
 - Sandbox OpenRC tidak menyediakan `/dev/shm`.
 - Empat alamat atau lebih yang sengaja lambat masih bisa membuat webhook dan join dijawab 503 selama mereka mengirim; body dibatasi waktu dan ukurannya.
 
+## Putaran terakhir: CLI dan crate yang belum direview
+
+Diperbaiki, masing-masing dengan test:
+
+- Env app di worker yang lebih dari sekitar 18 KiB tidak muat satu frame 64 KiB: deploy gagal dan seluruh kanal worker terputus (ADR 0031, protokol kanal 9).
+- `rakitra server add` mencetak join token dari daemon tanpa menyaring karakter kendali terminal.
+- Galat `--json` meneruskan karakter C1 dan bidi dari daemon ke terminal.
+- Satu sel raksasa membuat tabel CLI memakai memori berkali-kali lipat ukuran jawaban.
+- Worker yang dipasang dengan `--no-start` bisa menjadi server utama saat di-upgrade tanpa `--role`.
+
+Tidak diubah:
+
+- Selama deployment ditahan (paling lama 90 detik), cleanup yang gagal dicoba tiap detik dan mengisi log.
+- Output `--json` yang berhasil dicetak apa adanya, sesuai ADR 0016.
+
 ## Memory safety (10.6g) dan kebocoran secret (10.6f), pemeriksaan statis
 
 - Tidak ada satu pun blok `unsafe` di `bins/`, `crates/`, `tools/`. `unsafe_code = "forbid"` ada di workspace dan setiap crate mewarisinya (`[lints] workspace = true`), tanpa `allow` atau `expect` untuk lint itu. Jaminan ini berlaku untuk kode Rakitra; dependensi pihak ketiga (rustls, aws-lc-rs, rusqlite, hyper, dll.) memakai `unsafe` dan tidak dicakup. `cargo-geiger`, Miri, dan sanitizer belum dijalankan.

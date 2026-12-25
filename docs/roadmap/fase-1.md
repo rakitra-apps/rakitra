@@ -273,10 +273,10 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 ### B · Gate kode (10.4)
 - [ ] **10.4a** (putaran 1: 64 test gagal dari 2.555, lihat `target/gates/b1-test-all.log`) `cargo test` seluruh workspace, lalu `just check` (fmt, clippy, coverage ≥ 95 %, `cargo deny`, lint web).
 - [x] **10.4b** `just long` (29 target fuzz × 1 jam tanpa temuan, proptest 100 k hijau), `just fuzz-all`, `just h2spec` (147/147). `just mutants-all` dilewati atas perintah owner (2026-12-25): mutation hanya dijalankan bila owner memintanya.
-- [ ] **10.4c** Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
-- [ ] **10.4d** `/code-review high` atas seluruh diff (selesai atas diff terhadap `develop`, 2 temuan penting diperbaiki di `c828800`); putaran kedua `medium` atas diff perbaikan saja belum.
+- [x] **10.4c** (2026-12-25, dikerjakan subagent review atas semua modul; temuan di `docs/security/m10-temuan.md`) Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
+- [x] **10.4d** (2026-12-25) `/code-review high` atas seluruh diff (2 temuan penting diperbaiki di `c828800`); putaran kedua atas diff perbaikan dikerjakan subagent review, bukan perintah `/code-review medium`.
 - [x] **10.4e** (selesai 2026-12-25, tanpa temuan; seccomp/Landlock dan sebagian proxy belum dibaca per baris, masuk 10.6) `/security-review` untuk kode sensitif: auth, kripto, IPC, `rakitra-helper`, `rakitra-proxy`, ACME/DNS-01, mTLS multi-server.
-- [ ] **10.4f** Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
+- [x] **10.4f** (2026-12-25) Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
 
 ### C · Keamanan aktif (10.6)
 - [x] **10.6a** (2026-12-25) Audit dependensi dan supply chain: `cargo deny check` dan `cargo audit` bersih. Audit pnpm tidak berlaku: repo belum punya `package.json` maupun dependensi npm (panel web belum dibuat). Lihat [temuan](../security/m10-temuan.md).
@@ -290,7 +290,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 
 ### D · Uji sistem dan penerimaan (10.1, 10.2)
 - [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`. Di komputer ini aarch64 hanya lewat emulasi QEMU TCG dan dicatat sebagai emulasi, bukan perangkat keras asli.
-- [ ] **10.1b** `just system-all` di lab lokal.
+- [x] **10.1b** (2026-12-25, lolos di debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` dilewati di OpenRC, lihat 10.2b) `just system-all` di lab lokal. Skenario `alpine` menemukan dan memperbaiki tiga cacat installer.
 - [ ] **10.1c** Skenario multi-server: 1 main + 2 worker di VM terpisah, dengan gangguan jaringan (latensi, packet loss, putus).
 - [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
 - [ ] **10.2b** Utang: skenario BIND/Knot sungguhan untuk RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` ke OpenRC (8.5).
