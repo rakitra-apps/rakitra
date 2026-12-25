@@ -8,15 +8,16 @@
 //! do not parse; copies never exceed the ceilings below, whatever main
 //! asks; secrets arrive sealed and are opened with the worker's own key.
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::{Context as _, Result, anyhow};
 use rakitra_build::{CopyLimits, Toolchains};
 use rakitra_core::{AppName, AppPort, DeploymentId, EnvVarName, HealthPath, ReleaseId, ServerName};
 use rakitra_crypto::{WorkerSecretKey, secret_context};
-use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest};
+use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar};
 use rakitra_runtime::StatusSource;
 use secrecy::SecretString;
 
@@ -36,6 +37,46 @@ const MAX_COPY_ENTRIES: u64 = 200_000;
 /// more, so a longer list is not from main.
 const MAX_VARS: usize = 1024;
 
+/// The most sealed bytes one env carries: the database stores at most
+/// 1 MiB of values per app, and each sealed value adds a few dozen bytes.
+const MAX_STAGED_BYTES: usize = 2 * 1024 * 1024;
+
+/// The most apps whose env may be half sent at once.
+const MAX_STAGING: usize = 16;
+
+/// The parts of an app's env received so far.
+#[derive(Default)]
+struct Staging {
+    /// The part that comes next.
+    next: u16,
+    /// The server they were sealed under.
+    server: String,
+    vars: Vec<SealedVar>,
+    /// The sealed bytes in `vars`.
+    bytes: usize,
+}
+
+impl Staging {
+    /// Adds the vars of one part, joining a var that was cut in two.
+    fn add(&mut self, vars: &[SealedVar]) -> Result<()> {
+        for var in vars {
+            self.bytes = self.bytes.saturating_add(var.sealed.len());
+            if self.bytes > MAX_STAGED_BYTES {
+                return Err(anyhow!("the env is larger than an app's can be"));
+            }
+            let count = self.vars.len();
+            match self.vars.last_mut() {
+                Some(before) if before.name == var.name => {
+                    before.sealed.extend_from_slice(&var.sealed);
+                }
+                _ if count >= MAX_VARS => return Err(anyhow!("more env vars than an app has")),
+                _ => self.vars.push(var.clone()),
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The worker's disk and the key its secrets are sealed to.
 pub(crate) struct Disks {
     layout: Layout,
@@ -47,6 +88,8 @@ pub(crate) struct Disks {
     toolchains: Option<Toolchains>,
     /// The uploads under way.
     uploads: Uploads,
+    /// The envs that arrive in parts, by app.
+    staging: Mutex<HashMap<AppName, Staging>>,
 }
 
 fn parse<T: FromStr>(text: &str, what: &str) -> Result<T> {
@@ -75,6 +118,7 @@ impl Disks {
             key,
             toolchains,
             uploads: Uploads::default(),
+            staging: Mutex::default(),
         }
     }
 
@@ -288,8 +332,10 @@ impl Disks {
                 server,
                 app: a,
                 vars,
+                part,
+                last,
             } => {
-                self.stage_env(&server, &app(&a)?, &vars)?;
+                self.receive_env(&server, &app(&a)?, &vars, part, last)?;
                 DiskOutcome::Done
             }
         })
@@ -299,12 +345,56 @@ impl Disks {
     /// does not open (sealed to another key, worker, app or name, or
     /// changed on the way) refuses the whole file: a half env is worse
     /// than none.
-    fn stage_env(
+    /// Takes one part of an env and stages the file after the last one.
+    fn receive_env(
         &self,
         server: &str,
         app: &AppName,
-        vars: &[rakitra_link::SealedVar],
+        vars: &[SealedVar],
+        part: u16,
+        last: bool,
     ) -> Result<()> {
+        match self.collect_env(server, app, vars, part, last)? {
+            Some(env) => self.stage_env(&env.server, app, &env.vars),
+            None => Ok(()),
+        }
+    }
+
+    /// Keeps the parts of an env until the last one. Part 0 starts over;
+    /// any other must be the one expected, or the whole env is dropped.
+    fn collect_env(
+        &self,
+        server: &str,
+        app: &AppName,
+        vars: &[SealedVar],
+        part: u16,
+        last: bool,
+    ) -> Result<Option<Staging>> {
+        let mut staging = self.staging.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = staging.remove(app);
+        let mut env = if part == 0 {
+            Staging {
+                server: server.to_owned(),
+                ..Staging::default()
+            }
+        } else {
+            before
+                .filter(|env| env.next == part && env.server == server)
+                .ok_or_else(|| anyhow!("part {part} of the env of {app} was not expected"))?
+        };
+        env.add(vars)?;
+        if last {
+            return Ok(Some(env));
+        }
+        if staging.len() >= MAX_STAGING {
+            return Err(anyhow!("too many envs are arriving at once"));
+        }
+        env.next = part.saturating_add(1);
+        staging.insert(app.clone(), env);
+        Ok(None)
+    }
+
+    fn stage_env(&self, server: &str, app: &AppName, vars: &[SealedVar]) -> Result<()> {
         let key = self
             .key
             .as_ref()
@@ -385,7 +475,75 @@ mod tests {
             server: s.server,
             app: s.app,
             vars: s.vars,
+            part: 0,
+            last: true,
         }
+    }
+
+    fn part(vars: Vec<SealedVar>, part: u16, last: bool) -> DiskRequest {
+        DiskRequest::StageEnv {
+            server: "edge-1".to_owned(),
+            app: "shop".to_owned(),
+            vars,
+            part,
+            last,
+        }
+    }
+
+    #[test]
+    fn a_var_cut_across_parts_is_joined_and_staged_after_the_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let whole = sealed(&key, "edge-1", "shop", "A", "one");
+        let (head, tail) = whole.sealed.split_at(5);
+        let piece = |bytes: &[u8]| {
+            vec![SealedVar {
+                name: "A".to_owned(),
+                sealed: bytes.to_vec(),
+            }]
+        };
+        let (head, tail) = (piece(head), piece(tail));
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+        let staged = dir.path().join("env-staging/shop.env");
+
+        assert_eq!(disks.run(part(head, 0, false)), DiskOutcome::Done);
+        assert!(!staged.exists());
+        assert_eq!(disks.run(part(tail, 1, true)), DiskOutcome::Done);
+
+        assert_eq!(std::fs::read_to_string(staged).unwrap(), "A=\"one\"\n");
+    }
+
+    #[test]
+    fn a_part_that_was_not_expected_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+
+        for request in [part(Vec::new(), 1, true), part(Vec::new(), 7, false)] {
+            assert!(matches!(disks.run(request), DiskOutcome::Failed { .. }));
+        }
+        assert_eq!(disks.run(part(Vec::new(), 0, false)), DiskOutcome::Done);
+        assert!(matches!(
+            disks.run(part(Vec::new(), 2, true)),
+            DiskOutcome::Failed { .. }
+        ));
+        assert!(!dir.path().join("env-staging/shop.env").exists());
+    }
+
+    #[test]
+    fn an_env_larger_than_an_apps_can_be_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = WorkerSecretKey::generate().unwrap();
+        let disks = Disks::new(layout_in(dir.path()), Some(key));
+        let vars = vec![SealedVar {
+            name: "A".to_owned(),
+            sealed: vec![0; MAX_STAGED_BYTES + 1],
+        }];
+
+        assert!(matches!(
+            disks.run(part(vars, 0, false)),
+            DiskOutcome::Failed { .. }
+        ));
     }
 
     #[test]

@@ -17,6 +17,7 @@ use std::time::Duration;
 use rakitra_core::ServerName;
 use rakitra_crypto::Keyring;
 use rakitra_db::Database;
+use rakitra_ipc::IpcError;
 use rakitra_link::{
     HEARTBEAT_EVERY, IDLE_LIMIT, LinkError, Message, SERVER_NAME, accept_hello, receive, send,
 };
@@ -313,11 +314,13 @@ where
                     Task::Disk(request) => Message::Work { id: next_call, request: request.clone() },
                     Task::Proxy(request) => Message::Proxy { id: next_call, request: request.clone() },
                 };
-                if let Err(error) = write(&mut writer, &message).await {
-                    call.fail(CallError::Closed);
-                    break Ended::Failed(error);
+                match carry(&mut writer, &message, call, name).await {
+                    Carried::Sent(call) => {
+                        open.insert(next_call, call);
+                    }
+                    Carried::Refused => {}
+                    Carried::Failed(error) => break Ended::Failed(error),
                 }
-                open.insert(next_call, call);
             }
             _ = heartbeat.tick() => {
                 seq = seq.wrapping_add(1);
@@ -375,6 +378,40 @@ where
     drop(open);
     drop(registration);
     ended
+}
+
+/// What became of a call that was to be written to the channel.
+enum Carried {
+    /// It is on its way; its answer is awaited.
+    Sent(Outgoing),
+    /// It does not fit the channel and was failed; the channel is whole.
+    Refused,
+    /// The channel broke.
+    Failed(LinkError),
+}
+
+async fn carry<S>(
+    writer: &mut WriteHalf<S>,
+    message: &Message,
+    call: Outgoing,
+    name: &ServerName,
+) -> Carried
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    match write(writer, message).await {
+        Ok(()) => Carried::Sent(call),
+        // Refused before a byte was written.
+        Err(LinkError::Ipc(IpcError::FrameTooLarge { .. })) => {
+            warn!(server = %name, "a request is too large for the channel");
+            call.fail(CallError::TooLarge);
+            Carried::Refused
+        }
+        Err(error) => {
+            call.fail(CallError::Closed);
+            Carried::Failed(error)
+        }
+    }
 }
 
 async fn write<S>(writer: &mut WriteHalf<S>, message: &Message) -> Result<(), LinkError>
@@ -651,6 +688,32 @@ mod tests {
 
         assert_eq!(request, HelperRequest::Version);
         assert_eq!(asked.await.unwrap(), Ok(HelperResponse::Pong));
+    }
+
+    #[tokio::test]
+    async fn a_request_too_large_for_a_frame_fails_alone_and_the_channel_stays() {
+        let f = fixture().await;
+        let (cert, key, _) = worker(&f, "edge-1").await;
+        let (opened, _halt, _served) = open(&f, &cert, &key).await;
+        let mut tls = opened.unwrap();
+        let name: ServerName = "edge-1".parse().unwrap();
+        let fleet = Arc::clone(&f.endpoint.fleet);
+        let limit = std::time::Duration::from_secs(10);
+        let huge = rakitra_link::DiskRequest::RemoveSource {
+            app: "a".repeat(rakitra_link::FRAME_LIMIT),
+            deployment: "d".to_owned(),
+        };
+
+        let refused = fleet.work(&name, huge, limit).await;
+
+        assert_eq!(refused, Err(CallError::TooLarge));
+        let asked =
+            tokio::spawn(async move { fleet.ask(&name, HelperRequest::Version, limit).await });
+        let Message::Call { request, .. } = receive(&mut tls).await.unwrap() else {
+            panic!("a call was expected");
+        };
+        assert_eq!(request, HelperRequest::Version);
+        asked.abort();
     }
 
     #[tokio::test]

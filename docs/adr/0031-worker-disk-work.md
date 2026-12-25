@@ -23,3 +23,11 @@
 - Sumber upload belum lewat kanal: unggahan dialirkan per potongan di 7.5c, bersama pemilihan target oleh mesin deploy. Sumber Git tidak butuh byte lewat kanal: helper worker mengambilnya sendiri, lalu `copy_fetch` menyalinnya.
 - Nama worker di `stage_env` diambil dari permintaan; konteks sealed box mengikat nilai ke nama itu, jadi nilai yang disegel untuk worker lain tidak terbuka, tetapi worker tidak memeriksa sendiri nama itu terhadap sertifikatnya. Celah ini belum ditutup ([ADR 0038](0038-worker-certificate-renewal.md)).
 - Kunci `box.key` hanya dilindungi mode 0600 dan user `rakitrad`; siapa pun yang menjadi user itu di worker dapat membaca secret app yang ditempatkan di sana. Itu sama dengan master key di main.
+
+## Tambahan 2026-12-25: env dikirim bertahap
+
+`stage_env` memuat seluruh env satu app dalam satu pesan, sedangkan frame kanal dibatasi 64 KiB. App dengan env lebih dari sekitar 18 KiB tidak bisa di-deploy ke worker, dan pesan yang terlalu besar memutus seluruh kanal. Sejak protokol kanal versi 9:
+
+- `stage_env` membawa `part` (mulai dari 0) dan `last`. Main memecah env agar setiap pesan muat dalam satu frame; satu nilai boleh terbelah ke dua bagian. Worker mengumpulkannya (paling banyak 2 MiB, 1024 variabel, 16 app sekaligus) dan menulis berkas env setelah bagian terakhir. Bagian yang tidak diharapkan membuang seluruh kumpulan.
+- Pesan yang tetap tidak muat (mis. tabel rute yang sangat besar) hanya menggagalkan panggilannya sendiri; kanal tetap hidup.
+- Batas frame tidak dinaikkan.

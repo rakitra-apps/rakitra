@@ -36,6 +36,8 @@ pub(crate) enum CallError {
     Unavailable,
     /// The worker does not pass this request on.
     NotAllowed,
+    /// The request does not fit a frame of the channel.
+    TooLarge,
     /// The channel closed before the answer came.
     Closed,
 }
@@ -48,6 +50,7 @@ impl std::fmt::Display for CallError {
             Self::TimedOut => "the worker did not answer in time",
             Self::Unavailable => "the worker could not reach its helper or proxy",
             Self::NotAllowed => "the worker does not pass this request on",
+            Self::TooLarge => "the request is larger than the channel carries",
             Self::Closed => "the channel to the worker closed",
         })
     }

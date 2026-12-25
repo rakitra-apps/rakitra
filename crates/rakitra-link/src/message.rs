@@ -16,7 +16,7 @@ pub const ALPN: &[u8] = b"rakitra-agent/1";
 
 /// The version of the messages. A side that speaks another one is refused
 /// ([`Refusal::UnsupportedVersion`]).
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// How often each side sends a [`Message::Ping`].
 pub const HEARTBEAT_EVERY: Duration = Duration::from_secs(30);
@@ -183,6 +183,64 @@ pub struct SealedVar {
     pub sealed: Vec<u8>,
 }
 
+/// The most sealed bytes of one var in one part.
+const ENV_PIECE: usize = 8 * 1024;
+
+/// How large the vars of one part may be as JSON, leaving room in the frame
+/// for the rest of the message.
+const ENV_PART_BUDGET: usize = 48 * 1024;
+
+/// What a var takes as JSON at most: a byte of `sealed` is up to four
+/// characters.
+const fn env_cost(name: &str, sealed: usize) -> usize {
+    sealed
+        .saturating_mul(4)
+        .saturating_add(name.len())
+        .saturating_add(32)
+}
+
+/// The [`DiskRequest::StageEnv`] messages that carry `vars`, each fitting a
+/// frame. There is always at least one, so that an empty env is staged too.
+#[must_use]
+pub fn env_parts(server: &str, app: &str, vars: Vec<SealedVar>) -> Vec<DiskRequest> {
+    let mut parts: Vec<Vec<SealedVar>> = vec![Vec::new()];
+    let mut used = 0_usize;
+    let mut push = |name: &str, sealed: &[u8]| {
+        let cost = env_cost(name, sealed.len());
+        if used.saturating_add(cost) > ENV_PART_BUDGET && used > 0 {
+            parts.push(Vec::new());
+            used = 0;
+        }
+        used = used.saturating_add(cost);
+        if let Some(part) = parts.last_mut() {
+            part.push(SealedVar {
+                name: name.to_owned(),
+                sealed: sealed.to_vec(),
+            });
+        }
+    };
+    for var in vars {
+        if var.sealed.is_empty() {
+            push(&var.name, &[]);
+        }
+        for piece in var.sealed.chunks(ENV_PIECE) {
+            push(&var.name, piece);
+        }
+    }
+    let count = parts.len();
+    parts
+        .into_iter()
+        .zip(0_u16..)
+        .map(|(vars, part)| DiskRequest::StageEnv {
+            server: server.to_owned(),
+            app: app.to_owned(),
+            vars,
+            part,
+            last: usize::from(part).saturating_add(1) == count,
+        })
+        .collect()
+}
+
 /// What main asks the worker to do on its own disk (ADR 0031). Names are
 /// the text forms of the validated types; the worker parses them again and
 /// refuses what does not parse.
@@ -342,14 +400,21 @@ pub enum DiskRequest {
     },
     /// Removes every staged env file.
     ClearEnvStaging,
-    /// Opens the sealed vars and stages them as the app's env file.
+    /// Opens the sealed vars and stages them as the app's env file. An env
+    /// too large for one frame comes as several of these, in order, built
+    /// by [`env_parts`].
     StageEnv {
         /// The worker's name, which the vars were sealed under.
         server: String,
         /// The app.
         app: String,
-        /// The sealed vars.
+        /// The sealed vars. A var cut in two is named again at the start
+        /// of the next part.
         vars: Vec<SealedVar>,
+        /// Which part this is, from 0.
+        part: u16,
+        /// Whether it is the last one: the worker stages the file then.
+        last: bool,
     },
 }
 
@@ -698,6 +763,8 @@ mod tests {
                     name: "KEY".to_owned(),
                     sealed: vec![1, 2, 3],
                 }],
+                part: 0,
+                last: true,
             },
         ];
         let outcomes = [
@@ -987,6 +1054,63 @@ mod tests {
         assert_eq!(
             decode_chunk(&encode_chunk(&vec![7; UPLOAD_CHUNK + 1])),
             None
+        );
+    }
+
+    #[test]
+    fn a_large_env_is_cut_into_parts_that_each_fit_a_frame() {
+        let vars: Vec<SealedVar> = (0..256)
+            .map(|index| SealedVar {
+                name: format!("{}{index}", "N".repeat(120)),
+                sealed: vec![255; if index < 16 { 65_600 } else { 40 }],
+            })
+            .collect();
+
+        let parts = env_parts("edge-1", "shop", vars.clone());
+
+        let mut joined: Vec<SealedVar> = Vec::new();
+        for (index, request) in parts.iter().enumerate() {
+            let text = serde_json::to_vec(&Message::Work {
+                id: u64::MAX,
+                request: request.clone(),
+            })
+            .unwrap();
+            assert!(text.len() < FRAME_LIMIT, "{} bytes", text.len());
+            let DiskRequest::StageEnv {
+                vars, part, last, ..
+            } = request
+            else {
+                panic!("not a StageEnv: {request:?}");
+            };
+            assert_eq!(usize::from(*part), index);
+            assert_eq!(*last, index + 1 == parts.len());
+            for var in vars {
+                match joined.last_mut() {
+                    Some(before) if before.name == var.name => {
+                        before.sealed.extend_from_slice(&var.sealed);
+                    }
+                    _ => joined.push(var.clone()),
+                }
+            }
+        }
+        assert!(parts.len() > 1);
+        assert_eq!(joined, vars);
+    }
+
+    #[test]
+    fn an_empty_env_is_one_last_part_and_an_empty_value_is_kept() {
+        let empty = env_parts("edge-1", "shop", Vec::new());
+        assert!(
+            matches!(empty.as_slice(), [DiskRequest::StageEnv { part: 0, last: true, vars, .. }] if vars.is_empty())
+        );
+
+        let vars = vec![SealedVar {
+            name: "A".to_owned(),
+            sealed: Vec::new(),
+        }];
+        let one = env_parts("edge-1", "shop", vars.clone());
+        assert!(
+            matches!(one.as_slice(), [DiskRequest::StageEnv { vars: sent, .. }] if *sent == vars)
         );
     }
 

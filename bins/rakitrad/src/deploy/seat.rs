@@ -20,7 +20,9 @@ use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, FetchSpec, HelperRequest, HelperResponse, ServiceAction,
     UnitSpec,
 };
-use rakitra_link::{CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk};
+use rakitra_link::{
+    CopyBounds, DiskOutcome, DiskRequest, SealedVar, UPLOAD_CHUNK, encode_chunk, env_parts,
+};
 use rakitra_runtime::{AppLog, InstanceState, InstanceStatus, RuntimeError};
 use secrecy::SecretString;
 
@@ -657,12 +659,10 @@ impl<'a> Seat<'a> {
                 })
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        let request = DiskRequest::StageEnv {
-            server: name.to_string(),
-            app: app.to_string(),
-            vars: sealed,
-        };
-        self.done(request, QUICK).await
+        for request in env_parts(name.as_str(), app.as_str(), sealed) {
+            self.done(request, QUICK).await?;
+        }
+        Ok(())
     }
 }
 
