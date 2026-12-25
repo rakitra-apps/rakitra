@@ -154,6 +154,31 @@ pub(crate) fn rotate(dir: &Path, app: &AppName) -> Result<(), Failure> {
         .map_err(Failure::io_with("truncating", &files.log))
 }
 
+/// [`rotate`]s the log of every app in `dir`, so that a log nobody reads
+/// does not fill the disk. One that cannot be rotated does not keep the
+/// others from it; the first failure is what is returned.
+pub(crate) fn rotate_all(dir: &Path) -> Result<(), Failure> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(Failure::io("listing", dir, &error)),
+    };
+    let mut outcome = Ok(());
+    for entry in entries {
+        let entry = entry.map_err(Failure::io_with("listing", dir))?;
+        let name = entry.file_name();
+        let Some(app) = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".log"))
+            .and_then(|name| name.parse::<AppName>().ok())
+        else {
+            continue;
+        };
+        outcome = outcome.and(rotate(dir, &app));
+    }
+    outcome
+}
+
 /// Answers a read of the log of `app` from its files in `init_d` and
 /// `dir`. The port of an entry is that of the app's newest instance script.
 pub(crate) fn read(

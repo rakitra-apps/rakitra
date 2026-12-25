@@ -64,7 +64,11 @@ pub(crate) async fn prepare<R: Runner>(
 
 /// Kills every process of `app`'s build cgroup and waits for it to empty.
 pub(crate) async fn kill<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
-    let dir = system.paths.cgroup.join(cgroup_name(app));
+    kill_at(system.paths.cgroup.join(cgroup_name(app))).await
+}
+
+/// Kills every process of the cgroup at `dir` and waits for it to empty.
+pub(crate) async fn kill_at(dir: std::path::PathBuf) -> Result<(), Failure> {
     blocking(move || kill_dir(&dir)).await
 }
 
@@ -118,7 +122,7 @@ fn kill_dir_waiting(dir: &std::path::Path, looks: u32, wait: Duration) -> Result
             Err(error) => return Err(Failure::io("reading", &procs, &error)),
         }
     }
-    warn!(cgroup = %dir.display(), "the build cgroup did not empty");
+    warn!(cgroup = %dir.display(), "the cgroup did not empty");
     Err(Failure::new(
         HelperFailure::Io,
         format!("the processes of {} did not stop", dir.display()),

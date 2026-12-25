@@ -557,3 +557,27 @@ fn the_newest_script_wins_and_a_tie_goes_to_the_higher_port() {
     let port = newest_port(&dirs.init_d, &app()).unwrap().unwrap();
     assert_eq!(port.get(), 20003);
 }
+
+#[test]
+fn a_full_log_nobody_reads_is_rotated_with_the_others() {
+    let dirs = dirs();
+    let dir = dirs.log.as_path();
+    let full = vec![b'f'; usize::try_from(MAX_LOG_FILE).unwrap()];
+    std::fs::write(dir.join("web.log"), &full).unwrap();
+    std::fs::write(dir.join("api.log"), "short\n").unwrap();
+    std::fs::write(dir.join("not an app.log"), &full).unwrap();
+
+    rotate_all(dir).unwrap();
+
+    assert_eq!(std::fs::metadata(dir.join("web.log")).unwrap().len(), 0);
+    assert!(dir.join("web.log.1").exists());
+    assert!(!dir.join("api.log.1").exists());
+    assert!(!dir.join("not an app.log.1").exists());
+}
+
+#[test]
+fn no_log_directory_is_nothing_to_rotate() {
+    let dirs = dirs();
+
+    rotate_all(&dirs.log.join("missing")).unwrap();
+}

@@ -12,6 +12,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Arg, ArgMatches, Command, value_parser};
@@ -175,6 +176,21 @@ fn shutdown_signal() -> Result<impl Future<Output = ()>> {
     })
 }
 
+/// How often the apps' log files are looked at for rotation.
+const ROTATE_EVERY: Duration = Duration::from_secs(60);
+
+/// Rotates the apps' logs in `dir`, now and then every `every`, for ever.
+async fn rotate_logs(dir: PathBuf, every: Duration) {
+    let mut ticks = tokio::time::interval(every);
+    loop {
+        ticks.tick().await;
+        let dir = dir.clone();
+        if let Err(failure) = system::blocking(move || filelog::rotate_all(&dir)).await {
+            warn!(detail = %failure.detail, "rotating the app logs failed");
+        }
+    }
+}
+
 /// Sets up the socket, serves until `shutdown` completes, then removes the
 /// socket again.
 ///
@@ -209,7 +225,13 @@ async fn run_until(config: &Config, shutdown: impl Future<Output = ()>) -> Resul
         // serving matters more than them.
         warn!(detail = %failure.detail, "removing leftover temporary files failed");
     }
+    // Only OpenRC writes the logs to files; the journal looks after its own.
+    let rotation = (system.init == Init::OpenRc)
+        .then(|| tokio::spawn(rotate_logs(system.paths.log_dir.clone(), ROTATE_EVERY)));
     server::serve(bound.listener(), settings, system, shutdown).await;
+    if let Some(rotation) = rotation {
+        rotation.abort();
+    }
     bound.close()?;
     info!("rakitra-helper stopped");
     Ok(())

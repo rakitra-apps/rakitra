@@ -181,12 +181,13 @@ impl ServiceManager for OpenRc {
                 .run(&rc_service(&service, "stop"))
                 .await
                 .map_err(|error| Failure::run("rc-service stop", &error))?;
+            crate::job::kill_at(instance_cgroup(system, app, port)).await?;
         } else {
             info!(%service, "removing an instance whose script is gone");
         }
         disable(system, &service).await?;
         let spec = system.paths.run_specs.join(spec_name(app, port));
-        let cgroup = system.paths.cgroup.join(format!("{app}--{}", port.get()));
+        let cgroup = instance_cgroup(system, app, port);
         blocking(move || {
             remove_if_present(&script)?;
             remove_if_present(&spec)?;
@@ -217,17 +218,15 @@ impl ServiceManager for OpenRc {
                 run(system, rc_service(&service, "start"), "rc-service start").await
             }
             ServiceAction::Stop => {
-                run(system, rc_service(&service, "stop"), "rc-service stop").await?;
+                stop(system, app, port).await?;
                 disable(system, &service).await
             }
             ServiceAction::Restart => {
+                // Not `rc-service restart`: what the app left running would
+                // keep the port the new one needs.
+                stop(system, app, port).await?;
                 rotate_log(system, app).await?;
-                run(
-                    system,
-                    rc_service(&service, "restart"),
-                    "rc-service restart",
-                )
-                .await
+                run(system, rc_service(&service, "start"), "rc-service start").await
             }
         }
     }
@@ -261,6 +260,19 @@ impl ServiceManager for OpenRc {
 async fn rotate_log<R: Runner>(system: &System<R>, app: &AppName) -> Result<(), Failure> {
     let (dir, app) = (system.paths.log_dir.clone(), app.clone());
     blocking(move || crate::filelog::rotate(&dir, &app)).await
+}
+
+/// The cgroup `rakitra-run` puts an instance in.
+fn instance_cgroup<R>(system: &System<R>, app: &AppName, port: AppPort) -> PathBuf {
+    system.paths.cgroup.join(format!("{app}--{}", port.get()))
+}
+
+/// Stops the instance, then kills what the supervisor does not: the
+/// processes the app started itself.
+async fn stop<R: Runner>(system: &System<R>, app: &AppName, port: AppPort) -> Result<(), Failure> {
+    let service = service_name(app, port);
+    run(system, rc_service(&service, "stop"), "rc-service stop").await?;
+    crate::job::kill_at(instance_cgroup(system, app, port)).await
 }
 
 /// Runs `command`, naming it `what` when it fails.
@@ -478,6 +490,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stop_kills_what_the_app_started_itself() {
+        let fixture = fixture();
+        let cgroup = fixture.system.paths.cgroup.join("web--20001");
+        std::fs::create_dir_all(&cgroup).unwrap();
+        std::fs::write(cgroup.join("cgroup.kill"), "").unwrap();
+        std::fs::write(cgroup.join("cgroup.procs"), "").unwrap();
+        OpenRc
+            .service(&fixture.system, &app(), port(), ServiceAction::Stop)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cgroup.join("cgroup.kill")).unwrap(),
+            "1"
+        );
+    }
+
+    #[tokio::test]
     async fn stop_leaves_a_service_that_is_not_added_alone() {
         let fixture = fixture();
         OpenRc
@@ -491,7 +520,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn restart_only_restarts() {
+    async fn restart_stops_kills_what_is_left_and_starts() {
         let fixture = fixture();
         OpenRc
             .service(&fixture.system, &app(), port(), ServiceAction::Restart)
@@ -499,7 +528,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             fixture.system.runner.lines(),
-            [format!("/sbin/rc-service {SERVICE} restart")]
+            [
+                format!("/sbin/rc-service {SERVICE} stop"),
+                format!("/sbin/rc-service {SERVICE} start"),
+            ]
         );
     }
 
