@@ -60,8 +60,9 @@ sources_up() {
     for i in $(seq 1 $sources); do
         ns=rkload$i
         sudo ip netns add "$ns"
-        sudo ip link add "rkl$i" type veth peer name eth0 netns "$ns"
-        sudo ip link set "rkl$i" master rklab0 up
+        # Not rkl<n>: that is the name of a lab VM's tap.
+        sudo ip link add "rkv$i" type veth peer name eth0 netns "$ns"
+        sudo ip link set "rkv$i" master rklab0 up
         sudo ip -n "$ns" addr add "10.77.0.$((100 + i))/24" dev eth0
         sudo ip -n "$ns" link set eth0 up
     done
@@ -209,8 +210,8 @@ cmd_load() {
             snapshot "after"
         done
     done
-    sources_up
     trap sources_down EXIT
+    sources_up
     for run in 1 2 3; do
         for conns in 1000 10000; do
             for host in $site $app; do
