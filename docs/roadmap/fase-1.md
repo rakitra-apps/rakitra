@@ -272,10 +272,10 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 
 ### B · Gate kode (10.4)
 - [ ] **10.4a** (putaran 1: 64 test gagal dari 2.555, lihat `target/gates/b1-test-all.log`) `cargo test` seluruh workspace, lalu `just check` (fmt, clippy, coverage ≥ 95 %, `cargo deny`, lint web).
-- [ ] **10.4b** `just long`, `just mutants-all` (tanpa mutant selamat), `just fuzz-all`, `just h2spec`.
+- [x] **10.4b** `just long` (29 target fuzz × 1 jam tanpa temuan, proptest 100 k hijau), `just fuzz-all`, `just h2spec` (147/147). `just mutants-all` dilewati atas perintah owner (2026-12-25): mutation hanya dijalankan bila owner memintanya.
 - [ ] **10.4c** Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
-- [ ] **10.4d** `/code-review high` atas seluruh diff; putaran kedua `medium` atas diff perbaikan saja.
-- [ ] **10.4e** `/security-review` untuk kode sensitif: auth, kripto, IPC, `rakitra-helper`, `rakitra-proxy`, ACME/DNS-01, mTLS multi-server.
+- [ ] **10.4d** `/code-review high` atas seluruh diff (selesai atas diff terhadap `develop`, 2 temuan penting diperbaiki di `c828800`); putaran kedua `medium` atas diff perbaikan saja belum.
+- [x] **10.4e** (selesai 2026-12-25, tanpa temuan; seccomp/Landlock dan sebagian proxy belum dibaca per baris, masuk 10.6) `/security-review` untuk kode sensitif: auth, kripto, IPC, `rakitra-helper`, `rakitra-proxy`, ACME/DNS-01, mTLS multi-server.
 - [ ] **10.4f** Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
 
 ### C · Keamanan aktif (10.6)
