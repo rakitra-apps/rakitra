@@ -184,8 +184,13 @@ impl Https {
     /// [`HttpError::Connect`] when the machine trusts no certificate
     /// authority or TLS cannot be set up.
     pub fn new() -> Result<Self, HttpError> {
+        // Read once per process: the store is a few hundred certificates
+        // read from disk, and a provider is built on every order.
+        static NATIVE: std::sync::OnceLock<Vec<rustls::pki_types::CertificateDer<'static>>> =
+            std::sync::OnceLock::new();
+        let native = NATIVE.get_or_init(|| rustls_native_certs::load_native_certs().certs);
         let mut roots = rustls::RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        roots.add_parsable_certificates(native.iter().cloned());
         if roots.is_empty() {
             return Err(HttpError::Connect);
         }

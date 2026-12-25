@@ -112,6 +112,10 @@ impl DnsProvider for AcmeDns {
         Box::pin(async move { Ok(self.zones.clone()) })
     }
 
+    fn delegated(&self) -> bool {
+        true
+    }
+
     fn present<'a>(
         &'a self,
         _zone: &'a ZoneName,

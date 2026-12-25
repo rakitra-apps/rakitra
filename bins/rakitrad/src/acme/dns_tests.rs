@@ -65,16 +65,20 @@ struct World {
 /// A world with the zone `example.com` on two name servers and a provider
 /// for `provider_zone`.
 async fn world(mode: Mode, provider_zone: &str) -> World {
+    world_of(mode, provider_zone, false).await
+}
+
+/// As [`world`], with a provider that takes delegated challenges when
+/// `delegating`.
+async fn world_of(mode: Mode, provider_zone: &str, delegating: bool) -> World {
     let world = Arc::new(FakeDns::new());
     world.add_zone(
         &zone("example.com"),
         &[("ns1.example.net", NS1), ("ns2.example.net", NS2)],
     );
     world.add_zone(&zone("target.org"), &[("ns1.example.net", NS1)]);
-    let provider = Arc::new(FakeProvider::with_dns(
-        vec![zone(provider_zone)],
-        world.clone(),
-    ));
+    let fake = FakeProvider::with_dns(vec![zone(provider_zone)], world.clone());
+    let provider = Arc::new(if delegating { fake.delegating() } else { fake });
     let mut registry = Registry::new();
     registry.add(provider.clone());
     let propagation = Propagation::new(world.clone(), world.clone(), vec![RESOLVER])
@@ -263,6 +267,38 @@ async fn a_cname_at_the_challenge_name_sends_the_record_to_its_target() {
 
     assert!(run(&w).await.is_ok());
     assert_eq!(w.provider.cleanups(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cname_to_a_zone_nobody_holds_goes_to_the_provider_that_takes_delegations() {
+    rakitra_testkit::log::init();
+    // The provider's zone is the operator's own, as acme-dns is set up: the
+    // CNAME target `target.org` is held by no provider.
+    let w = world_of(rejecting_the_others(), "example.com", true).await;
+    w.fake_dns.add_cname(
+        &RecordName::challenge("example.com").unwrap(),
+        &RecordName::parse("_acme-challenge.target.org").unwrap(),
+    );
+
+    assert!(run(&w).await.is_ok());
+    assert_eq!(w.provider.cleanups(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cname_to_a_zone_nobody_holds_is_refused_by_a_provider_that_does_not_take_delegations() {
+    rakitra_testkit::log::init();
+    let w = world(rejecting_the_others(), "example.com").await;
+    w.fake_dns.add_cname(
+        &RecordName::challenge("example.com").unwrap(),
+        &RecordName::parse("_acme-challenge.target.org").unwrap(),
+    );
+
+    assert!(run(&w).await.is_err());
+    assert!(
+        w.provider.records().is_empty(),
+        "{:?}",
+        w.provider.records()
+    );
 }
 
 #[tokio::test(start_paused = true)]

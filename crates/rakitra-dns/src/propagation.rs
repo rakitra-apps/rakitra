@@ -327,28 +327,54 @@ fn is_internal(ip: IpAddr) -> bool {
 }
 
 fn internal_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_broadcast()
         || ip.is_multicast()
+        // 0.0.0.0/8, "this network".
+        || a == 0
         // 100.64.0.0/10, carrier-grade NAT.
         || (a == 100 && (64..=127).contains(&b))
+        // 192.0.0.0/24, protocol assignments.
+        || (a == 192 && b == 0 && c == 0)
+        // 198.18.0.0/15, benchmarking.
+        || (a == 198 && (18..=19).contains(&b))
+        // 240.0.0.0/4, reserved.
+        || a >= 240
 }
 
 fn internal_v6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return internal_v4(mapped);
     }
-    let first = ip.segments().first().copied().unwrap_or(0);
+    let [first, second, third, fourth, fifth, sixth, seventh, eighth] = ip.segments();
+    let embedded = |high: u16, low: u16| {
+        let [a, b] = high.to_be_bytes();
+        let [c, d] = low.to_be_bytes();
+        internal_v4(Ipv4Addr::new(a, b, c, d))
+    };
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         // fc00::/7 unique local, fe80::/10 link local.
         || first & 0xfe00 == 0xfc00
         || first & 0xffc0 == 0xfe80
+        // 64:ff9b::/96 NAT64: the low 32 bits are an IPv4 address.
+        || (first == 0x64 && second == 0xff9b && third == 0 && fourth == 0 && fifth == 0 && sixth == 0
+            && embedded(seventh, eighth))
+        // 64:ff9b:1::/48, local-use NAT64.
+        || (first == 0x64 && second == 0xff9b && third == 1)
+        // 2002::/16 6to4: the next 32 bits are an IPv4 address.
+        || (first == 0x2002 && embedded(second, third))
+        // 2001::/32 Teredo (a client behind a NAT), 2001:db8::/32 documentation.
+        || (first == 0x2001 && (second == 0 || second == 0x0db8))
+        // 100::/64, discard only.
+        || (first == 0x100 && second == 0 && third == 0 && fourth == 0)
+        // ::/96, IPv4-compatible (deprecated).
+        || (first == 0 && second == 0 && third == 0 && fourth == 0 && fifth == 0 && sixth == 0)
 }
 
 /// The resolvers of a `resolv.conf`: its first three `nameserver` lines,
@@ -889,6 +915,20 @@ mod tests {
             "fe80::1",
             "::ffff:10.0.0.1",
             "::ffff:127.0.0.1",
+            "0.1.2.3",
+            "192.0.0.8",
+            "198.18.0.1",
+            "198.19.255.255",
+            "240.0.0.1",
+            "64:ff9b::a00:1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::1",
+            "2002:a00:1::1",
+            "2002:7f00:1::",
+            "2001::1",
+            "2001:db8::1",
+            "100::1",
+            "::10.0.0.1",
         ] {
             assert!(is_internal(text.parse().unwrap()), "{text}");
         }
@@ -900,6 +940,13 @@ mod tests {
             "2001:4860:4860::8888",
             "::ffff:8.8.8.8",
             "fec0::1",
+            "198.17.255.255",
+            "198.20.0.0",
+            "192.0.1.1",
+            "64:ff9b::808:808",
+            "2002:808:808::1",
+            "2001:1::1",
+            "100:0:0:1::1",
         ] {
             assert!(!is_internal(text.parse().unwrap()), "{text}");
         }

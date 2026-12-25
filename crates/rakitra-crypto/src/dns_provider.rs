@@ -8,7 +8,7 @@
 //!
 //! The key is derived with its own HKDF `info`, `rakitra dns-provider
 //! v1`, and the associated data is `header ‖ "rakitra dns-provider v1" ‖
-//! 0x00 ‖ directory URL`: credentials open only for the provider they
+//! 0x00 ‖ provider id`: credentials open only for the provider they
 //! were made for, and never as another kind of secret.
 
 use chacha20poly1305::{AeadInOut, Tag, XNonce};
@@ -29,7 +29,7 @@ pub const MIN_SEALED_DNS_PROVIDER_LEN: usize = MIN_SEALED_LEN + 1;
 pub const MAX_SEALED_DNS_PROVIDER_LEN: usize = MIN_SEALED_LEN + MAX_DNS_PROVIDER_LEN;
 
 impl Keyring {
-    /// Seals `json`, the credentials of the ACME account at `directory`, with the
+    /// Seals `json`, the credentials of the DNS provider `provider`, with the
     /// active key and a fresh random nonce.
     ///
     /// # Errors
@@ -64,7 +64,7 @@ impl Keyring {
         Ok(sealed)
     }
 
-    /// Opens `sealed`, the credentials of the ACME account at `directory`.
+    /// Opens `sealed`, the credentials of the DNS provider `provider`.
     ///
     /// # Errors
     ///
@@ -97,7 +97,7 @@ impl Keyring {
         // Authentic, so sealed from text; checked again all the same. The
         // buffer itself becomes the text, so there is no copy to wipe.
         match String::from_utf8(std::mem::take(&mut *plain)) {
-            Ok(pem) => Ok(Zeroizing::new(pem)),
+            Ok(json) => Ok(Zeroizing::new(json)),
             Err(error) => {
                 error.into_bytes().zeroize();
                 Err(CryptoError::Malformed)

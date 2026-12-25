@@ -33,6 +33,12 @@ async fn the_configured_zones_are_the_zones() {
     assert!(requests.is_empty(), "{requests:?}");
 }
 
+#[test]
+fn acme_dns_takes_delegated_challenges() {
+    let http = Arc::new(FakeHttp::new());
+    assert!(provider(&http).delegated());
+}
+
 #[tokio::test]
 async fn present_posts_the_value_with_the_registration_headers() {
     let http = Arc::new(FakeHttp::new().reply(200, &format!(r#"{{"txt":"{VALUE}"}}"#)));

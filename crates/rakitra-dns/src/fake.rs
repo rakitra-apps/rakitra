@@ -22,6 +22,7 @@ struct State {
 pub struct FakeProvider {
     zones: Vec<ZoneName>,
     dns: Option<Arc<FakeDns>>,
+    delegated: bool,
     state: Mutex<State>,
 }
 
@@ -32,6 +33,7 @@ impl FakeProvider {
         Self {
             zones,
             dns: None,
+            delegated: false,
             state: Mutex::new(State::default()),
         }
     }
@@ -42,8 +44,17 @@ impl FakeProvider {
         Self {
             zones,
             dns: Some(dns),
+            delegated: false,
             state: Mutex::new(State::default()),
         }
+    }
+
+    /// Makes it a provider that takes delegated challenges, as acme-dns
+    /// does: it writes where it is told, whatever its zones are.
+    #[must_use]
+    pub fn delegating(mut self) -> Self {
+        self.delegated = true;
+        self
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -93,6 +104,10 @@ impl DnsProvider for FakeProvider {
         Box::pin(async move { result })
     }
 
+    fn delegated(&self) -> bool {
+        self.delegated
+    }
+
     fn present<'a>(
         &'a self,
         zone: &'a ZoneName,
@@ -104,7 +119,7 @@ impl DnsProvider for FakeProvider {
             if let Some(error) = state.present_error {
                 return Err(error);
             }
-            if !self.zones.contains(zone) || !zone.contains(name) {
+            if !self.zones.contains(zone) || (!self.delegated && !zone.contains(name)) {
                 return Err(DnsError::ZoneNotFound);
             }
             state.next_id = state.next_id.saturating_add(1);

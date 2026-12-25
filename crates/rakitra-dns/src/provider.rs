@@ -83,6 +83,13 @@ pub trait DnsProvider: Send + Sync {
         value: &'a TxtValue,
     ) -> BoxFuture<'a, Result<RecordHandle, DnsError>>;
 
+    /// Whether this provider takes a challenge for a name that is a CNAME
+    /// to somewhere it does not manage (acme-dns): its zones are the ones
+    /// that point at it, not the ones it serves.
+    fn delegated(&self) -> bool {
+        false
+    }
+
     /// Removes what `present` created. A record that is already gone is not an error.
     fn cleanup<'a>(
         &'a self,
