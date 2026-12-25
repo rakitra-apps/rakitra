@@ -58,6 +58,8 @@ Catatan: dua deviasi informasional, bukan celah. Request dengan LF tanpa CR dite
 - `rakitra-run` gagal di server yang punya mount di bawah `/dev` (misalnya `/dev/pts`): setelah `tmpfs` privat menutup `/dev`, penyegelan masih mencoba membaca mount yang tertutup itu. Ditemukan `just system-all`; ada di `develop` sejak M8. Gagalnya tertutup (job ditolak, bukan berjalan tanpa isolasi). Diperbaiki.
 - Handle record DNS dibatasi 256 byte, lebih kecil dari nama terpanjang: DNS-01 untuk host panjang selalu gagal. Diperbaiki (600 byte).
 
+- `rakitra-proxy` tidak pernah start di bawah unit systemd dari installer (debian-12, systemd 252, kernel 6.1): `RestrictSUIDSGID=yes` membuat systemd menjawab `openat2` dengan `ENOSYS`, padahal static site dibuka dengan `openat2`. Lolos dari `just system-all` karena skenario lain menyalakan daemon lewat `systemd-run`, bukan unit yang dikirim. Ditemukan saat menyiapkan benchmark; tidak ada di `v0.1.0`. Diperbaiki dengan membuang direktif itu **hanya** dari unit proxy (sedikit pelonggaran hardening: proxy secara teori bisa membuat file setuid di direktori statusnya; `NoNewPrivileges`, `ProtectSystem=strict`, dan user tanpa privilege tetap berlaku). Dijaga `packaging/check.sh` dan skenario system test `units`.
+
 ## Temuan review 10.4c dan 10.4d (launcher, CLI, daemon)
 
 Diperbaiki, masing-masing dengan test:

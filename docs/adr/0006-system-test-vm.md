@@ -80,3 +80,7 @@ Skenario pertama yang butuh program tambahan adalah `acme` ([langkah 5.4e](../ro
 ## Tambahan 2026-12-25: paket distro untuk installer Alpine
 
 Skenario `alpine` menjalankan `install-files.sh` yang asli, yang memasang paket lewat `apk add`. Jaringan VM tidak dibuka. Host mengunduh indeks `APKINDEX.tar.gz` rilis Alpine lewat HTTPS, `apk` di VM menghitung paket yang dibutuhkan, lalu host mengunduh tepat paket itu dan mengirimnya ke VM sebagai satu-satunya repositori ([`tools/vm/src/mirror.rs`](../../tools/vm/src/mirror.rs)). Berbeda dari Pebble, paket tidak di-pin dengan SHA-512 di kode karena mirror Alpine menghapus versi lama; integritasnya dijamin tanda tangan indeks yang diperiksa `apk` dengan kunci di image yang di-pin.
+
+## Tambahan 2026-12-25: skenario `units`
+
+Skenario lain menyalakan daemon dengan `systemd-run`, tanpa sandbox milik unit yang dikirim. Satu direktif di unit proxy (`RestrictSUIDSGID=yes`, yang menghilangkan `openat2`) karena itu lolos dari semua skenario padahal proxy tidak bisa start di server sungguhan. Skenario [`units`](../../tools/vm/src/units.rs) menjalankan `install-files.sh` di image systemd dan mensyaratkan ketiga service melayani tanpa restart. Ia berjalan paling akhir karena menggantikan daemon uji.

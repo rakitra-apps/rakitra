@@ -99,7 +99,7 @@ pub enum AlpineError {
     },
 }
 
-fn fact(what: &str, expected: &str, found: &str) -> Result<(), AlpineError> {
+pub(crate) fn fact(what: &str, expected: &str, found: &str) -> Result<(), AlpineError> {
     if expected == found {
         return Ok(());
     }

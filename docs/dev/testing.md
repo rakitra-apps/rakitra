@@ -121,10 +121,11 @@ Kode yang butuh sistem sungguhan (init system, nftables, cgroup, user Linux, roo
 
 - `just system <image>` mem-build binary musl x86_64, menyalakan image yang dipin (1 vCPU / 512 MB, KVM), lalu menjalankan skenario. Image yang tersedia: `cargo run -p rakitra-vm -- list` (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25).
 - `just system-all` menjalankan semua image tier 1, sebelum setiap rilis.
-- Skenarionya saat ini ada tiga:
+- Skenario utamanya:
   - `smoke`: kebutuhan minimum platform (kernel ≥ 5.15, init system, cgroup v2) dan binary rilis berjalan;
   - `deploy` (image systemd): daemon dipasang seperti installer, app di-deploy lewat CLI, lalu dijangkau lewat `rakitra-proxy` dengan domainnya;
   - `acme` (image systemd): `rakitrad` memesan sertifikat dari Pebble (HTTP-01 dan TLS-ALPN-01), proxy mengalihkan HTTP ke HTTPS, dan perpanjangan dini ditolak. Pebble diunduh host dengan hash terpin dan dikirim ke VM, yang tetap tanpa jaringan.
+  - `units` (image systemd, terakhir): installer asli dijalankan, lalu helper, proxy, dan rakitrad harus melayani di bawah unit yang dikirim, tanpa pernah di-restart;
   - `alpine` (image OpenRC): host menyiapkan mirror apk lokal di VM (indeks dan paket dari rilis Alpine, diperiksa tanda tangannya oleh `apk` di VM), sehingga `apk add` milik installer dijalankan tanpa jaringan.
 
   Skenario baru ditambahkan bersama fitur yang mengujinya (helper, runtime, proxy, installer).

@@ -30,6 +30,7 @@ pub mod mirror;
 pub mod panel;
 pub mod smoke;
 pub mod tools;
+pub mod units;
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
@@ -203,7 +204,7 @@ fn command() -> Command {
                     Arg::new("packaging")
                         .long("packaging")
                         .value_name("DIR")
-                        .help("the packaging directory: runs the alpine scenario on OpenRC images")
+                        .help("the packaging directory: runs the installer scenario (alpine on OpenRC, units on systemd)")
                         .value_parser(value_parser!(PathBuf)),
                 )
                 .arg(work_dir)
@@ -462,6 +463,21 @@ fn scenarios(
                 let _ = writeln!(out, "{name}: {line}");
             }
             let _ = writeln!(out, "{name}: panel passed");
+        }
+        // Last: it replaces the test daemons with the installed services.
+        if let Some(packaging) = &request.packaging {
+            let release = alpine::Release {
+                rakitrad: &request.rakitrad,
+                helper: &request.helper,
+                proxy: &request.proxy,
+                cli: &request.cli,
+                run: None,
+                packaging,
+            };
+            for line in units::run(vm, &release)? {
+                let _ = writeln!(out, "{name}: {line}");
+            }
+            let _ = writeln!(out, "{name}: units passed");
         }
     } else {
         let _ = writeln!(
@@ -1131,6 +1147,19 @@ mod tests {
             Some(&Duration::from_mins(20)),
             "emulation gets the long timeouts"
         );
+    }
+
+    #[test]
+    fn smoke_with_the_packaging_ends_with_the_installed_units() {
+        let image = image::find("debian-12").unwrap();
+        let mut s = setup(image);
+        s.request.packaging = Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging"));
+        let mut runner = healthy(image, |line| line.contains("NRestarts").then(|| ok("0\n")));
+        runner.process.borrow_mut().life = Life::PowersOff;
+        let mut out = Vec::new();
+        smoke(&mut runner, &s.tools, &s.request, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.ends_with("debian-12: units passed\n"), "{out}");
     }
 
     use std::time::Duration;

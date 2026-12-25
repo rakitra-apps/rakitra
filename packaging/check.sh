@@ -108,6 +108,11 @@ if "$here/install-files.sh" --release "$release" --root "$scratch/other" >/dev/n
     fail "a release without rakitra-proxy was accepted"
 fi
 
+# systemd answers openat2 with ENOSYS under RestrictSUIDSGID=, and the proxy
+# opens its static sites with openat2: it would never start.
+! grep -q '^RestrictSUIDSGID=' "$root/etc/systemd/system/rakitra-proxy.service" ||
+    fail "rakitra-proxy.service sets RestrictSUIDSGID, which takes openat2 away"
+
 if command -v systemd-analyze >/dev/null 2>&1; then
     # The binaries are only stand-ins: what is checked is the unit syntax.
     mkdir -p "$scratch/bin"
