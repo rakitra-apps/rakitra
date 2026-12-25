@@ -1764,6 +1764,12 @@ async fn until(mut done: impl AsyncFnMut() -> bool) {
     .unwrap();
 }
 
+/// The names of the apps still to be cleaned up after.
+async fn cleaning(db: &Database) -> Vec<AppName> {
+    let cleanups = db.app_cleanups().await.unwrap();
+    cleanups.into_iter().map(|cleanup| cleanup.name).collect()
+}
+
 #[tokio::test]
 async fn waking_the_worker_cleans_up_after_a_deleted_app() {
     let f = fixture().await;
@@ -1828,20 +1834,14 @@ async fn a_cleanup_that_fails_keeps_the_name_for_the_next_try() {
 
     assert!(!f.deployer.clean_up().await);
 
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
     assert!(log.text().contains("removing web's data and user failed"));
     // Units that cannot be listed fail it too.
     let units = f.dir.path().join("units");
     fs::remove_dir(&units).unwrap();
     fs::write(&units, "").unwrap();
     f.deployer.clean_up().await;
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
     fs::remove_file(&units).unwrap();
     fs::create_dir(&units).unwrap();
 
@@ -1876,10 +1876,7 @@ async fn a_cleanup_removes_only_its_apps_units_and_needs_all_of_them_gone() {
     assert!(calls.contains(&"remove web 20001".to_owned()), "{calls:?}");
     assert!(calls.contains(&"remove web 20002".to_owned()), "{calls:?}");
     assert!(!calls.iter().any(|c| c.contains("shop")), "{calls:?}");
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
 }
 
 #[tokio::test]
@@ -1891,10 +1888,7 @@ async fn a_staged_env_file_that_cannot_go_keeps_the_cleanup() {
 
     assert!(!f.deployer.clean_up().await);
 
-    assert_eq!(
-        f.db().app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    assert_eq!(cleaning(f.db()).await, std::slice::from_ref(&f.app.name));
 }
 
 #[test]

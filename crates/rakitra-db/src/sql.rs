@@ -115,9 +115,15 @@ pub(crate) const APP_NAME_CLEANING: &str =
     "SELECT EXISTS (SELECT 1 FROM app_cleanups WHERE name = ?1)";
 
 pub(crate) const INSERT_APP_CLEANUP: &str =
-    "INSERT OR IGNORE INTO app_cleanups (name, deleted_at) VALUES (?1, ?2)";
+    "INSERT OR IGNORE INTO app_cleanups (name, deleted_at, server_id) VALUES (?1, ?2, ?3)";
 
-pub(crate) const APP_CLEANUPS: &str = "SELECT name FROM app_cleanups ORDER BY deleted_at, name";
+pub(crate) const APP_CLEANUPS: &str =
+    "SELECT name, server_id FROM app_cleanups ORDER BY deleted_at, name";
+
+pub(crate) const DELETE_SERVER_CLEANUP_PORTS: &str =
+    "DELETE FROM cleanup_ports WHERE name IN (SELECT name FROM app_cleanups WHERE server_id = ?1)";
+
+pub(crate) const DELETE_SERVER_CLEANUPS: &str = "DELETE FROM app_cleanups WHERE server_id = ?1";
 
 pub(crate) const DELETE_APP_CLEANUP: &str = "DELETE FROM app_cleanups WHERE name = ?1";
 
@@ -868,6 +874,8 @@ pub(crate) const WRITES: &[&str] = &[
     DELETE_SERVER_CERTIFICATES,
     INSERT_WORKER_KEY,
     DELETE_SERVER_KEY,
+    DELETE_SERVER_CLEANUP_PORTS,
+    DELETE_SERVER_CLEANUPS,
     SERVER_HAS_CERTIFICATE,
     INSERT_PROJECT,
     PROJECT,

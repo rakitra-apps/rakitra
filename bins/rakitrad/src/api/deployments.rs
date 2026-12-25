@@ -733,7 +733,8 @@ mod tests {
             .await
             .unwrap();
         let waiting = f.app.database.app_cleanups().await.unwrap();
-        assert_eq!(waiting, ["web".parse().unwrap()]);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].name, "web".parse().unwrap());
     }
 
     #[test]

@@ -831,6 +831,7 @@ async fn on_a_worker(
                         (Worker::FailingToFinish, R::UploadFinish { .. }) => DiskOutcome::Failed {
                             reason: "the disk is full".to_owned(),
                         },
+                        (_, R::Units) => DiskOutcome::Units { units: Vec::new() },
                         _ => DiskOutcome::Done,
                     };
                     call.finish_disk(outcome);
@@ -967,4 +968,54 @@ async fn a_database_call_that_fails_never_leaves_a_worker_upload_half_done() {
         }
     }
     assert!(walked);
+}
+
+#[tokio::test]
+async fn a_deleted_apps_cleanup_reaches_its_worker_and_waits_while_it_is_away() {
+    let (f, seen, registration) = on_a_worker(Worker::Accepting).await;
+    let server = f.app.server_id;
+    f.db().delete_app(&owner(), f.app.id).await.unwrap();
+    drop(registration);
+
+    // Away: nothing at home stands in for it, and the name stays taken.
+    assert!(!f.deployer.clean_up().await);
+    let waiting = f.db().app_cleanups().await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].server_id, Some(server));
+    assert!(f.driver().calls().is_empty(), "{:?}", f.driver().calls());
+
+    let (_registration, mut incoming) = f
+        .deployer
+        .fleet
+        .as_ref()
+        .unwrap()
+        .register(&"edge-1".parse().unwrap());
+    let record = Arc::clone(&seen);
+    tokio::spawn(async move {
+        while let Some(call) = incoming.recv().await {
+            record.lock().unwrap().push(call.task.clone());
+            match call.task.clone() {
+                Task::Disk(rakitra_link::DiskRequest::Units) => {
+                    call.finish_disk(DiskOutcome::Units { units: Vec::new() });
+                }
+                Task::Disk(_) => {
+                    call.finish_disk(DiskOutcome::Done);
+                }
+                _ => {
+                    call.finish(rakitra_link::Outcome::Answered {
+                        response: HelperResponse::Done,
+                    });
+                }
+            }
+        }
+    });
+
+    assert!(f.deployer.clean_up().await);
+
+    assert!(f.db().app_cleanups().await.unwrap().is_empty());
+    assert!(f.driver().calls().is_empty(), "{:?}", f.driver().calls());
+    let asked = format!("{:?}", seen.lock().unwrap());
+    for wanted in ["RemoveAppData", "DeleteAppUser", "RemoveApp", "RemoveEnv"] {
+        assert!(asked.contains(wanted), "{wanted}: {asked}");
+    }
 }

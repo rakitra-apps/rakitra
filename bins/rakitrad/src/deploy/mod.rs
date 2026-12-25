@@ -21,8 +21,9 @@ use rakitra_core::{
 };
 use rakitra_crypto::Keyring;
 use rakitra_db::{
-    Actor, App, Database, DbError, Deployment, DeploymentFailure, DeploymentKind, DeploymentState,
-    Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram, WentLive,
+    Actor, App, AppCleanup, Database, DbError, Deployment, DeploymentFailure, DeploymentKind,
+    DeploymentState, Failed, InstanceRole, ServerRole, SiteLive, StartCommand, StartProgram,
+    WentLive,
 };
 use rakitra_ipc::helper::{
     BUILD_ANSWER_TIMEOUT, BuildSpec, BuildStep, FetchSpec, GitAuth, HelperFailure, Program,
@@ -448,6 +449,27 @@ impl Deployer {
         seat::Seat::new(self, seat::Place::Home, self.fleet.as_ref())
     }
 
+    /// The engine's hands where a deleted app ran. `None` when that cannot
+    /// be read: cleaning at home instead would free the name while the app
+    /// still runs on its worker.
+    async fn seat_of_cleanup(&self, cleanup: &AppCleanup) -> Option<seat::Seat<'_>> {
+        let Some(id) = cleanup.server_id else {
+            return Some(self.seat_named(&cleanup.name).await);
+        };
+        let place = match self.database.server(id).await {
+            Ok(Some(server)) if server.role == ServerRole::Worker => seat::Place::Worker {
+                id: server.id,
+                name: server.name,
+            },
+            Ok(_) => seat::Place::Home,
+            Err(error) => {
+                warn!(%error, app = %cleanup.name, "reading the app's server failed");
+                return None;
+            }
+        };
+        Some(seat::Seat::new(self, place, self.fleet.as_ref()))
+    }
+
     /// The handle the API holds.
     pub(crate) fn handle(self: &Arc<Self>) -> Deploys {
         Deploys {
@@ -484,16 +506,17 @@ impl Deployer {
     /// its name and ports once everything of it is gone; whether none is
     /// left. One that fails stays for the next try.
     pub(crate) async fn clean_up(&self) -> bool {
-        let names = match self.database.app_cleanups().await {
-            Ok(names) => names,
+        let cleanups = match self.database.app_cleanups().await {
+            Ok(cleanups) => cleanups,
             Err(error) => {
                 warn!(%error, "reading the apps to clean up after failed");
                 return false;
             }
         };
         let mut all = true;
-        for name in names {
-            all &= self.forget(&name).await
+        for cleanup in cleanups {
+            let name = cleanup.name.clone();
+            all &= self.forget(cleanup).await
                 && log_failure(
                     &format!("freeing the name {name}"),
                     self.database.finish_app_cleanup(&self.actor, &name).await,
@@ -504,10 +527,13 @@ impl Deployer {
 
     /// Removes what runs on the server of a deleted app: units left of it,
     /// its data, env file and user (through the helper), its directory and
-    /// its staged env file. Whether all of it went.
-    async fn forget(&self, app: &AppName) -> bool {
+    /// its staged env file, on the server it ran on. Whether all of it went.
+    async fn forget(&self, cleanup: AppCleanup) -> bool {
+        let app = &cleanup.name;
         info!(%app, "cleaning up after a deleted app");
-        let seat = self.seat_named(app).await;
+        let Some(seat) = self.seat_of_cleanup(&cleanup).await else {
+            return false;
+        };
         let mut done = match seat.units().await {
             Ok(units) => {
                 let mut all = true;

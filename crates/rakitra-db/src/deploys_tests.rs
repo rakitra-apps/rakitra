@@ -742,10 +742,10 @@ async fn a_deleted_app_takes_its_instances_and_history_and_waits_for_cleanup() {
     assert_eq!(f.db.app(f.app.id).await.unwrap(), None);
     assert_eq!(f.db.release(release.id).await.unwrap(), None);
     assert_eq!(f.db.instances().await.unwrap(), []);
-    assert_eq!(
-        f.db.app_cleanups().await.unwrap(),
-        std::slice::from_ref(&f.app.name)
-    );
+    let waiting = f.db.app_cleanups().await.unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].name, f.app.name);
+    assert_eq!(waiting[0].server_id, Some(f.app.server_id));
     // The name stays taken until the cleanup is done.
     let new = NewApp {
         environment_id: f.app.environment_id,
@@ -795,7 +795,7 @@ async fn a_cleanup_name_changed_outside_rakitra_is_reported() {
     let f = fixture().await;
     tamper(
         &f.db,
-        "INSERT INTO app_cleanups VALUES ('Bad Name', 0)".to_owned(),
+        "INSERT INTO app_cleanups (name, deleted_at) VALUES ('Bad Name', 0)".to_owned(),
     )
     .await;
 

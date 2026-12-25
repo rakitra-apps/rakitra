@@ -744,7 +744,7 @@ mod tests {
                 "version": env!("CARGO_PKG_VERSION"),
                 "api": 1,
                 "ipc": 13,
-                "schema": 23,
+                "schema": 24,
             })
         );
         assert_hardened(&answer);

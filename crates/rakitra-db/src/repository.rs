@@ -238,6 +238,10 @@ impl Database {
                 tx.execute(sql::DELETE_SERVER_JOIN_TOKENS, [&key])?;
                 tx.execute(sql::DELETE_SERVER_CERTIFICATES, [&key])?;
                 tx.execute(sql::DELETE_SERVER_KEY, [&key])?;
+                // Removal is also how a worker is revoked, so what it
+                // still had to clean up must not stand in the way.
+                tx.execute(sql::DELETE_SERVER_CLEANUP_PORTS, [&key])?;
+                tx.execute(sql::DELETE_SERVER_CLEANUPS, [&key])?;
                 tx.execute(sql::DELETE_SERVER, [&key])?;
                 Ok(((), target(server.name.as_str(), &server.id)))
             })
@@ -568,7 +572,11 @@ impl Database {
                 // app_cleanups.
                 // Its cleanup comes first: the ports its units may still
                 // listen on stay reserved until then.
-                tx.execute(sql::INSERT_APP_CLEANUP, params![app.name.as_str(), now])?;
+                let server = app.server_id.to_string();
+                tx.execute(
+                    sql::INSERT_APP_CLEANUP,
+                    params![app.name.as_str(), now, server],
+                )?;
                 tx.execute(sql::INSERT_CLEANUP_PORTS, params![&key, app.name.as_str()])?;
                 tx.execute(sql::DELETE_APP_INSTANCES, [&key])?;
                 tx.execute(sql::DELETE_APP_SITE, [&key])?;
