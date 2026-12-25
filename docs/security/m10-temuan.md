@@ -138,6 +138,20 @@ Dijalankan 2026-12-25 dengan `nightly-2026-12-08`, seluruh workspace (`--lib --b
 - **Sesuai desain, perlu diketahui:** `server remove` adalah pencabutan (ADR 0026). Bila dijalankan saat bersih-bersih masih tertunda, worker yang dilepas tetap menjalankan apa yang ada padanya. Panduan instalasi kini memperingatkan ini.
 - Join hanya bisa dilakukan selagi panel public; panduan dan keluaran `rakitra server add` kini menyebutnya. Setelah panel kembali private, kanal agent tetap bekerja dan app di kedua worker menjawab 200.
 
-## Belum dikerjakan
+Hasil akhir (2026-12-25), semua lolos:
 
-- 10.6e multi-server.
+| Serangan atau gangguan | Hasil |
+|---|---|
+| Join saat panel private | tidak dijawab |
+| Token join palsu, rusak, dipakai dua kali, lewat 15 menit | 401; tebakan beruntun 429 |
+| Kanal agent tanpa sertifikat, self-signed, CA lain, sertifikat server yang dilepas | ditolak |
+| TLS 1.2, early data (replay) | ditolak; early data tidak ditawarkan |
+| Worker jahat bersertifikat sah: frame 4 GiB, byte sampah, jawaban tanpa permintaan, pesan milik main, kanal kedua | kanal ditutup; main tetap menjawab |
+| Melepas worker yang punya app | ditolak |
+| Melepas worker yang tersambung | kanal ditutup, tidak tersambung lagi dalam 20 detik |
+| Deploy lewat jalur 200 ms ± 50 ms, 10 % loss | live |
+| Deploy lewat jalur 500 ms ± 100 ms, 30 % loss | live (65 detik; tanpa gangguan 14 detik) |
+| Partisi main dan w1 | app tetap melayani, deploy ditolak, pulih sesudah jaringan kembali |
+| `rakitrad` restart, w1 reboot | app menjawab, worker tersambung lagi |
+
+Gangguan jaringan dipasang dengan `tc netem` pada trafik w1 menuju main. Ini VM di satu komputer, bukan jaringan antar-server asli.

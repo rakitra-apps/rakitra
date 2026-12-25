@@ -283,7 +283,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [x] **10.6b** Verifikasi isolasi di VM: batas privilege, capability, seccomp/Landlock, setgid per app, permission file kunci. (2026-12-25, VM Debian 12, `tools/pentest/vm_isolation.sh`; lihat [temuan](../security/m10-temuan.md))
 - [x] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser. Hasil di [m10-temuan](../security/m10-temuan.md), dijalankan terhadap build debug lokal.
 - [x] **10.6d** (2026-12-25) Pentest API panel: brute force login, bypass TOTP, session fixation, CSRF, IDOR (matriks otorisasi), injeksi, path traversal; tanpa temuan. UI web belum ada. Hasil di [m10-temuan](../security/m10-temuan.md).
-- [ ] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan.
+- [x] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan. (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
 - [x] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup. (2026-12-25, core dump, `/proc`, journal, database; lihat [temuan](../security/m10-temuan.md))
 - [x] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur. AddressSanitizer (Rust dan C) tanpa error memori; Miri tidak dijalankan ([m10-temuan](../security/m10-temuan.md#addresssanitizer-106g)).
 - [ ] **10.6h** Laporan keamanan di `docs/security/`: temuan, perbaikan, risiko tersisa.
@@ -291,7 +291,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 ### D · Uji sistem dan penerimaan (10.1, 10.2)
 - [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`. Di komputer ini aarch64 hanya lewat emulasi QEMU TCG dan dicatat sebagai emulasi, bukan perangkat keras asli.
 - [x] **10.1b** (2026-12-25, lolos di debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` dilewati di OpenRC, lihat 10.2b) `just system-all` di lab lokal. Skenario `alpine` menemukan dan memperbaiki tiga cacat installer.
-- [ ] **10.1c** Skenario multi-server: 1 main + 2 worker di VM terpisah, dengan gangguan jaringan (latensi, packet loss, putus).
+- [x] **10.1c** Skenario multi-server: 1 main + 2 worker di VM terpisah, dengan gangguan jaringan (latensi, packet loss, putus). (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
 - [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
 - [ ] **10.2b** Utang: skenario BIND/Knot sungguhan untuk RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` ke OpenRC (8.5).
 
