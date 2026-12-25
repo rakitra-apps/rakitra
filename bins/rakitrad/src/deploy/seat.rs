@@ -695,6 +695,13 @@ mod tests {
     }
 
     #[test]
+    fn a_build_on_a_worker_has_the_helper_time_and_fifteen_seconds_more() {
+        assert_eq!(LONG, BUILD_ANSWER_TIMEOUT + Duration::from_secs(15));
+        assert_eq!(QUICK, Duration::from_secs(30));
+        assert_eq!(COPY, Duration::from_secs(600));
+    }
+
+    #[test]
     fn bounds_carry_both_limits_unchanged() {
         let bounds = bounds_of(&rakitra_build::CopyLimits {
             max_bytes: 7,
