@@ -54,27 +54,35 @@ impl FakeMain {
     }
 }
 
+/// `result` of a step of the test authority, its failure named `what`.
+fn authority<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> Result<T, Fault> {
+    result.map_err(|error| Fault::WrongAnswer {
+        who: "test authority",
+        detail: format!("{what}: {error}"),
+    })
+}
+
 /// A test authority, the agent's credentials from it, and a loopback listener
 /// for the fake main.
 // Left out of the shipped-coverage gate (coverage-exclusions.toml): every step
 // fails only on a broken random source or a machine without loopback.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn fake_main(now: i64) -> Result<FakeMain, Fault> {
-    let pki = |what: &str, error: &dyn std::fmt::Display| Fault::WrongAnswer {
-        who: "test authority",
-        detail: format!("{what}: {error}"),
-    };
-    let (ca, _key) = Ca::generate(now).map_err(|e| pki("creating the authority", &e))?;
-    let name: rakitra_core::ServerName = "edge-1".parse().map_err(|e| pki("naming", &e))?;
-    let request = WorkerRequest::generate(&name).map_err(|e| pki("creating a worker key", &e))?;
-    let issued = ca
-        .sign_worker(&request.csr_pem, &name, now)
-        .map_err(|e| pki("signing the worker", &e))?;
-    let (cert, key) = ca
-        .issue_endpoint(rakitra_link::SERVER_NAME, now)
-        .map_err(|e| pki("issuing main's certificate", &e))?;
-    let server = server_config(ca.certificate_pem(), &cert, &key)
-        .map_err(|e| pki("building main's configuration", &e))?;
+    let (ca, _key) = authority(Ca::generate(now), "creating the authority")?;
+    let name: rakitra_core::ServerName = authority("edge-1".parse(), "naming")?;
+    let request = authority(WorkerRequest::generate(&name), "creating a worker key")?;
+    let issued = authority(
+        ca.sign_worker(&request.csr_pem, &name, now),
+        "signing the worker",
+    )?;
+    let (cert, key) = authority(
+        ca.issue_endpoint(rakitra_link::SERVER_NAME, now),
+        "issuing main's certificate",
+    )?;
+    let server = authority(
+        server_config(ca.certificate_pem(), &cert, &key),
+        "building main's configuration",
+    )?;
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(Fault::io("listening as the fake main"))?;
     listener
@@ -206,6 +214,17 @@ pub(crate) fn agent(
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_test_authority_could_not_do_is_named() {
+        let failed = authority::<(), _>(Err("no entropy"), "creating the authority");
+
+        let Err(Fault::WrongAnswer { who, detail }) = failed else {
+            panic!("not a wrong answer");
+        };
+        assert_eq!(who, "test authority");
+        assert_eq!(detail, "creating the authority: no entropy");
+    }
 
     #[test]
     fn what_the_agent_got_wrong_is_named() {

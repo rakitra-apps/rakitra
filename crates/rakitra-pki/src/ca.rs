@@ -64,7 +64,7 @@ pub struct Identity {
     pub serial: String,
 }
 
-fn certificate_error(error: &rcgen::Error) -> PkiError {
+fn certificate_error(error: impl std::fmt::Display) -> PkiError {
     PkiError::Certificate(error.to_string())
 }
 
@@ -88,9 +88,8 @@ impl Ca {
     /// and [`PkiError::Time`] when `now` does not fit.
     #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn generate(now: i64) -> Result<(Self, Zeroizing<String>), PkiError> {
-        let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
-        let mut params =
-            CertificateParams::new(Vec::new()).map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::generate().map_err(certificate_error)?;
+        let mut params = CertificateParams::new(Vec::new()).map_err(certificate_error)?;
         params.distinguished_name = DistinguishedName::new();
         params
             .distinguished_name
@@ -99,9 +98,7 @@ impl Ca {
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         params.not_before = at!(now);
         params.not_after = at!(now.saturating_add(CA_VALIDITY_SECS));
-        let certificate = params
-            .self_signed(&key)
-            .map_err(|error| certificate_error(&error))?;
+        let certificate = params.self_signed(&key).map_err(certificate_error)?;
         let key_pem = Zeroizing::new(key.serialize_pem());
         let issuer = Issuer::new(params, key);
         Ok((
@@ -120,9 +117,8 @@ impl Ca {
     /// [`PkiError::Certificate`] when either does not parse or they do not
     /// belong together.
     pub fn from_pem(certificate_pem: &str, key_pem: &str) -> Result<Self, PkiError> {
-        let key = KeyPair::from_pem(key_pem).map_err(|error| certificate_error(&error))?;
-        let issuer = Issuer::from_ca_cert_pem(certificate_pem, key)
-            .map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::from_pem(key_pem).map_err(certificate_error)?;
+        let issuer = Issuer::from_ca_cert_pem(certificate_pem, key).map_err(certificate_error)?;
         Ok(Self {
             issuer,
             certificate_pem: certificate_pem.to_owned(),
@@ -149,9 +145,9 @@ impl Ca {
         name: &str,
         now: i64,
     ) -> Result<(String, Zeroizing<String>), PkiError> {
-        let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
-        let mut params = CertificateParams::new(vec![name.to_owned()])
-            .map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::generate().map_err(certificate_error)?;
+        let mut params =
+            CertificateParams::new(vec![name.to_owned()]).map_err(certificate_error)?;
         let mut distinguished_name = DistinguishedName::new();
         distinguished_name.push(DnType::CommonName, name);
         params.distinguished_name = distinguished_name;
@@ -162,7 +158,7 @@ impl Ca {
         params.not_after = at!(now.saturating_add(WORKER_VALIDITY_SECS));
         let certificate = params
             .signed_by(&key, &self.issuer)
-            .map_err(|error| certificate_error(&error))?;
+            .map_err(certificate_error)?;
         Ok((certificate.pem(), Zeroizing::new(key.serialize_pem())))
     }
 
@@ -198,7 +194,7 @@ impl WorkerRequest {
     /// [`PkiError::Certificate`] when the key or request cannot be made.
     #[cfg_attr(coverage_nightly, coverage(off))]
     pub fn generate(name: &ServerName) -> Result<Self, PkiError> {
-        let key = KeyPair::generate().map_err(|error| certificate_error(&error))?;
+        let key = KeyPair::generate().map_err(certificate_error)?;
         let csr_pem = request_for(&key, name)?;
         Ok(Self {
             key_pem: Zeroizing::new(key.serialize_pem()),
@@ -276,24 +272,20 @@ fn sign_request(
     request: &CertificateSigningRequestParams,
     issuer: &Issuer<'static, KeyPair>,
 ) -> Result<rcgen::Certificate, PkiError> {
-    request
-        .signed_by(issuer)
-        .map_err(|error| certificate_error(&error))
+    request.signed_by(issuer).map_err(certificate_error)
 }
 
 /// The PEM request for `key`, named `name`.
 #[cfg_attr(coverage_nightly, coverage(off))]
 fn request_for(key: &KeyPair, name: &ServerName) -> Result<String, PkiError> {
-    let mut params = CertificateParams::new(vec![name.as_str().to_owned()])
-        .map_err(|error| certificate_error(&error))?;
+    let mut params =
+        CertificateParams::new(vec![name.as_str().to_owned()]).map_err(certificate_error)?;
     params.distinguished_name = DistinguishedName::new();
     params
         .distinguished_name
         .push(DnType::CommonName, name.as_str());
-    let csr = params
-        .serialize_request(key)
-        .map_err(|error| certificate_error(&error))?;
-    csr.pem().map_err(|error| certificate_error(&error))
+    let csr = params.serialize_request(key).map_err(certificate_error)?;
+    csr.pem().map_err(certificate_error)
 }
 
 /// When the PEM certificate `pem` stops being valid, in seconds since the
