@@ -1,0 +1,68 @@
+# Rakitra di VM 1 vCPU / 512 MiB (10.7)
+
+Diukur 2026-12-26 di [lab](lab.md) dengan [tools/bench/vm.sh](../../tools/bench/vm.sh): Debian 12, `rakitrad`, `rakitra-proxy`, `rakitra-helper`, satu situs statis (`site.lab`, sekitar 5 KiB) dan satu aplikasi uji (`app.lab`). Governor `performance`, alat beban `oha` di core host 8 sampai 13, trafik HTTP (tanpa TLS).
+
+## Batasan
+
+- Satu mesin menjalankan VM dan alat beban, jadi angka absolut tidak setara VPS.
+- HTTPS tidak diukur di sini. Pengukuran TLS ada di [proxy-lokal](proxy-lokal.md).
+- Aplikasi uji hanya satu thread. Angka `app.lab` di bawah beban berat (504, p99 detikan) mencerminkan batas aplikasi uji itu juga, bukan hanya proxy.
+- Proxy membatasi 256 koneksi per alamat dan 1.024 total. Beban dari satu alamat dengan 1.000 koneksi atau lebih sebagian besar ditolak dengan sengaja.
+- Pada 10.000 koneksi dari 40 alamat, hanya 13 sampai 29 dari 40 sumber beban yang menghasilkan ringkasan. Persentase sukses di baris itu hanya dari sumber yang melapor, jadi lebih bagus dari kenyataan.
+- Pesaing belum diukur.
+
+## Beban
+
+Tiga putaran untuk tiap baris, kecuali ekstrem dari satu alamat (satu putaran). Setiap putaran 30 detik.
+
+| Profil | Target | rps | Sukses | p99 |
+|---|---|---|---|---|
+| Minimal: 100 rps, 10 koneksi | statis | 100 | 100 % | 0,46–0,50 ms |
+| Minimal | aplikasi | 100 | 100 % | 0,51–0,53 ms |
+| Menengah: 200 koneksi | statis | 23.952–24.281 | 100 % | 13,3–13,4 ms |
+| Menengah | aplikasi | 8.533–11.432 | di atas 99,9 % (91 jawaban 502/504) | 16,2–17,1 ms |
+| Ekstrem, 1 alamat, 1.000 koneksi | statis | 29.061 | 65 % | 21 ms |
+| Ekstrem, 1 alamat, 1.000 koneksi | aplikasi | 28.036 | 24 % | 1,0 s |
+| Ekstrem, 1 alamat, 10.000 koneksi | statis | 55.322 | 12 % | 0,44 s |
+| Ekstrem, 1 alamat, 10.000 koneksi | aplikasi | 21.707 | 26 % | 1,0 s |
+| Ekstrem, 40 alamat, 1.000 koneksi | statis | 19.497–21.663 | 100 % | 59–65 ms |
+| Ekstrem, 40 alamat, 1.000 koneksi | aplikasi | 5.184–7.168 | 98,5–99,1 % | 5,0 s |
+| Ekstrem, 40 alamat, 10.000 koneksi | statis | 20.765–24.403 | 93–94 % | 67–72 ms |
+| Ekstrem, 40 alamat, 10.000 koneksi | aplikasi | 6.979–7.227 | 79–80 % | 8,9–10 s |
+
+Pada dua baris ekstrem 1 alamat, rps mencakup koneksi yang ditolak.
+
+Lainnya:
+
+- Body request 1 GiB ke aplikasi: jawaban 200 dalam 0,37 detik (jaringan virtual, bukan jaringan nyata).
+- 2.000 koneksi dengan header setengah jadi: request biasa pada detik ke-15 dijawab 200, dan tidak ada koneksi lambat yang masih terbuka setelah 60 detik.
+- Setelah semua beban ekstrem, kedua situs langsung menjawab dan 100 rps kembali 100 % sukses.
+- Tidak ada OOM kill dan tidak ada unit yang gagal.
+
+## Memori
+
+| Komponen | RSS saat diam | RSS puncak | Anggaran |
+|---|---|---|---|
+| `rakitra-helper` | 1,4 MiB | 1,4 MiB | 3 MB |
+| `rakitrad` | 9–12 MiB | 22,8 MiB | 25 MB |
+| `rakitra-proxy` | 3–4 MiB | 17 MiB (1 alamat), 57 MiB (40 alamat) | 15 MB |
+
+Puncak proxy melampaui 15 MB di bawah beban ekstrem. Anggaran itu berlaku untuk beban yang didefinisikan `just budget`, dan angka beban serangan yang lebih tinggi sudah dicatat di [02-runtime](../02-runtime.md). Setelah beban, RSS turun kembali ke 3–10 MiB. VM masih menyisakan sekitar 380 MiB `MemAvailable` pada tiap potret.
+
+## Chaos
+
+| Gangguan | Hasil |
+|---|---|
+| `kill -9 rakitrad` atau `rakitra-helper` | Situs tetap menjawab |
+| `kill -9 rakitra-proxy` | Pulih dalam 1,25 detik |
+| `kill -9` aplikasi | Pulih dalam 1,27 detik |
+| Disk penuh | Situs dan aplikasi tetap 200; deploy gagal dengan `rakitrad failed to answer` |
+| RAM habis | Proses penghabis memori dibunuh (1 OOM kill); situs tetap menjawab |
+| Reboot | Pulih sendiri |
+| Deploy saat 500 rps | 45.000 request, 100 % sukses, p99 0,50 ms; tiga upload menjadi live |
+
+Pesan CLI saat disk penuh tidak menyebut bahwa disknya penuh.
+
+## Idle dan soak (10.7a, 10.7e)
+
+Sedang diukur.
