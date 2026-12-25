@@ -168,6 +168,7 @@ table inet rakitra {{
 \t\tct state established,related accept
 \t\ttcp dport {first}-{last} drop
 \t\tmeta l4proto ipv6-icmp accept
+\t\tip6 saddr fe80::/10 udp dport 546 accept
 \t\ticmp type echo-request limit rate 10/second accept
 \t\ttcp dport {{ 80, 443, {ssh} }} accept
 \t}}
@@ -733,6 +734,8 @@ mod tests {
 
         assert!(rules.contains("policy drop;"));
         assert!(rules.contains("tcp dport { 80, 443, 2222 } accept"));
+        // Without the DHCPv6 answers a host loses its address when the lease ends.
+        assert!(rules.contains("ip6 saddr fe80::/10 udp dport 546 accept"));
         // The apps' ports are dropped before any accept can reach them, and
         // the loopback is accepted before that.
         let lo = rules.find("iif \"lo\" accept").unwrap();
