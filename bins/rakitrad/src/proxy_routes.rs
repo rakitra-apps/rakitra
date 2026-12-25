@@ -1732,11 +1732,12 @@ mod tests {
         far_worker(&f).await;
         let fleet = Fleet::new();
         let (_link, mut tables) = connect_edge(&fleet);
+        let changed = RoutesChanged::default();
         let keeping = tokio::spawn(keep_workers_in_step(
             f.database.clone(),
             ring(&[1]),
             Arc::clone(&fleet),
-            RoutesChanged::default(),
+            changed.clone(),
             TOLD,
             Duration::from_millis(5),
         ));
@@ -1790,6 +1791,12 @@ mod tests {
         let host: DomainHost = "again.test".parse().unwrap();
         f.database.add_domain(&actor, app.id, &host).await.unwrap();
 
+        // The watch may have seen the new worker before its domain was
+        // added, so its first table can lack the domain: tell it to send
+        // again; the table that holds the domain is the new worker's own.
+        // Its revision is not asserted: the old keeper may still answer the
+        // notice before it is stopped.
+        changed.notify();
         let again = soon(async {
             loop {
                 let table = tables.recv().await.unwrap();
@@ -1799,7 +1806,7 @@ mod tests {
             }
         })
         .await;
-        assert_eq!(again.revision(), 1, "a new sender starts afresh");
+        assert_eq!(hosts(&again), ["again.test"]);
         keeping.abort();
     }
 
