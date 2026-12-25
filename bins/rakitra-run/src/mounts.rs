@@ -112,6 +112,22 @@ pub fn read_only_points(points: &[PathBuf], keep: &[&Path]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The mount points of `points` that can still be reached once something of
+/// ours lies over each of `covered`: what was mounted strictly below one of
+/// them is hidden, so there is nothing there to make read-only (and looking
+/// at it fails, as `/dev/pts` does under the private `/dev`).
+#[must_use]
+pub fn uncovered_points(points: Vec<PathBuf>, covered: &[&Path]) -> Vec<PathBuf> {
+    points
+        .into_iter()
+        .filter(|point| {
+            !covered
+                .iter()
+                .any(|top| point != top && point.starts_with(top))
+        })
+        .collect()
+}
+
 /// The flags a mount already has, as `mount` takes them, so that making it
 /// read-only does not also drop `nosuid` or `noexec`.
 #[must_use]
@@ -246,8 +262,15 @@ pub(crate) fn seal(plan: &Plan) -> Result<(), MountError> {
 
 /// [`seal`] for the mounts of `table`, in the form of `/proc/self/mountinfo`.
 pub(crate) fn seal_table(plan: &Plan, table: &str) -> Result<(), MountError> {
-    let points = mount_points(table)?;
-    for point in read_only_points(&points, &[plan.data_dir.as_path(), Path::new("/tmp")]) {
+    let writable = [plan.data_dir.as_path(), Path::new("/tmp")];
+    let covered = [
+        writable[0],
+        writable[1],
+        Path::new("/dev"),
+        Path::new("/proc/sys"),
+    ];
+    let points = uncovered_points(mount_points(table)?, &covered);
+    for point in read_only_points(&points, &writable) {
         make_read_only(&point)?;
     }
     Ok(())
@@ -257,6 +280,24 @@ pub(crate) fn seal_table(plan: &Plan, table: &str) -> Result<(), MountError> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_lies_below_a_covered_point_is_left_out_and_the_point_itself_stays() {
+        let points = [
+            "/",
+            "/dev",
+            "/dev/pts",
+            "/dev/shm",
+            "/devices",
+            "/proc/sys/fs/x",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
+
+        let left = uncovered_points(points, &[Path::new("/dev"), Path::new("/proc/sys")]);
+
+        assert_eq!(left, ["/", "/dev", "/devices"].map(PathBuf::from));
+    }
 
     const TABLE: &str = "\
 22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw

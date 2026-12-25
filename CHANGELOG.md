@@ -100,6 +100,10 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - File sebuah app kini tertutup dari app lain. `/srv/rakitra/apps/<app>` (sumber dan rilis) menjadi milik `rakitrad` dengan grup `rk-<app>`, dan direktori build `/var/cache/rakitra-build/<app>` menjadi milik `rk-<app>` dengan grup `rakitrad`. Keduanya bermode `0750` dan dibuat `rakitra-helper` saat user app dibuat. Sebelumnya keduanya `0755`, sehingga app lain bisa membaca kode dan hasil build app tersebut. Direktori app yang sudah ada ditutup pada deploy atau start berikutnya. Rinciannya di [ADR 0010](docs/adr/0010-native-runtime-systemd.md#amandemen-isolasi-direktori-app). (#69)
 - `rakitra-proxy` kini membatasi jawaban HTTP/2 yang menunggu dibaca pengunjung sampai 2 MiB di seluruh proxy, dan menjawab kelebihan request HTTP/2 dengan 503 tanpa isi. Dengan 1.024 request di 16 koneksi yang tidak membaca jawaban, RAM turun dari 133 MiB ke 48 MiB. Serangan terburuk yang terukur (1.000 koneksi) masih memakai 195 MiB. Koneksi HTTP/2 yang terus membatalkan request diminta menyambung ulang setelah 200 pembatalan dan diputus setelah 400; hitungannya berkurang satu setiap detik. Upload HTTP/2 yang dibatalkan pengunjung dengan kode `NO_ERROR` juga tidak lagi sampai ke app sebagai body yang lengkap. ([detail](docs/03-proxy.md#http2-53c)) (#119)
 
+### Fixed
+- `rakitra-run` tidak lagi menolak menjalankan app atau build di server yang punya mount di bawah `/dev` (seperti `/dev/pts`), yaitu hampir semua server: mount yang sudah tertutup `/dev` privat tidak lagi diperiksa.
+- DNS-01 kini bisa diterbitkan untuk nama host panjang (handle record DNS sampai 600 byte, sebelumnya 256).
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

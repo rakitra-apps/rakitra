@@ -153,6 +153,8 @@ fn the_steps_of_the_mounts_each_do_what_they_say() {
             plan.data_dir.display()
         );
         crate::mounts::seal_table(&plan, &table).unwrap();
+        // Hidden under the private `/dev`, as `/dev/pts` is: not an error.
+        crate::mounts::seal_table(&plan, "1 0 0:1 / /dev/nowhere rw - devpts devpts rw\n").unwrap();
         let error = crate::mounts::seal_table(&plan, "1 0 0:1 / /nowhere rw - tmpfs tmpfs rw\n")
             .unwrap_err();
         assert!(
