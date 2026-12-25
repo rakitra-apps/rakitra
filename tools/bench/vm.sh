@@ -148,14 +148,18 @@ cmd_load() {
         done
     done
     say "== 1 GiB request body to the app"
-    head -c 1073741824 /dev/zero |
-        curl -s -o /dev/null -m 600 -H "Host: $app" -H 'Expect:' -T - \
-            -w '  status=%{http_code} sent=%{size_upload} seconds=%{time_total}\n' "http://$ip/" |
+    # A file, not a pipe: with a Content-Length, which the test app reads by.
+    truncate -s 1G "$out/body"
+    curl -s -o /dev/null -m 600 -H "Host: $app" -H 'Expect:' -T "$out/body" \
+        -w '  status=%{http_code} sent=%{size_upload} seconds=%{time_total}\n' "http://$ip/" |
         tee -a "$out/$log" || say "  curl failed"
+    rm "$out/body"
     snapshot "after 1 GiB"
     say "== slow requests: 2000 connections holding half a header for 60s"
     python3 - "$ip" <<'SLOW' | tee -a "$out/$log" &
-import socket, sys, time
+import resource, socket, sys, time
+hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+resource.setrlimit(resource.RLIMIT_NOFILE, (min(hard, 65536), hard))
 held = []
 for i in range(2000):
     try:
@@ -205,6 +209,8 @@ cmd_soak() {
 cmd_chaos() {
     log=chaos.txt
     : >"$out/$log"
+    # The session of setup has expired when an idle run came first.
+    guest 'rakitra --no-input login --username owner </root/password' | tee -a "$out/$log"
     recovery
     for process in rakitra-proxy rakitrad rakitra-helper rakitra-vm-app; do
         say "== kill -9 $process"
@@ -220,7 +226,7 @@ cmd_chaos() {
     guest 'rm /root/fill'
     recovery || true
     say "== memory exhausted"
-    guest 'systemd-run --scope -q -p OOMScoreAdjust=900 sh -c "tail /dev/zero" 2>&1; echo "  hog ended $?"' | tee -a "$out/$log" || true
+    guest 'systemd-run --scope -q sh -c "echo 900 >/proc/self/oom_score_adj; exec tail /dev/zero" 2>&1; echo "  hog ended $?"' | tee -a "$out/$log" || true
     recovery || true
     snapshot "after oom"
     say "== restart rakitrad during a deploy"

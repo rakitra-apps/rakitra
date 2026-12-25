@@ -253,13 +253,28 @@ fn read_head(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     Ok(head)
 }
 
-/// Answers one request on `stream` with `200` and `body`.
+/// The `Content-Length` of a request head, or zero.
+fn content_length(head: &[u8]) -> u64 {
+    String::from_utf8_lossy(head)
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, value)| value.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Answers one request on `stream` with `200` and `body`, after reading the
+/// body it was sent: closing with it unread would reset the connection.
 ///
 /// # Errors
 ///
 /// When the request cannot be read or the answer written.
 pub fn answer(stream: &mut (impl Read + Write), body: &str) -> io::Result<()> {
-    read_head(stream)?;
+    let head = read_head(stream)?;
+    io::copy(
+        &mut Read::by_ref(stream).take(content_length(&head)),
+        &mut io::sink(),
+    )?;
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -798,6 +813,39 @@ mod tests {
                 BODY.len()
             )
         );
+    }
+
+    #[test]
+    fn the_body_of_a_request_is_read_before_it_is_answered() {
+        struct Both(io::Cursor<Vec<u8>>, Vec<u8>);
+        impl Read for Both {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0.read(buf)
+            }
+        }
+        impl Write for Both {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.1.write(buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for (head, left) in [
+            ("PUT / HTTP/1.1\r\ncontent-LENGTH: 4\r\n\r\n", 2),
+            ("PUT / HTTP/1.1\r\nContent-Length: nope\r\n\r\n", 6),
+            ("GET / HTTP/1.1\r\n\r\n", 6),
+        ] {
+            let request = format!("{head}abcdef").into_bytes();
+            let mut stream = Both(io::Cursor::new(request), Vec::new());
+            answer(&mut stream, "x").unwrap();
+            assert_eq!(
+                u64::try_from(stream.0.get_ref().len()).unwrap() - stream.0.position(),
+                left,
+                "{head}"
+            );
+            assert!(stream.1.starts_with(b"HTTP/1.1 200"));
+        }
     }
 
     #[test]
