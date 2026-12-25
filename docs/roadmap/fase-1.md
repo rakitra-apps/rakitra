@@ -281,7 +281,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 ### C · Keamanan aktif (10.6)
 - [ ] **10.6a** Audit dependensi dan supply chain: `cargo deny`, `cargo audit`, audit pnpm (pnpm belum punya lockfile; lihat [temuan](../security/m10-temuan.md)).
 - [ ] **10.6b** Verifikasi isolasi di VM: batas privilege, capability, seccomp/Landlock, setgid per app, permission file kunci.
-- [ ] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser.
+- [x] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser. Hasil di [m10-temuan](../security/m10-temuan.md), dijalankan terhadap build debug lokal.
 - [ ] **10.6d** Pentest panel dan API: brute force login, bypass TOTP, session fixation, CSRF, IDOR, injeksi, path traversal.
 - [ ] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan.
 - [ ] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup.
