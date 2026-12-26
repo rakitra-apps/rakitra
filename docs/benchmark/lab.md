@@ -25,7 +25,7 @@ Satu mesin menjalankan VM target dan alat beban sekaligus. Itu batasan yang dite
 | Alat beban (`oha`, `wrk`, `h2load`, `slowhttptest`) | host | cpu 8 sampai 13 (core E) |
 | Host dan layanan pendukung | host | cpu 4 sampai 7 |
 
-- Jaringan: bridge `rklab0` (10.77.0.0/24) tanpa forwarding dan tanpa NAT. VM tidak bisa menjangkau internet kecuali `lab.sh nat on` dijalankan (hanya untuk menarik image pesaing).
+- Jaringan: bridge `rklab0` (10.77.0.0/24) tanpa forwarding dan tanpa NAT. VM tidak bisa menjangkau internet kecuali `lab.sh nat on` dijalankan (untuk menarik image pesaing dan toolchain build; dibuka hanya selama pengukuran, lalu `nat off`).
 - Address VM: `10.77.0.<nomor>`, MAC `52:54:00:77:00:<nomor>`.
 - Governor CPU: `lab.sh governor performance` selama pengukuran, `governor restore` sesudahnya.
 - Image: image resmi yang dipin `rakitra-vm` (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25), checksum diverifikasi.
