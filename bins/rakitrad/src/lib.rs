@@ -1581,6 +1581,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_stored_agreement_orders_certificates_from_the_start() {
+        let f = ordering_fixture();
+        let config = ordering_config(false, true);
+        let before = acme_control(&config, &f.database).await.unwrap();
+        assert!(!before.ordering());
+
+        f.database
+            .set_acme_consent(
+                &rakitra_db::Actor::new("ana", "socket").unwrap(),
+                &rakitra_db::AcmeConsent {
+                    ca: rakitra_db::AcmeCa::Staging,
+                    email: None,
+                },
+            )
+            .await
+            .unwrap();
+        let after = acme_control(&config, &f.database).await.unwrap();
+
+        assert!(after.ordering());
+        assert!(!after.by_flag());
+    }
+
+    #[tokio::test]
     async fn stop_cancels_a_task_and_accepts_none() {
         stop(None).await;
         let alive = Arc::new(());
