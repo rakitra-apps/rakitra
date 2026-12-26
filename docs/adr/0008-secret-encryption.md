@@ -19,7 +19,7 @@ App env vars (`DATABASE_URL`, API tokens and the like) are stored in SQLite and 
 - an old disk;
 - a copy made for debugging.
 
-Step [1.4](../roadmap/fase-1.md#m1--domain-data-dan-crypto) asks for decisions on four things: where the master key lives and how it is loaded, how it is rotated, the shape of the ciphertext, and the cryptography dependencies.
+Step [1.4](../roadmap/fase-1.md#m1--domain-data-and-crypto) asks for decisions on four things: where the master key lives and how it is loaded, how it is rotated, the shape of the ciphertext, and the cryptography dependencies.
 
 Constraints:
 - No homegrown cryptography. Only RustCrypto, `ring` or `rustls` crates and crates approved through an ADR ([coding-standards](../dev/coding-standards.md)).

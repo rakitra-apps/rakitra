@@ -25,6 +25,6 @@ After [ADR 0040](0040-openrc-service-manager.md), apps can run on OpenRC, but Ra
 
 ## Consequences
 
-- The systemd unit sandbox for `rakitrad`, the helper and the proxy (`ProtectSystem`, `SystemCallFilter`, `MemoryDenyWriteExecute` and so on) does not exist on Alpine. The remaining guarantees are: separate users, directory modes, `command_user`, and the `rakitra-run` sandbox for apps. The list is in [09-platform-support](../09-platform-support.md#features-that-are-not-equivalent-on-openrc).
+- The systemd unit sandbox for `rakitrad`, the helper and the proxy (`ProtectSystem`, `SystemCallFilter`, `MemoryDenyWriteExecute` and so on) does not exist on Alpine. The remaining guarantees are: separate users, directory modes, `command_user`, and the `rakitra-run` sandbox for apps. The list is in [09-platform-support](../09-platform-support.md#features-that-differ-on-openrc).
 - Alpine 3.20 is no longer listed as supported by the installer: the version tested in `tools/vm` is 3.25.
 - Not yet proven on a real Alpine (done in 8.5): the `rc-service status` text, `capabilities`/`setcap` on the proxy, `umask=` in `supervise-daemon`, `Include sshd_config.d` in Alpine sshd, and `rc-update add` on an existing script.

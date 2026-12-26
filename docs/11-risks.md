@@ -14,5 +14,5 @@
 | Multi-server in the MVP widens the scope | Build it after single server is stable (see the order in Phase 1) |
 | Most of the code has a single author, so mistakes can go unnoticed | CI gates that cannot be skipped, independent review of sensitive code, owner approval for every merge ([dev/code-review](dev/code-review.md)) |
 | A 95 % coverage target invites meaningless tests | Mutation testing is a gate, tautological tests are banned, test quality is reviewed ([dev/testing](dev/testing.md)) |
-| `border` and `input` contrast is below 3:1 (the shadcn default) | Input labels are always visible, a focus ring is mandatory, axe tests ([07-web-ui-design](07-web-ui-design.md#standar-shadcnui)) |
+| `border` and `input` contrast is below 3:1 (the shadcn default) | Input labels are always visible, a focus ring is mandatory, axe tests ([07-web-ui-design](07-web-ui-design.md#shadcnui-standard)) |
 | The logo SVG files do not exist yet | The owner prepares them following the [specification](../design/brand/README.md) |

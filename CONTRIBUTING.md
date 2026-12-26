@@ -42,7 +42,7 @@ These rules apply to contributors. The owner may commit, merge, release and hotf
 - `main` only takes merges from `develop`, and the owner performs them at release time.
 - Contributors do not create `release/*` branches, `hotfix/*` branches or tags. If a released version needs an urgent fix, tell the owner. For a vulnerability, follow [Security](#security).
 
-GitHub rulesets block force-pushes to and deletion of `main` and `develop`. The other rules are enforced by the owner's approval before a merge. See [branch protection](docs/dev/gitflow.md#proteksi-branch).
+GitHub rulesets block force-pushes to and deletion of `main` and `develop`. The other rules are enforced by the owner's approval before a merge. See [branch protection](docs/dev/gitflow.md#branch-protection).
 
 ## Language and style
 

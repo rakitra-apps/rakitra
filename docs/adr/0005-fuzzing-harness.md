@@ -7,7 +7,7 @@
 
 ## Context
 
-Phase 0 asks for a fuzzing harness ([roadmap](../10-roadmap.md#phase-0-foundation)), and [testing](../dev/testing.md#fuzzing) requires a fuzz target for every parser of untrusted input. Two things were still undecided:
+Phase 0 asks for a fuzzing harness ([roadmap](../10-roadmap.md#phase-0-foundations)), and [testing](../dev/testing.md#fuzzing) requires a fuzz target for every parser of untrusted input. Two things were still undecided:
 
 1. **Licence.** `cargo-fuzz` uses `libfuzzer-sys`, which states its licence as `(MIT OR Apache-2.0) AND NCSA`. NCSA is not on the `deny.toml` allow list, and a licence outside the allow list needs an ADR ([coding-standards](../dev/coding-standards.md#dependencies)).
 2. **Access to the API router.** The `api_request` target must use the same router, limits and deadlines as the API socket. All of that lives in `pub(crate)` modules of `rakitrad`.

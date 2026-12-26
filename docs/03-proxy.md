@@ -16,7 +16,7 @@
 
 ### What works today (5.1c)
 
-The full rules are in [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). Details chosen during implementation:
+The full rules are in [ADR 0017](adr/0017-proxy-config.md#route-matching). Details chosen during implementation:
 
 **Listening and routing**
 
@@ -32,18 +32,18 @@ The full rules are in [ADR 0017](adr/0017-proxy-config.md#pencocokan-route). Det
 
 - A connection to an app is reused only after both the request body and the response body are complete, and never after a request with a body whose method is not `POST`, `PUT` or `PATCH`: the app may answer without reading the body, and the rest would be read as the next visitor's request. If the app closes a kept connection exactly when a request is about to be sent, the unsent request is retried once on another connection, so a stale connection does not cause a 502.
 - The head (first line and all headers) is at most exactly 32 KiB and 100 headers, in both directions. A request over the limit is answered with 431, an app response over the limit with 502. Trailers have the same limit and are not forwarded.
-- Requests that the proxy and the app could read differently are rejected before routing, and headers with underscores are dropped ([amendment 5.2a](adr/0017-proxy-config.md#amandemen-52a)). The reason goes to the debug log without header contents.
+- Requests that the proxy and the app could read differently are rejected before routing, and headers with underscores are dropped ([amendment 5.2a](adr/0017-proxy-config.md#amendment-52a)). The reason goes to the debug log without header contents.
 - An app may trust only `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto` and `X-Real-IP`, which the proxy always writes. Other IP headers, such as `X-Client-IP`, `True-Client-IP` or `CF-Connecting-IP`, are passed through unchanged because they are legitimate behind a CDN, so a visitor connecting directly can forge them.
 - The header read time (10 seconds) is counted from the start of a connection and from the first byte after an idle connection. The idle time (60 seconds) starts when the last response body has been handed to the connection. A request being served is affected by neither.
 - At 1,024 connections the proxy stops accepting, so the next connections wait in the kernel backlog. The warning is logged at most once a minute per listen address, so a connection flood does not become a log flood.
-- One IP address (for IPv6, one /64 network) may hold at most 256 of those connections; the excess is closed at once without a response ([amendment 5.2b](adr/0017-proxy-config.md#amandemen-52b)). Visitors behind one NAT, or all visitors when a load balancer sits in front of the server, share one quota.
+- One IP address (for IPv6, one /64 network) may hold at most 256 of those connections; the excess is closed at once without a response ([amendment 5.2b](adr/0017-proxy-config.md#amendment-52b)). Visitors behind one NAT, or all visitors when a load balancer sits in front of the server, share one quota.
 - A request body is at most 1 GiB for every app, and is streamed through without buffering. A larger `Content-Length` is answered with 413 before the app is contacted. A `chunked` body is counted as it passes and cut off once it crosses the limit.
 
 **Slow visitors and slow apps**
 
 - A visitor must send each next 8 KiB of body within 30 seconds. Only the time the proxy waits for the visitor counts, so an app that reads slowly does not disconnect visitors through this rule. While the app's response is still flowing, the body may stay silent for up to 1 hour, so two-way streams are not cut.
-- A visitor must take each next 16 KiB of response within 60 seconds ([amendment 5.2d](adr/0017-proxy-config.md#amandemen-52d)). Only the time the visitor's socket is full counts, so a slow app or a long silent stream does not disconnect the visitor. The rule still applies while the app is silent and while the visitor is still sending a body. The response is cut off, because its status has already been sent. After a fast download that grows the kernel buffers, the effective limit can rise to about 5.5 KiB per second.
-- A response that starts before the request body has been read carries `Connection: close`: the rest of the body is still forwarded to the app and the response stays complete, but the next request needs a new connection ([amendment 5.2c](adr/0017-proxy-config.md#amandemen-52c)).
+- A visitor must take each next 16 KiB of response within 60 seconds ([amendment 5.2d](adr/0017-proxy-config.md#amendment-52d)). Only the time the visitor's socket is full counts, so a slow app or a long silent stream does not disconnect the visitor. The rule still applies while the app is silent and while the visitor is still sending a body. The response is cut off, because its status has already been sent. After a fast download that grows the kernel buffers, the effective limit can rise to about 5.5 KiB per second.
+- A response that starts before the request body has been read carries `Connection: close`: the rest of the body is still forwarded to the app and the response stays complete, but the next request needs a new connection ([amendment 5.2c](adr/0017-proxy-config.md#amendment-52c)).
 - An app that has answered, or whose visitor has gone, but does not read the rest of the request body for 60 seconds loses that connection. Without this limit such a request would hold its slot for as long as the app kept the connection open.
 - A request being served is closed if not a single byte passes (read from or written to the visitor) for 60 seconds, for example a client that stops sending its body or stops reading the response. This limit does not apply while the proxy waits for the app: for response headers (covered by the response time above) or for the next piece of response body, so streams such as Server-Sent Events that stay silent for a long time are not cut. An app that reads the request body very slowly can still trigger it. A visitor that does not take the response has its own limit above, which keeps running while the proxy waits for the app.
 
@@ -69,14 +69,14 @@ A route with the upstream `"panel"` (no `app_id`, no redirect, no strip, a singl
 
 ### The `rakitrad` side (5.1d)
 
-The full rules are in [ADR 0017](adr/0017-proxy-config.md#sisi-rakitrad).
+The full rules are in [ADR 0017](adr/0017-proxy-config.md#the-rakitrad-side).
 
 - `rakitrad` sends a route table only when given `--proxy-uid <UID>`, the UID of the `rakitra-proxy` user (`0` is rejected). Without it, the start logs that no table is sent, so no app is reachable through the proxy. The installer (6.1) fills it in. The proxy socket defaults to `/run/rakitra/proxy/proxy.sock` and can be moved with `--proxy-socket <PATH>` (absolute, without `.` or `..`). With `--proxy-uid`, `rakitrad` also opens `panel.sock` in `--panel-dir <DIR>` (default `/run/rakitra/panel`; directory `2750 rakitrad:rakitra-proxy`), which serves only the proxy uid ([ADR 0022](adr/0022-panel-mode.md)). Without `--proxy-uid`, that socket is not created.
 - Each domain becomes one route for the whole host (prefix `/`, no strip) to the port of its app's live instance. A domain of an app without a live instance is still sent, without an upstream, so its visitors get 503 instead of 404.
 - The table is sent at startup, shortly after a domain is added or removed, shortly after an instance goes live (deploy or rollback), and every 30 seconds. Deleting an app needs no push: an app that still has domains cannot be deleted, so the table does not change.
 - The revision starts at 1 on every `rakitrad` start and increases only when the table content changes. A periodic push with the same content carries the same revision, and the proxy answers `changed: false`.
 - A failed push (including a proxy that answers `failed`, a proxy with a different UID, or a database that cannot be read) is logged as a warning once per run of failures; further failures go to the debug log and the recovery is logged once. Retries wait 1, 2, 4, 8, 16, then 30 seconds. A domain change or deployment during a wait triggers a new attempt at once.
-- A server holds at most 2,000 domains ([amendment 5.1d-1](adr/0017-proxy-config.md#amandemen-51d-1)), so even a table with the longest hosts is only about 752 KiB, under the 1 MiB frame limit. If a table still cannot be sent (for example because domains were added directly to the database), the failure is logged like any other and the proxy keeps its last table.
+- A server holds at most 2,000 domains ([amendment 5.1d-1](adr/0017-proxy-config.md#amendment-51d-1)), so even a table with the longest hosts is only about 752 KiB, under the 1 MiB frame limit. If a table still cannot be sent (for example because domains were added directly to the database), the failure is logged like any other and the proxy keeps its last table.
 
 ### TLS (5.3b)
 
@@ -116,7 +116,7 @@ The design and numbers are in [ADR 0018](adr/0018-proxy-tls.md#http2).
 
 ### Redirects and security headers (5.3e)
 
-The design is in [ADR 0018](adr/0018-proxy-tls.md#redirect).
+The design is in [ADR 0018](adr/0018-proxy-tls.md#redirects).
 
 - An HTTP request to a domain with a valid certificate is answered with a 308 to the same HTTPS address, without a port number, so HTTPS must be reachable by visitors on port 443. Path and query are kept as they are. Domains without a certificate, or whose certificate is not yet valid or has expired, are still served over HTTP. Without `--listen-tls` there is no redirect to HTTPS.
 - A domain with `--redirect-to` is answered with a 308 to its target: to HTTPS if the target certificate is valid, otherwise to HTTP, on the port the visitor used (except 443, which does not serve HTTP). A visitor already on HTTPS is never sent to HTTP. While the target has no valid certificate, the app answers directly on the original domain.

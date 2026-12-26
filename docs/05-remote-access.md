@@ -8,7 +8,7 @@ There are three ways to reach a server. All of them use the same identity and th
 | **SSH tunnel** | `rakitra login ssh://user@host --as prod`. The CLI opens a key-based SSH session and forwards to `api.sock`. The API never has to be exposed | SSH (can also go over WireGuard) |
 | **WireGuard** | `rakitra-vpn up`, sign in with the browser (SSO, passkey, MFA), and the server creates an **ephemeral** peer (TTL of, for example, 12 hours). The panel and SSH become reachable on private addresses | UDP 443 |
 
-HTTPS is available only when the panel is in **public** mode. In **private** mode the CLI uses an SSH tunnel or WireGuard ([04-security](04-security.md#mode-panel-public--private)).
+HTTPS is available only when the panel is in **public** mode. In **private** mode the CLI uses an SSH tunnel or WireGuard ([04-security](04-security.md#panel-modes-public-and-private)).
 
 ## SSH tunnel
 

@@ -7,7 +7,7 @@
 
 ## Context
 
-Phase 0 in the [roadmap](../10-roadmap.md#phase-0-foundation) asks for a "basic API". [01-architecture](../01-architecture.md#communication-between-binaries) already sets the direction:
+Phase 0 in the [roadmap](../10-roadmap.md#phase-0-foundations) asks for a "basic API". [01-architecture](../01-architecture.md#communication-between-binaries) already sets the direction:
 - The public API is REST/JSON with axum.
 - The OpenAPI schema is generated from Rust code (utoipa).
 - The local CLI uses `/run/rakitra/rakitrad/api.sock`.

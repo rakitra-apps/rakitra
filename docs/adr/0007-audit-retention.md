@@ -14,7 +14,7 @@ Backups taken before a migration (`<data>/rakitra-v<old version>-<unix ms>.db`) 
 
 Constraints:
 - The audit log is evidence. Retention may not become a way to cover tracks. The threats are a stolen owner session through the panel, a bug, or a wrong query. A root process that can change the database file directly is outside this protection (as already noted in 08-data).
-- A deletion must be recorded in the log itself ([roadmap 1.3](../roadmap/fase-1.md#m1--domain-data-dan-crypto)).
+- A deletion must be recorded in the log itself ([roadmap 1.3](../roadmap/fase-1.md#m1--domain-data-and-crypto)).
 - There is only one writer. A large deletion may not hold up other writes for too long.
 - No new dependency.
 

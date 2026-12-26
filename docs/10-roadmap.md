@@ -19,7 +19,7 @@ Each phase has completion criteria. The next phase starts only after the criteri
 **Status:** closed by the owner on 2026-12-26 with open debts. `v0.2.0` is not released yet. Details are in the [work plan](roadmap/fase-1.md).
 
 - One-line installer (`get.rakitra.app`) and `rakitra setup` (`strict` and `standard` profiles, nftables)
-- Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and a CI test matrix per distribution (a release requirement in [gitflow](dev/gitflow.md#rilis))
+- Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and a CI test matrix per distribution (a release requirement in [gitflow](dev/gitflow.md#release))
 - `rakitra-proxy`: routing, ACME HTTP-01 and **DNS-01 (all MVP providers, RFC 2136 and acme-dns)**, redirects, static files
 - Native deployment: static, Node, Go and prebuilt binaries. Deploy from Git (GitHub and GitLab webhooks) and by upload
 - **Multi-server:** main and agent roles, join tokens, mTLS, desired state cached on workers

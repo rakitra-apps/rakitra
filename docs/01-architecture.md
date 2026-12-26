@@ -9,7 +9,7 @@ This page describes the programs that make up Rakitra, how they talk to each oth
 | `rakitrad` | user `rakitra` (unprivileged) | Control plane: API, SQLite, authentication, builds, deployment orchestration, serving the web UI (embedded Svelte assets). On a worker it runs with `--role agent` |
 | `rakitra-helper` | root, deliberately tiny | Runs only allowlisted privileged operations: writing service units, nftables, creating per-app users, WireGuard, OS packages. It has no network access |
 | `rakitra-proxy` | user `rakitra-proxy` with `CAP_NET_BIND_SERVICE` | Reverse proxy, TLS and ACME, domain routing, load balancing, rate limiting |
-| `rakitra-run` | started by the init system | Sandbox launcher for native apps on OpenRC ([02-runtime](02-runtime.md#native-systemd-atau-openrc)) |
+| `rakitra-run` | started by the init system | Sandbox launcher for native apps on OpenRC ([02-runtime](02-runtime.md#native-systemd-or-openrc)) |
 | `rakitra` | the local or remote user | Command line and terminal UI (`rakitra tui`) in one binary |
 | `rakitra-vpn` | client (needs admin rights for TUN) | WireGuard client with SSO or passkey sign-in and short-lived, automatic peer configuration |
 
@@ -55,11 +55,11 @@ All local communication uses **Unix domain sockets**. File permissions decide wh
 
 ### API socket: `/run/rakitra/rakitrad/api.sock`
 
-This is the `rakitrad` API, used by the local command line. Its rules are in [ADR 0004](adr/0004-local-api.md) and [ADR 0009](adr/0009-api-authentication.md). A client that closes its write side after sending a request still receives the response ([ADR 0005](adr/0005-fuzzing-harness.md#konsekuensi)).
+This is the `rakitrad` API, used by the local command line. Its rules are in [ADR 0004](adr/0004-local-api.md) and [ADR 0009](adr/0009-api-authentication.md). A client that closes its write side after sending a request still receives the response ([ADR 0005](adr/0005-fuzzing-harness.md#consequences)).
 
 - **Directory:** created by the installer, owned by `rakitrad:rakitra`, mode `2750`. The setgid bit makes the socket inherit the `rakitra` group without `rakitrad` being a member of it. A directory that `rakitrad` creates itself (for development) has mode `0700`.
 - **Startup checks:** `rakitrad` refuses to start if the directory is not its own, is reached through a symlink, is open to other users, is group writable, or grants group access without setgid or to a group other than `rakitra`. The group is looked up in `/etc/group` only (the installer creates it as a local system group), and only when the directory grants group access.
-- **Access:** the socket has mode `0660` and the lock file `0600`. Members of the `rakitra` group (`usermod -aG rakitra <user>`) and root can connect. Every request still needs a session, except `health`, `version`, login and the root emergency path ([04-security](04-security.md#otorisasi)).
+- **Access:** the socket has mode `0660` and the lock file `0600`. Members of the `rakitra` group (`usermod -aG rakitra <user>`) and root can connect. Every request still needs a session, except `health`, `version`, login and the root emergency path ([04-security](04-security.md#authorization)).
 - **Caller identity:** the caller's uid (`SO_PEERCRED`) is read before a single byte is read and becomes the request origin (`socket:uid=<uid>`). `rakitrad` refuses to run as root.
 - **Schema:** [docs/api/openapi.json](api/openapi.json), generated from `rakitra-api` with `cargo xtask openapi`.
 
@@ -79,7 +79,7 @@ Only `rakitrad` may talk to the helper.
 
 **Service status** does not go through the helper, because reading it does not need root.
 
-**Private Git tokens** reach the clone through an env file in `/run/rakitra-helper/git` (tmpfs, owned by root, mode `0700`), not through unit properties, which every user can read with `systemctl show`. The file has mode `0600`, is removed after the clone whatever its result, and is swept when the helper starts ([ADR 0011, amendment 3.5d](adr/0011-deployments-and-releases.md#amandemen-35d)).
+**Private Git tokens** reach the clone through an env file in `/run/rakitra-helper/git` (tmpfs, owned by root, mode `0700`), not through unit properties, which every user can read with `systemctl show`. The file has mode `0600`, is removed after the clone whatever its result, and is swept when the helper starts ([ADR 0011, amendment 3.5d](adr/0011-deployments-and-releases.md#amendment-35d)).
 
 ### Proxy socket: `/run/rakitra/proxy/proxy.sock`
 
@@ -161,4 +161,4 @@ The layout shows the planned structure. Some directories and crates appear only 
 
 **Main dependencies:** `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (bundled SQLite, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
 
-Every new dependency must pass the rules in [dev/coding-standards](dev/coding-standards.md#dependensi).
+Every new dependency must pass the rules in [dev/coding-standards](dev/coding-standards.md#dependencies).

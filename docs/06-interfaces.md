@@ -43,7 +43,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 - Text from the server is cleaned before it is printed for people: control characters and bidi characters (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are replaced with `U+FFFD`, so a name or message cannot smuggle terminal escapes.
 - `rakitra --version` shows the CLI version. `rakitra version` asks the server for the versions of `rakitrad`, the API, IPC and the database schema. Both also print a "Source" link to the source code of the running version (AGPL-3.0 section 13).
 - Secrets are never taken from arguments, which end up in shell history, when this can be avoided: `--from-file` and stdin are supported.
-- Exit codes are consistent ([ADR 0016](adr/0016-cli.md#output-dan-exit-code)):
+- Exit codes are consistent ([ADR 0016](adr/0016-cli.md#output-and-exit-codes)):
 
   | Code | Meaning | From |
   |---|---|---|
@@ -57,7 +57,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 
 ### Login and CLI sessions
 
-[ADR 0016](adr/0016-cli.md#sesi-dan-file-config)
+[ADR 0016](adr/0016-cli.md#sessions-and-the-config-file)
 
 - `rakitra login [--username <name>]` logs in with `transport: "bearer"`. The username is prompted for if not given. The password, then a TOTP or recovery code when the server answers `second_factor_required`, are read without echo. Six digits are sent as a TOTP code, also when they contain spaces as authenticator apps show them (`123 456`); only the digits are sent. Anything else is sent as it is, as a recovery code. If there is already a token, the old session is ended (`DELETE /v1/session`) after the new token has been saved. If that fails (other than `401`), the login still succeeds (exit code 0) and the CLI warns on stderr that the old session may still be alive. With `--json`, that warning has the shape of an ordinary error body.
 - Without a terminal, or with `--no-input`, `--username` is required and secrets are read from stdin, one line each: the password, then the second factor if asked. For example: `printf '%s\n' "$PASS" | rakitra login --username ana --no-input`.
@@ -86,7 +86,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 
 ### Projects, environments and apps
 
-[ADR 0016](adr/0016-cli.md#struktur-perintah)
+[ADR 0016](adr/0016-cli.md#command-structure)
 
 - `rakitra project list|create <name>|delete <name>`, `rakitra environment list <project>|create <project> <name>|delete <project> <name>`, and `rakitra app list|show <app>|create <name>|delete <app>`.
 - `rakitra app create <name> --project <p> --environment <e> [--memory 512M] [--cpu 50%]` creates an app in that environment. Without `--memory` or `--cpu` the app has no limit of its own. `--project` and `--environment` are prompted for if not given; without a terminal or with `--no-input`, both are required (short forms `-p` and `-e`).
@@ -98,7 +98,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 
 ### Env vars and Git sources
 
-[ADR 0016](adr/0016-cli.md#struktur-perintah)
+[ADR 0016](adr/0016-cli.md#command-structure)
 
 - `rakitra env list <app>` lists the app's env var names (`NAME  UPDATED (UTC)`), without values. `rakitra env get <app> <NAME>` shows the value; this needs sudo mode, so the CLI asks for the password as above, and every use is recorded in the audit log as `env.reveal`. To a pipe or file, the value is written exactly as stored, without a trailing newline, so `rakitra env get web CERT > cert.pem` produces the same file. On a terminal, control characters and text direction characters are replaced with `U+FFFD`, followed by a newline.
 - `rakitra env set <app> NAME=VALUE` takes the value from the argument, split at the first `=`, so a value may contain `=` and may be empty. Arguments are visible in shell history and process lists, so use this form only for values that are not secret.
@@ -116,7 +116,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 
 ### Deploy, releases and rollback
 
-[ADR 0016](adr/0016-cli.md#upload-dari-direktori)
+[ADR 0016](adr/0016-cli.md#upload-from-a-directory)
 
 - `rakitra deploy <app>` queues a deployment from the app's Git source (`POST /v1/apps/{id}/deployments` with `{"kind":"git"}`). An app without a Git source gets `no_git_source` (code 1).
 - `rakitra deploy <app> --archive <file.tar.gz>` uploads an existing archive as `application/gzip` with `Content-Length`. Before sending anything, the CLI checks that the path is a regular file of at most 512 MiB, the limit `rakitrad` accepts (code 2 otherwise). The file is sent in 64 KiB pieces without being loaded into memory, and the CLI waits up to 16 minutes for the response: the server gives an upload 15 minutes plus 30 seconds to record the result, so its answer always arrives first. The server, not the CLI, checks the archive contents.
@@ -151,7 +151,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 
 ### Logs
 
-[ADR 0015](adr/0015-env-file-and-app-logs.md#api-log)
+[ADR 0015](adr/0015-env-file-and-app-logs.md#log-api)
 
 - `rakitra logs <app> [--lines N]` shows the app's latest log entries, oldest first (`--lines` 1 to 200, default 100). One line per entry: UTC time to the second, the port of the instance that wrote it, then the message with control characters replaced. `--json` prints the API response as it is.
 - `rakitra logs <app> -f` shows the last 100 entries, then every new entry as the app writes it, until `Ctrl-C`. `-f` cannot be combined with `--lines`. With `--json`, every entry is printed as one JSON line as the server sends it (JSON Lines).
@@ -190,7 +190,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 
 [ADR 0016](adr/0016-cli.md#transport)
 
-- `rakitra bridge` runs on the server, usually started by `ssh <host> rakitra bridge` from a laptop. It connects stdin and stdout to the API socket `/run/rakitra/rakitrad/api.sock`. It reads the boundaries of each request on stdin (head at most 16 KiB, then `Content-Length` or chunked), opens a new connection for that request and forwards it unchanged; a malformed request makes the bridge exit with code 1 ([amendment 4.3b](adr/0016-cli.md#amandemen-43b)).
+- `rakitra bridge` runs on the server, usually started by `ssh <host> rakitra bridge` from a laptop. It connects stdin and stdout to the API socket `/run/rakitra/rakitrad/api.sock`. It reads the boundaries of each request on stdin (head at most 16 KiB, then `Content-Length` or chunked), opens a new connection for that request and forwards it unchanged; a malformed request makes the bridge exit with code 1 ([amendment 4.3b](adr/0016-cli.md#amendment-43b)).
 - The bridge has no rights beyond those of the user who logged in through ssh, and `rakitrad` sees it as an ordinary local connection from that user: members of the `rakitra` group still have to `rakitra login`, and ssh as root gets the same root emergency path as root working on the server. The socket path is fixed and cannot be changed by argument or env var.
 - The end of stdin does not cut off a response being sent. The bridge finishes when stdin ends, between requests or in the middle of one. A connection `rakitrad` closes without a response makes the bridge exit with code 1. Each piece of a response is flushed to stdout at once.
 - A socket that does not exist or cannot be opened, and a closed stdout, make the bridge exit with code 1 and an error on stderr (with `--json`, error code `transport_failed`). Stdout never contains anything except bytes from `rakitrad`.

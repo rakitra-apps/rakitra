@@ -79,7 +79,7 @@ Options A2, B2, C2 and D2, with the following rules.
 - `path_prefix` starts with `/`, is at most 256 bytes, and contains only letters, digits, `-`, `.`, `_`, `~` and `/`, with no `//`, no `.` or `..` segment, and no trailing `/` except for the prefix `/` itself. The `domains` table has no path column yet, so `rakitrad` in 5.1 always sends `/`. The model prepares path prefix routing in [03-proxy](../03-proxy.md).
 - `strip_prefix` removes the prefix from the path before forwarding. An empty remaining path becomes `/`.
 - `upstreams` holds 0 to 16 upstreams `{"loopback": <AppPort>}` without duplicates. A route without upstreams (an app without a live instance) is still sent, so visitors get 503 and not 404.
-- `redirect_to` (optional, added in 5.3e) is the number of a target route in the same table, counted from 0 ([ADR 0018](0018-proxy-tls.md#redirect)).
+- `redirect_to` (optional, added in 5.3e) is the number of a target route in the same table, counted from 0 ([ADR 0018](0018-proxy-tls.md#redirects)).
 - At most 10,000 routes, and each `(host, path_prefix)` pair must be unique. A table that breaks any rule is refused entirely. The proxy never uses part of a table.
 - The table must fit in one 1 MiB frame (roughly 5,000 routes with long hosts). A `rakitrad` that builds a larger table logs a clear error and keeps using the previous table (owner decision).
 - All structs use `deny_unknown_fields` and the message rules of [ADR 0002](0002-ipc-wire-format.md#decision). Validation rules are enforced during parsing (newtype `RouteTable`), so tables from IPC and from disk go through the same path.

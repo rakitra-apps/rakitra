@@ -76,7 +76,7 @@ Builds run as `rk-<app>` through the helper request `run_build`:
 - Only one build runs at a time on a server. The helper stops any leftover build unit and removes the previous `work/`, then the first step copies the source there as the app user, so root never copies source contents.
 - Deleting an app also deletes its build directory, and is refused while a build is running.
 - A build can write only to its cache directory and its private `/tmp`. The network stays open for `npm ci` and `go mod download`.
-- Git sources are fetched through the helper request `fetch_git` with the same unit and slot: `git clone --depth=1` as `rk-<app>` into `fetch/` in the cache, at most 10 minutes, at most 1 GiB, without `.git` ([ADR 0011](adr/0011-deployments-and-releases.md#amandemen-35b)).
+- Git sources are fetched through the helper request `fetch_git` with the same unit and slot: `git clone --depth=1` as `rk-<app>` into `fetch/` in the cache, at most 10 minutes, at most 1 GiB, without `.git` ([ADR 0011](adr/0011-deployments-and-releases.md#amendment-35b)).
 
 Pinned toolchains (Node 22, 24, 26 and Go 1.26, 1.27, for x86_64 and aarch64) are downloaded by `rakitrad` with the system `curl`, checked against SHA-256, extracted and then `rename`d into place. Archives are extracted without absolute paths or `..`, without hard links, devices or FIFOs, with symlinks that may only point inside, and with limits on size and entry count.
 
@@ -104,7 +104,7 @@ The design is in [ADR 0021](adr/0021-zero-downtime-deploy.md): the new instance 
 
 Every step must be safe if interrupted (crash or power loss). When `rakitrad` starts, unfinished deployments are detected and resolved: they are either completed or failed, never left half done.
 
-Since step 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), a deploy engine in `rakitrad` runs deployments, one per app, in queue order. A deployment from source (upload or Git) starts with a build stage ([amendment 3.4c](adr/0012-builds-and-toolchains.md#amandemen-34c)):
+Since step 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), a deploy engine in `rakitrad` runs deployments, one per app, in queue order. A deployment from source (upload or Git) starts with a build stage ([amendment 3.4c](adr/0012-builds-and-toolchains.md#amendment-34c)):
 
 0. Detect the project type in `sources/<deployment-id>`, make sure its toolchain is installed (download it if not), then ask the helper to run the build. The result, `/var/cache/rakitra-build/<app>/work`, is copied to a new `releases/<id>` (at most 2 GiB and 200,000 entries), and the release and its start command are recorded in the database. The source is deleted after this stage, whether it succeeded or not. A failed step here means `build_failed`, unless the helper could not run the request (`helper_failed`). Build logs are in the journal of unit `rakitra-build-<app>`.
 1. Prepare the `rk-<app>` user, install the env file with the app's current variables (also for rollbacks; [ADR 0015](adr/0015-env-file-and-app-logs.md#env-file)), and open a `next` instance on the lowest free port. An env var that cannot be opened means `start_failed`.
@@ -128,7 +128,7 @@ Before working through the queue, `rakitrad` recovers:
 - release directories that are not recorded are deleted;
 - sources and partial uploads (`.part`) of deployments that are no longer `queued` (including unknown ids) are deleted.
 
-Uploads still being received when `rakitrad` stopped are failed (`interrupted`) before the API socket opens ([amendment 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)).
+Uploads still being received when `rakitrad` stopped are failed (`interrupted`) before the API socket opens ([amendment 3.5a](adr/0011-deployments-and-releases.md#amendment-35a)).
 
 Recovery runs after the API is ready, because it may wait for the helper, but no deployment is processed before recovery finishes. A step that fails (for example because the helper does not answer) is logged, the other steps continue, and everything is retried at the next start.
 
@@ -144,7 +144,7 @@ Units and directories of apps that the database does not know are never touched,
 | `rakitra` (CLI; RAM figure is for `rakitra bridge`) | ≤ 4 MB | ≤ 8 MB |
 | **Total Rakitra** (without the bridge) | **≤ about 50 MB** | |
 
-`rakitra bridge` runs only while a remote CLI session is open (one process per connection), so it is not part of the fixed total. On a 512 MB VPS, about 400 MB or more stays available to applications. These numbers are measured in CI and are a gate ([dev/testing](dev/testing.md#lapisan-test)): a pull request that exceeds a budget fails.
+`rakitra bridge` runs only while a remote CLI session is open (one process per connection), so it is not part of the fixed total. On a 512 MB VPS, about 400 MB or more stays available to applications. These numbers are measured in CI and are a gate ([dev/testing](dev/testing.md#test-layers)): a pull request that exceeds a budget fails.
 
 ### How they are measured
 

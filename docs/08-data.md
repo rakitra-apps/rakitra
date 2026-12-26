@@ -77,7 +77,7 @@ All tables are `STRICT`, and length limits are also checked by `CHECK` constrain
 - Deletion is always `RESTRICT`: a project with environments, an environment with apps, a server that runs apps and an app with domains (or, since migration `0004`, env vars) cannot be deleted. Nothing is deleted in a cascade.
 - On first start, `rakitrad` registers the server it runs on as the `main` server, before opening the socket, if there is no `main` server yet. The registration is recorded in the audit log as `server.add` by `rakitrad` from `start`. Without that row, apps would have no server to run on.
 - App ports are stored per instance since migration `0007`.
-- The other tables are created together with their code, each with its own migration ([Phase 1 plan](roadmap/fase-1.md#m1--domain-data-dan-crypto)).
+- The other tables are created together with their code, each with its own migration ([Phase 1 plan](roadmap/fase-1.md#m1--domain-data-and-crypto)).
 
 ### Workload repository
 
@@ -195,19 +195,19 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 
 ### Uploads being received (migration 0009)
 
-- `receiving_uploads` (`deployment_id`) holds queued uploads whose archive has not been fully received ([amendment 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)). The deploy engine does not take such a deployment from the queue.
+- `receiving_uploads` (`deployment_id`) holds queued uploads whose archive has not been fully received ([amendment 3.5a](adr/0011-deployments-and-releases.md#amendment-35a)). The deploy engine does not take such a deployment from the queue.
 - A trigger accepts only `queued` `upload` deployments and rejects state changes of a deployment still recorded here. The row is removed when the source is complete, in the transaction that fails the upload, or when `rakitrad` starts (all that remain are failed as `interrupted`).
 
 ### Git sources (migration 0010)
 
-- `git_sources` (`app_id`, `url`, `branch`, `created_at`, `updated_at`) holds the repository fetched by an app's `git` deployments ([amendment 3.5c](adr/0011-deployments-and-releases.md#amandemen-35c)). One app has at most one source.
+- `git_sources` (`app_id`, `url`, `branch`, `created_at`, `updated_at`) holds the repository fetched by an app's `git` deployments ([amendment 3.5c](adr/0011-deployments-and-releases.md#amendment-35c)). One app has at most one source.
 - The URL is always `https://` without user, password, query or fragment, so it never carries a token. Private repository tokens are stored separately and sealed (migration 0011 below).
 - The row is deleted with its app. A `git` deployment can only be queued while the row exists.
 
 ### Git tokens (migration 0011)
 
-- `git_tokens` (`app_id`, `username`, `sealed`, `key_id`, `created_at`, `updated_at`) holds HTTPS tokens for private repositories ([amendment 3.5d](adr/0011-deployments-and-releases.md#amandemen-35d)). One Git source has at most one token. `app_id` references `git_sources` with `RESTRICT`.
-- Tokens are stored only sealed with the key `rakitra git-token v1`, with the app id in the AAD ([ADR 0008, amendment 3.5d](adr/0008-secret-encryption.md#amandemen-35d)). A token moved to another app's row cannot be opened. A CHECK holds its shape: 46 to 1,069 bytes, starting with `0x01`, `key_id` equal to the header. `username` is not secret and is stored as it is, following the `GitUsername` rules.
+- `git_tokens` (`app_id`, `username`, `sealed`, `key_id`, `created_at`, `updated_at`) holds HTTPS tokens for private repositories ([amendment 3.5d](adr/0011-deployments-and-releases.md#amendment-35d)). One Git source has at most one token. `app_id` references `git_sources` with `RESTRICT`.
+- Tokens are stored only sealed with the key `rakitra git-token v1`, with the app id in the AAD ([ADR 0008, amendment 3.5d](adr/0008-secret-encryption.md#amendment-35d)). A token moved to another app's row cannot be opened. A CHECK holds its shape: 46 to 1,069 bytes, starting with `0x01`, `key_id` equal to the header. `username` is not secret and is stored as it is, following the `GitUsername` rules.
 - Operations:
   - `set_git_token` creates or replaces a token. For an app without a Git source the result is `NotFound` (`git source`). The caller names the URL the token is given for. If the stored source already points to another origin, the result is `GitOriginChanged`, and if the stored URL can no longer be read, `Corrupt`. In both cases nothing is written.
   - `delete_git_token` removes a token, or `NotFound` (`git token`).
@@ -220,7 +220,7 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 ### Git webhooks (migration 0012)
 
 - `git_webhooks` (`app_id`, `sealed`, `key_id`, `created_at`) holds an app's GitHub or GitLab webhook secret ([ADR 0014](adr/0014-webhooks.md)). One Git source has at most one webhook. `app_id` references `git_sources` with `RESTRICT`.
-- The secret is stored only sealed with the key `rakitra webhook v1`, with the app id in the AAD ([ADR 0008, amendment 3.6a](adr/0008-secret-encryption.md#amandemen-36a)). A CHECK holds its shape: exactly 77 bytes, starting with `0x01`, `key_id` equal to the header.
+- The secret is stored only sealed with the key `rakitra webhook v1`, with the app id in the AAD ([ADR 0008, amendment 3.6a](adr/0008-secret-encryption.md#amendment-36a)). A CHECK holds its shape: exactly 77 bytes, starting with `0x01`, `key_id` equal to the header.
 - `webhook_deliveries` (`app_id`, `provider`, `delivery`, `received_at`, `WITHOUT ROWID`) records ids of deliveries already received, with primary key (`app_id`, `provider`, `delivery`). `provider` is `github` or `gitlab`; `delivery` is 1 to 64 ASCII alphanumerics and `-`.
 - Operations:
   - `set_git_webhook` creates or replaces the secret (audit `git_source.webhook_set`). Without a Git source, `NotFound` (`git source`).
@@ -235,14 +235,14 @@ The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 ### DNS providers (migration 0023)
 
 - `dns_providers` (`id`, `name`, `kind`, `config`, `sealed`, `key_id`, `created_at`) holds DNS-01 providers ([ADR 0042](adr/0042-dns-01.md)). `name` is unique (slug ≤ 63), `kind` a slug ≤ 32, `config` a JSON object ≤ 2,048 bytes without secrets. At most 32 providers.
-- Credentials are stored only sealed ([ADR 0008, amendment 9.1](adr/0008-secret-encryption.md#amandemen-91-kredensial-provider-dns)); a CHECK holds the shape (46 to 4,141 bytes, `key_id` equal to the header).
+- Credentials are stored only sealed ([ADR 0008, amendment 9.1](adr/0008-secret-encryption.md#amendment-91-dns-provider-credentials)); a CHECK holds the shape (46 to 4,141 bytes, `key_id` equal to the header).
 - Operations: `add_dns_provider` (audit `dns_provider.add`; a duplicate name gives `Duplicate`, a full table `Full`), `dns_providers` (without credentials), `open_dns_providers`, `remove_dns_provider` (audit `dns_provider.remove`) and rotation (`dns_provider.rekey`).
 
 ### Certificates (migration 0014)
 
 - `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) holds each domain's TLS certificate ([ADR 0018](adr/0018-proxy-tls.md)). One domain has at most one certificate. A replacement takes the same row with a new `certificate_id`. It is filled by the ACME client (5.4).
 - `chain` is a PEM chain of 1 to 65,536 bytes and is not secret. `not_before` and `not_after` are its validity. The database does not check the PEM contents; the proxy checks them before using a certificate.
-- The private key is stored only sealed with the key `rakitra certificate-key v1`, with the domain id in the AAD ([ADR 0008, amendment 5.3d](adr/0008-secret-encryption.md#amandemen-53d)). A CHECK holds its shape: 46 to 16,429 bytes, starting with `0x01`, `key_id` equal to the header.
+- The private key is stored only sealed with the key `rakitra certificate-key v1`, with the domain id in the AAD ([ADR 0008, amendment 5.3d](adr/0008-secret-encryption.md#amendment-53d)). A CHECK holds its shape: 46 to 16,429 bytes, starting with `0x01`, `key_id` equal to the header.
 - Operations:
   - `set_certificate` creates or replaces a domain's certificate (audit `certificate.set`, with host and app as target). A missing domain gives `NotFound`. Whoever calls it must also notify the sender to the proxy, as for domain changes. It also ends the domain's failed attempt (the `certificate_attempts` row) in the same transaction.
   - `certificates` lists the host and id of each certificate, including expired ones, without reading private keys.
@@ -276,7 +276,7 @@ The design is in [ADR 0020](adr/0020-static-sites.md).
 
 ### Domain redirect (migration 0015)
 
-- `domains.redirect_to` points to the domain visitors are sent to ([ADR 0018](adr/0018-proxy-tls.md#redirect)). NULL means the domain is served by its app; all domains that existed before this migration are NULL.
+- `domains.redirect_to` points to the domain visitors are sent to ([ADR 0018](adr/0018-proxy-tls.md#redirects)). NULL means the domain is served by its app; all domains that existed before this migration are NULL.
 - `add_redirect` adds a domain with its target. The source may be a wildcard. The target must be an exact hostname already owned by the same app, without its own `redirect_to`; otherwise `Invalid`, without an audit entry. Check and write happen in the same transaction.
 - The target is set only when the domain is added. To change it, delete the domain and add it again.
 - A foreign key `ON DELETE RESTRICT` prevents deleting a domain that is still a target: `remove_domain` gives `InUse`. A CHECK rejects a domain pointing to itself.

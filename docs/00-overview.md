@@ -39,15 +39,15 @@ Product decisions approved by the owner. New decisions are recorded as [ADRs](ad
 |---|---|---|
 | 1 | License | **AGPL-3.0**. Contributions use the **DCO** (`Signed-off-by`). Offering a commercial dual license later would require a CLA, which has to be decided before the first external contribution is accepted |
 | 2 | Multi-server | **Part of the MVP** ([01-architecture](01-architecture.md#multi-server)) |
-| 3 | DNS-01 providers | **Part of the MVP** ([03-proxy](03-proxy.md#acme--sertifikat)) |
+| 3 | DNS-01 providers | **Part of the MVP** ([03-proxy](03-proxy.md#acme-and-certificates)) |
 | 4 | Distributions | **Cross-distribution**, including Alpine with OpenRC ([09-platform-support](09-platform-support.md)) |
 | 5 | Domain | **rakitra.app** (replaced rakitra.org on 2026-12-10, DNS on Cloudflare): `get.rakitra.app` (installer), `docs.rakitra.app` (documentation), `releases.rakitra.app` (binaries and signatures) |
-| 6 | Panel modes | **Public and private are both supported**, chosen at setup and changeable at any time. Defaults: `strict` is private, `standard` is public with MFA ([04-security](04-security.md#mode-panel-public--private)) |
+| 6 | Panel modes | **Public and private are both supported**, chosen at setup and changeable at any time. Defaults: `strict` is private, `standard` is public with MFA ([04-security](04-security.md#panel-modes-public-and-private)) |
 | 7 | Process | Changes follow the [contribution rules](../CONTRIBUTING.md). The owner approves merges and releases |
 | 8 | Branching | **Gitflow** ([dev/gitflow](dev/gitflow.md)) |
 | 9 | Changelog | Every change that users need to know about is recorded in `CHANGELOG.md` ([dev/changelog](dev/changelog.md)) |
 | 10 | Quality | Coverage of at least 95 %, all tests passing, positive, negative and edge case tests ([dev/testing](dev/testing.md)) |
-| 11 | Landing page and docs site | Phase 5 ([10-roadmap](10-roadmap.md#fase-5-landing-page--situs-dokumentasi)) |
+| 11 | Landing page and docs site | Phase 5 ([10-roadmap](10-roadmap.md#phase-5-landing-page-and-documentation-site)) |
 | 12 | Repository layout | **One repository without submodules** ([ADR 0001](adr/0001-monorepo.md)) |
 
 ## Glossary

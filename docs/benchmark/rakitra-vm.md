@@ -1,130 +1,130 @@
-# Rakitra di VM 1 vCPU / 512 MiB (10.7)
+# Rakitra on a 1 vCPU / 512 MiB VM (10.7)
 
-Diukur 2026-12-26 di [lab](lab.md) dengan [tools/bench/vm.sh](../../tools/bench/vm.sh): Debian 12, `rakitrad`, `rakitra-proxy`, `rakitra-helper`, satu situs statis (`site.lab`, sekitar 5 KiB) dan satu aplikasi uji (`app.lab`). Governor `performance`, alat beban `oha` di core host 8 sampai 13, trafik HTTP (tanpa TLS).
+Measured on 2026-12-26 in the [lab](lab.md) with [tools/bench/vm.sh](../../tools/bench/vm.sh): Debian 12, `rakitrad`, `rakitra-proxy`, `rakitra-helper`, one static site (`site.lab`, about 5 KiB) and one test application (`app.lab`). Governor `performance`, load tool `oha` on host cores 8 to 13, plain HTTP traffic (no TLS).
 
-## Batasan
+## Limits of these numbers
 
-- Satu mesin menjalankan VM dan alat beban, jadi angka absolut tidak setara VPS.
-- HTTPS tidak diukur di sini. Pengukuran TLS ada di [proxy-lokal](proxy-lokal.md).
-- Aplikasi uji hanya satu thread. Angka `app.lab` di bawah beban berat (504, p99 detikan) mencerminkan batas aplikasi uji itu juga, bukan hanya proxy.
-- Proxy membatasi 256 koneksi per alamat dan 1.024 total. Beban dari satu alamat dengan 1.000 koneksi atau lebih sebagian besar ditolak dengan sengaja.
-- Pada 10.000 koneksi dari 40 alamat, hanya 13 sampai 29 dari 40 sumber beban yang menghasilkan ringkasan. Persentase sukses di baris itu hanya dari sumber yang melapor, jadi lebih bagus dari kenyataan.
-- Perbandingan dengan pesaing ada di [perbandingan](perbandingan.md).
+- One machine runs both the VM and the load tool, so absolute numbers are not comparable to a VPS.
+- HTTPS is not measured here. TLS measurements are in [local proxy](local-proxy.md).
+- The test application is single threaded. The `app.lab` numbers under heavy load (504, p99 in seconds) also reflect the limit of that application, not only of the proxy.
+- The proxy allows 256 connections per address and 1,024 in total. Load from one address with 1,000 or more connections is mostly refused on purpose.
+- At 10,000 connections from 40 addresses, only 13 to 29 of the 40 load sources produced a summary. The success percentage on that row covers only the sources that reported, so it looks better than reality.
+- The comparison with other platforms is in [comparison](comparison.md).
 
-## Beban
+## Load
 
-Tiga putaran untuk tiap baris, kecuali ekstrem dari satu alamat (satu putaran). Setiap putaran 30 detik.
+Three rounds per row, except extreme load from one address (one round). Each round lasts 30 seconds.
 
-| Profil | Target | rps | Sukses | p99 |
+| Profile | Target | rps | Success | p99 |
 |---|---|---|---|---|
-| Minimal: 100 rps, 10 koneksi | statis | 100 | 100 % | 0,46–0,50 ms |
-| Minimal | aplikasi | 100 | 100 % | 0,51–0,53 ms |
-| Menengah: 200 koneksi | statis | 23.952–24.281 | 100 % | 13,3–13,4 ms |
-| Menengah | aplikasi | 8.533–11.432 | di atas 99,9 % (91 jawaban 502/504) | 16,2–17,1 ms |
-| Ekstrem, 1 alamat, 1.000 koneksi | statis | 29.061 | 65 % | 21 ms |
-| Ekstrem, 1 alamat, 1.000 koneksi | aplikasi | 28.036 | 24 % | 1,0 s |
-| Ekstrem, 1 alamat, 10.000 koneksi | statis | 55.322 | 12 % | 0,44 s |
-| Ekstrem, 1 alamat, 10.000 koneksi | aplikasi | 21.707 | 26 % | 1,0 s |
-| Ekstrem, 40 alamat, 1.000 koneksi | statis | 19.497–21.663 | 100 % | 59–65 ms |
-| Ekstrem, 40 alamat, 1.000 koneksi | aplikasi | 5.184–7.168 | 98,5–99,1 % | 5,0 s |
-| Ekstrem, 40 alamat, 10.000 koneksi | statis | 20.765–24.403 | 93–94 % | 67–72 ms |
-| Ekstrem, 40 alamat, 10.000 koneksi | aplikasi | 6.979–7.227 | 79–80 % | 8,9–10 s |
+| Minimal: 100 rps, 10 connections | static | 100 | 100 % | 0.46 to 0.50 ms |
+| Minimal | application | 100 | 100 % | 0.51 to 0.53 ms |
+| Medium: 200 connections | static | 23,952 to 24,281 | 100 % | 13.3 to 13.4 ms |
+| Medium | application | 8,533 to 11,432 | above 99.9 % (91 responses were 502 or 504) | 16.2 to 17.1 ms |
+| Extreme, 1 address, 1,000 connections | static | 29,061 | 65 % | 21 ms |
+| Extreme, 1 address, 1,000 connections | application | 28,036 | 24 % | 1.0 s |
+| Extreme, 1 address, 10,000 connections | static | 55,322 | 12 % | 0.44 s |
+| Extreme, 1 address, 10,000 connections | application | 21,707 | 26 % | 1.0 s |
+| Extreme, 40 addresses, 1,000 connections | static | 19,497 to 21,663 | 100 % | 59 to 65 ms |
+| Extreme, 40 addresses, 1,000 connections | application | 5,184 to 7,168 | 98.5 to 99.1 % | 5.0 s |
+| Extreme, 40 addresses, 10,000 connections | static | 20,765 to 24,403 | 93 to 94 % | 67 to 72 ms |
+| Extreme, 40 addresses, 10,000 connections | application | 6,979 to 7,227 | 79 to 80 % | 8.9 to 10 s |
 
-Pada dua baris ekstrem 1 alamat, rps mencakup koneksi yang ditolak.
+On the two extreme rows from one address, rps includes refused connections.
 
-Lainnya:
+Other results:
 
-- Body request 1 GiB ke aplikasi: jawaban 200 dalam 0,37 detik (jaringan virtual, bukan jaringan nyata).
-- 2.000 koneksi dengan header setengah jadi: request biasa pada detik ke-15 dijawab 200, dan tidak ada koneksi lambat yang masih terbuka setelah 60 detik.
-- Setelah semua beban ekstrem, kedua situs langsung menjawab dan 100 rps kembali 100 % sukses.
-- Tidak ada OOM kill dan tidak ada unit yang gagal.
+- A 1 GiB request body to the application: a 200 response in 0.37 seconds (virtual network, not a real one).
+- 2,000 connections with half sent headers: a normal request at second 15 was answered with 200, and no slow connection was still open after 60 seconds.
+- After all the extreme load, both sites answered immediately and 100 rps was back to 100 % success.
+- No OOM kill and no failed unit.
 
-## Memori
+## Memory
 
-| Komponen | RSS saat diam | RSS puncak | Anggaran |
+| Component | RSS when idle | Peak RSS | Budget |
 |---|---|---|---|
-| `rakitra-helper` | 1,4 MiB | 1,4 MiB | 3 MB |
-| `rakitrad` | 9–12 MiB | 22,8 MiB | 30 MB |
-| `rakitra-proxy` | 3–4 MiB | 17 MiB (1 alamat), 57 MiB (40 alamat) | 15 MB |
+| `rakitra-helper` | 1.4 MiB | 1.4 MiB | 3 MB |
+| `rakitrad` | 9 to 12 MiB | 22.8 MiB | 30 MB |
+| `rakitra-proxy` | 3 to 4 MiB | 17 MiB (1 address), 57 MiB (40 addresses) | 15 MB |
 
-Puncak proxy melampaui 15 MB di bawah beban ekstrem. Anggaran itu berlaku untuk beban yang didefinisikan `just budget`, dan angka beban serangan yang lebih tinggi sudah dicatat di [02-runtime](../02-runtime.md). Setelah beban, RSS turun kembali ke 3–10 MiB. VM masih menyisakan sekitar 380 MiB `MemAvailable` pada tiap potret.
+The proxy peak exceeds 15 MB under extreme load. The budget applies to the load defined by `just budget`, and the higher numbers for attack load are already recorded in [02-runtime](../02-runtime.md). After the load, RSS went back to 3 to 10 MiB. The VM still had about 380 MiB of `MemAvailable` in every snapshot.
 
 ## Chaos (10.7f)
 
-| Gangguan | Hasil |
+| Disturbance | Result |
 |---|---|
-| `kill -9 rakitrad` atau `rakitra-helper` | Situs tetap menjawab |
-| `kill -9 rakitra-proxy` | Pulih dalam 1,25 detik |
-| `kill -9` aplikasi | Pulih dalam 1,30 detik |
-| Disk penuh | Situs dan aplikasi tetap 200; deploy gagal dengan `rakitrad failed to answer` |
-| RAM habis | Proses penghabis memori dibunuh (1 OOM kill); situs tetap menjawab. Unit gagal yang tercatat hanya scope proses penghabis itu |
-| `systemctl restart rakitrad` saat deploy | Deployment yang berjalan tercatat `failed (interrupted)`; deploy berikutnya menjadi live |
-| Reboot | Pulih sendiri |
-| Tiga deploy lalu satu rollback saat 500 rps (10.7g) | 45.000 dari 45.000 request sukses, p99 0,85 ms; semua deployment dan rollback menjadi live |
+| `kill -9` on `rakitrad` or `rakitra-helper` | Sites keep answering |
+| `kill -9` on `rakitra-proxy` | Recovered in 1.25 seconds |
+| `kill -9` on an application | Recovered in 1.30 seconds |
+| Disk full | Sites and applications still return 200; a deploy fails with `rakitrad failed to answer` |
+| Out of memory | The memory hog was killed (1 OOM kill); sites keep answering. The only failed unit recorded was the scope of the hog |
+| `systemctl restart rakitrad` during a deploy | The running deployment is recorded as `failed (interrupted)`; the next deploy goes live |
+| Reboot | Recovered on its own |
+| Three deploys and then one rollback at 500 rps (10.7g) | 45,000 of 45,000 requests succeeded, p99 0.85 ms; every deployment and the rollback went live |
 
-Pesan CLI saat disk penuh tidak menyebut bahwa disknya penuh.
+The CLI message on a full disk does not say that the disk is full.
 
-Deploy di uji ini memakai biner siap pakai (`build = "binary"`); beban kompilasi diukur di bagian berikut.
+The deploys in this test use a ready made binary (`build = "binary"`). Compilation load is measured in the next section.
 
-## Build di bawah beban (10.7g)
+## Builds under load (10.7g)
 
-Aplikasi Go kecil (`net/http` saja) dikompilasi di VM. Build pertama, termasuk mengunduh toolchain, selesai dalam 55 detik. Lalu tiga build berikutnya (14–15 detik masing-masing) dan satu rollback dijalankan sambil aplikasi yang diganti menerima 500 rps.
+A small Go application (only `net/http`) was compiled on the VM. The first build, including the toolchain download, took 55 seconds. Then three more builds (14 to 15 seconds each) and one rollback ran while the application being replaced received 500 rps.
 
-| Hasil | Nilai |
+| Result | Value |
 |---|---|
-| Request selama build dan rollback | 40.000 dari 40.000 sukses |
-| p99 | 0,42–0,99 ms |
-| Versi setelah tiap build dan rollback | v2, v3, v4, lalu kembali ke v3 |
-| `MemAvailable` terendah | 351 MiB |
-| OOM kill, unit gagal | 0 |
+| Requests during the builds and the rollback | 40,000 of 40,000 succeeded |
+| p99 | 0.42 to 0.99 ms |
+| Version after each build and rollback | v2, v3, v4, then back to v3 |
+| Lowest `MemAvailable` | 351 MiB |
+| OOM kills, failed units | 0 |
 
-Beban dikirim dalam potongan 20 detik, jadi ada jeda sangat singkat di antara potongan yang tidak terukur. Aplikasi uji ini kecil; proyek dengan banyak dependensi, atau build Node, akan memakai lebih banyak memori dan waktu.
+The load was sent in 20 second chunks, so there are very short gaps between chunks that were not measured. The test application is small. A project with many dependencies, or a Node build, will use more memory and time.
 
 ## Idle (10.7a)
 
-Tiga jendela 20 menit tanpa trafik, total 1 jam.
+Three windows of 20 minutes without traffic, 1 hour in total.
 
-| Komponen | RSS | fd | Wakeup per detik | Waktu CPU dalam 1 jam |
+| Component | RSS | File descriptors | Wakeups per second | CPU time in 1 hour |
 |---|---|---|---|---|
-| `rakitrad` | 11,6 MiB, tetap | 24, tetap | sekitar 2 | 0,26 detik |
-| `rakitra-proxy` | 3,0–3,2 MiB | 13, tetap | sekitar 0,2 | 0,04 detik |
-| `rakitra-helper` | 1,3 MiB, tetap | 11, tetap | 0 | 0 |
+| `rakitrad` | 11.6 MiB, stable | 24, stable | about 2 | 0.26 seconds |
+| `rakitra-proxy` | 3.0 to 3.2 MiB | 13, stable | about 0.2 | 0.04 seconds |
+| `rakitra-helper` | 1.3 MiB, stable | 11, stable | 0 | 0 |
 
-Tidak ada kenaikan memori atau fd. Rentang 1 jam terlalu pendek untuk melihat hal yang muncul per hari, seperti perpanjangan sertifikat.
+No growth in memory or file descriptors. One hour is too short to see things that happen once a day, such as certificate renewal.
 
 ## Soak (10.7e)
 
-Beban tanpa batas laju, 50 koneksi ke situs statis dan 50 ke aplikasi secara bersamaan, sembilan potongan 10 menit (90 menit). Potret diambil di antara potongan.
+Load without a rate limit, 50 connections to the static site and 50 to the application at the same time, in nine chunks of 10 minutes (90 minutes). Snapshots were taken between chunks.
 
-| Target | rps per potongan | p50 | p99 | Jumlah request | Status |
+| Target | rps per chunk | p50 | p99 | Requests | Status |
 |---|---|---|---|---|---|
-| statis | 11.865–12.226 | 4,0–4,1 ms | 6,25–6,39 ms | 64,8 juta | semua 200 |
-| aplikasi | 5.150–5.340 | 9,4–9,8 ms | 11,25–11,72 ms | 28,2 juta | semua 200 |
+| static | 11,865 to 12,226 | 4.0 to 4.1 ms | 6.25 to 6.39 ms | 64.8 million | all 200 |
+| application | 5,150 to 5,340 | 9.4 to 9.8 ms | 11.25 to 11.72 ms | 28.2 million | all 200 |
 
-Satu-satunya galat adalah request yang masih berjalan saat potongan berakhir (sekitar 50 per potongan, dibatalkan oleh alat beban).
+The only errors are requests still in flight when a chunk ended (about 50 per chunk, cancelled by the load tool).
 
-| Komponen | RSS di antara potongan | fd |
+| Component | RSS between chunks | File descriptors |
 |---|---|---|
-| `rakitrad` | 11,6 MiB, tetap sejak potongan pertama | 24 |
-| `rakitra-proxy` | 2,9–3,2 MiB (puncak 7,6 MiB) | 13 |
-| `rakitra-helper` | 1,3 MiB | 11 |
+| `rakitrad` | 11.6 MiB, stable since the first chunk | 24 |
+| `rakitra-proxy` | 2.9 to 3.2 MiB (peak 7.6 MiB) | 13 |
+| `rakitra-helper` | 1.3 MiB | 11 |
 
-`MemAvailable` tetap sekitar 393 MiB, tanpa OOM kill dan tanpa unit gagal. Tidak ada tanda kebocoran.
+`MemAvailable` stayed around 393 MiB, with no OOM kill and no failed unit. No sign of a leak.
 
-**Belum 12 jam.** Target 10.7e adalah soak 12 jam; yang dijalankan 90 menit, sehingga kebocoran atau fragmentasi yang lambat belum bisa disingkirkan.
+**This is not 12 hours yet.** The target of 10.7e is a 12-hour soak. Only 90 minutes were run, so a slow leak or slow fragmentation cannot be ruled out.
 
-## Uji penerimaan (10.2)
+## Acceptance test (10.2)
 
-VM 1 vCPU / 512 MB yang bersih, dipasang dari layout rilis (`tools/lab/multi.sh accept <image>`, 2026-12-26).
+A clean 1 vCPU / 512 MB VM, installed from the release layout (`tools/lab/multi.sh accept <image>`, 2026-12-26).
 
-| Distro | Node di main | Node di worker | Static di main | Puncak `rakitrad` | Puncak `rakitra-proxy` | `rakitra-helper` |
+| Distribution | Node on main | Node on worker | Static on main | Peak `rakitrad` | Peak `rakitra-proxy` | `rakitra-helper` |
 |---|---|---|---|---|---|---|
-| Debian 12 | lulus | lulus | lulus | 25,3 MiB | 5,0 MiB | 1,4 MiB |
-| Ubuntu 24.04 | lulus | lulus | lulus | 25,6 MiB | 5,0 MiB | 1,4 MiB |
-| Alpine 3.25 | tidak didukung | tidak didukung | lulus | 23,1 MiB | 3,3 MiB | 1,4 MiB |
+| Debian 12 | passed | passed | passed | 25.3 MiB | 5.0 MiB | 1.4 MiB |
+| Ubuntu 24.04 | passed | passed | passed | 25.6 MiB | 5.0 MiB | 1.4 MiB |
+| Alpine 3.25 | not supported | not supported | passed | 23.1 MiB | 3.3 MiB | 1.4 MiB |
 
-Puncak `rakitrad` berasal dari login: Argon2id memakai 12 MiB, dan login dikerjakan satu per satu. Di Debian 12, puncak per operasi adalah 26,2–26,6 MiB saat login, 14,7 MiB saat membaca, dan 14,7 MiB saat upload dan deploy static. Semua di bawah anggaran 30 MiB ([ADR 0019](../adr/0019-acme.md#tambahan-2026-12-26-anggaran-ram-rakitrad-30-mib)). Data mentah: [penerimaan.txt](rakitra-vm/penerimaan.txt).
+The `rakitrad` peak comes from sign in: Argon2id uses 12 MiB, and sign ins are handled one at a time. On Debian 12 the peak per operation is 26.2 to 26.6 MiB during sign in, 14.7 MiB during reads, and 14.7 MiB during a static upload and deploy. All are under the 30 MiB budget ([ADR 0019](../adr/0019-acme.md)). Raw data: [acceptance.txt](rakitra-vm/acceptance.txt).
 
-## Data mentah
+## Raw data
 
-[load.txt](rakitra-vm/load.txt), [idle.txt](rakitra-vm/idle.txt), [soak.txt](rakitra-vm/soak.txt), [chaos.txt](rakitra-vm/chaos.txt), [builds.txt](rakitra-vm/builds.txt). Waktu di dalamnya adalah UTC.
+[load.txt](rakitra-vm/load.txt), [idle.txt](rakitra-vm/idle.txt), [soak.txt](rakitra-vm/soak.txt), [chaos.txt](rakitra-vm/chaos.txt), [builds.txt](rakitra-vm/builds.txt). Times inside are UTC.

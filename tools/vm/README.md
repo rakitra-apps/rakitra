@@ -1,135 +1,141 @@
-# rakitra-vm · test sistem di VM
+# rakitra-vm: system tests in virtual machines
 
-`rakitra-vm` menyalakan cloud image resmi distro tier 1 di QEMU dan menjalankan test sistem Rakitra di dalamnya. Keputusannya ada di [ADR 0006](../../docs/adr/0006-system-test-vm.md); cara memakainya dalam alur kerja ada di [testing](../../docs/dev/testing.md#test-sistem).
+`rakitra-vm` boots the official cloud images of the tier 1 distributions in QEMU and runs Rakitra's system tests inside them. The decision behind it is recorded in [ADR 0006](../../docs/adr/0006-system-test-vm.md), and [testing](../../docs/dev/testing.md#system-tests) explains where it fits in the development workflow.
 
-## Kebutuhan
+## Requirements
 
-- `qemu-system-x86_64` dan `qemu-img` (Debian/Ubuntu: `apt install qemu-system-x86 qemu-utils`)
-- OpenSSH client: `ssh` dan `ssh-keygen`
-- `curl` dan `sha512sum` (coreutils); `curl` juga mengunduh Pebble untuk skenario `acme`
-- Akses baca-tulis ke `/dev/kvm`. Biasanya lewat grup `kvm`: `sudo usermod -aG kvm "$USER"`, lalu login ulang. Tanpa KVM, `--tcg` mengemulasi CPU, tetapi jauh lebih lambat dan hanya untuk keadaan darurat.
+- `qemu-system-x86_64` and `qemu-img` (Debian or Ubuntu: `apt install qemu-system-x86 qemu-utils`)
+- The OpenSSH client: `ssh` and `ssh-keygen`
+- `curl` and `sha512sum` (coreutils). `curl` also downloads Pebble for the `acme` scenario.
+- Read and write access to `/dev/kvm`, usually through the `kvm` group: `sudo usermod -aG kvm "$USER"`, then sign in again. Without KVM, `--tcg` emulates the CPU, but it is much slower and meant only for emergencies.
 
-Program dicari hanya di `/usr/local/bin`, `/usr/bin`, dan `/bin`, tidak lewat `PATH`.
+Programs are looked up only in `/usr/local/bin`, `/usr/bin`, and `/bin`, not through `PATH`.
 
-## Pemakaian
+## Usage
 
 ```sh
-just system debian-12        # build musl x86_64, lalu skenario smoke, deploy, dan acme di Debian 12
-just system-all              # semua image tier 1, berhenti di kegagalan pertama
+just system debian-12        # build musl x86_64, then run smoke, deploy, and acme on Debian 12
+just system-all              # every tier 1 image, stopping at the first failure
 
-cargo run -p rakitra-vm -- list            # image yang dipin
-cargo run -p rakitra-vm -- fetch           # unduh & verifikasi semua image
+cargo run -p rakitra-vm -- list            # the pinned images
+cargo run -p rakitra-vm -- fetch           # download and verify every image
 cargo run -p rakitra-vm -- smoke alpine-3.25 --rakitrad <path> --helper <path> \
     --proxy <path> --cli <path> --app <path> [--cpus N] [--memory-mib N] [--tcg]
 ```
 
-Semua file ada di `target/vm/`:
+All files live in `target/vm/`:
 
-| Path | Isi |
+| Path | Contents |
 |---|---|
-| `images/` | image yang sudah diverifikasi. Dicek ulang SHA-512-nya setiap kali dipakai; yang tidak cocok dihapus |
-| `runs/<image>XXXX/` | direktori privat (`0700`) satu run: kunci SSH, seed cloud-init, disk overlay. Dihapus setelah run |
-| `logs/<image>/` | log run terakhir: `console.log` (serial VM), `qemu.log`, `session.log` (setiap perintah di VM beserta exit code dan outputnya) |
+| `images/` | Verified images. Their SHA-512 is checked again on every use, and a mismatch is deleted |
+| `runs/<image>XXXX/` | The private directory (`0700`) of one run: SSH keys, cloud-init seed, overlay disk. Removed after the run |
+| `logs/<image>/` | Logs of the last run: `console.log` (the VM serial console), `qemu.log`, and `session.log` (every command run in the VM with its exit code and output) |
 
-## Skenario `smoke`
+## The `smoke` scenario
 
-Memastikan image memenuhi [kebutuhan minimum](../../docs/09-platform-support.md#kebutuhan-minimum) dan binary rilis berjalan di sana:
+Checks that an image meets the [minimum requirements](../../docs/09-platform-support.md#minimum-requirements) and that the release binaries run there:
 
-- kernel ≥ 5.15;
-- init system sesuai pin (systemd atau OpenRC, tidak keduanya);
-- kernel mendukung cgroup v2 (`/proc/filesystems`);
-- `rakitrad` dan `rakitra-helper` build musl statis berjalan dan melaporkan versi build ini.
+- kernel 5.15 or newer;
+- the init system matches the pin (systemd or OpenRC, never both);
+- the kernel supports cgroup v2 (`/proc/filesystems`);
+- the statically linked musl builds of `rakitrad` and `rakitra-helper` run and report the version of this build.
 
-Fakta yang dibutuhkan langkah berikutnya juga dicatat tanpa menggagalkan run: apakah cgroup v2 sudah menjadi hierarki di `/sys/fs/cgroup`, LSM yang aktif (Landlock), dan ada tidaknya `nft`. Cgroup v2 tidak diwajibkan ter-mount karena OpenRC di Alpine memasang hierarki hybrid secara default. `rakitra setup` yang akan mengubahnya menjadi `unified` (langkah 8.4).
+Facts that later steps need are recorded without failing the run: whether cgroup v2 is already the hierarchy at `/sys/fs/cgroup`, which LSMs are active (Landlock), and whether `nft` is present. A mounted cgroup v2 is not required, because OpenRC on Alpine mounts a hybrid hierarchy by default. `rakitra setup` changes it to `unified` (step 8.4).
 
-## Skenario `alpine`
+## The `alpine` scenario
 
-Berjalan setelah `smoke` di image **OpenRC** bila `--packaging <dir>` diberikan (`just system` memberikannya), dan sebelum `isolation`. Skenario ini menjalankan `packaging/install-files.sh` yang asli ([ADR 0041](../../docs/adr/0041-alpine-installer.md)) pada binary dan skrip OpenRC yang diunggah ke `/root/release`:
+Runs after `smoke` on **OpenRC** images when `--packaging <dir>` is given (`just system` passes it), and before `isolation`. It runs the real `packaging/install-files.sh` ([ADR 0041](../../docs/adr/0041-alpine-installer.md)) on the binaries and OpenRC scripts uploaded to `/root/release`:
 
-1. **main**: installer dijalankan dua kali. `rakitra-helper`, `rakitra-proxy`, dan `rakitrad` harus `started`; direktori `/run/rakitra/*` bermode dan berpemilik seperti yang diperiksa daemon; kunci `master-1.key` berpemilik `rakitrad` dengan mode `0400` dan tidak berubah pada run kedua; `rakitra-proxy` punya file capability `cap_net_bind_service`.
-2. **cgroup v2**: installer menyetel `rc_cgroup_mode="unified"`. Bila image boot dengan hierarki hybrid, VM di-reboot, lalu `/sys/fs/cgroup` harus `cgroup2fs` dan ketiga layanan harus naik sendiri dari runlevel `default`.
-3. **worker**: peran main dilepas (`rc-service stop`, `rc-update del rakitrad`), installer dijalankan dengan `--role worker`. Helper dan proxy berjalan, agent ada di runlevel tetapi menolak start sebelum `rakitra join`.
+1. **Main server:** the installer runs twice. `rakitra-helper`, `rakitra-proxy`, and `rakitrad` must be `started`; the `/run/rakitra/*` directories must have the mode and owner that the daemons check; the `master-1.key` key must be owned by `rakitrad` with mode `0400` and stay unchanged on the second run; `rakitra-proxy` must have the `cap_net_bind_service` file capability.
+2. **cgroup v2:** the installer sets `rc_cgroup_mode="unified"`. If the image booted with a hybrid hierarchy, the VM is rebooted, then `/sys/fs/cgroup` must be `cgroup2fs` and all three services must come up on their own from the `default` runlevel.
+3. **Worker:** the main role is removed (`rc-service stop`, `rc-update del rakitrad`) and the installer runs with `--role worker`. The helper and proxy run, and the agent is in the runlevel but refuses to start before `rakitra join`.
 
-Skenario `deploy`, `acme`, dan `panel` belum jalan di OpenRC: ketiganya menyalakan daemon lewat `systemd-run`. Menjalankannya di Alpine butuh penulisan ulang pemicu daemon (dengan skrip OpenRC yang dipasang skenario ini); itu dicatat di roadmap 8.5.
+The `deploy`, `acme`, and `panel` scenarios do not run on OpenRC yet, because all three start the daemons through `systemd-run`. Running them on Alpine needs the daemon startup to be rewritten around the OpenRC scripts that this scenario installs. This is tracked in roadmap step 8.5.
 
-## Skenario `isolation`
+## The `isolation` scenario
 
-Berjalan setelah `smoke` (dan `alpine` di OpenRC) di **semua** image (systemd dan OpenRC) bila `--run <rakitra-run>` diberikan (`just system` selalu memberikannya). `rakitra-run` sama di kedua init, jadi suite-nya sama: skenario membuat akun `rk-probe`, menjalankan `rakitra-run --job` pada mode `probe` dari `rakitra-vm-app`, lalu memeriksa apa yang dilihat proses di dalam sandbox: uid app, `no_new_privs=1`, capability kosong, seccomp mode 2, cgroup `rakitra/build-probe`, root dan `/etc` read-only, `/tmp` dan direktori data bisa ditulis, dan file di luar izin tidak bisa dibaca. Terakhir cgroup-nya di-`cgroup.kill` dan dihapus seperti yang dilakukan helper setelah build. Di Alpine skenario ini butuh cgroup v2 di `/sys/fs/cgroup` (`rc_cgroup_mode="unified"`, langkah 8.4); tanpa itu `rakitra-run` menolak (fail-closed) dan pesan galatnya menyebut 8.4.
+Runs after `smoke` (and after `alpine` on OpenRC) on **every** image, systemd and OpenRC, when `--run <rakitra-run>` is given (`just system` always passes it). `rakitra-run` is the same under both init systems, so the test suite is the same too. The scenario creates the `rk-probe` account, runs `rakitra-run --job` with the `probe` mode of `rakitra-vm-app`, then checks what the process sees inside the sandbox:
 
-## Skenario `deploy`
+- the app uid, `no_new_privs=1`, empty capabilities, and seccomp mode 2;
+- the `rakitra/build-probe` cgroup;
+- a read only root and `/etc`, a writable `/tmp` and data directory, and no access to files outside what is allowed.
 
-Berjalan setelah `smoke` di VM yang sama, hanya di image systemd. Di Alpine (OpenRC) skenario ini dilewati dengan catatan, karena runtime native untuk OpenRC baru ada di M8. Skenario ini memastikan app yang di-deploy lewat CLI bisa dijangkau pengunjung lewat `rakitra-proxy` ([ADR 0017](../../docs/adr/0017-proxy-config.md)):
+Finally its cgroup is killed with `cgroup.kill` and removed, as the helper does after a build. On Alpine this scenario needs cgroup v2 at `/sys/fs/cgroup` (`rc_cgroup_mode="unified"`, step 8.4). Without it `rakitra-run` refuses to start (fail closed), and the error message names step 8.4.
 
-1. Memasang secara manual, meniru installer (M6):
-   - user `rakitrad` dan `rakitra-proxy`, serta grup CLI `rakitra`;
-   - direktori socket `/run/rakitra/rakitrad` (`rakitrad:rakitra`, `2750`) dan `/run/rakitra/proxy` (`rakitra-proxy:rakitrad`, `2750`);
-   - direktori data, `/srv/rakitra/apps`, `/srv/rakitra/toolchains`, dan `/etc/rakitra/env`;
-   - master key acak 32 byte di `/etc/rakitra-test/keys`.
-2. Menjalankan `rakitra-helper`, `rakitra-proxy` (`--listen 127.0.0.1:8080`), lalu `rakitrad` (`--key-dir`, `--proxy-uid`) sebagai unit sementara `systemd-run`, masing-masing ditunggu sampai socket-nya ada.
-3. Lewat CLI `rakitra`:
-   - membuat owner pertama (jalur darurat root), lalu login;
-   - membuat project `demo`, environment `prod`, dan app `web`;
-   - menambah domain `web.test`.
-4. Sebelum deploy, lewat proxy, `other.test` harus menjawab `404` (proxy sudah menerima table dari `rakitrad`) dan `web.test` harus menjawab `503` (route ada, instance live belum ada). `rakitrad` mengirim table di latar belakang, jadi setiap cek diulang dengan batas yang sama seperti langkah 6.
-5. Men-deploy `/root/web` dengan `rakitra deploy --dir`. Isinya app uji `rakitra-vm-app` dan `rakitra.toml` dengan `build = "binary"`.
-6. Request `GET /` dengan `Host: web.test` ke `127.0.0.1:8080` diulang sampai menjawab `200` dengan isi dari app, paling banyak 60 kali dengan jeda 2 detik (600 kali dengan `--tcg`). Batas yang sama berlaku saat menunggu socket setiap daemon.
-7. Deploy tanpa downtime ([ADR 0021](../../docs/adr/0021-zero-downtime-deploy.md)): `rakitra.toml` diganti agar app menyebut dirinya `v2` (`serve v2`), lalu `rakitra deploy web` dan `rakitra rollback web` masing-masing dijalankan lewat `rakitra-vm-app watch`. `watch` mengirim request ke `web.test` tanpa henti sejak perintahnya jalan sampai 15 detik setelah versi baru pertama menjawab, sehingga drain dan penghentian instance lama ikut teruji. Satu jawaban selain versi lama atau baru, atau versi lama sesudah versi baru, menggagalkan skenario.
-8. Situs statis ([ADR 0020](../../docs/adr/0020-static-sites.md)): membuat app `docs` dengan domain `docs.test`, mengisi `/root/docs` (`index.html`, `app.css`, `app.css.gz` berisi penanda, `404.html`), lalu `rakitra deploy docs --dir /root/docs`. Lewat proxy, diulang seperti langkah 6:
-   - `/` menjawab `200` dengan `index.html`; `/app.css` menjawab `200` dengan file polos;
-   - `/app.css` dengan `Accept-Encoding: gzip` menjawab isi `app.css.gz`;
-   - `/missing` menjawab `404` dengan isi `404.html` situs;
-   - `/../../../etc/passwd` dan `/%2e%2e/%2e%2e/%2e%2e/etc/passwd` ditolak (`400` atau `404`) tanpa isi `/etc/passwd`.
+## The `deploy` scenario
 
-App uji `rakitra-vm-app` ([`src/app.rs`](src/app.rs)) hanya memakai std:
+Runs after `smoke` in the same VM, on systemd images only. On Alpine (OpenRC) it is skipped with a note, because the native runtime for OpenRC arrived in M8. It checks that an app deployed through the CLI can be reached by visitors through `rakitra-proxy` ([ADR 0017](../../docs/adr/0017-proxy-config.md)):
 
-- `serve [VERSION]` mendengarkan di `127.0.0.1:$PORT` dan menjawab setiap request dengan `200`, ditambah baris `VERSION` bila diberikan;
-- `get ADDR HOST [PATH [ENCODING]]` adalah client yang dipakai langkah 4, 6, dan 8, sehingga image tidak butuh `curl`. `PATH` bawaannya `/`; `ENCODING` mengisi `Accept-Encoding`;
-- `watch ADDR HOST FROM TO -- COMMAND...` dipakai langkah 7. `-` berarti versi tanpa nama. Ia menyerah setelah 3 menit.
+1. Install by hand, imitating the installer (M6):
+   - the `rakitrad` and `rakitra-proxy` users, and the `rakitra` CLI group;
+   - the socket directories `/run/rakitra/rakitrad` (`rakitrad:rakitra`, `2750`) and `/run/rakitra/proxy` (`rakitra-proxy:rakitrad`, `2750`);
+   - the data directory, `/srv/rakitra/apps`, `/srv/rakitra/toolchains`, and `/etc/rakitra/env`;
+   - a random 32 byte master key in `/etc/rakitra-test/keys`.
+2. Start `rakitra-helper`, `rakitra-proxy` (`--listen 127.0.0.1:8080`), then `rakitrad` (`--key-dir`, `--proxy-uid`) as transient `systemd-run` units, waiting for each socket to appear.
+3. Through the `rakitra` CLI:
+   - create the first owner (the root emergency path), then sign in;
+   - create the `demo` project, the `prod` environment, and the `web` app;
+   - add the `web.test` domain.
+4. Before the deploy, through the proxy, `other.test` must answer `404` (the proxy has received a table from `rakitrad`) and `web.test` must answer `503` (the route exists, but there is no live instance yet). `rakitrad` sends the table in the background, so each check is repeated with the same limit as step 6.
+5. Deploy `/root/web` with `rakitra deploy --dir`. It holds the `rakitra-vm-app` test app and a `rakitra.toml` with `build = "binary"`.
+6. A `GET /` request with `Host: web.test` to `127.0.0.1:8080` is repeated until it answers `200` with the app's content, at most 60 times with a 2 second pause (600 times with `--tcg`). The same limit applies when waiting for the socket of each daemon.
+7. Zero downtime deployment ([ADR 0021](../../docs/adr/0021-zero-downtime-deploy.md)): `rakitra.toml` is changed so that the app calls itself `v2` (`serve v2`), then `rakitra deploy web` and `rakitra rollback web` are each run through `rakitra-vm-app watch`. `watch` sends requests to `web.test` without pause from the moment the command starts until 15 seconds after the new version first answers, so draining and stopping the old instance are tested too. A single answer that is neither the old nor the new version, or an old version answer after a new one, fails the scenario.
+8. Static sites ([ADR 0020](../../docs/adr/0020-static-sites.md)): create the `docs` app with the `docs.test` domain, fill `/root/docs` (`index.html`, `app.css`, `app.css.gz` holding a marker, `404.html`), then run `rakitra deploy docs --dir /root/docs`. Through the proxy, repeated as in step 6:
+   - `/` answers `200` with `index.html`, and `/app.css` answers `200` with the plain file;
+   - `/app.css` with `Accept-Encoding: gzip` answers with the contents of `app.css.gz`;
+   - `/missing` answers `404` with the contents of the site's `404.html`;
+   - `/../../../etc/passwd` and `/%2e%2e/%2e%2e/%2e%2e/etc/passwd` are refused (`400` or `404`) without the contents of `/etc/passwd`.
 
-Kalau sebuah daemon tidak membuat socket-nya, atau app tidak pernah menjawab, journal unit dan `rakitra deployment list` ditulis ke `session.log`.
+The `rakitra-vm-app` test app ([`src/app.rs`](src/app.rs)) uses only the standard library:
 
-## Skenario `acme`
+- `serve [VERSION]` listens on `127.0.0.1:$PORT` and answers every request with `200`, plus a `VERSION` line if one is given;
+- `get ADDR HOST [PATH [ENCODING]]` is the client used by steps 4, 6, and 8, so the image does not need `curl`. The default `PATH` is `/`, and `ENCODING` sets `Accept-Encoding`;
+- `watch ADDR HOST FROM TO -- COMMAND...` is used by step 7. `-` means a version without a name. It gives up after 3 minutes.
 
-Berjalan setelah `deploy` di VM yang sama (app `web` dan domain `web.test` sudah ada), hanya di image systemd. Skenario ini memastikan `rakitrad` memesan sertifikat dari CA ACME dan proxy memakainya ([ADR 0019](../../docs/adr/0019-acme.md)). CA-nya Pebble, bukan Let's Encrypt; VM tidak punya jaringan, jadi host mengunduh Pebble v2.10.3 dengan SHA-512 terpin (`src/acme.rs`, [amandemen ADR 0006](../../docs/adr/0006-system-test-vm.md#amandemen-2026-12-20)) ke `<work>/pebble/` sebelum VM menyala, lalu mengirimnya lewat SSH:
+If a daemon does not create its socket, or the app never answers, the unit journal and `rakitra deployment list` are written to `session.log`.
 
-1. Memasang Pebble di `/opt/pebble` dengan dua konfigurasi: instance `HTTP` (port `14000`, validasi HTTP-01 ke port proxy `8080`) dan instance `ALPN` (port `14001`, port HTTP-01 `8081` yang tidak didengarkan siapa pun). Keduanya memvalidasi TLS-ALPN-01 di port TLS proxy `8443`. `web.test` dan `alpn.test` diarahkan ke `127.0.0.1` di `/etc/hosts`.
-2. Menjalankan instance `HTTP`, lalu menjalankan ulang `rakitrad` dengan `--acme-terms-agreed --acme-directory https://localhost:14000/dir --acme-ca-file /opt/pebble/pebble.minica.pem`. Database tetap, jadi penjadwal langsung memesan untuk `web.test`.
-3. `rakitra domain list web` diulang sampai `web.test` punya `valid until` (HTTP-01), lalu `web.test` lewat proxy harus menjawab `308` (HTTP dialihkan ke HTTPS karena sertifikat sudah ada), dan `rakitra domain renew` harus ditolak karena sertifikat baru berlaku lebih dari 30 hari.
-4. Menjalankan instance `ALPN`, menambah domain `alpn.test`, dan menjalankan ulang `rakitrad` dengan directory `https://localhost:14001/dir` (akun ACME terikat pada directory, jadi akun baru dibuat). HTTP-01 ditolak di sana, jadi `alpn.test` hanya bisa mendapat sertifikat lewat TLS-ALPN-01 yang dijawab proxy saat handshake.
+## The `acme` scenario
 
-Batas tunggu sama dengan `deploy`. Kalau gagal, journal `rakitrad` dan kedua Pebble ditulis ke `session.log`. Yang belum diuji di sini: koneksi TLS dari klien ke proxy (`rakitra-vm-app` tidak punya klien TLS), diuji di tingkat crate.
+Runs after `deploy` in the same VM (the `web` app and `web.test` domain already exist), on systemd images only. It checks that `rakitrad` orders a certificate from an ACME CA and that the proxy uses it ([ADR 0019](../../docs/adr/0019-acme.md)). The CA is Pebble, not Let's Encrypt. The VM has no network, so before it boots, the host downloads Pebble v2.10.3 with a pinned SHA-512 (`src/acme.rs`, [ADR 0006 amendment](../../docs/adr/0006-system-test-vm.md#amendment-2026-12-20)) into `<work>/pebble/`, then sends it over SSH:
 
-## Skenario `panel`
+1. Install Pebble in `/opt/pebble` with two configurations: the `HTTP` instance (port `14000`, HTTP-01 validation against proxy port `8080`) and the `ALPN` instance (port `14001`, HTTP-01 port `8081`, which nothing listens on). Both validate TLS-ALPN-01 against the proxy's TLS port `8443`. `web.test` and `alpn.test` point to `127.0.0.1` in `/etc/hosts`.
+2. Start the `HTTP` instance, then restart `rakitrad` with `--acme-terms-agreed --acme-directory https://localhost:14000/dir --acme-ca-file /opt/pebble/pebble.minica.pem`. The database is kept, so the scheduler orders for `web.test` right away.
+3. `rakitra domain list web` is repeated until `web.test` shows `valid until` (HTTP-01). Then `web.test` through the proxy must answer `308` (HTTP redirects to HTTPS because a certificate exists), and `rakitra domain renew` must be refused because the new certificate is valid for more than 30 days.
+4. Start the `ALPN` instance, add the `alpn.test` domain, and restart `rakitrad` with the directory `https://localhost:14001/dir` (an ACME account is bound to its directory, so a new account is created). HTTP-01 is refused there, so `alpn.test` can only get a certificate through TLS-ALPN-01, answered by the proxy during the handshake.
 
-Berjalan setelah `acme` di VM yang sama ([ADR 0022](../../docs/adr/0022-panel-mode.md), [ADR 0023](../../docs/adr/0023-panel-domain-row.md)). `panel.test` diarahkan ke `127.0.0.1` di `/etc/hosts` (ditulis oleh `acme`, sebelum Pebble hidup, karena Pebble menyimpan file itu beberapa detik) dan sertifikatnya dipesan dari instance Pebble `ALPN`:
+The waiting limit is the same as in `deploy`. On failure, the journals of `rakitrad` and both Pebble instances are written to `session.log`. Not tested here: a TLS connection from a client to the proxy (`rakitra-vm-app` has no TLS client). That is tested at crate level.
 
-1. Owner masuk lagi (jendela sudo dari `deploy` sudah lewat), lalu `rakitra panel domain panel.test` diulang sampai domain punya `valid until`. `rakitra panel status` harus menunjukkan `mode: private`.
-2. `rakitra panel mode public` oleh owner harus ditolak (`second factor`): tidak ada owner dengan TOTP.
-3. Root tanpa sesi (jalur darurat, `XDG_CONFIG_HOME` kosong) memindahkan panel ke `public` tanpa konfirmasi.
-4. Python mengambil root Pebble dari `https://127.0.0.1:15001/roots/0` (tanpa verifikasi, sekali) ke `/opt/pebble/panel-root.pem`. `rakitra login https://panel.test:8443` dengan `SSL_CERT_FILE` ke root itu harus sampai ke panel dan ditolak karena owner tanpa TOTP tidak boleh masuk lewat `panel.sock`; tanpa `SSL_CERT_FILE`, login ditolak karena sertifikatnya tidak dipercaya.
-5. Owner memindahkan panel ke `private`; `rakitra panel status` menunjukkan `waiting: goes back to public`, `rakitra panel confirm` menyelesaikannya.
+## The `panel` scenario
 
-Yang tidak bisa diuji di sini: tidak ada perintah CLI untuk mendaftarkan TOTP, jadi owner yang masuk lewat HTTPS, konfirmasi lewat jalur baru, dan pengembalian otomatis setelah 5 menit hanya diuji di tingkat crate.
+Runs after `acme` in the same VM ([ADR 0022](../../docs/adr/0022-panel-mode.md), [ADR 0023](../../docs/adr/0023-panel-domain-row.md)). `panel.test` points to `127.0.0.1` in `/etc/hosts` (written by `acme` before Pebble starts, because Pebble caches that file for a few seconds), and its certificate is ordered from the `ALPN` Pebble instance:
 
-## Isolasi
+1. The owner signs in again (the sudo window from `deploy` has passed), then `rakitra panel domain panel.test` is repeated until the domain shows `valid until`. `rakitra panel status` must show `mode: private`.
+2. `rakitra panel mode public` run by the owner must be refused (`second factor`): no owner has TOTP.
+3. Root without a session (the emergency path, with an empty `XDG_CONFIG_HOME`) moves the panel to `public` without confirmation.
+4. Python fetches the Pebble root from `https://127.0.0.1:15001/roots/0` (without verification, once) into `/opt/pebble/panel-root.pem`. `rakitra login https://panel.test:8443` with `SSL_CERT_FILE` set to that root must reach the panel and be refused, because an owner without TOTP may not sign in through `panel.sock`. Without `SSL_CERT_FILE`, the login is refused because the certificate is not trusted.
+5. The owner moves the panel to `private`. `rakitra panel status` shows `waiting: goes back to public`, and `rakitra panel confirm` completes the switch.
 
-- QEMU berjalan sebagai user biasa dengan sandbox seccomp-nya (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).
-- Jaringan user-mode dengan `restrict=on`: VM tidak bisa menghubungi host maupun internet. Satu-satunya jalur adalah SSH yang diteruskan ke `127.0.0.1` pada port acak.
-- Image dasar tidak pernah ditulis. Setiap run memakai disk overlay baru.
-- Kunci SSH client **dan** host dibuat baru setiap run. Kunci host dipasang lewat cloud-init dan dipin di `known_hosts` run itu (`StrictHostKeyChecking=yes`), jadi SSH tidak pernah menerima kunci host yang tidak dikenal. Konfigurasi SSH milik user diabaikan (`-F /dev/null`).
-- Seed cloud-init (`NoCloud`) diberikan sebagai disk FAT read-only berlabel `CIDATA` lewat driver `vvfat` QEMU, sehingga tidak butuh alat pembuat ISO.
-- Semua program host dijalankan tanpa shell dan dengan environment kosong. Perintah di VM melewati shell login VM, jadi setiap argumennya di-quote sebagai satu kata (`guest::quote`).
+Not testable here: there is no CLI command to enroll TOTP, so an owner signing in over HTTPS, confirming over the new path, and the automatic rollback after 5 minutes are tested at crate level only.
 
-## Mengganti image
+## Isolation of the test host
 
-Image dipin di [`src/image.rs`](src/image.rs): URL bertanggal dan SHA-512. Mengganti image berarti PR yang mengubah keduanya, setelah langkah verifikasi di bawah dijalankan. Pakai keyring sementara (`GNUPGHOME=$(mktemp -d)`) agar keyring pribadi tidak tersentuh.
+- QEMU runs as an ordinary user with its seccomp sandbox (`-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`).
+- User mode networking with `restrict=on`: the VM cannot reach the host or the internet. The only way in is SSH forwarded to `127.0.0.1` on a random port.
+- The base image is never written. Every run uses a fresh overlay disk.
+- The SSH client **and** host keys are generated for every run. The host key is installed through cloud-init and pinned in that run's `known_hosts` (`StrictHostKeyChecking=yes`), so SSH never accepts an unknown host key. The user's SSH configuration is ignored (`-F /dev/null`).
+- The cloud-init seed (`NoCloud`) is given as a read only FAT disk labelled `CIDATA` through QEMU's `vvfat` driver, so no ISO building tool is needed.
+- Every host program runs without a shell and with an empty environment. Commands in the VM go through the VM's login shell, so each argument is quoted as a single word (`guest::quote`).
 
-| Distro | Sumber | Verifikasi | Kunci (sidik jari) |
+## Updating an image
+
+Images are pinned in [`src/image.rs`](src/image.rs) by a dated URL and a SHA-512. Updating an image means a PR that changes both, after the verification below. Use a temporary keyring (`GNUPGHOME=$(mktemp -d)`) so your personal keyring is not touched.
+
+| Distribution | Source | Verification | Key (fingerprint) |
 |---|---|---|---|
-| Debian | `cloud.debian.org/images/cloud/<codename>/<tanggal>/` | `SHA512SUMS` diambil lewat HTTPS. **Debian tidak menandatangani checksum cloud image**, jadi asal-usulnya hanya dijamin TLS `cloud.debian.org` | — |
-| Ubuntu | `cloud-images.ubuntu.com/releases/<codename>/release-<tanggal>/` | `gpg --verify SHA256SUMS.gpg SHA256SUMS`, cocokkan SHA-256 image, lalu catat `sha512sum` image yang sudah terverifikasi itu | UEC Image Automatic Signing Key, `D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81` |
-| Alpine | `dl-cdn.alpinelinux.org/alpine/v<versi>/releases/cloud/`, varian `cloudinit` (BIOS, x86_64) | `gpg --verify <image>.asc <image>`, lalu cocokkan dengan `<image>.sha512` | kunci di [alpinelinux.org/cloud](https://alpinelinux.org/cloud/) (`/keys/tomalok.asc`), `F26A DFAD BAE7 02EF 7AF6 3745 9DA7 EF23 BFFC DF22` |
+| Debian | `cloud.debian.org/images/cloud/<codename>/<date>/` | Fetch `SHA512SUMS` over HTTPS. **Debian does not sign cloud image checksums**, so the origin is guaranteed only by the TLS of `cloud.debian.org` | none |
+| Ubuntu | `cloud-images.ubuntu.com/releases/<codename>/release-<date>/` | `gpg --verify SHA256SUMS.gpg SHA256SUMS`, match the image SHA-256, then record the `sha512sum` of the verified image | UEC Image Automatic Signing Key, `D2EB 4462 6FDD C30B 513D 5BB7 1A5D 6C4C 7DB8 7C81` |
+| Alpine | `dl-cdn.alpinelinux.org/alpine/v<version>/releases/cloud/`, the `cloudinit` variant (BIOS, x86_64) | `gpg --verify <image>.asc <image>`, then match it against `<image>.sha512` | the key from [alpinelinux.org/cloud](https://alpinelinux.org/cloud/) (`/keys/tomalok.asc`), `F26A DFAD BAE7 02EF 7AF6 3745 9DA7 EF23 BFFC DF22` |
 
-Sidik jari kunci harus sama dengan yang tertera di tabel ini dan di situs distro. Kalau berbeda, jangan ganti image dan laporkan ke owner.
+The key fingerprint must match both this table and the distribution's website. If it differs, do not update the image, and report it to the owner.
 
-Image yang dipin saat ini (2026-12-10): Debian 12 & 13 `20261209-2687`, Ubuntu 22.04 `release-20261109`, Ubuntu 24.04 `release-20261017`, Alpine `3.25.0`.
+Currently pinned images (2026-12-10): Debian 12 and 13 `20261209-2687`, Ubuntu 22.04 `release-20261109`, Ubuntu 24.04 `release-20261017`, Alpine `3.25.0`.
