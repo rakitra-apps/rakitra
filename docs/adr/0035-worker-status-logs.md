@@ -1,17 +1,17 @@
-# 0035 · Status dan log app di worker dibaca lewat kanal
+# 0035 · Status and logs of worker apps are read over the channel
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: pengelola proyek
-- **Disetujui oleh**: owner, 2026-12-23 (rencana M7, "lanjut ke 7.5d dan 7.5e sampai selesai")
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the M7 plan, with the instruction to continue with 7.5d and 7.5e through to the end)
 
-## Konteks
+## Context
 
-Status instance dibaca dengan `systemctl show` oleh `rakitrad` sendiri, tanpa hak istimewa ([ADR 0010](0010-native-runtime-systemd.md)), sedangkan log dibaca helper (`ReadLogs`). Untuk app di worker, kedua pembacaan itu harus terjadi di worker.
+Instance status is read with `systemctl show` by `rakitrad` itself, without privileges ([ADR 0010](0010-native-runtime-systemd.md)), while logs are read by the helper (`ReadLogs`). For an app on a worker, both reads have to happen on the worker.
 
-## Keputusan
+## Decision
 
-1. **Status**: permintaan disk baru `status` (`app`, `port`) dan jawaban `status` (`state`, `sub_state`, `main_pid`, `restarts`; versi pesan 7). Agent di worker menjalankan `systemctl show` untuk unit instance itu, dengan batas waktu dan batas keluaran yang sama dengan di main. Nama keadaan dibawa sebagai teks (`InstanceState::name`); teks yang tidak dikenal menjadi `other`.
-2. **Log**: tidak ada pesan baru. `ReadLogs` sudah boleh diteruskan agent ke helper-nya (`may_relay`), dan jawabannya sudah dibatasi 48 KiB agar muat satu frame.
-3. `Seat::status` dan `Seat::logs` memakai kedua jalur itu untuk app di worker; untuk app di main tidak berubah. Worker yang tidak tersambung memberi galat `Remote` yang terlihat oleh pemanggil.
-4. **Metrik tidak termasuk.** Rakitra belum punya metrik per app di main, jadi tidak ada yang dikirim balik; metrik masuk bersama fitur metrik itu sendiri.
+1. **Status**: a new disk request `status` (`app`, `port`) and a `status` answer (`state`, `sub_state`, `main_pid`, `restarts`; message version 7). The agent on the worker runs `systemctl show` for that instance unit, with the same time limit and output limit as on the main server. The state name is carried as text (`InstanceState::name`); unknown text becomes `other`.
+2. **Logs**: no new messages. The agent may already forward `ReadLogs` to its helper (`may_relay`), and the answer is already limited to 48 KiB so it fits in one frame.
+3. `Seat::status` and `Seat::logs` use those two paths for apps on a worker; nothing changes for apps on the main server. A worker that is not connected gives a `Remote` error that the caller can see.
+4. **Metrics are not included.** Rakitra has no per app metrics on the main server yet, so there is nothing to send back; metrics arrive together with the metrics feature itself.
