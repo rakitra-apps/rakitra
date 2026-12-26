@@ -149,6 +149,7 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 - Both are for the owner, or root on the local socket, so on the server run them with `sudo`.
 - Certificates that are still valid are not replaced when the CA changes. To replace one at once, delete the domain and add it again.
 - `rakitra setup` asks the same question and takes `--acme-terms-agreed`, `--acme-email` and `--acme-staging`.
+- On a server where nobody is signed in yet, `rakitra setup` cannot read the panel's state (that needs a session). It reports `panel: not checked` with the next command and still finishes.
 
 ### Panel
 

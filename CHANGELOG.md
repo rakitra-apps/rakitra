@@ -13,6 +13,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 ### Fixed
 
 - Domains no longer stay at `disabled` with no way to turn certificates on: `rakitra domain list` now names the command to run. (#188)
+- `rakitra setup` on a new server no longer ends with `panel: sign in first`; it finishes and prints its report. (#188)
 
 ## [0.2.1] - 2026-12-27
 
