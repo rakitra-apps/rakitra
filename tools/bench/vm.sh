@@ -20,7 +20,8 @@
 #
 # `idle` and `load` also measure another platform (roadmap 10.8), already set
 # up with the same two sites: BENCH_VM, BENCH_IP and BENCH_OUT name its VM,
-# address and results directory.
+# address and results directory. `setup` also takes BENCH_NUM, BENCH_CPUS,
+# BENCH_MEM and BENCH_VCPUS for a second VM of another size.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -162,7 +163,7 @@ cmd_setup() {
     : >"$out/$log"
     local image=${1:-debian-12} rel
     "$lab" net-up
-    "$lab" start "$vm" "$image" 11 0
+    "$lab" start "$vm" "$image" "${BENCH_NUM:-11}" "${BENCH_CPUS:-0}" "${BENCH_MEM:-512}" "${BENCH_VCPUS:-1}"
     "$lab" wait "$vm"
     rel=$(mktemp -d)
     cp "$bin/rakitrad" "$bin/rakitra-proxy" "$bin/rakitra" "$bin/rakitra-run" "$rel/"
