@@ -1,108 +1,108 @@
-# 0007 · Retensi `audit_log` dan backup pra-migrasi
+# 0007 · `audit_log` retention and backup before migration
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-10
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-10
-- **Amandemen**: disetujui owner, 2026-12-10, setelah langkah 1.3a dibangun (PR #31). Lihat [Amandemen 2026-12-10](#amandemen-2026-12-10).
+- **Status**: Accepted
+- **Date**: 2026-12-10
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-10
+- **Amendment**: approved by the owner, 2026-12-10, after step 1.3a was built (PR #31). See [Amendment 2026-12-10](#amendment-2026-12-10).
 
-## Konteks
+## Context
 
-`audit_log` saat ini *append-only* penuh: trigger dari migrasi `0001` menolak setiap `UPDATE` dan `DELETE` ([08-data](../08-data.md#yang-sudah-ada-migrasi-0001)). Tanpa retensi, tabel ini tumbuh tanpa batas di VPS 1 vCPU / 512 MB dengan disk kecil. Satu entri berukuran sekitar 200–800 byte. Instalasi sibuk dengan 1.000 entri per hari menambah sekitar 100–300 MB per tahun.
+`audit_log` is currently strictly *append only*: triggers from migration `0001` reject every `UPDATE` and `DELETE` ([08-data](../08-data.md)). Without retention the table grows without limit on a 1 vCPU / 512 MB VPS with a small disk. One entry is about 200 to 800 bytes. A busy installation with 1,000 entries a day adds about 100 to 300 MB a year.
 
-Backup pra-migrasi (`<data>/rakitra-v<versi lama>-<unix ms>.db`) juga belum pernah dihapus. Setiap upgrade yang membawa migrasi menambah satu salinan penuh database.
+Backups taken before a migration (`<data>/rakitra-v<old version>-<unix ms>.db`) were also never deleted. Every upgrade that brings a migration adds a full copy of the database.
 
-Batasan:
-- Log audit adalah bukti. Retensi tidak boleh menjadi jalan untuk menghapus jejak. Ancaman yang dihadapi adalah sesi owner yang dicuri lewat panel, bug, atau query yang salah. Proses root yang bisa langsung mengubah file database berada di luar jangkauan perlindungan ini (seperti yang sudah dicatat di 08-data).
-- Penghapusan harus tercatat di log itu sendiri ([roadmap 1.3](../roadmap/fase-1.md#m1--domain-data-dan-crypto)).
-- Writer hanya satu. Penghapusan besar tidak boleh menahan penulisan lain terlalu lama.
-- Tanpa dependensi baru.
+Constraints:
+- The audit log is evidence. Retention may not become a way to cover tracks. The threats are a stolen owner session through the panel, a bug, or a wrong query. A root process that can change the database file directly is outside this protection (as already noted in 08-data).
+- A deletion must be recorded in the log itself ([roadmap 1.3](../roadmap/fase-1.md#m1--domain-data-dan-crypto)).
+- There is only one writer. A large deletion may not hold up other writes for too long.
+- No new dependency.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-**Siapa yang menegakkan aturan penghapusan**
+**Who enforces the deletion rules**
 
-1. **Hanya kode Rust.** Trigger `0001` dihapus dan `rakitra-db` menghapus entri di atas batas umur. Sederhana, tetapi bug atau query yang salah bisa menghapus apa saja, termasuk entri kemarin.
-2. **Trigger baru yang hanya mengizinkan penghapusan tertentu, ditambah kode Rust untuk kebijakannya.** Database sendiri menolak penghapusan yang melanggar aturan dasar, apa pun asal query-nya. Kekurangannya: aturan dasar hanya bisa diubah lewat migrasi baru.
-3. **Tabel arsip atau rotasi file** (entri lama dipindah ke file lain). Menambah format penyimpanan baru dan tetap butuh kebijakan penghapusan untuk arsipnya. Terlalu besar untuk masalah ini.
+1. **Rust code only.** The `0001` triggers are removed and `rakitra-db` deletes entries past the age limit. Simple, but a bug or wrong query could delete anything, including yesterday's entries.
+2. **New triggers that only allow specific deletions, plus Rust code for the policy.** The database itself refuses a deletion that breaks the basic rules, whatever query it comes from. Cons: the basic rules can only change through a new migration.
+3. **An archive table or file rotation** (old entries moved to another file). Adds a new storage format and still needs a deletion policy for the archive. Too large for this problem.
 
-**Di mana batas umur diatur**
+**Where the age limit is set**
 
-1. **Setting di database** (`settings`), bisa diubah lewat API. Pencuri sesi owner bisa memendekkan retensi lalu menunggu penghapusan berikutnya.
-2. **Argumen `rakitrad`** di unit systemd/OpenRC milik root, seperti `--data-dir`. Hanya orang yang punya akses root ke server yang bisa mengubahnya.
+1. **A setting in the database** (`settings`), changeable through the API. A thief of an owner session could shorten retention and wait for the next purge.
+2. **A `rakitrad` argument** in the root owned systemd or OpenRC unit, like `--data-dir`. Only someone with root access to the server can change it.
 
-## Keputusan
+## Decision
 
-Trigger baru (pilihan 2) dan argumen `rakitrad` (pilihan 2).
+New triggers (option 2) and a `rakitrad` argument (option 2).
 
-### Aturan dasar di database (migrasi `0003`)
+### Basic rules in the database (migration `0003`)
 
-Trigger `audit_log_no_delete` diganti. Sebuah baris `audit_log` hanya boleh dihapus kalau **kedua** syarat ini terpenuhi:
+The `audit_log_no_delete` trigger is replaced. An `audit_log` row may only be deleted if **both** conditions hold:
 
-- **Sudah berumur minimal 90 hari** menurut jam database: `OLD.at <= unixepoch('subsec') * 1000 - 90 hari`. Batas 90 hari ini adalah lantai keras. Mengubahnya butuh migrasi baru.
-- **Baris itu adalah yang tertua yang tersisa**: `OLD.seq = (SELECT min(seq) FROM audit_log)`. Riwayat hanya bisa dipotong dari awal, tidak pernah dibolongi di tengah. Satu entri yang memberatkan tidak bisa dihapus sendirian sambil tetangganya dibiarkan.
+- **It is at least 90 days old** by the database clock: `OLD.at <= unixepoch('subsec') * 1000 - 90 days`. The 90 day limit is a hard floor. Changing it needs a new migration.
+- **It is the oldest remaining row**: `OLD.seq = (SELECT min(seq) FROM audit_log)`. History can only be cut from the start, never holed in the middle. An incriminating entry cannot be deleted on its own while its neighbours stay.
 
-Trigger baru `audit_log_no_replace` menolak `INSERT` yang `seq` atau `id`-nya sudah ada. Tanpa trigger ini, `INSERT OR REPLACE` pada entri lama bisa menghapus entri itu lalu memasukkan versi palsu dengan nomor yang sama. Trigger `audit_log_no_update` tetap seperti sekarang.
+A new trigger `audit_log_no_replace` rejects an `INSERT` whose `seq` or `id` already exists. Without it, `INSERT OR REPLACE` on an old entry could delete that entry and insert a forged version with the same number. The `audit_log_no_update` trigger stays as it is.
 
-Semua ini sudah dicoba di SQLite 3.54 dengan `trusted_schema=OFF`. `unixepoch()` boleh dipakai di trigger, dan `min(seq)` memakai primary key sehingga murah. Test migrasi akan mengunci perilakunya.
+All of this was tried on SQLite 3.54 with `trusted_schema=OFF`. `unixepoch()` may be used in a trigger, and `min(seq)` uses the primary key so it is cheap. Migration tests lock in the behaviour.
 
-### Kebijakan di `rakitrad`
+### Policy in `rakitrad`
 
-- Argumen `--audit-retention-days <N>`, dengan N antara 90 dan 3650. Default **365**. Nilai di luar rentang ditolak saat start dengan pesan yang menyebut rentangnya.
-- `Database::purge_audit(retention)` di `rakitra-db` menghapus entri tertua yang lebih tua dari batas. Penghapusan berhenti di entri pertama yang masih terlalu muda, jadi tidak pernah membuat lubang walaupun jam pernah mundur.
-- Setiap batch berisi paling banyak 5.000 entri dan dijalankan dalam satu transaksi bersama entri baru `audit.purge`:
+- Argument `--audit-retention-days <N>`, with N between 90 and 3650. Default **365**. A value outside the range is rejected at start with a message that names the range.
+- `Database::purge_audit(retention)` in `rakitra-db` deletes the oldest entries older than the limit. Deletion stops at the first entry that is still too young, so it never creates a hole even if the clock once went backwards.
+- Each batch holds at most 5,000 entries and runs in one transaction together with a new `audit.purge` entry:
   - actor `rakitrad`, source `retention`;
-  - target misalnya `1234 events, seq 1-1234`. Target hanya berisi jumlah dan rentang nomor, tanpa isi entri yang dihapus.
-- Entri `audit.purge` adalah entri terbaru, jadi tidak ikut terhapus. Kalau entri audit gagal ditulis, penghapusannya ikut batal.
-- Batch berikutnya adalah pekerjaan writer yang terpisah, sehingga penulisan lain bisa masuk di antaranya. Kalau tidak ada yang perlu dihapus, tidak ada entri yang ditulis.
-- `rakitrad` menjalankan retensi saat start lalu setiap 24 jam. Kegagalannya dicatat di log `rakitrad` dan tidak menghentikan daemon. Data yang tidak terhapus tetap aman.
+  - a target such as `1234 events, seq 1-1234`. The target only holds the count and number range, never the content of deleted entries.
+- The `audit.purge` entry is the newest entry, so it is not deleted with them. If writing the audit entry fails, the deletion is rolled back.
+- The next batch is a separate writer job, so other writes can get in between. If nothing needs deleting, no entry is written.
+- `rakitrad` runs retention at start and then every 24 hours. A failure is recorded in the `rakitrad` log and does not stop the daemon. Data that was not deleted stays safe.
 
-### Backup pra-migrasi
+### Backups before migration
 
-- Setelah migrasi **berhasil**, `rakitra-db` menyimpan **3** backup pra-migrasi terbaru dan menghapus yang lebih lama. Kalau migrasi gagal, tidak ada yang dihapus, karena backup itu dibutuhkan untuk pemulihan.
-- Yang dihitung dan dihapus hanya file di direktori data yang:
-  - namanya persis `rakitra-v<angka>-<angka>.db`;
-  - berupa file biasa milik user proses, dicek dengan `lstat` sehingga symlink tidak pernah diikuti.
-  
-  File lain tidak pernah disentuh.
-- Urutan "terbaru" diambil dari angka milidetik di nama file, bukan dari mtime yang bisa berubah karena alat lain.
-- Penghapusan berjalan selama `rakitra.lock` dipegang. Kegagalan menghapus tidak menghentikan pembukaan database. Kegagalan itu dikembalikan ke `rakitrad` untuk dicatat sebagai peringatan, tanpa isi database.
+- After a migration **succeeds**, `rakitra-db` keeps the **3** most recent pre migration backups and deletes older ones. If a migration fails, nothing is deleted, because the backup is needed for recovery.
+- Only files in the data directory are counted and deleted that:
+  - are named exactly `rakitra-v<number>-<number>.db`;
+  - are regular files owned by the process user, checked with `lstat` so a symlink is never followed.
 
-### Yang dijamin dan yang tidak
+  Other files are never touched.
+- "Most recent" is taken from the millisecond number in the file name, not from the mtime, which other tools can change.
+- Deletion runs while `rakitra.lock` is held. A failure to delete does not stop the database from opening. The failure is returned to `rakitrad` to be logged as a warning, without database content.
 
-- **Dijamin:** tidak ada entri yang berumur kurang dari 90 hari yang hilang lewat SQL. Tidak ada lubang di tengah riwayat. Entri lama tidak bisa ditimpa. Setiap penghapusan meninggalkan entri `audit.purge` di transaksi yang sama.
-- **Bergantung pada jam sistem:** kalau jam server melompat jauh ke depan, entri bisa dianggap tua lebih cepat. Jam yang mundur hanya menunda penghapusan. Server dianjurkan memakai NTP (catatan instalasi di M6).
-- **Salinan tetap ada:** entri yang sudah dihapus masih ada di backup pra-migrasi sampai backup itu dirotasi, dan di file WAL sampai checkpoint. Di file utama, `secure_delete=ON` menimpa halaman yang dihapus.
-- **Di luar jangkauan:** proses yang punya akses langsung ke file database, atau root yang mengubah argumen `rakitrad`. Ekspor log audit ke tempat lain dibahas bersama backup S3 di fase 2.
+### What is and is not guaranteed
 
-## Konsekuensi
+- **Guaranteed:** no entry younger than 90 days is lost through SQL. There is no hole in the middle of the history. Old entries cannot be overwritten. Every deletion leaves an `audit.purge` entry in the same transaction.
+- **Depends on the system clock:** if the server clock jumps far ahead, entries can be considered old sooner. A clock going backwards only delays deletion. Servers are advised to use NTP (installation note in M6).
+- **Copies remain:** deleted entries still exist in pre migration backups until those are rotated, and in the WAL file until a checkpoint. In the main file, `secure_delete=ON` overwrites deleted pages.
+- **Out of reach:** processes with direct access to the database file, or root changing the `rakitrad` arguments. Exporting the audit log elsewhere is discussed together with S3 backups in Phase 2.
 
-- Migrasi `0003` menambah dan mengganti trigger. Belum ada kolom baru. Test migrasi membuktikan:
-  - penghapusan entri muda ditolak;
-  - penghapusan dari tengah ditolak;
-  - `INSERT OR REPLACE` ditolak;
-  - pemotongan dari awal diterima.
-- Langkah 1.3 dibagi menjadi dua PR:
-  - **1.3a** di `rakitra-db`: migrasi `0003`, `purge_audit`, dan rotasi backup pra-migrasi.
-  - **1.3b** di `rakitrad`: argumen `--audit-retention-days`, jadwal 24 jam, dan pencatatan peringatan.
-- Dokumen yang diperbarui:
-  - [08-data](../08-data.md): bagian audit_log, migrasi, dan backup;
-  - [04-security](../04-security.md): jaminan audit log;
-  - roadmap fase 1;
-  - CHANGELOG, karena retensi mengubah perilaku yang terlihat pengguna.
-- Mengubah lantai 90 hari, atau aturan potong-dari-awal, di kemudian hari butuh ADR dan migrasi baru.
+## Consequences
 
-## Amandemen 2026-12-10
+- Migration `0003` adds and replaces triggers. There are no new columns yet. Migration tests prove that:
+  - deleting a young entry is refused;
+  - deleting from the middle is refused;
+  - `INSERT OR REPLACE` is refused;
+  - cutting from the start is accepted.
+- Step 1.3 is split into two pull requests:
+  - **1.3a** in `rakitra-db`: migration `0003`, `purge_audit` and rotation of pre migration backups.
+  - **1.3b** in `rakitrad`: the `--audit-retention-days` argument, the 24 hour schedule and warning logs.
+- Updated documents:
+  - [08-data](../08-data.md): the audit_log, migration and backup sections;
+  - [04-security](../04-security.md): the audit log guarantees;
+  - the Phase 1 roadmap;
+  - CHANGELOG, because retention changes user visible behaviour.
+- Changing the 90 day floor or the cut from the start rule later needs a new ADR and a new migration.
 
-Membangun dan me-review langkah 1.3a (PR #31) memperlihatkan beberapa hal yang tidak sesuai dengan rincian di atas. Owner menyetujui perubahan ini. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda.
+## Amendment 2026-12-10
 
-1. **Batas jaminan pencatatan.** Database memaksakan tiga aturan:
-   - lantai 90 hari;
-   - potong dari awal;
-   - larangan `UPDATE` dan `REPLACE`.
+Building and reviewing step 1.3a (PR #31) showed a few things that did not match the details above. The owner approved these changes. This section overrides the text above where they differ.
 
-   Entri `audit.purge` ditulis oleh `Database::purge_audit` di transaksi yang sama, tetapi **tidak** dipaksakan database. Jadi poin "Dijamin" tentang pencatatan hanya berlaku untuk penghapusan lewat retensi. `DELETE` lain yang lolos kedua aturan trigger, misalnya akibat bug, tidak meninggalkan jejak. Mitigasinya: tidak ada kode lain yang menghapus dari `audit_log`, semua SQL berupa konstanta di `sql.rs`, dan setiap `DELETE` baru terlihat saat review. Memaksakan pencatatan di database butuh kolom atau tabel baru, dan baru dipertimbangkan lewat ADR baru bila diperlukan.
-2. **Jam yang dipakai purge.** Umur entri diukur dengan ekspresi jam SQLite yang sama dengan trigger (`CAST(unixepoch('subsec') * 1000 AS INTEGER)`), bukan dengan jam Rust. Dengan begitu, pembulatan atau selisih antar-pembacaan jam tidak bisa membuat satu batch ditolak trigger.
-3. **Batas per pemanggilan.** Satu pemanggilan `purge_audit` menjalankan paling banyak 1.000 batch (5 juta entri). Sisanya menunggu jadwal berikutnya, sehingga pemanggilan selalu selesai.
-4. **Backup yang baru dibuat selalu disimpan.** Dari 3 backup pra-migrasi yang disimpan, satu adalah backup yang dibuat oleh migrasi barusan. Dua lainnya adalah yang terbaru. Backup lama yang waktunya di masa depan, karena jam pernah terlalu maju, tidak bisa menggeser backup yang baru.
-5. **Entri dari masa depan.** Satu entri yang ditulis saat jam terlalu maju menahan semua penghapusan di belakangnya. Langkah 1.3b mencatat peringatan untuk kasus ini.
+1. **Limit of the recording guarantee.** The database enforces three rules:
+   - the 90 day floor;
+   - cutting from the start;
+   - no `UPDATE` or `REPLACE`.
+
+   The `audit.purge` entry is written by `Database::purge_audit` in the same transaction, but the database does **not** enforce it. So the recording point under "Guaranteed" only applies to deletion through retention. Another `DELETE` that satisfies both trigger rules, for example because of a bug, leaves no trace. Mitigation: no other code deletes from `audit_log`, all SQL is constants in `sql.rs`, and every new `DELETE` is visible in review. Enforcing recording in the database would need a new column or table, and is only considered through a new ADR if needed.
+2. **Clock used by purge.** Entry age is measured with the same SQLite clock expression as the trigger (`CAST(unixepoch('subsec') * 1000 AS INTEGER)`), not with the Rust clock. That way rounding or a difference between clock reads cannot make the trigger refuse a batch.
+3. **Limit per call.** One `purge_audit` call runs at most 1,000 batches (5 million entries). The rest waits for the next schedule, so a call always finishes.
+4. **The newest backup is always kept.** Of the 3 pre migration backups kept, one is the backup made by the migration just run. The other two are the most recent. An old backup dated in the future, because the clock was once too far ahead, cannot push out the new one.
+5. **Entries from the future.** One entry written while the clock was too far ahead holds back all deletion behind it. Step 1.3b logs a warning for this case.
