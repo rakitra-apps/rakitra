@@ -177,6 +177,7 @@ fetch() {
     curl --fail --silent --show-error --location \
         --proto "$proto" --proto-redir '=https' --tlsv1.2 \
         --connect-timeout 20 --max-time 600 --max-filesize "$3" \
+        --retry 5 --retry-delay 3 --retry-all-errors \
         --output "$2" -- "$1" || die "cannot download $1"
 }
 
@@ -185,6 +186,7 @@ if [ -z "$version" ]; then
     [ -z "${RAKITRA_BASE_URL:-}" ] || die "--version is needed with RAKITRA_BASE_URL"
     latest=$(curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
         --connect-timeout 20 --max-time 60 --output /dev/null \
+        --retry 5 --retry-delay 3 --retry-all-errors \
         --write-out '%{url_effective}' -- "https://github.com/$repo/releases/latest") ||
         die "cannot find the latest release"
     version=${latest##*/v}
@@ -215,7 +217,7 @@ if [ -n "${RAKITRA_COSIGN:-}" ]; then
 else
     cosign=$work/cosign
     fetch "https://github.com/sigstore/cosign/releases/download/$cosign_version/cosign-linux-$cosign_arch" \
-        "$cosign" 104857600
+        "$cosign" 268435456
     [ "$(sha256sum <"$cosign" | awk '{print $1}')" = "$cosign_sha256" ] ||
         die "the cosign download does not match its pinned checksum"
     chmod 0755 "$cosign"

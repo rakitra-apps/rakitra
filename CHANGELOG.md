@@ -4,6 +4,13 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-27
+
+### Fixed
+
+- `install.sh` no longer fails with `Maximum file size exceeded` while downloading cosign. The pinned cosign binary (about 140 MiB) was larger than the 100 MiB download limit, so no installation of 0.2.0 could finish. (#187)
+- `install.sh` retries a download up to five times, so a connection reset no longer ends the installation. (#187)
+
 ## [0.2.0] - 2026-12-26
 
 ### Added
@@ -119,6 +126,7 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
 - Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)
 
-[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/rakitra-apps/rakitra/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/rakitra-apps/rakitra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/rakitra-apps/rakitra/releases/tag/v0.1.0

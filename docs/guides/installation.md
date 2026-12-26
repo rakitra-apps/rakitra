@@ -2,8 +2,6 @@
 
 This guide installs Rakitra on one server and connects your laptop to it. When you are done, continue with [your first deploy](first-deploy.md).
 
-> **Not available yet:** `v0.2.0` has not been published, and `get.rakitra.app` is not online (it is planned together with the project website). The commands below that use it do not work today. Once `v0.2.0` is out, take [`installer/install.sh`](../../installer/install.sh) from the release tag and run `sh install.sh --version 0.2.0` as root instead.
->
 > There is no web panel yet, so every step here uses the `rakitra` command line.
 
 ## Server requirements
@@ -27,6 +25,8 @@ Run this on the server as root:
 ```sh
 curl -fsSL https://get.rakitra.app | sh
 ```
+
+Alpine does not always ship `curl`. Install it first with `apk add curl`, and reboot once after the installation.
 
 The installer downloads the release archive and **verifies its cosign signature and checksum** before running anything from it. If verification fails, nothing is installed.
 

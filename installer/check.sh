@@ -147,4 +147,43 @@ if RAKITRA_OS_RELEASE=$scratch/os-debian RAKITRA_BASE_URL=file://$scratch/good \
 fi
 [ ! -e "$scratch/r13" ] || fail "an install without a cosign laid files out"
 
+# The pinned cosign is downloaded with a size limit: the limit must let the
+# real file through. A stand-in curl enforces it against the size of the
+# cosign release for this CPU, then hands back bytes the checksum refuses, so
+# nothing is installed.
+case $arch in
+x86_64) cosign_bytes=147143814 ;;
+aarch64) cosign_bytes=137823539 ;;
+esac
+mkdir -p "$scratch/fakebin"
+cat >"$scratch/fakebin/curl" <<'S'
+#!/bin/sh
+limit='' output='' url=''
+while [ $# -gt 0 ]; do
+    case $1 in
+    --max-filesize) limit=$2; shift 2 ;;
+    --output) output=$2; shift 2 ;;
+    --) url=$2; shift 2 ;;
+    *) shift ;;
+    esac
+done
+case $url in
+file://*) cp "${url#file://}" "$output" ;;
+*/cosign-linux-*)
+    [ "$limit" -ge "$COSIGN_BYTES" ] || exit 63
+    echo stand-in >"$output"
+    ;;
+*) exit 6 ;;
+esac
+S
+chmod +x "$scratch/fakebin/curl"
+said=$(PATH=$scratch/fakebin:$PATH COSIGN_BYTES=$cosign_bytes RAKITRA_OS_RELEASE=$scratch/os-debian \
+    RAKITRA_BASE_URL=file://$scratch/good sh "$here/install.sh" --root "$scratch/r19" \
+    --no-start --version 9.9.9 2>&1) && fail "a cosign with the wrong checksum was accepted"
+case $said in
+*"does not match its pinned checksum"*) ;;
+*) fail "the pinned cosign cannot be downloaded: $said" ;;
+esac
+[ ! -e "$scratch/r19" ] || fail "a bad cosign was refused after files were laid out"
+
 echo "installer check passed"
