@@ -1,34 +1,34 @@
-# Standar kode
+# Coding standards
 
-Aturan ini **wajib**. Lint dan CI menegakkan sebanyak mungkin aturan secara otomatis; sisanya diperiksa saat code review. Pengecualian hanya lewat ADR yang disetujui owner.
+These rules are **mandatory**. Lints and CI enforce as many of them as possible; the rest are checked in code review. Exceptions only through an ADR approved by the owner.
 
-## Prinsip umum
+## General principles
 
-1. **Benar, aman, lalu ringan, baru cepat.** Urutannya tidak bisa ditukar.
-2. **Sederhana dan konkret.** Jangan membuat abstraksi sebelum ada kasus nyata kedua (`anti-over-abstraction`). Trait yang sudah ditetapkan di `docs/` (`RuntimeDriver`, `ServiceManager`, `DnsProvider`, …) adalah pengecualian karena kebutuhannya sudah jelas.
-3. **Parse, jangan validasi.** Input dari luar (HTTP, IPC, file config, env, argumen CLI, respons API pihak ketiga) di-parse sekali di batas sistem menjadi tipe yang sudah tervalidasi. Kode di dalam hanya menerima tipe tervalidasi.
-4. **Gagal dengan jelas.** Error menyebut apa yang gagal, konteksnya, dan (bila bisa) cara memperbaikinya. Tidak ada kegagalan yang diam-diam.
-5. **Tidak ada kode mati, TODO tanpa issue, atau kode yang dikomentari.** `todo!()`, `unimplemented!()`, dan `dbg!()` dilarang di branch yang di-merge.
-6. **Ukuran**: fungsi idealnya ≤ 50 baris, file ≤ 400 baris (di luar test). Lebih dari itu harus ada alasan di review.
+1. **Correct, safe, then small, then fast.** The order cannot be swapped.
+2. **Simple and concrete.** Do not build an abstraction before there is a second real case. Traits already set in `docs/` (`RuntimeDriver`, `ServiceManager`, `DnsProvider`, …) are exceptions because the need is clear.
+3. **Parse, don't validate.** Outside input (HTTP, IPC, config files, env, CLI arguments, third party API responses) is parsed once at the system boundary into validated types. Code inside only accepts validated types.
+4. **Fail clearly.** An error says what failed, its context and, when possible, how to fix it. No silent failures.
+5. **No dead code, TODO without an issue or commented out code.** `todo!()`, `unimplemented!()` and `dbg!()` are not allowed on merged branches.
+6. **Size**: functions ideally at most 50 lines, files at most 400 lines (excluding tests). Anything larger needs a reason in review.
 
 ## Rust
 
-### Toolchain & workspace
+### Toolchain and workspace
 
-- Edition 2024, `resolver = "3"`. Toolchain dipin di `rust-toolchain.toml`; `rust-version` (MSRV) dideklarasikan di workspace (minimal 1.100, agar dependency cooldown tersedia).
-- Dependensi dideklarasikan sekali di `[workspace.dependencies]`; crate anggota memakai `dep.workspace = true`.
-- `Cargo.lock` di-commit; CI selalu memakai `--locked`.
-- Profil release: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` untuk binary server, `strip = true`, dan `overflow-checks = true`, sehingga integer yang meluap menghentikan proses alih-alih membungkus diam-diam. `opt-level` (`3`, `"s"`, atau `"z"`) dipilih per binary berdasarkan benchmark RSS + latensi. Binary yang menyimpang dari `3` punya profil sendiri (`release-<nama>`, mewarisi `release`), dan keputusannya dicatat di tabel ini:
+- Edition 2024, `resolver = "3"`. The toolchain is pinned in `rust-toolchain.toml`; `rust-version` (MSRV) is declared in the workspace (at least 1.100, so that dependency cooldown is available).
+- Dependencies are declared once in `[workspace.dependencies]`; member crates use `dep.workspace = true`.
+- `Cargo.lock` is committed; CI always uses `--locked`.
+- Release profile: `lto = "fat"`, `codegen-units = 1`, `panic = "abort"` for server binaries, `strip = true` and `overflow-checks = true`, so an overflowing integer stops the process instead of wrapping silently. `opt-level` (`3`, `"s"` or `"z"`) is chosen per binary from an RSS and latency benchmark. A binary that differs from `3` has its own profile (`release-<name>`, inheriting `release`), and the decision is recorded in this table:
 
-  | Binary | Profil | `opt-level` | Alasan (build musl statis, x86_64) |
+  | Binary | Profile | `opt-level` | Reason (static musl build, x86_64) |
   |---|---|---|---|
-  | `rakitra-helper` | `release-helper` | `"z"` | Hanya melayani request jarang, jadi kecepatan tidak penting. Dibanding `3`: binary 1.058 → 874 KB, RSS idle 1.140 → 904 kB (dengan `overflow-checks`). Diukur 2026-12-10. |
-  | `rakitrad` | `release` | `3` | Build musl x86_64 di CI 2026-12-10: binary 3385 KiB, RSS idle 3740 KiB, puncak 3980 KiB. Setelah login (2.5a, 2026-12-12): binary 4258 KiB. `"s"` memberi 2881 KiB, tetapi Argon2id ~20 % lebih lambat (override `opt-level` per package tidak berlaku di bawah `lto = "fat"`), jadi tetap `3` dan anggaran binary naik ke 5 MiB (keputusan owner). Setelah mesin deploy dan `rakitra-runtime` (3.3b, 2026-12-12): binary 5422 KiB, `"s"` 3686 KiB; owner kembali memilih `3` dan anggaran naik ke 6 MiB. Setelah upload (3.5a, 2026-12-14): binary 6222 KiB karena gzip dan tar ikut masuk; anggaran naik ke 7 MiB (keputusan owner). Setelah klien ACME (5.4d, 2026-12-20): binary 11576 KiB karena `instant-acme`, verifier sertifikat platform, dan `rcgen` ikut masuk; anggaran naik ke 12 MiB (keputusan owner). Akhir fase 1 (2026-12-25): binary 14401 KiB setelah worker dan DNS-01; `"s"` memberi 9317 KiB. Mengikuti pilihan owner sebelumnya, tetap `3` dan anggaran naik ke 15 MiB (diputuskan Claude atas delegasi owner). Anggaran RSS 25 MiB. |
-  | `rakitra-proxy` | – | – | Diputuskan saat binary-nya ada, dengan benchmark latensi. |
+  | `rakitra-helper` | `release-helper` | `"z"` | Serves rare requests only, so speed does not matter. Compared with `3`: binary 1,058 to 874 KB, idle RSS 1,140 to 904 kB (with `overflow-checks`). Measured 2026-12-10. |
+  | `rakitrad` | `release` | `3` | CI musl x86_64 build 2026-12-10: binary 3,385 KiB, idle RSS 3,740 KiB, peak 3,980 KiB. After login (2.5a, 2026-12-12): binary 4,258 KiB. `"s"` gave 2,881 KiB, but Argon2id was about 20% slower (per package `opt-level` overrides do not apply under `lto = "fat"`), so it stays `3` and the binary budget rose to 5 MiB (owner decision). After the deploy engine and `rakitra-runtime` (3.3b, 2026-12-12): binary 5,422 KiB, `"s"` 3,686 KiB; the owner again chose `3` and the budget rose to 6 MiB. After uploads (3.5a, 2026-12-14): binary 6,222 KiB because gzip and tar came in; budget raised to 7 MiB (owner decision). After the ACME client (5.4d, 2026-12-20): binary 11,576 KiB because of `instant-acme`, the platform certificate verifier and `rcgen`; budget raised to 12 MiB (owner decision). End of Phase 1 (2026-12-25): binary 14,401 KiB after workers and DNS-01; `"s"` gave 9,317 KiB. Following the owner's earlier choices it stays `3` and the budget rose to 15 MiB (decided by delegation from the owner). The RSS budget is 25 MiB. |
+  | `rakitra-proxy` | not set | not set | To be decided with a latency benchmark. |
 
-### Lint workspace
+### Workspace lints
 
-Konfigurasi minimal di `Cargo.toml` root:
+The minimal configuration in the root `Cargo.toml`:
 
 ```toml
 [workspace.lints.rust]
@@ -45,128 +45,128 @@ style       = { level = "warn", priority = -1 }
 complexity  = { level = "warn", priority = -1 }
 perf        = { level = "warn", priority = -1 }
 pedantic    = { level = "warn", priority = -1 }
-# pedantic yang terlalu bising dimatikan satu per satu dengan alasan, bukan seluruh grup
+# noisy pedantic lints are disabled one by one with a reason, not as a group
 unwrap_used = "deny"
-expect_used = "warn"            # boleh hanya untuk invariant, dengan pesan yang menjelaskannya
+expect_used = "warn"            # only for invariants, with a message explaining them
 panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
-print_stdout = "deny"           # binary CLI memakai modul output khusus
+print_stdout = "deny"           # CLI binaries use a dedicated output module
 print_stderr = "deny"
-indexing_slicing = "deny"       # pakai .get() / iterator
-arithmetic_side_effects = "warn" # deny di crate parser, auth, crypto, ipc, proxy
-as_conversions = "warn"         # pakai From / TryFrom
+indexing_slicing = "deny"       # use .get() or iterators
+arithmetic_side_effects = "warn" # deny in parser, auth, crypto, ipc and proxy crates
+as_conversions = "warn"         # use From or TryFrom
 mem_forget = "deny"
-exit = "deny"                   # hanya main() boleh menentukan exit code
+exit = "deny"                   # only main() may choose the exit code
 large_futures = "warn"
 await_holding_lock = "deny"
 ```
 
-- CI menjalankan dengan `CARGO_BUILD_WARNINGS=deny`, jadi semua warning = gagal.
-- Mematikan lint untuk satu item memakai `#[expect(lint, reason = "...")]`, **bukan** `#[allow]`. `#[allow]` tanpa alasan ditolak di review.
-- Di modul test (`#[cfg(test)]`), `unwrap_used`, `expect_used`, `panic`, dan `indexing_slicing` boleh dilonggarkan lewat `clippy.toml` (`allow-unwrap-in-tests = true`, dst.).
+- CI runs with `CARGO_BUILD_WARNINGS=deny`, so every warning fails.
+- Disabling a lint for one item uses `#[expect(lint, reason = "...")]`, **not** `#[allow]`. `#[allow]` without a reason is rejected in review.
+- In test modules (`#[cfg(test)]`), `unwrap_used`, `expect_used`, `panic` and `indexing_slicing` may be relaxed through `clippy.toml` (`allow-unwrap-in-tests = true`, and so on).
 
 ### Error handling
 
-- Crate di `crates/`: error bertipe dengan `thiserror`, satu enum error per domain, varian yang spesifik. Sumber error disimpan (`#[source]`).
-- Binary di `bins/`: boleh `anyhow` di lapisan paling luar, dengan `.context()` di setiap `?` yang melewati batas I/O.
-- Dilarang: `unwrap()` di kode produksi, `expect()` untuk error yang bisa terjadi (I/O, jaringan, input), membuang error dengan `let _ =` tanpa komentar alasan, `panic!` untuk input pengguna.
-- Pesan error huruf kecil, tanpa titik di akhir, dan tidak memuat secret.
-- Error yang dikirim ke klien API tidak membocorkan detail internal (path, query SQL, stack). Detail lengkap hanya di log server dengan request ID yang sama.
+- Crates in `crates/`: typed errors with `thiserror`, one error enum per domain, specific variants. The error source is kept (`#[source]`).
+- Binaries in `bins/`: `anyhow` is allowed in the outermost layer, with `.context()` on every `?` that crosses an I/O boundary.
+- Not allowed: `unwrap()` in production code, `expect()` for errors that can happen (I/O, network, input), discarding an error with `let _ =` without a comment giving the reason, `panic!` on user input.
+- Error messages are lowercase, without a trailing period, and contain no secrets.
+- Errors sent to API clients do not leak internal details (paths, SQL, stacks). Full detail is only in the server log, with the same request ID.
 
-### Tipe
+### Types
 
-- ID dibungkus newtype (`AppId`, `UserId`, `ServerId`), tidak pernah `String`/`Uuid` mentah di API internal.
-- Nilai dengan aturan (domain, port, nama app, ukuran memori, durasi) memakai newtype yang hanya bisa dibuat lewat konstruktor yang memvalidasi (`TryFrom`/`FromStr`).
-- State yang saling eksklusif memakai enum, bukan beberapa `bool`.
-- `match` pada enum milik sendiri harus exhaustive, tanpa `_ =>`.
-- Struct untuk config, IPC, dan request API: `#[serde(deny_unknown_fields)]` dan validasi lewat `#[serde(try_from = "...")]`.
-- Aritmetika yang bisa overflow memakai `checked_*`/`saturating_*` secara eksplisit.
+- IDs are newtypes (`AppId`, `UserId`, `ServerId`), never raw `String` or `Uuid` in internal APIs.
+- Values with rules (domain, port, app name, memory size, duration) are newtypes that can only be built through a validating constructor (`TryFrom` or `FromStr`).
+- Mutually exclusive states are enums, not several `bool`s.
+- `match` on your own enums must be exhaustive, without `_ =>`.
+- Structs for config, IPC and API requests: `#[serde(deny_unknown_fields)]` and validation through `#[serde(try_from = "...")]`.
+- Arithmetic that can overflow uses `checked_*` or `saturating_*` explicitly.
 
-### Async & konkurensi
+### Async and concurrency
 
-- Runtime Tokio. Untuk server kecil: `current_thread` atau multi-thread dengan jumlah worker kecil, dipilih per binary lewat benchmark.
-- Lock (`Mutex`/`RwLock`) tidak boleh dipegang melewati `.await`.
-- Semua channel **bounded**. Antrian tanpa batas dilarang.
-- Setiap task yang di-spawn punya pemilik (`JoinSet`/`TaskTracker`) dan berhenti lewat `CancellationToken` saat shutdown.
-- Pekerjaan CPU berat atau I/O blocking memakai `spawn_blocking`.
-- Setiap operasi jaringan dan I/O eksternal punya **timeout**.
-- Future di `select!` harus cancel-safe; kalau tidak, didokumentasikan dan ditangani.
+- Tokio runtime. For small servers: `current_thread`, or multi-thread with few workers, chosen per binary from a benchmark.
+- A lock (`Mutex` or `RwLock`) may not be held across `.await`.
+- All channels are **bounded**. Unbounded queues are not allowed.
+- Every spawned task has an owner (`JoinSet` or `TaskTracker`) and stops through a `CancellationToken` at shutdown.
+- CPU heavy work and blocking I/O use `spawn_blocking`.
+- Every network and external I/O operation has a **timeout**.
+- Futures in `select!` must be cancel safe; otherwise it is documented and handled.
 
-### Keamanan dalam kode
+### Security in code
 
-- Secret dibungkus `secrecy::SecretString`/`SecretBox`; tidak pernah di-`Debug`, di-log, atau masuk pesan error.
-- Perbandingan token/hash memakai constant-time (`ctutils` dari RustCrypto).
-- Tidak ada kriptografi buatan sendiri. Hanya RustCrypto/`aws-lc-rs`/`rustls` dan crate yang disetujui owner (lewat ADR atau rencana langkah). Yang sudah disetujui:
-  - untuk secret ([ADR 0008](../adr/0008-secret-encryption.md)): `chacha20poly1305`, `hkdf`, `sha2`, `zeroize`, `secrecy`, dan `getrandom`, dipakai di `rakitra-crypto`;
-  - untuk login (langkah 2.1, disetujui owner 2026-12-11): `argon2` (beserta `blake2` dan `base64ct` yang ditariknya; `blake2` dicantumkan langsung hanya untuk menyalakan fitur `zeroize`), `hmac`, `sha1`, `ctutils`, dan `unicode-normalization` (NFKC untuk password, beserta `tinyvec` yang ditariknya), dipakai di `rakitra-auth`, bersama `sha2`, `zeroize`, `secrecy`, dan `getrandom` dari daftar di atas. TOTP ditulis di atas HMAC-SHA1 RustCrypto mengikuti RFC 4226/6238 dan dites dengan vektor uji kedua RFC itu;
-  - untuk TLS ([ADR 0018](../adr/0018-proxy-tls.md)): `rustls` dengan `aws-lc-rs`, `tokio-rustls`, dan `rustls-webpki` (sudah ditarik `rustls`, dicantumkan langsung untuk memeriksa nama di sertifikat), dipakai di `rakitra-proxy`. `rcgen` hanya untuk test dan `rakitra-budget`. `x509-parser` (disetujui owner 2026-12-20) membaca nama dan kunci sertifikat tantangan TLS-ALPN-01 di `rakitra-proxy`: ekstensi `acmeIdentifier` bersifat *critical* (RFC 8737) dan `rustls-webpki` menolaknya. Jangan diganti dengan `rustls-webpki` lagi.
-- Angka acak untuk keamanan hanya dari CSPRNG OS (`getrandom`/`OsRng`).
-- **Tidak ada shell.** Proses eksternal dijalankan dengan `Command` + argumen terpisah, path absolut, environment yang dibersihkan. Interpolasi string ke perintah dilarang.
-- Path dari input harus dinormalisasi dan dicek tetap berada di direktori yang diizinkan (cegah `..`, symlink, null byte). Operasi file sensitif memakai pola `openat`/`O_NOFOLLOW` untuk mencegah race TOCTOU.
-- File berisi secret dibuat dengan mode 0600 sejak awal (bukan dibuat lalu di-`chmod`).
-- SQL hanya lewat konstanta di `rakitra-db/src/sql.rs` dengan parameter `?N` (`rusqlite`, [ADR 0003](../adr/0003-rusqlite.md)), dan setiap konstanta di-`prepare` oleh test terhadap skema hasil migrasi.
-- `rakitra-helper` menerima hanya enum request yang didefinisikan, memvalidasi ulang setiap field, dan tidak memiliki akses jaringan.
+- Secrets are wrapped in `secrecy::SecretString` or `SecretBox`; they are never `Debug`ged, logged or put in error messages.
+- Token and hash comparisons are constant time (`ctutils` from RustCrypto).
+- No homegrown cryptography. Only RustCrypto, `aws-lc-rs`, `rustls` and crates approved by the owner (through an ADR or step plan). Approved so far:
+  - for secrets ([ADR 0008](../adr/0008-secret-encryption.md)): `chacha20poly1305`, `hkdf`, `sha2`, `zeroize`, `secrecy` and `getrandom`, used in `rakitra-crypto`;
+  - for login (step 2.1, approved by the owner 2026-12-11): `argon2` (with `blake2` and `base64ct` which it pulls in; `blake2` is listed directly only to enable the `zeroize` feature), `hmac`, `sha1`, `ctutils` and `unicode-normalization` (NFKC for passwords, with `tinyvec` which it pulls in), used in `rakitra-auth`, together with `sha2`, `zeroize`, `secrecy` and `getrandom` from the list above. TOTP is written on top of RustCrypto HMAC-SHA1 following RFC 4226 and 6238 and tested with the test vectors of both;
+  - for TLS ([ADR 0018](../adr/0018-proxy-tls.md)): `rustls` with `aws-lc-rs`, `tokio-rustls` and `rustls-webpki` (already pulled in by `rustls`, listed directly to check names in certificates), used in `rakitra-proxy`. `rcgen` only for tests and `rakitra-budget`. `x509-parser` (approved by the owner 2026-12-20) reads the name and key of TLS-ALPN-01 challenge certificates in `rakitra-proxy`: the `acmeIdentifier` extension is *critical* (RFC 8737) and `rustls-webpki` rejects it. Do not replace it with `rustls-webpki` again.
+- Random numbers for security come only from the OS CSPRNG (`getrandom` or `OsRng`).
+- **No shell.** External processes run with `Command` and separate arguments, absolute paths and a cleaned environment. Interpolating strings into commands is not allowed.
+- Paths from input must be normalised and checked to stay within the allowed directory (prevent `..`, symlinks, null bytes). Sensitive file operations use the `openat` and `O_NOFOLLOW` pattern to prevent TOCTOU races.
+- Files with secrets are created with mode 0600 from the start (not created and then `chmod`ed).
+- SQL only through constants in `rakitra-db/src/sql.rs` with `?N` parameters (`rusqlite`, [ADR 0003](../adr/0003-rusqlite.md)), and every constant is `prepare`d by a test against the migrated schema.
+- `rakitra-helper` accepts only the defined request enum, validates every field again and has no network access.
 
-### Logging & observability
+### Logging and observability
 
-- `tracing` dengan field terstruktur (`info!(app_id = %id, "deploy started")`), bukan nilai yang diinterpolasi ke pesan.
-- Library tidak memasang subscriber; hanya binary.
-- Setiap request/operasi punya span dengan request ID.
-- Error dicatat sekali, di tempat ia ditangani, lengkap dengan rantai sumbernya.
-- Level: `error` = butuh tindakan, `warn` = anomali yang ditangani, `info` = peristiwa penting siklus hidup, `debug`/`trace` = diagnosis.
+- `tracing` with structured fields (`info!(app_id = %id, "deploy started")`), not values interpolated into the message.
+- Libraries do not install a subscriber; only binaries do.
+- Every request or operation has a span with a request ID.
+- An error is logged once, where it is handled, with its source chain.
+- Levels: `error` needs action, `warn` is a handled anomaly, `info` is an important lifecycle event, `debug` and `trace` are for diagnosis.
 
-### Memori & performa
+### Memory and performance
 
-- Anggaran RAM di [02-runtime](../02-runtime.md#anggaran-resource) adalah requirement, bukan harapan.
-- Pakai `&str`/`&[T]` di parameter, hindari `clone()` untuk menyenangkan borrow checker, alokasi dengan kapasitas bila ukurannya diketahui.
-- Optimasi hanya berdasarkan profil/benchmark (`criterion`), dan hasilnya disertakan di PR.
+- The RAM budget in [02-runtime](../02-runtime.md#resource-budget) is a requirement, not a hope.
+- Use `&str` and `&[T]` in parameters, avoid `clone()` to satisfy the borrow checker, allocate with capacity when the size is known.
+- Optimise only from a profile or benchmark (`criterion`), and include the results in the pull request.
 
-### Dokumentasi kode
+### Code documentation
 
-- Semua item publik punya doc comment. Kalimat pertama ≤ 15 kata, ringkasan.
-- Fungsi yang bisa gagal punya bagian `# Errors`; yang bisa panic punya `# Panics`.
-- Komentar menjelaskan **kenapa**, bukan apa. Ditulis dalam bahasa Inggris.
+- Every public item has a doc comment. The first sentence is at most 15 words, a summary.
+- Functions that can fail have an `# Errors` section; those that can panic have `# Panics`.
+- Comments explain **why**, not what. They are written in English.
 
-### Struktur
+### Structure
 
-- `main.rs` tipis; logika di `lib.rs` agar bisa dites.
-- Modul diorganisasi per fitur, bukan per jenis (`deploy/`, bukan `models/` + `services/`).
-- Visibilitas sekecil mungkin: `pub(crate)` secara default.
+- `main.rs` is thin; logic is in `lib.rs` so it can be tested.
+- Modules are organised by feature, not by kind (`deploy/`, not `models/` plus `services/`).
+- Visibility as small as possible: `pub(crate)` by default.
 
-Detail idiom Rust lainnya mengikuti skill `.claude/skills/rust-rules`. Kalau skill itu dan dokumen ini berbeda, dokumen ini yang berlaku.
+## Svelte and TypeScript (web, site)
 
-## Svelte & TypeScript (web, site)
+These apply once the web UI and site exist.
 
-- Svelte 5 dengan runes (`$state`, `$derived`, `$effect`, `$props`). Store lama tidak dipakai untuk kode baru.
-- TypeScript `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`. `any` dilarang; `unknown` + narrowing.
-- Client API digenerate dari OpenAPI. Tipe request/response tidak ditulis tangan.
-- Data dari API divalidasi saat masuk (skema dari OpenAPI), bukan dipercaya begitu saja.
-- `{@html}` dilarang. Pengecualian hanya untuk konten yang sudah disanitasi oleh fungsi yang disetujui, dengan komentar alasan.
-- Tidak ada inline script/style yang melanggar CSP. Tidak ada `eval`/`new Function`.
-- Warna, spasi, tipografi, dan radius hanya lewat design token ([07-web-ui-design](../07-web-ui-design.md#design-token)).
-- Semua teks UI lewat katalog i18n.
-- Tooling: `prettier`, `eslint` (dengan plugin svelte & aturan a11y), `svelte-check`, `stylelint`. Semua dengan nol warning.
-- Package manager: `pnpm` dengan lockfile di-commit dan `--frozen-lockfile` di CI. Paket baru mengikuti cooldown 7 hari yang sama (`minimumReleaseAge`).
+- Svelte 5 with runes (`$state`, `$derived`, `$effect`, `$props`). Old stores are not used in new code.
+- TypeScript `strict: true`, `noUncheckedIndexedAccess: true`, `exactOptionalPropertyTypes: true`. `any` is not allowed; use `unknown` with narrowing.
+- The API client is generated from OpenAPI. Request and response types are not written by hand.
+- Data from the API is validated on the way in (schema from OpenAPI), not trusted blindly.
+- `{@html}` is not allowed. The only exception is content sanitised by an approved function, with a comment giving the reason.
+- No inline script or style that violates the CSP. No `eval` or `new Function`.
+- Colour, spacing, typography and radius only through design tokens ([07-web-ui-design](../07-web-ui-design.md#design-token)).
+- All UI text goes through the i18n catalogue.
+- Tooling: `prettier`, `eslint` (with the svelte plugin and a11y rules), `svelte-check`, `stylelint`. All with zero warnings.
+- Package manager: `pnpm` with a committed lockfile and `--frozen-lockfile` in CI. New packages follow the same 7 day cooldown (`minimumReleaseAge`).
 
 ## Shell (installer)
 
-- POSIX `sh` (bukan bash), karena harus jalan di Alpine.
-- `set -eu`, semua variabel dikutip, lolos `shellcheck` tanpa peringatan.
-- Installer hanya mengunduh, memverifikasi signature + checksum, lalu menyerahkan ke binary `rakitra`. Logika kompleks tidak ditulis di shell.
-- Diuji di semua distro tier 1 & 2.
+- POSIX `sh` (not bash), because it must run on Alpine.
+- `set -eu`, all variables quoted, passes `shellcheck` without warnings.
+- The installer only downloads, verifies signature and checksum, then hands over to the `rakitra` binary. No complex logic in shell.
+- Tested on all tier 1 and 2 distributions.
 
-## Dependensi
+## Dependencies
 
-Setiap dependensi baru adalah permukaan serangan dan beban memori.
+Every new dependency is attack surface and memory.
 
-- PR yang menambah dependensi wajib menjelaskan: kenapa dibutuhkan, alternatif yang dipertimbangkan, ukuran (jumlah transitive deps), lisensi, status pemeliharaan.
-- `cargo deny` di CI:
-  - **licenses**: hanya yang kompatibel dengan AGPL-3.0: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0, (OFL-1.1 untuk font). Lisensi lain butuh ADR. Satu pengecualian: NCSA untuk `libfuzzer-sys` 0.4.13, yang hanya boleh dipakai `fuzz/` ([ADR 0005](../adr/0005-fuzzing-harness.md)).
-  - **advisories**: deny untuk kerentanan & crate yang tidak dipelihara.
-  - **bans**: tolak duplikasi versi crate besar; `openssl` dilarang (pakai `rustls`).
-  - **sources**: hanya crates.io; dependensi git dilarang.
-- Dependency cooldown 7 hari (`.cargo/config.toml`: `global-min-publish-age = "7 days"`). Perbaikan keamanan boleh melewati cooldown untuk satu paket secara eksplisit.
-- Fitur default crate dimatikan bila tidak dibutuhkan (`default-features = false`).
-- Update dependensi dilakukan di branch tersendiri (`feature/deps-<tanggal>`), tidak dicampur dengan perubahan lain.
+- A pull request that adds a dependency must explain why it is needed, the alternatives considered, its size (number of transitive dependencies), licence and maintenance status.
+- `cargo deny` in CI:
+  - **licenses**: only those compatible with AGPL-3.0: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0, MPL-2.0, CC0-1.0 (OFL-1.1 for fonts). Other licences need an ADR. One exception: NCSA for `libfuzzer-sys` 0.4.13, which may only be used by `fuzz/` ([ADR 0005](../adr/0005-fuzzing-harness.md)).
+  - **advisories**: deny vulnerabilities and unmaintained crates.
+  - **bans**: reject duplicate versions of large crates; `openssl` is banned (use `rustls`).
+  - **sources**: crates.io only; git dependencies are banned.
+- A 7 day dependency cooldown (`.cargo/config.toml`: `global-min-publish-age = "7 days"`). Security fixes may explicitly skip the cooldown for one package.
+- Default features of a crate are turned off when not needed (`default-features = false`).
+- Dependency updates are done on their own branch (`feature/deps-<date>`), not mixed with other changes.

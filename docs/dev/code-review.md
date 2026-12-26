@@ -1,111 +1,119 @@
 # Code review
 
-Setiap perubahan, sekecil apa pun, melewati tiga lapis: **gate otomatis → review mandiri → persetujuan owner**. Kode yang menyentuh area sensitif mendapat satu lapis tambahan: review independen.
+Every change, however small, passes three layers: **automated gates, self review, then the owner's approval**. Code in sensitive areas gets one more layer: independent review.
 
-## Urutan kerja
+## Order of work
 
-Gate penuh dan review adalah langkah yang paling mahal. Sejak 2026-12-23 (keputusan owner) keduanya **tidak dijalankan per tugas atau per PR**, tetapi sekali di **akhir fase**, supaya pengembangan cepat dan hemat token.
+The full gates and reviews are the most expensive steps. Since 2026-12-23 (owner decision) they are **not run per task or per pull request**, but once at the **end of a phase**, to keep development fast and cheap.
 
-1. **Selama bekerja** (setiap tugas dan PR di dalam fase): tulis test bersama kodenya, tetapi **jangan menjalankannya**. Hanya `cargo fmt` dan `cargo check -p <crate>` (kompilasi) untuk package yang berubah. Tidak ada test, `just check`, `just quick`, `just fuzz-all`, `cargo mutants`, coverage, atau review per tugas. Merge ke `develop` tidak menunggu gate penuh.
-2. **Akhir fase**, sebelum rilis: jalankan semuanya sekali pada `develop` (atau branch rilis): seluruh test, review mandiri atas seluruh diff fase, review independen untuk semua kode sensitif (`/code-review` level `high`, `/security-review`), lalu `just check`, `just long`, `just mutants-all`, `just system-all`, dan `just h2spec`. Semua temuan 🔴 dan 🟡 diperbaiki sekaligus dalam satu putaran.
-3. **Review ulang** hanya atas diff perbaikannya, paling banyak dua putaran. Kalau putaran kedua masih menemukan 🔴, pekerjaan berhenti dan dilaporkan ke owner.
-4. **Kalau gate gagal**: perbaiki, ulangi hanya gate yang gagal (mis. `just coverage` atau `just mutants`) sampai hijau, lalu `just check` sekali lagi pada commit terakhir.
-5. **Owner boleh meminta gate lebih awal** untuk satu tugas tertentu (mis. kode sensitif yang berisiko). Tanpa permintaan itu, jangan dijalankan.
+1. **While working** (every task and pull request within a phase): write tests together with the code, but **do not run them**. Only `cargo fmt` and `cargo check -p <crate>` (compilation) for changed packages. No tests, `just check`, `just quick`, `just fuzz-all`, `cargo mutants`, coverage or review per task. Merging into `develop` does not wait for the full gates.
+2. **End of the phase**, before the release: run everything once on `develop` (or the release branch): all tests, a self review of the whole phase diff, an independent review of all sensitive code, then `just check`, `just long`, `just mutants-all`, `just system-all` and `just h2spec`. All 🔴 and 🟡 findings are fixed together in one round.
+3. **Re-review** covers only the diff of those fixes, at most two rounds. If the second round still finds a 🔴, work stops and is reported to the owner.
+4. **If a gate fails**: fix it, repeat only the failed gate (for example `just coverage` or `just mutants`) until it passes, then `just check` once more on the last commit.
+5. **The owner may ask for gates earlier** for a particular task (for example risky sensitive code). Without that request, do not run them.
 
-Konsekuensi yang diterima owner: bug dan regresi bisa tertunda sampai akhir fase, dan perbaikannya terkumpul di satu putaran. Test yang ditulis bersama kode tetap wajib ada dan bermakna; hanya eksekusinya yang ditunda, jadi test yang salah atau gagal baru ketahuan di akhir fase.
+Accepted consequence: bugs and regressions may wait until the end of the phase, and their fixes pile up in one round. Tests written with the code are still required and must be meaningful; only running them is deferred, so a wrong or failing test is found at the end of the phase.
 
-## 1. Gate otomatis (CI)
+## 1. Automated gates (CI)
 
-Rilis dan PR ke `main` tidak bisa di-merge kalau salah satu gagal. Untuk PR ke `develop`, gate ini ditunda sampai akhir fase dan dijalankan di lokal dengan `just check`; CI GitHub hanya menjalankannya untuk PR ke `main` ([alasannya](gitflow.md#ci-hanya-untuk-main)).
+A release and a pull request into `main` cannot be merged if any of these fails. For pull requests into `develop` these gates are deferred to the end of the phase and run locally with `just check`; GitHub CI runs them only for pull requests into `main` ([why](gitflow.md#ci-only-for-main)).
 
-| Gate | Perintah / alat |
+| Gate | Command or tool |
 |---|---|
 | Format | `cargo fmt --check`, `prettier --check` |
-| Lint | `cargo clippy --workspace --all-targets --all-features` (warning = gagal), `eslint`, `svelte-check`, `stylelint`, `shellcheck` |
-| Build | semua binary untuk x86_64 & aarch64 musl, statis dan bisa dijalankan (`just build <arch>`) |
-| Test | semua lapisan di [testing](testing.md#lapisan-test) yang relevan, juga di aarch64 |
-| Coverage | ≥ 95 % (per crate dan total) |
-| Mutation | tidak ada mutant selamat di kode yang berubah |
-| Dependensi | `cargo deny check`, `cargo audit`, audit pnpm |
-| Anggaran resource | RSS & ukuran binary dalam batas |
-| HTTP/2 | `just h2spec` untuk PR yang menyentuh `rakitra-proxy`: h2spec mode ketat terhadap binary rilis. Di luar `just check` karena mengunduh h2spec (versi dan SHA-256 dikunci) |
-| Test sistem | `just system <image>` untuk PR yang menyentuh `rakitra-helper`, runtime, proxy, installer, atau `rakitra-run`, di distro yang terdampak ([test sistem](testing.md#test-sistem)). Di luar `just check` karena butuh KVM dan image distro |
-| Changelog | format `CHANGELOG.md` sesuai [kebijakan](changelog.md); entri bila perubahan perlu diketahui pengguna |
-| Dokumentasi | `cargo doc` tanpa warning, tautan di `docs/` valid |
-| Commit | format Conventional Commits, ada `Signed-off-by`; judul PR ke `develop` beserta akhiran ` (#N)` lolos aturan subjek (`cargo xtask title`) |
+| Lint | `cargo clippy --workspace --all-targets --all-features` (warnings fail), `eslint`, `svelte-check`, `stylelint`, `shellcheck` |
+| Build | all binaries for x86_64 and aarch64 musl, static and runnable (`just build <arch>`) |
+| Test | every relevant layer in [testing](testing.md#test-layers), also on aarch64 |
+| Coverage | at least 95% (per crate and total) |
+| Mutation | no surviving mutant in changed code |
+| Dependencies | `cargo deny check`, `cargo audit`, pnpm audit |
+| Resource budget | RSS and binary size within limits |
+| HTTP/2 | `just h2spec` for pull requests touching `rakitra-proxy`: h2spec strict mode against the release binary. Outside `just check` because it downloads h2spec (version and SHA-256 are pinned) |
+| System tests | `just system <image>` for pull requests touching `rakitra-helper`, the runtime, the proxy, the installer or `rakitra-run`, on the affected distributions ([system tests](testing.md#system-tests)). Outside `just check` because it needs KVM and distribution images |
+| Changelog | `CHANGELOG.md` follows the [policy](changelog.md), with an entry if users need to know |
+| Documentation | `cargo doc` without warnings, links in `docs/` valid |
+| Commit | Conventional Commits, `Signed-off-by` present; the title of a pull request into `develop` including ` (#N)` passes the subject rules (`cargo xtask title`) |
 
-CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) menjalankan gate ini dengan resep `just` yang sama seperti di lokal, jadi keduanya tidak bisa berbeda. Mutation testing di PR hanya untuk kode yang berubah; seluruh workspace diuji sebelum setiap rilis (`just mutants-all`). Di CI, build musl dan test berjalan di runner x86_64 dan aarch64 (ARM asli GitHub), sehingga binary kedua arsitektur juga dijalankan, bukan hanya di-compile. Anggaran resource diukur pada build musl x86_64.
+The web lint tools apply once the web UI exists.
 
-Di lokal, semua gate dijalankan dengan `just check` ([justfile](../../justfile)), sekali di akhir fase ([urutan kerja](#urutan-kerja)). Setiap gate juga bisa dijalankan sendiri, mis. `just coverage` atau `just mutants`. Pemeriksaan yang tidak tersedia sebagai alat siap pakai (coverage per crate, format commit, isi changelog, tautan dokumentasi) ada di crate `xtask` dan dipanggil lewat `cargo xtask <perintah>`.
+CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs these gates with the same `just` recipes as locally, so the two cannot differ. Mutation testing in a pull request covers only changed code; the whole workspace is tested before every release (`just mutants-all`). In CI, musl builds and tests run on x86_64 and aarch64 runners (GitHub's real ARM), so the binaries of both architectures are run, not only compiled. Resource budgets are measured on the x86_64 musl build.
 
-Alat yang dibutuhkan: [`just`](https://github.com/casey/just), `cargo-llvm-cov`, `cargo-mutants`, `cargo-deny`, `cargo-audit`, dan `cargo-fuzz` (`cargo install --locked <nama>`), ditambah `musl-gcc` (paket `musl-tools`) dan target `x86_64-unknown-linux-musl` (`rustup target add`) untuk build dan uji anggaran. Test sistem juga butuh QEMU, `qemu-img`, OpenSSH client, `curl`, dan akses ke `/dev/kvm` ([tools/vm](../../tools/vm/README.md#kebutuhan)). Toolchain Rust dipin di `rust-toolchain.toml` dan `fuzz/rust-toolchain.toml`, dan dipasang otomatis oleh `rustup`.
+Locally, all gates run with `just check` ([justfile](../../justfile)), once at the end of a phase ([order of work](#order-of-work)). Each gate can also be run alone, for example `just coverage` or `just mutants`. Checks not available as ready made tools (per crate coverage, commit format, changelog content, documentation links) are in the `xtask` crate and run with `cargo xtask <command>`.
 
-## 2. Review mandiri
+Required tools: [`just`](https://github.com/casey/just), `cargo-llvm-cov`, `cargo-mutants`, `cargo-deny`, `cargo-audit` and `cargo-fuzz` (`cargo install --locked <name>`), plus `musl-gcc` (package `musl-tools`) and the `x86_64-unknown-linux-musl` target (`rustup target add`) for builds and budget tests. System tests also need QEMU, `qemu-img`, the OpenSSH client, `curl` and access to `/dev/kvm` ([tools/vm](../../tools/vm/README.md)). The Rust toolchain is pinned in `rust-toolchain.toml` and `fuzz/rust-toolchain.toml` and installed automatically by `rustup`.
 
-Sebelum meminta persetujuan, penulis (biasanya Claude Code) me-review diff-nya sendiri secara menyeluruh dengan skill `.claude/skills/code-review-guide` dan `.claude/skills/rust-rules`, lalu menuliskan hasilnya di deskripsi PR:
+## 2. Self review
 
-- Ringkasan perubahan dan alasannya
-- Matriks kasus test ([testing](testing.md#katalog-kasus-aneh))
-- Temuan review mandiri dengan label severity dan status (diperbaiki / alasan tidak diperbaiki)
-- Dampak keamanan, dampak resource (RAM/ukuran binary sebelum & sesudah), breaking change
-- Dokumen di `docs/` yang ikut diperbarui
+Before asking for approval, the author reviews their own diff thoroughly and writes the result in the pull request description:
+
+- A summary of the change and why
+- The test case matrix ([testing](testing.md#catalogue-of-odd-cases))
+- Self review findings with severity label and status (fixed, or why not)
+- Security impact, resource impact (RAM and binary size before and after), breaking changes
+- Documents in `docs/` updated with it
 
 ### Checklist
 
-**Kebenaran**
-- [ ] Perilaku sesuai dokumen di `docs/` (atau dokumen ikut diperbarui / ADR dibuat)
-- [ ] Semua jalur error ditangani dan dites
-- [ ] Operasi multi-langkah aman bila terputus di tengah
-- [ ] Tidak ada race condition, lock melewati `.await`, atau channel tanpa batas
+**Correctness**
 
-**Keamanan**
-- [ ] Input dari luar di-parse menjadi tipe tervalidasi di batas sistem
-- [ ] Tidak ada shell, SQL dinamis, atau path dari input tanpa normalisasi
-- [ ] Secret tidak bisa masuk ke log, error, atau respons API
-- [ ] Otorisasi dicek di lapisan service, dan matriks otorisasi diperbarui
-- [ ] Batas privilege tetap: hanya `rakitra-helper` yang root, dan helper hanya menerima operasi dari allowlist
+- [ ] Behaviour matches the documents in `docs/` (or the documents are updated, or an ADR is written)
+- [ ] Every error path is handled and tested
+- [ ] Multi-step operations are safe if interrupted halfway
+- [ ] No race conditions, locks held across `.await` or unbounded channels
 
-**Test**
-- [ ] Test positif, negatif, batas, dan kasus aneh yang relevan
-- [ ] Test gagal tanpa perubahan ini (untuk bug fix: test regresi)
-- [ ] Tidak ada test tautologis, `#[ignore]`, `sleep`, atau retry
+**Security**
 
-**Kualitas**
-- [ ] Mengikuti [standar kode](coding-standards.md)
-- [ ] Tidak ada duplikasi yang bisa memakai kode yang sudah ada
-- [ ] Nama jelas, fungsi kecil, tidak ada kode mati
-- [ ] Dependensi baru sudah dijustifikasi
+- [ ] Outside input is parsed into validated types at the system boundary
+- [ ] No shell, dynamic SQL or paths from input without normalisation
+- [ ] Secrets cannot reach logs, errors or API responses
+- [ ] Authorization is checked in the service layer, and the authorization matrix is updated
+- [ ] The privilege boundary holds: only `rakitra-helper` is root, and it accepts only operations on its allowlist
 
-**Kelengkapan**
-- [ ] `CHANGELOG.md` diperbarui
-- [ ] `docs/` diperbarui bila perilaku, konfigurasi, atau arsitektur berubah
-- [ ] Fitur tersedia di CLI, TUI, dan Web UI (atau dicatat di roadmap)
+**Tests**
 
-## 3. Review independen (kode sensitif)
+- [ ] Positive, negative, boundary and relevant odd case tests
+- [ ] A test fails without this change (for bug fixes: a regression test)
+- [ ] No tautological tests, `#[ignore]`, `sleep` or retries
 
-Wajib untuk PR yang menyentuh: `rakitra-helper`, `rakitra-run`, `rakitra-auth`, `rakitra-crypto`, `rakitra-ipc`, parser dan TLS di `rakitra-proxy`, `rakitra-wg`, join/mTLS multi-server, installer, migrasi database, aturan firewall, atau sandbox.
+**Quality**
 
-Review dijalankan dalam konteks yang bersih (sub-agent baru atau `/code-review` dan `/security-review`), bukan oleh sesi yang menulis kodenya, agar tidak bias. Temuannya ditambahkan ke PR dan semua temuan 🔴 diperbaiki sebelum lanjut. Kapan review diulang dan seberapa luas mengikuti [urutan kerja](#urutan-kerja).
+- [ ] Follows the [coding standards](coding-standards.md)
+- [ ] No duplication of code that already exists
+- [ ] Clear names, small functions, no dead code
+- [ ] New dependencies are justified
 
-## 4. Persetujuan owner
+**Completeness**
 
-Owner membaca ringkasan PR, temuan review, dan hasil gate, lalu memutuskan:
-- ✅ **Setuju**: merge dijalankan sesuai [gitflow](gitflow.md)
-- 🔄 **Minta perubahan**: kembali ke langkah sebelumnya
-- ❌ **Tolak**: branch ditutup, alasannya dicatat
+- [ ] `CHANGELOG.md` updated
+- [ ] `docs/` updated if behaviour, configuration or architecture changed
+- [ ] The feature is available in CLI, TUI and web UI (or recorded in the roadmap)
+
+## 3. Independent review (sensitive code)
+
+Required for pull requests touching `rakitra-helper`, `rakitra-run`, `rakitra-auth`, `rakitra-crypto`, `rakitra-ipc`, the parser and TLS in `rakitra-proxy`, `rakitra-wg`, multi-server join and mTLS, the installer, database migrations, firewall rules or the sandbox.
+
+The review is done with a clean context (a reviewer who did not write the code, or a fresh automated review), so it is not biased. Findings are added to the pull request and every 🔴 is fixed before continuing. When the review is repeated, and how widely, follows the [order of work](#order-of-work).
+
+## 4. Owner approval
+
+The owner reads the pull request summary, review findings and gate results, then decides:
+
+- ✅ **Approve**: merge following [gitflow](gitflow.md)
+- 🔄 **Request changes**: back to the previous step
+- ❌ **Reject**: the branch is closed and the reason recorded
 
 ## Severity
 
-| Label | Arti | Tindakan |
+| Label | Meaning | Action |
 |---|---|---|
-| 🔴 `[blocking]` | Bug, celah keamanan, test kurang, gate gagal, pelanggaran standar | Wajib diperbaiki sebelum merge |
-| 🟡 `[important]` | Masalah desain atau kualitas yang berarti | Diperbaiki, atau owner menyetujui penundaan dengan issue tercatat |
-| 🟢 `[nit]` | Gaya, penamaan kecil | Opsional |
-| 💡 `[suggestion]` | Alternatif yang patut dipertimbangkan | Opsional |
+| 🔴 `[blocking]` | Bug, security hole, missing test, failed gate, broken standard | Must be fixed before merge |
+| 🟡 `[important]` | A significant design or quality problem | Fixed, or the owner accepts postponing it with a recorded issue |
+| 🟢 `[nit]` | Style, small naming | Optional |
+| 💡 `[suggestion]` | An alternative worth considering | Optional |
 
-Setiap temuan menyebut: file dan baris, masalahnya, skenario gagal yang konkret, dan perbaikannya.
+Every finding names the file and line, the problem, a concrete failure scenario and the fix.
 
-## Ukuran PR
+## Pull request size
 
-- Ideal ≤ 400 baris perubahan (di luar test, snapshot, lockfile, dan kode yang digenerate).
-- PR yang lebih besar dipecah, kecuali owner menyetujui (mis. migrasi mekanis).
+- Ideally at most 400 changed lines (excluding tests, snapshots, lockfiles and generated code).
+- Larger pull requests are split, unless the owner agrees (for example a mechanical migration).
