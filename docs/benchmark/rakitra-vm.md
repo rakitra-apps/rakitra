@@ -63,6 +63,18 @@ Puncak proxy melampaui 15 MB di bawah beban ekstrem. Anggaran itu berlaku untuk 
 
 Pesan CLI saat disk penuh tidak menyebut bahwa disknya penuh.
 
-## Idle dan soak (10.7a, 10.7e)
+## Idle (10.7a)
+
+Tiga jendela 20 menit tanpa trafik, total 1 jam.
+
+| Komponen | RSS | fd | Wakeup per detik | Waktu CPU dalam 1 jam |
+|---|---|---|---|---|
+| `rakitrad` | 11,6 MiB, tetap | 24, tetap | sekitar 2 | 0,26 detik |
+| `rakitra-proxy` | 3,0–3,2 MiB | 13, tetap | sekitar 0,2 | 0,04 detik |
+| `rakitra-helper` | 1,3 MiB, tetap | 11, tetap | 0 | 0 |
+
+Tidak ada kenaikan memori atau fd. Rentang 1 jam terlalu pendek untuk melihat hal yang muncul per hari, seperti perpanjangan sertifikat.
+
+## Soak (10.7e)
 
 Sedang diukur.
