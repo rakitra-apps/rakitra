@@ -431,7 +431,7 @@ impl TlsServer {
                 let mut seen = Vec::new();
                 for answer in answers {
                     let accepted =
-                        tokio::time::timeout(Duration::from_secs(20), listener.accept()).await;
+                        tokio::time::timeout(Duration::from_secs(10), listener.accept()).await;
                     let Ok(Ok((tcp, _))) = accepted else { break };
                     let Ok(mut tls) = acceptor.accept(tcp).await else {
                         seen.push(String::new());

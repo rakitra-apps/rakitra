@@ -200,7 +200,7 @@ pub(crate) fn certificate_cell(certificate: &CertificateInfo) -> String {
         CertificateState::Expiring => format!("expiring {ends}"),
         CertificateState::Expired => format!("expired {ends}"),
         CertificateState::NeedsDns01 => "needs DNS-01".to_owned(),
-        CertificateState::Disabled => "disabled".to_owned(),
+        CertificateState::Disabled => "disabled (see: rakitra acme enable)".to_owned(),
         _ => "unknown".to_owned(),
     };
     if let (true, Some(next)) = (certificate.failures > 0, certificate.next_attempt_unix_ms) {

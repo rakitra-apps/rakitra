@@ -46,6 +46,13 @@ rakitra setup --admin your-name
 
 `setup` configures the firewall, hardens the kernel, adds swap on small servers, turns on automatic security updates, disables SSH password login (only when an authorized key already exists) and creates the first owner account.
 
+It also asks whether you agree to [Let's Encrypt's terms of service](https://letsencrypt.org/repository/). Answer `y` to get HTTPS certificates for your domains. When setup runs without a terminal, add `--acme-terms-agreed` to agree. To turn certificates on later:
+
+```sh
+sudo rakitra acme enable --email you@example.com   # the address is optional
+sudo rakitra acme status
+```
+
 > **Keep your current SSH session open.** The firewall rules are **rolled back after 60 seconds** unless you confirm them from a new SSH session.
 
 ### Profiles

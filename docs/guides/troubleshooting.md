@@ -54,6 +54,8 @@ The firewall set by `rakitra setup` rolls back if you do not confirm it within 6
 
 ## A certificate was not issued
 
+- `disabled` in `rakitra domain list` means nobody agreed to the CA's terms yet. Run `sudo rakitra acme enable` on the server.
+- A browser warning after `--staging` is expected. Run `sudo rakitra acme enable` again without it, then delete the domain and add it again.
 - Check that the domain's DNS points to the server and that ports 80 and 443 are open.
 - Wildcards work only with DNS-01, so run `rakitra dns add` first.
 - To request the certificate again, see `rakitra domain renew --help`.
