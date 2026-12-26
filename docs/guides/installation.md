@@ -2,7 +2,7 @@
 
 This guide installs Rakitra on one server and connects your laptop to it. When you are done, continue with [your first deploy](first-deploy.md).
 
-> **Not available yet:** `v0.2.0` has not been published, and `get.rakitra.app` is not online (it is planned together with the project website). The commands below that use it do not work today. Once `v0.2.0` is out, take [`installer/install.sh`](../../installer/install.sh) from the release tag and run `sh install.sh --version 0.2.0` as root instead.
+> **Not available yet:** `get.rakitra.app` is not online (it is planned together with the project website), so the commands below that use it do not work today. Take [`installer/install.sh`](../../installer/install.sh) from the `v0.2.0` release tag and run `sh install.sh --version 0.2.0` as root instead.
 >
 > There is no web panel yet, so every step here uses the `rakitra` command line.
 
