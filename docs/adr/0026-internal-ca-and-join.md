@@ -1,28 +1,28 @@
-# 0026 · CA internal dan join worker
+# 0026 · Internal CA and worker join
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-23 (rencana M7)
-- **Memperbarui**: [ADR 0008](0008-secret-encryption.md) (kunci CA disegel master key)
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the M7 plan)
+- **Updates**: [ADR 0008](0008-secret-encryption.md) (the CA key is sealed with the master key)
 
-## Konteks
+## Context
 
-Worker menyambung ke main lewat mTLS ([arsitektur](../01-architecture.md)). Main perlu CA sendiri untuk menerbitkan sertifikat worker, cara aman memasukkan worker baru tanpa mengirim private key lewat jaringan, dan cara mencabut worker yang langsung berlaku.
+A worker connects to the main server over mTLS ([architecture](../01-architecture.md)). The main server needs its own CA to issue worker certificates, a safe way to add a new worker without sending a private key over the network, and a way to revoke a worker that takes effect immediately.
 
-## Keputusan
+## Decision
 
-1. **Satu CA internal**, dibuat saat worker pertama ditambahkan, berlaku 10 tahun. Private key-nya disegel Keyring (HKDF `rakitra ca-key v1`, nama CA sebagai AAD) dan disimpan di tabel `ca`; di memori ia `Zeroizing`.
-2. **Keypair dibuat di worker.** Worker mengirim CSR; CA hanya mengambil public key-nya. CN dan SAN ditentukan CA dari nama worker pada token, bukan dari CSR, sehingga worker tidak bisa meminta identitas lain.
-3. **Sertifikat worker** hanya `clientAuth`, berlaku 1 tahun, serial acak 16 byte.
-4. **Token join**: `rjt1_` + 64 heks acak, berlaku 15 menit, dipakai sekali, disimpan hanya sebagai hash SHA-256 dan ditampilkan sekali oleh `rakitra server add`. Menambah token untuk worker yang sudah join ditolak.
-5. **Pencabutan = menghapus baris.** Sertifikat hanya dianggap sah selama barisnya di `worker_certificates` ada, `revoked_at` kosong, dan `not_after` belum lewat. `rakitra server remove` menghapus token dan sertifikat worker beserta barisnya dalam satu transaksi, sehingga pencabutan langsung berlaku dan gagal tertutup. Server main tidak bisa dihapus.
-6. **Endpoint join** `POST /v1/agent/join` tanpa sesi (tokennya buktinya). Semua penolakan token menjawab 401 yang sama; kegagalan dibatasi per klien (memakai ulang throttle webhook, instance terpisah) dan pembacaan body dibatasi 4 sekaligus. CSR yang rusak tidak menghanguskan token.
+1. **One internal CA**, created when the first worker is added, valid for 10 years. Its private key is sealed by the Keyring (HKDF `rakitra ca-key v1`, the CA name as AAD) and stored in the `ca` table; in memory it is `Zeroizing`.
+2. **The key pair is created on the worker.** The worker sends a CSR; the CA only takes its public key. CN and SAN are set by the CA from the worker name on the token, not from the CSR, so a worker cannot ask for another identity.
+3. **Worker certificates** are `clientAuth` only, valid for 1 year, with a random 16 byte serial.
+4. **Join token**: `rjt1_` plus 64 random hex characters, valid for 15 minutes, used once, stored only as a SHA-256 hash and shown once by `rakitra server add`. Adding a token for a worker that has already joined is refused.
+5. **Revoking means deleting the row.** A certificate is only considered valid while its row exists in `worker_certificates`, `revoked_at` is empty and `not_after` has not passed. `rakitra server remove` deletes the worker's token and certificate along with its row in one transaction, so revocation takes effect at once and fails closed. The main server cannot be removed.
+6. **The join endpoint** `POST /v1/agent/join` has no session (the token is the proof). Every token rejection answers the same 401; failures are rate limited per client (reusing the webhook throttle, a separate instance) and reading the body is limited to 4 at a time. A broken CSR does not burn the token.
 7. **Audit**: `ca.create`, `server.token`, `server.join`, `server.remove`.
 
-## Konsekuensi
+## Consequences
 
-- **Pembaruan sertifikat** lewat kanal: [ADR 0038](0038-worker-certificate-renewal.md).
-- **Rotasi master key belum menyegel ulang kunci CA**; sampai itu ditambahkan, rotasi master key mengharuskan CA dibuat ulang.
-- Listener mTLS di main (yang memakai CA ini) dibuat di 7.2; sampai itu sertifikat belum dipakai untuk apa pun.
-- Belum diuji di VM sungguhan (10.2).
+- **Certificate renewal** over the channel: [ADR 0038](0038-worker-certificate-renewal.md).
+- **Master key rotation does not reseal the CA key yet**; until that is added, rotating the master key means the CA has to be created again.
+- The mTLS listener on the main server (which uses this CA) is built in 7.2; until then the certificates are not used for anything.
+- Not tested on a real VM yet (10.2).

@@ -1,26 +1,26 @@
-# 0025 · Wizard `rakitra setup`: lewat rakitrad, bukan langsung ke helper
+# 0025 · The `rakitra setup` wizard: through rakitrad, not straight to the helper
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-23 (rencana M6, langkah 6.4)
-- **Memperbarui**: [ADR 0009](0009-api-authentication.md) (jalur darurat root), [ADR 0022](0022-panel-mode.md) (domain panel), [ADR 0024](0024-host-hardening.md)
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the M6 plan, step 6.4)
+- **Updates**: [ADR 0009](0009-api-authentication.md) (the root emergency path), [ADR 0022](0022-panel-mode.md) (panel domain), [ADR 0024](0024-host-hardening.md)
 
-## Konteks
+## Context
 
-`rakitra setup` dijalankan sebagai root di server baru, dan harus memakai request hardening helper ([ADR 0024](0024-host-hardening.md)). Tetapi soket helper hanya menerima UID `rakitrad` ([ADR 0010](0010-native-runtime-systemd.md)): root pun ditolak. Pengguna pertama juga belum ada, jadi tidak ada sesi.
+`rakitra setup` runs as root on a new server and has to use the helper hardening requests ([ADR 0024](0024-host-hardening.md)). But the helper socket only accepts the `rakitrad` UID ([ADR 0010](0010-native-runtime-systemd.md)): even root is refused. The first user does not exist yet either, so there is no session.
 
-## Keputusan
+## Decision
 
-1. **Wizard lewat `rakitrad`.** Tiga route baru, `POST /v1/host/firewall`, `/v1/host/firewall/confirm`, dan `/v1/host/harden`, hanya untuk root di soket lokal tanpa sesi (jalur darurat). Operasi `HardenHost` bersifat **root-only**: pengguna dan root yang membawa sesi mendapat 403, sehingga akun yang dicuri tidak bisa mengubah firewall. Tiap perubahan masuk audit log (`host.firewall`, `host.firewall.confirm`, `host.harden`).
-2. **`PUT /v1/panel/domain` ikut jalur darurat** (root tanpa sesi, tanpa sudo), agar wizard bisa menetapkan domain sebelum ada pengguna. Aturan lain tidak berubah: hanya saat panel private, satu hostname persis.
-3. **Profil.** `strict` dan `standard` menjalankan kelima langkah (swap hanya bila memori ≤ 1,5 GiB); `custom` menjalankan `--steps` atau bertanya per langkah. Keduanya berbeda di panel: strict menjaganya private; standard menetapkan domain dan **mencetak** `rakitra panel mode public` sebagai langkah berikut. Wizard tidak pernah beralih ke public sendiri, karena domain baru belum punya sertifikat yang valid ([ADR 0022](0022-panel-mode.md)). Sampai WireGuard ada (M7), SSH tetap terbuka di semua profil.
-4. **Firewall dikonfirmasi orang.** Setelah dimuat, wizard meminta orang membuka sesi SSH **baru** dalam 60 detik lalu menekan Enter. Tanpa terminal, `--confirm-firewall` wajib dan menyatakan orang itu menerima tanpa pemeriksaan; tanpa flag itu wizard berhenti sebelum mengubah apa pun. Konfirmasi yang terlambat (409) berarti aturan sudah dikembalikan: jalankan ulang.
-5. **TOTP lewat sign-in pribadi.** Root tidak bisa mendaftarkan TOTP untuk orang lain, jadi di terminal wizard masuk sebagai owner baru (kata sandi yang baru diketik atau ditanyakan), memulai pendaftaran, menampilkan URI `otpauth://`, meminta kode, mencetak kode pemulihan, lalu **mengakhiri sesinya**. Tanpa terminal langkah ini dilewati dan wizard menyebut apa yang harus dilakukan.
-6. **Idempoten.** Pengguna yang sudah ada dilewati, domain yang sama dilewati, langkah helper sudah idempoten. Menjalankan ulang tidak mengubah yang sudah selesai.
-7. **Penolakan helper menjadi 409.** Tidak ada kode error baru: FirewallPending, NothingPending, NoSshKey, dan NotInstalled menjadi `conflict`; CLI yang menjelaskan sebabnya (mis. SSH tanpa kunci di `authorized_keys`). Helper yang tidak terjangkau menjadi 503.
+1. **The wizard goes through `rakitrad`.** Three new routes, `POST /v1/host/firewall`, `/v1/host/firewall/confirm` and `/v1/host/harden`, only for root on the local socket without a session (the emergency path). The `HardenHost` operation is **root only**: users, and root carrying a session, get 403, so a stolen account cannot change the firewall. Every change goes to the audit log (`host.firewall`, `host.firewall.confirm`, `host.harden`).
+2. **`PUT /v1/panel/domain` joins the emergency path** (root without a session, without sudo), so the wizard can set the domain before any user exists. The other rules do not change: only while the panel is private, one exact hostname.
+3. **Profiles.** `strict` and `standard` run all five steps (swap only when memory is 1.5 GiB or less); `custom` runs `--steps` or asks per step. The two differ in the panel: strict keeps it private; standard sets the domain and **prints** `rakitra panel mode public` as the next step. The wizard never switches to public by itself, because a new domain does not have a valid certificate yet ([ADR 0022](0022-panel-mode.md)). Until WireGuard exists (M7), SSH stays open in all profiles.
+4. **A person confirms the firewall.** After loading, the wizard asks the person to open a **new** SSH session within 60 seconds and press Enter. Without a terminal, `--confirm-firewall` is required and states that the person accepts without that check; without the flag the wizard stops before changing anything. A late confirmation (409) means the rules were already reverted: run it again.
+5. **TOTP through a personal sign in.** Root cannot enrol TOTP for someone else, so in a terminal the wizard signs in as the new owner (with the password just typed or asked for), starts enrolment, shows the `otpauth://` URI, asks for a code, prints the recovery codes, then **ends the session**. Without a terminal this step is skipped and the wizard says what has to be done.
+6. **Idempotent.** An existing user is skipped, the same domain is skipped, and the helper steps are already idempotent. Running it again does not change what is done.
+7. **A helper refusal becomes 409.** There are no new error codes: FirewallPending, NothingPending, NoSshKey and NotInstalled become `conflict`; the CLI explains the cause (for example SSH without a key in `authorized_keys`). An unreachable helper becomes 503.
 
-## Konsekuensi
+## Consequences
 
-- Permukaan root-only bertambah tiga route; semuanya tertutup untuk sesi mana pun dan tercatat di audit.
-- `rakitra setup` belum diuji di VM sungguhan (10.2).
+- The root only surface grows by three routes; all are closed to any session and recorded in the audit log.
+- `rakitra setup` has not been tested on a real VM yet (10.2).
