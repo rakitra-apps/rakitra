@@ -284,14 +284,17 @@ cmd_soak() {
     local limit=()
     [ "$rate" = 0 ] || limit=(-q "$rate")
     snapshot "soak start"
-    (oha_run $site "${limit[@]}" -c 50 -z "${seconds}s" | tee -a "$out/$log") &
-    (oha_run $app "${limit[@]}" -c 50 -z "${seconds}s" | tee -a "$out/$log") &
-    local end=$(($(date +%s) + seconds))
-    while [ "$(date +%s)" -lt "$end" ]; do
-        sleep "$every"
+    local end=$(($(date +%s) + seconds)) left part host
+    # In parts: oha keeps every request in memory, and an unlimited run of
+    # hours outgrows the host.
+    while left=$((end - $(date +%s))) && [ "$left" -gt 0 ]; do
+        part=$((left < every ? left : every))
+        for host in $site $app; do
+            (oha_run "$host" "${limit[@]}" -c 50 -z "${part}s" | sed "s/^ /  $host:/" | tee -a "$out/$log") &
+        done
+        wait
         snapshot "soak $(date -u +%H:%M)"
     done
-    wait
     snapshot "soak end"
 }
 
