@@ -122,7 +122,7 @@ The caller and their permission are checked before the id in the path or the bod
 Only for logged-in users. Root without a session gets `401`, because these are not emergency operations. As with users, permission is checked before the id or body is read.
 
 - `GET` and `POST /v1/projects`, `GET` and `DELETE /v1/projects/{id}`, `GET` and `POST /v1/projects/{id}/environments`, `GET` and `DELETE /v1/environments/{id}`, `GET` and `POST /v1/environments/{id}/apps`, `GET /v1/apps` (all apps with their project and environment, `?name=` for one app), `GET` and `DELETE /v1/apps/{id}`, and `GET /v1/servers`.
-- Names and limits are parsed once into `rakitra-core` types ([name and value rules](06-interfaces.md#aturan-nama-dan-nilai)). A name that breaks the rules gets `422 name_invalid`, a memory limit `memory_invalid` and a CPU limit `cpu_invalid`. A taken name gets `409 name_taken`.
+- Names and limits are parsed once into `rakitra-core` types ([name and value rules](06-interfaces.md#name-and-value-rules)). A name that breaks the rules gets `422 name_invalid`, a memory limit `memory_invalid` and a CPU limit `cpu_invalid`. A taken name gets `409 name_taken`.
 - Deleting something that still has contents (a project with environments, an environment with apps, an app with domains or env vars) gets `409 in_use`. Nothing is deleted in a cascade.
 - Deleting a project needs sudo mode, checked again when the deletion is written. Creating and deleting environments and apps needs only an ordinary session (the `Change` operation).
 - An app runs on the main server unless `server_id` names another. A server that does not exist, including an unreadable id, gets `404 not_found`.

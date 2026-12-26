@@ -1,239 +1,291 @@
-# 06 · Antarmuka
+# 06 · Interfaces
 
-CLI, TUI, dan Web UI memakai API yang sama. Fitur baru belum dianggap selesai sebelum tersedia di ketiganya, kecuali dicatat di roadmap bahwa salah satunya menyusul.
+The CLI, the terminal UI (TUI) and the web UI use the same API. A new feature is not finished until it is available in all three, unless the roadmap says that one of them follows later. **Today only the CLI and the API exist**; the TUI and web UI are planned ([roadmap](10-roadmap.md)).
+
+Contents: [CLI](#cli) · [name and value rules](#name-and-value-rules) · [TUI](#tui-ratatui) · [web UI](#web-ui) · [config as code](#config-as-code-optional)
 
 ## CLI
 
-Di server, CLI memakai socket lokal `rakitrad`. Anggota grup `rakitra` memakainya tanpa `sudo`, setelah `rakitra login` seperti dari laptop. Root tanpa login hanya punya jalur darurat: membuat owner pertama, daftar user, reset password atau faktor kedua, cabut sesi, dan mode panel ([ADR 0009](adr/0009-api-authentication.md)).
+On the server, the CLI uses `rakitrad`'s local socket. Members of the `rakitra` group use it without `sudo`, after `rakitra login`, the same as from a laptop. Root without a login has only the emergency path: create the first owner, list users, reset a password or second factor, revoke sessions and change the panel mode ([ADR 0009](adr/0009-api-authentication.md)).
 
 ```bash
-# Instalasi (1 baris)
+# Install (one line)
 curl -fsSL https://get.rakitra.app | sh
 
-# Setup (wizard): profil hardening, admin pertama + TOTP, domain panel; bisa diulang
+# Setup wizard: hardening profile, first admin and TOTP, panel domain. Safe to run again.
 sudo rakitra setup [--profile strict|standard|custom] [--steps ...] [--ssh-port N]
-                   [--admin NAMA] [--panel-domain HOST] [--confirm-firewall]
+                   [--admin NAME] [--panel-domain HOST] [--confirm-firewall]
 
-# Dari laptop
-rakitra login https://panel.example.com        # device flow, SSO/passkey
-rakitra app create web --git https://github.com/me/web --branch main
+# From a laptop
+rakitra login https://panel.example.com
+rakitra app create web --project shop --environment prod --git https://github.com/me/web
 rakitra domain add web app.example.com
-rakitra env set web DATABASE_URL=postgres://…  # terenkripsi
-rakitra deploy web                              # atau: git push → webhook
+rakitra env set web DATABASE_URL                # asks for the value, stored encrypted
+rakitra deploy web                              # or: git push, through a webhook
 rakitra logs web -f
 rakitra rollback web
-rakitra db create pg-main --type postgres --runtime native
-rakitra server add worker-a                     # token join untuk server baru
-rakitra app create api --server worker-a …      # deploy ke worker tertentu
-rakitra dns add cf --kind cloudflare            # provider DNS-01 (kredensial dari prompt)
-rakitra dns list                                # tanpa kredensial
+rakitra server add worker-a                     # join token for a new server
+rakitra app create api --server worker-a …      # run it on that worker
+rakitra dns add cf --kind cloudflare            # DNS-01 provider (credentials are prompted)
+rakitra dns list                                # never shows credentials
 rakitra dns remove cf
-rakitra panel mode private                      # atau: public
-rakitra tui                                     # dashboard interaktif
+rakitra panel mode private                      # or: public
 ```
 
-**Prinsip CLI**
-- Perintah pendek dan konsisten: `rakitra <resource> <aksi>`.
-- Output tabel untuk manusia, `--json` untuk script. Format JSON dianggap API publik: perubahan yang merusak = breaking change.
-- Prompt interaktif kalau argumen kurang, kecuali `--no-input` atau stdin bukan TTY.
-- `--json` mencetak body jawaban API apa adanya, satu dokumen JSON per perintah di stdout, termasuk field yang belum dikenal versi CLI itu. Error dengan `--json` dicetak ke stderr dengan bentuk `ErrorBody` API (`{"error":{"code":…,"message":…}}`). Error dari CLI sendiri memakai kode `invalid_argument`, `transport_failed`, `config_invalid`, `config_busy`, `interrupted`, atau `cancelled`, dan kode API yang belum dikenal versi CLI itu ditulis `unknown`.
-- Teks dari server dibersihkan sebelum dicetak untuk manusia: karakter kontrol dan karakter bidi (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) diganti `�`, sehingga nama atau pesan tidak bisa menyisipkan escape terminal.
-- `rakitra --version` menampilkan versi CLI, sedangkan `rakitra version` menanyakan versi `rakitrad`, API, IPC, dan skema database ke server. Keduanya juga mencetak tautan "Source" ke kode sumber versi yang berjalan (AGPL-3.0 pasal 13).
-- Exit code konsisten ([ADR 0016](adr/0016-cli.md#output-dan-exit-code)):
+Planned, not available yet: `rakitra db create` (managed databases), `rakitra tui`, and SSO or passkey login.
 
-  | Kode | Arti | Dari |
+### Principles
+
+- Short, consistent commands: `rakitra <resource> <action>`.
+- Tables for people, `--json` for scripts. The JSON format is a public API: a change that breaks it is a breaking change.
+- Missing arguments are prompted for, unless `--no-input` is given or stdin is not a TTY.
+- `--json` prints the API response body as it is, one JSON document per command on stdout, including fields this CLI version does not know yet. With `--json`, errors are printed to stderr in the API's `ErrorBody` shape (`{"error":{"code":…,"message":…}}`). Errors from the CLI itself use the codes `invalid_argument`, `transport_failed`, `config_invalid`, `config_busy`, `interrupted` or `cancelled`; an API code this CLI version does not know is written as `unknown`.
+- Text from the server is cleaned before it is printed for people: control characters and bidi characters (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are replaced with `U+FFFD`, so a name or message cannot smuggle terminal escapes.
+- `rakitra --version` shows the CLI version. `rakitra version` asks the server for the versions of `rakitrad`, the API, IPC and the database schema. Both also print a "Source" link to the source code of the running version (AGPL-3.0 section 13).
+- Secrets are never taken from arguments, which end up in shell history, when this can be avoided: `--from-file` and stdin are supported.
+- Exit codes are consistent ([ADR 0016](adr/0016-cli.md#output-dan-exit-code)):
+
+  | Code | Meaning | From |
   |---|---|---|
-  | 0 | sukses | `2xx`, `--help`, `--version` |
-  | 1 | error lain | `409`, `429`, `5xx`, transport, config, stdout yang tidak bisa ditulis |
-  | 2 | argumen salah | parse argumen di CLI, `400`, `413`, `422` |
-  | 3 | tidak terautentikasi | `401` |
-  | 4 | tidak berwenang | `403` |
-  | 5 | tidak ditemukan | `404` |
-  | 130 | dihentikan dengan `Ctrl-C` di prompt (kode CLI `interrupted`) | prompt |
-- Secret tidak pernah diterima lewat argumen di riwayat shell bila bisa dihindari: dukung `--from-file` dan stdin.
+  | 0 | success | `2xx`, `--help`, `--version` |
+  | 1 | other error | `409`, `429`, `5xx`, transport, config, stdout that cannot be written |
+  | 2 | bad argument | argument parsing in the CLI, `400`, `413`, `422` |
+  | 3 | not authenticated | `401` |
+  | 4 | not allowed | `403` |
+  | 5 | not found | `404` |
+  | 130 | stopped with `Ctrl-C` at a prompt (CLI code `interrupted`) | prompt |
 
-**Sesi CLI** ([ADR 0016](adr/0016-cli.md#sesi-dan-file-config))
-- `rakitra login [--username <nama>]` masuk dengan `transport: "bearer"`. Username diminta di prompt bila tidak diberikan. Password, lalu kode TOTP atau recovery code bila server menjawab `second_factor_required`, diminta tanpa echo. Enam digit dikirim sebagai kode TOTP, termasuk bila diselingi spasi seperti tampilan aplikasi authenticator (`123 456`); yang dikirim hanya digitnya. Selain itu dikirim apa adanya sebagai recovery code. Bila sudah ada token, sesi lama diakhiri (`DELETE /v1/session`) setelah token baru tersimpan. Bila gagal (selain `401`), login tetap berhasil (kode keluar 0) dan CLI menulis peringatan ke stderr bahwa sesi lama mungkin masih hidup. Dengan `--json`, peringatan itu berbentuk body error biasa.
-- Tanpa terminal, atau dengan `--no-input`, `--username` wajib dan secret dibaca dari stdin satu baris per secret: password, lalu faktor kedua bila diminta. Contoh: `printf '%s\n' "$PASS" | rakitra login --username ana --no-input`.
-- Prompt hanya muncul bila stdin dan stderr keduanya terminal. Saat prompt tanpa echo, tombol panah, Home, End, dan tombol kontrol lain tidak menjadi bagian jawaban. `Ctrl-C` atau `Ctrl-\` menghentikan perintah dengan kode 130 (keduanya dianggap pembatalan) setelah mode terminal dipulihkan.
-- Token sesi disimpan di `$XDG_CONFIG_HOME/rakitra/config.json` (default `~/.config/rakitra/config.json`): direktori `0700`, file `0600`, ditulis lewat file baru lalu `rename`. File yang berupa symlink, bukan milik user, terbuka untuk grup atau user lain, lebih dari 64 KiB, atau berisi field yang tidak dikenal ditolak dengan kode `config_invalid` beserta cara memperbaikinya, sebelum password diminta.
-- `login`, `logout`, `remote use`, `remote remove`, dan reauth (mode sudo) mengunci direktori config dari sebelum config dibaca sampai sesudah disimpan, supaya dua perintah yang berjalan bersamaan tidak saling menimpa. Perintah kedua menunggu paling lama 1 detik, lalu gagal dengan kode `config_busy` (exit 1), karena perintah pertama mungkin sedang menunggu password. `logout` dan `remote remove` tidak membuat direktori config bila belum ada.
-- `rakitra login --json` mencetak jawaban sign-in tanpa field `token`. Token hanya ada di file config.
-- `rakitra logout` memanggil `DELETE /v1/session`, lalu menghapus token dari config walaupun server tidak terjangkau atau menolak. Bila sesi di server tidak berhasil diakhiri (selain `401`, yang berarti sesi sudah berakhir), CLI keluar dengan kode error dan memberi tahu bahwa sesi mungkin masih hidup. Tanpa token, `logout` mencetak `Not signed in to local.` dan keluar 0. Dengan `--json`, `logout` yang berhasil tidak mencetak apa pun ke stdout.
-- `login`, `logout`, dan perintah lain memakai remote default (dipilih dengan `rakitra remote use`, awalnya `local`), atau remote yang disebut `--remote <nama>`. Nama yang tidak ada di daftar adalah argumen salah (kode 2). `rakitra bridge` mengabaikan `--remote`, karena selalu memakai socket di server tempat ia berjalan.
+### Login and CLI sessions
 
-**Remote** ([ADR 0016](adr/0016-cli.md#transport))
-- `local` (socket di server ini) selalu ada dan tidak bisa dihapus. Remote lain beralamat `ssh://[user@]host[:port]`: host berupa hostname (huruf kecil, termasuk alias satu label dari `~/.ssh/config`), IPv4, atau IPv6 dalam `[...]`; user mengikuti aturan username Linux; port 1–65535. Path, query, fragment, dan password ditolak. `https://host[:port]` adalah domain panel yang dijangkau lewat TLS (lihat di bawah); `http://` ditolak, karena password dan token tidak pernah lewat koneksi tanpa enkripsi. Alamat `https://` tidak boleh memuat user, password, path, query, atau fragment. Pesan error tidak mengulang alamat yang ditolak.
-- Remote `https://`: CLI menyambung langsung ke port domain panel (443 bila tidak disebut) dan memverifikasi sertifikat dengan root CA sistem operasi (`rustls-native-certs`); tidak ada opsi untuk melewati verifikasi, dan sertifikat yang tidak dipercaya membuat perintah gagal sebelum request apa pun terkirim. Header `Host` berisi domain panel supaya proxy bisa memilihnya. Tiap request memakai koneksi sendiri. `rakitra login https://<domain>` memakai alur sign-in, token, dan config yang sama dengan remote `ssh://`; nama remote bawaannya adalah hostname (IP butuh `--as`). Sesi lewat jalur ini hanya bisa dipakai selama panel berstatus public ([ADR 0022](adr/0022-panel-mode.md)).
-- CLI menjalankan `ssh` dari `PATH` tanpa shell: `ssh -T -x -a -o ClearAllForwardings=yes [-l user] [-p port] -- <host> rakitra bridge`. Dengan `--no-input`, CLI menambahkan `-o BatchMode=yes`, sehingga `ssh` gagal alih-alih bertanya. Host key, agent, dan autentikasi diurus `ssh` dan `~/.ssh/config`. Pesan dan prompt `ssh` tampil di stderr.
-- Batas waktu 30 detik per request mencakup autentikasi `ssh`, jadi prompt passphrase atau konfirmasi host key harus dijawab dalam waktu itu. Setelah jawaban diterima, `ssh` diberi 5 detik untuk selesai sebelum dihentikan; mode terminal (`/dev/tty`) dipulihkan setelahnya. Request dalam satu langkah perintah (misalnya pencarian nama lalu request-nya) berbagi satu koneksi `ssh`; login ke akun dengan faktor kedua membuka dua koneksi `ssh`. Bila `ssh` gagal (exit status 255), pesan CLI menyebutnya; status lain berarti `rakitra bridge` di server yang gagal (127: `rakitra` tidak terpasang di server). Pesan aslinya ada di atas pesan CLI.
-- `rakitra login <alamat> [--as <nama>]` masuk ke server di alamat itu, lalu menyimpan remote beserta token-nya. Tanpa `--as`, namanya hostname alamat itu. Alamat IP wajib diberi nama dengan `--as`. Login ulang ke nama dan alamat yang sama mengganti token; nama yang sudah dipakai alamat lain ditolak. `rakitra login local` sama dengan `rakitra login --remote local`. Alamat dan `--remote` tidak bisa dipakai bersamaan. Login tidak mengganti remote default; CLI memberi tahu cara memakainya.
-- `rakitra remote list` mendaftar `local` dulu, lalu remote lain urut nama, dengan tanda `*` di remote default dan apakah sudah login. Dengan `--json`: `{"current":"<nama>","remotes":[{"name":…,"address":…,"signed_in":true|false}]}`.
-- `rakitra remote use <nama>` menjadikan remote itu default untuk perintah tanpa `--remote`.
-- `rakitra remote remove <nama>` mengakhiri sesinya di server (bila ada token), lalu menghapus remote dari config walaupun server tidak terjangkau. Bila sesi tidak berhasil diakhiri (selain `401`), CLI keluar dengan kode error dan memberi tahu bahwa sesi mungkin masih hidup. Bila remote itu default, default kembali ke `local`. Dengan `--json`, `remote use` dan `remote remove` yang berhasil tidak mencetak apa pun ke stdout.
-- Isi file config: `{"current":"prod","remotes":{"prod":{"address":"ssh://ana@prod.example","token":"rks1_…"},"local":{"token":"rks1_…"}}}`. `current` dan `token` opsional, `local` tidak punya `address`, dan remote lain wajib punya alamat `ssh://`.
+[ADR 0016](adr/0016-cli.md#sesi-dan-file-config)
 
-**Project, environment, dan app** ([ADR 0016](adr/0016-cli.md#struktur-perintah))
-- `rakitra project list|create <nama>|delete <nama>`, `rakitra environment list <project>|create <project> <nama>|delete <project> <nama>`, dan `rakitra app list|show <app>|create <nama>|delete <app>`.
-- `rakitra app create <nama> --project <p> --environment <e> [--memory 512M] [--cpu 50%]` membuat app di environment itu. Tanpa `--memory` atau `--cpu`, app tidak punya batas sendiri. `--project` dan `--environment` ditanyakan di prompt bila tidak diberikan; tanpa terminal atau dengan `--no-input`, keduanya wajib (`-p` dan `-e` untuk singkatnya).
-- Perintah menyebut nama, sedangkan API memakai id. CLI mencari id dari nama sebelum request-nya, dengan request terpisah (`GET /v1/projects`, `GET /v1/projects/{id}/environments`, `GET /v1/apps?name=`). Nama yang tidak ada keluar dengan kode 5 (`not_found`) dan menyebut perintah untuk melihat daftarnya. Nama diperiksa dengan [aturan nama](#aturan-nama-dan-nilai) sebelum apa pun dikirim (kode 2), dan id dari server diperiksa sebagai UUIDv7 sebelum masuk ke path request.
-- Tabel untuk manusia: `NAME  CREATED (UTC)` untuk project dan environment, `NAME  PROJECT  ENVIRONMENT` untuk app, dan `app show` menampilkan nama, project, environment, memori, CPU (`none` bila tanpa batas sendiri), waktu dibuat, dan id. Waktu ditulis dalam UTC sampai menit (`2026-12-17 10:46`). Dengan `--json`, `list`, `show`, dan `create` mencetak jawaban API apa adanya, dan `delete` yang berhasil tidak mencetak apa pun.
-- `delete` meminta konfirmasi `[y/N]` di terminal; hanya `y` atau `yes` (huruf besar atau kecil) yang menghapus. Jawaban lain, juga input yang berakhir (`Ctrl-D`) atau gagal dibaca, keluar dengan kode 1 dan kode CLI `cancelled` tanpa mengirim request; `Ctrl-C` tetap keluar dengan kode 130. Tanpa terminal atau dengan `--no-input`, `--yes` (`-y`) wajib (kode 2 bila tidak ada).
-- Request yang butuh mode sudo (misalnya `project delete`) dan dijawab `403 reauth_required` membuat CLI meminta password lagi tanpa echo, lalu kode TOTP atau recovery code bila diminta, memanggil `POST /v1/session/reauth`, dan mengulang request itu sekali. Reauth mengganti token sesi, jadi token baru disimpan ke file config di bawah kunci yang sama seperti `login`; file config dikunci sebelum password diminta, sehingga perintah gagal dengan `config_busy` tanpa mengirim password bila perintah lain sedang mengubahnya, dan sebaliknya perintah lain yang mengubah config gagal dengan `config_busy` selama prompt password ini terbuka. Token tidak disimpan bila remote itu dihapus atau diarahkan ke alamat lain sejak perintah dimulai. Tanpa terminal atau dengan `--no-input`, CLI tidak bertanya dan keluar dengan kode 4 (`reauth_required`).
-- Jawaban `401` ditambah petunjuk `sign in with: rakitra login --remote <nama>`.
+- `rakitra login [--username <name>]` logs in with `transport: "bearer"`. The username is prompted for if not given. The password, then a TOTP or recovery code when the server answers `second_factor_required`, are read without echo. Six digits are sent as a TOTP code, also when they contain spaces as authenticator apps show them (`123 456`); only the digits are sent. Anything else is sent as it is, as a recovery code. If there is already a token, the old session is ended (`DELETE /v1/session`) after the new token has been saved. If that fails (other than `401`), the login still succeeds (exit code 0) and the CLI warns on stderr that the old session may still be alive. With `--json`, that warning has the shape of an ordinary error body.
+- Without a terminal, or with `--no-input`, `--username` is required and secrets are read from stdin, one line each: the password, then the second factor if asked. For example: `printf '%s\n' "$PASS" | rakitra login --username ana --no-input`.
+- Prompts appear only when stdin and stderr are both terminals. At a prompt without echo, arrow keys, Home, End and other control keys do not become part of the answer. `Ctrl-C` or `Ctrl-\` stops the command with code 130 (both count as cancelling) after the terminal mode has been restored.
+- The session token is stored in `$XDG_CONFIG_HOME/rakitra/config.json` (default `~/.config/rakitra/config.json`): directory `0700`, file `0600`, written to a new file and then `rename`d. A file that is a symlink, not owned by the user, open to group or others, larger than 64 KiB, or containing unknown fields is rejected with code `config_invalid` and instructions for fixing it, before the password is asked for.
+- `login`, `logout`, `remote use`, `remote remove` and re-authentication (sudo mode) lock the config directory from before the config is read until after it is saved, so two commands running at once do not overwrite each other. The second command waits at most 1 second, then fails with code `config_busy` (exit 1), because the first may be waiting for a password. `logout` and `remote remove` do not create the config directory if it does not exist.
+- `rakitra login --json` prints the sign-in response without the `token` field. The token exists only in the config file.
+- `rakitra logout` calls `DELETE /v1/session`, then removes the token from the config even if the server is unreachable or refuses. If the session on the server could not be ended (other than `401`, which means it has already ended), the CLI exits with an error code and says the session may still be alive. Without a token, `logout` prints `Not signed in to local.` and exits 0. With `--json`, a successful `logout` prints nothing on stdout.
+- `login`, `logout` and the other commands use the default remote (chosen with `rakitra remote use`, initially `local`), or the remote named with `--remote <name>`. A name that is not in the list is a bad argument (code 2). `rakitra bridge` ignores `--remote`, because it always uses the socket of the server it runs on.
 
-**Env var dan sumber Git** ([ADR 0016](adr/0016-cli.md#struktur-perintah))
-- `rakitra env list <app>` mendaftar nama env var app (`NAME  UPDATED (UTC)`), tanpa nilainya. `rakitra env get <app> <NAMA>` menampilkan nilainya; ini butuh mode sudo, jadi CLI meminta password lagi seperti di atas, dan setiap kali tercatat di log audit sebagai `env.reveal`. Ke pipe atau file, nilai ditulis persis seperti disimpan, tanpa newline di belakangnya, sehingga `rakitra env get web CERT > cert.pem` menghasilkan file yang sama. Di terminal, karakter kontrol dan karakter arah teks diganti `U+FFFD`, lalu diakhiri newline.
-- `rakitra env set <app> NAMA=NILAI` mengambil nilai dari argumen, dipisah di `=` pertama, jadi nilai boleh berisi `=` dan boleh kosong. Argumen terlihat di riwayat shell dan daftar proses, jadi bentuk ini hanya untuk nilai yang bukan rahasia. `rakitra env set <app> NAMA` tanpa nilai meminta nilai tanpa echo di terminal; tanpa terminal atau dengan `--no-input`, nilainya seluruh stdin dikurangi satu newline di akhir (`\n` atau `\r\n`). `--from-file <FILE>` membaca nilai dari file persis apa adanya, cocok untuk nilai banyak baris seperti sertifikat, dan tidak bisa dipakai bersama `NAMA=NILAI`. Nilai harus UTF-8 dan tanpa NUL. `rakitrad` menyimpan nilai sampai 65 536 byte, tetapi request-nya (`{"value":…}` dalam JSON) tidak boleh melewati 64 KiB yang dibaca `rakitrad`, jadi nilai teks biasa paling panjang 65 524 byte, dan lebih pendek lagi bila banyak berisi kutip, backslash, atau karakter kontrol, yang masing-masing dikirim sebagai 2–6 byte. Nilai yang melanggarnya ditolak sebelum dikirim (kode 2). Satu perintah men-set satu variabel.
-- `rakitra env delete <app> <NAMA>` menghapus satu env var. Perubahan env var berlaku pada deploy atau rollback berikutnya.
-- `rakitra git show <app>` menampilkan URL, branch, apakah token sudah di-set (beserta username yang dikirim bersamanya), apakah webhook sudah dibuat, dan waktu diubah. Token dan secret webhook tidak pernah ditampilkan.
-- `rakitra git set <app> <URL> [--branch <branch>]` memasang repo yang diambil setiap deploy Git; branch default `main`. URL dan branch diperiksa dengan aturan yang sama seperti di server sebelum dikirim. URL ke host atau port lain menghapus token dan webhook sumber itu. `rakitra git delete <app>` menghapus sumber Git beserta token dan webhook-nya.
-- `rakitra git token set <app> [--username <nama>] [--url <URL>] [--from-file <FILE>]` menyimpan token HTTPS untuk repo privat. Token diminta tanpa echo di terminal, dengan URL sumber di labelnya; tanpa terminal atau dengan `--no-input`, token dibaca dari seluruh stdin, atau dari file `--from-file`, dikurangi satu newline di akhir. Token dikirim bersama URL sumber saat ini (yang dibaca CLI lebih dulu dan diperiksa dengan aturan URL yang sama), atau URL dari `--url`, sehingga server menolaknya dengan `git_source_changed` (kode 1) bila sumber sudah dipindah sejak itu. Username default `x-access-token`. Dengan `--json`, perintah yang berhasil tidak mencetak apa pun. `rakitra git token delete <app>` menghapus token.
-- `rakitra git webhook create <app>` membuat secret webhook, atau menggantinya bila sudah ada, dan menampilkannya sekali bersama path penerima untuk GitHub (`/v1/hooks/<id>/github`, content type `application/json`) dan GitLab (`/v1/hooks/<id>/gitlab`). Alamat lengkapnya memakai alamat public panel, yang tersedia setelah proxy datang di M5. `rakitra git webhook delete <app>` menghapus webhook.
-- `rakitra app create <nama> … --git <URL> [--branch <branch>]` membuat app lalu memasang sumber Git-nya dalam request kedua. URL dan branch diperiksa sebelum app dibuat. Bila jawaban pembuatan app tidak terbaca atau request kedua gagal, app tetap ada dan CLI menyebut perintah `rakitra git set` lengkap dengan URL dan branch-nya untuk mengulanginya, dengan kode keluar dari kegagalan itu. `--branch` tanpa `--git` adalah argumen salah. Dengan `--json`, yang dicetak jawaban pembuatan app.
-- Semua `delete` di sini meminta konfirmasi seperti `delete` lainnya, dan nama env var diperiksa dengan [aturan nama env var](#aturan-nama-dan-nilai) sebelum dikirim.
+### Remotes
 
-**Deploy, rilis, dan rollback** ([ADR 0016](adr/0016-cli.md#upload-dari-direktori))
-- `rakitra deploy <app>` mengantrekan deploy dari sumber Git app (`POST /v1/apps/{id}/deployments` dengan `{"kind":"git"}`). App tanpa sumber Git dijawab `no_git_source` (kode 1).
-- `rakitra deploy <app> --archive <file.tar.gz>` mengunggah arsip yang sudah ada sebagai `application/gzip` dengan `Content-Length`. Sebelum apa pun dikirim, CLI memeriksa bahwa path itu file biasa dan paling besar 512 MiB, batas yang diterima `rakitrad` (kode 2 bila tidak). File dikirim per potongan 64 KiB tanpa dibaca utuh ke memori, dan CLI menunggu paling lama 16 menit sampai jawaban datang: server memberi upload 15 menit ditambah 30 detik untuk mencatat hasilnya, sehingga jawabannya selalu sampai lebih dulu. Isi arsip diperiksa oleh server, bukan CLI.
-- `rakitra deploy <app> --dir <direktori>` mengemas direktori itu menjadi `.tar.gz` sambil mengirimnya (chunked, tanpa file sementara dan tanpa membaca isinya utuh ke memori), dalam bentuk yang dibongkar `rakitrad` seperti arsip `--archive`. `--dir` dan `--archive` tidak bisa dipakai bersamaan. Aturannya:
-  - Hanya file biasa, direktori, dan symlink yang dikemas; symlink dikirim sebagai symlink, tidak diikuti. Yang berikut ditolak dengan kode 2 sebelum request apa pun dikirim: FIFO, socket, dan device; file yang tidak bisa dibaca; symlink yang mengarah ke luar direktori (target absolut, atau `..` yang naik melewati akar, dengan aturan yang sama seperti saat `rakitrad` membongkar upload); nama yang bukan UTF-8; path yang tidak lolos aturan path rilis (lebih dari 1024 byte, komponen lebih dari 255 byte, karakter kontrol); dan direktori yang kosong.
-  - Direktori `.git` di kedalaman mana pun dilewati.
-  - Urutan entri mengikuti nama, dan header-nya deterministik: pemilik 0, waktu tetap, mode `0755` untuk direktori dan file yang bisa dieksekusi, `0644` untuk file lain. Direktori yang sama menghasilkan arsip yang sama.
-  - Entri yang berubah jenis, menyusut, atau hilang antara pemindaian dan pengiriman menghentikan upload (kode 1), dan pesannya menyebut path entri itu. File yang diganti file biasa lain dikirim dengan isi barunya, dan file yang membesar hanya dikirim sepanjang ukurannya saat mulai dikirim.
-  - Arsip yang melewati 512 MiB setelah dikemas menghentikan upload (kode 1). Batas jumlah entri dan ukuran setelah dibongkar diperiksa server.
-- `deploy` tidak menunggu deploy selesai: ia mencetak id deployment yang diantrekan dan perintah untuk melihat statusnya, `rakitra deployment show <id>`.
-- `rakitra deployment list <app> [--limit <1–100>] [--before <id>]` mendaftar deployment, terbaru dulu (`ID  KIND  STATE  ACTOR  CREATED (UTC)  FINISHED (UTC)`); default 20 per halaman, dan `--before` melanjutkan dari id terakhir di halaman sebelumnya. Deployment yang gagal ditulis dengan penyebabnya, misalnya `failed (build_failed)`, dan yang belum selesai `-`. `rakitra deployment show <id>` menampilkan satu deployment, termasuk rilis yang dihasilkannya (`none` bila belum ada).
-- `rakitra release list <app>` mendaftar rilis app (`ID  LIVE  PROGRAM  CREATED (UTC)  LAST LIVE (UTC)`), dengan `live` pada rilis yang sedang berjalan dan `never` untuk rilis yang belum pernah live.
-- `rakitra rollback <app> [<rilis>]` mengantrekan rollback ke rilis itu. Tanpa rilis, CLI memilih rilis sebelum yang sekarang, yaitu rilis yang paling akhir live selain rilis yang sedang live. Bila tidak ada, perintah keluar dengan kode 5 dan menyebut `rakitra release list <app>`. Rollback tidak meminta konfirmasi, karena bisa dibalik dengan rollback lagi.
-- Nilai dari server yang belum dikenal versi CLI ini (jenis, status, atau penyebab gagal baru) ditampilkan sebagai `unknown`. Dengan `--json`, semua perintah ini mencetak jawaban API apa adanya.
-- Request yang dijawab `403 reauth_required` diulang setelah password diminta lagi seperti di atas; arsip `--archive` dikirim ulang dari awal, dan direktori `--dir` dikemas ulang.
+[ADR 0016](adr/0016-cli.md#transport)
 
-**Domain**
-- `rakitra domain list <app>` mendaftar domain app (`HOST  ID  ADDED (UTC)  CERTIFICATE  REDIRECTS TO`). Kolom `CERTIFICATE` memuat keadaan sertifikat domain: `none`, `valid until <waktu>`, `expiring <waktu>`, `expired <waktu>`, `needs DNS-01` (wildcard belum bisa dipesan otomatis), atau `disabled` (server tanpa `--acme-terms-agreed` atau tanpa `--proxy-uid`). Bila ada order yang gagal, ditambah `, N failed, next try <waktu>`. Jawaban API memuat objek `certificate` (`state`, `not_after_unix_ms`, `failures`, `next_attempt_unix_ms`, `last_error`), yaitu `not_after` dan `next_attempt` di [ADR 0019](adr/0019-acme.md); alasan kegagalan terakhir (`last_error`) hanya ada di `--json`, yang mencetaknya apa adanya.
-- `rakitra domain add <app> <host> [--redirect-to <host>]` menambah hostname atau wildcard (`*.example.com`). Host diperiksa dengan [aturan hostname](#aturan-nama-dan-nilai) sebelum dikirim (kode 2 bila tidak lolos) dan disimpan dalam huruf kecil; host yang sudah dipakai dijawab server dengan konflik. `--redirect-to` membuat pengunjung domain itu diarahkan ke hostname lain yang sudah dimiliki app, misalnya `rakitra domain add web www.example.com --redirect-to example.com`. Untuk mengubah tujuannya, hapus domain lalu tambahkan lagi.
-- `rakitra domain renew <app> <host>` meminta `rakitrad` memesan sertifikat domain itu sekarang, tanpa menunggu percobaan terjadwal berikutnya ([ADR 0019](adr/0019-acme.md)). Perintah ini hanya mengakhiri masa tunggu setelah percobaan yang gagal; batas 200 pesanan per 3 jam di seluruh server tetap berlaku, dan hitungan kegagalan tidak dihapus. Domain wildcard, server yang tidak memesan sertifikat, dan sertifikat yang masih berlaku lebih dari 30 hari dijawab `409` (`certificate_not_orderable`, `certificate_not_due`); permintaan kedua untuk domain yang sama dalam 10 menit dijawab `429` dengan `Retry-After`. Host yang tidak dimiliki app keluar dengan kode 5. Hasilnya dilihat dengan `rakitra domain list <app>`.
-- `rakitra domain delete <app> <host> [--yes]` menghapus domain berdasarkan host-nya, setelah konfirmasi `[y/N]` seperti `delete` lain. Domain yang masih menjadi tujuan redirect ditolak server. Host yang tidak dimiliki app keluar dengan kode 5 dan menyebut `rakitra domain list <app>`.
+- `local` (the socket on this server) always exists and cannot be removed. Other remotes have an address:
+  - `ssh://[user@]host[:port]`: the host is a hostname (lowercase, including a single label alias from `~/.ssh/config`), IPv4, or IPv6 in `[...]`; the user follows Linux username rules; the port is 1 to 65535. Paths, queries, fragments and passwords are rejected.
+  - `https://host[:port]`: the panel domain, reached over TLS. `http://` is rejected, because passwords and tokens never travel over an unencrypted connection. An `https://` address may not contain a user, password, path, query or fragment. Error messages do not repeat a rejected address.
+- `https://` remotes: the CLI connects directly to the panel domain's port (443 if not given) and verifies the certificate against the operating system's root CAs (`rustls-native-certs`). There is no option to skip verification, and an untrusted certificate fails the command before any request is sent. The `Host` header contains the panel domain so the proxy can select it. Every request uses its own connection. `rakitra login https://<domain>` uses the same sign-in, token and config flow as `ssh://` remotes; the default remote name is the hostname (an IP needs `--as`). A session over this path works only while the panel is public ([ADR 0022](adr/0022-panel-mode.md)).
+- For `ssh://`, the CLI runs `ssh` from `PATH` without a shell: `ssh -T -x -a -o ClearAllForwardings=yes [-l user] [-p port] -- <host> rakitra bridge`. With `--no-input`, `-o BatchMode=yes` is added, so `ssh` fails instead of asking. Host keys, the agent and authentication are handled by `ssh` and `~/.ssh/config`. Messages and prompts from `ssh` appear on stderr.
+- The 30 second time limit per request includes `ssh` authentication, so passphrase prompts and host key confirmations must be answered within that time. After the response has been received, `ssh` gets 5 seconds to finish before it is stopped; the terminal mode (`/dev/tty`) is then restored. Requests in one step of a command (for example a name lookup followed by the request) share one `ssh` connection; logging in to an account with a second factor opens two. If `ssh` fails (exit status 255), the CLI message says so; other statuses mean `rakitra bridge` on the server failed (127: `rakitra` is not installed there). The original message is above the CLI's message.
+- `rakitra login <address> [--as <name>]` logs in to the server at that address, then saves the remote and its token. Without `--as`, the name is the hostname of the address. An IP address must be named with `--as`. Logging in again with the same name and address replaces the token; a name already used by another address is rejected. `rakitra login local` is the same as `rakitra login --remote local`. An address and `--remote` cannot be used together. Login does not change the default remote; the CLI explains how to use the new one.
+- `rakitra remote list` lists `local` first, then the other remotes by name, with `*` on the default and whether each is logged in. With `--json`: `{"current":"<name>","remotes":[{"name":…,"address":…,"signed_in":true|false}]}`.
+- `rakitra remote use <name>` makes that remote the default for commands without `--remote`.
+- `rakitra remote remove <name>` ends its session on the server (if there is a token), then removes the remote from the config even if the server is unreachable. If the session could not be ended (other than `401`), the CLI exits with an error code and says the session may still be alive. If it was the default, the default goes back to `local`. With `--json`, successful `remote use` and `remote remove` print nothing.
+- Config file contents: `{"current":"prod","remotes":{"prod":{"address":"ssh://ana@prod.example","token":"rks1_…"},"local":{"token":"rks1_…"}}}`. `current` and `token` are optional, `local` has no `address`, and other remotes must have an `ssh://` or `https://` address.
 
-**Panel** ([ADR 0022](adr/0022-panel-mode.md), [ADR 0023](adr/0023-panel-domain-row.md))
-- `rakitra panel domain` menampilkan domain panel dan keadaan sertifikatnya (kode 3 bila belum ada). `rakitra panel domain <host>` menetapkannya: satu hostname persis, bukan wildcard, diperiksa sebelum dikirim. Perintah ini butuh mode sudo dan hanya diterima selama panel private (`panel_is_public`, kode 1); host yang dipakai app ditolak (`domain_taken`).
-- `rakitra panel status` menampilkan mode (`private` atau `public`), domain panel, dan peralihan yang menunggu konfirmasi beserta batas waktunya (UTC).
-- `rakitra panel mode public|private` beralih mode (`PUT /v1/panel/mode`). Butuh mode sudo. Menjadi public butuh domain panel dengan sertifikat yang masih berlaku dan minimal satu owner ber-TOTP (`panel_not_ready`, kode 1). Menjadi private hanya diterima lewat `api.sock` (`panel_wrong_path`, kode 1). Peralihan lalu harus dikonfirmasi dalam 5 menit.
-- `rakitra panel confirm` mengonfirmasi peralihan (`POST /v1/panel/confirm`) dan hanya diterima lewat jalur baru: domain panel setelah menjadi public, `api.sock` setelah menjadi private. Tanpa konfirmasi mode kembali sendiri; batas waktunya tersimpan di database, jadi restart `rakitrad` tidak membatalkannya. Root tanpa sesi di `api.sock` beralih tanpa sudo dan tanpa konfirmasi (jalur darurat); menjadi public tetap butuh domain panel.
+### Projects, environments and apps
 
-**Log** ([ADR 0015](adr/0015-env-file-and-app-logs.md#api-log))
-- `rakitra logs <app> [--lines N]` menampilkan entri log terakhir app, dari yang terlama (`--lines` 1 sampai 200, default 100). Satu baris per entri: waktu UTC sampai detik, port instance yang menulisnya, lalu pesannya dengan karakter kontrol diganti. `--json` mencetak jawaban API apa adanya.
-- `rakitra logs <app> -f` menampilkan 100 entri terakhir, lalu setiap entri baru begitu app menulisnya, sampai `Ctrl-C`. `-f` tidak bisa digabung dengan `--lines`. Dengan `--json`, setiap entri dicetak satu baris JSON seperti dikirim server (JSON Lines).
-- Stream tidak punya batas waktu total; 45 detik tanpa satu byte pun (keep-alive datang setiap 15 detik) berarti koneksi putus, dan perintah keluar dengan kode 1. Stream yang diakhiri server (setelah 1 jam) dibuka lagi sedetik kemudian, dari cursor terakhir dan untuk id app yang sama, jadi app baru yang memakai nama app yang sudah dihapus tidak ikut terbaca. App yang dihapus di tengah jalan keluar dengan kode 5, dan sesi yang berakhir dengan kode 3.
-- Bila pembaca output berhenti (`rakitra logs web -f | head`), perintah berhenti diam-diam dengan kode 1, juga saat app sedang sepi: stdout diperiksa tiap detik, sehingga slot stream di rakitrad tidak tertahan.
-- Dengan `--json`, `list` dan `add` mencetak jawaban API apa adanya.
+[ADR 0016](adr/0016-cli.md#struktur-perintah)
 
-**User** ([ADR 0009](adr/0009-api-authentication.md))
-- `rakitra user list` mendaftar user (`USERNAME  ROLE  ID`); role yang belum dikenal versi CLI ini ditulis `unknown`.
-- `rakitra user create <username>` membuat user (owner). `rakitra user reset-password <username>` memasang password baru untuk user itu dan mengakhiri semua sesinya. Di terminal, password baru diminta dua kali tanpa echo dan harus sama, kalau tidak, tidak ada yang dikirim (kode 2); tanpa terminal atau dengan `--no-input`, password dibaca dari satu baris stdin. Aturan password diperiksa `rakitrad` (kode 2 bila ditolak).
-- `rakitra user delete <username>` menghapus user beserta sesinya, dan `rakitra user reset-second-factor <username>` menghapus TOTP dan recovery code-nya serta mengakhiri semua sesinya; keduanya meminta konfirmasi seperti `delete` lain. `rakitra user revoke-sessions <username>` mengakhiri semua sesi user itu tanpa konfirmasi. Bila salah satu perintah ini mengenai akun pemanggil sendiri (dicek lewat `GET /v1/session`), `rakitrad` ikut mengakhiri sesinya, jadi CLI melupakan token yang tersimpan dan mengatakan pemanggil sudah keluar.
-- Username diperiksa dengan [aturan username](#aturan-nama-dan-nilai) sebelum apa pun diminta atau dikirim (kode 2), termasuk nama `root` dan `rakitrad` yang dipakai Rakitra. CLI mencari id user dari `GET /v1/users`; username yang tidak ada keluar dengan kode 5 dan menyebut `rakitra user list`.
-- Selain `list`, semua perintah ini butuh mode sudo bagi user yang login, jadi CLI meminta password pemanggil lagi seperti perintah sensitif lain. Dengan `--json`, `list` dan `create` mencetak jawaban API apa adanya, sedangkan perintah lain yang berhasil tidak mencetak apa pun.
-- **Jalur darurat root**: di server, root tanpa login bisa menjalankan `rakitra user list`, `user create` (hanya owner pertama, selama belum ada user), `user reset-password`, `user reset-second-factor`, dan `user revoke-sessions` lewat socket lokal, atau lewat `ssh root@host rakitra bridge`. CLI mengirim request itu tanpa token, dan `rakitrad` mengenali root dari uid socket. Perintah lain dari root tanpa login dijawab `401` dengan petunjuk `rakitra login`. Root yang menyimpan token sesi di config-nya sendiri bertindak sebagai user sesi itu; `rakitra logout` mengembalikannya ke jalur darurat. Bila token itu sudah tidak berlaku, petunjuk `401` dari `rakitra user` juga menyebut `rakitra logout`.
-- Jalankan sebagai root dengan home root sendiri (`sudo -i`, atau `sudo` bawaan Debian dan Ubuntu yang mengganti `HOME`). Bila `HOME` masih menunjuk ke home user yang menjalankan `sudo`, file config di sana milik user itu dan ditolak dengan kode `config_invalid` beserta petunjuk tersebut, sehingga root tidak pernah memakai sesi user lain. Bila config belum ada, root juga menolak membuat direktori config di bawah direktori milik user lain (mis. saat `rakitra login`), dengan petunjuk yang sama, agar tidak ada file milik root yang tertinggal di home user itu.
+- `rakitra project list|create <name>|delete <name>`, `rakitra environment list <project>|create <project> <name>|delete <project> <name>`, and `rakitra app list|show <app>|create <name>|delete <app>`.
+- `rakitra app create <name> --project <p> --environment <e> [--memory 512M] [--cpu 50%]` creates an app in that environment. Without `--memory` or `--cpu` the app has no limit of its own. `--project` and `--environment` are prompted for if not given; without a terminal or with `--no-input`, both are required (short forms `-p` and `-e`).
+- Commands use names, while the API uses ids. The CLI looks up the id from the name with a separate request first (`GET /v1/projects`, `GET /v1/projects/{id}/environments`, `GET /v1/apps?name=`). An unknown name exits with code 5 (`not_found`) and names the command that lists them. Names are checked against the [name rules](#name-and-value-rules) before anything is sent (code 2), and ids from the server are checked to be UUIDv7 before they go into a request path.
+- Tables for people: `NAME  CREATED (UTC)` for projects and environments, `NAME  PROJECT  ENVIRONMENT` for apps, and `app show` prints name, project, environment, memory, CPU (`none` without a limit of its own), creation time and id. Times are written in UTC to the minute (`2026-12-17 10:46`). With `--json`, `list`, `show` and `create` print the API response as it is, and a successful `delete` prints nothing.
+- `delete` asks for confirmation `[y/N]` on the terminal; only `y` or `yes` (any case) deletes. Any other answer, or input that ends (`Ctrl-D`) or cannot be read, exits with code 1 and the CLI code `cancelled` without sending a request; `Ctrl-C` still exits with code 130. Without a terminal or with `--no-input`, `--yes` (`-y`) is required (code 2 if missing).
+- A request that needs sudo mode (for example `project delete`) and is answered `403 reauth_required` makes the CLI ask for the password again without echo, then a TOTP or recovery code if asked, call `POST /v1/session/reauth` and repeat the request once. Re-authentication replaces the session token, so the new token is saved to the config file under the same lock as `login`. The config file is locked before the password is asked for, so the command fails with `config_busy` without sending the password if another command is changing the file, and other commands that change the config fail with `config_busy` while this password prompt is open. The token is not saved if the remote was removed or pointed elsewhere since the command started. Without a terminal or with `--no-input`, the CLI does not ask and exits with code 4 (`reauth_required`).
+- A `401` answer comes with the hint `sign in with: rakitra login --remote <name>`.
 
-**Session** ([ADR 0009](adr/0009-api-authentication.md))
-- `rakitra session show` menampilkan sesi yang tersimpan untuk remote: id, user, asal, user agent (`none` bila tidak ada), waktu dibuat, terakhir dipakai, kedaluwarsa, dan batas mode sudo (`never` bila belum pernah), semua dalam UTC.
-- `rakitra session list` mendaftar semua sesi pemanggil yang masih berlaku, yang terakhir dipakai lebih dulu (`ID  CURRENT  SOURCE  LAST SEEN (UTC)  EXPIRES (UTC)`); `CURRENT` bernilai `yes` untuk sesi yang dipakai perintah itu.
-- `rakitra session revoke <id>` mengakhiri satu sesi pemanggil tanpa konfirmasi. Id diperiksa sebagai UUID versi 7 sebelum dikirim (kode 2); sesi yang tidak ada atau milik user lain keluar dengan kode 5. Bila yang dicabut adalah sesi yang tersimpan, CLI melupakan tokennya dan mengatakan pemanggil sudah keluar.
-- Sesi milik user yang login: root di jalur darurat tidak punya sesi dan mendapat `401` dengan petunjuk `rakitra login`. Dengan `--json`, `show` dan `list` mencetak jawaban API apa adanya, dan `revoke` yang berhasil tidak mencetak apa pun.
+### Env vars and Git sources
 
-**Audit** ([ADR 0009](adr/0009-api-authentication.md))
-- `rakitra audit list [--after SEQ] [--limit N]` menampilkan event audit, yang terlama lebih dulu, mulai setelah event bernomor `SEQ` (default 0, dari awal), paling banyak `N` (1 sampai 1000, default 100): `SEQ  TIME (UTC)  ACTOR  ACTION  TARGET  SOURCE`, dengan `-` untuk event tanpa target. Nilai di luar rentang keluar dengan kode 2 sebelum apa pun dikirim.
-- Halaman yang penuh diakhiri petunjuk di stderr untuk halaman berikutnya (`rakitra audit list --remote <remote> --after <seq terakhir>`, ditambah `--limit` bila diberikan), sehingga stdout tetap berisi tabel saja. Dengan `--json`, jawaban API dicetak apa adanya tanpa petunjuk.
+[ADR 0016](adr/0016-cli.md#struktur-perintah)
 
-**Bridge** ([ADR 0016](adr/0016-cli.md#transport))
-- `rakitra bridge` dijalankan di server, biasanya oleh `ssh <host> rakitra bridge` dari laptop. Ia menyambungkan stdin dan stdout ke socket API `/run/rakitra/rakitrad/api.sock`. Ia membaca batas setiap request di stdin (head paling besar 16 KiB, lalu `Content-Length` atau chunked), membuka koneksi baru untuk request itu, dan meneruskannya tanpa mengubah isinya; request yang rusak membuat bridge keluar dengan kode 1 ([Amandemen 4.3b](adr/0016-cli.md#amandemen-43b)). Bridge tidak punya hak selain hak user yang login lewat ssh, dan `rakitrad` melihatnya sebagai koneksi lokal biasa dari user itu: anggota grup `rakitra` tetap harus `rakitra login`, dan ssh sebagai root mendapat jalur darurat root yang sama seperti root yang bekerja langsung di server. Path socket tetap dan tidak bisa diganti lewat argumen atau env var.
-- Akhir stdin tidak memotong jawaban yang sedang dikirim. Bridge selesai saat stdin berakhir, di antara dua request maupun di tengah request. Koneksi yang ditutup `rakitrad` tanpa jawaban membuat bridge keluar dengan kode 1. Setiap potongan jawaban langsung di-flush ke stdout.
-- Socket yang tidak ada atau tidak bisa dibuka, dan stdout yang tertutup, membuat bridge keluar dengan kode 1 dan pesan error di stderr (dengan `--json`, kode error `transport_failed`). Stdout tidak pernah berisi apa pun selain byte dari `rakitrad`.
+- `rakitra env list <app>` lists the app's env var names (`NAME  UPDATED (UTC)`), without values. `rakitra env get <app> <NAME>` shows the value; this needs sudo mode, so the CLI asks for the password as above, and every use is recorded in the audit log as `env.reveal`. To a pipe or file, the value is written exactly as stored, without a trailing newline, so `rakitra env get web CERT > cert.pem` produces the same file. On a terminal, control characters and text direction characters are replaced with `U+FFFD`, followed by a newline.
+- `rakitra env set <app> NAME=VALUE` takes the value from the argument, split at the first `=`, so a value may contain `=` and may be empty. Arguments are visible in shell history and process lists, so use this form only for values that are not secret.
+  - `rakitra env set <app> NAME` without a value prompts for it without echo on a terminal. Without a terminal or with `--no-input`, the value is all of stdin minus one trailing newline (`\n` or `\r\n`).
+  - `--from-file <FILE>` reads the value from a file exactly as it is, which suits multi-line values such as certificates. It cannot be combined with `NAME=VALUE`.
+  - A value must be UTF-8 without NUL. `rakitrad` stores values up to 65,536 bytes, but its request (`{"value":…}` as JSON) may not exceed the 64 KiB that `rakitrad` reads, so a plain text value is at most 65,524 bytes, less with many quotes, backslashes or control characters, which are sent as 2 to 6 bytes each. A value that breaks this is rejected before sending (code 2).
+  - One command sets one variable.
+- `rakitra env delete <app> <NAME>` removes an env var. Env var changes apply at the next deploy or rollback.
+- `rakitra git show <app>` shows the URL, branch, whether a token is set (with the username sent with it), whether a webhook exists and when it changed. Tokens and webhook secrets are never shown.
+- `rakitra git set <app> <URL> [--branch <branch>]` sets the repository fetched by each Git deploy; the default branch is `main`. URL and branch are checked with the same rules as on the server before sending. A URL on another host or port removes that source's token and webhook. `rakitra git delete <app>` removes the Git source with its token and webhook.
+- `rakitra git token set <app> [--username <name>] [--url <URL>] [--from-file <FILE>]` stores an HTTPS token for a private repository. The token is prompted for without echo on a terminal, with the source URL in the prompt. Without a terminal or with `--no-input`, it is read from all of stdin, or from `--from-file`, minus one trailing newline. The token is sent together with the current source URL (which the CLI reads first and checks with the same URL rules), or the URL from `--url`, so the server rejects it with `git_source_changed` (code 1) if the source has moved since. The default username is `x-access-token`. With `--json`, a successful command prints nothing. `rakitra git token delete <app>` removes the token.
+- `rakitra git webhook create <app>` creates a webhook secret, or replaces it, and shows it once together with the receiving path for GitHub (`/v1/hooks/<id>/github`, content type `application/json`) and GitLab (`/v1/hooks/<id>/gitlab`). The full address uses the public panel address. `rakitra git webhook delete <app>` removes the webhook.
+- `rakitra app create <name> … --git <URL> [--branch <branch>]` creates the app, then sets its Git source in a second request. URL and branch are checked before the app is created. If the app creation response cannot be read, or the second request fails, the app still exists and the CLI prints the full `rakitra git set` command with URL and branch to repeat it, with the exit code of that failure. `--branch` without `--git` is a bad argument. With `--json`, the app creation response is printed.
+- Every `delete` here asks for confirmation like other deletes, and env var names are checked against the [env var name rules](#name-and-value-rules) before sending.
 
-## Aturan nama dan nilai
+### Deploy, releases and rollback
 
-Nilai dari pengguna diperiksa dengan aturan yang sama di CLI, TUI, Web UI, API, dan `rakitra.toml`, karena semuanya di-parse oleh tipe yang sama di `rakitra-core`. Pesan error menyebut aturan yang dilanggar, tetapi tidak mengulang nilai yang ditolak.
+[ADR 0016](adr/0016-cli.md#upload-dari-direktori)
 
-**Nama project, environment, dan app**
-- Hanya huruf kecil `a-z`, angka `0-9`, dan `-`. Diawali huruf, tidak diakhiri `-`, dan tanpa `--`.
-- Huruf besar ditolak, tidak diubah diam-diam: `Web` adalah error, bukan ejaan lain dari `web`. Jadi satu nama selalu punya satu ejaan.
-- Panjang: nama app 1–29 karakter, karena app berjalan sebagai user Linux `rk-<app>` dan nama user Linux paling panjang 32 karakter. Nama project dan environment 1–63 karakter.
+- `rakitra deploy <app>` queues a deployment from the app's Git source (`POST /v1/apps/{id}/deployments` with `{"kind":"git"}`). An app without a Git source gets `no_git_source` (code 1).
+- `rakitra deploy <app> --archive <file.tar.gz>` uploads an existing archive as `application/gzip` with `Content-Length`. Before sending anything, the CLI checks that the path is a regular file of at most 512 MiB, the limit `rakitrad` accepts (code 2 otherwise). The file is sent in 64 KiB pieces without being loaded into memory, and the CLI waits up to 16 minutes for the response: the server gives an upload 15 minutes plus 30 seconds to record the result, so its answer always arrives first. The server, not the CLI, checks the archive contents.
+- `rakitra deploy <app> --dir <directory>` packs that directory into a `.tar.gz` while sending it (chunked, without a temporary file and without loading it into memory), in a form `rakitrad` extracts like an `--archive` upload. `--dir` and `--archive` cannot be combined. The rules:
+  - Only regular files, directories and symlinks are packed; symlinks are sent as symlinks, not followed. These are rejected with code 2 before any request: FIFOs, sockets and devices; unreadable files; symlinks pointing outside the directory (absolute targets, or `..` climbing above the root, by the same rules `rakitrad` uses when extracting); names that are not UTF-8; paths that break the release path rules (over 1,024 bytes, components over 255 bytes, control characters); and empty directories.
+  - `.git` directories at any depth are skipped.
+  - Entries are ordered by name and headers are deterministic: owner 0, fixed time, mode `0755` for directories and executables, `0644` for other files. The same directory always produces the same archive.
+  - An entry that changes type, shrinks or disappears between scanning and sending stops the upload (code 1), and the message names its path. A file replaced by another regular file is sent with the new contents, and a file that grows is sent only up to its size when sending started.
+  - An archive over 512 MiB after packing stops the upload (code 1). The server checks the entry count and extracted size limits.
+- `deploy` does not wait for the deployment to finish: it prints the queued deployment id and the command to check it, `rakitra deployment show <id>`.
+- `rakitra deployment list <app> [--limit <1-100>] [--before <id>]` lists deployments, newest first (`ID  KIND  STATE  ACTOR  CREATED (UTC)  FINISHED (UTC)`); 20 per page by default, and `--before` continues from the last id of the previous page. A failed deployment shows its cause, for example `failed (build_failed)`, and an unfinished one `-`. `rakitra deployment show <id>` shows one deployment, including the release it produced (`none` if not yet).
+- `rakitra release list <app>` lists the app's releases (`ID  LIVE  PROGRAM  CREATED (UTC)  LAST LIVE (UTC)`), with `live` on the running one and `never` for a release that was never live.
+- `rakitra rollback <app> [<release>]` queues a rollback to that release. Without a release, the CLI picks the one before the current one: the most recently live release other than the live one. If there is none, it exits with code 5 and names `rakitra release list <app>`. A rollback asks for no confirmation, because another rollback reverses it.
+- A value from the server that this CLI version does not know (a new kind, state or failure cause) is shown as `unknown`. With `--json`, all these commands print the API response as it is.
+- A request answered `403 reauth_required` is repeated after the password is asked for as above; an `--archive` upload is sent again from the start, and a `--dir` directory is packed again.
 
-**Username** (nama untuk login)
-- Aturannya sama dengan nama project, environment, dan app, dengan panjang 1–32 karakter seperti nama user Linux. Karena tidak bisa memuat `:`, username aman dipakai sebagai label akun di aplikasi authenticator.
-- `rakitrad` dan `root` dicadangkan, karena Rakitra memakainya sebagai actor di log audit.
+### Domains
 
-**Hostname (domain app)**
-- Hanya ASCII. Nama domain internasional dimasukkan dalam bentuk punycode (`xn--…`) dan disimpan apa adanya. Rakitra tidak mengonversi Unicode, sehingga dua nama yang hanya *terlihat* mirip (homoglyph) tidak pernah dianggap sama.
-- Setiap label 1–63 karakter berupa huruf, angka, dan `-`, dan tidak diawali atau diakhiri `-`. Label dengan `--` di karakter ketiga dan keempat hanya boleh berupa punycode (`xn--`).
-- Total paling panjang 253 karakter, minimal dua label (`localhost` ditolak), dan label terakhir tidak boleh seluruhnya angka (alamat IP bukan hostname). Underscore, port, path, dan karakter lain ditolak.
-- Huruf besar diubah menjadi huruf kecil dan titik di akhir dibuang: `Example.COM.` disimpan sebagai `example.com`.
+- `rakitra domain list <app>` lists the app's domains (`HOST  ID  ADDED (UTC)  CERTIFICATE  REDIRECTS TO`). The `CERTIFICATE` column shows the certificate state: `none`, `valid until <time>`, `expiring <time>`, `expired <time>`, `needs DNS-01` (a wildcard that cannot be ordered automatically) or `disabled` (a server without `--acme-terms-agreed` or without `--proxy-uid`). After a failed order, `, N failed, next try <time>` is added. The API response contains a `certificate` object (`state`, `not_after_unix_ms`, `failures`, `next_attempt_unix_ms`, `last_error`), matching `not_after` and `next_attempt` in [ADR 0019](adr/0019-acme.md); the reason of the last failure (`last_error`) appears only with `--json`.
+- `rakitra domain add <app> <host> [--redirect-to <host>]` adds a hostname or wildcard (`*.example.com`). The host is checked against the [hostname rules](#name-and-value-rules) before sending (code 2) and stored in lowercase; the server answers a host already in use with a conflict. `--redirect-to` sends visitors of this domain to another hostname the app already has, for example `rakitra domain add web www.example.com --redirect-to example.com`. To change the target, delete the domain and add it again.
+- `rakitra domain renew <app> <host>` asks `rakitrad` to order that domain's certificate now, without waiting for the next scheduled attempt ([ADR 0019](adr/0019-acme.md)). It only ends the wait after a failed attempt; the server-wide limit of 200 orders per 3 hours still applies and failure counts are not cleared. Wildcard domains, servers that do not order certificates and certificates valid for more than 30 more days get `409` (`certificate_not_orderable`, `certificate_not_due`); a second request for the same domain within 10 minutes gets `429` with `Retry-After`. A host the app does not have exits with code 5. Check the result with `rakitra domain list <app>`.
+- `rakitra domain delete <app> <host> [--yes]` deletes a domain by its host, after the `[y/N]` confirmation. The server refuses to delete a domain that is still a redirect target. A host the app does not have exits with code 5 and names `rakitra domain list <app>`.
 
-**Wildcard**
-- Hanya `*.` diikuti hostname yang valid, misalnya `*.example.com`. `*` mewakili tepat satu label dan hanya di posisi paling kiri. `*.*.example.com`, `app.*.example.com`, dan `*.com` ditolak.
-- Wildcard butuh challenge DNS-01. Syarat itu dicek saat domain ditambahkan, bukan saat nama di-parse.
-- Domain app ditulis sebagai hostname atau wildcard. Teks yang diawali `*.` dibaca sebagai wildcard, selain itu sebagai hostname. `example.com` dan `*.example.com` adalah dua domain yang berbeda dan boleh dipakai bersamaan.
+### Panel
 
-**Port app**
-- Port yang dialokasikan Rakitra untuk app di `127.0.0.1` selalu di rentang 20000–29999 ([runtime](02-runtime.md#native-systemd-atau-openrc)).
-- Ditulis sebagai angka biasa: tanpa tanda `+`, spasi, nol di depan, atau notasi lain.
+[ADR 0022](adr/0022-panel-mode.md), [ADR 0023](adr/0023-panel-domain-row.md)
 
-**Path di dalam rilis** (misalnya folder hasil build static site)
-- Relatif terhadap direktori rilis dan tidak diawali `/`. Dipisah dengan `/`, tanpa komponen kosong (`//` atau `/` di akhir), dan tanpa komponen `.` atau `..`.
-- Tanpa karakter kontrol (NUL, newline, tab, dan sejenisnya). Setiap komponen paling panjang 255 byte, dan seluruh path paling panjang 1024 byte.
-- Teksnya dibaca apa adanya: `%2e%2e` adalah nama file, bukan `..`. Symlink di dalam rilis dicek saat file dibuka, bukan dari teks path.
+- `rakitra panel domain` shows the panel domain and its certificate state (code 3 if there is none yet). `rakitra panel domain <host>` sets it: one exact hostname, not a wildcard, checked before sending. It needs sudo mode and is accepted only while the panel is private (`panel_is_public`, code 1); a host used by an app is rejected (`domain_taken`).
+- `rakitra panel status` shows the mode (`private` or `public`), the panel domain, and any switch waiting for confirmation with its deadline (UTC).
+- `rakitra panel mode public|private` switches mode (`PUT /v1/panel/mode`). Needs sudo mode. Switching to public needs a panel domain with a valid certificate and at least one owner with TOTP (`panel_not_ready`, code 1). Switching to private is accepted only through `api.sock` (`panel_wrong_path`, code 1). The switch must then be confirmed within 5 minutes.
+- `rakitra panel confirm` confirms the switch (`POST /v1/panel/confirm`) and is accepted only through the new path: the panel domain after switching to public, `api.sock` after switching to private. Without confirmation the mode reverts by itself; the deadline is stored in the database, so restarting `rakitrad` does not cancel it. Root without a session on `api.sock` switches without sudo and without confirmation (the emergency path); switching to public still needs a panel domain.
 
-**Argumen perintah start**
-- Setiap argumen 1–4096 byte, tanpa karakter kontrol (NUL, newline, tab, dan sejenisnya). Paling banyak 64 argumen.
-- Ditulis apa adanya, tanpa shell: `$HOME`, `~`, `*`, dan tanda kutip tidak punya arti khusus.
+### Logs
 
-**Nama env var**
-- Huruf ASCII, angka, dan `_`, tidak diawali angka, dan 1–128 karakter. Huruf besar dan kecil dibedakan: `API_KEY` dan `api_key` adalah dua variabel.
-- `PORT` dan semua nama yang diawali `RAKITRA_` diisi oleh Rakitra, jadi tidak bisa diisi pengguna.
+[ADR 0015](adr/0015-env-file-and-app-logs.md#api-log)
 
-**Memori**
-- Bilangan bulat diikuti `K`, `M`, atau `G`, dalam pangkat 1024 (sama dengan systemd), misalnya `256M`. Rentangnya 16M sampai 1024G.
-- Ditolak: tanpa satuan (`512`), desimal (`0.5G`), satuan lain atau huruf kecil (`512MB`, `512m`), dan spasi (`512 M`).
-- Ditampilkan dengan satuan terbesar yang pas: `1024M` ditampilkan sebagai `1G`.
+- `rakitra logs <app> [--lines N]` shows the app's latest log entries, oldest first (`--lines` 1 to 200, default 100). One line per entry: UTC time to the second, the port of the instance that wrote it, then the message with control characters replaced. `--json` prints the API response as it is.
+- `rakitra logs <app> -f` shows the last 100 entries, then every new entry as the app writes it, until `Ctrl-C`. `-f` cannot be combined with `--lines`. With `--json`, every entry is printed as one JSON line as the server sends it (JSON Lines).
+- The stream has no overall time limit; 45 seconds without a byte (keep-alives arrive every 15 seconds) means the connection is broken and the command exits with code 1. A stream ended by the server (after 1 hour) is reopened a second later, from the last cursor and for the same app id, so a new app reusing the name of a deleted one is not read by mistake. An app deleted meanwhile exits with code 5, an ended session with code 3.
+- If the output reader stops (`rakitra logs web -f | head`), the command stops silently with code 1, also while the app is quiet: stdout is checked every second, so the stream slot in `rakitrad` is not held.
+
+### Users
+
+[ADR 0009](adr/0009-api-authentication.md)
+
+- `rakitra user list` lists users (`USERNAME  ROLE  ID`); a role this CLI version does not know is written `unknown`.
+- `rakitra user create <username>` creates a user (owner). `rakitra user reset-password <username>` sets a new password and ends all of that user's sessions. On a terminal the new password is asked for twice without echo and must match, otherwise nothing is sent (code 2); without a terminal or with `--no-input`, it is read from one line of stdin. `rakitrad` checks the password rules (code 2 if rejected).
+- `rakitra user delete <username>` deletes a user with their sessions, and `rakitra user reset-second-factor <username>` removes TOTP and recovery codes and ends all sessions; both ask for confirmation. `rakitra user revoke-sessions <username>` ends all the user's sessions without confirmation. If one of these hits the caller's own account (checked with `GET /v1/session`), `rakitrad` ends the caller's session too, so the CLI forgets its stored token and says the caller is logged out.
+- Usernames are checked against the [username rules](#name-and-value-rules) before anything is asked or sent (code 2), including the names `root` and `rakitrad` that Rakitra uses itself. The CLI looks up the user id with `GET /v1/users`; an unknown username exits with code 5 and names `rakitra user list`.
+- Apart from `list`, all these commands need sudo mode for a logged-in user, so the CLI asks for the caller's password again like other sensitive commands. With `--json`, `list` and `create` print the API response as it is, and the others print nothing on success.
+- **Root emergency path**: on the server, root without a login can run `rakitra user list`, `user create` (first owner only, while there is no user), `user reset-password`, `user reset-second-factor` and `user revoke-sessions` through the local socket, or with `ssh root@host rakitra bridge`. The CLI sends these without a token and `rakitrad` recognises root by the socket uid. Other commands from root without a login get `401` with a `rakitra login` hint. Root with a session token in its own config acts as that session's user; `rakitra logout` returns it to the emergency path. If that token no longer works, the `401` hint of `rakitra user` also names `rakitra logout`.
+- Run it as root with root's own home (`sudo -i`, or the default `sudo` of Debian and Ubuntu, which replaces `HOME`). If `HOME` still points to the home of the user running `sudo`, the config file there belongs to that user and is rejected with `config_invalid` and this hint, so root never uses another user's session. If the config does not exist yet, root also refuses to create the config directory under another user's directory (for example during `rakitra login`), with the same hint, so no root-owned file is left in that home.
+
+### Sessions
+
+[ADR 0009](adr/0009-api-authentication.md)
+
+- `rakitra session show` shows the session stored for the remote: id, user, source, user agent (`none` if there is none), creation, last use, expiry and sudo mode limit (`never` if never), all in UTC.
+- `rakitra session list` lists all the caller's valid sessions, most recently used first (`ID  CURRENT  SOURCE  LAST SEEN (UTC)  EXPIRES (UTC)`); `CURRENT` is `yes` for the session the command uses.
+- `rakitra session revoke <id>` ends one of the caller's sessions without confirmation. The id is checked to be a version 7 UUID before sending (code 2); a session that does not exist or belongs to someone else exits with code 5. If the revoked session is the stored one, the CLI forgets its token and says the caller is logged out.
+- Sessions belong to logged-in users: root on the emergency path has none and gets `401` with a `rakitra login` hint. With `--json`, `show` and `list` print the API response as it is, and a successful `revoke` prints nothing.
+
+### Audit
+
+[ADR 0009](adr/0009-api-authentication.md)
+
+- `rakitra audit list [--after SEQ] [--limit N]` shows audit events, oldest first, starting after event number `SEQ` (default 0, from the start), at most `N` (1 to 1,000, default 100): `SEQ  TIME (UTC)  ACTOR  ACTION  TARGET  SOURCE`, with `-` for an event without a target. Values out of range exit with code 2 before anything is sent.
+- A full page ends with a hint on stderr for the next page (`rakitra audit list --remote <remote> --after <last seq>`, plus `--limit` if given), so stdout contains only the table. With `--json`, the API response is printed as it is, without the hint.
+
+### Bridge
+
+[ADR 0016](adr/0016-cli.md#transport)
+
+- `rakitra bridge` runs on the server, usually started by `ssh <host> rakitra bridge` from a laptop. It connects stdin and stdout to the API socket `/run/rakitra/rakitrad/api.sock`. It reads the boundaries of each request on stdin (head at most 16 KiB, then `Content-Length` or chunked), opens a new connection for that request and forwards it unchanged; a malformed request makes the bridge exit with code 1 ([amendment 4.3b](adr/0016-cli.md#amandemen-43b)).
+- The bridge has no rights beyond those of the user who logged in through ssh, and `rakitrad` sees it as an ordinary local connection from that user: members of the `rakitra` group still have to `rakitra login`, and ssh as root gets the same root emergency path as root working on the server. The socket path is fixed and cannot be changed by argument or env var.
+- The end of stdin does not cut off a response being sent. The bridge finishes when stdin ends, between requests or in the middle of one. A connection `rakitrad` closes without a response makes the bridge exit with code 1. Each piece of a response is flushed to stdout at once.
+- A socket that does not exist or cannot be opened, and a closed stdout, make the bridge exit with code 1 and an error on stderr (with `--json`, error code `transport_failed`). Stdout never contains anything except bytes from `rakitrad`.
+
+## Name and value rules
+
+User input is checked with the same rules in the CLI, TUI, web UI, API and `rakitra.toml`, because all of them parse it with the same types in `rakitra-core`. Error messages name the broken rule but do not repeat the rejected value.
+
+**Project, environment and app names**
+
+- Only lowercase `a-z`, digits `0-9` and `-`. Must start with a letter, not end with `-`, and contain no `--`.
+- Uppercase letters are rejected, not silently changed: `Web` is an error, not another spelling of `web`. So each name has exactly one spelling.
+- Length: app names 1 to 29 characters, because an app runs as the Linux user `rk-<app>` and Linux usernames are at most 32 characters. Project and environment names 1 to 63 characters.
+
+**Usernames** (login names)
+
+- Same rules as project, environment and app names, with 1 to 32 characters like Linux usernames. They cannot contain `:`, so a username is safe to use as an account label in authenticator apps.
+- `rakitrad` and `root` are reserved, because Rakitra uses them as actors in the audit log.
+
+**Hostnames (app domains)**
+
+- ASCII only. Internationalised domain names are entered in punycode (`xn--…`) and stored as they are. Rakitra does not convert Unicode, so two names that only *look* alike (homoglyphs) are never treated as the same.
+- Each label is 1 to 63 letters, digits and `-`, not starting or ending with `-`. A label with `--` in the third and fourth position may only be punycode (`xn--`).
+- At most 253 characters in total, at least two labels (`localhost` is rejected), and the last label may not be all digits (an IP address is not a hostname). Underscores, ports, paths and other characters are rejected.
+- Uppercase is converted to lowercase and a trailing dot is removed: `Example.COM.` is stored as `example.com`.
+
+**Wildcards**
+
+- Only `*.` followed by a valid hostname, for example `*.example.com`. `*` stands for exactly one label and only in the leftmost position. `*.*.example.com`, `app.*.example.com` and `*.com` are rejected.
+- A wildcard needs a DNS-01 challenge. That requirement is checked when the domain is added, not when the name is parsed.
+- An app domain is written as a hostname or a wildcard. Text starting with `*.` is read as a wildcard, anything else as a hostname. `example.com` and `*.example.com` are different domains and can be used together.
+
+**App ports**
+
+- Ports Rakitra allocates to apps on `127.0.0.1` are always in the range 20000 to 29999 ([runtime](02-runtime.md#native-systemd-or-openrc)).
+- Written as plain numbers: no `+` sign, spaces, leading zeros or other notation.
+
+**Paths inside a release** (for example the build output folder of a static site)
+
+- Relative to the release directory, not starting with `/`. Separated by `/`, without empty components (`//` or a trailing `/`) and without `.` or `..` components.
+- No control characters (NUL, newline, tab and the like). Each component is at most 255 bytes, the whole path at most 1,024 bytes.
+- The text is read as it is: `%2e%2e` is a file name, not `..`. Symlinks inside a release are checked when the file is opened, not from the path text.
+
+**Start command arguments**
+
+- Each argument is 1 to 4,096 bytes without control characters (NUL, newline, tab and the like). At most 64 arguments.
+- Written literally, without a shell: `$HOME`, `~`, `*` and quotes have no special meaning.
+
+**Env var names**
+
+- ASCII letters, digits and `_`, not starting with a digit, 1 to 128 characters. Case sensitive: `API_KEY` and `api_key` are two variables.
+- `PORT` and all names starting with `RAKITRA_` are set by Rakitra and cannot be set by users.
+
+**Memory**
+
+- A whole number followed by `K`, `M` or `G`, in powers of 1024 (the same as systemd), for example `256M`. Range 16M to 1024G.
+- Rejected: no unit (`512`), decimals (`0.5G`), other units or lowercase (`512MB`, `512m`) and spaces (`512 M`).
+- Displayed with the largest unit that fits: `1024M` is shown as `1G`.
 
 **CPU**
-- Persen bilangan bulat dari satu core, sama dengan `CPUQuota` systemd: `50%` berarti setengah core, `200%` dua core. Rentangnya `1%` sampai `10000%`.
+
+- A whole percentage of one core, the same as systemd's `CPUQuota`: `50%` is half a core, `200%` two cores. Range `1%` to `10000%`.
 
 ## TUI (`ratatui`)
 
-Dashboard: daftar app + status, CPU/RAM per app, log streaming, deploy/rollback, serta manajemen domain & env. Bisa dipakai langsung di server (via socket lokal) atau dari laptop (via remote mana pun).
+Planned (Phase 2). A dashboard with the app list and status, CPU and RAM per app, streaming logs, deploy and rollback, and domain and env management. It works directly on the server (over the local socket) or from a laptop (over any remote).
 
-TUI memakai token semantik yang sama dengan Web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status selalu tampil sebagai label + warna, dan tetap terbaca di terminal 16 warna.
+The TUI uses the same semantic tokens as the web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status is always shown as label plus colour and stays readable on a 16 colour terminal.
 
 ## Web UI
 
-SvelteKit + `adapter-static`, di-embed ke binary `rakitrad`. Detail desain ada di [07-web-ui-design](07-web-ui-design.md).
+Planned (Phase 2). SvelteKit with `adapter-static`, embedded in the `rakitrad` binary. Design details are in [07-web-ui-design](07-web-ui-design.md).
 
-Halaman: Overview server, Projects → Apps/Databases, Deployments (log build live), Domains & SSL, Env & Secrets, Backups, Servers, Users & Akses, VPN devices, Audit log, Settings.
+Pages: server overview, projects with apps and databases, deployments (live build logs), domains and SSL, env and secrets, backups, servers, users and access, VPN devices, audit log and settings.
 
-## Config as code (opsional)
+## Config as code (optional)
 
-`rakitra.toml` di akar sumber aplikasi. Skema yang berlaku sejak langkah 3.4d ([ADR 0013](adr/0013-rakitra-toml.md)):
+`rakitra.toml` at the root of the application source. The schema in effect since step 3.4d ([ADR 0013](adr/0013-rakitra-toml.md)):
 
 ```toml
 [app]
 build = "auto"                        # auto (default) | node | go | binary | static
-start = "node dist/server.js"         # atau array: ["bin/server", "--mode", "prod"]
+start = "node dist/server.js"         # or an array: ["bin/server", "--mode", "prod"]
 
-[node]                                # hanya untuk tipe node
-version = "22"                        # rentang seperti engines.node; harus cocok dengan versi yang di-pin, tidak boleh kosong
-run_build = true                      # npm run build; default: bila ada script build
+[node]                                # node type only
+version = "22"                        # a range like engines.node; must match a pinned version, not empty
+run_build = true                      # npm run build; default: yes if there is a build script
 
-[go]                                  # hanya untuk tipe go
-package = "cmd/api"                   # package main; setiap nama diawali huruf/angka, tanpa ..
+[go]                                  # go type only
+package = "cmd/api"                   # a main package; each name starts with a letter or digit, no ..
 ```
 
-- Semua tabel dan key opsional; file kosong sama dengan tanpa file.
-- `start` tanpa shell: string dipecah di spasi (kutip dan backslash ditolak; pakai array untuk argumen berspasi), program `node`/`npm` adalah milik toolchain Node, program lain adalah path di dalam rilis (program rilis bernama `node` ditaruh di direktori, mis. `bin/node`). Paling banyak 64 argumen dan 8 KiB.
-- Tipe `binary` hanya lewat file ini: sumber berisi program jadi yang disalin ke rilis tanpa build, dan `start` wajib menunjuk file eksekusi biasa di sumber.
+- All tables and keys are optional; an empty file is the same as no file.
+- `start` runs without a shell. A string is split on spaces (quotes and backslashes are rejected; use an array for arguments with spaces). The programs `node` and `npm` belong to the Node toolchain; any other program is a path inside the release (put a release program named `node` in a directory, for example `bin/node`). At most 64 arguments and 8 KiB.
+- The `binary` type is available only through this file: the source contains a prebuilt program that is copied into the release without a build, and `start` must name a regular executable file in the source.
+- `[healthcheck] path = "/health"` makes a deployment check the app with a `GET` on that path instead of only connecting to its port ([ADR 0021](adr/0021-zero-downtime-deploy.md)). The path starts with `/`, is at most 256 bytes, and contains only letters, digits and `/ . _ - ~`. The check sends `Host: 127.0.0.1:<port>`, so an app that filters `Host` must accept that value for this path. Not used for the `static` type.
 
-- `[healthcheck] path = "/health"` membuat deploy memeriksa app lewat `GET` ke path itu, bukan hanya menyambung ke portnya ([ADR 0021](adr/0021-zero-downtime-deploy.md)). Path diawali `/`, paling panjang 256 byte, hanya huruf, angka, dan `/ . _ - ~`. Pemeriksaan mengirim `Host: 127.0.0.1:<port>`, jadi app yang menyaring `Host` harus menerima nilai itu untuk path tersebut. Tidak berlaku untuk tipe `static`.
-
-File ini di-parse dengan `deny_unknown_fields`: key yang salah ketik menghasilkan error yang menunjuk baris dan kolomnya, bukan diabaikan diam-diam. Key lain dari rancangan awal (`runtime`, `port`, `[resources]`, `[[domains]]`) ditambahkan lewat amandemen ADR 0013 di milestone fiturnya; sampai saat itu key tersebut ditolak.
+The file is parsed with `deny_unknown_fields`: a misspelled key produces an error pointing at its line and column instead of being silently ignored. Other keys from the early design (`runtime`, `port`, `[resources]`, `[[domains]]`) will be added by amending ADR 0013 in the milestone of their feature; until then they are rejected.
