@@ -4,6 +4,8 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 
 **Perubahan urutan (2026-12-23)**: Web UI dasar (dulu M7) pindah ke [Fase 2](../10-roadmap.md#fase-2-container-database-auth-lengkap-web-ui-dasar), jadi Fase 1 fokus pada CLI dan API. Milestone sesudahnya dinomori ulang (Multi-server M8→M7, Alpine M9→M8, DNS-01 M10→M9); Installer tetap M6 dan Uji akhir M11→M10. Semua rujukan di `docs/` ikut diperbarui.
 
+**Fase 1 ditutup (keputusan owner, 2026-12-26)**: owner menganggap Fase 1 selesai. Butir berikut **tidak dikerjakan atau belum dibuktikan** dan dicatat sebagai utang, jadi kotaknya tetap kosong: 10.1 (matriks distro di CI), 10.2b (BIND/Knot dan OpenRC), 10.7e (soak 12 jam; baru 90 menit), dan 10.5 (rilis `v0.2.0`, tetap butuh persetujuan owner). CI `develop` juga belum terbukti hijau sejak perbaikan #181.
+
 **Target akhir** (kriteria roadmap): app Node dan static site bisa di-deploy ke main dan worker di Debian, Ubuntu, dan Alpine, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
 
 ## Cara membaca
@@ -30,7 +32,7 @@ Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-nat
 | M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ✅ 5/5 |
 | M9 | DNS-01 | 4 | ✅ |
-| M10 | Uji akhir, keamanan, ketahanan, benchmark, dokumentasi, rilis `v0.2.0` | 34 | 🔄 3/34 |
+| M10 | Uji akhir, keamanan, ketahanan, benchmark, dokumentasi, rilis `v0.2.0` | 34 | Ditutup dengan utang (lihat catatan di atas) |
 
 ## M0 · Persiapan fase 1
 

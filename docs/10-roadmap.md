@@ -16,6 +16,8 @@ Setiap fase punya kriteria selesai. Fase berikutnya baru dimulai setelah kriteri
 
 ## Fase 1: MVP (deploy native end-to-end, multi-server)
 
+**Status**: ditutup oleh owner (2026-12-26) dengan utang; `v0.2.0` belum dirilis. Rinciannya di [rencana kerja](roadmap/fase-1.md).
+
 - Installer 1 baris (`get.rakitra.app`) + `rakitra setup` (profil strict/standard, nftables)
 - Distro tier 1: Debian, Ubuntu, Alpine → `ServiceManager` systemd **dan** OpenRC + `rakitra-run`, dengan matriks test CI per distro (syarat rilis di [gitflow](dev/gitflow.md#rilis))
 - `rakitra-proxy`: routing, ACME HTTP-01 + **DNS-01 (semua provider MVP + RFC 2136 + acme-dns)**, redirect, static file
