@@ -537,12 +537,12 @@ fn rakitrad_over_its_size_budget_fails() {
 }
 
 #[test]
-fn rakitrad_default_budgets_are_25_and_12_mib() {
+fn rakitrad_default_budgets_are_30_and_15_mib() {
     let result = run(&["rakitrad", "--help"]);
 
     assert_eq!(result.code, Some(0));
     assert!(
-        result.stdout.contains("[default: 25600]"),
+        result.stdout.contains("[default: 30720]"),
         "{}",
         result.stdout
     );

@@ -56,8 +56,10 @@ const HELPER_MAX_RSS_KIB: &str = "3072";
 /// `rakitra-helper`'s binary size budget in KiB: 2 MiB.
 const HELPER_MAX_SIZE_KIB: &str = "2048";
 
-/// `rakitrad`'s RSS budget in KiB, idle and under load: 25 MiB.
-const RAKITRAD_MAX_RSS_KIB: &str = "25600";
+/// `rakitrad`'s RSS budget in KiB, idle and under load: 30 MiB (raised from
+/// 25 MiB in step 10.2, when the acceptance run on real servers peaked just
+/// above it; owner decision 2026-12-26).
+const RAKITRAD_MAX_RSS_KIB: &str = "30720";
 
 /// `rakitrad`'s binary size budget in KiB: 15 MiB (raised from 4 MiB in
 /// step 2.5a, when sign-in made the auth stack reachable, from 5 MiB in

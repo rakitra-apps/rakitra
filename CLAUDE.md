@@ -95,7 +95,7 @@ Lengkapnya di [coding-standards](docs/dev/coding-standards.md). Yang paling seri
 - Input dari luar di-parse sekali menjadi tipe tervalidasi (newtype). Config & IPC: `deny_unknown_fields`.
 - Tidak ada shell, SQL dinamis, atau path dari input tanpa normalisasi. Secret selalu `SecretString`.
 - Lock tidak melewati `.await`, channel selalu bounded, setiap I/O eksternal punya timeout.
-- Ingat anggaran RAM: `rakitrad` ≤ 25 MB, `rakitra-proxy` ≤ 15 MB, `rakitra-helper` ≤ 3 MB.
+- Ingat anggaran RAM: `rakitrad` ≤ 30 MB, `rakitra-proxy` ≤ 15 MB, `rakitra-helper` ≤ 3 MB.
 - UI hanya memakai design token; status selalu label + warna; teks di atas oranye berwarna arang.
 
 ## Aturan test (ringkas)

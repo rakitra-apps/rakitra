@@ -10,7 +10,7 @@ Satu platform untuk deploy dan mengelola aplikasi, database, domain, dan SSL di 
 ## Prinsip desain
 
 1. **Secure by default.** Konfigurasi default sudah aman; yang longgar harus diaktifkan secara sadar.
-2. **Ringan.** Komponen Rakitra idle di bawah ~45 MB RAM total. Sisanya untuk aplikasi pengguna.
+2. **Ringan.** Komponen Rakitra idle di bawah ~50 MB RAM total. Sisanya untuk aplikasi pengguna.
 3. **Docker opsional.** Aplikasi bisa jalan native (systemd/OpenRC), di container (Podman/Docker), atau campuran keduanya.
 4. **Satu API, tiga antarmuka.** CLI, TUI, dan Web UI memakai API yang sama, jadi fiturnya selalu setara.
 5. **Data plane tetap hidup walau control plane mati.** Kalau `rakitrad` crash atau di-upgrade, proxy dan aplikasi tetap melayani trafik.
