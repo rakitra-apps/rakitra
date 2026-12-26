@@ -135,10 +135,20 @@ Planned, not available yet: `rakitra db create` (managed databases), `rakitra tu
 
 ### Domains
 
-- `rakitra domain list <app>` lists the app's domains (`HOST  ID  ADDED (UTC)  CERTIFICATE  REDIRECTS TO`). The `CERTIFICATE` column shows the certificate state: `none`, `valid until <time>`, `expiring <time>`, `expired <time>`, `needs DNS-01` (a wildcard that cannot be ordered automatically) or `disabled` (a server without `--acme-terms-agreed` or without `--proxy-uid`). After a failed order, `, N failed, next try <time>` is added. The API response contains a `certificate` object (`state`, `not_after_unix_ms`, `failures`, `next_attempt_unix_ms`, `last_error`), matching `not_after` and `next_attempt` in [ADR 0019](adr/0019-acme.md); the reason of the last failure (`last_error`) appears only with `--json`.
+- `rakitra domain list <app>` lists the app's domains (`HOST  ID  ADDED (UTC)  CERTIFICATE  REDIRECTS TO`). The `CERTIFICATE` column shows the certificate state: `none`, `valid until <time>`, `expiring <time>`, `expired <time>`, `needs DNS-01` (a wildcard that cannot be ordered automatically) or `disabled` (a server where nobody agreed to the CA's terms, or without `--proxy-uid`; the CLI adds `(see: rakitra acme enable)`). After a failed order, `, N failed, next try <time>` is added. The API response contains a `certificate` object (`state`, `not_after_unix_ms`, `failures`, `next_attempt_unix_ms`, `last_error`), matching `not_after` and `next_attempt` in [ADR 0019](adr/0019-acme.md); the reason of the last failure (`last_error`) appears only with `--json`.
 - `rakitra domain add <app> <host> [--redirect-to <host>]` adds a hostname or wildcard (`*.example.com`). The host is checked against the [hostname rules](#name-and-value-rules) before sending (code 2) and stored in lowercase; the server answers a host already in use with a conflict. `--redirect-to` sends visitors of this domain to another hostname the app already has, for example `rakitra domain add web www.example.com --redirect-to example.com`. To change the target, delete the domain and add it again.
 - `rakitra domain renew <app> <host>` asks `rakitrad` to order that domain's certificate now, without waiting for the next scheduled attempt ([ADR 0019](adr/0019-acme.md)). It only ends the wait after a failed attempt; the server-wide limit of 200 orders per 3 hours still applies and failure counts are not cleared. Wildcard domains, servers that do not order certificates and certificates valid for more than 30 more days get `409` (`certificate_not_orderable`, `certificate_not_due`); a second request for the same domain within 10 minutes gets `429` with `Retry-After`. A host the app does not have exits with code 5. Check the result with `rakitra domain list <app>`.
 - `rakitra domain delete <app> <host> [--yes]` deletes a domain by its host, after the `[y/N]` confirmation. The server refuses to delete a domain that is still a redirect target. A host the app does not have exits with code 5 and names `rakitra domain list <app>`.
+
+### Certificates
+
+[ADR 0044](adr/0044-acme-consent-from-cli.md)
+
+- `rakitra acme status` shows whether certificates are ordered, from which CA, and whether the `rakitrad` flags set it.
+- `rakitra acme enable [--email <address>] [--staging]` shows the link to Let's Encrypt's terms of service and asks `[y/N]`, then turns ordering on without a restart. Without a terminal or with `--no-input`, it needs `--acme-terms-agreed` (code 2 otherwise). `--staging` uses the test CA, whose certificates browsers do not trust. A server started with `--acme-terms-agreed` answers `409`.
+- Both are for the owner, or root on the local socket, so on the server run them with `sudo`.
+- Certificates that are still valid are not replaced when the CA changes. To replace one at once, delete the domain and add it again.
+- `rakitra setup` asks the same question and takes `--acme-terms-agreed`, `--acme-email` and `--acme-staging`.
 
 ### Panel
 
