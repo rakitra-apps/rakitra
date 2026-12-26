@@ -91,7 +91,9 @@ while [ $# -gt 0 ]; do
         shift 2
         ;;
     https://*)
-        [ "$action" = join ] && [ -z "$address" ] || die "unexpected argument: $1"
+        if [ "$action" != join ] || [ -n "$address" ]; then
+            die "unexpected argument: $1"
+        fi
         address=$1
         shift
         ;;

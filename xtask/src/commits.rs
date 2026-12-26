@@ -48,11 +48,93 @@ struct Exemption {
 }
 
 /// Commits let through by id. Add one only with the owner's approval.
-const EXEMPT: &[Exemption] = &[Exemption {
-    id: "c2f66825760e92df3c452b31e78a2b71ae192fbd",
-    reason: "squash merge of #7, whose ` (#7)` suffix took the subject past 72 \
-             characters before pull request titles were checked",
-}];
+const EXEMPT: &[Exemption] = &[
+    Exemption {
+        id: "c2f66825760e92df3c452b31e78a2b71ae192fbd",
+        reason: "squash merge of #7, whose ` (#7)` suffix took the subject past 72 \
+                 characters before pull request titles were checked",
+    },
+    Exemption {
+        id: "c88ba3372831e724450fac25741ce611c13e8d94",
+        reason: "squash merge of #183, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "b7271a874453d5106dad34cd31a5d6a671b0d779",
+        reason: "squash merge of #180, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "9ef7747cba78710c2cc0b8137da5be86b2e3640f",
+        reason: "squash merge of #177, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "1c775cbd717d7bfb81d28e3aba5825ce569470ef",
+        reason: "squash merge of #176, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "d9cf033e4b10f76a946462ce11866942b5c2278d",
+        reason: "squash merge of #174, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "98f90c302c968fe9e682ff42d1aac741ae69871c",
+        reason: "squash merge of #173, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "cc2885333d74c757dde4d69bfe54b729306aea5d",
+        reason: "squash merge of #172, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "3ce50c6d408c12adf003df36295326365f6b45e0",
+        reason: "squash merge of #171, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "06d75689ebc79153ef1a13e892e4dbb306f18d61",
+        reason: "squash merge of #170, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "2e64f7620573eab0da102fe205167dab9c5c57b7",
+        reason: "squash merge of #168, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "b187ae136146c11afa895b34203e57a2637214ab",
+        reason: "squash merge of #167, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "381ae264149a3e13e4435770d5cb1c2163019daf",
+        reason: "direct commit, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "3f670b52e6853fcc45c1807ad5210fedd360282d",
+        reason: "squash merge of #142, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "1042d4b7fcb1b27fda549922e32a2b8a76bdfcf4",
+        reason: "squash merge of #89, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "235d2f8a04fced17e6f4c809e5b172678ba0f09f",
+        reason: "squash merge of #47, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+    Exemption {
+        id: "ce17aec9379489f75d575f3eafd37752cfa781da",
+        reason: "squash merge of #30, merged before its subject was checked; accepted for \
+                 release 0.2.0",
+    },
+];
 
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -693,9 +775,30 @@ mod tests {
     }
 
     #[test]
-    fn exemption_of_the_squash_merge_of_7_is_the_only_one() {
+    fn exemptions_are_the_owner_approved_commits_and_no_others() {
         let ids: Vec<&str> = EXEMPT.iter().map(|e| e.id).collect();
-        assert_eq!(ids, ["c2f66825760e92df3c452b31e78a2b71ae192fbd"]);
+        assert_eq!(
+            ids,
+            [
+                "c2f66825760e92df3c452b31e78a2b71ae192fbd",
+                "c88ba3372831e724450fac25741ce611c13e8d94",
+                "b7271a874453d5106dad34cd31a5d6a671b0d779",
+                "9ef7747cba78710c2cc0b8137da5be86b2e3640f",
+                "1c775cbd717d7bfb81d28e3aba5825ce569470ef",
+                "d9cf033e4b10f76a946462ce11866942b5c2278d",
+                "98f90c302c968fe9e682ff42d1aac741ae69871c",
+                "cc2885333d74c757dde4d69bfe54b729306aea5d",
+                "3ce50c6d408c12adf003df36295326365f6b45e0",
+                "06d75689ebc79153ef1a13e892e4dbb306f18d61",
+                "2e64f7620573eab0da102fe205167dab9c5c57b7",
+                "b187ae136146c11afa895b34203e57a2637214ab",
+                "381ae264149a3e13e4435770d5cb1c2163019daf",
+                "3f670b52e6853fcc45c1807ad5210fedd360282d",
+                "1042d4b7fcb1b27fda549922e32a2b8a76bdfcf4",
+                "235d2f8a04fced17e6f4c809e5b172678ba0f09f",
+                "ce17aec9379489f75d575f3eafd37752cfa781da",
+            ]
+        );
     }
 
     // title
