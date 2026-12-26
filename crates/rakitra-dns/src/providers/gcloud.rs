@@ -351,24 +351,42 @@ impl DnsProvider for GoogleCloud {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use std::sync::OnceLock;
+
+    use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+    use aws_lc_rs::rsa::KeySize;
     use aws_lc_rs::signature::{KeyPair, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 
     use super::*;
     use crate::FakeHttp;
 
     const VALUE: &str = "LPsIwTo7o8BoG0-vjCyGQGBWSVIPxI-i_X336eUOQZo";
-    /// A throwaway key made for these tests; it signs nothing real.
-    const KEY: &str = include_str!("gcloud/test_key.pem");
     const NOW: u64 = 1_700_000_000;
 
     fn clock() -> u64 {
         NOW
     }
+    /// A throwaway RSA key as PKCS#8 PEM, generated once per test run so
+    /// that no private key is kept in the repository.
+    fn key() -> &'static str {
+        static KEY: OnceLock<String> = OnceLock::new();
+        KEY.get_or_init(|| {
+            let pair = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
+            let der: Pkcs8V1Der<'_> = pair.as_der().unwrap();
+            let mut body = b64::encode_url(der.as_ref())
+                .replace('-', "+")
+                .replace('_', "/");
+            while !body.len().is_multiple_of(4) {
+                body.push('=');
+            }
+            format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n")
+        })
+    }
     fn credentials() -> String {
         json!({
             "type": "service_account",
             "client_email": "dns@proj-123456.iam.gserviceaccount.com",
-            "private_key": KEY,
+            "private_key": key(),
             "token_uri": "https://oauth2.googleapis.com/token",
         })
         .to_string()
@@ -651,11 +669,11 @@ mod tests {
             "not json".to_owned(),
             json!({"client_email":"a@b","private_key":"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----"}).to_string(),
             json!({"client_email":"a@b","private_key":"not pem"}).to_string(),
-            json!({"client_email":"","private_key":KEY}).to_string(),
-            json!({"client_email":"a b@c","private_key":KEY}).to_string(),
-            json!({"client_email":"a\"@c","private_key":KEY}).to_string(),
-            json!({"client_email":format!("{}@c", "a".repeat(300)),"private_key":KEY}).to_string(),
-            json!({"private_key":KEY}).to_string(),
+            json!({"client_email":"","private_key":key()}).to_string(),
+            json!({"client_email":"a b@c","private_key":key()}).to_string(),
+            json!({"client_email":"a\"@c","private_key":key()}).to_string(),
+            json!({"client_email":format!("{}@c", "a".repeat(300)),"private_key":key()}).to_string(),
+            json!({"private_key":key()}).to_string(),
         ];
         for creds in cases {
             let error =
