@@ -1,0 +1,52 @@
+-- idle start
+  MemTotal: 481256 KiB
+  MemAvailable: 156336 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=48248KiB cpu_ticks=90
+  containerd: rss=20900KiB cpu_ticks=20
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=123.2MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=37.2MiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=572KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=3.266MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=22.88MiB / 470MiB cpu=0.15%
+-- idle window 1 of 1200s
+  MemTotal: 481256 KiB
+  MemAvailable: 152832 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=48464KiB cpu_ticks=314
+  containerd: rss=18044KiB cpu_ticks=80
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=130.6MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=37.06MiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=564KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=2.98MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=23.51MiB / 470MiB cpu=0.00%
+-- idle window 2 of 1200s
+  MemTotal: 481256 KiB
+  MemAvailable: 149968 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=48332KiB cpu_ticks=544
+  containerd: rss=18100KiB cpu_ticks=140
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=133MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=35.29MiB / 470MiB cpu=0.01%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=548KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=2.941MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=22.99MiB / 470MiB cpu=0.00%
+-- idle window 3 of 1200s
+  MemTotal: 481256 KiB
+  MemAvailable: 152112 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=46908KiB cpu_ticks=772
+  containerd: rss=18032KiB cpu_ticks=200
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=134.5MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=34.02MiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=528KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=2.906MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=23.08MiB / 470MiB cpu=0.00%

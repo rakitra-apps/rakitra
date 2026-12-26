@@ -1,0 +1,106 @@
+-- before
+  MemTotal: 481256 KiB
+  MemAvailable: 150044 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=47124KiB cpu_ticks=773
+  containerd: rss=17144KiB cpu_ticks=200
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=131.7MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=32.18MiB / 470MiB cpu=0.02%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=528KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=2.906MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=22.2MiB / 470MiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) site.lab run 1
+  rps=100 ok=1.0000 p50=0.45ms p95=0.87ms p99=1.06ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 481256 KiB
+  MemAvailable: 138692 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=52984KiB cpu_ticks=790
+  containerd: rss=18028KiB cpu_ticks=202
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=125.5MiB / 470MiB cpu=0.15%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=31.5MiB / 470MiB cpu=0.06%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=500KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=3.246MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=31.65MiB / 470MiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) app.lab run 1
+  rps=100 ok=1.0000 p50=0.53ms p95=0.71ms p99=1.05ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 481256 KiB
+  MemAvailable: 134196 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=48916KiB cpu_ticks=797
+  containerd: rss=18456KiB cpu_ticks=205
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=126.6MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=29.33MiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=492KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=3.016MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=34.31MiB / 470MiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) site.lab run 2
+  rps=100 ok=1.0000 p50=0.45ms p95=0.87ms p99=1.03ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 481256 KiB
+  MemAvailable: 135052 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=48416KiB cpu_ticks=811
+  containerd: rss=16380KiB cpu_ticks=206
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=127.6MiB / 470MiB cpu=0.01%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=29.92MiB / 470MiB cpu=0.02%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=472KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=3.125MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=31.32MiB / 470MiB cpu=0.11%
+== minimal (100 rps, 10 conn, 30s) app.lab run 2
+  rps=53 ok=1.0000 p50=0.53ms p95=0.97ms p99=1.51ms status={'200': 1570} errors={'aborted due to deadline': 10}
+-- after
+  MemTotal: 481256 KiB
+  MemAvailable: 132736 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=48752KiB cpu_ticks=821
+  containerd: rss=18644KiB cpu_ticks=208
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=128.5MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=29.24MiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=444KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=2.949MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=32.71MiB / 470MiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) site.lab run 3
+  rps=100 ok=0.9860 p50=0.59ms p95=1.18ms p99=1.93ms status={'200': 2958} errors={'aborted due to deadline': 2, 'timeout': 42}
+-- after
+  MemTotal: 481256 KiB
+  MemAvailable: 131828 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=46256KiB cpu_ticks=834
+  containerd: rss=18316KiB cpu_ticks=211
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=129.5MiB / 470MiB cpu=0.02%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=29.7MiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=444KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=3.262MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=33.41MiB / 470MiB cpu=0.00%
+== minimal (100 rps, 10 conn, 30s) app.lab run 3
+  rps=100 ok=1.0000 p50=0.53ms p95=0.95ms p99=1.23ms status={'200': 3000} errors={'aborted due to deadline': 1}
+-- after
+  MemTotal: 481256 KiB
+  MemAvailable: 118820 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=47804KiB cpu_ticks=841
+  containerd: rss=16648KiB cpu_ticks=214
+container dokploy.1.ch52kfxx464l62dgontz7kkm6 mem=123.9MiB / 470MiB cpu=0.00%
+container dokploy-postgres.1.u08xzx8cpjjlzqlpup16qh89b mem=28.69MiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-web-1 mem=432KiB / 470MiB cpu=0.00%
+container compose-transmit-multi-byte-bandwidth-herp6i-site-1 mem=3.008MiB / 470MiB cpu=0.00%
+container dokploy-traefik mem=45.06MiB / 470MiB cpu=0.00%
+== medium (200 conn, unlimited, 30s) site.lab run 1
+  rps=1540 ok=0.9840 p50=2.88ms p95=6.41ms p99=11.03ms status={'200': 45265} errors={'aborted due to deadline': 200, 'connection error': 8, 'timeout': 726}
+-- after

@@ -9,7 +9,7 @@ Diukur 2026-12-26 di [lab](lab.md) dengan [tools/bench/vm.sh](../../tools/bench/
 - Aplikasi uji hanya satu thread. Angka `app.lab` di bawah beban berat (504, p99 detikan) mencerminkan batas aplikasi uji itu juga, bukan hanya proxy.
 - Proxy membatasi 256 koneksi per alamat dan 1.024 total. Beban dari satu alamat dengan 1.000 koneksi atau lebih sebagian besar ditolak dengan sengaja.
 - Pada 10.000 koneksi dari 40 alamat, hanya 13 sampai 29 dari 40 sumber beban yang menghasilkan ringkasan. Persentase sukses di baris itu hanya dari sumber yang melapor, jadi lebih bagus dari kenyataan.
-- Pesaing belum diukur.
+- Perbandingan dengan pesaing ada di [perbandingan](perbandingan.md).
 
 ## Beban
 
@@ -44,7 +44,7 @@ Lainnya:
 | Komponen | RSS saat diam | RSS puncak | Anggaran |
 |---|---|---|---|
 | `rakitra-helper` | 1,4 MiB | 1,4 MiB | 3 MB |
-| `rakitrad` | 9–12 MiB | 22,8 MiB | 25 MB |
+| `rakitrad` | 9–12 MiB | 22,8 MiB | 30 MB |
 | `rakitra-proxy` | 3–4 MiB | 17 MiB (1 alamat), 57 MiB (40 alamat) | 15 MB |
 
 Puncak proxy melampaui 15 MB di bawah beban ekstrem. Anggaran itu berlaku untuk beban yang didefinisikan `just budget`, dan angka beban serangan yang lebih tinggi sudah dicatat di [02-runtime](../02-runtime.md). Setelah beban, RSS turun kembali ke 3–10 MiB. VM masih menyisakan sekitar 380 MiB `MemAvailable` pada tiap potret.

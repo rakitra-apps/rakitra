@@ -306,9 +306,9 @@ Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per pro
 - [x] **10.7g** (2026-12-26) Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal. Build Go kecil; Node belum ([rakitra-vm](../benchmark/rakitra-vm.md)).
 
 ### F · Benchmark pembanding (10.8)
-- [ ] **10.8a** Pasang pesaing (Dokploy dan Coolify; daftar final ditentukan owner) di VM berspesifikasi sama, ulangi 10.7a–d persis sama.
-- [ ] **10.8b** Metodologi yang bisa direproduksi: skrip, versi, kernel, perintah. Batasan lab (satu mesin berbagi CPU antara VM dan alat beban) dicatat apa adanya.
-- [ ] **10.8c** Hasil mentah dan ringkasan di `docs/benchmark/`, dengan tabel perbandingan.
+- [x] **10.8a** (2026-12-26, Dokploy dan Coolify; Coolify tidak bisa dipakai di 512 MiB, jadi ketiganya juga diukur di VM 2 vCPU / 2 GiB; [perbandingan](../benchmark/perbandingan.md)) Pasang pesaing (Dokploy dan Coolify; daftar final ditentukan owner) di VM berspesifikasi sama, ulangi 10.7a–d persis sama.
+- [x] **10.8b** (2026-12-26, [cara mengulang](../benchmark/perbandingan.md#cara-mengulang)) Metodologi yang bisa direproduksi: skrip, versi, kernel, perintah. Batasan lab (satu mesin berbagi CPU antara VM dan alat beban) dicatat apa adanya.
+- [x] **10.8c** (2026-12-26, [perbandingan](../benchmark/perbandingan.md)) Hasil mentah dan ringkasan di `docs/benchmark/`, dengan tabel perbandingan.
 
 ### G · Dokumentasi dan rilis
 - [x] **10.3** Dokumentasi pengguna di `docs/panduan/`: [instalasi](../panduan/instalasi.md), [deploy pertama](../panduan/deploy-pertama.md), [troubleshooting](../panduan/troubleshooting.md). Perintah dicocokkan dengan bantuan CLI; alur penuh di server baru dibuktikan di 10.2.
