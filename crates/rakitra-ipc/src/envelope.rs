@@ -1,7 +1,7 @@
 //! The message envelope, the protocol version check and rejections.
 //!
 //! Every payload is a JSON object. A message is
-//! `{"v":1,"id":"…","body":…}`; a refusal is `{"v":1,"rejected":"…"}`.
+//! `{"v":13,"id":"…","body":…}`; a refusal is `{"v":13,"rejected":"…"}`.
 //! `v` is the only field every version of the protocol keeps, so a receiver
 //! checks it before reading anything else: a peer on another version gets a
 //! version mismatch, never a confusing parse error or a misread message.
@@ -13,6 +13,7 @@ use rakitra_core::RequestId;
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
+use zeroize::Zeroizing;
 
 use crate::IpcError;
 use crate::frame::{Limits, read_frame, write_frame};
@@ -21,7 +22,7 @@ use crate::frame::{Limits, read_frame, write_frame};
 ///
 /// Any change to the envelope or to any message type raises it. Both sides
 /// must speak exactly the same version; there is no negotiation.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 13;
 
 /// One message with its request id.
 ///
@@ -112,13 +113,15 @@ impl<T: Serialize> Envelope<T> {
     /// Encodes the envelope as a frame payload for the current version.
     ///
     /// Encoding stops as soon as the payload passes the link's limit, so an
-    /// oversized message never fills memory.
+    /// oversized message never fills memory. The payload, and every smaller
+    /// buffer it outgrew, is wiped when dropped: a message may carry a
+    /// secret.
     ///
     /// # Errors
     ///
     /// [`IpcError::FrameTooLarge`] when the payload passes the limit and
     /// [`IpcError::Serialize`] when the message has no JSON form.
-    pub fn to_payload(&self, limits: Limits) -> Result<Vec<u8>, IpcError> {
+    pub fn to_payload(&self, limits: Limits) -> Result<Zeroizing<Vec<u8>>, IpcError> {
         encode(
             &MessageOut {
                 v: PROTOCOL_VERSION,
@@ -220,9 +223,10 @@ fn invalid(error: &serde_json::Error) -> IpcError {
     }
 }
 
-/// A buffer that refuses to grow past the frame limit.
+/// A buffer that refuses to grow past the frame limit, and that wipes
+/// what it held before every move to a larger allocation.
 struct Bounded {
-    buf: Vec<u8>,
+    buf: Zeroizing<Vec<u8>>,
     max: usize,
     reached: Option<usize>,
 }
@@ -234,6 +238,13 @@ impl io::Write for Bounded {
             self.reached = Some(len);
             return Err(io::Error::other("ipc frame limit reached"));
         }
+        if len > self.buf.capacity() {
+            // Growing in place would leave the old allocation unwiped.
+            let capacity = len.max(self.buf.capacity().saturating_mul(2)).min(self.max);
+            let mut grown = Zeroizing::new(Vec::with_capacity(capacity));
+            grown.extend_from_slice(&self.buf);
+            self.buf = grown;
+        }
         self.buf.extend_from_slice(data);
         Ok(data.len())
     }
@@ -243,9 +254,9 @@ impl io::Write for Bounded {
     }
 }
 
-fn encode<S: Serialize>(value: &S, limits: Limits) -> Result<Vec<u8>, IpcError> {
+fn encode<S: Serialize>(value: &S, limits: Limits) -> Result<Zeroizing<Vec<u8>>, IpcError> {
     let mut out = Bounded {
-        buf: Vec::new(),
+        buf: Zeroizing::new(Vec::new()),
         max: limits.max_len(),
         reached: None,
     };
@@ -338,7 +349,7 @@ mod tests {
     fn the_bounded_buffer_has_nothing_to_flush() {
         use std::io::Write as _;
         let mut bounded = Bounded {
-            buf: Vec::new(),
+            buf: Zeroizing::new(Vec::new()),
             max: 4,
             reached: None,
         };
@@ -346,9 +357,30 @@ mod tests {
         bounded.write_all(b"abcd").unwrap();
         bounded.flush().unwrap();
 
-        assert_eq!(bounded.buf, b"abcd");
+        assert_eq!(bounded.buf.as_slice(), b"abcd");
         assert!(bounded.write_all(b"e").is_err());
         assert_eq!(bounded.reached, Some(5));
+    }
+
+    #[test]
+    fn the_bounded_buffer_grows_only_by_moving_to_a_new_allocation() {
+        use std::io::Write as _;
+        let mut bounded = Bounded {
+            buf: Zeroizing::new(Vec::new()),
+            max: 10,
+            reached: None,
+        };
+        let mut seen = Vec::new();
+
+        // Exactly what is needed, then double, then capped at the limit; a
+        // write that still fits keeps the allocation.
+        for data in [&b"abc"[..], b"d", b"ef", b"g", b"hij"] {
+            bounded.write_all(data).unwrap();
+            seen.push(bounded.buf.capacity());
+        }
+
+        assert_eq!(seen, [3, 6, 6, 10, 10]);
+        assert_eq!(bounded.buf.as_slice(), b"abcdefghij");
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -386,8 +418,8 @@ mod tests {
         .to_payload(largest())
         .unwrap();
 
-        let expected = format!(r#"{{"v":1,"id":"{ID}","body":{{"echo":{{"text":"hi"}}}}}}"#);
-        assert_eq!(String::from_utf8(payload).unwrap(), expected);
+        let expected = format!(r#"{{"v":13,"id":"{ID}","body":{{"echo":{{"text":"hi"}}}}}}"#);
+        assert_eq!(String::from_utf8(payload.to_vec()).unwrap(), expected);
     }
 
     #[test]
@@ -418,7 +450,7 @@ mod tests {
     #[test]
     fn json_whitespace_before_the_object_is_allowed() {
         let envelope = decode(&format!(
-            " \r\n\t{{\"v\":1,\"id\":\"{ID}\",\"body\":\"ping\"}}"
+            " \r\n\t{{\"v\":13,\"id\":\"{ID}\",\"body\":\"ping\"}}"
         ))
         .unwrap();
 
@@ -427,7 +459,7 @@ mod tests {
 
     #[test]
     fn escaped_keys_mean_the_same_field() {
-        let envelope = decode(&format!(r#"{{"v":1,"id":"{ID}","body":"ping"}}"#)).unwrap();
+        let envelope = decode(&format!(r#"{{"v":13,"id":"{ID}","body":"ping"}}"#)).unwrap();
 
         assert_eq!(envelope, Envelope::new(id(), Message::Ping));
     }
@@ -435,19 +467,19 @@ mod tests {
     #[test]
     fn other_versions_are_reported_as_a_mismatch_whatever_the_payload() {
         let cases = [
-            (r#"{"v":2,"id":"x","body":"ping"}"#.to_owned(), 2),
+            (r#"{"v":14,"id":"x","body":"ping"}"#.to_owned(), 14),
             (r#"{"v":0}"#.to_owned(), 0),
             (
                 r#"{"v":65535,"future":{"shape":[1,2,3]}}"#.to_owned(),
                 65535,
             ),
-            (format!(r#"{{"body":"ping","id":"{ID}","v":2}}"#), 2),
-            (r#"{"v":2,"rejected":"something_new"}"#.to_owned(), 2),
+            (format!(r#"{{"body":"ping","id":"{ID}","v":14}}"#), 14),
+            (r#"{"v":14,"rejected":"something_new"}"#.to_owned(), 14),
         ];
         for (json, theirs) in cases {
             let result = decode(&json);
             assert!(
-                matches!(result, Err(IpcError::VersionMismatch { ours: 1, theirs: t }) if t == theirs),
+                matches!(result, Err(IpcError::VersionMismatch { ours: 13, theirs: t }) if t == theirs),
                 "{json}: {result:?}"
             );
         }
@@ -455,11 +487,11 @@ mod tests {
 
     #[test]
     fn version_mismatch_message_names_both_versions() {
-        let error = decode(r#"{"v":2}"#).unwrap_err();
+        let error = decode(r#"{"v":14}"#).unwrap_err();
 
         assert_eq!(
             error.to_string(),
-            "ipc protocol version mismatch: this side speaks version 1, the peer speaks version 2"
+            "ipc protocol version mismatch: this side speaks version 13, the peer speaks version 14"
         );
     }
 
@@ -486,8 +518,8 @@ mod tests {
             "1".to_owned(),
             String::new(),
             " \n ".to_owned(),
-            format!("\u{feff}{{\"v\":1,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
-            format!("\u{c}{{\"v\":1,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
+            format!("\u{feff}{{\"v\":3,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
+            format!("\u{c}{{\"v\":3,\"id\":\"{ID}\",\"body\":\"ping\"}}"),
         ];
         for json in cases {
             assert!(
@@ -500,7 +532,7 @@ mod tests {
     #[test]
     fn malformed_or_mismatched_messages_are_invalid() {
         let deep = format!(
-            r#"{{"v":1,"id":"{ID}","body":{}{}}}"#,
+            r#"{{"v":13,"id":"{ID}","body":{}{}}}"#,
             "[".repeat(100_000),
             "]".repeat(100_000)
         );
@@ -514,22 +546,22 @@ mod tests {
             r#"{"v":-1}"#.to_owned(),
             r#"{"v":65536}"#.to_owned(),
             r#"{"v":true}"#.to_owned(),
-            r#"{"v":1,"v":1}"#.to_owned(),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping","extra":0}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","id":"{ID}","body":"ping"}}"#),
-            format!(r#"{{"v":1,"id":"{ID}"}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":null}}"#),
-            r#"{"v":1,"body":"ping"}"#.to_owned(),
-            r#"{"v":1,"id":"0190f3c4-7a1b-4c2d-8e3f-4a5b6c7d8e9f","body":"ping"}"#.to_owned(),
-            format!(r#"{{"v":1,"id":"{ID}","body":"reboot"}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":{{"echo":{{"text":"hi","sudo":true}}}}}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":{{"count":18446744073709551616}}}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":{{"count":-1}}}}"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping"}} trailing"#),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping""#),
-            format!(r#"{{"v":1,"id":"{ID}","body":"ping","rejected":null}}"#),
-            r#"{"v":1,"rejected":"bored"}"#.to_owned(),
-            r#"{"v":1,"rejected":"invalid_message","id":"x"}"#.to_owned(),
+            r#"{"v":13,"v":13}"#.to_owned(),
+            format!(r#"{{"v":13,"id":"{ID}","body":"ping","extra":0}}"#),
+            format!(r#"{{"v":13,"id":"{ID}","id":"{ID}","body":"ping"}}"#),
+            format!(r#"{{"v":13,"id":"{ID}"}}"#),
+            format!(r#"{{"v":13,"id":"{ID}","body":null}}"#),
+            r#"{"v":13,"body":"ping"}"#.to_owned(),
+            r#"{"v":13,"id":"0190f3c4-7a1b-4c2d-8e3f-4a5b6c7d8e9f","body":"ping"}"#.to_owned(),
+            format!(r#"{{"v":13,"id":"{ID}","body":"reboot"}}"#),
+            format!(r#"{{"v":13,"id":"{ID}","body":{{"echo":{{"text":"hi","sudo":true}}}}}}"#),
+            format!(r#"{{"v":13,"id":"{ID}","body":{{"count":18446744073709551616}}}}"#),
+            format!(r#"{{"v":13,"id":"{ID}","body":{{"count":-1}}}}"#),
+            format!(r#"{{"v":13,"id":"{ID}","body":"ping"}} trailing"#),
+            format!(r#"{{"v":13,"id":"{ID}","body":"ping""#),
+            format!(r#"{{"v":13,"id":"{ID}","body":"ping","rejected":null}}"#),
+            r#"{"v":13,"rejected":"bored"}"#.to_owned(),
+            r#"{"v":13,"rejected":"invalid_message","id":"x"}"#.to_owned(),
             deep,
         ];
         for json in cases {
@@ -549,7 +581,7 @@ mod tests {
             ("invalid_message", Rejection::InvalidMessage),
         ];
         for (wire, reason) in cases {
-            let result = decode(&format!(r#"{{"v":1,"rejected":"{wire}"}}"#));
+            let result = decode(&format!(r#"{{"v":13,"rejected":"{wire}"}}"#));
             assert!(
                 matches!(result, Err(IpcError::Rejected { reason: r }) if r == reason),
                 "{wire}"
@@ -578,7 +610,7 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_invalid() {
-        let mut payload = format!(r#"{{"v":1,"id":"{ID}","body":{{"echo":{{"text":"#).into_bytes();
+        let mut payload = format!(r#"{{"v":13,"id":"{ID}","body":{{"echo":{{"text":"#).into_bytes();
         payload.extend_from_slice(b"\"\xff\xfe\"}}}");
 
         let result = Envelope::<Message>::from_payload(&payload);
@@ -591,7 +623,7 @@ mod tests {
 
     #[test]
     fn invalid_message_errors_never_quote_the_payload() {
-        let json = format!(r#"{{"v":1,"id":"{ID}","body":{{"count":"hunter2"}}}}"#);
+        let json = format!(r#"{{"v":13,"id":"{ID}","body":{{"count":"hunter2"}}}}"#);
 
         let error = decode(&json).unwrap_err();
 
@@ -647,7 +679,7 @@ mod tests {
     fn rejections_answer_message_errors_only() {
         let message_errors = [
             (
-                IpcError::VersionMismatch { ours: 1, theirs: 2 },
+                IpcError::VersionMismatch { ours: 5, theirs: 6 },
                 Rejection::VersionMismatch,
             ),
             (IpcError::EmptyFrame, Rejection::InvalidFrame),
@@ -736,12 +768,12 @@ mod tests {
     async fn receive_passes_on_frame_and_decode_errors() {
         let closed = receive::<_, Message>(&mut &b""[..], largest()).await;
         let wrong_version =
-            receive::<_, Message>(&mut &b"\0\0\0\x07{\"v\":9}"[..], largest()).await;
+            receive::<_, Message>(&mut &b"\0\0\0\x08{\"v\":14}"[..], largest()).await;
 
         assert!(matches!(closed, Err(IpcError::Closed)));
         assert!(matches!(
             wrong_version,
-            Err(IpcError::VersionMismatch { theirs: 9, .. })
+            Err(IpcError::VersionMismatch { theirs: 14, .. })
         ));
     }
 

@@ -1,0 +1,52 @@
+-- idle start
+  MemTotal: 2026992 KiB
+  MemAvailable: 1450804 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=100296KiB cpu_ticks=85
+  containerd: rss=51512KiB cpu_ticks=18
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=198.1MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.508MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=328KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=25.35MiB / 1.933GiB cpu=0.09%
+-- idle window 1 of 300s
+  MemTotal: 2026992 KiB
+  MemAvailable: 1449384 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=101384KiB cpu_ticks=132
+  containerd: rss=51512KiB cpu_ticks=31
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.29MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=197.9MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.508MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=328KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=28.84MiB / 1.933GiB cpu=0.00%
+-- idle window 2 of 300s
+  MemTotal: 2026992 KiB
+  MemAvailable: 1433120 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=101552KiB cpu_ticks=180
+  containerd: rss=52024KiB cpu_ticks=44
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.3MiB / 1.933GiB cpu=0.02%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=199.4MiB / 1.933GiB cpu=0.06%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.508MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=328KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=28.84MiB / 1.933GiB cpu=0.00%
+-- idle window 3 of 300s
+  MemTotal: 2026992 KiB
+  MemAvailable: 1440800 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+  dockerd: rss=103404KiB cpu_ticks=227
+  containerd: rss=52024KiB cpu_ticks=57
+container dokploy-postgres.1.re2z96ngftxczclvvi80xnmdk mem=49.3MiB / 1.933GiB cpu=0.00%
+container dokploy.1.viwjhvsyabeygsfy3ntur7k1e mem=199.7MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-site-1 mem=4.508MiB / 1.933GiB cpu=0.00%
+container compose-calculate-back-end-driver-ttl1h5-web-1 mem=328KiB / 1.933GiB cpu=0.00%
+container dokploy-traefik mem=28.85MiB / 1.933GiB cpu=0.00%

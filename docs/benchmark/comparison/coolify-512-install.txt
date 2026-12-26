@@ -1,0 +1,8 @@
+Coolify 4.7.13 on 1 vCPU / 512 MiB, debian-12, 11:03:28, about 20 minutes after the installer ended
+installer: ERROR: Coolify container is not healthy after 60s. Status: starting (exit 1)
+ssh: connection timed out during banner exchange; http :8000: no answer in 20 s; ping: 3/3
+kernel 'Out of memory: Killed process' lines: 99
+     93 (php)
+      4 (php-fpm)
+      1 (systemd)
+      1 ((sd-pam))

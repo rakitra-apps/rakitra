@@ -73,6 +73,59 @@ pub enum DbError {
         /// The rule it broke.
         rule: &'static str,
     },
+    /// The row an operation names does not exist.
+    #[error("{what} not found")]
+    NotFound {
+        /// What was looked for, such as "project".
+        what: &'static str,
+    },
+    /// A name or host that must be unique is already taken.
+    #[error("{what} already exists")]
+    Duplicate {
+        /// What is taken, such as "project name".
+        what: &'static str,
+    },
+    /// A row cannot be deleted while other rows still belong to it.
+    #[error("{what} still has {by}")]
+    InUse {
+        /// What was to be deleted, such as "project".
+        what: &'static str,
+        /// What still belongs to it, such as "environments".
+        by: &'static str,
+    },
+    /// A row cannot get another child: it has as many as allowed.
+    #[error("{what} already has {max} {of}, the most allowed")]
+    Full {
+        /// What is full, such as "app".
+        what: &'static str,
+        /// What it has too many of, such as "env vars".
+        of: &'static str,
+        /// The most allowed.
+        max: usize,
+    },
+    /// A write would make a row's children hold more bytes than allowed.
+    #[error("{what} may hold at most {max} bytes of {of}")]
+    TooLarge {
+        /// What would hold too much, such as "app".
+        what: &'static str,
+        /// What it would hold too much of, such as "env vars".
+        of: &'static str,
+        /// The most bytes allowed.
+        max: usize,
+    },
+    /// A Git token was given for a source URL whose origin is no longer
+    /// the one stored: the source was pointed at another server meanwhile.
+    #[error("the Git source now points to another server")]
+    GitOriginChanged,
+    /// A change to a user's own credentials came from a session that, by
+    /// the time it was written, was gone or no longer in sudo mode.
+    #[error("the session making the change is no longer in sudo mode")]
+    SudoEnded,
+    /// Sealing or opening a secret failed: a missing key, a value changed
+    /// outside Rakitra, or the system's random source. The message never
+    /// holds a key, value or sealed byte.
+    #[error("sealing or opening a secret failed")]
+    Crypto(#[from] rakitra_crypto::CryptoError),
     /// A stored row does not decode, so the file was changed outside Rakitra.
     #[error("stored {what} does not decode; the database was changed outside Rakitra")]
     Corrupt {

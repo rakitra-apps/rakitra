@@ -1,0 +1,28 @@
+[package]
+name = "rakitra-runtime"
+description = "Runs Rakitra apps: the native driver over rakitra-helper and systemd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rakitra-core.workspace = true
+rakitra-ipc.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "process", "time"] }
+
+[features]
+# A client that expects a helper that is not root, for the tests of rakitrad.
+# Never in a release build.
+testing = []
+
+[dev-dependencies]
+rakitra-testkit.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

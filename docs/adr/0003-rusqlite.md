@@ -1,52 +1,52 @@
-# 0003 · Akses SQLite lewat `rusqlite`, bukan `sqlx`
+# 0003 · SQLite access through `rusqlite`, not `sqlx`
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-10
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-10
+- **Status**: Accepted
+- **Date**: 2026-12-10
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-10
 
-## Konteks
+## Context
 
-[08-data](../08-data.md) semula menetapkan `sqlx` untuk SQLite, dengan dua alasan: query dicek saat compile (`sqlx::query!`) dan migrasi lewat `sqlx migrate`. Saat `rakitra-db` mulai dibangun di fase 0, ternyata `sqlx` 0.9.1 dengan fitur SQLite membawa masalah berikut:
+[08-data](../08-data.md) originally chose `sqlx` for SQLite, for two reasons: queries checked at compile time (`sqlx::query!`) and migrations through `sqlx migrate`. When `rakitra-db` was started in Phase 0, `sqlx` 0.9.1 with the SQLite feature turned out to bring these problems:
 
-- **Banyak dependensi.** Ia menarik sekitar 105 crate, antara lain `url`, `idna`, dan seluruh keluarga `icu` untuk normalisasi Unicode. Semua itu tidak dibutuhkan untuk SQLite lokal. Setiap crate tambahan memperluas permukaan serangan rantai pasok dan menambah ukuran `rakitrad`, yang anggaran RAM-nya ≤ 25 MB.
-- **Bentrok dengan `deny.toml`.** Ia membawa `syn` 3 (lewat `displaydoc`, `synstructure`, `yoke-derive`, dan lainnya) dan dua versi `hashbrown`, padahal `serde_derive` masih memakai `syn` 2. `deny.toml` menolak versi ganda, jadi `sqlx` hanya bisa dipakai dengan banyak pin versi atau pengecualian kebijakan.
-- **Alat tambahan untuk query yang dicek.** `query!` butuh `DATABASE_URL` saat build, atau metadata offline yang dibuat dengan `sqlx-cli` dan disimpan di repo.
+- **Many dependencies.** It pulls in about 105 crates, among them `url`, `idna` and the whole `icu` family for Unicode normalisation. None of that is needed for local SQLite. Each extra crate widens the supply chain attack surface and adds to the size of `rakitrad`, whose RAM budget is at most 25 MB.
+- **Conflict with `deny.toml`.** It brings `syn` 3 (through `displaydoc`, `synstructure`, `yoke-derive` and others) and two versions of `hashbrown`, while `serde_derive` still uses `syn` 2. `deny.toml` rejects duplicate versions, so `sqlx` could only be used with many version pins or policy exceptions.
+- **An extra tool for checked queries.** `query!` needs `DATABASE_URL` at build time, or offline metadata created with `sqlx-cli` and committed to the repository.
 
-Kedua pilihan di bawah sama-sama menyertakan SQLite (kode C) lewat `libsqlite3-sys`. Belum ada implementasi SQLite dalam Rust murni yang cukup matang untuk dipakai.
+Both options below ship SQLite (C code) through `libsqlite3-sys`. There is no pure Rust SQLite implementation mature enough yet.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-1. **`sqlx`, dengan pengecualian versi ganda.**
-   - Kelebihan: query dicek saat compile, API async.
-   - Kekurangan: sekitar 105 crate, pengecualian di `deny.toml`, `sqlx-cli` di CI, binary lebih besar.
-2. **`rusqlite` (fitur `bundled`).**
-   - Kelebihan: hanya 10 crate termasuk SQLite, tanpa versi ganda, API kecil dan sinkron yang cocok dengan desain satu writer.
-   - Kekurangan: tanpa cek query saat compile dan tanpa migrator bawaan.
+1. **`sqlx`, with duplicate version exceptions.**
+   - Pros: queries checked at compile time, async API.
+   - Cons: about 105 crates, exceptions in `deny.toml`, `sqlx-cli` in CI, a bigger binary.
+2. **`rusqlite` (feature `bundled`).**
+   - Pros: only 10 crates including SQLite, no duplicate versions, a small synchronous API that fits the single writer design.
+   - Cons: no compile time query checks and no built in migrator.
 
-## Keputusan
+## Decision
 
-Pilihan 2: **`rusqlite`** dengan SQLite yang di-bundle, sehingga versinya dikunci oleh `Cargo.lock`, bukan bergantung pada distro.
+Option 2: **`rusqlite`** with bundled SQLite, so its version is locked by `Cargo.lock` instead of depending on the distribution.
 
-Dua kekurangannya ditutup di `rakitra-db` sebagai berikut.
+`rakitra-db` covers its two shortcomings as follows.
 
-**Pengganti cek query saat compile:**
-- Semua pernyataan SQL adalah konstanta di satu modul.
-- Sebuah test mem-*prepare* setiap konstanta itu terhadap skema hasil migrasi, sehingga salah nama tabel atau kolom gagal di test.
-- Nilai hanya masuk lewat parameter binding. SQL tidak pernah dirangkai dari input.
+**Instead of compile time query checks:**
+- All SQL statements are constants in one module.
+- A test *prepares* every constant against the migrated schema, so a wrong table or column name fails in tests.
+- Values only enter through parameter binding. SQL is never assembled from input.
 
-**Pengganti `sqlx migrate`:**
-- Migrator kecil yang hanya maju. File SQL di `crates/rakitra-db/migrations/` di-embed ke binary.
-- Versi skema disimpan di `PRAGMA user_version`.
-- Setiap migrasi berjalan dalam satu transaksi.
-- Isi migrasi yang sudah dirilis dikunci oleh test checksum.
+**Instead of `sqlx migrate`:**
+- A small forward only migrator. The SQL files in `crates/rakitra-db/migrations/` are embedded in the binary.
+- The schema version is kept in `PRAGMA user_version`.
+- Each migration runs in one transaction.
+- The content of released migrations is locked by a checksum test.
 
-**API async untuk `rakitrad` tetap ada:**
-- Satu thread writer menerima pekerjaan lewat channel tokio yang ber-batas.
-- Pembacaan memakai pool koneksi read-only di `spawn_blocking`.
+**The async API for `rakitrad` remains:**
+- One writer thread receives work through a bounded tokio channel.
+- Reads use a pool of read only connections in `spawn_blocking`.
 
-## Konsekuensi
+## Consequences
 
-- [08-data](../08-data.md) diperbarui: `sqlx::query!` dan `sqlx migrate` diganti dengan aturan di atas. [coding-standards](../dev/coding-standards.md) menyebut query berparameter lewat `rusqlite`.
-- Build `rakitrad` butuh compiler C untuk SQLite yang di-bundle. Ini juga berlaku untuk build musl, yang akan ditangani saat job build musl `rakitrad` dibuat.
-- Pembaruan SQLite datang lewat pembaruan `libsqlite3-sys`, diawasi `cargo audit`. Advisory SQLite (CVE) juga harus dipantau, karena tidak semuanya muncul sebagai advisory RustSec.
+- [08-data](../08-data.md) is updated: `sqlx::query!` and `sqlx migrate` are replaced by the rules above. [coding-standards](../dev/coding-standards.md) mentions parameterised queries through `rusqlite`.
+- Building `rakitrad` needs a C compiler for the bundled SQLite. This also applies to musl builds, handled when the musl build job for `rakitrad` is created.
+- SQLite updates come through `libsqlite3-sys` updates, watched by `cargo audit`. SQLite advisories (CVEs) must also be followed, because not all of them appear as RustSec advisories.

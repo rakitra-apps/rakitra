@@ -1,0 +1,21 @@
+[Unit]
+Description=Rakitra firewall rules (saved by rakitra-helper after the administrator confirmed them)
+Documentation=https://github.com/rakitra-apps/rakitra/blob/main/docs/adr/0024-host-hardening.md
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+# Only a host whose firewall was confirmed has the file. rakitra-helper enables
+# this unit then, not the installer.
+ConditionPathExists=/etc/rakitra/firewall.nft
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/rakitra/firewall.nft
+ExecReload=/usr/sbin/nft -f /etc/rakitra/firewall.nft
+ExecStop=-/usr/sbin/nft delete table inet rakitra
+
+[Install]
+WantedBy=multi-user.target

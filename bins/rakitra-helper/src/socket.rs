@@ -140,7 +140,7 @@ fn failed<'a>(action: &'a str, path: &'a Path) -> impl FnOnce() -> String + 'a {
 ///
 /// Without `/proc` this fails, which stops the helper. A non-dumpable
 /// process's entry belongs to root, which is the helper's real uid anyway.
-fn own_uid() -> Result<u32> {
+pub(crate) fn own_uid() -> Result<u32> {
     Ok(fs::metadata("/proc/self")
         .with_context(failed("reading", Path::new("/proc/self")))?
         .uid())

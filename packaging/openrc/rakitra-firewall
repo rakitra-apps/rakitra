@@ -1,0 +1,30 @@
+#!/sbin/openrc-run
+# Rakitra firewall rules, saved by rakitra-helper after the administrator
+# confirmed them (docs/adr/0024-host-hardening.md).
+description="Rakitra firewall rules"
+
+depend() {
+	need localmount
+	before net
+}
+
+start_pre() {
+	[ -f /etc/rakitra/firewall.nft ] || return 0
+}
+
+start() {
+	[ -f /etc/rakitra/firewall.nft ] || return 0
+	ebegin "Loading the Rakitra firewall rules"
+	/usr/sbin/nft -f /etc/rakitra/firewall.nft
+	eend $?
+}
+
+reload() {
+	start
+}
+
+stop() {
+	ebegin "Removing the Rakitra firewall rules"
+	/usr/sbin/nft delete table inet rakitra 2>/dev/null
+	eend 0
+}

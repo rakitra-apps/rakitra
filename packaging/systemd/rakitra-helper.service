@@ -1,0 +1,34 @@
+[Unit]
+Description=Rakitra helper (the only part of Rakitra that runs as root)
+Documentation=https://github.com/rakitra-apps/rakitra/blob/main/docs/04-security.md
+After=local-fs.target
+Before=rakitrad.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/libexec/rakitra/rakitra-helper --allowed-uid @RAKITRAD_UID@ --allowed-gid @RAKITRAD_GID@ --env-staging-dir @ENV_STAGING_DIR@
+# No core dumps: a dump would hold keys and secrets in the clear.
+LimitCORE=0
+Restart=on-failure
+RestartSec=2
+# A request can run two programs one after the other and rakitrad waits 150
+# seconds for the answer (ADR 0010): a stop must not cut one short.
+TimeoutStopSec=180
+# It creates users, writes units, env files and host settings (ADR 0024), and starts git and the
+# build tools, so the file system, privileges, namespaces and the umask are
+# left as they are, and nothing that runs from here may be denied W^X (Node
+# needs it). What is closed is what it never needs.
+PrivateTmp=yes
+# Read-only: it reads authorized_keys files before it turns SSH passwords off.
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

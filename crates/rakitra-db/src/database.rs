@@ -14,9 +14,10 @@ use rakitra_core::{AuditEventId, failpoint};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use crate::faults::Faults;
 use crate::migrate::SCHEMA_VERSION;
 use crate::model::{AuditEvent, MAX_SETTING_VALUE_LEN, NewAuditEvent, SettingKey};
-use crate::{DbError, connection, files, migrate, sql};
+use crate::{DbError, backups, connection, files, migrate, sql};
 
 /// Writes that may wait for the writer before callers have to wait too.
 pub(crate) const WRITE_QUEUE: usize = 64;
@@ -48,6 +49,10 @@ enum Message {
 pub struct Database {
     writer: mpsc::Sender<Message>,
     readers: Arc<Readers>,
+    /// What went wrong removing old pre-migration copies when opening.
+    backup_problems: Arc<[DbError]>,
+    /// Which call fails, in tests of other crates.
+    faults: Faults,
 }
 
 #[derive(Debug)]
@@ -67,7 +72,9 @@ impl Database {
     /// Opens (creating if needed) the database in `dir`, which must be an
     /// absolute path without links, and migrates it to this build's schema.
     /// Before migrating a database that has data, it copies it to
-    /// `rakitra-v<version>-<unix ms>.db` in `dir`.
+    /// `rakitra-v<version>-<unix ms>.db` in `dir`. After the migration
+    /// succeeds, that copy and the newest 2 others stay; what went wrong
+    /// removing the rest is in [`Database::backup_problems`].
     ///
     /// `dir` becomes mode `0700` and the files `0600`; existing ones must
     /// already be like that, belong to this process, and not be links. The
@@ -95,12 +102,18 @@ impl Database {
     ) -> Result<Self, DbError> {
         let files::Prepared { database, lock } = files::prepare(dir, owner)?;
         let mut writer = connection::open_writer(&database)?;
+        let mut copied = None;
         migrate::run(&mut writer, migrations, |conn, found| {
-            copy_into(
-                conn,
-                &dir.join(format!("rakitra-v{found}-{}.db", now_unix_ms())),
-            )
+            let path = dir.join(backups::upgrade_backup_name(found, now_unix_ms()));
+            copy_into(conn, &path)?;
+            copied = Some(path);
+            Ok(())
         })?;
+        // Only after a migration that succeeded: a failed one may need any
+        // of the copies.
+        let backup_problems = copied.map_or_else(Vec::new, |fresh| {
+            backups::rotate(dir, owner, backups::KEEP_UPGRADE_BACKUPS, &fresh)
+        });
         let connections = (0..READERS)
             .map(|_| connection::open_reader(&database).map(|conn| Mutex::new(Some(conn))))
             .collect::<Result<Vec<_>, _>>()?;
@@ -119,7 +132,39 @@ impl Database {
                 connections,
                 permits,
             }),
+            backup_problems: backup_problems.into(),
+            faults: Faults::new(),
         })
+    }
+
+    /// Makes the call numbered `n` from now on (0 is the next read or
+    /// write) fail with [`DbError::WriterStopped`], once. For tests that
+    /// walk an operation call by call; see `docs/dev/testing.md`. Only with
+    /// the `testing` feature, which a release build never has.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn fail_call(&self, n: u64) {
+        self.faults.arm(n);
+    }
+
+    /// How many reads and writes were made since [`Database::fail_call`]
+    /// (or since opening). A test that arms call `n` and finds this at most
+    /// `n` afterwards has walked the whole operation.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn calls_made(&self) -> u64 {
+        self.faults.made()
+    }
+
+    /// What went wrong, when this database was opened, removing the
+    /// older pre-migration copies: a file named like a copy
+    /// that is not a private regular file of this process (kept), or one
+    /// that could not be removed. Empty when there was no migration. None
+    /// of it stops the database from working; callers log it.
+    #[must_use]
+    pub fn backup_problems(&self) -> &[DbError] {
+        &self.backup_problems
     }
 
     /// Waits for the reads in progress and closes the readers, runs the
@@ -159,6 +204,7 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T, DbError> + Send + 'static,
     {
+        self.faults.check()?;
         let (reply, answer) = oneshot::channel();
         let job: Job = Box::new(move |conn| {
             // The caller may have given up waiting; the work is done anyway.
@@ -177,6 +223,7 @@ impl Database {
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T, DbError> + Send + 'static,
     {
+        self.faults.check()?;
         let permit = Arc::clone(&self.readers.permits)
             .acquire_owned()
             .await
@@ -249,8 +296,32 @@ impl Database {
     ///
     /// The errors of writing.
     pub async fn append_audit(&self, event: NewAuditEvent) -> Result<AuditEventId, DbError> {
+        self.append_audit_dated(event, now_unix_ms()).await
+    }
+
+    /// [`Database::append_audit`] dated `at_unix_ms` instead of now, for
+    /// tests of code that reads the audit log's dates (retention). Only
+    /// with the `testing` feature, which a release build never has.
+    ///
+    /// # Errors
+    ///
+    /// The errors of writing.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub async fn append_audit_at(
+        &self,
+        event: NewAuditEvent,
+        at_unix_ms: i64,
+    ) -> Result<AuditEventId, DbError> {
+        self.append_audit_dated(event, at_unix_ms).await
+    }
+
+    async fn append_audit_dated(
+        &self,
+        event: NewAuditEvent,
+        now: i64,
+    ) -> Result<AuditEventId, DbError> {
         let id = AuditEventId::generate();
-        let now = now_unix_ms();
         self.write(move |conn| {
             conn.execute(
                 sql::APPEND_AUDIT,
@@ -394,7 +465,7 @@ fn copy_into(conn: &Connection, target: &Path) -> Result<(), DbError> {
 }
 
 /// The current time in Unix milliseconds; 0 if the clock is before 1970.
-fn now_unix_ms() -> i64 {
+pub(crate) fn now_unix_ms() -> i64 {
     let since = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO);
@@ -507,7 +578,9 @@ mod tests {
     #[tokio::test]
     async fn check_fails_when_the_schema_version_was_changed() {
         let f = fixture();
-        for found in [0, 2, -1] {
+        let expected = SCHEMA_VERSION;
+        let next = i64::from(expected).checked_add(1).unwrap();
+        for found in [0, next, -1] {
             f.db.write(move |conn| {
                 conn.pragma_update(None, "user_version", found)?;
                 Ok(())
@@ -518,7 +591,7 @@ mod tests {
             let error = f.db.check().await.unwrap_err();
 
             assert!(
-                matches!(error, DbError::SchemaChanged { found: f, expected: 1 } if f == found),
+                matches!(error, DbError::SchemaChanged { found: f, expected: e } if f == found && e == expected),
                 "{error:?}"
             );
         }
@@ -697,16 +770,13 @@ mod tests {
         let replace: &'static str = "INSERT OR REPLACE INTO audit_log (seq, id, at, actor, action, source) \
              SELECT seq, id, at, 'forged', action, source FROM audit_log";
 
-        for sql in [
-            "UPDATE audit_log SET actor = 'forged'",
-            "DELETE FROM audit_log",
-            replace,
+        for (sql, rule) in [
+            ("UPDATE audit_log SET actor = 'forged'", "append-only"),
+            ("DELETE FROM audit_log", "keeps events for at least 90 days"),
+            (replace, "append-only"),
         ] {
             let error = raw_write(&f.db, sql).await.unwrap_err();
-            assert!(
-                format!("{error:?}").contains("audit_log is append-only"),
-                "{sql}: {error:?}"
-            );
+            assert!(format!("{error:?}").contains(rule), "{sql}: {error:?}");
         }
 
         assert_eq!(f.db.audit_events(0, 10).await.unwrap(), kept);
@@ -831,6 +901,21 @@ mod tests {
         for _ in 0..READERS * 2 {
             assert_eq!(f.db.setting(&key("a")).await.unwrap().as_deref(), Some("b"));
         }
+    }
+
+    #[cfg(feature = "testing")]
+    #[tokio::test]
+    async fn the_chosen_call_fails_once_and_the_calls_are_counted() {
+        let f = fixture();
+        f.db.fail_call(1);
+
+        f.db.set_setting(&key("a"), "b").await.unwrap();
+        let second = f.db.setting(&key("a")).await.unwrap_err();
+        let third = f.db.setting(&key("a")).await.unwrap();
+
+        assert!(matches!(second, DbError::WriterStopped));
+        assert_eq!(third.as_deref(), Some("b"));
+        assert_eq!(f.db.calls_made(), 3);
     }
 
     #[tokio::test]
@@ -980,6 +1065,136 @@ mod tests {
         assert_eq!(old, "old");
     }
 
+    fn upgrade_copies(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("rakitra-v"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Migrations 1..=n, each adding a table.
+    fn steps(n: i64) -> Vec<Migration> {
+        const SQL: [&str; 5] = [
+            "CREATE TABLE t1 (x);",
+            "CREATE TABLE t2 (x);",
+            "CREATE TABLE t3 (x);",
+            "CREATE TABLE t4 (x);",
+            "CREATE TABLE t5 (x);",
+        ];
+        (1..=n)
+            .zip(SQL)
+            .map(|(version, sql)| Migration { version, sql })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn upgrades_keep_only_the_newest_three_copies() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        let uid = files::own_uid().unwrap();
+        Database::open_as(&dir, uid, &steps(1))
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+
+        for n in 2..=5 {
+            let db = Database::open_as(&dir, uid, &steps(n)).unwrap();
+            assert!(
+                db.backup_problems().is_empty(),
+                "{:?}",
+                db.backup_problems()
+            );
+            db.close().await.unwrap();
+            seen.push(upgrade_copies(&dir).len());
+        }
+
+        assert_eq!(seen, [1, 2, 3, 3]);
+        let versions: Vec<String> = upgrade_copies(&dir)
+            .iter()
+            .map(|name| name.split('-').nth(1).unwrap().to_owned())
+            .collect();
+        assert_eq!(versions, ["v2", "v3", "v4"]);
+    }
+
+    #[tokio::test]
+    async fn opening_without_a_migration_removes_no_copy() {
+        let f = fixture();
+        f.db.close().await.unwrap();
+        for unix_ms in 1..=5 {
+            files::create_private(&f.dir.join(format!("rakitra-v1-{unix_ms}.db"))).unwrap();
+        }
+
+        let db = Database::open(&f.dir).unwrap();
+
+        assert!(db.backup_problems().is_empty());
+        assert_eq!(upgrade_copies(&f.dir).len(), 5);
+        db.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_migration_removes_no_copy() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        let uid = files::own_uid().unwrap();
+        Database::open_as(&dir, uid, &steps(1))
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        for unix_ms in 1..=4 {
+            files::create_private(&dir.join(format!("rakitra-v1-{unix_ms}.db"))).unwrap();
+        }
+        let broken = [
+            steps(1)[0],
+            Migration {
+                version: 2,
+                sql: "CREATE TABLE t1 (x);",
+            },
+        ];
+
+        let error = Database::open_as(&dir, uid, &broken).unwrap_err();
+
+        assert!(
+            matches!(error, DbError::Migration { version: 2, .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            upgrade_copies(&dir).len(),
+            5,
+            "the four old ones and the new one"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_copy_that_is_not_ours_is_reported_after_an_upgrade() {
+        let parent = tempfile::tempdir().unwrap();
+        let dir = parent.path().join("data");
+        let uid = files::own_uid().unwrap();
+        Database::open_as(&dir, uid, &steps(1))
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let planted = dir.join("rakitra-v1-1.db");
+        std::os::unix::fs::symlink(parent.path(), &planted).unwrap();
+
+        let db = Database::open_as(&dir, uid, &steps(2)).unwrap();
+
+        assert!(
+            matches!(db.backup_problems(), [DbError::UnsafePath { .. }]),
+            "{:?}",
+            db.backup_problems()
+        );
+        assert_eq!(db.clone().backup_problems().len(), 1, "clones share it");
+        assert!(fs::symlink_metadata(&planted).is_ok());
+        db.close().await.unwrap();
+    }
+
     #[tokio::test]
     async fn an_upgrade_without_room_for_the_copy_does_not_migrate() {
         let parent = tempfile::tempdir().unwrap();
@@ -1072,20 +1287,20 @@ mod tests {
     async fn a_database_from_a_newer_build_is_left_alone() {
         let parent = tempfile::tempdir().unwrap();
         let dir = parent.path().join("data");
-        let newer = [
-            migrate::MIGRATIONS[0],
-            Migration {
-                version: 2,
-                sql: "CREATE TABLE later (x);",
-            },
-        ];
+        let known = migrate::latest(migrate::MIGRATIONS);
+        let next = known.checked_add(1).unwrap();
+        let mut newer = migrate::MIGRATIONS.to_vec();
+        newer.push(Migration {
+            version: next,
+            sql: "CREATE TABLE later (x);",
+        });
         let db = Database::open_as(&dir, files::own_uid().unwrap(), &newer).unwrap();
         db.close().await.unwrap();
 
         let error = Database::open(&dir).unwrap_err();
 
         assert!(
-            matches!(error, DbError::NewerSchema { found: 2, known: 1 }),
+            matches!(error, DbError::NewerSchema { found, known: k } if found == next && k == known),
             "{error:?}"
         );
     }

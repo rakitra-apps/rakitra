@@ -1,0 +1,7 @@
+event: log
+data: a
+data: b
+
+id
+
+retry: 5

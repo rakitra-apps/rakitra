@@ -1,0 +1,71 @@
+Signed in to local as owner.
+  recovered in .012931678s
+== kill -9 rakitra-proxy
+  recovered in 1.253782095s
+== kill -9 rakitrad
+  recovered in .013938754s
+== kill -9 rakitra-helper
+  recovered in .013505291s
+== kill -9 rakitra-vm-app
+  recovered in 1.302112427s
+== disk full
+/dev/vda1       7.7G  7.4G     0 100% /
+  requests with a full disk: site=200 app=200
+rakitra: rakitrad failed to answer; see its log
+  recovered in .012870438s
+== memory exhausted
+  hog ended 137
+  recovered in .024145485s
+-- after oom
+  rakitra-proxy: rss=2376KiB hwm=3296KiB fds=13 threads=3 cpu_ticks=0 wakeups=128
+  rakitra-helper: rss=184KiB hwm=1268KiB fds=11 threads=2 cpu_ticks=0 wakeups=5
+  rakitrad: rss=1976KiB hwm=11364KiB fds=24 threads=10 cpu_ticks=1 wakeups=69
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=0 wakeups=6
+  MemTotal: 481256 KiB
+  MemAvailable: 402768 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=1 failed_units=1
+  failed: run-rf2034afca32341219ec5b901497e3356.scope loaded failed failed /usr/bin/sh -c echo 900 >/proc/self/oom_score_adj; exec tail /dev/zero
+== restart rakitrad during a deploy
+Deployment of app web is queued as deployment 01a2b030-978a-771e-9371-fb198e122313.
+Follow it with: rakitra deployment show 01a2b030-978a-771e-9371-fb198e122313
+  recovered in .013763524s
+ID                                    KIND      STATE                 ACTOR  CREATED (UTC)     FINISHED (UTC)
+01a2b030-978a-771e-9371-fb198e122313  upload    live                  owner  2026-12-26 02:31  2026-12-26 02:31
+01a2b030-480e-7531-aa67-4568f2592cb1  upload    failed (interrupted)  owner  2026-12-26 02:31  2026-12-26 02:31
+01a2b02d-e4e9-7751-984a-c08f12e12127  rollback  live                  owner  2026-12-26 02:28  2026-12-26 02:29
+== reboot
+  recovered in .013770377s
+-- after reboot
+  rakitra-helper: rss=1172KiB hwm=1172KiB fds=11 threads=2 cpu_ticks=0 wakeups=7
+  rakitra-proxy: rss=3168KiB hwm=3212KiB fds=13 threads=2 cpu_ticks=1 wakeups=19
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=0 wakeups=10
+  rakitrad: rss=9440KiB hwm=9440KiB fds=25 threads=10 cpu_ticks=1 wakeups=67
+  MemTotal: 481256 KiB
+  MemAvailable: 404148 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+== deploys and a rollback under load
+Follow it with: rakitra deployment show 01a2b031-342d-728a-807b-03a362f6b69a
+Follow it with: rakitra deployment show 01a2b031-356d-7513-8444-23377653b2ce
+Follow it with: rakitra deployment show 01a2b031-3619-7649-af1f-1787688f127f
+Follow it with: rakitra deployment show 01a2b031-d40c-71d7-a547-43d09faa246a
+  rps=500 ok=1.0000 p50=0.30ms p95=0.42ms p99=0.85ms status={'200': 45000} errors={'aborted due to deadline': 1}
+  the deployments, newest first:
+ID                                    KIND      STATE                 ACTOR  CREATED (UTC)     FINISHED (UTC)
+01a2b031-d40c-71d7-a547-43d09faa246a  rollback  live                  owner  2026-12-26 02:33  2026-12-26 02:33
+01a2b031-3619-7649-af1f-1787688f127f  upload    live                  owner  2026-12-26 02:32  2026-12-26 02:33
+01a2b031-356d-7513-8444-23377653b2ce  upload    live                  owner  2026-12-26 02:32  2026-12-26 02:32
+01a2b031-342d-728a-807b-03a362f6b69a  upload    live                  owner  2026-12-26 02:32  2026-12-26 02:32
+-- end
+  rakitra-helper: rss=1324KiB hwm=1336KiB fds=11 threads=1 cpu_ticks=0 wakeups=108
+  rakitra-proxy: rss=3404KiB hwm=3896KiB fds=13 threads=1 cpu_ticks=461 wakeups=46042
+  rakitrad: rss=11308KiB hwm=11704KiB fds=25 threads=5 cpu_ticks=8 wakeups=888
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=118 wakeups=40453
+  MemTotal: 481256 KiB
+  MemAvailable: 403144 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0

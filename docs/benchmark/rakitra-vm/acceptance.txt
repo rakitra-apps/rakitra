@@ -1,0 +1,58 @@
+# tools/lab/multi.sh accept <image>, 2026-12-26: check results and RAM.
+
+== accept on debian-12
+  PASS Node app on main
+  PASS Node app on w1
+  PASS static site on main: static accepted
+  -- memory on main (KiB, now and peak)
+    rakitrad         14820 25952
+    node             50304 50304
+    rakitra-helper   1388 1412
+    rakitra-proxy    5052 5136
+MemAvailable:     384184 kB
+  -- memory on w1 (KiB, now and peak)
+    rakitrad         8232 8236
+    node             48776 48776
+    rakitra-helper   1396 1396
+    rakitra-proxy    4980 5020
+MemAvailable:     392016 kB
+accept debian-12: 0 failed
+
+== accept on ubuntu-24.04
+  PASS Node app on main
+  PASS Node app on w1
+  PASS static site on main: static accepted
+  -- memory on main (KiB, now and peak)
+    rakitra-helper   1404 1404
+    rakitra-proxy    5056 5120
+    rakitrad         14908 26212
+    node             53136 53136
+MemAvailable:     295104 kB
+  -- memory on w1 (KiB, now and peak)
+    rakitra-helper   1356 1356
+    rakitra-proxy    4984 4984
+    rakitrad         8176 8176
+    node             53840 53840
+MemAvailable:     306880 kB
+accept ubuntu-24.04: 0 failed
+
+== accept on alpine-3.25
+  PASS static site on main: static accepted
+  -- memory on main (KiB, now and peak)
+    supervise-daemon 624 624
+    rakitra-helper   1448 1448
+    supervise-daemon 604 604
+    rakitra-proxy    3340 3340
+    supervise-daemon 568 568
+    rakitrad         11772 23692
+MemAvailable:     375152 kB
+accept alpine-3.25: 0 failed
+
+# rakitrad on debian-12, VmHWM reset before each operation (KiB)
+idle                   rss=14700 peak=14700
+login 1                rss=14688 peak=26840
+login 2                rss=14688 peak=26828
+login 3                rss=14688 peak=26828
+50 reads               rss=14704 peak=14704
+static upload+deploy   rss=14760 peak=15072
+deploy+login           rss=14808 peak=27276

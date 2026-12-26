@@ -1,0 +1,1 @@
+{"revision":3,"routes":[{"app_id":"01890a5d-ac96-774b-bcce-b302099a0001","host":"app.example.com","path_prefix":"/v1/x_y-z~","strip_prefix":true,"upstreams":[{"loopback":20001}]}]}

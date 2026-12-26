@@ -1,17 +1,27 @@
 //! Accepts connections on the API socket and serves HTTP/1.1 on each.
 //!
-//! Before a connection gets a slot or a byte is read, its peer must run as
-//! one of the allowed uids (`SO_PEERCRED`). Each connection then carries
+//! Who may connect is up to the socket's file mode (ADR 0009). Before a
+//! connection gets a slot or a byte is read, its peer's uid is read
+//! (`SO_PEERCRED`) and handed to every request as a [`Peer`]: it names the
+//! request's source and lets root take the emergency path. Each connection
+//! then carries
 //! one request (no keep-alive), must send its headers within a deadline,
 //! and is closed when it stays open too long. Header size is bounded.
+//!
+//! A connection's deadline is a [`Lease`] its request may push back, once
+//! it knows its caller may: an upload takes longer than any other request.
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use axum::Router;
 use hyper::server::conn::http1;
+use hyper::service::Service as _;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
 use tokio::net::{UnixListener, UnixStream};
@@ -27,13 +37,14 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// 8 KiB; nothing in this API needs more than a few hundred bytes.
 const MAX_HEAD: usize = 16 * 1024;
 
-/// Who may connect, how many at once, and the deadlines.
+/// How many may connect at once, and the deadlines.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
-    /// The uids accepted on the socket: rakitrad's own and root.
-    pub(crate) allowed_uids: Vec<u32>,
     /// Connections beyond this are closed at once, which bounds memory.
     pub(crate) max_connections: usize,
+    /// The only uid whose connections are served, or `None` for any that
+    /// the socket's permissions let in.
+    pub(crate) only_uid: Option<u32>,
     /// How long a client may take to send its request headers.
     pub(crate) header_timeout: Duration,
     /// How long one connection may stay open in all.
@@ -62,8 +73,11 @@ pub(crate) async fn serve(
             () = &mut shutdown => break,
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
-                    if let Err(refusal) = check_peer(&stream, &settings.allowed_uids) {
-                        warn!(%refusal, "refused a connection");
+                    let Some(peer) = admitted(Peer::of(&stream)) else {
+                        continue;
+                    };
+                    if settings.only_uid.is_some_and(|uid| uid != peer.uid) {
+                        warn!(uid = peer.uid, "refused a connection: only rakitra-proxy uses this socket");
                         continue;
                     }
                     let Ok(permit) = Arc::clone(&permits).try_acquire_owned() else {
@@ -76,7 +90,7 @@ pub(crate) async fn serve(
                         connection: settings.connection_timeout,
                     };
                     connections.spawn(async move {
-                        connection(stream, router, deadlines, stopping).await;
+                        connection(stream, router, peer, deadlines, stopping).await;
                         drop(permit);
                     });
                 }
@@ -107,38 +121,165 @@ pub(crate) async fn serve(
     }
 }
 
-/// Why a peer was refused.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    /// The kernel did not report the peer's credentials.
-    Unknown(std::io::ErrorKind),
-    /// The peer runs as a uid that is not allowed.
-    Uid(u32),
+/// The process at the other end of a connection, as the kernel recorded
+/// it when the connection was made, so the peer cannot change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    uid: u32,
+    /// The client rakitra-proxy named, for a request on `panel.sock`
+    /// (ADR 0022).
+    client: Option<IpAddr>,
 }
 
-impl std::fmt::Display for Refusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unknown(kind) => write!(f, "the peer's credentials are unknown ({kind})"),
-            Self::Uid(uid) => write!(f, "the peer runs as uid {uid}, which may not use this API"),
+/// The peer the kernel reported, or `None` (logged) when it reported
+/// none: such a connection is closed unanswered, never served under some
+/// uid it might not have.
+fn admitted(peer: std::io::Result<Peer>) -> Option<Peer> {
+    match peer {
+        Ok(peer) => Some(peer),
+        Err(error) => {
+            warn!(%error, "refused a connection: the peer's credentials are unknown");
+            None
         }
     }
 }
 
-/// Accepts the peer only if it runs as one of `allowed`.
-///
-/// The kernel records the credentials when the connection is made, so the
-/// peer cannot change them afterwards.
-fn check_peer(stream: &UnixStream, allowed: &[u32]) -> Result<(), Refusal> {
-    let uid = stream
-        .peer_cred()
-        .map_err(|error| Refusal::Unknown(error.kind()))?
-        .uid();
-    if allowed.contains(&uid) {
-        Ok(())
-    } else {
-        Err(Refusal::Uid(uid))
+impl Peer {
+    /// A peer running as `uid`, for tests and the fuzz harness: otherwise
+    /// a peer comes only from the kernel.
+    #[cfg(any(test, feature = "fuzzing"))]
+    pub(crate) const fn new(uid: u32) -> Self {
+        Self { uid, client: None }
     }
+
+    /// The peer of `stream`.
+    pub(crate) fn of(stream: &UnixStream) -> std::io::Result<Self> {
+        Ok(Self {
+            uid: stream.peer_cred()?.uid(),
+            client: None,
+        })
+    }
+
+    /// The source its requests are audited and throttled under.
+    #[must_use]
+    pub fn source(self) -> String {
+        match self.client {
+            Some(client) => client.to_string(),
+            None => format!("socket:uid={}", self.uid),
+        }
+    }
+
+    /// This peer, passing on a request of `client` on `panel.sock`.
+    pub(crate) const fn on_panel(self, client: IpAddr) -> Self {
+        Self {
+            uid: self.uid,
+            client: Some(client),
+        }
+    }
+
+    /// Whether the request came over `panel.sock`, and so from the
+    /// network.
+    #[must_use]
+    pub const fn on_panel_socket(self) -> bool {
+        self.client.is_some()
+    }
+
+    /// The client's address, for a request on `panel.sock`.
+    pub(crate) const fn client(self) -> Option<IpAddr> {
+        self.client
+    }
+
+    /// Whether it runs as root. A request from the network never does.
+    #[must_use]
+    pub fn is_root(self) -> bool {
+        self.client.is_none() && self.uid == crate::socket::ROOT_UID
+    }
+}
+
+/// A deadline that only ever moves later. A connection has one, and so
+/// does each request ([`Leases`]).
+#[derive(Debug, Clone)]
+pub(crate) struct Lease(Arc<watch::Sender<Instant>>);
+
+/// The moment `lasting` from now; now itself should that overflow the
+/// clock, so a deadline is never lost by being too far off.
+pub(crate) fn deadline_in(lasting: Duration) -> Instant {
+    let now = Instant::now();
+    now.checked_add(lasting).unwrap_or(now)
+}
+
+impl Lease {
+    /// A deadline `lasting` from now.
+    pub(crate) fn new(lasting: Duration) -> Self {
+        Self(Arc::new(watch::Sender::new(deadline_in(lasting))))
+    }
+
+    /// Moves the deadline to `lasting` from now, unless it is later
+    /// already.
+    pub(crate) fn extend(&self, lasting: Duration) {
+        let until = deadline_in(lasting);
+        self.0.send_if_modified(|current| {
+            let later = until > *current;
+            if later {
+                *current = until;
+            }
+            later
+        });
+    }
+
+    /// Completes once the deadline, as it stands then, has passed.
+    pub(crate) async fn expired(&self) {
+        let mut seen = self.0.subscribe();
+        loop {
+            let until = *seen.borrow_and_update();
+            tokio::select! {
+                () = tokio::time::sleep_until(until) => return,
+                // Never fails: `self` holds the sender.
+                _ = seen.changed() => {}
+            }
+        }
+    }
+}
+
+/// The deadlines a request may push back: its own and, when it came over
+/// a connection [`connection`] serves, its connection's.
+#[derive(Debug, Clone)]
+pub(crate) struct Leases {
+    /// The connection's.
+    pub(crate) connection: Option<Lease>,
+    /// The request's own.
+    pub(crate) request: Lease,
+}
+
+impl Leases {
+    /// Moves both deadlines to `lasting` from now, unless they are later
+    /// already.
+    pub(crate) fn extend(&self, lasting: Duration) {
+        self.request.extend(lasting);
+        if let Some(connection) = &self.connection {
+            connection.extend(lasting);
+        }
+    }
+}
+
+/// `router`, handing each request `peer` and the connection's `lease` as
+/// extensions, without building a new router for every connection.
+fn with_peer(
+    router: Router,
+    peer: Peer,
+    lease: Lease,
+) -> impl hyper::service::Service<
+    hyper::Request<hyper::body::Incoming>,
+    Response = axum::response::Response,
+    Error = std::convert::Infallible,
+    Future = impl Future<Output = Result<axum::response::Response, std::convert::Infallible>> + Send,
+> {
+    let router = TowerToHyperService::new(router);
+    hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+        request.extensions_mut().insert(peer);
+        request.extensions_mut().insert(lease.clone());
+        router.call(request)
+    })
 }
 
 /// The deadlines of one connection.
@@ -155,9 +296,12 @@ pub(crate) struct Deadlines {
 pub(crate) async fn connection(
     stream: UnixStream,
     router: Router,
+    peer: Peer,
     deadlines: Deadlines,
     mut stopping: watch::Receiver<bool>,
 ) {
+    let opened = Instant::now();
+    let lease = Lease::new(deadlines.connection);
     let served = http1::Builder::new()
         .timer(TokioTimer::new())
         .header_read_timeout(deadlines.header)
@@ -166,9 +310,9 @@ pub(crate) async fn connection(
         // gets the answer. The deadlines bound the wait either way.
         .half_close(true)
         .max_buf_size(MAX_HEAD)
-        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router));
+        .serve_connection(TokioIo::new(stream), with_peer(router, peer, lease.clone()));
     tokio::pin!(served);
-    let deadline = tokio::time::sleep(deadlines.connection);
+    let deadline = lease.expired();
     tokio::pin!(deadline);
     let mut draining = false;
     loop {
@@ -180,7 +324,8 @@ pub(crate) async fn connection(
                 return;
             }
             () = &mut deadline => {
-                warn!(timeout_ms = deadlines.connection.as_millis(), "a connection stayed open too long; closing it");
+                // A request may have moved the deadline: say how long it was.
+                warn!(lasted_ms = opened.elapsed().as_millis(), "a connection stayed open too long; closing it");
                 return;
             }
             // Fires once: after that `draining` keeps it out.
@@ -317,9 +462,9 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn settings(allowed_uids: Vec<u32>) -> Settings {
+    pub(crate) fn settings() -> Settings {
         Settings {
-            allowed_uids,
+            only_uid: None,
             max_connections: 4,
             header_timeout: Duration::from_secs(5),
             connection_timeout: Duration::from_secs(30),
@@ -330,7 +475,10 @@ pub(crate) mod tests {
     /// The real routes, behind `settings`.
     pub(crate) fn start(settings: Settings, request_timeout: Duration) -> Running {
         start_with(settings, |database| {
-            crate::api::router(database, request_timeout)
+            crate::api::router(
+                crate::api::App::with_test_key(database).unwrap(),
+                request_timeout,
+            )
         })
     }
 
@@ -371,61 +519,58 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn refusals_say_why() {
-        assert_eq!(
-            Refusal::Uid(1000).to_string(),
-            "the peer runs as uid 1000, which may not use this API"
-        );
-        assert_eq!(
-            Refusal::Unknown(std::io::ErrorKind::NotConnected).to_string(),
-            "the peer's credentials are unknown (not connected)"
-        );
-    }
-
     #[tokio::test]
-    async fn peers_are_checked_against_the_allowed_uids() {
+    async fn a_peer_is_known_by_its_uid() {
         let (_client, server) = UnixStream::pair().unwrap();
-        let uid = own_uid();
 
-        assert_eq!(check_peer(&server, &[uid]), Ok(()));
-        assert_eq!(check_peer(&server, &[0, uid]), Ok(()));
-        assert_eq!(
-            check_peer(&server, &[uid.wrapping_add(1)]),
-            Err(Refusal::Uid(uid))
+        let peer = Peer::of(&server).unwrap();
+
+        assert_eq!(peer, Peer::new(own_uid()));
+        assert_eq!(peer.source(), format!("socket:uid={}", own_uid()));
+        assert!(Peer::new(0).is_root());
+        assert_eq!(Peer::new(0).source(), "socket:uid=0");
+        assert!(!Peer::new(1000).is_root());
+    }
+
+    #[test]
+    fn a_peer_the_kernel_did_not_report_is_refused_and_logged() {
+        let log = rakitra_testkit::log::capture();
+
+        let unknown = admitted(Err(std::io::Error::from(std::io::ErrorKind::NotConnected)));
+        let known = admitted(Ok(Peer::new(1000)));
+
+        assert_eq!(unknown, None);
+        assert_eq!(known, Some(Peer::new(1000)));
+        assert!(
+            log.text().contains(
+                "refused a connection: the peer's credentials are unknown error=not connected"
+            ),
+            "{}",
+            log.text()
         );
-        assert_eq!(check_peer(&server, &[]), Err(Refusal::Uid(uid)));
     }
 
     #[tokio::test]
-    async fn a_peer_that_is_not_allowed_gets_no_answer() {
-        let log = rakitra_testkit::log::capture();
-        let running = start(
-            settings(vec![own_uid().wrapping_add(1)]),
-            Duration::from_secs(5),
-        );
+    async fn each_request_carries_its_peer() {
+        let running = start_with(settings(), |_| {
+            Router::new().route(
+                "/peer",
+                axum::routing::get(|axum::Extension(peer): axum::Extension<Peer>| async move {
+                    peer.source()
+                }),
+            )
+        });
 
-        let answer = exchange(
-            &running.path,
-            b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n",
-        )
-        .await;
+        let answer = get(&running.path, "/peer").await;
 
-        assert!(answer.is_none(), "{answer:?}");
-        let text = log.text();
-        assert!(
-            text.contains(&format!(
-                "refused a connection refusal=the peer runs as uid {}, which may not use this API",
-                own_uid()
-            )),
-            "{text}"
-        );
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, format!("socket:uid={}", own_uid()));
         running.stop().await;
     }
 
     #[tokio::test]
-    async fn an_allowed_peer_is_answered_once_per_connection() {
-        let running = start(settings(vec![0, own_uid()]), Duration::from_secs(5));
+    async fn a_peer_is_answered_once_per_connection() {
+        let running = start(settings(), Duration::from_secs(5));
 
         // Two requests on one connection: only the first is answered.
         let answer = exchange(
@@ -461,9 +606,11 @@ pub(crate) mod tests {
             connection: PATIENCE,
         };
 
+        let peer = Peer::of(&server).unwrap();
         let serving = tokio::spawn(connection(
             server,
-            crate::api::router(database, PATIENCE),
+            crate::api::router(crate::api::App::with_test_key(database).unwrap(), PATIENCE),
+            peer,
             deadlines,
             stopping,
         ));
@@ -491,7 +638,8 @@ pub(crate) mod tests {
             connection: Duration::from_secs(3600),
         };
 
-        let serving = tokio::spawn(connection(server, Router::new(), deadlines, stopping));
+        let peer = Peer::of(&server).unwrap();
+        let serving = tokio::spawn(connection(server, Router::new(), peer, deadlines, stopping));
         let mut bytes = Vec::new();
         let read = tokio::time::timeout(PATIENCE, client.read_to_end(&mut bytes)).await;
 
@@ -509,7 +657,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn connections_beyond_the_limit_are_closed_unanswered() {
         let log = rakitra_testkit::log::capture();
-        let mut limited = settings(vec![own_uid()]);
+        let mut limited = settings();
         limited.max_connections = 1;
         let running = start(limited, Duration::from_secs(5));
         // Holds the only slot: connected but silent.
@@ -539,8 +687,44 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn only_the_uid_a_socket_is_for_is_served() {
+        let log = rakitra_testkit::log::capture();
+        let mut other = settings();
+        other.only_uid = Some(own_uid() + 1);
+        let mut own = settings();
+        own.only_uid = Some(own_uid());
+        let refused = start(other, Duration::from_secs(5));
+        let served = start(own, Duration::from_secs(5));
+        let request = b"GET /v1/version HTTP/1.1\r\nHost: x\r\n\r\n";
+
+        let no = exchange(&refused.path, request).await;
+        let yes = exchange(&served.path, request).await;
+
+        assert!(no.is_none(), "{no:?}");
+        assert_eq!(yes.unwrap().status, 200);
+        assert!(
+            log.text()
+                .contains("refused a connection: only rakitra-proxy uses this socket"),
+            "{}",
+            log.text()
+        );
+        refused.stop().await;
+        served.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_request_on_the_panel_has_no_root_peer() {
+        let peer = Peer::new(0).on_panel("203.0.113.7".parse().unwrap());
+
+        assert!(!peer.is_root());
+        assert!(peer.on_panel_socket());
+        assert_eq!(peer.source(), "203.0.113.7");
+        assert!(!Peer::new(0).on_panel_socket());
+    }
+
+    #[tokio::test]
     async fn a_client_too_slow_with_its_headers_is_dropped() {
-        let mut quick = settings(vec![own_uid()]);
+        let mut quick = settings();
         quick.header_timeout = Duration::from_millis(50);
         let running = start(quick, Duration::from_secs(5));
         let mut stream = UnixStream::connect(&running.path).await.unwrap();
@@ -561,7 +745,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn a_connection_open_too_long_is_closed() {
         let log = rakitra_testkit::log::capture();
-        let mut short = settings(vec![own_uid()]);
+        let mut short = settings();
         // Only the connection deadline can close it.
         short.header_timeout = Duration::from_secs(60);
         short.connection_timeout = Duration::from_millis(50);
@@ -576,15 +760,97 @@ pub(crate) mod tests {
         assert_eq!(bytes, b"");
         let text = log.text();
         assert!(
-            text.contains("a connection stayed open too long; closing it timeout_ms=50"),
+            text.contains("a connection stayed open too long; closing it lasted_ms="),
             "{text}"
         );
         running.stop().await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn only_a_later_deadline_wakes_those_waiting_on_a_lease() {
+        let lease = Lease::new(Duration::from_secs(10));
+        let mut deadline = lease.0.subscribe();
+        deadline.mark_unchanged();
+
+        lease.extend(Duration::from_secs(10));
+        lease.extend(Duration::from_secs(1));
+        assert!(!deadline.has_changed().unwrap());
+
+        lease.extend(Duration::from_secs(11));
+        assert!(deadline.has_changed().unwrap());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lease_only_ever_moves_later() {
+        let start = Instant::now();
+        let lease = Lease::new(Duration::from_secs(10));
+        lease.extend(Duration::from_secs(5));
+        lease.expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(10));
+
+        let lease = Lease::new(Duration::from_secs(10));
+        let waiting = tokio::spawn({
+            let lease = lease.clone();
+            async move { lease.expired().await }
+        });
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        // Moved while someone waits on it: they wait for the new deadline.
+        lease.extend(Duration::from_secs(20));
+        lease.extend(Duration::from_secs(1));
+        waiting.await.unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(34));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leases_move_the_request_and_its_connection_together() {
+        let start = Instant::now();
+        let leases = Leases {
+            connection: Some(Lease::new(Duration::from_secs(1))),
+            request: Lease::new(Duration::from_secs(2)),
+        };
+        leases.extend(Duration::from_secs(60));
+        leases.request.expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(60));
+        leases.connection.as_ref().unwrap().expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(60));
+
+        let alone = Leases {
+            connection: None,
+            request: Lease::new(Duration::from_secs(1)),
+        };
+        alone.extend(Duration::from_secs(5));
+        alone.request.expired().await;
+        assert_eq!(start.elapsed(), Duration::from_secs(65));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_may_keep_its_connection_open_longer() {
+        let mut short = settings();
+        short.connection_timeout = Duration::from_millis(50);
+        let running = start_with(short, |_| {
+            Router::new().route(
+                "/long",
+                axum::routing::get(
+                    |axum::Extension(lease): axum::Extension<Lease>| async move {
+                        lease.extend(Duration::from_secs(5));
+                        // Paused time: this outlasts the first deadline at once.
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        "done"
+                    },
+                ),
+            )
+        });
+
+        let answer = get(&running.path, "/long").await;
+
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, "done");
+        running.stop().await;
+    }
+
     #[tokio::test]
     async fn oversized_request_heads_are_refused() {
-        let running = start(settings(vec![own_uid()]), Duration::from_secs(5));
+        let running = start(settings(), Duration::from_secs(5));
         let long = "a".repeat(MAX_HEAD);
         let request = format!("GET /v1/version HTTP/1.1\r\nHost: x\r\nX-Long: {long}\r\n\r\n");
 
@@ -604,7 +870,7 @@ pub(crate) mod tests {
         let (release, released) = oneshot::channel::<()>();
         // The route tells the test it started, then waits for its release.
         let gates = Arc::new(std::sync::Mutex::new(Some((entered, released))));
-        let running = start_with(settings(vec![own_uid()]), move |_| {
+        let running = start_with(settings(), move |_| {
             Router::new().route(
                 "/slow",
                 axum::routing::get(move || {
@@ -642,7 +908,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn shutdown_drops_connections_after_the_drain_timeout() {
         let log = rakitra_testkit::log::capture();
-        let mut short = settings(vec![own_uid()]);
+        let mut short = settings();
         // Only the drain timeout can end the stuck request.
         short.header_timeout = Duration::from_secs(60);
         short.connection_timeout = Duration::from_secs(60);

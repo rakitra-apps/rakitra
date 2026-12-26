@@ -1,72 +1,291 @@
-# 06 · Antarmuka
+# 06 · Interfaces
 
-CLI, TUI, dan Web UI memakai API yang sama. Fitur baru belum dianggap selesai sebelum tersedia di ketiganya, kecuali dicatat di roadmap bahwa salah satunya menyusul.
+The CLI, the terminal UI (TUI) and the web UI use the same API. A new feature is not finished until it is available in all three, unless the roadmap says that one of them follows later. **Today only the CLI and the API exist**; the TUI and web UI are planned ([roadmap](10-roadmap.md)).
+
+Contents: [CLI](#cli) · [name and value rules](#name-and-value-rules) · [TUI](#tui-ratatui) · [web UI](#web-ui) · [config as code](#config-as-code-optional)
 
 ## CLI
 
+On the server, the CLI uses `rakitrad`'s local socket. Members of the `rakitra` group use it without `sudo`, after `rakitra login`, the same as from a laptop. Root without a login has only the emergency path: create the first owner, list users, reset a password or second factor, revoke sessions and change the panel mode ([ADR 0009](adr/0009-api-authentication.md)).
+
 ```bash
-# Instalasi (1 baris)
-curl -fsSL https://get.rakitra.org | sh
+# Install (one line)
+curl -fsSL https://get.rakitra.app | sh
 
-# Setup interaktif (wizard TUI): domain panel, admin, profil hardening, runtime, akses remote
-sudo rakitra setup
+# Setup wizard: hardening profile, first admin and TOTP, panel domain. Safe to run again.
+sudo rakitra setup [--profile strict|standard|custom] [--steps ...] [--ssh-port N]
+                   [--admin NAME] [--panel-domain HOST] [--confirm-firewall]
 
-# Dari laptop
-rakitra login https://panel.example.com        # device flow, SSO/passkey
-rakitra app create web --git https://github.com/me/web --branch main
+# From a laptop
+rakitra login https://panel.example.com
+rakitra app create web --project shop --environment prod --git https://github.com/me/web
 rakitra domain add web app.example.com
-rakitra env set web DATABASE_URL=postgres://…  # terenkripsi
-rakitra deploy web                              # atau: git push → webhook
+rakitra env set web DATABASE_URL                # asks for the value, stored encrypted
+rakitra deploy web                              # or: git push, through a webhook
 rakitra logs web -f
 rakitra rollback web
-rakitra db create pg-main --type postgres --runtime native
-rakitra server add worker-a                     # token join untuk server baru
-rakitra app create api --server worker-a …      # deploy ke worker tertentu
-rakitra dns add cloudflare --token …            # provider DNS-01
-rakitra panel mode private                      # atau: public
-rakitra tui                                     # dashboard interaktif
+rakitra server add worker-a                     # join token for a new server
+rakitra app create api --server worker-a …      # run it on that worker
+rakitra dns add cf --kind cloudflare            # DNS-01 provider (credentials are prompted)
+rakitra dns list                                # never shows credentials
+rakitra dns remove cf
+rakitra panel mode private                      # or: public
 ```
 
-**Prinsip CLI**
-- Perintah pendek dan konsisten: `rakitra <resource> <aksi>`.
-- Output tabel untuk manusia, `--json` untuk script. Format JSON dianggap API publik: perubahan yang merusak = breaking change.
-- Prompt interaktif kalau argumen kurang, kecuali `--no-input` atau stdin bukan TTY.
-- Exit code konsisten: `0` sukses, `1` error umum, `2` argumen salah, `3` tidak terautentikasi, `4` tidak berwenang, `5` tidak ditemukan.
-- Secret tidak pernah diterima lewat argumen di riwayat shell bila bisa dihindari: dukung `--from-file` dan stdin.
+Planned, not available yet: `rakitra db create` (managed databases), `rakitra tui`, and SSO or passkey login.
+
+### Principles
+
+- Short, consistent commands: `rakitra <resource> <action>`.
+- Tables for people, `--json` for scripts. The JSON format is a public API: a change that breaks it is a breaking change.
+- Missing arguments are prompted for, unless `--no-input` is given or stdin is not a TTY.
+- `--json` prints the API response body as it is, one JSON document per command on stdout, including fields this CLI version does not know yet. With `--json`, errors are printed to stderr in the API's `ErrorBody` shape (`{"error":{"code":…,"message":…}}`). Errors from the CLI itself use the codes `invalid_argument`, `transport_failed`, `config_invalid`, `config_busy`, `interrupted` or `cancelled`; an API code this CLI version does not know is written as `unknown`.
+- Text from the server is cleaned before it is printed for people: control characters and bidi characters (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) are replaced with `U+FFFD`, so a name or message cannot smuggle terminal escapes.
+- `rakitra --version` shows the CLI version. `rakitra version` asks the server for the versions of `rakitrad`, the API, IPC and the database schema. Both also print a "Source" link to the source code of the running version (AGPL-3.0 section 13).
+- Secrets are never taken from arguments, which end up in shell history, when this can be avoided: `--from-file` and stdin are supported.
+- Exit codes are consistent ([ADR 0016](adr/0016-cli.md#output-and-exit-codes)):
+
+  | Code | Meaning | From |
+  |---|---|---|
+  | 0 | success | `2xx`, `--help`, `--version` |
+  | 1 | other error | `409`, `429`, `5xx`, transport, config, stdout that cannot be written |
+  | 2 | bad argument | argument parsing in the CLI, `400`, `413`, `422` |
+  | 3 | not authenticated | `401` |
+  | 4 | not allowed | `403` |
+  | 5 | not found | `404` |
+  | 130 | stopped with `Ctrl-C` at a prompt (CLI code `interrupted`) | prompt |
+
+### Login and CLI sessions
+
+[ADR 0016](adr/0016-cli.md#sessions-and-the-config-file)
+
+- `rakitra login [--username <name>]` logs in with `transport: "bearer"`. The username is prompted for if not given. The password, then a TOTP or recovery code when the server answers `second_factor_required`, are read without echo. Six digits are sent as a TOTP code, also when they contain spaces as authenticator apps show them (`123 456`); only the digits are sent. Anything else is sent as it is, as a recovery code. If there is already a token, the old session is ended (`DELETE /v1/session`) after the new token has been saved. If that fails (other than `401`), the login still succeeds (exit code 0) and the CLI warns on stderr that the old session may still be alive. With `--json`, that warning has the shape of an ordinary error body.
+- Without a terminal, or with `--no-input`, `--username` is required and secrets are read from stdin, one line each: the password, then the second factor if asked. For example: `printf '%s\n' "$PASS" | rakitra login --username ana --no-input`.
+- Prompts appear only when stdin and stderr are both terminals. At a prompt without echo, arrow keys, Home, End and other control keys do not become part of the answer. `Ctrl-C` or `Ctrl-\` stops the command with code 130 (both count as cancelling) after the terminal mode has been restored.
+- The session token is stored in `$XDG_CONFIG_HOME/rakitra/config.json` (default `~/.config/rakitra/config.json`): directory `0700`, file `0600`, written to a new file and then `rename`d. A file that is a symlink, not owned by the user, open to group or others, larger than 64 KiB, or containing unknown fields is rejected with code `config_invalid` and instructions for fixing it, before the password is asked for.
+- `login`, `logout`, `remote use`, `remote remove` and re-authentication (sudo mode) lock the config directory from before the config is read until after it is saved, so two commands running at once do not overwrite each other. The second command waits at most 1 second, then fails with code `config_busy` (exit 1), because the first may be waiting for a password. `logout` and `remote remove` do not create the config directory if it does not exist.
+- `rakitra login --json` prints the sign-in response without the `token` field. The token exists only in the config file.
+- `rakitra logout` calls `DELETE /v1/session`, then removes the token from the config even if the server is unreachable or refuses. If the session on the server could not be ended (other than `401`, which means it has already ended), the CLI exits with an error code and says the session may still be alive. Without a token, `logout` prints `Not signed in to local.` and exits 0. With `--json`, a successful `logout` prints nothing on stdout.
+- `login`, `logout` and the other commands use the default remote (chosen with `rakitra remote use`, initially `local`), or the remote named with `--remote <name>`. A name that is not in the list is a bad argument (code 2). `rakitra bridge` ignores `--remote`, because it always uses the socket of the server it runs on.
+
+### Remotes
+
+[ADR 0016](adr/0016-cli.md#transport)
+
+- `local` (the socket on this server) always exists and cannot be removed. Other remotes have an address:
+  - `ssh://[user@]host[:port]`: the host is a hostname (lowercase, including a single label alias from `~/.ssh/config`), IPv4, or IPv6 in `[...]`; the user follows Linux username rules; the port is 1 to 65535. Paths, queries, fragments and passwords are rejected.
+  - `https://host[:port]`: the panel domain, reached over TLS. `http://` is rejected, because passwords and tokens never travel over an unencrypted connection. An `https://` address may not contain a user, password, path, query or fragment. Error messages do not repeat a rejected address.
+- `https://` remotes: the CLI connects directly to the panel domain's port (443 if not given) and verifies the certificate against the operating system's root CAs (`rustls-native-certs`). There is no option to skip verification, and an untrusted certificate fails the command before any request is sent. The `Host` header contains the panel domain so the proxy can select it. Every request uses its own connection. `rakitra login https://<domain>` uses the same sign-in, token and config flow as `ssh://` remotes; the default remote name is the hostname (an IP needs `--as`). A session over this path works only while the panel is public ([ADR 0022](adr/0022-panel-mode.md)).
+- For `ssh://`, the CLI runs `ssh` from `PATH` without a shell: `ssh -T -x -a -o ClearAllForwardings=yes [-l user] [-p port] -- <host> rakitra bridge`. With `--no-input`, `-o BatchMode=yes` is added, so `ssh` fails instead of asking. Host keys, the agent and authentication are handled by `ssh` and `~/.ssh/config`. Messages and prompts from `ssh` appear on stderr.
+- The 30 second time limit per request includes `ssh` authentication, so passphrase prompts and host key confirmations must be answered within that time. After the response has been received, `ssh` gets 5 seconds to finish before it is stopped; the terminal mode (`/dev/tty`) is then restored. Requests in one step of a command (for example a name lookup followed by the request) share one `ssh` connection; logging in to an account with a second factor opens two. If `ssh` fails (exit status 255), the CLI message says so; other statuses mean `rakitra bridge` on the server failed (127: `rakitra` is not installed there). The original message is above the CLI's message.
+- `rakitra login <address> [--as <name>]` logs in to the server at that address, then saves the remote and its token. Without `--as`, the name is the hostname of the address. An IP address must be named with `--as`. Logging in again with the same name and address replaces the token; a name already used by another address is rejected. `rakitra login local` is the same as `rakitra login --remote local`. An address and `--remote` cannot be used together. Login does not change the default remote; the CLI explains how to use the new one.
+- `rakitra remote list` lists `local` first, then the other remotes by name, with `*` on the default and whether each is logged in. With `--json`: `{"current":"<name>","remotes":[{"name":…,"address":…,"signed_in":true|false}]}`.
+- `rakitra remote use <name>` makes that remote the default for commands without `--remote`.
+- `rakitra remote remove <name>` ends its session on the server (if there is a token), then removes the remote from the config even if the server is unreachable. If the session could not be ended (other than `401`), the CLI exits with an error code and says the session may still be alive. If it was the default, the default goes back to `local`. With `--json`, successful `remote use` and `remote remove` print nothing.
+- Config file contents: `{"current":"prod","remotes":{"prod":{"address":"ssh://ana@prod.example","token":"rks1_…"},"local":{"token":"rks1_…"}}}`. `current` and `token` are optional, `local` has no `address`, and other remotes must have an `ssh://` or `https://` address.
+
+### Projects, environments and apps
+
+[ADR 0016](adr/0016-cli.md#command-structure)
+
+- `rakitra project list|create <name>|delete <name>`, `rakitra environment list <project>|create <project> <name>|delete <project> <name>`, and `rakitra app list|show <app>|create <name>|delete <app>`.
+- `rakitra app create <name> --project <p> --environment <e> [--memory 512M] [--cpu 50%]` creates an app in that environment. Without `--memory` or `--cpu` the app has no limit of its own. `--project` and `--environment` are prompted for if not given; without a terminal or with `--no-input`, both are required (short forms `-p` and `-e`).
+- Commands use names, while the API uses ids. The CLI looks up the id from the name with a separate request first (`GET /v1/projects`, `GET /v1/projects/{id}/environments`, `GET /v1/apps?name=`). An unknown name exits with code 5 (`not_found`) and names the command that lists them. Names are checked against the [name rules](#name-and-value-rules) before anything is sent (code 2), and ids from the server are checked to be UUIDv7 before they go into a request path.
+- Tables for people: `NAME  CREATED (UTC)` for projects and environments, `NAME  PROJECT  ENVIRONMENT` for apps, and `app show` prints name, project, environment, memory, CPU (`none` without a limit of its own), creation time and id. Times are written in UTC to the minute (`2026-12-17 10:46`). With `--json`, `list`, `show` and `create` print the API response as it is, and a successful `delete` prints nothing.
+- `delete` asks for confirmation `[y/N]` on the terminal; only `y` or `yes` (any case) deletes. Any other answer, or input that ends (`Ctrl-D`) or cannot be read, exits with code 1 and the CLI code `cancelled` without sending a request; `Ctrl-C` still exits with code 130. Without a terminal or with `--no-input`, `--yes` (`-y`) is required (code 2 if missing).
+- A request that needs sudo mode (for example `project delete`) and is answered `403 reauth_required` makes the CLI ask for the password again without echo, then a TOTP or recovery code if asked, call `POST /v1/session/reauth` and repeat the request once. Re-authentication replaces the session token, so the new token is saved to the config file under the same lock as `login`. The config file is locked before the password is asked for, so the command fails with `config_busy` without sending the password if another command is changing the file, and other commands that change the config fail with `config_busy` while this password prompt is open. The token is not saved if the remote was removed or pointed elsewhere since the command started. Without a terminal or with `--no-input`, the CLI does not ask and exits with code 4 (`reauth_required`).
+- A `401` answer comes with the hint `sign in with: rakitra login --remote <name>`.
+
+### Env vars and Git sources
+
+[ADR 0016](adr/0016-cli.md#command-structure)
+
+- `rakitra env list <app>` lists the app's env var names (`NAME  UPDATED (UTC)`), without values. `rakitra env get <app> <NAME>` shows the value; this needs sudo mode, so the CLI asks for the password as above, and every use is recorded in the audit log as `env.reveal`. To a pipe or file, the value is written exactly as stored, without a trailing newline, so `rakitra env get web CERT > cert.pem` produces the same file. On a terminal, control characters and text direction characters are replaced with `U+FFFD`, followed by a newline.
+- `rakitra env set <app> NAME=VALUE` takes the value from the argument, split at the first `=`, so a value may contain `=` and may be empty. Arguments are visible in shell history and process lists, so use this form only for values that are not secret.
+  - `rakitra env set <app> NAME` without a value prompts for it without echo on a terminal. Without a terminal or with `--no-input`, the value is all of stdin minus one trailing newline (`\n` or `\r\n`).
+  - `--from-file <FILE>` reads the value from a file exactly as it is, which suits multi-line values such as certificates. It cannot be combined with `NAME=VALUE`.
+  - A value must be UTF-8 without NUL. `rakitrad` stores values up to 65,536 bytes, but its request (`{"value":…}` as JSON) may not exceed the 64 KiB that `rakitrad` reads, so a plain text value is at most 65,524 bytes, less with many quotes, backslashes or control characters, which are sent as 2 to 6 bytes each. A value that breaks this is rejected before sending (code 2).
+  - One command sets one variable.
+- `rakitra env delete <app> <NAME>` removes an env var. Env var changes apply at the next deploy or rollback.
+- `rakitra git show <app>` shows the URL, branch, whether a token is set (with the username sent with it), whether a webhook exists and when it changed. Tokens and webhook secrets are never shown.
+- `rakitra git set <app> <URL> [--branch <branch>]` sets the repository fetched by each Git deploy; the default branch is `main`. URL and branch are checked with the same rules as on the server before sending. A URL on another host or port removes that source's token and webhook. `rakitra git delete <app>` removes the Git source with its token and webhook.
+- `rakitra git token set <app> [--username <name>] [--url <URL>] [--from-file <FILE>]` stores an HTTPS token for a private repository. The token is prompted for without echo on a terminal, with the source URL in the prompt. Without a terminal or with `--no-input`, it is read from all of stdin, or from `--from-file`, minus one trailing newline. The token is sent together with the current source URL (which the CLI reads first and checks with the same URL rules), or the URL from `--url`, so the server rejects it with `git_source_changed` (code 1) if the source has moved since. The default username is `x-access-token`. With `--json`, a successful command prints nothing. `rakitra git token delete <app>` removes the token.
+- `rakitra git webhook create <app>` creates a webhook secret, or replaces it, and shows it once together with the receiving path for GitHub (`/v1/hooks/<id>/github`, content type `application/json`) and GitLab (`/v1/hooks/<id>/gitlab`). The full address uses the public panel address. `rakitra git webhook delete <app>` removes the webhook.
+- `rakitra app create <name> … --git <URL> [--branch <branch>]` creates the app, then sets its Git source in a second request. URL and branch are checked before the app is created. If the app creation response cannot be read, or the second request fails, the app still exists and the CLI prints the full `rakitra git set` command with URL and branch to repeat it, with the exit code of that failure. `--branch` without `--git` is a bad argument. With `--json`, the app creation response is printed.
+- Every `delete` here asks for confirmation like other deletes, and env var names are checked against the [env var name rules](#name-and-value-rules) before sending.
+
+### Deploy, releases and rollback
+
+[ADR 0016](adr/0016-cli.md#upload-from-a-directory)
+
+- `rakitra deploy <app>` queues a deployment from the app's Git source (`POST /v1/apps/{id}/deployments` with `{"kind":"git"}`). An app without a Git source gets `no_git_source` (code 1).
+- `rakitra deploy <app> --archive <file.tar.gz>` uploads an existing archive as `application/gzip` with `Content-Length`. Before sending anything, the CLI checks that the path is a regular file of at most 512 MiB, the limit `rakitrad` accepts (code 2 otherwise). The file is sent in 64 KiB pieces without being loaded into memory, and the CLI waits up to 16 minutes for the response: the server gives an upload 15 minutes plus 30 seconds to record the result, so its answer always arrives first. The server, not the CLI, checks the archive contents.
+- `rakitra deploy <app> --dir <directory>` packs that directory into a `.tar.gz` while sending it (chunked, without a temporary file and without loading it into memory), in a form `rakitrad` extracts like an `--archive` upload. `--dir` and `--archive` cannot be combined. The rules:
+  - Only regular files, directories and symlinks are packed; symlinks are sent as symlinks, not followed. These are rejected with code 2 before any request: FIFOs, sockets and devices; unreadable files; symlinks pointing outside the directory (absolute targets, or `..` climbing above the root, by the same rules `rakitrad` uses when extracting); names that are not UTF-8; paths that break the release path rules (over 1,024 bytes, components over 255 bytes, control characters); and empty directories.
+  - `.git` directories at any depth are skipped.
+  - Entries are ordered by name and headers are deterministic: owner 0, fixed time, mode `0755` for directories and executables, `0644` for other files. The same directory always produces the same archive.
+  - An entry that changes type, shrinks or disappears between scanning and sending stops the upload (code 1), and the message names its path. A file replaced by another regular file is sent with the new contents, and a file that grows is sent only up to its size when sending started.
+  - An archive over 512 MiB after packing stops the upload (code 1). The server checks the entry count and extracted size limits.
+- `deploy` does not wait for the deployment to finish: it prints the queued deployment id and the command to check it, `rakitra deployment show <id>`.
+- `rakitra deployment list <app> [--limit <1-100>] [--before <id>]` lists deployments, newest first (`ID  KIND  STATE  ACTOR  CREATED (UTC)  FINISHED (UTC)`); 20 per page by default, and `--before` continues from the last id of the previous page. A failed deployment shows its cause, for example `failed (build_failed)`, and an unfinished one `-`. `rakitra deployment show <id>` shows one deployment, including the release it produced (`none` if not yet).
+- `rakitra release list <app>` lists the app's releases (`ID  LIVE  PROGRAM  CREATED (UTC)  LAST LIVE (UTC)`), with `live` on the running one and `never` for a release that was never live.
+- `rakitra rollback <app> [<release>]` queues a rollback to that release. Without a release, the CLI picks the one before the current one: the most recently live release other than the live one. If there is none, it exits with code 5 and names `rakitra release list <app>`. A rollback asks for no confirmation, because another rollback reverses it.
+- A value from the server that this CLI version does not know (a new kind, state or failure cause) is shown as `unknown`. With `--json`, all these commands print the API response as it is.
+- A request answered `403 reauth_required` is repeated after the password is asked for as above; an `--archive` upload is sent again from the start, and a `--dir` directory is packed again.
+
+### Domains
+
+- `rakitra domain list <app>` lists the app's domains (`HOST  ID  ADDED (UTC)  CERTIFICATE  REDIRECTS TO`). The `CERTIFICATE` column shows the certificate state: `none`, `valid until <time>`, `expiring <time>`, `expired <time>`, `needs DNS-01` (a wildcard that cannot be ordered automatically) or `disabled` (a server without `--acme-terms-agreed` or without `--proxy-uid`). After a failed order, `, N failed, next try <time>` is added. The API response contains a `certificate` object (`state`, `not_after_unix_ms`, `failures`, `next_attempt_unix_ms`, `last_error`), matching `not_after` and `next_attempt` in [ADR 0019](adr/0019-acme.md); the reason of the last failure (`last_error`) appears only with `--json`.
+- `rakitra domain add <app> <host> [--redirect-to <host>]` adds a hostname or wildcard (`*.example.com`). The host is checked against the [hostname rules](#name-and-value-rules) before sending (code 2) and stored in lowercase; the server answers a host already in use with a conflict. `--redirect-to` sends visitors of this domain to another hostname the app already has, for example `rakitra domain add web www.example.com --redirect-to example.com`. To change the target, delete the domain and add it again.
+- `rakitra domain renew <app> <host>` asks `rakitrad` to order that domain's certificate now, without waiting for the next scheduled attempt ([ADR 0019](adr/0019-acme.md)). It only ends the wait after a failed attempt; the server-wide limit of 200 orders per 3 hours still applies and failure counts are not cleared. Wildcard domains, servers that do not order certificates and certificates valid for more than 30 more days get `409` (`certificate_not_orderable`, `certificate_not_due`); a second request for the same domain within 10 minutes gets `429` with `Retry-After`. A host the app does not have exits with code 5. Check the result with `rakitra domain list <app>`.
+- `rakitra domain delete <app> <host> [--yes]` deletes a domain by its host, after the `[y/N]` confirmation. The server refuses to delete a domain that is still a redirect target. A host the app does not have exits with code 5 and names `rakitra domain list <app>`.
+
+### Panel
+
+[ADR 0022](adr/0022-panel-mode.md), [ADR 0023](adr/0023-panel-domain-row.md)
+
+- `rakitra panel domain` shows the panel domain and its certificate state (code 3 if there is none yet). `rakitra panel domain <host>` sets it: one exact hostname, not a wildcard, checked before sending. It needs sudo mode and is accepted only while the panel is private (`panel_is_public`, code 1); a host used by an app is rejected (`domain_taken`).
+- `rakitra panel status` shows the mode (`private` or `public`), the panel domain, and any switch waiting for confirmation with its deadline (UTC).
+- `rakitra panel mode public|private` switches mode (`PUT /v1/panel/mode`). Needs sudo mode. Switching to public needs a panel domain with a valid certificate and at least one owner with TOTP (`panel_not_ready`, code 1). Switching to private is accepted only through `api.sock` (`panel_wrong_path`, code 1). The switch must then be confirmed within 5 minutes.
+- `rakitra panel confirm` confirms the switch (`POST /v1/panel/confirm`) and is accepted only through the new path: the panel domain after switching to public, `api.sock` after switching to private. Without confirmation the mode reverts by itself; the deadline is stored in the database, so restarting `rakitrad` does not cancel it. Root without a session on `api.sock` switches without sudo and without confirmation (the emergency path); switching to public still needs a panel domain.
+
+### Logs
+
+[ADR 0015](adr/0015-env-file-and-app-logs.md#log-api)
+
+- `rakitra logs <app> [--lines N]` shows the app's latest log entries, oldest first (`--lines` 1 to 200, default 100). One line per entry: UTC time to the second, the port of the instance that wrote it, then the message with control characters replaced. `--json` prints the API response as it is.
+- `rakitra logs <app> -f` shows the last 100 entries, then every new entry as the app writes it, until `Ctrl-C`. `-f` cannot be combined with `--lines`. With `--json`, every entry is printed as one JSON line as the server sends it (JSON Lines).
+- The stream has no overall time limit; 45 seconds without a byte (keep-alives arrive every 15 seconds) means the connection is broken and the command exits with code 1. A stream ended by the server (after 1 hour) is reopened a second later, from the last cursor and for the same app id, so a new app reusing the name of a deleted one is not read by mistake. An app deleted meanwhile exits with code 5, an ended session with code 3.
+- If the output reader stops (`rakitra logs web -f | head`), the command stops silently with code 1, also while the app is quiet: stdout is checked every second, so the stream slot in `rakitrad` is not held.
+
+### Users
+
+[ADR 0009](adr/0009-api-authentication.md)
+
+- `rakitra user list` lists users (`USERNAME  ROLE  ID`); a role this CLI version does not know is written `unknown`.
+- `rakitra user create <username>` creates a user (owner). `rakitra user reset-password <username>` sets a new password and ends all of that user's sessions. On a terminal the new password is asked for twice without echo and must match, otherwise nothing is sent (code 2); without a terminal or with `--no-input`, it is read from one line of stdin. `rakitrad` checks the password rules (code 2 if rejected).
+- `rakitra user delete <username>` deletes a user with their sessions, and `rakitra user reset-second-factor <username>` removes TOTP and recovery codes and ends all sessions; both ask for confirmation. `rakitra user revoke-sessions <username>` ends all the user's sessions without confirmation. If one of these hits the caller's own account (checked with `GET /v1/session`), `rakitrad` ends the caller's session too, so the CLI forgets its stored token and says the caller is logged out.
+- Usernames are checked against the [username rules](#name-and-value-rules) before anything is asked or sent (code 2), including the names `root` and `rakitrad` that Rakitra uses itself. The CLI looks up the user id with `GET /v1/users`; an unknown username exits with code 5 and names `rakitra user list`.
+- Apart from `list`, all these commands need sudo mode for a logged-in user, so the CLI asks for the caller's password again like other sensitive commands. With `--json`, `list` and `create` print the API response as it is, and the others print nothing on success.
+- **Root emergency path**: on the server, root without a login can run `rakitra user list`, `user create` (first owner only, while there is no user), `user reset-password`, `user reset-second-factor` and `user revoke-sessions` through the local socket, or with `ssh root@host rakitra bridge`. The CLI sends these without a token and `rakitrad` recognises root by the socket uid. Other commands from root without a login get `401` with a `rakitra login` hint. Root with a session token in its own config acts as that session's user; `rakitra logout` returns it to the emergency path. If that token no longer works, the `401` hint of `rakitra user` also names `rakitra logout`.
+- Run it as root with root's own home (`sudo -i`, or the default `sudo` of Debian and Ubuntu, which replaces `HOME`). If `HOME` still points to the home of the user running `sudo`, the config file there belongs to that user and is rejected with `config_invalid` and this hint, so root never uses another user's session. If the config does not exist yet, root also refuses to create the config directory under another user's directory (for example during `rakitra login`), with the same hint, so no root-owned file is left in that home.
+
+### Sessions
+
+[ADR 0009](adr/0009-api-authentication.md)
+
+- `rakitra session show` shows the session stored for the remote: id, user, source, user agent (`none` if there is none), creation, last use, expiry and sudo mode limit (`never` if never), all in UTC.
+- `rakitra session list` lists all the caller's valid sessions, most recently used first (`ID  CURRENT  SOURCE  LAST SEEN (UTC)  EXPIRES (UTC)`); `CURRENT` is `yes` for the session the command uses.
+- `rakitra session revoke <id>` ends one of the caller's sessions without confirmation. The id is checked to be a version 7 UUID before sending (code 2); a session that does not exist or belongs to someone else exits with code 5. If the revoked session is the stored one, the CLI forgets its token and says the caller is logged out.
+- Sessions belong to logged-in users: root on the emergency path has none and gets `401` with a `rakitra login` hint. With `--json`, `show` and `list` print the API response as it is, and a successful `revoke` prints nothing.
+
+### Audit
+
+[ADR 0009](adr/0009-api-authentication.md)
+
+- `rakitra audit list [--after SEQ] [--limit N]` shows audit events, oldest first, starting after event number `SEQ` (default 0, from the start), at most `N` (1 to 1,000, default 100): `SEQ  TIME (UTC)  ACTOR  ACTION  TARGET  SOURCE`, with `-` for an event without a target. Values out of range exit with code 2 before anything is sent.
+- A full page ends with a hint on stderr for the next page (`rakitra audit list --remote <remote> --after <last seq>`, plus `--limit` if given), so stdout contains only the table. With `--json`, the API response is printed as it is, without the hint.
+
+### Bridge
+
+[ADR 0016](adr/0016-cli.md#transport)
+
+- `rakitra bridge` runs on the server, usually started by `ssh <host> rakitra bridge` from a laptop. It connects stdin and stdout to the API socket `/run/rakitra/rakitrad/api.sock`. It reads the boundaries of each request on stdin (head at most 16 KiB, then `Content-Length` or chunked), opens a new connection for that request and forwards it unchanged; a malformed request makes the bridge exit with code 1 ([amendment 4.3b](adr/0016-cli.md#amendment-43b)).
+- The bridge has no rights beyond those of the user who logged in through ssh, and `rakitrad` sees it as an ordinary local connection from that user: members of the `rakitra` group still have to `rakitra login`, and ssh as root gets the same root emergency path as root working on the server. The socket path is fixed and cannot be changed by argument or env var.
+- The end of stdin does not cut off a response being sent. The bridge finishes when stdin ends, between requests or in the middle of one. A connection `rakitrad` closes without a response makes the bridge exit with code 1. Each piece of a response is flushed to stdout at once.
+- A socket that does not exist or cannot be opened, and a closed stdout, make the bridge exit with code 1 and an error on stderr (with `--json`, error code `transport_failed`). Stdout never contains anything except bytes from `rakitrad`.
+
+## Name and value rules
+
+User input is checked with the same rules in the CLI, TUI, web UI, API and `rakitra.toml`, because all of them parse it with the same types in `rakitra-core`. Error messages name the broken rule but do not repeat the rejected value.
+
+**Project, environment and app names**
+
+- Only lowercase `a-z`, digits `0-9` and `-`. Must start with a letter, not end with `-`, and contain no `--`.
+- Uppercase letters are rejected, not silently changed: `Web` is an error, not another spelling of `web`. So each name has exactly one spelling.
+- Length: app names 1 to 29 characters, because an app runs as the Linux user `rk-<app>` and Linux usernames are at most 32 characters. Project and environment names 1 to 63 characters.
+
+**Usernames** (login names)
+
+- Same rules as project, environment and app names, with 1 to 32 characters like Linux usernames. They cannot contain `:`, so a username is safe to use as an account label in authenticator apps.
+- `rakitrad` and `root` are reserved, because Rakitra uses them as actors in the audit log.
+
+**Hostnames (app domains)**
+
+- ASCII only. Internationalised domain names are entered in punycode (`xn--…`) and stored as they are. Rakitra does not convert Unicode, so two names that only *look* alike (homoglyphs) are never treated as the same.
+- Each label is 1 to 63 letters, digits and `-`, not starting or ending with `-`. A label with `--` in the third and fourth position may only be punycode (`xn--`).
+- At most 253 characters in total, at least two labels (`localhost` is rejected), and the last label may not be all digits (an IP address is not a hostname). Underscores, ports, paths and other characters are rejected.
+- Uppercase is converted to lowercase and a trailing dot is removed: `Example.COM.` is stored as `example.com`.
+
+**Wildcards**
+
+- Only `*.` followed by a valid hostname, for example `*.example.com`. `*` stands for exactly one label and only in the leftmost position. `*.*.example.com`, `app.*.example.com` and `*.com` are rejected.
+- A wildcard needs a DNS-01 challenge. That requirement is checked when the domain is added, not when the name is parsed.
+- An app domain is written as a hostname or a wildcard. Text starting with `*.` is read as a wildcard, anything else as a hostname. `example.com` and `*.example.com` are different domains and can be used together.
+
+**App ports**
+
+- Ports Rakitra allocates to apps on `127.0.0.1` are always in the range 20000 to 29999 ([runtime](02-runtime.md#native-systemd-or-openrc)).
+- Written as plain numbers: no `+` sign, spaces, leading zeros or other notation.
+
+**Paths inside a release** (for example the build output folder of a static site)
+
+- Relative to the release directory, not starting with `/`. Separated by `/`, without empty components (`//` or a trailing `/`) and without `.` or `..` components.
+- No control characters (NUL, newline, tab and the like). Each component is at most 255 bytes, the whole path at most 1,024 bytes.
+- The text is read as it is: `%2e%2e` is a file name, not `..`. Symlinks inside a release are checked when the file is opened, not from the path text.
+
+**Start command arguments**
+
+- Each argument is 1 to 4,096 bytes without control characters (NUL, newline, tab and the like). At most 64 arguments.
+- Written literally, without a shell: `$HOME`, `~`, `*` and quotes have no special meaning.
+
+**Env var names**
+
+- ASCII letters, digits and `_`, not starting with a digit, 1 to 128 characters. Case sensitive: `API_KEY` and `api_key` are two variables.
+- `PORT` and all names starting with `RAKITRA_` are set by Rakitra and cannot be set by users.
+
+**Memory**
+
+- A whole number followed by `K`, `M` or `G`, in powers of 1024 (the same as systemd), for example `256M`. Range 16M to 1024G.
+- Rejected: no unit (`512`), decimals (`0.5G`), other units or lowercase (`512MB`, `512m`) and spaces (`512 M`).
+- Displayed with the largest unit that fits: `1024M` is shown as `1G`.
+
+**CPU**
+
+- A whole percentage of one core, the same as systemd's `CPUQuota`: `50%` is half a core, `200%` two cores. Range `1%` to `10000%`.
 
 ## TUI (`ratatui`)
 
-Dashboard: daftar app + status, CPU/RAM per app, log streaming, deploy/rollback, serta manajemen domain & env. Bisa dipakai langsung di server (via socket lokal) atau dari laptop (via remote mana pun).
+Planned (Phase 2). A dashboard with the app list and status, CPU and RAM per app, streaming logs, deploy and rollback, and domain and env management. It works directly on the server (over the local socket) or from a laptop (over any remote).
 
-TUI memakai token semantik yang sama dengan Web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status selalu tampil sebagai label + warna, dan tetap terbaca di terminal 16 warna.
+The TUI uses the same semantic tokens as the web UI ([07-web-ui-design](07-web-ui-design.md#tui)): status is always shown as label plus colour and stays readable on a 16 colour terminal.
 
 ## Web UI
 
-SvelteKit + `adapter-static`, di-embed ke binary `rakitrad`. Detail desain ada di [07-web-ui-design](07-web-ui-design.md).
+Planned (Phase 2). SvelteKit with `adapter-static`, embedded in the `rakitrad` binary. Design details are in [07-web-ui-design](07-web-ui-design.md).
 
-Halaman: Overview server, Projects → Apps/Databases, Deployments (log build live), Domains & SSL, Env & Secrets, Backups, Servers, Users & Akses, VPN devices, Audit log, Settings.
+Pages: server overview, projects with apps and databases, deployments (live build logs), domains and SSL, env and secrets, backups, servers, users and access, VPN devices, audit log and settings.
 
-## Config as code (opsional)
+## Config as code (optional)
 
-`rakitra.toml` di repo aplikasi:
+`rakitra.toml` at the root of the application source. The schema in effect since step 3.4d ([ADR 0013](adr/0013-rakitra-toml.md)):
 
 ```toml
 [app]
-name    = "web"
-runtime = "native"          # native | podman | docker
-build   = "auto"            # auto | node | go | rust | python | php | static | dockerfile
-start   = "node build/index.js"
-port    = 3000
+build = "auto"                        # auto (default) | node | go | binary | static
+start = "node dist/server.js"         # or an array: ["bin/server", "--mode", "prod"]
 
-[resources]
-memory = "256M"
-cpu    = "50%"
+[node]                                # node type only
+version = "22"                        # a range like engines.node; must match a pinned version, not empty
+run_build = true                      # npm run build; default: yes if there is a build script
 
-[healthcheck]
-path = "/health"
-
-[[domains]]
-host = "app.example.com"
+[go]                                  # go type only
+package = "cmd/api"                   # a main package; each name starts with a letter or digit, no ..
 ```
 
-File ini di-parse dengan `deny_unknown_fields`: key yang salah ketik menghasilkan error yang menunjuk baris dan kolomnya, bukan diabaikan diam-diam.
+- All tables and keys are optional; an empty file is the same as no file.
+- `start` runs without a shell. A string is split on spaces (quotes and backslashes are rejected; use an array for arguments with spaces). The programs `node` and `npm` belong to the Node toolchain; any other program is a path inside the release (put a release program named `node` in a directory, for example `bin/node`). At most 64 arguments and 8 KiB.
+- The `binary` type is available only through this file: the source contains a prebuilt program that is copied into the release without a build, and `start` must name a regular executable file in the source.
+- `[healthcheck] path = "/health"` makes a deployment check the app with a `GET` on that path instead of only connecting to its port ([ADR 0021](adr/0021-zero-downtime-deploy.md)). The path starts with `/`, is at most 256 bytes, and contains only letters, digits and `/ . _ - ~`. The check sends `Host: 127.0.0.1:<port>`, so an app that filters `Host` must accept that value for this path. Not used for the `static` type.
+
+The file is parsed with `deny_unknown_fields`: a misspelled key produces an error pointing at its line and column instead of being silently ignored. Other keys from the early design (`runtime`, `port`, `[resources]`, `[[domains]]`) will be added by amending ADR 0013 in the milestone of their feature; until then they are rejected.

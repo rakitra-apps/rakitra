@@ -1,0 +1,40 @@
+-- idle start
+  rakitra-helper: rss=1248KiB hwm=1248KiB fds=11 threads=1 cpu_ticks=0 wakeups=29
+  rakitra-proxy: rss=5280KiB hwm=5320KiB fds=13 threads=2 cpu_ticks=1 wakeups=131
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=0 wakeups=26
+  rakitrad: rss=9380KiB hwm=11200KiB fds=24 threads=4 cpu_ticks=4 wakeups=739
+  MemTotal: 2026992 KiB
+  MemAvailable: 1798776 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+-- idle window 1 of 300s
+  rakitra-helper: rss=1248KiB hwm=1248KiB fds=11 threads=1 cpu_ticks=0 wakeups=29
+  rakitra-proxy: rss=5260KiB hwm=5320KiB fds=13 threads=2 cpu_ticks=2 wakeups=192
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=0 wakeups=26
+  rakitrad: rss=9380KiB hwm=11200KiB fds=24 threads=4 cpu_ticks=7 wakeups=1323
+  MemTotal: 2026992 KiB
+  MemAvailable: 1798836 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+-- idle window 2 of 300s
+  rakitra-helper: rss=1248KiB hwm=1248KiB fds=11 threads=1 cpu_ticks=0 wakeups=29
+  rakitra-proxy: rss=5240KiB hwm=5320KiB fds=13 threads=2 cpu_ticks=2 wakeups=253
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=0 wakeups=26
+  rakitrad: rss=9380KiB hwm=11200KiB fds=24 threads=4 cpu_ticks=10 wakeups=1920
+  MemTotal: 2026992 KiB
+  MemAvailable: 1798840 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0
+-- idle window 3 of 300s
+  rakitra-helper: rss=1248KiB hwm=1248KiB fds=11 threads=1 cpu_ticks=0 wakeups=29
+  rakitra-proxy: rss=5220KiB hwm=5320KiB fds=13 threads=2 cpu_ticks=4 wakeups=313
+  rakitra-vm-app: rss=4KiB hwm=4KiB fds=4 threads=1 cpu_ticks=0 wakeups=26
+  rakitrad: rss=9380KiB hwm=11200KiB fds=24 threads=4 cpu_ticks=13 wakeups=2523
+  MemTotal: 2026992 KiB
+  MemAvailable: 1793736 KiB
+  SwapTotal: 0 KiB
+  SwapFree: 0 KiB
+  oom_kills=0 failed_units=0

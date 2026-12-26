@@ -135,6 +135,62 @@ define_id! {
     AuditEventId
 }
 
+define_id! {
+    /// Identifies a server: the main server or a worker.
+    ServerId
+}
+
+define_id! {
+    /// Identifies a project.
+    ProjectId
+}
+
+define_id! {
+    /// Identifies an environment within a project.
+    EnvironmentId
+}
+
+define_id! {
+    /// Identifies an app.
+    AppId
+}
+
+define_id! {
+    /// Identifies a domain attached to an app.
+    DomainId
+}
+
+define_id! {
+    /// Identifies one issuance of a domain's certificate: a renewed
+    /// certificate has another id (ADR 0018).
+    CertificateId
+}
+
+define_id! {
+    /// Identifies a DNS provider's credentials (ADR 0042).
+    DnsProviderId
+}
+
+define_id! {
+    /// Identifies a user account.
+    UserId
+}
+
+define_id! {
+    /// Identifies a session, to list and revoke it. Never its token.
+    SessionId
+}
+
+define_id! {
+    /// Identifies a release: one build of an app, kept in its own directory.
+    ReleaseId
+}
+
+define_id! {
+    /// Identifies a deployment: one attempt to make a release live.
+    DeploymentId
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -182,6 +238,74 @@ mod tests {
             format!("{:?}", AuditEventId::from_str(SAMPLE).unwrap()),
             format!("AuditEventId({SAMPLE})")
         );
+    }
+
+    #[test]
+    fn every_kind_of_id_round_trips_and_names_itself() {
+        fn check<T>(name: &str)
+        where
+            T: FromStr<Err = ParseIdError> + fmt::Display + fmt::Debug + PartialEq,
+        {
+            let id: T = SAMPLE.parse().unwrap();
+            assert_eq!(id.to_string(), SAMPLE);
+            assert_eq!(format!("{id:?}"), format!("{name}({SAMPLE})"));
+            assert_eq!("x".parse::<T>(), Err(ParseIdError::Malformed));
+        }
+        check::<ServerId>("ServerId");
+        check::<ProjectId>("ProjectId");
+        check::<EnvironmentId>("EnvironmentId");
+        check::<AppId>("AppId");
+        check::<DomainId>("DomainId");
+        check::<CertificateId>("CertificateId");
+        check::<DnsProviderId>("DnsProviderId");
+        check::<UserId>("UserId");
+        check::<SessionId>("SessionId");
+        check::<ReleaseId>("ReleaseId");
+        check::<DeploymentId>("DeploymentId");
+        // Each kind is its own type; generating one of each also works.
+        let ids = [
+            ServerId::generate().to_string(),
+            ProjectId::generate().to_string(),
+            EnvironmentId::generate().to_string(),
+            AppId::generate().to_string(),
+            DomainId::generate().to_string(),
+            UserId::generate().to_string(),
+            SessionId::generate().to_string(),
+        ];
+        assert!(ids.iter().all(|id| id.parse::<AppId>().is_ok()));
+        let json = serde_json::to_string(&AppId::from_str(SAMPLE).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<AppId>(&json).unwrap().to_string(),
+            SAMPLE
+        );
+        assert_eq!(
+            serde_json::from_str::<ServerId>(&json).unwrap().to_string(),
+            SAMPLE
+        );
+        assert_eq!(
+            serde_json::from_str::<ProjectId>(&json)
+                .unwrap()
+                .to_string(),
+            SAMPLE
+        );
+        assert_eq!(
+            serde_json::from_str::<EnvironmentId>(&json)
+                .unwrap()
+                .to_string(),
+            SAMPLE
+        );
+        assert_eq!(
+            serde_json::from_str::<DomainId>(&json).unwrap().to_string(),
+            SAMPLE
+        );
+        for id in [
+            serde_json::to_string(&ServerId::from_str(SAMPLE).unwrap()).unwrap(),
+            serde_json::to_string(&ProjectId::from_str(SAMPLE).unwrap()).unwrap(),
+            serde_json::to_string(&EnvironmentId::from_str(SAMPLE).unwrap()).unwrap(),
+            serde_json::to_string(&DomainId::from_str(SAMPLE).unwrap()).unwrap(),
+        ] {
+            assert_eq!(id, json);
+        }
     }
 
     #[test]

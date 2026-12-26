@@ -1,35 +1,35 @@
-name: Permintaan fitur
-description: Kebutuhan baru atau perubahan perilaku
+name: Feature request
+description: A new need or a change in behaviour
 labels: ["type:feature"]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: Masalah atau kebutuhan
-      description: Apa yang ingin dicapai, dan kenapa cara yang ada sekarang belum cukup.
+      label: Problem or need
+      description: What you want to achieve, and why the current way is not enough.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: Usulan
-      description: Perilaku yang diharapkan, di CLI, TUI, dan Web UI.
+      label: Proposal
+      description: The behaviour you expect in the command line, terminal UI and web UI.
     validations:
       required: true
   - type: textarea
     id: done
     attributes:
-      label: Kriteria selesai
-      description: Kapan fitur ini dianggap selesai dan bisa diuji.
+      label: Acceptance criteria
+      description: When the feature counts as done and can be tested.
     validations:
       required: true
   - type: textarea
     id: docs
     attributes:
-      label: Dokumen terkait
-      description: Bagian `docs/`, ADR, atau issue lain yang berhubungan.
+      label: Related documents
+      description: Related sections of `docs/`, ADRs or issues.
   - type: textarea
     id: security
     attributes:
-      label: Dampak keamanan & resource
-      description: Apakah fitur ini menyentuh batas privilege, secret, jaringan, atau anggaran RAM (1 vCPU / 512 MB)?
+      label: Security and resource impact
+      description: Does it touch a privilege boundary, secrets, the network or the memory budget (1 vCPU / 512 MB)?

@@ -1,0 +1,5 @@
+[app]
+build = "go"
+
+[go]
+package = "cmd/api"

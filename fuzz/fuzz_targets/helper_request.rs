@@ -15,8 +15,35 @@ fuzz_target!(|data: &[u8]| {
     let Ok(request) = Envelope::<HelperRequest>::from_payload(data) else {
         return;
     };
+    // Every variant is named, so a new request fails to build here until
+    // this target is looked at again.
     match request.body() {
-        HelperRequest::Ping | HelperRequest::Version => {}
+        HelperRequest::Ping
+        | HelperRequest::Version
+        | HelperRequest::CreateAppUser { .. }
+        | HelperRequest::DeleteAppUser { .. }
+        | HelperRequest::WriteUnit { .. }
+        | HelperRequest::RemoveUnit { .. }
+        | HelperRequest::Service { .. }
+        | HelperRequest::InstallEnvFile { .. }
+        | HelperRequest::RemoveAppData { .. }
+        | HelperRequest::RunBuild { .. }
+        | HelperRequest::ReadLogs { .. }
+        | HelperRequest::PublishSite { .. }
+        | HelperRequest::RemoveSite { .. }
+        | HelperRequest::PruneSites { .. }
+        | HelperRequest::ApplyFirewall { .. }
+        | HelperRequest::ConfirmFirewall
+        | HelperRequest::Harden { .. } => {}
+        HelperRequest::FetchGit { spec } => {
+            if let Some(auth) = &spec.auth {
+                // The token is in the JSON, never in what may be logged:
+                // the credentials show the name and nothing else.
+                let shown = format!("{auth:?}").replacen(&format!("{:?}", auth.username), "", 1);
+                assert_eq!(shown, "GitAuth { username: , token: GitToken(..) }");
+                assert!(format!("{request:?}").contains(&format!("{auth:?}")));
+            }
+        }
     }
     let payload = request
         .to_payload(helper_limits())

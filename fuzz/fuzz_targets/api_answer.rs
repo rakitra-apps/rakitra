@@ -6,7 +6,12 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rakitra_api::{ErrorBody, ErrorCode, Health, HealthStatus, VersionInfo};
+use rakitra_api::{
+    AppInfo, Apps, AuditEventInfo, AuditEvents, DomainInfo, Domains, EnvVarInfo, EnvVars,
+    EnvironmentInfo, Environments, ErrorBody, ErrorCode, Health, HealthStatus, ProjectInfo,
+    Projects, Role, ServerInfo, ServerRole, Servers, SessionInfo, Sessions, UserInfo, Users,
+    VersionInfo,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -31,4 +36,34 @@ fuzz_target!(|data: &[u8]| {
     round_trip::<Health>(data, |health| health.status == HealthStatus::Unknown);
     round_trip::<ErrorBody>(data, |body| body.error.code == ErrorCode::Unknown);
     round_trip::<VersionInfo>(data, |_| false);
+    round_trip::<UserInfo>(data, |user| user.role == Role::Unknown);
+    round_trip::<SessionInfo>(data, |session| session.user.role == Role::Unknown);
+    round_trip::<Users>(data, |listed| {
+        listed.users.iter().any(|user| user.role == Role::Unknown)
+    });
+    round_trip::<Sessions>(data, |listed| {
+        listed
+            .sessions
+            .iter()
+            .any(|session| session.user.role == Role::Unknown)
+    });
+    round_trip::<ProjectInfo>(data, |_| false);
+    round_trip::<Projects>(data, |_| false);
+    round_trip::<EnvironmentInfo>(data, |_| false);
+    round_trip::<Environments>(data, |_| false);
+    round_trip::<AppInfo>(data, |_| false);
+    round_trip::<Apps>(data, |_| false);
+    round_trip::<ServerInfo>(data, |server| server.role == ServerRole::Unknown);
+    round_trip::<AuditEventInfo>(data, |_| false);
+    round_trip::<AuditEvents>(data, |_| false);
+    round_trip::<DomainInfo>(data, |_| false);
+    round_trip::<Domains>(data, |_| false);
+    round_trip::<EnvVarInfo>(data, |_| false);
+    round_trip::<EnvVars>(data, |_| false);
+    round_trip::<Servers>(data, |listed| {
+        listed
+            .servers
+            .iter()
+            .any(|server| server.role == ServerRole::Unknown)
+    });
 });

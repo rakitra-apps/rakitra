@@ -13,9 +13,13 @@ mod support {
     /// A budget no debug build of the fixture can exceed.
     pub(crate) const ROOMY: &str = "1000000";
 
-    /// The fixture starts in milliseconds; a short patience makes a broken
-    /// readiness check fail fast instead of hanging the test.
-    pub(crate) const PATIENCE_MS: &str = "3000";
+    /// How long the tool waits for the fixture to be ready, and for each
+    /// exchange of the load. The fixture starts in milliseconds, but under
+    /// `just check` coverage instruments it while every other test runs:
+    /// 3 seconds was too short for rakitrad to start and for the proxy to
+    /// apply 1 MiB route tables. Still bounded, so a hang fails; the tests
+    /// of a fixture that is never ready set their own short patience.
+    pub(crate) const PATIENCE_MS: &str = "30000";
 
     /// What one run printed and how it exited.
     pub(crate) struct Run {
@@ -45,8 +49,17 @@ mod support {
     /// A stand-in for the helper's socket: it reads each request whole and
     /// answers with `reply`, which may be empty.
     pub(crate) fn fake_helper(reply: &'static [u8]) -> tempfile::TempDir {
+        fake_ipc("helper.sock", reply)
+    }
+
+    /// A stand-in for the proxy's control socket, like [`fake_helper`].
+    pub(crate) fn fake_proxy(reply: &'static [u8]) -> tempfile::TempDir {
+        fake_ipc("proxy.sock", reply)
+    }
+
+    fn fake_ipc(socket: &str, reply: &'static [u8]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let listener = UnixListener::bind(dir.path().join("helper.sock")).unwrap();
+        let listener = UnixListener::bind(dir.path().join(socket)).unwrap();
         std::thread::spawn(move || {
             for mut stream in listener.incoming().map_while(Result::ok) {
                 let mut prefix = [0; 4];
@@ -96,6 +109,31 @@ mod support {
         ])
     }
 
+    /// Measures a process that only claims to be rakitra-proxy, against
+    /// `fake`.
+    pub(crate) fn run_against_proxy(fake: &tempfile::TempDir) -> Run {
+        run(&[
+            "proxy",
+            "--patience-ms",
+            PATIENCE_MS,
+            "--socket-dir",
+            fake.path().to_str().unwrap(),
+            "/bin/sh",
+            "-c",
+            "echo 'rakitra-proxy listening' >&2; exec tail -f /dev/null",
+        ])
+    }
+
+    /// One frame holding `body` as the proxy's answer, kept for the whole run
+    /// as the fake needs.
+    pub(crate) fn proxy_answer(body: &str) -> &'static [u8] {
+        let payload =
+            format!(r#"{{"v":13,"id":"0193e4c0-8f3a-7c3e-9b1a-2f4d5e6a7b8c","body":{body}}}"#);
+        let mut frame = u32::try_from(payload.len()).unwrap().to_be_bytes().to_vec();
+        frame.extend_from_slice(payload.as_bytes());
+        frame.leak()
+    }
+
     /// Measures a process that only claims to be ready, against `fake`.
     pub(crate) fn run_against(fake: &tempfile::TempDir) -> Run {
         run(&[
@@ -110,8 +148,8 @@ mod support {
         ])
     }
 
-    /// The three counts of the report's `load:` line.
-    pub(crate) fn load(report: &str) -> [u64; 3] {
+    /// The counts of the report's `load:` line.
+    pub(crate) fn load<const N: usize>(report: &str) -> [u64; N] {
         let line = report
             .lines()
             .find_map(|line| line.strip_prefix("load: "))
@@ -125,8 +163,8 @@ mod support {
 }
 
 use support::{
-    PATIENCE_MS, ROOMY, TOOL, fake_helper, fake_rakitrad, fixture_kib, load, run, run_against,
-    run_against_rakitrad,
+    PATIENCE_MS, ROOMY, TOOL, fake_helper, fake_proxy, fake_rakitrad, fixture_kib, load,
+    proxy_answer, run, run_against, run_against_proxy, run_against_rakitrad,
 };
 
 #[test]
@@ -499,22 +537,22 @@ fn rakitrad_over_its_size_budget_fails() {
 }
 
 #[test]
-fn rakitrad_default_budgets_are_25_and_4_mib() {
+fn rakitrad_default_budgets_are_30_and_15_mib() {
     let result = run(&["rakitrad", "--help"]);
 
     assert_eq!(result.code, Some(0));
     assert!(
-        result.stdout.contains("[default: 25600]"),
+        result.stdout.contains("[default: 30720]"),
         "{}",
         result.stdout
     );
     assert!(
-        result.stdout.contains("[default: 4096]"),
+        result.stdout.contains("[default: 15360]"),
         "{}",
         result.stdout
     );
 
-    // A debug build of the fixture is far larger than 4 MiB.
+    // A debug build of the fixture is far larger than 15 MiB.
     let result = run(&[
         "rakitrad",
         "--patience-ms",
@@ -528,7 +566,7 @@ fn rakitrad_default_budgets_are_25_and_4_mib() {
     assert_eq!(result.code, Some(1), "{}", result.stdout);
     assert!(
         result.stdout.ends_with(&format!(
-            "over budget: binary size {} KiB > 4096 KiB\n",
+            "over budget: binary size {} KiB > 15360 KiB\n",
             fixture_kib()
         )),
         "{}",
@@ -631,5 +669,331 @@ fn serve_rakitrad_runs_the_rakitrad_code() {
     assert_eq!(
         result.stdout,
         format!("rakitrad {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn serve_proxy_runs_the_proxy_code() {
+    let result = run(&["serve-proxy", "--version"]);
+
+    assert_eq!(result.code, Some(0));
+    assert_eq!(
+        result.stdout,
+        format!("rakitra-proxy {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn real_proxy_within_a_roomy_budget_passes() {
+    let result = run(&[
+        "proxy",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        ROOMY,
+        TOOL,
+        "serve-proxy",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result
+            .stdout
+            .starts_with("rakitra-proxy       used  budget (KiB)\n"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result
+            .stdout
+            .contains(&format!("  binary size {:>8} {ROOMY:>7}\n", fixture_kib())),
+        "{}",
+        result.stdout
+    );
+    // 4 clients send 24 requests each, one at a time: of each 8, one the
+    // proxy refuses, 3 tables and 4 status requests. The proxy has no
+    // connection cap, so none is closed. Then one more table routes to the
+    // fake app, and 32 visitors send 64 requests and 16 WebSocket messages
+    // each, once plain and once over TLS. There are 4 certificates for each
+    // visitor and one for the app, and a visitor opens a connection for
+    // each of its 4 and two to the app. Last, 32 visitors open 2 requests
+    // at once over HTTP/2, 12 times.
+    assert_eq!(
+        load::<9>(&result.stdout),
+        [
+            4 * 9 + 1,
+            4 * 12,
+            4 * 3,
+            0,
+            2 * 32 * 64,
+            2 * 32 * 16,
+            32 * 4 + 1,
+            32 * 6,
+            32 * 2 * 12
+        ],
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.ends_with("within budget\n"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn proxy_default_budgets_are_15_and_6_mib() {
+    let result = run(&["proxy", "--help"]);
+
+    assert_eq!(result.code, Some(0));
+    assert!(
+        result.stdout.contains("[default: 15360]"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.contains("[default: 6144]"),
+        "{}",
+        result.stdout
+    );
+
+    // A debug build of the fixture is far larger than 6 MiB.
+    let result = run(&[
+        "proxy",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        TOOL,
+        "serve-proxy",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stdout);
+    assert!(
+        result.stdout.ends_with(&format!(
+            "over budget: binary size {} KiB > 6144 KiB\n",
+            fixture_kib()
+        )),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn proxy_that_answers_the_wrong_thing_fails() {
+    for (reply, detail) in [
+        (proxy_answer(r#""failed""#), "Failed"),
+        (
+            proxy_answer(r#"{"applied":{"revision":1,"changed":false}}"#),
+            "Applied { revision: 1, changed: false }",
+        ),
+        (
+            proxy_answer(r#"{"status":{"revision":null,"routes":0}}"#),
+            "Status { revision: None, routes: 0 }",
+        ),
+    ] {
+        let fake = fake_proxy(reply);
+
+        let result = run_against_proxy(&fake);
+
+        assert_eq!(result.code, Some(1), "{detail}");
+        assert_eq!(
+            result.stdout,
+            format!("measurement failed: unexpected answer from the proxy: {detail}\n"),
+        );
+    }
+}
+
+#[test]
+fn proxy_that_refuses_or_closes_fails_as_unanswered() {
+    for reply in [
+        &b""[..],
+        &b"\0\0\0\x05ab"[..],
+        &b"\0\0\0\x25{\"v\":13,\"rejected\":\"invalid_message\"}"[..],
+    ] {
+        let fake = fake_proxy(reply);
+
+        let result = run_against_proxy(&fake);
+
+        assert_eq!(result.code, Some(1), "{reply:?}");
+        assert_eq!(
+            result.stdout, "measurement failed: the proxy answered none of the requests\n",
+            "{reply:?}"
+        );
+    }
+}
+
+#[test]
+fn proxy_that_answers_garbage_fails() {
+    let fake = fake_proxy(b"\0\0\0\x01x");
+
+    let result = run_against_proxy(&fake);
+
+    assert_eq!(result.code, Some(1));
+    assert!(
+        result.stdout.starts_with(
+            "measurement failed: unexpected answer from the proxy: ipc message is not a json object"
+        ),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn missing_proxy_program_fails() {
+    let result = run(&["proxy", "/nonexistent/rakitra-proxy"]);
+
+    assert_eq!(result.code, Some(1));
+    assert_eq!(
+        result.stdout,
+        "measurement failed: reading /nonexistent/rakitra-proxy: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn real_agent_answers_every_ping_within_a_roomy_budget() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--max-rss-kib",
+        ROOMY,
+        "--max-size-kib",
+        ROOMY,
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result
+            .stdout
+            .starts_with("rakitrad agent      used  budget (KiB)\n"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result
+            .stdout
+            .contains("load: 2000 pings answered with a pong\n"),
+        "{}",
+        result.stdout
+    );
+    assert!(
+        result.stdout.ends_with("within budget\n"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_without_credentials_fails_before_it_is_ready() {
+    let empty = tempfile::tempdir().unwrap();
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        PATIENCE_MS,
+        "--socket-dir",
+        empty.path().to_str().unwrap(),
+        TOOL,
+        "serve-rakitrad",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_that_starts_but_never_dials_fails_after_the_patience() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "300",
+        "/bin/sh",
+        "-c",
+        "echo 'rakitrad agent started' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn proxy_that_is_ready_without_saying_where_visitors_go_fails() {
+    let socket = tempfile::tempdir().unwrap();
+    let result = run(&[
+        "proxy",
+        "--patience-ms",
+        "2000",
+        "--socket-dir",
+        socket.path().to_str().unwrap(),
+        "/bin/sh",
+        "-c",
+        "echo 'rakitra-proxy listening' >&2; exec tail -f /dev/null",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_whose_state_directory_cannot_be_made_fails() {
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "2000",
+        "--socket-dir",
+        "/proc/no-such-parent/state",
+        "/bin/sh",
+        "-c",
+        "exit 0",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.contains("creating the state directory"),
+        "{}",
+        result.stdout
+    );
+}
+
+#[test]
+fn agent_that_dials_without_speaking_tls_fails_the_handshake() {
+    // $4 is the state directory the tool passes after `--role agent --agent-state-dir`.
+    let script = r#"echo 'rakitrad agent started' >&2
+port=$(cut -d: -f2 "$4/main")
+exec 3<>/dev/tcp/127.0.0.1/$port
+echo 'not tls' >&3
+exec 3>&-
+exec tail -f /dev/null"#;
+    let result = run(&[
+        "agent",
+        "--patience-ms",
+        "5000",
+        "/bin/bash",
+        "-c",
+        script,
+        "bash",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}{}", result.stdout, result.stderr);
+    assert!(
+        result.stdout.starts_with("measurement failed: "),
+        "{}",
+        result.stdout
     );
 }

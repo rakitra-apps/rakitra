@@ -1,0 +1,76 @@
+//! Tests that run each command against a config it cannot read and against
+//! a server that answers with nonsense, so every command's early failures
+//! are walked the same way.
+
+use std::fs::{self, Permissions};
+use std::os::unix::fs::PermissionsExt as _;
+
+use crate::EXIT_OK;
+use crate::testing::*;
+
+/// Commands that call rakitrad, with the arguments that make them valid.
+const COMMANDS: &[&[&str]] = &[
+    &["project", "list"],
+    &["project", "create", "shop"],
+    &["project", "delete", "shop"],
+    &["environment", "list", "shop"],
+    &["environment", "create", "shop", "prod"],
+    &["environment", "delete", "shop", "prod"],
+    &["app", "list"],
+    &["app", "show", "web"],
+    &["app", "delete", "web"],
+    &["domain", "list", "web"],
+    &["domain", "add", "web", "web.example.com"],
+    &["domain", "renew", "web", "web.example.com"],
+    &["domain", "delete", "web", "web.example.com"],
+    &["panel", "domain"],
+    &["panel", "domain", "panel.example.com"],
+    &["panel", "status"],
+    &["panel", "mode", "public"],
+    &["panel", "confirm"],
+    &["server", "list"],
+    &["server", "add", "w1"],
+    &["server", "remove", "w1"],
+    &["dns", "list"],
+    &["dns", "remove", "cf"],
+    &["session", "list"],
+    &["session", "revoke", "11111111-1111-7111-8111-111111111111"],
+    &["logs", "web"],
+    &["deployment", "list", "web"],
+    &["env", "list", "web"],
+    &["git", "show", "web"],
+    &["version"],
+];
+
+#[test]
+fn a_config_that_cannot_be_read_stops_every_command_before_it_asks_anything() {
+    for args in COMMANDS {
+        let (_dir, context) = nowhere();
+        let path = context.config.clone().unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"{}").unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+
+        let outcome = rakitra(args, &context, Some("pw\n"), None);
+
+        assert_ne!(outcome.code, EXIT_OK, "{args:?}: {}", outcome.stdout);
+        assert!(
+            outcome.stderr.contains("config"),
+            "{args:?}: {}",
+            outcome.stderr
+        );
+    }
+}
+
+#[test]
+fn a_server_that_answers_with_nonsense_fails_every_command() {
+    let nonsense = vec![("200 OK", "nonsense"); 6];
+    for args in COMMANDS {
+        let script = Script::new(&nonsense);
+
+        let outcome = rakitra(args, &script.context, Some("pw\n"), None);
+
+        assert_ne!(outcome.code, EXIT_OK, "{args:?}: {}", outcome.stdout);
+        script.seen();
+    }
+}

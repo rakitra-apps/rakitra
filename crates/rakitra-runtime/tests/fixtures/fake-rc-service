@@ -1,0 +1,9 @@
+#!/bin/sh
+# A stand-in for rc-service in tests. It lives in the repository, never
+# written at test time, so running it cannot hit "Text file busy" while
+# another test forks. A test links to it from its own directory and puts the
+# answer in `out` and the exit code in `code` beside the link.
+dir=$(dirname "$0")
+cat "$dir/out"
+read -r code <"$dir/code"
+exit "$code"

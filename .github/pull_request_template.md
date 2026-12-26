@@ -1,10 +1,10 @@
-## Ringkasan
+## Summary
 
-<!-- Apa yang berubah dan kenapa. Rujuk issue / ADR. -->
+<!-- What changes and why. Link the issue or ADR. -->
 
 Closes #
 
-## Jenis perubahan
+## Type of change
 
 - [ ] feat
 - [ ] fix
@@ -12,46 +12,46 @@ Closes #
 - [ ] refactor / perf
 - [ ] docs / design
 - [ ] test / ci / build / deps
-- [ ] **BREAKING CHANGE** (sertakan langkah migrasi)
+- [ ] **BREAKING CHANGE** (include migration steps)
 
-## Matriks kasus test
+## Test case matrix
 
-<!-- Kategori dari docs/dev/testing.md#katalog-kasus-aneh: dites atau tidak relevan (dengan alasan). -->
+<!-- Categories from the edge case catalogue in docs/dev/testing.md: tested, or not relevant with a reason. -->
 
-| Kategori | Status | Catatan |
+| Category | Status | Notes |
 |---|---|---|
-| Positif | | |
-| Negatif (semua varian error) | | |
-| Batas | | |
-| … | | |
+| Positive | | |
+| Negative (every error variant) | | |
+| Boundary | | |
+| ... | | |
 
-## Hasil gate
+## Gate results
 
-- test: X lulus / 0 gagal
+- test: X passed / 0 failed
 - coverage: line X % · region X % · function X %
-- mutation: X tertangkap / 0 selamat
-- clippy / fmt / deny / lint web: hijau
+- mutation: X caught / 0 survived, or "not run" with the reason
+- clippy / fmt / deny / web lint: passing
 
-## Review mandiri
+## Self-review
 
-<!-- Temuan dengan label 🔴 🟡 🟢 💡 dan statusnya. -->
+<!-- Findings labelled 🔴 🟡 🟢 💡 and their status. -->
 
-## Review independen
+## Independent review
 
-<!-- Wajib untuk kode sensitif (lihat docs/dev/code-review.md#3-review-independen-kode-sensitif). -->
+<!-- Required for sensitive code, see docs/dev/code-review.md. -->
 
-- [ ] Tidak diperlukan
-- [ ] Sudah dilakukan, temuan:
+- [ ] Not needed
+- [ ] Done, findings:
 
-## Dampak
+## Impact
 
-- Keamanan:
-- RAM / ukuran binary (sebelum → sesudah):
-- Kompatibilitas (API, IPC, skema DB, `rakitra.toml`):
+- Security:
+- RAM and binary size (before → after):
+- Compatibility (API, IPC, database schema, `rakitra.toml`):
 
 ## Checklist
 
-- [ ] `CHANGELOG.md` diperbarui bila ada perubahan yang perlu diketahui pengguna
-- [ ] `docs/` diperbarui / ADR dibuat bila perlu
-- [ ] Commit berformat Conventional Commits dan punya `Signed-off-by`
-- [ ] Fitur tersedia di CLI, TUI, dan Web UI (atau dicatat di roadmap)
+- [ ] `CHANGELOG.md` is updated if users need to know about the change
+- [ ] `docs/` is updated, and an ADR is written if needed
+- [ ] Commits follow Conventional Commits and carry `Signed-off-by`
+- [ ] The feature is available in every interface that exists, or the gap is recorded in the roadmap

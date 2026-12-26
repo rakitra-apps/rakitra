@@ -14,17 +14,32 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 libfuzzer-sys = { version = "0.4", default-features = false, features = ["link_libfuzzer"] }
+rakitra = { path = "../bins/rakitra" }
 rakitra-api = { path = "../crates/rakitra-api" }
+rakitra-auth = { path = "../crates/rakitra-auth" }
+rakitra-build = { path = "../crates/rakitra-build" }
+rakitra-client = { path = "../crates/rakitra-client" }
 rakitra-core = { path = "../crates/rakitra-core" }
+rakitra-crypto = { path = "../crates/rakitra-crypto" }
 rakitra-db = { path = "../crates/rakitra-db" }
+rakitra-dns = { path = "../crates/rakitra-dns" }
+# Its hidden entry points, built only for fuzzing (ADR 0005, ADR 0010).
+rakitra-helper = { path = "../bins/rakitra-helper", features = ["fuzzing"] }
 rakitra-ipc = { path = "../crates/rakitra-ipc" }
+# Its hidden entry point, built only for fuzzing (ADR 0017).
+rakitra-proxy = { path = "../bins/rakitra-proxy", features = ["fuzzing"] }
+# The parsers it runs as root before dropping privileges (ADR 0039).
+rakitra-run = { path = "../bins/rakitra-run" }
 rakitra-testkit = { path = "../crates/rakitra-testkit" }
+secrecy = { version = "0.10", default-features = false }
 # Its hidden entry points, built only for fuzzing (ADR 0005).
 rakitrad = { path = "../bins/rakitrad", features = ["fuzzing"] }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 tokio = { version = "1.50", default-features = false, features = ["net", "rt", "time"] }
+unicode-normalization = { version = "0.1", default-features = false }
 
 [[bin]]
 name = "ipc_envelope"
@@ -41,6 +56,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "helper_logs"
+path = "fuzz_targets/helper_logs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "helper_request"
 path = "fuzz_targets/helper_request.rs"
 test = false
@@ -48,8 +70,43 @@ doc = false
 bench = false
 
 [[bin]]
+name = "helper_build"
+path = "fuzz_targets/helper_build.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "helper_fetch"
+path = "fuzz_targets/helper_fetch.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "run_inputs"
+path = "fuzz_targets/run_inputs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "helper_unit"
+path = "fuzz_targets/helper_unit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "core_id"
 path = "fuzz_targets/core_id.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_domain"
+path = "fuzz_targets/core_domain.rs"
 test = false
 doc = false
 bench = false
@@ -78,6 +135,106 @@ bench = false
 [[bin]]
 name = "api_answer"
 path = "fuzz_targets/api_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_env"
+path = "fuzz_targets/crypto_env.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "auth_input"
+path = "fuzz_targets/auth_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "build_archive"
+path = "fuzz_targets/build_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "build_config"
+path = "fuzz_targets/build_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_log_request"
+path = "fuzz_targets/api_log_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webhook_delivery"
+path = "fuzz_targets/webhook_delivery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_config"
+path = "fuzz_targets/cli_config.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "client_sse"
+path = "fuzz_targets/client_sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cli_remote"
+path = "fuzz_targets/cli_remote.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cli_request_framing"
+path = "fuzz_targets/cli_request_framing.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "proxy_routes"
+path = "fuzz_targets/proxy_routes.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "proxy_site_path"
+path = "fuzz_targets/proxy_site_path.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "proxy_certificates"
+path = "fuzz_targets/proxy_certificates.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proxy_request"
+path = "fuzz_targets/proxy_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_response"
+path = "fuzz_targets/dns_response.rs"
 test = false
 doc = false
 bench = false

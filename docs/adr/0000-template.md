@@ -1,25 +1,25 @@
-# NNNN · Judul keputusan
+# NNNN · Decision title
 
-- **Status**: Diusulkan | Diterima | Ditolak | Digantikan oleh NNNN
-- **Tanggal**: YYYY-MM-DD
-- **Pengusul**: nama / Claude Code
-- **Disetujui oleh**: owner (diisi saat diterima)
+- **Status**: Proposed | Accepted | Rejected | Superseded by NNNN
+- **Date**: YYYY-MM-DD
+- **Proposed by**: name
+- **Approved by**: owner (filled in on acceptance)
 
-## Konteks
+## Context
 
-Masalah apa yang dihadapi? Batasan apa yang berlaku (resource, keamanan, roadmap)?
+What problem are we facing? Which constraints apply (resources, security, roadmap)?
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-1. **Pilihan A**: ringkasan, kelebihan, kekurangan
-2. **Pilihan B**: ringkasan, kelebihan, kekurangan
+1. **Option A**: summary, pros, cons
+2. **Option B**: summary, pros, cons
 
-## Keputusan
+## Decision
 
-Pilihan yang diambil dan alasannya.
+The option chosen and why.
 
-## Konsekuensi
+## Consequences
 
-- Apa yang menjadi lebih mudah atau lebih sulit
-- Dokumen di `docs/` yang harus diperbarui
-- Test atau gate CI yang ditambah atau diubah
+- What becomes easier or harder
+- Which documents in `docs/` must be updated
+- Which tests or CI gates are added or changed
