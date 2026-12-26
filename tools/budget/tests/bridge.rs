@@ -192,7 +192,7 @@ fn bridge_that_sends_part_back_fails() {
     let result = measure(&[
         "/bin/sh",
         "-c",
-        r#""$0" serve-rakitra "$1" | head -c 100000"#,
+        r#""$0" serve-rakitra "$1" | dd bs=64k count=100000 iflag=count_bytes status=none"#,
         TOOL,
     ]);
 

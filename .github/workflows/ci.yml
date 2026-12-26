@@ -193,6 +193,9 @@ jobs:
           mkdir -p target
           git diff "$(git merge-base "$BASE" HEAD)" -- '*.rs' > target/mutants.diff
           status=0
+          # A mutant that allocates without end must die alone, not take the
+          # runner with it.
+          ulimit -v 8388608
           limit=()
           if [ "$REPORT_ONLY" = true ]; then limit=(timeout --signal=INT 24m); fi
           CARGO_BUILD_WARNINGS=warn "${limit[@]}" cargo mutants --workspace --all-features \
