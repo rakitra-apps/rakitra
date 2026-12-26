@@ -1,144 +1,182 @@
-# 02 · Runtime: native, container, atau campuran
+# 02 · Runtime: native, containers or both
 
-Semua runtime diimplementasikan lewat satu trait `RuntimeDriver` di crate `rakitra-runtime`, sehingga UI dan API tidak perlu tahu aplikasi jalan di mana. Sejak langkah 3.2 isinya: menyiapkan app (user), memasang env file, menulis instance, start/stop/restart, menghapus instance dan app, serta membaca status. `build`, `health`, `logs`, dan `stats` masuk di langkah yang membawanya. Implementasi native (`NativeDriver`) meminta operasi root ke `rakitra-helper` dan membaca status lewat `systemctl show`, yang tidak butuh root ([ADR 0010](adr/0010-native-runtime-systemd.md)).
+This page explains how Rakitra runs applications: the native runtime, the builder, zero-downtime deployment and the memory budget of each component.
 
-## Native (systemd atau OpenRC)
+Every runtime implements one `RuntimeDriver` trait in the `rakitra-runtime` crate, so the UI and the API do not need to know where an app runs. Since step 3.2 the trait covers preparing an app (user), installing its env file, writing instances, start, stop and restart, removing instances and apps, and reading status. `build`, `health`, `logs` and `stats` are added by the steps that need them. The native implementation (`NativeDriver`) asks `rakitra-helper` for root operations and reads status through `systemctl show`, which needs no root ([ADR 0010](adr/0010-native-runtime-systemd.md)).
 
-Default untuk server kecil. Proses native dikelola lewat trait `ServiceManager` dengan dua implementasi:
+## Native (systemd or OpenRC)
 
-| Init system | Distro | Supervisi | Sandbox |
+This is the default on small servers. Native processes are managed through the `ServiceManager` trait, which has two implementations:
+
+| Init system | Distributions | Supervision | Sandbox |
 |---|---|---|---|
-| **systemd** | Debian, Ubuntu, RHEL/Rocky/Alma, Fedora, Arch, openSUSE | unit systemd | direktif sandbox systemd |
-| **OpenRC** | Alpine (dan Gentoo, best effort) | `supervise-daemon` | `rakitra-run` |
+| **systemd** | Debian, Ubuntu, RHEL, Rocky, Alma, Fedora, Arch, openSUSE | systemd units | systemd sandbox directives |
+| **OpenRC** | Alpine (and Gentoo, best effort) | `supervise-daemon` | `rakitra-run` |
 
-- Setiap aplikasi punya **user Linux sendiri** (`rk-<app>`) dan service sendiri.
-- Di systemd, hardening diterapkan otomatis:
-  `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectKernel*`, `RestrictSUIDSGID`, `RestrictNamespaces`, `LockPersonality`, `SystemCallFilter=@system-service`, `CapabilityBoundingSet=` (kosong), `SocketBindAllow=tcp:<port>` + `SocketBindDeny=any`.
-- Limit resource: `MemoryMax`, `CPUQuota`, `TasksMax`. Inilah alasan utama memakai systemd: isolasi dan limit setara cgroup container tanpa overhead daemon.
-- Di OpenRC tidak ada direktif sandbox seperti itu, jadi Rakitra menyediakan launcher kecil **`rakitra-run`** yang membungkus proses app sebelum `exec`:
-  - pindah ke user `rk-<app>`, `no_new_privs`, buang semua capability
-  - cgroup v2 untuk limit memori/CPU/pids
-  - mount namespace: root filesystem read-only, `/tmp` privat, hanya direktori app & `data/` yang writable
-  - **Landlock** untuk membatasi akses file, **seccomp** (profil setara `@system-service`)
-  - helper menulis satu script `/etc/init.d/rakitra-<app>--<port>` per instance (`supervise-daemon`, hanya memanggil `rakitra-run` dengan path spec) dan spec `/etc/rakitra/run/<app>--<port>.json` (root, `0600`); start/stop lewat `rc-service` dan `rc-update` pada runlevel `default` ([ADR 0040](adr/0040-openrc-service-manager.md)). `--allow-degraded` hanya aktif bila owner membuat `/etc/rakitra/run.allow-degraded`
-  - status dibaca `rakitrad` tanpa root lewat `rc-service <unit> status`; log dibaca helper dari `/var/log/rakitra/<app>.log` (rotasi 8 MiB, satu salinan `.1`). Di OpenRC log tidak punya prioritas dan waktu entri adalah waktu tulis berkas; tidak ada hitungan restart
-  - build dan `git clone` memakai `rakitra-run --job /etc/rakitra/run/build-<app>.json` dengan sandbox dan batas yang sama dengan unit sementara systemd; setelah tiap langkah helper mematikan cgroup `rakitra/build-<app>` lewat `cgroup.kill`
-  - tujuannya level isolasi yang kurang lebih sama dengan versi systemd, dan diuji dengan test suite yang sama
-- Aplikasi hanya listen di `127.0.0.1:<port>` (port dialokasikan dari range 20000–29999) atau di unix socket. Hanya proxy yang boleh terbuka ke publik.
-- Struktur file app ([ADR 0010](adr/0010-native-runtime-systemd.md)). Data dir `rakitrad` (`/var/lib/rakitra`, mode `0700`) tidak dipakai, karena user `rk-<app>` tidak bisa masuk ke sana:
-  ```
-  /srv/rakitra/apps/<app>/        # rakitrad:rk-<app>, 0750, dibuat helper; root tidak bekerja di dalamnya
-    releases/<release-id>/        # hasil build immutable, juga working directory
-    current -> releases/…         # symlink
-    sources/<deployment-id>/      # sumber yang di-build (sejak 3.4)
-    sources/.<deployment-id>.part/ # upload yang sedang diekstrak (sejak 3.5)
-  /srv/rakitra/toolchains/        # toolchain per versi, misalnya node@24.24.0
-  /var/cache/rakitra-build/<app>/ # direktori build: rk-<app>:rakitrad, 0750, dibuat helper
-  /var/lib/rakitra-apps/<app>/    # data persisten: StateDirectory, milik rk-<app>, 0700
-  /etc/rakitra/env/<app>.env      # env file berisi secret: root, 0600, di direktori root 0700
-  ```
-- Unit systemd ditulis `rakitra-helper`, bukan `rakitrad`: `/etc/systemd/system/rakitra-<app>--<port>.service`, satu unit per instance. Helper menyusun seluruh isi unit dari spec bertipe (app, port, rilis, program dan argumennya, batas resource), sehingga `User=`, sandbox, dan path tidak bisa diubah dari luar. Argumen ditulis apa adanya tanpa shell: `$VAR`, `~`, dan glob tidak diekspansi.
-- **Builder** mendeteksi tipe proyek (mirip Nixpacks/Railpack tapi native):
-  static site, Node/Bun, Go, Rust, Python, PHP, dan binary jadi. Toolchain diinstall per versi di `/srv/rakitra/toolchains/` (misalnya `node@24.24.0`), bukan lewat paket global OS.
-  Sejak langkah 3.4 ([ADR 0012](adr/0012-builds-and-toolchains.md)), crate `rakitra-build` membaca `rakitra.toml` di akar sumber bila ada ([ADR 0013](adr/0013-rakitra-toml.md)): file itu bisa menetapkan tipe, versi Node, `npm run build`, package Go, dan perintah start, serta satu-satunya cara memilih tipe **binary** (program jadi yang disalin ke rilis tanpa build dan tanpa toolchain). Tanpa file itu, atau dengan `build = "auto"`, tiga tipe dikenali dari file di akar sumber, sesuai urutan ini:
-  | File | Tipe | Build | Start |
-  |---|---|---|---|
-  | `go.mod` | Go | `go build -o .rakitra/app` untuk package `main` di akar, atau satu-satunya direktori di `cmd/` (nama polos: huruf, angka, `._-`) | `.rakitra/app` |
-  | `package.json` (+ `package-lock.json` wajib) | Node | `npm ci`, lalu `npm run build` bila ada script `build` | script `start` yang hanya `node <argumen polos>` dijalankan langsung dengan `node`; script `start` lain lewat `npm start`; tanpa script `start`: `node <main>`, atau `node server.js` |
-  | `index.html` | static | tidak ada | tidak ada proses; dilayani `rakitra-proxy` dari salinan rilis ([ADR 0020](adr/0020-static-sites.md)) |
+### Isolation
 
-  File penanda dibaca hanya bila berupa file biasa (symlink ditolak, tidak diikuti) dan dengan batas ukuran. Versi Node diambil dari `engines.node` bila cocok dengan versi yang di-pin, selain itu versi terbaru yang di-pin. Go selalu memakai versi terbaru yang di-pin, karena Go menjaga kompatibilitas ke belakang; `go.mod` yang meminta versi lebih baru ditolak dengan pesan yang menyebut kedua versi.
-  Build berjalan sebagai `rk-<app>` lewat request helper `run_build`: setiap langkah adalah unit sementara `rakitra-build-<app>` (`systemd-run --wait`) dengan sandbox yang sama seperti unit app, `MemoryMax=1G`, `CPUQuota` sebanyak core server, dan sisa dari 30 menit untuk seluruh build. Satu build berjalan sekaligus di seluruh server. Helper menghentikan unit build yang tertinggal dan menghapus `work/` build sebelumnya, lalu langkah pertama menyalin sumber ke sana sebagai user app, sehingga root tidak pernah menyalin isi sumber. Menghapus app ikut menghapus direktori build-nya, dan ditolak selama sebuah build berjalan. Yang bisa ditulis build hanya direktori cache-nya dan `/tmp` privatnya; jaringan tetap terbuka untuk `npm ci` dan `go mod download`. Sumber dari repo Git diambil lewat request helper `fetch_git` dengan unit dan slot yang sama: `git clone --depth=1` sebagai `rk-<app>` ke `fetch/` di cache, paling lama 10 menit, paling besar 1 GiB, tanpa `.git` ([ADR 0011](adr/0011-deployments-and-releases.md#amandemen-35b)).
-  Toolchain yang di-pin (Node 22, 24, 26 dan Go 1.26, 1.27, untuk x86_64 dan aarch64) diunduh `rakitrad` dengan `curl` sistem, dicek SHA-256-nya, diekstrak, lalu di-`rename` ke tempatnya. Arsip diekstrak tanpa path absolut atau `..`, tanpa hard link, device, atau FIFO, dengan symlink yang hanya boleh menunjuk ke dalam, dan dengan batas ukuran dan jumlah entri.
-- **Static site** tidak butuh proses sama sekali. File langsung dilayani oleh `rakitra-proxy`, jadi biayanya 0 MB RAM. Deploy memeriksa dulu bahwa folder yang dilayani (akar sumber, atau `[static] dir` di `rakitra.toml`) punya `index.html` berupa file biasa, lalu `rakitrad` meminta helper menyalinnya ke `/srv/rakitra/sites/<rilis>` (`publish_site`). Saat go live, `sites` menunjuk rilis itu, route table dikirim ulang, lalu instance lama app (bila ada) dihapus setelah drain ([zero-downtime deploy](#zero-downtime-deploy)); retensi menghapus salinan rilis yang terpangkas lewat `remove_site`. Saat start, `rakitrad` meminta helper menghapus salinan yang tidak dimiliki rilis mana pun (`prune_sites`), termasuk milik app yang sudah dihapus.
+Every application has **its own Linux user** (`rk-<app>`) and its own service.
 
-## Container (opsional)
+On systemd, hardening is applied automatically: `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectKernel*`, `RestrictSUIDSGID`, `RestrictNamespaces`, `LockPersonality`, `SystemCallFilter=@system-service`, an empty `CapabilityBoundingSet=`, and `SocketBindAllow=tcp:<port>` with `SocketBindDeny=any`.
 
-- **Podman rootless** direkomendasikan: tanpa daemon dan tanpa socket root.
-- **Docker** didukung lewat API-nya (crate `bollard`, kompatibel dengan Podman API). Karena akses ke Docker socket setara root, `rakitrad` **tidak** dimasukkan ke grup `docker`. Akses lewat helper dengan API yang difilter (hanya endpoint yang dibutuhkan).
-- Mendukung: Dockerfile, image dari registry, dan Docker Compose.
+Resource limits use `MemoryMax`, `CPUQuota` and `TasksMax`. This is the main reason to use systemd: it gives the same cgroup isolation and limits as a container without the overhead of a daemon.
+
+OpenRC has no such sandbox directives, so Rakitra ships a small launcher, **`rakitra-run`**, which wraps the app process before `exec`:
+
+- switches to the `rk-<app>` user, sets `no_new_privs` and drops every capability;
+- puts the process in a cgroup v2 with memory, CPU and pid limits;
+- creates a mount namespace with a read-only root filesystem, a private `/tmp`, and only the app and `data/` directories writable;
+- restricts file access with **Landlock** and system calls with **seccomp** (a profile equivalent to `@system-service`).
+
+The helper writes one script `/etc/init.d/rakitra-<app>--<port>` per instance (`supervise-daemon`, which only calls `rakitra-run` with the path of a spec) and the spec `/etc/rakitra/run/<app>--<port>.json` (root, `0600`). Start and stop use `rc-service` and `rc-update` on the `default` runlevel ([ADR 0040](adr/0040-openrc-service-manager.md)). `--allow-degraded` is active only when the owner creates `/etc/rakitra/run.allow-degraded`.
+
+`rakitrad` reads status without root through `rc-service <unit> status`. The helper reads logs from `/var/log/rakitra/<app>.log` (rotated at 8 MiB, one copy `.1`). On OpenRC, log entries have no priority, their time is the time the file was written, and there is no restart count.
+
+Builds and `git clone` use `rakitra-run --job /etc/rakitra/run/build-<app>.json` with the same sandbox and limits as the temporary systemd unit. After each step the helper kills the cgroup `rakitra/build-<app>` through `cgroup.kill`.
+
+The goal is roughly the same level of isolation as the systemd version, tested with the same test suite.
+
+### Ports and files
+
+Applications listen only on `127.0.0.1:<port>` (ports are allocated from 20000 to 29999) or on a Unix socket. Only the proxy is exposed to the public.
+
+The app file layout is defined in [ADR 0010](adr/0010-native-runtime-systemd.md). The `rakitrad` data directory (`/var/lib/rakitra`, mode `0700`) is not used, because the `rk-<app>` user could not enter it.
+
+```
+/srv/rakitra/apps/<app>/        # rakitrad:rk-<app>, 0750, created by the helper; root never works inside it
+  releases/<release-id>/        # immutable build output, also the working directory
+  current -> releases/…         # symlink
+  sources/<deployment-id>/      # source being built (since 3.4)
+  sources/.<deployment-id>.part/ # upload being extracted (since 3.5)
+/srv/rakitra/toolchains/        # one directory per toolchain version, for example node@24.24.0
+/var/cache/rakitra-build/<app>/ # build directory: rk-<app>:rakitrad, 0750, created by the helper
+/var/lib/rakitra-apps/<app>/    # persistent data: StateDirectory, owned by rk-<app>, 0700
+/etc/rakitra/env/<app>.env      # env file with secrets: root, 0600, in a root 0700 directory
+```
+
+The systemd units are written by `rakitra-helper`, not by `rakitrad`: `/etc/systemd/system/rakitra-<app>--<port>.service`, one unit per instance. The helper builds the whole unit from a typed spec (app, port, release, program and arguments, resource limits), so `User=`, the sandbox and paths cannot be changed from outside. Arguments are written literally without a shell: `$VAR`, `~` and globs are not expanded.
+
+### The builder
+
+The builder detects the project type (similar to Nixpacks or Railpack, but native): static site, Node or Bun, Go, Rust, Python, PHP and prebuilt binary. Toolchains are installed per version in `/srv/rakitra/toolchains/` (for example `node@24.24.0`), not as global OS packages.
+
+Since step 3.4 ([ADR 0012](adr/0012-builds-and-toolchains.md)), the `rakitra-build` crate reads `rakitra.toml` at the source root if it exists ([ADR 0013](adr/0013-rakitra-toml.md)). The file can set the type, the Node version, `npm run build`, the Go package and the start command. It is also the only way to choose the **binary** type (a prebuilt program copied into the release without a build or a toolchain). Without the file, or with `build = "auto"`, three types are recognised from files at the source root, in this order:
+
+| File | Type | Build | Start |
+|---|---|---|---|
+| `go.mod` | Go | `go build -o .rakitra/app` for the `main` package at the root, or the only directory in `cmd/` (plain name: letters, digits, `._-`) | `.rakitra/app` |
+| `package.json` (`package-lock.json` required) | Node | `npm ci`, then `npm run build` if a `build` script exists | a `start` script that is only `node <plain arguments>` runs directly with `node`; other `start` scripts run through `npm start`; without a `start` script: `node <main>`, or `node server.js` |
+| `index.html` | static | none | no process; served by `rakitra-proxy` from a copy of the release ([ADR 0020](adr/0020-static-sites.md)) |
+
+Marker files are read only if they are regular files (symlinks are rejected, not followed) and within a size limit. The Node version comes from `engines.node` when it matches a pinned version, otherwise the newest pinned version is used. Go always uses the newest pinned version, because Go stays backward compatible. A `go.mod` that asks for a newer version is rejected with a message naming both versions.
+
+Builds run as `rk-<app>` through the helper request `run_build`:
+
+- Each step is a temporary unit `rakitra-build-<app>` (`systemd-run --wait`) with the same sandbox as the app unit, `MemoryMax=1G`, a `CPUQuota` equal to the server's core count, and what is left of 30 minutes for the whole build.
+- Only one build runs at a time on a server. The helper stops any leftover build unit and removes the previous `work/`, then the first step copies the source there as the app user, so root never copies source contents.
+- Deleting an app also deletes its build directory, and is refused while a build is running.
+- A build can write only to its cache directory and its private `/tmp`. The network stays open for `npm ci` and `go mod download`.
+- Git sources are fetched through the helper request `fetch_git` with the same unit and slot: `git clone --depth=1` as `rk-<app>` into `fetch/` in the cache, at most 10 minutes, at most 1 GiB, without `.git` ([ADR 0011](adr/0011-deployments-and-releases.md#amandemen-35b)).
+
+Pinned toolchains (Node 22, 24, 26 and Go 1.26, 1.27, for x86_64 and aarch64) are downloaded by `rakitrad` with the system `curl`, checked against SHA-256, extracted and then `rename`d into place. Archives are extracted without absolute paths or `..`, without hard links, devices or FIFOs, with symlinks that may only point inside, and with limits on size and entry count.
+
+### Static sites
+
+A static site needs no process at all. The files are served directly by `rakitra-proxy`, so it costs 0 MB of RAM. A deployment first checks that the served folder (the source root, or `[static] dir` in `rakitra.toml`) has a regular file `index.html`, then `rakitrad` asks the helper to copy it to `/srv/rakitra/sites/<release>` (`publish_site`). On go-live, `sites` points to that release, the route table is sent again, and the old app instance (if any) is removed after draining ([zero-downtime deployment](#zero-downtime-deployment)). Retention removes the copies of pruned releases with `remove_site`. At startup `rakitrad` asks the helper to delete copies that no release owns (`prune_sites`), including those of deleted apps.
+
+## Containers (optional)
+
+- **Rootless Podman** is recommended: no daemon and no root socket.
+- **Docker** is supported through its API (the `bollard` crate, compatible with the Podman API). Because access to the Docker socket is equivalent to root, `rakitrad` is **not** added to the `docker` group. Access goes through the helper with a filtered API (only the endpoints that are needed).
+- Supported: Dockerfile, images from a registry and Docker Compose.
 
 ## Hybrid
 
-Satu server bisa menjalankan, misalnya, API Go secara native, Postgres dari paket OS, dan satu tool pihak ketiga dari image Docker. Runtime dipilih per aplikasi.
+One server can run, for example, a Go API natively, Postgres from an OS package and a third-party tool from a Docker image. The runtime is chosen per application.
 
-## Database terkelola
+## Managed databases
 
-PostgreSQL, MySQL/MariaDB, Redis/Valkey, MongoDB (container saja). Mode native memakai paket OS + service yang di-hardening. Mode container memakai image resmi. Backup terjadwal ke penyimpanan S3-compatible, dengan enkripsi sebelum upload.
+PostgreSQL, MySQL or MariaDB, Redis or Valkey, and MongoDB (containers only). Native mode uses OS packages with hardened services. Container mode uses official images. Scheduled backups go to S3-compatible storage and are encrypted before upload.
 
-## Zero-downtime deploy
+## Zero-downtime deployment
 
-Rancangannya di [ADR 0021](adr/0021-zero-downtime-deploy.md): instance baru jalan di port baru dan diperiksa lebih dulu, proxy dipindah dengan satu table, dan instance lama baru dihentikan setelah request-nya diberi waktu selesai. Rollback = deploy tanpa build ke rilis sebelumnya.
+The design is in [ADR 0021](adr/0021-zero-downtime-deploy.md): the new instance starts on a new port and is checked first, the proxy switches with one table update, and the old instance is stopped only after its requests have had time to finish. A rollback is a deployment of an earlier release without a build.
 
-Setiap langkah harus aman bila terputus di tengah (crash, mati listrik). Saat `rakitrad` start, deploy yang belum selesai dideteksi dan dibereskan: dilanjutkan atau digagalkan, tidak pernah dibiarkan setengah jadi.
+Every step must be safe if interrupted (crash or power loss). When `rakitrad` starts, unfinished deployments are detected and resolved: they are either completed or failed, never left half done.
 
-Sejak langkah 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), deploy dikerjakan mesin deploy di `rakitrad`, satu deploy per app, berurutan menurut antrean. Deploy dari sumber (upload atau Git) dimulai dengan tahap build ([amandemen 3.4c](adr/0012-builds-and-toolchains.md#amandemen-34c)):
+Since step 3.3 ([ADR 0011](adr/0011-deployments-and-releases.md)), a deploy engine in `rakitrad` runs deployments, one per app, in queue order. A deployment from source (upload or Git) starts with a build stage ([amendment 3.4c](adr/0012-builds-and-toolchains.md#amandemen-34c)):
 
-0. Deteksi tipe proyek di `sources/<deployment-id>`, pastikan toolchain-nya terpasang (diunduh bila belum), lalu minta helper menjalankan build. Hasilnya, `/var/cache/rakitra-build/<app>/work`, disalin ke `releases/<id>` baru (paling besar 2 GiB dan 200 000 entri), dan rilis beserta perintah start-nya dicatat di database. Sumber dihapus setelah tahap ini, berhasil atau tidak. Langkah yang gagal di sini berarti `build_failed`, kecuali helper yang tidak bisa menjalankan request (`helper_failed`); log langkah build ada di journal unit `rakitra-build-<app>`.
-1. Siapkan user `rk-<app>`, pasang env file berisi env var app saat itu (juga untuk rollback; [ADR 0015](adr/0015-env-file-and-app-logs.md#env-file)), dan buka instance `next` di port terkecil yang bebas. Env var yang tidak bisa dibuka berarti `start_failed`.
-2. Tulis dan start unit-nya lewat helper. Unit app yang sama yang tertinggal di port itu dihapus dulu. Instance harus `active` menurut `systemctl show`, lalu tetap `active` tanpa restart selama 3 detik, semuanya dalam 30 detik, dengan health check yang lulus: koneksi TCP ke port-nya, atau `GET <path>` yang dijawab 2xx/3xx bila rilisnya punya `[healthcheck] path`. Paling lama 5 detik per percobaan. Service `Type=simple` sudah `active` begitu prosesnya dibuat, walaupun langsung crash saat boot. `failed`, `inactive`, unit yang tidak bisa dimuat, restart berulang, atau waktu habis berarti `start_failed`.
-3. Satu transaksi database memindahkan app: instance `next` menjadi `live`, baris instance lama dihapus, dan deployment masuk state `switching`.
-4. `current` diarahkan ke rilisnya (dihapus bila rilisnya site statis), route table dikirim, dan `rakitrad` menunggu proxy menerimanya, paling lama 30 detik. Proxy yang tidak menjawab, atau tidak bisa memakai table itu (misalnya disknya penuh), tidak menahan deploy: ia mendapat table itu nanti, dan sampai saat itu domain app bisa menjawab 502.
-5. Bila ada instance lama, request yang masih berjalan diberi 10 detik, lalu instance itu dihentikan dan dihapus. Direktori rilis yang dipangkas retensi dihapus, dan deployment menjadi `live`.
+0. Detect the project type in `sources/<deployment-id>`, make sure its toolchain is installed (download it if not), then ask the helper to run the build. The result, `/var/cache/rakitra-build/<app>/work`, is copied to a new `releases/<id>` (at most 2 GiB and 200,000 entries), and the release and its start command are recorded in the database. The source is deleted after this stage, whether it succeeded or not. A failed step here means `build_failed`, unless the helper could not run the request (`helper_failed`). Build logs are in the journal of unit `rakitra-build-<app>`.
+1. Prepare the `rk-<app>` user, install the env file with the app's current variables (also for rollbacks; [ADR 0015](adr/0015-env-file-and-app-logs.md#env-file)), and open a `next` instance on the lowest free port. An env var that cannot be opened means `start_failed`.
+2. Write and start its unit through the helper. A leftover unit of the same app on that port is removed first. The instance must be `active` according to `systemctl show`, then stay `active` without a restart for 3 seconds, all within 30 seconds, and pass a health check: a TCP connection to its port, or `GET <path>` answered with 2xx or 3xx if the release has `[healthcheck] path`. Each attempt takes at most 5 seconds. A `Type=simple` service is already `active` as soon as its process is created, even if it crashes right away. `failed`, `inactive`, a unit that cannot be loaded, repeated restarts or a timeout mean `start_failed`.
+3. One database transaction moves the app: the `next` instance becomes `live`, the old instance row is deleted and the deployment enters the `switching` state.
+4. `current` points to the new release (it is removed if the release is a static site), the route table is sent, and `rakitrad` waits up to 30 seconds for the proxy to accept it. A proxy that does not answer, or cannot use the table (for example because its disk is full), does not block the deployment: it receives the table later, and until then the app's domain may answer 502.
+5. If there was an old instance, running requests get 10 seconds, then it is stopped and removed. Release directories pruned by retention are deleted, and the deployment becomes `live`.
 
-Tanpa `--proxy-uid`, tidak ada proxy yang ditunggu dan tidak ada drain. Request yang lebih lama dari 10 detik dan WebSocket ke instance lama terputus.
+Without `--proxy-uid`, there is no proxy to wait for and no draining. Requests longer than 10 seconds and WebSockets to the old instance are cut off.
 
-Gagal sebelum langkah 3 berarti deploy `failed`, dan instance `next` dihapus. Pekerjaan disk (menghapus rilis, mengganti `current`) berjalan di thread terpisah, sehingga direktori besar tidak menahan API.
+A failure before step 3 means the deployment is `failed` and the `next` instance is removed. Disk work (deleting releases, replacing `current`) runs on a separate thread, so a large directory does not block the API.
 
-Saat start, sebelum antrean dikerjakan, `rakitrad` memulihkan diri:
+### Recovery at startup
 
-- deploy di `switching` diselesaikan lebih dulu: table dikirim, proxy ditunggu, drain, lalu ditandai `live`;
-- deploy di `building` atau `starting` digagalkan (`interrupted`);
-- unit app yang tidak punya baris instance dihapus;
-- `current` diarahkan ke rilis yang live, atau dihapus bila app tidak menjalankan program;
-- direktori rilis yang tidak tercatat dihapus;
-- sumber dan upload setengah jadi (`.part`) milik deploy yang tidak lagi `queued` (termasuk id yang tidak dikenal) dihapus.
+Before working through the queue, `rakitrad` recovers:
 
-Upload yang masih diterima saat `rakitrad` berhenti digagalkan (`interrupted`) sebelum socket API dibuka ([amandemen 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)).
+- deployments in `switching` are finished first: the table is sent, the proxy is awaited, the old instance is drained, and they are marked `live`;
+- deployments in `building` or `starting` are failed (`interrupted`);
+- app units without an instance row are removed;
+- `current` points to the live release, or is removed if the app runs no program;
+- release directories that are not recorded are deleted;
+- sources and partial uploads (`.part`) of deployments that are no longer `queued` (including unknown ids) are deleted.
 
-Pemulihan berjalan setelah API siap, karena bisa menunggu helper, tetapi tidak ada deploy yang dikerjakan sebelum pemulihan selesai. Setiap langkah yang gagal (misalnya helper tidak menjawab) dicatat di log, langkah lain tetap berjalan, dan semuanya diulang pada start berikutnya.
+Uploads still being received when `rakitrad` stopped are failed (`interrupted`) before the API socket opens ([amendment 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)).
 
-Unit dan direktori milik app yang tidak dikenal database tidak pernah disentuh, hanya dicatat sebagai peringatan. Jadi `rakitrad` yang dijalankan dengan database baru atau milik instalasi lain tidak menghapus app yang sungguhan ada.
+Recovery runs after the API is ready, because it may wait for the helper, but no deployment is processed before recovery finishes. A step that fails (for example because the helper does not answer) is logged, the other steps continue, and everything is retried at the next start.
 
-## Anggaran resource
+Units and directories of apps that the database does not know are never touched, only reported as warnings. So a `rakitrad` started with a new database, or with one from another installation, does not delete real apps.
 
-| Komponen | RAM (target) | Ukuran binary |
+## Resource budget
+
+| Component | RAM (target) | Binary size |
 |---|---|---|
 | `rakitrad` | ≤ 30 MB | ≤ 15 MB |
 | `rakitra-proxy` | ≤ 15 MB | ≤ 6 MB |
 | `rakitra-helper` | ≤ 3 MB | ≤ 2 MB |
-| `rakitra` (CLI; RAM untuk `rakitra bridge`) | ≤ 4 MB | ≤ 8 MB |
-| **Total Rakitra** (tanpa bridge) | **≤ ~50 MB** | |
+| `rakitra` (CLI; RAM figure is for `rakitra bridge`) | ≤ 4 MB | ≤ 8 MB |
+| **Total Rakitra** (without the bridge) | **≤ about 50 MB** | |
 
-`rakitra bridge` hanya hidup selama sesi CLI remote terbuka (satu proses per koneksi), jadi tidak masuk total tetap. Di VPS 512 MB, sekitar 400 MB lebih tetap tersedia untuk aplikasi. Angka ini diukur di CI dan menjadi gate ([dev/testing](dev/testing.md#lapisan-test)): PR yang melewati anggaran gagal.
+`rakitra bridge` runs only while a remote CLI session is open (one process per connection), so it is not part of the fixed total. On a 512 MB VPS, about 400 MB or more stays available to applications. These numbers are measured in CI and are a gate ([dev/testing](dev/testing.md#lapisan-test)): a pull request that exceeds a budget fails.
 
-Cara mengukurnya:
-- Yang diukur adalah build release musl statis, yaitu binary yang dirilis.
-- RAM adalah RSS (`VmRSS`) saat binary siap melayani, dan RSS puncak (`VmHWM`) setelah dibebani. Keduanya harus di bawah target. MB di sini berarti MiB.
-- Untuk helper, beban berupa 8 klien paralel × 1000 request (masing-masing satu koneksi), termasuk request di luar allowlist yang harus ditolak.
-- Untuk `rakitrad`, beban berupa 16 klien paralel × 250 request HTTP lewat socket API (masing-masing satu koneksi). Sepersepuluhnya meminta path yang tidak ada. Database-nya baru setiap kali diukur.
-- Untuk `rakitra-proxy`, beban berupa 4 klien × 24 request lewat socket kontrol (masing-masing satu koneksi, dilayani satu per satu). Sepertiganya tabel rute yang memenuhi satu frame (1 MiB) dan selalu berbeda dari sebelumnya, sehingga proxy men-decode, menulis ke disk, dan menukarnya selagi tabel lama masih dipegang; sisanya permintaan status dan request yang harus ditolak. Direktori state-nya baru setiap kali diukur. Setelah itu datang tiga gelombang pengunjung ke sebuah app palsu yang jawabannya 16 KiB, masing-masing 32 pengunjung sekaligus:
-  - HTTP: 64 request berurutan di satu koneksi, dengan satu WebSocket terbuka di sampingnya.
-  - HTTPS: sama, ditambah 4 sertifikat berbeda per pengunjung, sehingga cache 128 sertifikat penuh.
-  - HTTP/2: satu koneksi per pengunjung dengan 2 request bersamaan, jadi 64 request bersamaan seluruhnya.
-- Target 15 MB untuk proxy berlaku untuk beban itu, bukan untuk semua yang diterimanya. Setiap request HTTP/2 yang sedang dilayani memegang satu koneksi ke app (sekitar 23 KiB). Pada pengukuran 2026-12-19, 96 request bersamaan masih di bawah 15 MB, 128 memakai sampai 15,9 MB, dan 192 sampai 18,6 MB. Batas 1.024 request bersamaan ([03-proxy](03-proxy.md#http2-53c)) membatasi jumlahnya, tetapi tidak menjaga RAM di bawah 15 MB.
-- Beban serangan yang terukur 2026-12-20, dengan pengunjung yang meminta jawaban 1 MiB lalu tidak membaca apa pun. Pada dua baris pertama, "Sebelum" adalah tanpa batas 2 MiB untuk jawaban yang menunggu. Pada dua baris terakhir, batas itu sudah ada, tetapi kelebihan request masih dijawab dengan halaman 503, bukan tanpa isi; tanpa kedua batas, beban itu tidak diukur:
+### How they are measured
 
-  | Beban HTTP/2 | Sebelum | Sesudah |
+- The measured binaries are static musl release builds, the same ones that are released.
+- RAM is the RSS (`VmRSS`) when the binary is ready to serve, and the peak RSS (`VmHWM`) after load. Both must stay under the target. MB here means MiB.
+- **Helper:** 8 parallel clients × 1,000 requests (one connection each), including requests outside the allowlist that must be rejected.
+- **`rakitrad`:** 16 parallel clients × 250 HTTP requests over the API socket (one connection each). One tenth ask for a path that does not exist. The database is new for every measurement.
+- **`rakitra-proxy`:** 4 clients × 24 requests over the control socket (one connection each, served one at a time). One third are route tables that fill a whole frame (1 MiB) and differ from the previous one, so the proxy decodes, writes to disk and swaps them while still holding the old table. The rest are status requests and requests that must be rejected. The state directory is new for every measurement. Then three waves of visitors hit a fake app whose response is 16 KiB, 32 visitors at a time:
+  - HTTP: 64 sequential requests on one connection, with one WebSocket open beside them;
+  - HTTPS: the same, plus 4 different certificates per visitor, so the cache of 128 certificates is full;
+  - HTTP/2: one connection per visitor with 2 concurrent requests, so 64 concurrent requests in total.
+- The 15 MB proxy target applies to this load, not to everything the proxy accepts. Each HTTP/2 request being served holds one connection to the app (about 23 KiB). In the measurement of 2026-12-19, 96 concurrent requests stayed under 15 MB, 128 used up to 15.9 MB and 192 up to 18.6 MB. The limit of 1,024 concurrent requests ([03-proxy](03-proxy.md#http2-53c)) bounds their number but does not keep RAM under 15 MB.
+- **Attack load** measured on 2026-12-20, with visitors that request a 1 MiB response and then read nothing. In the first two rows, "Before" means without the 2 MiB limit on waiting responses. In the last two rows that limit already existed, but excess requests were still answered with a 503 page instead of an empty body; the load was not measured without both limits.
+
+  | HTTP/2 load | Before | After |
   |---|---|---|
-  | 256 request di 4 koneksi | 39 MiB | 18 MiB |
-  | 1.024 request di 16 koneksi | 133 MiB | 48 MiB |
-  | 25.600 request di 256 koneksi (jatah satu alamat IP) | 132 MiB | 82 MiB |
-  | 100.000 request di 1.000 koneksi (hampir batas seluruh proxy) | 393 MiB | 195 MiB |
+  | 256 requests on 4 connections | 39 MiB | 18 MiB |
+  | 1,024 requests on 16 connections | 133 MiB | 48 MiB |
+  | 25,600 requests on 256 connections (the quota of one IP address) | 132 MiB | 82 MiB |
+  | 100,000 requests on 1,000 connections (close to the limit of the whole proxy) | 393 MiB | 195 MiB |
 
-  Sisanya adalah buffer TLS, catatan HTTP/2 per koneksi, dan koneksi ke app. Semuanya dibatasi jumlah koneksi (1.024) dan request (1.024), bukan oleh anggaran 15 MB. Lewat HTTP/1.1, 1.000 koneksi TLS seperti itu memakai sekitar 46 MiB.
-- Untuk `rakitra bridge`, beban berupa 512 potongan 64 KiB (32 MiB) yang dikirim lewat stdin, di-echo oleh socket palsu, dan harus kembali utuh lewat stdout. Karena path socket-nya tetap, bridge dijalankan di user dan mount namespace (`unshare --user --map-root-user --mount`) dengan tmpfs di `/run`, sehingga pengukuran tidak butuh root dan tidak menyentuh `/run` milik host. Runner yang menolak user namespace membuat pengukuran gagal, bukan dilewati.
-- Log proses yang diukur tidak dibaca lagi setelah proses siap, sehingga pipe stderr-nya tertutup. Binary harus tetap melayani walau log-nya tidak bisa ditulis lagi, dan setiap pengukuran ikut membuktikannya.
-- Untuk `rakitrad --role agent` (batas 15 MiB), alat ini menjalankan main palsu dengan CA sementara, lalu mengirim 2.000 ping lewat kanal sungguhan dan menghitung pong-nya.
-- Alatnya `rakitra-budget` di `tools/budget/`, dijalankan dengan `just budget`.
+  The remainder is TLS buffers, per-connection HTTP/2 bookkeeping and connections to apps. All of it is bounded by the number of connections (1,024) and requests (1,024), not by the 15 MB budget. Over HTTP/1.1, 1,000 such TLS connections use about 46 MiB.
+- **`rakitra bridge`:** 512 chunks of 64 KiB (32 MiB) sent through stdin, echoed by a fake socket, which must come back intact through stdout. Because the socket path is fixed, the bridge runs in a user and mount namespace (`unshare --user --map-root-user --mount`) with a tmpfs on `/run`, so the measurement needs no root and does not touch the host's `/run`. A runner that refuses user namespaces fails the measurement instead of skipping it.
+- The logs of a measured process are not read after it is ready, so its stderr pipe is closed. The binary must keep serving even when it can no longer write logs, and every measurement proves it.
+- **`rakitrad --role agent`** (limit 15 MiB): the tool runs a fake main with a temporary CA, sends 2,000 pings over the real channel and counts the pongs.
+- The tool is `rakitra-budget` in `tools/budget/`, run with `just budget`.
 
-**Masalah terbesar di server kecil adalah build, bukan runtime.** Build Node/Rust bisa butuh >1 GB RAM. Solusinya:
-1. **Build lokal**: `rakitra deploy --build-local` membangun di laptop lalu upload artefak.
-2. **Build di CI**: GitHub Actions membangun artefak/image, lalu Rakitra hanya menarik & menjalankan.
-3. **Build server terpisah** (fase lanjut).
-4. Build di server tetap bisa dengan swap otomatis + antrian build (1 build sekaligus) + limit memori build.
+### Builds are the biggest problem on small servers
+
+Building a Node or Rust project can need more than 1 GB of RAM. The options:
+
+1. **Local build:** `rakitra deploy --build-local` builds on your laptop and uploads the artifact.
+2. **CI build:** GitHub Actions builds the artifact or image, and Rakitra only pulls and runs it.
+3. **Separate build server** (later phase).
+4. Building on the server still works with automatic swap, a build queue (one build at a time) and a memory limit for builds.

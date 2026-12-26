@@ -1,55 +1,59 @@
-# 09 · Dukungan platform
+# 09 · Platform support
 
-## Arsitektur CPU
+This page lists the processors and distributions Rakitra targets, how differences between distributions are handled, and what behaves differently on OpenRC.
 
-x86_64 dan aarch64. Binary dibuild statis (musl) agar jalan di semua distro, termasuk Alpine, tanpa bergantung pada versi glibc.
+## CPU architectures
 
-## Distro
+x86_64 and aarch64. Binaries are built statically (musl) so they run on every distribution, including Alpine, without depending on a glibc version.
 
-| Tier | Distro | Arti |
+## Distributions
+
+| Tier | Distributions | What it means |
 |---|---|---|
-| 1 | Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25 ([installer](adr/0041-alpine-installer.md)) | Diuji penuh di CI setiap PR & rilis |
-| 2 | Rocky/Alma/RHEL 9+, Fedora | Diuji di CI setiap rilis, bug diperbaiki dengan prioritas normal |
-| 3 | Arch, openSUSE, Gentoo | Best effort / komunitas |
+| 1 | Debian 12 and 13, Ubuntu 22.04 and 24.04, Alpine 3.25 ([installer](adr/0041-alpine-installer.md)) | Fully tested in CI on every pull request and release |
+| 2 | Rocky, Alma and RHEL 9 or newer, Fedora | Tested in CI on every release; bugs are fixed at normal priority |
+| 3 | Arch, openSUSE, Gentoo | Best effort and community support |
 
-## Abstraksi per distro
+## Per-distribution abstraction
 
-Perbedaan antar distro diisolasi lewat tiga trait di `rakitra-helper`:
+Differences between distributions are isolated behind three traits in `rakitra-helper`:
 
-| Trait | Implementasi |
+| Trait | Implementations |
 |---|---|
 | `ServiceManager` | systemd, OpenRC |
 | `PackageManager` | apt, dnf, apk, pacman, zypper |
-| `Firewall` | nftables langsung (sama di semua distro, tabel `inet rakitra`) |
+| `Firewall` | nftables directly (the same on every distribution, table `inet rakitra`) |
 
-### Fitur yang tidak setara di OpenRC
+### Features that differ on OpenRC
 
-Isolasi (`rakitra-run`: user, capability, cgroup, mount, Landlock, seccomp) sama di kedua init dan diuji dengan skenario `isolation` yang sama ([ADR 0040](adr/0040-openrc-service-manager.md)). `rakitra-run` hanya menjalankan app di OpenRC; di image systemd yang kernelnya belum punya Landlock ABI 4 (Debian 12, Ubuntu 22.04), skenario itu memastikan `rakitra-run` menolak dulu, lalu memeriksa sisa sandbox dengan `--allow-degraded`. Yang berbeda ada di pengawasan proses dan log, dan harus ditampilkan apa adanya oleh CLI, API, dan Web UI (Fase 2), bukan disembunyikan:
+Isolation (`rakitra-run`: user, capabilities, cgroup, mounts, Landlock, seccomp) is the same on both init systems and is tested with the same `isolation` scenario ([ADR 0040](adr/0040-openrc-service-manager.md)). `rakitra-run` only runs apps under OpenRC. On systemd images whose kernel does not have Landlock ABI 4 yet (Debian 12, Ubuntu 22.04), the scenario first checks that `rakitra-run` refuses to start, then checks the rest of the sandbox with `--allow-degraded`.
 
-| Fitur | systemd | OpenRC (`supervise-daemon`) |
+The differences are in process supervision and logging. The CLI, API and web UI (Phase 2) must show them as they are and never hide them:
+
+| Feature | systemd | OpenRC (`supervise-daemon`) |
 |---|---|---|
-| Restart bila proses keluar dengan kode 0 | tidak (`Restart=on-failure`) | ya |
-| Hitungan restart (`restarts`) | `NRestarts` | tidak ada: selalu 0 |
-| Prioritas log | dari journal | tidak ada: `priority` kosong |
-| Waktu entri log | per baris | waktu tulis terakhir berkas log |
-| Penyimpanan log | journal | `/var/log/rakitra/<app>.log`, 2 × 8 MiB per app |
-| `ProtectClock`, `ProtectHostname` mandiri | ya | tidak |
-| `/dev/shm` di dalam sandbox app | ada | tidak ada |
-| Build dan menjalankan app Node | ya | belum: binary Node yang dipin dibangun untuk glibc ([ADR 0012](adr/0012-builds-and-toolchains.md)). Go, binary, dan situs statis berjalan |
+| Restart when the process exits with code 0 | no (`Restart=on-failure`) | yes |
+| Restart count (`restarts`) | `NRestarts` | not available: always 0 |
+| Log priority | from the journal | not available: `priority` is empty |
+| Time of a log entry | per line | time the log file was last written |
+| Log storage | journal | `/var/log/rakitra/<app>.log`, 2 × 8 MiB per app |
+| Separate `ProtectClock` and `ProtectHostname` | yes | no |
+| `/dev/shm` inside the app sandbox | present | absent |
+| Building and running Node apps | yes | not yet: the pinned Node binary is built for glibc ([ADR 0012](adr/0012-builds-and-toolchains.md)). Go, binary and static sites work |
 
-Kolom `restarts` dan `priority` di API adalah `null` atau 0 di OpenRC; klien yang menampilkannya wajib menulis "tidak tersedia di OpenRC", bukan angka 0 yang menyesatkan.
+The `restarts` and `priority` fields in the API are `null` or 0 on OpenRC. A client that displays them must say "not available on OpenRC" instead of showing a misleading 0.
 
-Init system dideteksi sekali saat helper mulai (`/run/systemd/system` atau `/run/openrc`; tanpa keduanya helper menolak mulai). Deteksi distro memakai `/etc/os-release`. Distro yang tidak dikenali ditolak saat setup dengan pesan yang jelas; tidak ada tebakan diam-diam.
+The init system is detected once, when the helper starts (`/run/systemd/system` or `/run/openrc`; without either, the helper refuses to start). The distribution is detected from `/etc/os-release`. An unrecognised distribution is rejected at setup with a clear message. Rakitra never guesses silently.
 
-## Kebutuhan minimum
+## Minimum requirements
 
-- Kernel Linux ≥ 5.15 (Landlock, cgroup v2, `SocketBindAllow`), nftables.
-- 1 vCPU, 512 MB RAM, 5 GB disk kosong (di luar kebutuhan aplikasi).
-- Akses root saat instalasi.
+- Linux kernel 5.15 or newer (Landlock, cgroup v2, `SocketBindAllow`) and nftables.
+- 1 vCPU, 512 MB of RAM and 5 GB of free disk, not counting what applications need.
+- Root access during installation.
 
-## Client
+## Clients
 
-| Binary | Platform |
+| Binary | Platforms |
 |---|---|
-| `rakitra` (CLI/TUI) | Linux, macOS, Windows |
-| `rakitra-vpn` | Linux & macOS (Fase 3), Windows (Fase 4) |
+| `rakitra` (CLI and TUI) | Linux, macOS, Windows |
+| `rakitra-vpn` | Linux and macOS (Phase 3), Windows (Phase 4) |

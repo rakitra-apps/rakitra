@@ -1,23 +1,25 @@
-# 01 · Arsitektur
+# 01 · Architecture
 
-## Komponen (binary)
+This page describes the programs that make up Rakitra, how they talk to each other, and how several servers work together. It is the design for the whole product. `rakitra tui`, `rakitra-vpn`, the web UI and the container runtimes belong to later phases ([roadmap](10-roadmap.md)).
 
-| Binary | Jalan sebagai | Tugas |
+## Components (binaries)
+
+| Binary | Runs as | Responsibility |
 |---|---|---|
-| `rakitrad` | user `rakitra` (unprivileged) | Control plane: API, SQLite, auth, build, orkestrasi deploy, serve Web UI (asset Svelte di-embed). Di worker jalan sebagai `--role agent` |
-| `rakitra-helper` | root, sangat kecil | Hanya menjalankan operasi privileged dari allowlist: tulis unit service, nftables, buat user per-app, WireGuard, paket OS. Tidak punya akses jaringan |
-| `rakitra-proxy` | user `rakitra-proxy` + `CAP_NET_BIND_SERVICE` | Reverse proxy, TLS/ACME, routing domain, load balancing, rate limit |
-| `rakitra-run` | dijalankan oleh init system | Launcher sandbox untuk app native di OpenRC ([02-runtime](02-runtime.md#native-systemd-atau-openrc)) |
-| `rakitra` | user (lokal/remote) | CLI + TUI (`rakitra tui`) dalam satu binary |
-| `rakitra-vpn` | client (butuh hak admin untuk TUN) | Client WireGuard dengan login SSO/passkey; peer config otomatis dan berumur pendek |
+| `rakitrad` | user `rakitra` (unprivileged) | Control plane: API, SQLite, authentication, builds, deployment orchestration, serving the web UI (embedded Svelte assets). On a worker it runs with `--role agent` |
+| `rakitra-helper` | root, deliberately tiny | Runs only allowlisted privileged operations: writing service units, nftables, creating per-app users, WireGuard, OS packages. It has no network access |
+| `rakitra-proxy` | user `rakitra-proxy` with `CAP_NET_BIND_SERVICE` | Reverse proxy, TLS and ACME, domain routing, load balancing, rate limiting |
+| `rakitra-run` | started by the init system | Sandbox launcher for native apps on OpenRC ([02-runtime](02-runtime.md#native-systemd-atau-openrc)) |
+| `rakitra` | the local or remote user | Command line and terminal UI (`rakitra tui`) in one binary |
+| `rakitra-vpn` | client (needs admin rights for TUN) | WireGuard client with SSO or passkey sign-in and short-lived, automatic peer configuration |
 
-Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus, penyerang **tidak** langsung jadi root. Proxy juga bisa di-restart atau di-upgrade terpisah tanpa mengganggu control plane.
+**Why it is split:** each binary gets only the privileges it needs. If `rakitrad` is compromised, the attacker does **not** immediately become root. The proxy can also be restarted or upgraded without touching the control plane.
 
 ## Diagram
 
 ```
                 Internet
-                   │  TCP 80/443  (+ UDP 443 untuk WireGuard, opsional)
+                   │  TCP 80/443  (+ UDP 443 for WireGuard, optional)
         ┌──────────▼──────────┐
         │   nftables (deny)   │
         └──────────┬──────────┘
@@ -31,51 +33,76 @@ Kenapa dipecah: setiap binary punya hak akses minimal. Kalau `rakitrad` ditembus
             │           │              └───┬─────────────┬───┘
             ▼           ▼                  │ UDS         │ UDS / API
        rakitrad    ┌──────────────┐ ┌──────▼───────┐ ┌───▼──────────────┐
-       (Web/API)   │ app native   │ │rakitra-helper│ │ Podman / Docker  │
-                   │ (systemd/    │ │   (root)     │ │   (opsional)     │
+       (Web/API)   │ native apps  │ │rakitra-helper│ │ Podman / Docker  │
+                   │ (systemd/    │ │   (root)     │ │   (optional)     │
                    │  OpenRC)     │ └──────────────┘ └──────────────────┘
                    ├──────────────┤
                    │ app container│
                    └──────────────┘
 
- Client:  rakitra (CLI/TUI) ── HTTPS | SSH tunnel | WireGuard ──► rakitrad
-          rakitra-vpn ── WireGuard ──► jaringan privat server
-          Browser ── HTTPS ──► Web UI (Svelte)
+ Clients: rakitra (CLI/TUI) ── HTTPS | SSH tunnel | WireGuard ──► rakitrad
+          rakitra-vpn ── WireGuard ──► private server network
+          Browser ── HTTPS ──► web UI (Svelte)
 ```
 
-## Komunikasi antar binary
+## Communication between binaries
 
-- **Unix Domain Socket** untuk semua komunikasi lokal. Siapa yang boleh menyambung ditentukan izin file socket, dan `SO_PEERCRED` dibaca untuk mengenali pemanggil. Tidak ada port TCP internal yang terbuka.
-  - `/run/rakitra` milik `root:root` dengan mode `0755`, dibuat installer (tmpfiles.d). Tidak ada proses Rakitra yang bisa menulis langsung di sana. Setiap proses punya subdirektori sendiri, sehingga proses yang dibobol tidak bisa menukar socket milik proses lain.
-  - `/run/rakitra/rakitrad/api.sock`: API `rakitrad` (dipakai CLI lokal), aturannya di [ADR 0004](adr/0004-local-api.md) dan [ADR 0009](adr/0009-api-authentication.md). Client yang menutup sisi tulisnya setelah mengirim request tetap mendapat jawaban ([ADR 0005](adr/0005-fuzzing-harness.md#konsekuensi)).
-    - Direktorinya dibuat installer, milik `rakitrad:rakitra`, mode `2750`. Bit setgid membuat socket mewarisi grup `rakitra`, tanpa `rakitrad` perlu menjadi anggotanya. Direktori yang dibuat `rakitrad` sendiri (untuk pengembangan) bermode `0700`. `rakitrad` menolak start kalau direktori itu bukan miliknya, dicapai lewat symlink, terbuka untuk user lain, bisa ditulis grupnya, atau memberi izin ke grup tanpa setgid atau ke grup selain `rakitra`. Grup itu dicari di `/etc/group` saja (installer membuatnya sebagai grup sistem lokal), dan hanya bila direktori memberi izin ke grup.
-    - Socket bermode `0660` dan lock file `0600`. Anggota grup `rakitra` (`usermod -aG rakitra <user>`) dan root bisa menyambung, tetapi setiap request tetap wajib sesi, kecuali `health`, `version`, login, dan jalur darurat root ([04-security](04-security.md#otorisasi)). Uid pemanggil (`SO_PEERCRED`) dibaca sebelum satu byte pun dibaca dan menjadi asal request (`socket:uid=<uid>`). `rakitrad` sendiri menolak berjalan sebagai root.
-    - Skemanya ada di [docs/api/openapi.json](api/openapi.json), digenerate dari `rakitra-api` dengan `cargo xtask openapi`.
-  - `/run/rakitra/helper/helper.sock`: hanya `rakitrad` yang boleh bicara ke helper. Helper sendiri yang membuat direktori `helper/` (mode `0750`, grup `rakitrad`) dan socket-nya (`0660`), lalu memeriksa UID setiap koneksi. UID dan GID `rakitrad` diberikan lewat `--allowed-uid` dan `--allowed-gid` oleh unit service yang ditulis installer. Nilai `0` (root) ditolak, karena `rakitrad` yang berjalan sebagai root atau dengan grup root menghapus pemisahan privilege.
-    - Helper berjalan sebagai root dan mengubah grup serta mode, jadi jalurnya harus aman. `--socket-dir` harus path absolut tanpa `.` atau `..`. Setiap direktori di atasnya harus direktori sungguhan (bukan symlink), milik root (atau helper), dan tidak bisa ditulis grup/user lain kecuali ber-sticky bit. Itulah sebabnya `/run/rakitra` milik root.
-    - Grup dan mode direktori diubah lewat handle yang sudah dicek sama dengan direktori yang diperiksa.
-    - File `helper.lock` (`0600`) di direktori itu mencegah helper kedua mengambil alih socket helper yang masih hidup. Saat berhenti, helper hanya menghapus socket yang dibuatnya sendiri.
-    - Allowlist-nya ada di `rakitra_ipc::helper` ([ADR 0010](adr/0010-native-runtime-systemd.md)): membuat dan menghapus user `rk-<app>`, menulis dan menghapus unit systemd, start/stop/restart instance, memasang env file, menjalankan langkah build dan clone Git sebagai `rk-<app>`, dan menghapus data app. Path, nama user, dan nama unit dibentuk helper dari nama app dan port yang sudah bertipe. `useradd`, `userdel`, dan `systemctl` dijalankan dengan path absolut, tanpa shell, dengan environment kosong, tanpa output, dan dengan batas waktu 60 detik.
-    - Env file di-stage `rakitrad` di direktori yang diberikan lewat `--env-staging-dir` (default `/var/lib/rakitra/env-staging`; installer mengarahkannya ke `/var/lib/rakitra-agent/env-staging` di server worker), lalu disalin helper ke `/etc/rakitra/env`. Helper membukanya tanpa mengikuti symlink dan tanpa memblokir, lalu menolak yang bukan file biasa milik `rakitrad` dengan satu link, atau yang lebih besar dari 2 MiB.
-    - Status service tidak lewat helper: membacanya tidak butuh root.
-    - Token repo Git privat sampai ke clone lewat file env di `/run/rakitra-helper/git` (tmpfs, milik root, mode `0700`), bukan lewat property unit yang bisa dibaca semua user lewat `systemctl show`. File itu bermode `0600`, dihapus setelah clone selesai apa pun hasilnya, dan disapu saat helper start ([ADR 0011, amandemen 3.5d](adr/0011-deployments-and-releases.md#amandemen-35d)).
-  - `/run/rakitra/proxy/proxy.sock`: `rakitrad` mendorong konfigurasi ke proxy. Direktorinya dibuat installer, milik `rakitra-proxy:rakitrad` dengan mode `2750` (pola yang sama seperti direktori API `rakitrad`), dan proxy hanya melayani UID `rakitrad` ([ADR 0017](adr/0017-proxy-config.md)).
-- **API publik**: REST/JSON (axum) + SSE/WebSocket untuk log & event realtime. Skema OpenAPI digenerate dari kode Rust (utoipa); client TypeScript untuk Svelte dan client Rust untuk CLI digenerate dari skema yang sama.
-- **Helper protocol**: request bertipe ketat (enum Rust, serde, `deny_unknown_fields`), bukan perintah shell bebas. Contoh: `WriteUnit { app_id, spec }`, `ApplyFirewall { profile }`, `AddWgPeer { pubkey, ip, ttl }`.
-- **Proxy config**: `rakitrad` push route table lengkap yang berversi. Proxy menyimpan *last known good config* ke disk, jadi tetap jalan walau `rakitrad` mati. Reload atomik (`RwLock<Arc<…>>`), tanpa drop koneksi. Isi table, pesan, dan file config ada di [ADR 0017](adr/0017-proxy-config.md).
-- **Versi protokol**: setiap pesan IPC membawa nomor versi. Binary dengan versi berbeda (saat upgrade bertahap) harus menolak dengan error yang jelas, bukan salah tafsir.
-- **Format wire**: frame dengan panjang `u32` big-endian (maksimal 1 MiB) berisi satu objek JSON `{"v":1,"id":…,"body":…}`. Detail dan alasannya ada di [ADR 0002](adr/0002-ipc-wire-format.md); implementasinya di `crates/rakitra-ipc`.
+### Local sockets
+
+All local communication uses **Unix domain sockets**. File permissions decide who may connect, and `SO_PEERCRED` identifies the caller. No internal TCP ports are open.
+
+`/run/rakitra` belongs to `root:root` with mode `0755` and is created by the installer (tmpfiles.d). No Rakitra process can write to it directly. Each process has its own subdirectory, so a compromised process cannot swap another process's socket.
+
+### API socket: `/run/rakitra/rakitrad/api.sock`
+
+This is the `rakitrad` API, used by the local command line. Its rules are in [ADR 0004](adr/0004-local-api.md) and [ADR 0009](adr/0009-api-authentication.md). A client that closes its write side after sending a request still receives the response ([ADR 0005](adr/0005-fuzzing-harness.md#konsekuensi)).
+
+- **Directory:** created by the installer, owned by `rakitrad:rakitra`, mode `2750`. The setgid bit makes the socket inherit the `rakitra` group without `rakitrad` being a member of it. A directory that `rakitrad` creates itself (for development) has mode `0700`.
+- **Startup checks:** `rakitrad` refuses to start if the directory is not its own, is reached through a symlink, is open to other users, is group writable, or grants group access without setgid or to a group other than `rakitra`. The group is looked up in `/etc/group` only (the installer creates it as a local system group), and only when the directory grants group access.
+- **Access:** the socket has mode `0660` and the lock file `0600`. Members of the `rakitra` group (`usermod -aG rakitra <user>`) and root can connect. Every request still needs a session, except `health`, `version`, login and the root emergency path ([04-security](04-security.md#otorisasi)).
+- **Caller identity:** the caller's uid (`SO_PEERCRED`) is read before a single byte is read and becomes the request origin (`socket:uid=<uid>`). `rakitrad` refuses to run as root.
+- **Schema:** [docs/api/openapi.json](api/openapi.json), generated from `rakitra-api` with `cargo xtask openapi`.
+
+### Helper socket: `/run/rakitra/helper/helper.sock`
+
+Only `rakitrad` may talk to the helper.
+
+- The helper creates the `helper/` directory (mode `0750`, group `rakitrad`) and its socket (`0660`) itself, then checks the UID of every connection.
+- The UID and GID of `rakitrad` are passed with `--allowed-uid` and `--allowed-gid` by the service unit that the installer writes. The value `0` (root) is rejected, because a `rakitrad` running as root or with the root group would remove the privilege separation.
+- The helper runs as root and changes groups and modes, so the path must be safe. `--socket-dir` must be an absolute path without `.` or `..`. Every directory above it must be a real directory (not a symlink), owned by root (or the helper), and not writable by group or others unless it has the sticky bit. This is why `/run/rakitra` belongs to root.
+- The group and mode of the directory are changed through a handle that was checked to be the same as the inspected directory.
+- A `helper.lock` file (`0600`) in that directory stops a second helper from taking over the socket of a running one. On shutdown the helper removes only the socket it created.
+
+**What the helper can do.** The allowlist is in `rakitra_ipc::helper` ([ADR 0010](adr/0010-native-runtime-systemd.md)): create and delete `rk-<app>` users, write and delete systemd units, start, stop and restart instances, install env files, run build steps and Git clones as `rk-<app>`, and delete app data. The helper builds paths, user names and unit names itself from the typed app name and port. It runs `useradd`, `userdel` and `systemctl` with absolute paths, without a shell, with an empty environment, without output, and with a 60 second timeout.
+
+**Env files.** `rakitrad` stages them in the directory given by `--env-staging-dir` (default `/var/lib/rakitra/env-staging`; on worker servers the installer points it to `/var/lib/rakitra-agent/env-staging`). The helper then copies them to `/etc/rakitra/env`. It opens them without following symlinks and without blocking, and rejects anything that is not a regular file owned by `rakitrad` with a single link, or that is larger than 2 MiB.
+
+**Service status** does not go through the helper, because reading it does not need root.
+
+**Private Git tokens** reach the clone through an env file in `/run/rakitra-helper/git` (tmpfs, owned by root, mode `0700`), not through unit properties, which every user can read with `systemctl show`. The file has mode `0600`, is removed after the clone whatever its result, and is swept when the helper starts ([ADR 0011, amendment 3.5d](adr/0011-deployments-and-releases.md#amandemen-35d)).
+
+### Proxy socket: `/run/rakitra/proxy/proxy.sock`
+
+`rakitrad` pushes configuration to the proxy. The installer creates the directory, owned by `rakitra-proxy:rakitrad` with mode `2750` (the same pattern as the API directory), and the proxy serves only the `rakitrad` UID ([ADR 0017](adr/0017-proxy-config.md)).
+
+### Protocols
+
+- **Public API:** REST and JSON (axum), with SSE or WebSocket for live logs and events. The OpenAPI schema is generated from the Rust code (utoipa). The TypeScript client for Svelte and the Rust client for the command line are generated from the same schema.
+- **Helper protocol:** strictly typed requests (Rust enum, serde, `deny_unknown_fields`), never free-form shell commands. For example: `WriteUnit { app_id, spec }`, `ApplyFirewall { profile }`, `AddWgPeer { pubkey, ip, ttl }`.
+- **Proxy configuration:** `rakitrad` pushes a complete, versioned route table. The proxy saves the *last known good config* to disk, so it keeps running if `rakitrad` dies. Reload is atomic (`RwLock<Arc<…>>`) and drops no connections. The table, the messages and the config file are described in [ADR 0017](adr/0017-proxy-config.md).
+- **Protocol versions:** every IPC message carries a version number. Binaries with different versions (during a staged upgrade) must reject each other with a clear error instead of misreading the message.
+- **Wire format:** a frame with a big-endian `u32` length (at most 1 MiB) containing one JSON object `{"v":1,"id":…,"body":…}`. See [ADR 0002](adr/0002-ipc-wire-format.md) for the reasoning and `crates/rakitra-ipc` for the implementation.
 
 ## Multi-server
 
-Satu server menjadi **main** (punya SQLite, Web UI, API). Server lain menjadi **worker** yang menjalankan `rakitrad --role agent`. Agent tidak punya database atau Web UI, jadi footprint-nya lebih kecil lagi ([ADR 0028](adr/0028-agent-role.md)): ia menyimpan desired state sebagai file berversi dan tetap menjalankan app saat main mati.
+One server is **main** (it has SQLite, the web UI and the API). Other servers are **workers** that run `rakitrad --role agent`. An agent has no database and no web UI, so its footprint is even smaller ([ADR 0028](adr/0028-agent-role.md)): it stores the desired state as a versioned file and keeps apps running while main is down.
 
 ```
           ┌──────────── main ─────────────┐
           │ rakitrad (role=main) · SQLite │
           │ Web UI · API · scheduler      │
           └──────▲──────────────▲─────────┘
-                 │ mTLS 443     │ mTLS 443   (koneksi dibuka DARI worker)
+                 │ mTLS 443     │ mTLS 443   (connections are opened BY the worker)
        ┌─────────┴───┐    ┌─────┴───────┐
        │  worker A   │    │  worker B   │
        │ rakitrad    │    │ rakitrad    │
@@ -84,54 +111,54 @@ Satu server menjadi **main** (punya SQLite, Web UI, API). Server lain menjadi **
        └─────────────┘    └─────────────┘
 ```
 
-- **Join**: di main, `rakitra server add worker-a` menghasilkan token sekali pakai (berlaku singkat). Di worker: `curl -fsSL https://get.rakitra.app | sh -s -- join https://panel.example.com --name worker-a`; installer meminta token tanpa gema lalu menjalankan `rakitra join` ([ADR 0036](adr/0036-worker-join-client.md), [ADR 0037](adr/0037-agent-unit-installer.md)).
-  Worker membuat keypair sendiri, main menandatangani sertifikat client (CA internal Rakitra). Selanjutnya koneksi memakai **mTLS** ([ADR 0027](adr/0027-agent-channel.md)): proxy di main meneruskan koneksi ber-ALPN `rakitra-agent/1` apa adanya ke `rakitrad`, yang memeriksa sertifikat worker terhadap CA internal dan database.
-- **Arah koneksi**: worker yang menghubungi main (outbound, lewat 443, WebSocket/HTTP2 persisten). Worker tidak perlu membuka port tambahan; port 80/443-nya tetap hanya untuk aplikasi.
-- **Desired state**: main mengirim spesifikasi (app, domain, env terenkripsi untuk worker tsb). Agent menyimpan salinan terakhir ke disk, jadi app & proxy di worker tetap jalan saat main mati atau koneksi putus. Agent mengirim balik status, metrik, dan log.
-- **Proxy per server**: setiap worker punya `rakitra-proxy` sendiri dan sertifikatnya sendiri. Domain app diarahkan ke IP worker tempat app berjalan.
-- **Secrets**: env var dienkripsi ulang ke public key worker tujuan. Worker hanya bisa membaca secret app miliknya.
-- **Pencabutan**: `rakitra server remove` mencabut sertifikat worker, dan koneksinya langsung ditolak.
-- **Main saat panel private**: endpoint agent tetap di 443 tetapi hanya menerima koneksi dengan sertifikat client yang valid (mTLS), terpisah dari route panel.
-- **Fase lanjut**: WireGuard mesh antar server untuk trafik privat app↔database lintas server, serta pemindahan app antar server.
+- **Join:** on main, `rakitra server add worker-a` produces a short-lived, single-use token. On the worker, run `curl -fsSL https://get.rakitra.app | sh -s -- join https://panel.example.com --name worker-a`. The installer asks for the token without echo and then runs `rakitra join` ([ADR 0036](adr/0036-worker-join-client.md), [ADR 0037](adr/0037-agent-unit-installer.md)). The worker generates its own key pair and main signs a client certificate (Rakitra's internal CA). All later connections use **mTLS** ([ADR 0027](adr/0027-agent-channel.md)): the proxy on main passes connections with ALPN `rakitra-agent/1` straight through to `rakitrad`, which checks the worker certificate against the internal CA and the database.
+- **Connection direction:** the worker connects to main (outbound, over 443, persistent WebSocket or HTTP/2). Workers open no extra ports; their ports 80 and 443 serve applications only.
+- **Desired state:** main sends the specification (apps, domains, and env values encrypted for that worker). The agent keeps the latest copy on disk, so apps and the proxy on the worker keep running when main is down or the connection is lost. The agent sends back status, metrics and logs.
+- **One proxy per server:** each worker has its own `rakitra-proxy` and its own certificates. An app's domain points to the IP of the worker that runs it.
+- **Secrets:** environment variables are re-encrypted to the public key of the target worker. A worker can read only the secrets of its own apps.
+- **Revocation:** `rakitra server remove` revokes the worker certificate, and its connection is refused immediately.
+- **Main with a private panel:** the agent endpoint stays on 443 but accepts only connections with a valid client certificate (mTLS), separate from the panel routes.
+- **Later phases:** a WireGuard mesh between servers for private app-to-database traffic, and moving apps between servers.
 
-## Struktur repository
+## Repository layout
 
 ```
 rakitra/
 ├── Cargo.toml                # workspace
-├── CLAUDE.md                 # aturan untuk Claude Code
-├── CONTRIBUTING.md           # aturan kolaborasi
+├── CONTRIBUTING.md           # contribution rules
 ├── CHANGELOG.md
 ├── LICENSE                   # AGPL-3.0
 ├── crates/
-│   ├── rakitra-core/         # domain model, validasi, error
-│   ├── rakitra-api/          # tipe API + OpenAPI (utoipa)
-│   ├── rakitra-db/           # SQLite, migrasi, repository
-│   ├── rakitra-auth/         # argon2, totp, webauthn, oidc, sesi, rbac
-│   ├── rakitra-runtime/      # trait RuntimeDriver: native (helper + systemctl show), lalu podman, docker
-│   ├── rakitra-build/        # deteksi & build per bahasa
-│   ├── rakitra-ipc/          # protokol UDS antar binary
-│   ├── rakitra-crypto/       # enkripsi secret (ADR 0008), signing
-│   ├── rakitra-dns/          # trait DnsProvider + implementasinya
-│   ├── rakitra-wg/           # util WireGuard (server & client)
-│   ├── rakitra-tokens/       # warna TUI, dibuat dari design/tokens.json oleh `cargo xtask tokens`
-│   └── rakitra-testkit/      # fixture, fake, generator proptest (khusus dev-dependency)
+│   ├── rakitra-core/         # domain model, validation, errors
+│   ├── rakitra-api/          # API types and OpenAPI (utoipa)
+│   ├── rakitra-db/           # SQLite, migrations, repositories
+│   ├── rakitra-auth/         # argon2, totp, webauthn, oidc, sessions, rbac
+│   ├── rakitra-runtime/      # RuntimeDriver trait: native (helper and systemctl show), later podman and docker
+│   ├── rakitra-build/        # detection and builds per language
+│   ├── rakitra-ipc/          # UDS protocol between binaries
+│   ├── rakitra-crypto/       # secret encryption (ADR 0008), signing
+│   ├── rakitra-dns/          # DnsProvider trait and implementations
+│   ├── rakitra-wg/           # WireGuard utilities (server and client)
+│   ├── rakitra-tokens/       # TUI colours, generated from design/tokens.json by `cargo xtask tokens`
+│   └── rakitra-testkit/      # fixtures, fakes, proptest generators (dev-dependency only)
 ├── bins/
 │   ├── rakitrad/
 │   ├── rakitra-helper/
 │   ├── rakitra-proxy/
 │   ├── rakitra-run/
-│   ├── rakitra/              # CLI + TUI
+│   ├── rakitra/              # CLI and TUI
 │   └── rakitra-vpn/
-├── fuzz/                     # target cargo-fuzz
-├── web/                      # SvelteKit (adapter-static) — panel
-├── site/                     # SvelteKit — landing page & docs (Fase 5)
+├── fuzz/                     # cargo-fuzz targets
+├── web/                      # SvelteKit (adapter-static): the panel
+├── site/                     # SvelteKit: landing page and docs (Phase 5)
 ├── installer/install.sh
-├── packaging/                # unit systemd, script OpenRC, deb/rpm/apk (nfpm)
+├── packaging/                # systemd units, OpenRC scripts, deb/rpm/apk (nfpm)
 ├── docs/
-└── referensi/                # PDF desain
+└── referensi/                # design PDFs
 ```
 
-**Crate utama**: `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (SQLite bundled, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
+The layout shows the planned structure. Some directories and crates appear only in the phase that needs them.
 
-Setiap dependensi baru harus lolos aturan di [dev/coding-standards](dev/coding-standards.md#dependensi).
+**Main dependencies:** `tokio`, `axum`, `hyper`, `rustls`, `instant-acme`, `rusqlite` (bundled SQLite, [ADR 0003](adr/0003-rusqlite.md)), `argon2`, `totp-rs`, `webauthn-rs`, `openidconnect`, `clap`, `ratatui`, `bollard`, `gix` (git), `nftables` (JSON API), `tracing`, `rust-embed`, `utoipa`, `secrecy`, `thiserror`.
+
+Every new dependency must pass the rules in [dev/coding-standards](dev/coding-standards.md#dependensi).

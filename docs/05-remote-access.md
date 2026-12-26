@@ -1,25 +1,25 @@
-# 05 · Akses remote
+# 05 · Remote access
 
-Tiga cara, dengan identitas & RBAC yang sama:
+There are three ways to reach a server. All of them use the same identity and the same role-based access control. SSH tunnel access exists today; HTTPS sign-in with a device flow and the WireGuard client belong to later phases.
 
-| Mode | Cara kerja | Port publik yang dibutuhkan |
+| Mode | How it works | Public port needed |
 |---|---|---|
-| **HTTPS** | CLI/TUI/Web bicara ke API lewat domain panel. CLI login via OAuth device flow (buka browser → SSO/passkey → token terikat device) | TCP 443 |
-| **SSH tunnel** | `rakitra login ssh://user@host --as prod`. CLI membuka SSH (key-based) dan meneruskan ke `api.sock`. API tidak perlu diekspos sama sekali | SSH (bisa via WG) |
-| **WireGuard** | `rakitra-vpn up` → login di browser (SSO/passkey/MFA) → server membuat peer **ephemeral** (TTL mis. 12 jam) → panel & SSH bisa diakses lewat IP privat | UDP 443 |
+| **HTTPS** | CLI, TUI and web talk to the API through the panel domain. The CLI signs in with an OAuth device flow (open a browser, use SSO or a passkey, receive a token bound to the device) | TCP 443 |
+| **SSH tunnel** | `rakitra login ssh://user@host --as prod`. The CLI opens a key-based SSH session and forwards to `api.sock`. The API never has to be exposed | SSH (can also go over WireGuard) |
+| **WireGuard** | `rakitra-vpn up`, sign in with the browser (SSO, passkey, MFA), and the server creates an **ephemeral** peer (TTL of, for example, 12 hours). The panel and SSH become reachable on private addresses | UDP 443 |
 
-Mode HTTPS hanya tersedia bila panel dalam mode **public**. Di mode **private**, CLI memakai SSH tunnel atau WireGuard ([04-security](04-security.md#mode-panel-public--private)).
+HTTPS is available only when the panel is in **public** mode. In **private** mode the CLI uses an SSH tunnel or WireGuard ([04-security](04-security.md#mode-panel-public--private)).
 
 ## SSH tunnel
 
-- Memakai SSH yang sudah ada di server, dengan autentikasi public key.
-- CLI menjalankan `ssh <host> rakitra bridge` yang meneruskan stdin/stdout ke `api.sock`. Tidak ada port forwarding TCP, jadi tidak ada port lokal yang bisa diakses proses lain.
-- User SSH harus anggota grup `rakitra-cli`. Setelah tersambung, tetap wajib login Rakitra (identitas SSH saja tidak cukup).
+- Uses the SSH server that is already on the machine, with public key authentication.
+- The CLI runs `ssh <host> rakitra bridge`, which forwards stdin and stdout to `api.sock`. There is no TCP port forwarding, so no local port exists that another process could reach.
+- The SSH user must be a member of the `rakitra-cli` group. A Rakitra login is still required after connecting: the SSH identity alone is not enough.
 
 ## rakitra-vpn
 
-- Server: interface `wg-rakitra` dikelola `rakitra-helper` (kernel WireGuard via netlink; fallback userspace `boringtun`).
-- Client: kunci privat dibuat di device dan tidak pernah dikirim. Yang dikirim hanya public key yang ditandatangani sesi login.
-- Peer otomatis dicabut saat TTL habis, user dinonaktifkan, atau sesi di-revoke.
-- Policy berbasis identitas: IP VPN dipetakan ke user, sehingga proxy/firewall tahu *siapa* yang mengakses dan bisa membatasi per role (mis. `viewer` hanya ke panel, `admin` ke panel + SSH).
-- Platform client: Linux & macOS dulu, Windows menyusul.
+- **Server:** the `wg-rakitra` interface is managed by `rakitra-helper` (kernel WireGuard over netlink, with userspace `boringtun` as a fallback).
+- **Client:** the private key is generated on the device and never sent. Only the public key is sent, signed by the login session.
+- **Revocation:** a peer is removed automatically when its TTL ends, the user is disabled, or the session is revoked.
+- **Identity based policy:** each VPN address is mapped to a user, so the proxy and firewall know *who* is connecting and can restrict access by role (for example, `viewer` reaches only the panel and `admin` reaches the panel and SSH).
+- **Client platforms:** Linux and macOS first, Windows later.

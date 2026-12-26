@@ -1,86 +1,89 @@
 # 10 · Roadmap
 
-Setiap fase punya kriteria selesai. Fase berikutnya baru dimulai setelah kriteria fase sebelumnya terpenuhi dan dirilis (atau owner memutuskan lain lewat ADR).
+Each phase has completion criteria. The next phase starts only after the criteria of the previous one are met and it has been released, unless the owner decides otherwise in an ADR.
 
-## Fase 0: Fondasi
+## Phase 0: Foundations
 
-- Cargo workspace sesuai struktur di [01-architecture](01-architecture.md#struktur-repository), `rust-toolchain.toml`, lint workspace
-- `LICENSE` (AGPL-3.0), `SECURITY.md`, template PR & issue
-- `rakitra-ipc` (protokol UDS berversi), skema SQLite awal, API dasar
-- `rakitra-helper` dengan allowlist minimal
-- `rakitra-testkit` + kerangka fuzzing
-- CI lengkap sesuai [dev/testing](dev/testing.md) dan [dev/code-review](dev/code-review.md): fmt, clippy, test, coverage ≥ 95 %, mutation testing, `cargo deny`, cek CHANGELOG
-- `design/tokens.json` + generator token
+- Cargo workspace following the layout in [01-architecture](01-architecture.md#repository-layout), `rust-toolchain.toml`, workspace lints
+- `LICENSE` (AGPL-3.0), `SECURITY.md`, pull request and issue templates
+- `rakitra-ipc` (versioned UDS protocol), initial SQLite schema, basic API
+- `rakitra-helper` with a minimal allowlist
+- `rakitra-testkit` and the fuzzing harness
+- Complete CI following [dev/testing](dev/testing.md) and [dev/code-review](dev/code-review.md): fmt, clippy, tests, coverage of at least 95 %, mutation testing, `cargo deny`, changelog check
+- `design/tokens.json` and the token generator
 
-**Selesai bila**: semua gate CI berjalan dan hijau di `develop`, rilis `v0.1.0`.
+**Done when:** every CI gate runs and passes on `develop`, and `v0.1.0` is released.
 
-## Fase 1: MVP (deploy native end-to-end, multi-server)
+## Phase 1: MVP (end-to-end native deployment, multi-server)
 
-**Status**: ditutup oleh owner (2026-12-26) dengan utang; `v0.2.0` belum dirilis. Rinciannya di [rencana kerja](roadmap/fase-1.md).
+**Status:** closed by the owner on 2026-12-26 with open debts. `v0.2.0` is not released yet. Details are in the [work plan](roadmap/fase-1.md).
 
-- Installer 1 baris (`get.rakitra.app`) + `rakitra setup` (profil strict/standard, nftables)
-- Distro tier 1: Debian, Ubuntu, Alpine → `ServiceManager` systemd **dan** OpenRC + `rakitra-run`, dengan matriks test CI per distro (syarat rilis di [gitflow](dev/gitflow.md#rilis))
-- `rakitra-proxy`: routing, ACME HTTP-01 + **DNS-01 (semua provider MVP + RFC 2136 + acme-dns)**, redirect, static file
-- Deploy native: static, Node, Go, binary. Deploy via Git (webhook GitHub/GitLab) & upload
-- **Multi-server**: role main/agent, join token, mTLS, desired state yang di-cache di worker
-- Env vars terenkripsi, log, zero-downtime deploy, rollback
-- Auth: password + TOTP, sesi aman, audit log
-- Mode panel public & private (private via SSH tunnel)
-- CLI lengkap (Web UI dasar menyusul di Fase 2)
-- Dokumentasi pengguna minimum di `docs/` (instalasi, deploy pertama, troubleshooting)
+- One-line installer (`get.rakitra.app`) and `rakitra setup` (`strict` and `standard` profiles, nftables)
+- Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and a CI test matrix per distribution (a release requirement in [gitflow](dev/gitflow.md#rilis))
+- `rakitra-proxy`: routing, ACME HTTP-01 and **DNS-01 (all MVP providers, RFC 2136 and acme-dns)**, redirects, static files
+- Native deployment: static, Node, Go and prebuilt binaries. Deploy from Git (GitHub and GitLab webhooks) and by upload
+- **Multi-server:** main and agent roles, join tokens, mTLS, desired state cached on workers
+- Encrypted environment variables, logs, zero-downtime deployment, rollback
+- Authentication: password and TOTP, secure sessions, audit log
+- Public and private panel modes (private through an SSH tunnel)
+- Complete command line (a basic web UI follows in Phase 2)
+- Minimum user documentation in `docs/` (installation, first deploy, troubleshooting)
 
-Urutan pengerjaan di dalam fase ini: single-server Debian/Ubuntu → proxy + ACME → installer & `rakitra setup` → multi-server → Alpine/OpenRC → DNS provider tambahan → uji akhir, dokumentasi, rilis. Dengan urutan ini, setiap langkah sudah bisa dipakai sendiri.
+Order of work inside the phase: single server on Debian and Ubuntu, then proxy and ACME, then installer and `rakitra setup`, then multi-server, then Alpine and OpenRC, then more DNS providers, then final testing, documentation and release. In this order each step is usable on its own.
 
-**Selesai bila**: di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi, app Node bisa di-deploy ke main dan worker di Debian dan Ubuntu, dan static site ke main di ketiga distro tier 1. Rilis `v0.2.0`.
+**Done when:** on a 1 vCPU / 512 MB VPS, within the memory budgets, a Node app can be deployed to main and to a worker on Debian and Ubuntu, and a static site can be deployed to main on all three tier 1 distributions. Release `v0.2.0`.
 
-Rincian langkah dan progresnya: [roadmap/fase-1.md](roadmap/fase-1.md).
+Steps and progress: [roadmap/fase-1.md](roadmap/fase-1.md).
 
-## Fase 2: Container, database, auth lengkap, Web UI dasar
+## Phase 2: Containers, databases, full authentication, basic web UI
 
-- Web UI dasar (SvelteKit `adapter-static` di `web/`, asset di-embed ke `rakitrad` dengan CSP ketat, client TypeScript dari OpenAPI, gate lint web + axe): login + TOTP, overview server, apps, deployments (log build live), domains & SSL, env & secrets, servers, DNS, audit log, settings (akses panel), sesi aktif, dan tautan "Source" (AGPL pasal 13)
-- Driver Podman & Docker, Dockerfile, Compose
-- Utang Fase 1: app Node di Alpine, dan static site di worker
-- Database terkelola + backup S3
-- Passkey, API token, RBAC
-- TUI
+- Basic web UI (SvelteKit `adapter-static` in `web/`, assets embedded in `rakitrad` with a strict CSP, TypeScript client from OpenAPI, web lint gate and axe): login with TOTP, server overview, apps, deployments (live build logs), domains and TLS, env and secrets, servers, DNS, audit log, settings (panel access), active sessions, and a "Source" link (AGPL section 13)
+- Podman and Docker drivers, Dockerfile, Compose
+- Phase 1 debts: Node apps on Alpine, and static sites on workers
+- Managed databases with S3 backups
+- Passkeys, API tokens, RBAC
+- Terminal UI
 
-## Fase 3: Akses remote & SSO
+## Phase 3: Remote access and SSO
 
-- WireGuard server + `rakitra-vpn` (Linux/macOS)
-- OIDC/GitHub SSO, device flow untuk CLI
-- Forward auth di proxy, scanner guard
-- Distro tier 2 (RHEL-family, Fedora)
+- WireGuard server and `rakitra-vpn` (Linux and macOS)
+- OIDC and GitHub SSO, device flow for the command line
+- Forward auth in the proxy, scanner guard
+- Tier 2 distributions (RHEL family, Fedora)
 
-## Fase 4: Skala & ekosistem
+## Phase 4: Scale and ecosystem
 
-- WireGuard mesh antar server, pemindahan app antar server
-- Template one-click app, preview deployment per PR
-- Notifikasi (email, Telegram, Discord, webhook), monitoring & alert
-- Client VPN Windows
+- WireGuard mesh between servers, moving apps between servers
+- One-click app templates, preview deployments per pull request
+- Notifications (email, Telegram, Discord, webhook), monitoring and alerts
+- Windows VPN client
 
-## Fase 5: Landing page & situs dokumentasi
+## Phase 5: Landing page and documentation site
 
-Situs publik di **rakitra.app**, dibangun dengan stack yang sama (SvelteKit `adapter-static`) di folder `site/`, dan di-deploy memakai Rakitra sendiri sebagai static site (dogfooding).
+A public site at **rakitra.app**, built with the same stack (SvelteKit `adapter-static`) in `site/`, and deployed with Rakitra itself as a static site.
 
 **Landing page (`rakitra.app`)**
-- Hero: apa itu Rakitra + perintah instalasi 1 baris yang bisa disalin
-- Masalah & perbandingan (Dokploy/Coolify) secara jujur: hanya angka yang terukur dan bisa direproduksi, disertai cara mengukurnya
-- Fitur utama: tanpa Docker wajib, keamanan, multi-server, mode panel, VPN
-- Tangkapan layar Web UI & TUI (light dan dark)
-- Bagian keamanan: model ancaman ringkas, kebijakan pelaporan kerentanan
-- Open source AGPL-3.0, tautan repo, changelog terbaru
-- Mengikuti [07-web-ui-design](07-web-ui-design.md) dan sistem logo
 
-**Situs dokumentasi (`docs.rakitra.app`)**
-- Sumber konten: Markdown di repo (mdsvex), jadi dokumentasi ikut di-review di PR yang sama dengan kodenya
-- Bagian: Mulai cepat, Instalasi per distro, Konsep, Panduan (deploy, domain, DNS-01, database, backup, multi-server, VPN), Referensi CLI (digenerate dari `clap`), Referensi API (digenerate dari OpenAPI), Referensi `rakitra.toml`, Keamanan, Troubleshooting, Changelog
-- Versi dokumentasi per rilis (`/v0.2/`, `/latest/`)
-- Pencarian offline dengan Pagefind (statis, tanpa layanan pihak ketiga)
-- Bahasa Indonesia & Inggris
-- Tanpa tracker pihak ketiga; analytics (kalau ada) self-hosted dan tanpa cookie
+- Hero: what Rakitra is and a one-line install command that can be copied
+- The problem and an honest comparison (Dokploy, Coolify): only measured, reproducible numbers, with the method
+- Main features: no mandatory Docker, security, multi-server, panel modes, VPN
+- Screenshots of the web UI and terminal UI (light and dark)
+- Security section: a short threat model and the vulnerability reporting policy
+- Open source under AGPL-3.0, repository link, latest changelog
+- Follows [07-web-ui-design](07-web-ui-design.md) and the logo system
 
-**Installer & rilis**
-- `get.rakitra.app` menyajikan `install.sh` + signature-nya
-- `releases.rakitra.app` menyajikan binary, checksum, signature, dan SBOM
+**Documentation site (`docs.rakitra.app`)**
 
-**Selesai bila**: Lighthouse ≥ 95 di semua kategori, lolos axe tanpa pelanggaran, semua contoh perintah di dokumentasi diuji otomatis di CI (doc-test), dan tidak ada tautan mati.
+- Content source: Markdown in the repository (mdsvex), so documentation is reviewed in the same pull request as the code
+- Sections: quick start, installation per distribution, concepts, guides (deploy, domains, DNS-01, databases, backups, multi-server, VPN), CLI reference (generated from `clap`), API reference (generated from OpenAPI), `rakitra.toml` reference, security, troubleshooting, changelog
+- Documentation versioned per release (`/v0.2/`, `/latest/`)
+- Offline search with Pagefind (static, no third-party service)
+- English
+- No third-party trackers. Analytics, if any, are self-hosted and cookie free
+
+**Installer and releases**
+
+- `get.rakitra.app` serves `install.sh` and its signature
+- `releases.rakitra.app` serves binaries, checksums, signatures and SBOMs
+
+**Done when:** Lighthouse scores 95 or higher in every category, axe reports no violations, every command example in the documentation is tested in CI (doc tests), and there are no dead links.
