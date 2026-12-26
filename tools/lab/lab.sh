@@ -84,21 +84,25 @@ cmd_nat() {
 }
 
 # start <name> <image> <number> <cpu-list> [memory-mib] [vcpus]
+# `resume` takes the same and boots the disk already there.
 cmd_start() {
     local name=$1 image=$2 num=$3 cpus=$4 mem=${5:-512} vcpus=${6:-1}
     local dir="$lab/$name" base ip mac tap
-    base="$(image_file "$image")" || die "image $image not fetched: cargo run -p rakitra-vm -- fetch"
     [ -f "$lab/vm-$name.pid" ] && die "$name already running"
     ip="$(vm_ip "$num")" mac="$(vm_mac "$num")" tap="rkl$num"
     ip link show "$bridge" >/dev/null 2>&1 || cmd_net_up
-    rm -rf "$dir"; mkdir -p "$dir/seed"
-    qemu-img create -q -f qcow2 -F "$(qemu-img info --output=json "$base" | python3 -c 'import json,sys;print(json.load(sys.stdin)["format"])')" \
-        -b "$base" "$dir/disk.qcow2" "${LAB_DISK:-8G}"
-    cat >"$dir/seed/meta-data" <<META
+    if [ -n "${LAB_KEEP:-}" ]; then
+        [ -f "$dir/disk.qcow2" ] || die "$name has no disk to resume"
+    else
+        base="$(image_file "$image")" || die "image $image not fetched: cargo run -p rakitra-vm -- fetch"
+        rm -rf "$dir"; mkdir -p "$dir/seed"
+        qemu-img create -q -f qcow2 -F "$(qemu-img info --output=json "$base" | python3 -c 'import json,sys;print(json.load(sys.stdin)["format"])')" \
+            -b "$base" "$dir/disk.qcow2" "${LAB_DISK:-8G}"
+        cat >"$dir/seed/meta-data" <<META
 instance-id: $name
 local-hostname: $name
 META
-    cat >"$dir/seed/user-data" <<USER
+        cat >"$dir/seed/user-data" <<USER
 #cloud-config
 disable_root: false
 ssh_pwauth: false
@@ -110,7 +114,7 @@ users:
     ssh_authorized_keys:
       - $(cat "$key.pub")
 USER
-    cat >"$dir/seed/network-config" <<NET
+        cat >"$dir/seed/network-config" <<NET
 version: 2
 ethernets:
   lab0:
@@ -119,6 +123,7 @@ ethernets:
     routes: [{ to: default, via: $subnet.1 }]
     nameservers: { addresses: [$subnet.1] }
 NET
+    fi
     sudo ip tuntap add dev "$tap" mode tap user "$USER"
     sudo ip link set "$tap" master "$bridge" up
     # Pinned: the QEMU process (vCPU and I/O threads alike) runs only on `cpus`.
@@ -180,7 +185,7 @@ cmd_governor() {
 sub=${1:-}; shift || true
 case "$sub" in
 net-up) cmd_net_up ;; net-down) cmd_net_down ;; nat) cmd_nat "$@" ;;
-start) cmd_start "$@" ;; wait) cmd_wait "$@" ;; stop) cmd_stop "$@" ;;
+start) cmd_start "$@" ;; resume) LAB_KEEP=1 cmd_start "$@" ;; wait) cmd_wait "$@" ;; stop) cmd_stop "$@" ;;
 ssh) cmd_ssh "$@" ;; info) cmd_info ;; governor) cmd_governor "$@" ;;
-*) die "usage: lab.sh net-up|net-down|nat|start|wait|stop|ssh|info|governor" ;;
+*) die "usage: lab.sh net-up|net-down|nat|start|resume|wait|stop|ssh|info|governor" ;;
 esac
