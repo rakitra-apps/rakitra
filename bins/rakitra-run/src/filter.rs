@@ -15,6 +15,10 @@ use seccompiler::{
     SeccompRule, TargetArch,
 };
 
+/// `fchmodat2`, which has this number on every architecture; `libc` does
+/// not name it on aarch64.
+const SYS_FCHMODAT2: libc::c_long = 452;
+
 /// The calls every architecture has.
 const COMMON: &[libc::c_long] = &[
     libc::SYS_read,
@@ -72,7 +76,7 @@ const COMMON: &[libc::c_long] = &[
     libc::SYS_symlinkat,
     libc::SYS_fchmod,
     libc::SYS_fchmodat,
-    libc::SYS_fchmodat2,
+    SYS_FCHMODAT2,
     libc::SYS_fchown,
     libc::SYS_fchownat,
     libc::SYS_umask,
@@ -460,6 +464,13 @@ mod tests {
         sorted.dedup();
         assert_eq!(calls, sorted);
         assert!(calls.len() > 200, "{}", calls.len());
+    }
+
+    #[test]
+    fn fchmodat2_is_allowed_by_its_number_on_every_architecture() {
+        assert!(allowed().contains(&452));
+        #[cfg(target_arch = "x86_64")]
+        assert_eq!(SYS_FCHMODAT2, libc::SYS_fchmodat2);
     }
 
     #[test]
