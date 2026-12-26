@@ -7,6 +7,11 @@
 #   multi.sh attacks   what a stranger or a bad worker may try
 #   multi.sh faults    latency, packet loss and a cut network
 #   multi.sh down      stop the three VMs
+#   multi.sh accept <image>
+#                      acceptance (roadmap 10.2): a Node app on main and on one
+#                      worker and a static site on main; on Alpine, which has
+#                      no Node, the static site alone. Needs `lab.sh nat on`
+#                      for the Node toolchain. Stops its VMs when all passed.
 #
 # Needs the static release binaries (`just system-build`), `lab.sh net-up`
 # and Pebble's files (`just system`, kept in target/vm/pebble/). Results go to
@@ -21,17 +26,22 @@ pebble="$root/target/vm/pebble"
 main_ip=10.77.0.21
 panel=panel.test
 mkdir -p "$out"
+# What `accept` changes: the image of every VM and which workers there are.
+image=debian-12
+workers="w1 w2"
 
 on() { local vm=$1; shift; "$lab" ssh "$vm" "$@"; }
 ip_of() { case "$1" in main) echo "$main_ip" ;; w1) echo 10.77.0.22 ;; w2) echo 10.77.0.23 ;; esac; }
 
 start_vms() {
     "$lab" net-up
-    "$lab" start main debian-12 21 1
-    "$lab" start w1 debian-12 22 2
-    "$lab" start w2 debian-12 23 3
-    local vm
-    for vm in main w1 w2; do
+    "$lab" start main "$image" 21 1
+    local vm number=1
+    for vm in $workers; do
+        number=$((number + 1))
+        "$lab" start "$vm" "$image" $((20 + number)) "$number"
+    done
+    for vm in main $workers; do
         "$lab" wait "$vm"
         on "$vm" 'cloud-init status --wait >/dev/null 2>&1 || true'
     done
@@ -141,9 +151,27 @@ join() {
 
 cmd_setup() {
     start_vms
+    setup_servers
+    local vm
+    for vm in $workers; do
+        deploy_app "$vm"
+    done
+    # The channel must live on while the panel is private again (ADR 0027).
+    panel_mode private
+    for vm in $workers; do
+        recovery "$vm"
+    done
+    on main 'rakitra --no-input server list'
+}
+
+# Installs main and the workers, certifies the panel and joins the workers,
+# with the panel still public.
+setup_servers() {
     install_on main server
-    install_on w1 worker
-    install_on w2 worker
+    local vm
+    for vm in $workers; do
+        install_on "$vm" worker
+    done
     pebble_on_main
     wait_for main 30 'test -S /run/rakitra/rakitrad/api.sock'
     on main sh <<'PANEL'
@@ -160,24 +188,16 @@ PANEL
     panel_mode public
     # The workers trust the test CA the way they would trust a public one.
     on main 'curl -fsSk https://127.0.0.1:15000/roots/0' >"$out/pebble-root.pem"
-    local vm
-    for vm in w1 w2; do
+    for vm in $workers; do
         on "$vm" "echo '$main_ip $panel' >>/etc/hosts"
         on "$vm" 'cat >/usr/local/share/ca-certificates/pebble.crt && update-ca-certificates >/dev/null' <"$out/pebble-root.pem"
         wait_for "$vm" 90 "curl -sS -o /dev/null https://$panel/"
     done
     on main 'rakitra --no-input project create demo && rakitra --no-input environment create demo prod'
-    for vm in w1 w2; do
+    for vm in $workers; do
         join "$vm" "$(token_of "$(add_server "$vm")")"
         on "$vm" 'systemctl restart rakitra-agent'
-        deploy_app "$vm"
     done
-    # The channel must live on while the panel is private again (ADR 0027).
-    panel_mode private
-    for vm in w1 w2; do
-        recovery "$vm"
-    done
-    on main 'rakitra --no-input server list'
 }
 
 failures=0
@@ -471,10 +491,149 @@ cmd_faults() {
     [ "$failures" = 0 ]
 }
 
+# A Node project with a lockfile and a build script, written on main.
+node_source() {
+    on main sh <<'NODE'
+set -eu
+mkdir -p /root/node /root/static
+cat >/root/node/package.json <<'JSON'
+{"name":"accept","version":"1.0.0","scripts":{"build":"node build.js","start":"node server.js"}}
+JSON
+cat >/root/node/package-lock.json <<'JSON'
+{"name":"accept","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{"":{"name":"accept","version":"1.0.0"}}}
+JSON
+echo "require('fs').writeFileSync('built.txt', 'node built ' + process.version)" >/root/node/build.js
+cat >/root/node/server.js <<'JS'
+const body = require('fs').readFileSync('built.txt');
+require('http').createServer((_, res) => res.end(body)).listen(process.env.PORT, '127.0.0.1');
+JS
+echo "static accepted" >/root/static/index.html
+NODE
+}
+
+# VM of the domain's address, domain: the body over HTTPS, waiting at most 180 s.
+body_of() {
+    local body
+    for _ in $(seq 1 180); do
+        if body=$(curl -skf -m 3 --resolve "$2:443:$(ip_of "$1")" "https://$2/"); then
+            echo "$body"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "no answer"
+}
+
+# VM: the memory of every Rakitra process and Node app, now and at its peak.
+memory() {
+    echo "  -- memory on $1 (KiB, now and peak)"
+    # shellcheck disable=SC2016  # the guest expands it
+    on "$1" 'for d in /proc/[0-9]*; do
+        cmd=$(tr "\0" " " <$d/cmdline 2>/dev/null) || continue
+        case "$cmd" in
+        *MemAvailable*) continue ;;
+        */libexec/rakitra/* | */bin/rakitrad* | */bin/rakitra-proxy* | */bin/node\ *)
+            name=$(cut -d" " -f1 <<E
+$cmd
+E
+)
+            awk -v n="${name##*/}" "/^VmRSS/{r=\$2} /^VmHWM/{h=\$2} END{printf \"    %-16s %d %d\\n\", n, r, h}" $d/status
+            ;;
+        esac
+    done; grep MemAvailable /proc/meminfo'
+}
+
+# Without Node: a server alone, and the static site over HTTP.
+accept_static_only() {
+    "$lab" net-up
+    "$lab" start main "$image" 21 1
+    "$lab" wait main
+    # The installer takes packages from the distro, so names must resolve.
+    on main 'rm -f /etc/resolv.conf && echo "nameserver 1.1.1.1" >/etc/resolv.conf'
+    install_on main server
+    wait_for main 60 'test -S /run/rakitra/rakitrad/api.sock'
+    on main sh <<'STATIC'
+set -eu
+umask 077
+head -c 24 /dev/urandom | base64 >/root/password
+umask 022
+rk() { /usr/local/bin/rakitra --no-input "$@"; }
+rk user create owner </root/password
+rk login --username owner </root/password
+rk project create demo
+rk environment create demo prod
+rk app create site -p demo -e prod
+rk domain add site site.test
+mkdir -p /root/static
+echo "static accepted" >/root/static/index.html
+rk deploy site --dir /root/static
+STATIC
+    local body=''
+    for _ in $(seq 1 120); do
+        body=$(curl -sf -m 3 -H 'Host: site.test' "http://$main_ip/") && break
+        sleep 1
+    done
+    expect "static site on main" "$body" "static accepted"
+    memory main
+}
+
+cmd_accept() {
+    image=${1:?image}
+    workers=w1
+    failures=0
+    echo "== accept on $image"
+    if [[ $image == alpine* ]]; then
+        accept_static_only
+    else
+        start_vms
+        local vm
+        for vm in main w1; do
+            # The bridge resolves no names; the toolchain download needs them.
+            on "$vm" 'rm -f /etc/resolv.conf && echo "nameserver 1.1.1.1" >/etc/resolv.conf'
+        done
+        # Pebble validates each name where it is served. It is written before
+        # Pebble starts: a Go resolver keeps what it read of /etc/hosts for
+        # seconds, and would reject a name added just before its domain.
+        on main "echo '127.0.0.1 node.test site.test' >>/etc/hosts; echo '$(ip_of w1) nodew1.test' >>/etc/hosts"
+        setup_servers
+        sign_in
+        node_source
+        on main sh <<'APPS'
+set -eu
+rk() { rakitra --no-input "$@"; }
+rk app create nodemain -p demo -e prod
+rk domain add nodemain node.test
+rk app create nodew1 -p demo -e prod --server w1
+rk domain add nodew1 nodew1.test
+rk app create site -p demo -e prod
+rk domain add site site.test
+rk deploy nodemain --dir /root/node
+rk deploy nodew1 --dir /root/node
+rk deploy site --dir /root/static
+APPS
+        expect_match "Node app on main" "$(body_of main node.test)" '^node built v'
+        expect_match "Node app on w1" "$(body_of w1 nodew1.test)" '^node built v'
+        expect "static site on main" "$(body_of main site.test)" "static accepted"
+        for vm in main w1; do
+            on "$vm" 'rakitra --version' >/dev/null
+            memory "$vm"
+        done
+        on main 'rakitra --no-input deployment list nodemain; rakitra --no-input deployment list nodew1'
+    fi
+    # A failed run keeps its VMs, to be looked into; `multi.sh down` ends them.
+    if [ "$failures" = 0 ]; then
+        "$lab" stop main
+        [[ $image == alpine* ]] || "$lab" stop w1
+    fi
+    echo "accept $image: $failures failed"
+    [ "$failures" = 0 ]
+}
+
 case "${1:-}" in
 setup) cmd_setup ;;
+accept) cmd_accept "${2:-}" 2>&1 | tee "$out/accept-${2:-}.txt" ;;
 attacks) cmd_attacks ;;
 faults) cmd_faults ;;
 down) for vm in main w1 w2; do "$lab" stop "$vm"; done ;;
-*) echo "usage: multi.sh setup|attacks|faults|down" >&2 && exit 1 ;;
+*) echo "usage: multi.sh setup|accept|attacks|faults|down" >&2 && exit 1 ;;
 esac

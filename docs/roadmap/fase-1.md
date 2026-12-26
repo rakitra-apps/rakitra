@@ -292,7 +292,7 @@ Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai se
 - [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`. Di komputer ini aarch64 hanya lewat emulasi QEMU TCG dan dicatat sebagai emulasi, bukan perangkat keras asli.
 - [x] **10.1b** (2026-12-25, lolos di debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` dilewati di OpenRC, lihat 10.2b) `just system-all` di lab lokal. Skenario `alpine` menemukan dan memperbaiki tiga cacat installer.
 - [x] **10.1c** Skenario multi-server: 1 main + 2 worker di VM terpisah, dengan gangguan jaringan (latensi, packet loss, putus). (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
-- [ ] **10.2** Uji penerimaan: app Node + static site di-deploy ke main dan worker, di ketiga distro, di VM 1 vCPU / 512 MB; anggaran RAM semua komponen terpenuhi.
+- [x] **10.2** (2026-12-26, [hasil](../benchmark/rakitra-vm.md#uji-penerimaan-102)) Uji penerimaan di VM 1 vCPU / 512 MB: app Node di main dan worker serta static site di main pada Debian dan Ubuntu, static site di main pada Alpine; anggaran RAM semua komponen terpenuhi. Cakupan dipersempit atas keputusan owner (2026-12-26): Node di Alpine dan static site di worker menjadi utang Fase 2.
 - [ ] **10.2b** Utang: skenario BIND/Knot sungguhan untuk RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` ke OpenRC (8.5).
 
 ### E · Ketahanan dan sumber daya (10.7)

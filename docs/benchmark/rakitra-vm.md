@@ -113,6 +113,18 @@ Satu-satunya galat adalah request yang masih berjalan saat potongan berakhir (se
 
 **Belum 12 jam.** Target 10.7e adalah soak 12 jam; yang dijalankan 90 menit, sehingga kebocoran atau fragmentasi yang lambat belum bisa disingkirkan.
 
+## Uji penerimaan (10.2)
+
+VM 1 vCPU / 512 MB yang bersih, dipasang dari layout rilis (`tools/lab/multi.sh accept <image>`, 2026-12-26).
+
+| Distro | Node di main | Node di worker | Static di main | Puncak `rakitrad` | Puncak `rakitra-proxy` | `rakitra-helper` |
+|---|---|---|---|---|---|---|
+| Debian 12 | lulus | lulus | lulus | 25,3 MiB | 5,0 MiB | 1,4 MiB |
+| Ubuntu 24.04 | lulus | lulus | lulus | 25,6 MiB | 5,0 MiB | 1,4 MiB |
+| Alpine 3.25 | tidak didukung | tidak didukung | lulus | 23,1 MiB | 3,3 MiB | 1,4 MiB |
+
+Puncak `rakitrad` berasal dari login: Argon2id memakai 12 MiB, dan login dikerjakan satu per satu. Di Debian 12, puncak per operasi adalah 26,2–26,6 MiB saat login, 14,7 MiB saat membaca, dan 14,7 MiB saat upload dan deploy static. Semua di bawah anggaran 30 MiB ([ADR 0019](../adr/0019-acme.md#tambahan-2026-12-26-anggaran-ram-rakitrad-30-mib)). Data mentah: [penerimaan.txt](rakitra-vm/penerimaan.txt).
+
 ## Data mentah
 
 [load.txt](rakitra-vm/load.txt), [idle.txt](rakitra-vm/idle.txt), [soak.txt](rakitra-vm/soak.txt), [chaos.txt](rakitra-vm/chaos.txt), [builds.txt](rakitra-vm/builds.txt). Waktu di dalamnya adalah UTC.

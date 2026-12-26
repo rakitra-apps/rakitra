@@ -29,7 +29,7 @@ Setiap fase punya kriteria selesai. Fase berikutnya baru dimulai setelah kriteri
 
 Urutan pengerjaan di dalam fase ini: single-server Debian/Ubuntu → proxy + ACME → installer & `rakitra setup` → multi-server → Alpine/OpenRC → DNS provider tambahan → uji akhir, dokumentasi, rilis. Dengan urutan ini, setiap langkah sudah bisa dipakai sendiri.
 
-**Selesai bila**: app Node dan static site bisa di-deploy ke main dan worker di ketiga distro tier 1, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
+**Selesai bila**: di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi, app Node bisa di-deploy ke main dan worker di Debian dan Ubuntu, dan static site ke main di ketiga distro tier 1. Rilis `v0.2.0`.
 
 Rincian langkah dan progresnya: [roadmap/fase-1.md](roadmap/fase-1.md).
 
@@ -37,6 +37,7 @@ Rincian langkah dan progresnya: [roadmap/fase-1.md](roadmap/fase-1.md).
 
 - Web UI dasar (SvelteKit `adapter-static` di `web/`, asset di-embed ke `rakitrad` dengan CSP ketat, client TypeScript dari OpenAPI, gate lint web + axe): login + TOTP, overview server, apps, deployments (log build live), domains & SSL, env & secrets, servers, DNS, audit log, settings (akses panel), sesi aktif, dan tautan "Source" (AGPL pasal 13)
 - Driver Podman & Docker, Dockerfile, Compose
+- Utang Fase 1: app Node di Alpine, dan static site di worker
 - Database terkelola + backup S3
 - Passkey, API token, RBAC
 - TUI
