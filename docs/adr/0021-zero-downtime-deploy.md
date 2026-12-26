@@ -1,71 +1,71 @@
-# 0021 · Zero-downtime deploy: health check, perpindahan upstream, dan drain
+# 0021 · Zero downtime deploys: health check, upstream switch and drain
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-21
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-21 (rencana langkah 5.6; health check TCP dengan HTTP opsional)
-- **Memperbarui**: [ADR 0011](0011-deployments-and-releases.md) (isi state `starting` dan `switching`), [ADR 0013](0013-rakitra-toml.md) (key `[healthcheck]`), [ADR 0017](0017-proxy-config.md) (pemindahan upstream), [02-runtime](../02-runtime.md#zero-downtime-deploy)
+- **Status**: Accepted
+- **Date**: 2026-12-21
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-21 (the step 5.6 plan; TCP health check with optional HTTP)
+- **Updates**: [ADR 0011](0011-deployments-and-releases.md) (content of the `starting` and `switching` states), [ADR 0013](0013-rakitra-toml.md) (the `[healthcheck]` key), [ADR 0017](0017-proxy-config.md) (upstream switching), [02-runtime](../02-runtime.md#zero-downtime-deployment)
 
-## Konteks
+## Context
 
-Sejak 3.3, instance baru sudah dijalankan di port baru sebelum yang lama dihentikan. Dua hal masih membuat request gagal saat deploy:
+Since 3.3, a new instance already runs on a new port before the old one is stopped. Two things still made requests fail during a deploy:
 
-- instance dinyatakan siap begitu unit-nya `active` dan bertahan 3 detik, padahal aplikasinya mungkin belum mendengarkan di port;
-- instance lama dihentikan tepat setelah transaksi switch, sebelum proxy memakai table baru dan sebelum request yang sedang berjalan selesai.
+- an instance was declared ready as soon as its unit was `active` and stayed up 3 seconds, although the application might not be listening on the port yet;
+- the old instance was stopped right after the switch transaction, before the proxy used the new table and before requests in flight had finished.
 
-ADR 0011 sudah menyediakan state `switching` untuk langkah ini. Batasan yang berlaku: satu mesin deploy untuk semua app, server 512 MB, dan proxy yang boleh mati tanpa menggagalkan deploy ([ADR 0017](0017-proxy-config.md)).
+ADR 0011 already provides the `switching` state for this step. Constraints in force: one deploy engine for all apps, a 512 MB server, and a proxy that may be down without failing a deploy ([ADR 0017](0017-proxy-config.md)).
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-### A. Kapan instance baru dinyatakan sehat
+### A. When a new instance is declared healthy
 
-1. **Port bisa disambung (TCP), dengan HTTP opsional.** App yang sudah ada tetap jalan, dan app yang punya endpoint kesehatan bisa memintanya.
-2. **Selalu `GET /health`.** Lebih ketat, tetapi setiap app tanpa endpoint itu gagal deploy.
+1. **The port accepts connections (TCP), with optional HTTP.** Existing apps keep working, and apps with a health endpoint can ask for it.
+2. **Always `GET /health`.** Stricter, but every app without that endpoint fails to deploy.
 
-### B. Kapan instance lama dihentikan
+### B. When the old instance is stopped
 
-1. **Setelah proxy mengonfirmasi table baru, ditambah waktu drain tetap.** Sederhana; request yang lebih panjang dari waktu drain terputus.
-2. **Setelah proxy melaporkan tidak ada lagi request ke port lama.** Butuh pelacakan per upstream dan pesan IPC baru, dan tetap butuh batas waktu untuk WebSocket.
+1. **After the proxy confirms the new table, plus a fixed drain time.** Simple; requests longer than the drain time are cut.
+2. **After the proxy reports no more requests to the old port.** Needs per upstream tracking and a new IPC message, and still needs a time limit for WebSockets.
 
-## Keputusan
+## Decision
 
-**A1 dan B1.**
+**A1 and B1.**
 
 ### Health check
 
-- `rakitrad` memeriksa instance lewat `127.0.0.1:<port>`.
-- Tanpa konfigurasi, sehat berarti koneksi TCP berhasil.
-- Dengan `[healthcheck] path` di `rakitra.toml`, sehat berarti `GET <path>` dijawab `2xx` atau `3xx`. Redirect tidak diikuti, isi jawaban tidak dibaca, header `Host`-nya `127.0.0.1:<port>`, dan satu percobaan paling lama 5 detik.
-- Instance baru diterima bila, dalam 30 detik, ia `active` tanpa restart selama 3 detik **dan** pemeriksaan terakhirnya berhasil. Selain itu deploy `failed` (`start_failed`), instance lama tidak disentuh, dan proxy tidak pernah melihat instance baru.
-- Path disimpan per rilis, sehingga rollback memakai aturan milik rilis itu. Rilis yang dibuat sebelum langkah ini memakai TCP.
-- Pemeriksaan hanya dilakukan saat deploy. Health check berkala dan health check di proxy tidak dibuat: satu app punya satu instance, jadi proxy tidak punya pilihan lain.
+- `rakitrad` checks the instance through `127.0.0.1:<port>`.
+- Without configuration, healthy means the TCP connection succeeds.
+- With `[healthcheck] path` in `rakitra.toml`, healthy means `GET <path>` is answered `2xx` or `3xx`. Redirects are not followed, the response body is not read, the `Host` header is `127.0.0.1:<port>`, and one attempt takes at most 5 seconds.
+- A new instance is accepted when, within 30 seconds, it is `active` without restarting for 3 seconds **and** its last check succeeded. Otherwise the deploy is `failed` (`start_failed`), the old instance is not touched, and the proxy never sees the new instance.
+- The path is stored per release, so a rollback uses the rule of that release. Releases made before this step use TCP.
+- The check only happens during a deploy. There are no periodic health checks and no health checks in the proxy: one app has one instance, so the proxy has no other choice.
 
-### Urutan switch
+### Switch order
 
-1. Transaksi switch: `next` menjadi `live`, baris `live` lama keluar dari tabel, dan deployment masuk `switching`. Sejak titik ini hasil deploy sudah diputuskan.
-2. `current` diarahkan ke rilis baru, dan `rakitrad` meminta route table dikirim.
-3. `rakitrad` menunggu proxy menerima table yang memuat switch itu, paling lama 30 detik.
-4. **Drain 10 detik.**
-5. Instance lama dihentikan dan dihapus, rilis yang dipangkas retensi dihapus, dan deployment menjadi `live`.
+1. The switch transaction: `next` becomes `live`, the old `live` row leaves the table, and the deployment enters `switching`. From this point the outcome of the deploy is decided.
+2. `current` is pointed at the new release, and `rakitrad` asks for the route table to be sent.
+3. `rakitrad` waits for the proxy to accept a table containing that switch, at most 30 seconds.
+4. **Drain 10 seconds.**
+5. The old instance is stopped and removed, releases pruned by retention are removed, and the deployment becomes `live`.
 
-- Kalau proxy tidak menjawab dalam 30 detik, langkah 4 dan 5 tetap jalan dan hal itu dicatat di log. Proxy yang mati tidak melayani siapa pun, dan menahan instance lama tanpa batas akan menghabiskan RAM serta menahan antrean semua app.
-- Server tanpa proxy (`--proxy-uid` tidak diberikan) melewati langkah 3 dan 4.
-- Perpindahan antara program dan static memakai urutan yang sama: proxy berpindah dulu, baru instance atau file lama dibersihkan. Saat app menjadi static, symlink `current` dihapus.
-- Deploy pertama sebuah app tidak punya instance lama, jadi tidak menunggu drain.
+- If the proxy does not answer within 30 seconds, steps 4 and 5 still run and this is logged. A dead proxy serves nobody, and keeping the old instance without limit would use up RAM and hold up every app's queue.
+- A server without a proxy (`--proxy-uid` not given) skips steps 3 and 4.
+- Switching between program and static uses the same order: the proxy moves first, then the old instance or files are cleaned up. When an app becomes static, the `current` symlink is removed.
+- The first deploy of an app has no old instance, so it does not wait for the drain.
 
-### Pemulihan
+### Recovery
 
-Deployment yang tertinggal di `switching` diselesaikan saat start: route table dikirim, proxy ditunggu, drain dijalankan, baru unit yang tidak punya baris `instances` dihapus, lalu deployment menjadi `live`. Urutan ini dijalankan sebelum langkah pemulihan lain yang menghapus unit.
+A deployment left in `switching` is completed at start: the route table is sent, the proxy is waited for, the drain runs, then units without an `instances` row are removed, and the deployment becomes `live`. This order runs before other recovery steps that remove units.
 
-## Konsekuensi
+## Consequences
 
-- **Lebih mudah**:
-  - Deploy dan rollback tidak memutus request yang selesai dalam 10 detik.
-  - App yang tidak bisa melayani tidak pernah menggantikan yang sedang jalan.
-- **Lebih sulit**:
-  - Dua instance app hidup bersamaan selama deploy, jadi server harus punya sisa RAM sebesar satu instance.
-  - Setiap deploy yang mengganti instance memakan waktu 10 detik lebih lama, dan mesin deploy yang dipakai bersama menunggu selama itu.
-  - Request yang lebih panjang dari 10 detik dan WebSocket ke instance lama terputus. Aplikasi harus menyambung ulang.
-  - **Perubahan perilaku**: app yang tidak mendengarkan di `PORT` sekarang gagal deploy.
-- **Dokumen**: 02-runtime, 06-interfaces (`[healthcheck]`), 08-data (tabel health check per rilis), CHANGELOG.
-- **Test**: health check gagal, lambat, dan berhasil; instance lama tidak dihentikan sebelum proxy mengonfirmasi; pemulihan di `switching`; skenario `just system` yang mengirim request terus-menerus selama deploy tanpa satu pun gagal.
+- **Easier**:
+  - Deploys and rollbacks do not cut requests that finish within 10 seconds.
+  - An app that cannot serve never replaces the running one.
+- **Harder**:
+  - Two instances of an app live together during a deploy, so the server must have room for one more instance.
+  - Every deploy that replaces an instance takes 10 seconds longer, and the shared deploy engine waits that long.
+  - Requests longer than 10 seconds and WebSockets to the old instance are cut. Applications have to reconnect.
+  - **Behaviour change**: an app that does not listen on `PORT` now fails to deploy.
+- **Documents**: 02-runtime, 06-interfaces (`[healthcheck]`), 08-data (per release health check table), CHANGELOG.
+- **Tests**: failing, slow and successful health checks; the old instance is not stopped before the proxy confirms; recovery in `switching`; a `just system` scenario that sends requests continuously during a deploy with none failing.

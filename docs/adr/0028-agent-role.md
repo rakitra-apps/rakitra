@@ -1,26 +1,26 @@
-# 0028 · Peran agent: `rakitrad --role agent` dan desired state berupa file berversi
+# 0028 · The agent role: `rakitrad --role agent` and desired state as versioned files
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-23 (rencana M7, "kerjakan M7 sampai selesai termasuk merge")
-- **Memperbarui**: [ADR 0027](0027-agent-channel.md) (memakai kanalnya dari sisi worker)
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the M7 plan, with the instruction to carry M7 through to the end, merges included)
+- **Updates**: [ADR 0027](0027-agent-channel.md) (uses its channel from the worker side)
 
-## Konteks
+## Context
 
-Worker harus tetap menjalankan app dan proxy-nya saat main mati atau tidak terjangkau, dan harus lebih ringan dari main. Ia tidak boleh membawa database, API, atau Web UI.
+A worker must keep running its apps and proxy while the main server is down or unreachable, and must be lighter than the main server. It must not carry a database, API or Web UI.
 
-## Keputusan
+## Decision
 
-1. **`rakitrad --role agent`** (bawaan `--role main`). Peran agent tidak membuka SQLite, tidak membuat `api.sock`, tidak menyajikan Web UI, dan tidak membutuhkan master key (maka `--key-dir` tidak wajib). Ia tetap menolak berjalan sebagai root.
-2. **Direktori state** `--agent-state-dir` (bawaan `/var/lib/rakitra-agent`) berisi `main` (satu baris `host:port`), `ca.pem`, `worker.pem`, `worker.key`, dan `desired/`. Kunci wajib file biasa (bukan symlink) milik user agent dengan mode tanpa akses grup/lainnya; file lain juga harus file biasa, paling besar 64 KiB. Salah satu yang tidak memenuhi membuat agent menolak start.
-3. **Menyambung terus.** Agent menyambung ke main lewat `rakitra-link` dengan `Backoff` 1 detik sampai 60 detik plus jitter, menjawab `ping` dengan `pong`, dan menyambung ulang saat kanal putus. App yang sedang berjalan tidak bergantung pada kanal.
-4. **Desired state = file berversi** `desired/<versi 20 digit>.json`. Penulisan: file sementara, fsync, rename, fsync direktori. Versi harus naik ketat. Yang terbaru dan valid dipakai; bila yang terbaru rusak, agent jatuh ke versi sebelumnya. Tiga versi terakhir disimpan. File paling besar 1 MiB dan harus JSON; dibuka dengan `O_NOFOLLOW`; direktorinya mode 0700.
-5. **Anggaran**: RSS idle dan puncak ≤ 15 MiB, diukur oleh `rakitra-budget agent` terhadap main palsu (`just budget`).
+1. **`rakitrad --role agent`** (default `--role main`). The agent role does not open SQLite, does not create `api.sock`, does not serve a Web UI and does not need a master key (so `--key-dir` is not required). It still refuses to run as root.
+2. **The state directory** `--agent-state-dir` (default `/var/lib/rakitra-agent`) holds `main` (one `host:port` line), `ca.pem`, `worker.pem`, `worker.key` and `desired/`. The key must be a regular file (not a symlink) owned by the agent user with a mode without group or other access; the other files must also be regular files of at most 64 KiB. Any one that does not qualify makes the agent refuse to start.
+3. **Keeps connecting.** The agent connects to the main server through `rakitra-link` with `Backoff` from 1 to 60 seconds plus jitter, answers `ping` with `pong`, and reconnects when the channel drops. Running apps do not depend on the channel.
+4. **Desired state is a versioned file** `desired/<20 digit version>.json`. Writing: temporary file, fsync, rename, directory fsync. Versions must rise strictly. The newest valid one is used; if the newest is broken, the agent falls back to the previous version. The last three versions are kept. A file is at most 1 MiB and must be JSON; it is opened with `O_NOFOLLOW`; its directory has mode 0700.
+5. **Budget**: idle and peak RSS of 15 MiB or less, measured by `rakitra-budget agent` against a fake main server (`just budget`).
 
-## Konsekuensi
+## Consequences
 
-- Kanal baru membawa jabat tangan dan detak jantung saja. Pesan desired state, secret (7.4), status, log, dan penulisan file kredensial (lewat `join`) menyusul di 7.5; `Store::commit` belum dipanggil sampai saat itu.
-- Unit systemd untuk agent dan perintah `join` di installer menyusul di 7.5. Sampai itu, direktori state diisi tangan.
-- Sertifikat worker belum diperbarui (lihat ADR 0026).
-- Belum diuji di VM sungguhan (10.2).
+- The channel only carries the handshake and heartbeat. Desired state, secret (7.4), status and log messages, and writing the credential files (through `join`), follow in 7.5; `Store::commit` is not called until then.
+- The systemd unit for the agent and the `join` command in the installer follow in 7.5. Until then the state directory is filled by hand.
+- Worker certificates are not renewed yet (see ADR 0026).
+- Not tested on a real VM yet (10.2).

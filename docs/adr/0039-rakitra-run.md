@@ -1,36 +1,36 @@
-# 0039 · `rakitra-run`: launcher sandbox untuk OpenRC
+# 0039 · `rakitra-run`: the sandbox launcher for OpenRC
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: pengelola proyek
-- **Disetujui oleh**: owner, 2026-12-23 (rencana 8.1: crate `landlock` dan `seccompiler`, fail-closed bila Landlock tidak ada, `bins/rakitra-run`)
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the 8.1 plan: the `landlock` and `seccompiler` crates, fail closed without Landlock, `bins/rakitra-run`)
 
-## Konteks
+## Context
 
-Di systemd, sandbox app ditulis helper sebagai direktif unit ([ADR 0010](0010-native-runtime-systemd.md)). OpenRC tidak punya direktif seperti itu. [02-runtime](../02-runtime.md#native-systemd-atau-openrc) menetapkan launcher `rakitra-run` yang membungkus app sebelum `exec`, dengan isolasi yang kurang lebih setara. Dokumen ini menetapkan bentuknya. Integrasi dengan `supervise-daemon` dan helper adalah 8.2.
+On systemd, the helper writes the app sandbox as unit directives ([ADR 0010](0010-native-runtime-systemd.md)). OpenRC has no such directives. [02-runtime](../02-runtime.md#native-systemd-or-openrc) sets out the `rakitra-run` launcher that wraps the app before `exec`, with roughly equivalent isolation. This document sets its form. Integration with `supervise-daemon` and the helper is 8.2.
 
-## Keputusan
+## Decision
 
-1. **Satu argumen: berkas spec.** `rakitra-run [--allow-degraded] <spec.json>`. Isi berkas adalah `UnitSpec` yang sama dengan unit systemd ([rakitra-ipc](../../crates/rakitra-ipc/src/helper.rs)), jadi tipe, batas, dan `deny_unknown_fields`-nya tidak diduplikasi. Helper menulisnya di `/etc/rakitra/run/<app>--<port>.json` (8.2). Launcher menolak berkas yang bukan milik root, bisa ditulis group/other, lebih dari 64 KiB, atau bukan berkas biasa; nama berkasnya harus sama dengan `<app>--<port>` isi spec. Tidak ada shell, tidak ada argumen lain.
-2. **Urutan penguncian**, semuanya dalam satu proses tanpa `fork`, lalu `exec`:
-   1. baca spec dan env file (`/etc/rakitra/env/<app>.env`, root `0600`, format [ADR 0015](0015-env-file-and-app-logs.md)) selagi masih root;
-   2. cgroup v2: `/sys/fs/cgroup/rakitra/<app>--<port>` dengan `memory.max`, `cpu.max`, `pids.max` (512, sama dengan `TasksMax`), lalu masukkan proses sendiri;
-   3. mount namespace privat (`unshare`): `/` dibuat `rprivate` lalu di-bind read-only; `/tmp` tmpfs privat (`nosuid,nodev`); `/dev` tmpfs berisi `null`, `zero`, `full`, `random`, `urandom`; `/proc/sys` dan `/sys` read-only; hanya direktori data app (`/var/lib/rakitra-apps/<app>`, dibuat helper, milik `rk-<app>`) yang writable;
-   4. `no_new_privs`, `setgroups([])`, `setgid`, `setuid` ke `rk-<app>` (dibaca dari `/etc/passwd`, UID dan GID bukan 0), buang bounding set, capability, dan ambient set;
-   5. Landlock: ruleset dibuat dan path-nya dibuka selagi masih root (langkah 3), lalu diberlakukan di sini, setelah identitas berganti;
-   6. seccomp, terakhir;
-   7. `chdir` ke rilis, lingkungan baru (`PORT`, `PATH`, isi env file), `execve` program.
-   Gagal di langkah mana pun menghentikan peluncuran dengan kode keluar bukan nol dan pesan di stderr: app tidak pernah berjalan dengan sandbox setengah.
-3. **Landlock** (crate `landlock`, ABI terbaik yang tersedia): baca + eksekusi untuk `/usr`, `/lib`, `/bin`, `/sbin`, direktori toolchain; baca untuk `/etc` terpilih (`resolv.conf`, `hosts`, `ssl`, `nsswitch.conf`, `passwd`, `group`, `localtime`), `/proc/self`, `/dev` minimal; baca + eksekusi untuk rilis app; baca-tulis untuk data app dan `/tmp`. Port: bind TCP hanya ke port instance (setara `SocketBindAllow`/`SocketBindDeny`), connect bebas.
-4. **seccomp** (crate `seccompiler`): daftar putih setara `@system-service` untuk x86_64 dan aarch64, aksi untuk syscall di luar daftar `KILL_PROCESS`, sama dengan systemd. Hanya arsitektur native yang diizinkan. Daftar ditulis di kode sebagai tabel per arsitektur dan diuji oleh suite isolasi 8.3.
-   Mount namespace memakai `rustix::thread::unshare` (hanya `CLONE_NEWNS`); rustix menandainya usang karena varian lain berisiko, jadi pemanggilnya memakai `#[allow(deprecated)]` dengan alasan tertulis. Setiap mount di `/proc/self/mountinfo` dibuat read-only dengan flag aslinya dipertahankan, kecuali data app dan `/tmp`.
-5. **Fail-closed dan `--allow-degraded`.** Yang tidak pernah opsional: cgroup, user, `no_new_privs`, capability, seccomp, mount namespace. Landlock dan bagiannya (berkas ABI 1, jaringan ABI 4) wajib; bila kernel tidak mendukungnya, `rakitra-run` menolak jalan kecuali `--allow-degraded`, yang mencatat satu baris `degraded: <fitur>` per fitur yang hilang di stderr. Helper hanya memberi opsi itu bila owner menyalakannya di konfigurasi (8.2). UI menampilkan fitur yang hilang (8.3).
-6. **Dependensi**: `landlock` dan `seccompiler` (owner, 2026-12-23), `rustix` dengan fitur `thread` dan `mount`, `serde_json`, `clap` (builder). Tanpa tokio. `unsafe_code = "forbid"` tetap berlaku; `unsafe` hanya ada di dependensi.
-7. **Anggaran**: ≤ 3 MB RSS (hanya hidup sebentar sebelum `exec`, yang menggantikan prosesnya), binary ikut anggaran statis musl.
-8. **Pemecahan**: 8.1a spec, rencana murni, dan kerangka binary; 8.1b cgroup dan identitas; 8.1c mount dan Landlock; 8.1d seccomp dan target fuzz. Sampai 8.1d selesai, `rakitra-run` menolak menjalankan app (hanya `--check`).
+1. **One argument: the spec file.** `rakitra-run [--allow-degraded] <spec.json>`. The file content is the same `UnitSpec` as for systemd units ([rakitra-ipc](../../crates/rakitra-ipc/src/helper.rs)), so its types, limits and `deny_unknown_fields` are not duplicated. The helper writes it at `/etc/rakitra/run/<app>--<port>.json` (8.2). The launcher refuses a file that is not owned by root, is writable by group or other, is larger than 64 KiB, or is not a regular file; the file name must equal `<app>--<port>` from the spec. No shell, no other arguments.
+2. **Lockdown order**, all in one process without `fork`, then `exec`:
+   1. read the spec and env file (`/etc/rakitra/env/<app>.env`, root `0600`, format [ADR 0015](0015-env-file-and-app-logs.md)) while still root;
+   2. cgroup v2: `/sys/fs/cgroup/rakitra/<app>--<port>` with `memory.max`, `cpu.max`, `pids.max` (512, the same as `TasksMax`), then move itself into it;
+   3. private mount namespace (`unshare`): `/` made `rprivate` then bind mounted read only; `/tmp` a private tmpfs (`nosuid,nodev`); `/dev` a tmpfs holding `null`, `zero`, `full`, `random`, `urandom`; `/proc/sys` and `/sys` read only; only the app data directory (`/var/lib/rakitra-apps/<app>`, made by the helper, owned by `rk-<app>`) is writable;
+   4. `no_new_privs`, `setgroups([])`, `setgid`, `setuid` to `rk-<app>` (read from `/etc/passwd`, UID and GID not 0), drop the bounding set, capabilities and ambient set;
+   5. Landlock: the ruleset is created and its paths are opened while still root (step 3), then enforced here, after the identity changes;
+   6. seccomp, last;
+   7. `chdir` to the release, a fresh environment (`PORT`, `PATH`, the env file content), `execve` the program.
+   A failure at any step stops the launch with a non zero exit code and a message on stderr: an app never runs with half a sandbox.
+3. **Landlock** (the `landlock` crate, best available ABI): read and execute for `/usr`, `/lib`, `/bin`, `/sbin`, the toolchain directory; read for selected parts of `/etc` (`resolv.conf`, `hosts`, `ssl`, `nsswitch.conf`, `passwd`, `group`, `localtime`), `/proc/self`, a minimal `/dev`; read and execute for the app release; read and write for app data and `/tmp`. Ports: TCP bind only to the instance port (equivalent to `SocketBindAllow`/`SocketBindDeny`), connect unrestricted.
+4. **seccomp** (the `seccompiler` crate): an allowlist equivalent to `@system-service` for x86_64 and aarch64, with the action `KILL_PROCESS` for syscalls outside the list, the same as systemd. Only the native architecture is allowed. The list is written in code as a table per architecture and tested by the 8.3 isolation suite.
+   The mount namespace uses `rustix::thread::unshare` (only `CLONE_NEWNS`); rustix marks it deprecated because other variants are risky, so the caller uses `#[allow(deprecated)]` with a written reason. Every mount in `/proc/self/mountinfo` is made read only with its original flags kept, except app data and `/tmp`.
+5. **Fail closed and `--allow-degraded`.** Never optional: cgroup, user, `no_new_privs`, capabilities, seccomp, mount namespace. Landlock and its parts (files ABI 1, network ABI 4) are required; if the kernel does not support them, `rakitra-run` refuses to run unless given `--allow-degraded`, which logs one `degraded: <feature>` line per missing feature on stderr. The helper only passes that option if the owner turns it on in the configuration (8.2). The UI shows the missing features (8.3).
+6. **Dependencies**: `landlock` and `seccompiler` (owner, 2026-12-23), `rustix` with the `thread` and `mount` features, `serde_json`, `clap` (builder). No tokio. `unsafe_code = "forbid"` still applies; `unsafe` only exists in dependencies.
+7. **Budget**: 3 MB RSS or less (it only lives briefly before `exec`, which replaces the process), and the binary counts toward the static musl budget.
+8. **Split**: 8.1a spec, pure plan and binary skeleton; 8.1b cgroup and identity; 8.1c mounts and Landlock; 8.1d seccomp and fuzz target. Until 8.1d is done, `rakitra-run` refuses to run apps (only `--check`).
 
-## Konsekuensi
+## Consequences
 
-- Rencana penguncian (path, nilai cgroup, aturan Landlock) dihitung oleh fungsi murni dari spec, sehingga bisa dites tanpa root.
-- Cgroup yang tertinggal setelah app berhenti dipakai ulang oleh instance berikutnya dengan nama yang sama; helper menghapusnya saat unit dihapus (8.2).
-- Setara tidak berarti sama: tidak ada `ProtectClock`/`ProtectHostname` mandiri; seccomp dan `CAP` kosong menutupnya. Perbedaan dicatat di 8.3.
+- The lockdown plan (paths, cgroup values, Landlock rules) is computed by a pure function from the spec, so it can be tested without root.
+- A cgroup left after an app stops is reused by the next instance with the same name; the helper removes it when the unit is removed (8.2).
+- Equivalent does not mean identical: there is no separate `ProtectClock`/`ProtectHostname`; seccomp and an empty `CAP` set cover them. Differences are recorded in 8.3.

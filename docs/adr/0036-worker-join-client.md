@@ -1,25 +1,25 @@
-# 0036 · Klien join di worker: `rakitra join`
+# 0036 · The join client on a worker: `rakitra join`
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: pengelola proyek
-- **Disetujui oleh**: owner, 2026-12-23 (rencana M7, "lanjut ke 7.5d dan 7.5e sampai selesai")
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the M7 plan, with the instruction to continue with 7.5d and 7.5e through to the end)
 
-## Konteks
+## Context
 
-Main sudah menerbitkan token join dan menandatangani CSR ([ADR 0026](0026-internal-ca-and-join.md)), dan agent membaca kredensialnya dari direktori status ([ADR 0028](0028-agent-role.md)). Yang belum ada adalah pihak yang membuat kunci di worker, memanggil `POST /v1/agent/join`, dan menulis file kredensial itu. `rakitrad` tidak punya klien TLS ke domain publik (tidak memuat root CA sistem), sedangkan CLI `rakitra` sudah punya, dan petunjuk yang dicetak `rakitra server add` sudah menyebut `rakitra join`.
+The main server already issues join tokens and signs CSRs ([ADR 0026](0026-internal-ca-and-join.md)), and the agent reads its credentials from the state directory ([ADR 0028](0028-agent-role.md)). What is missing is the party that creates the keys on the worker, calls `POST /v1/agent/join` and writes those credential files. `rakitrad` has no TLS client for public domains (it does not load the system root CAs), while the `rakitra` CLI already does, and the instructions printed by `rakitra server add` already mention `rakitra join`.
 
-## Keputusan
+## Decision
 
-1. **`rakitra join <https://panel> --name <nama> [--state-dir <dir>]`** ada di CLI, memakai transport `https://` yang sama dengan `rakitra login` (root CA sistem, tanpa opsi melewati verifikasi). Alamat selain `https://` ditolak: token tidak boleh lewat jalur lain. Alamat IPv6 ditolak karena agent membaca `main` sebagai `host:port`.
-2. **Dijalankan sebagai user agent, bukan root** (ADR 0028). Root ditolak; direktori status (default `/var/lib/rakitra-agent`) dibuat 0700 bila belum ada, dan ditolak bila bukan direktori, tautan, milik user lain, atau bisa ditulis orang lain.
-3. **Kunci dibuat di worker**: kunci dan CSR sertifikat lewat `WorkerRequest::generate`, kunci kotak X25519 lewat `WorkerSecretKey::generate` ([ADR 0029](0029-worker-secrets.md)). Hanya CSR dan bagian publik kunci kotak yang dikirim.
-4. **Token tidak lewat argumen** (terlihat di `ps` dan riwayat shell): dibaca dari prompt tanpa gema, atau satu baris stdin. Token tidak masuk ke pesan galat.
-5. **File ditulis sebagai file biasa baru** (`create_new`, tanpa mengikuti tautan): `worker.key` dan `box.key` mode 0600; `ca.pem`, `worker.pem`, dan `main` mode 0644; `main` ditulis terakhir. Bila satu penulisan gagal, file yang sudah ditulis dihapus. Direktori yang sudah berisi salah satu file itu ditolak, supaya join ulang tidak menimpa kredensial yang masih hidup: operator menghapusnya dengan sadar.
-6. Jawaban main diperiksa sebelum ditulis: dua PEM sertifikat, masing-masing ≤ 64 KiB. Kepercayaan pada `ca.pem` bertumpu pada TLS ke domain panel (kepercayaan pada pemakaian pertama lewat kanal yang terverifikasi).
+1. **`rakitra join <https://panel> --name <name> [--state-dir <dir>]`** lives in the CLI and uses the same `https://` transport as `rakitra login` (system root CAs, no option to skip verification). Any address that is not `https://` is rejected: the token must not travel another way. IPv6 addresses are rejected because the agent reads `main` as `host:port`.
+2. **Run as the agent user, not root** (ADR 0028). Root is refused; the state directory (default `/var/lib/rakitra-agent`) is created 0700 if it does not exist, and refused if it is not a directory, is a link, belongs to another user or is writable by others.
+3. **Keys are made on the worker**: the certificate key and CSR through `WorkerRequest::generate`, the X25519 box key through `WorkerSecretKey::generate` ([ADR 0029](0029-worker-secrets.md)). Only the CSR and the public part of the box key are sent.
+4. **The token is not passed as an argument** (visible in `ps` and shell history): it is read from a prompt without echo, or one line of stdin. The token never appears in error messages.
+5. **Files are written as new regular files** (`create_new`, without following links): `worker.key` and `box.key` mode 0600; `ca.pem`, `worker.pem` and `main` mode 0644; `main` is written last. If one write fails, the files already written are removed. A directory that already holds any of these files is refused, so joining again does not overwrite credentials that are still alive: the operator deletes them deliberately.
+6. The answer from the main server is checked before writing: two certificate PEMs, each 64 KiB or less. Trust in `ca.pem` rests on TLS to the panel domain (trust on first use over a verified channel).
 
-## Konsekuensi
+## Consequences
 
-- CLI `rakitra` kini bergantung pada `rakitra-pki` (rcgen, x509-parser) dan `rakitra-crypto`, dan `rustix` memakai fitur `process`; tidak ada crate luar baru. Biner CLI menjadi lebih besar; anggarannya belum diukur.
-- Nama sertifikat tidak diperiksa di worker setelah join (main yang menentukan nama); pemeriksaan itu menyusul bersama pembaruan sertifikat.
-- Unit systemd agent dan subperintah `join` di installer ada di [ADR 0037](0037-agent-unit-installer.md).
+- The `rakitra` CLI now depends on `rakitra-pki` (rcgen, x509-parser) and `rakitra-crypto`, and `rustix` uses the `process` feature; there is no new external crate. The CLI binary gets larger; its budget has not been measured.
+- The certificate name is not checked on the worker after join (the main server decides the name); that check follows with certificate renewal.
+- The agent systemd unit and the `join` subcommand in the installer are in [ADR 0037](0037-agent-unit-installer.md).

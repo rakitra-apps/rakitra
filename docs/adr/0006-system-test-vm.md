@@ -1,86 +1,86 @@
-# 0006 · Lingkungan test sistem: VM QEMU dari cloud image resmi
+# 0006 · System test environment: QEMU VMs from official cloud images
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-10
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-10. Pilihan VM QEMU sendiri sudah disetujui owner sebagai keputusan K1 di [rencana Fase 1](../roadmap/fase-1.md#keputusan-owner); ADR ini mengatur rinciannya.
-- **Amandemen**: disetujui owner, 2026-12-10, setelah harness dibangun (PR #25). Lihat [Amandemen 2026-12-10](#amandemen-2026-12-10).
-- **Amandemen 2026-12-20**: disetujui owner, 2026-12-21. Lihat [Amandemen 2026-12-20](#amandemen-2026-12-20).
+- **Status**: Accepted
+- **Date**: 2026-12-10
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-10. The choice of our own QEMU VMs had already been approved by the owner as decision K1 in the [Phase 1 plan](../roadmap/fase-1.md#owner-decisions); this ADR sets the details.
+- **Amendment**: approved by the owner, 2026-12-10, after the harness was built (PR #25). See [Amendment 2026-12-10](#amendment-2026-12-10).
+- **Amendment 2026-12-20**: approved by the owner, 2026-12-21. See [Amendment 2026-12-20](#amendment-2026-12-20).
 
-## Konteks
+## Context
 
-Mulai Fase 1, banyak kode Rakitra hanya bisa diuji di sistem sungguhan: unit systemd dan script OpenRC, pembuatan user `rk-<app>`, nftables, cgroup v2, Landlock, seccomp, installer, dan proses yang berjalan sebagai root. `cargo test` di mesin pengembang tidak boleh melakukan semua itu, karena mengubah host dan butuh root.
+From Phase 1 on, much of Rakitra's code can only be tested on a real system: systemd units and OpenRC scripts, creating `rk-<app>` users, nftables, cgroup v2, Landlock, seccomp, the installer and processes running as root. `cargo test` on a developer machine may not do any of that, because it changes the host and needs root.
 
-Batasan:
-- Distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) harus diuji dengan init system dan kernel-nya sendiri ([09-platform-support](../09-platform-support.md)).
-- CI GitHub hanya berjalan untuk PR ke `main`. PR ke `develop` di-merge dengan gate lokal, jadi lingkungan ini harus jalan di mesin lokal dan di CI dengan cara yang sama.
-- Uji penerimaan memakai 1 vCPU / 512 MB (keputusan K2).
-- Image yang diunduh adalah input yang tidak dipercaya sampai diverifikasi.
-- Tidak menambah dependensi Rust kalau alat sistem yang sudah umum cukup.
+Constraints:
+- Tier 1 distributions (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) must be tested with their own init system and kernel ([09-platform-support](../09-platform-support.md)).
+- GitHub CI only runs for pull requests into `main`. Pull requests into `develop` are merged with local gates, so this environment must run the same way locally and in CI.
+- Acceptance testing uses 1 vCPU / 512 MB (decision K2).
+- A downloaded image is untrusted input until verified.
+- No new Rust dependency if common system tools are enough.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-1. **VM QEMU/KVM dari cloud image resmi.** Kernel, init system, dan paket persis seperti di VPS pengguna. Bisa dibatasi CPU dan RAM-nya. Kekurangannya: lebih lambat dinyalakan (beberapa detik dengan KVM), dan butuh akses `/dev/kvm`.
-2. **Container (Podman/Docker/LXD) dengan systemd di dalamnya.** Cepat, tetapi berbagi kernel dengan host. Test nftables, cgroup, Landlock, dan sysctl jadi mengubah host atau butuh privilege yang melemahkan isolasi. OpenRC di container juga tidak sama dengan di VM.
-3. **VM yang dikelola alat lain (Vagrant, Incus).** Menambah alat besar yang harus dipasang di mesin pengembang dan di CI, dengan lisensi dan perilaku yang harus diperiksa lagi.
+1. **QEMU/KVM VMs from official cloud images.** Kernel, init system and packages exactly as on a user's VPS. CPU and RAM can be limited. Cons: slower to start (a few seconds with KVM), and needs access to `/dev/kvm`.
+2. **Containers (Podman, Docker, LXD) with systemd inside.** Fast, but they share the host kernel. Tests of nftables, cgroup, Landlock and sysctl would change the host or need privileges that weaken isolation. OpenRC in a container is also not the same as in a VM.
+3. **VMs managed by another tool (Vagrant, Incus).** Adds a large tool to install on developer machines and in CI, with licences and behaviour to check again.
 
-## Keputusan
+## Decision
 
-**Pilihan 1**, dengan aturan berikut.
+**Option 1**, with the following rules.
 
-**Image**
-- Daftar image ada di `tools/vm/images.toml`: per distro dan arsitektur, URL image bertanggal (bukan `latest`) dan checksum SHA-512 yang dipin di repo. Mengganti image berarti PR yang mengubah URL dan checksum. Saat image diganti, checksum diambil dari file `SHA*SUMS` resmi yang tanda tangan GPG-nya diperiksa terhadap kunci distro.
-- Image yang diunduh disimpan di cache (`target/vm/images/`) dan dicek ulang checksum-nya setiap kali dipakai. Checksum yang tidak cocok menghapus file itu dan menghentikan run.
-- Image dasar tidak pernah diubah. Setiap run memakai overlay qcow2 baru di atasnya, yang dihapus setelah run selesai.
+**Images**
+- The image list is in `tools/vm/images.toml`: per distribution and architecture, a dated image URL (not `latest`) and a SHA-512 checksum pinned in the repository. Replacing an image means a pull request changing the URL and checksum. When an image is replaced, the checksum is taken from the official `SHA*SUMS` file whose GPG signature is checked against the distribution key.
+- Downloaded images are cached (`target/vm/images/`) and their checksum is checked every time they are used. A checksum mismatch deletes the file and stops the run.
+- The base image is never changed. Every run uses a new qcow2 overlay on top of it, deleted after the run.
 
-**Isolasi**
-- QEMU dijalankan sebagai user biasa, tidak pernah dengan `sudo`.
-- Jaringan memakai user-mode networking dengan `restrict=on`: VM tidak bisa menghubungi host maupun internet. Satu-satunya jalur adalah port SSH yang diteruskan ke `127.0.0.1` pada port acak.
-- Paket yang dibutuhkan test (mis. Pebble untuk ACME, server DNS untuk RFC 2136) dipasang sekali ke **image siap pakai** dalam langkah persiapan yang punya akses jaringan. Image siap pakai itu juga di-cache dan diidentifikasi dengan hash dari image dasar dan script persiapannya.
-- Akses ke VM memakai kunci SSH ed25519 yang dibuat baru setiap run, dan dikirim lewat cloud-init NoCloud (diambil dari SMBIOS, tanpa ISO, jadi tidak butuh alat pembuat ISO).
+**Isolation**
+- QEMU runs as an ordinary user, never with `sudo`.
+- Networking uses user mode networking with `restrict=on`: the VM cannot reach the host or the internet. The only path is a forwarded SSH port on `127.0.0.1` at a random port.
+- Packages the tests need (for example Pebble for ACME, a DNS server for RFC 2136) are installed once into a **ready to use image** in a preparation step that has network access. The ready image is cached too and identified by a hash of the base image and the preparation script.
+- Access to the VM uses an ed25519 SSH key generated for every run and sent through cloud-init NoCloud (taken from SMBIOS, without an ISO, so no ISO tool is needed).
 
 **Harness**
-- Crate `tools/vm` (`rakitra-vm`), tanpa dependensi baru. Ia memanggil `qemu-system-*`, `qemu-img`, `ssh`, `ssh-keygen`, dan `sha512sum` sebagai proses biasa: tanpa shell, dengan argumen tetap, dan setiap langkah punya timeout.
-- Default VM: 1 vCPU, 512 MB RAM, sama dengan target minimum. Skenario boleh meminta lebih bila perlu (mis. build), dan alasannya dicatat di skenario tersebut.
-- Skenario ditulis dalam Rust, memakai binary build musl yang dirilis (`just build`), dan tidak bagian dari `cargo test`, sehingga `cargo test` tetap tidak menyentuh host.
-- Logika harness (manifest, verifikasi checksum, susunan argumen QEMU, isi cloud-init, timeout) diuji dengan `cargo test` dan ikut gate coverage 95 %. Jalur yang menjalankan proses diuji dengan program pengganti (fake) dari `rakitra-testkit`, bukan dengan QEMU sungguhan.
-- Kalau `/dev/kvm` tidak bisa dipakai, harness berhenti dengan pesan yang menjelaskan cara memperbaikinya. Emulasi tanpa KVM hanya dipakai bila diminta secara eksplisit (`--tcg`), karena terlalu lambat untuk gate rutin.
+- Crate `tools/vm` (`rakitra-vm`), without new dependencies. It calls `qemu-system-*`, `qemu-img`, `ssh`, `ssh-keygen` and `sha512sum` as ordinary processes: no shell, fixed arguments, and every step has a timeout.
+- Default VM: 1 vCPU, 512 MB RAM, the same as the minimum target. A scenario may ask for more when needed (for example a build), and the reason is recorded in the scenario.
+- Scenarios are written in Rust, use the released musl build binaries (`just build`), and are not part of `cargo test`, so `cargo test` still does not touch the host.
+- The harness logic (manifest, checksum verification, QEMU argument construction, cloud-init content, timeouts) is tested with `cargo test` and takes part in the 95% coverage gate. The path that runs processes is tested with fake programs from `rakitra-testkit`, not with a real QEMU.
+- When `/dev/kvm` cannot be used, the harness stops with a message explaining how to fix it. Emulation without KVM is only used when explicitly asked (`--tcg`), because it is too slow for a routine gate.
 
-**Gate**
-- `just system <distro>`: semua skenario di satu distro. Wajib dijalankan sebelum merge PR yang menyentuh `rakitra-helper`, runtime, proxy, installer, atau `rakitra-run`, di distro yang relevan.
-- `just system-all`: semua distro tier 1. Wajib sebelum rilis, bersama `just long` dan `just mutants-all`.
-- CI untuk PR ke `main` dan rilis menjalankan `just system-all` untuk x86_64 di runner Linux GitHub (yang menyediakan KVM). aarch64 diuji di rilis; kalau runner arm64 tidak menyediakan KVM, rilis memakai `--tcg` dan durasinya dicatat.
+**Gates**
+- `just system <distro>`: all scenarios on one distribution. Required before merging a pull request that touches `rakitra-helper`, the runtime, proxy, installer or `rakitra-run`, on the relevant distributions.
+- `just system-all`: all tier 1 distributions. Required before a release, together with `just long` and `just mutants-all`.
+- CI for pull requests into `main` and for releases runs `just system-all` for x86_64 on a GitHub Linux runner (which provides KVM). aarch64 is tested at release; if the arm64 runner does not provide KVM, the release uses `--tcg` and the duration is recorded.
 
-## Konsekuensi
+## Consequences
 
-- Mesin pengembang butuh QEMU, `qemu-img`, OpenSSH client, dan akses ke `/dev/kvm` (biasanya lewat grup `kvm`). Kebutuhan ini dicatat di [testing](../dev/testing.md).
-- Test sistem lebih lambat dari unit test, jadi skenario dibuat untuk hal yang memang butuh sistem sungguhan. Logika lain tetap diuji dengan unit test dan property test.
-- Image siap pakai menjadi bagian dari rantai kepercayaan test. Script persiapannya ada di repo dan di-review seperti kode.
-- Langkah [0.3 dan 0.4](../roadmap/fase-1.md#m0--persiapan-fase-1) membangun harness dan gate ini. Dokumen yang diperbarui di langkah itu: [testing](../dev/testing.md), [code-review](../dev/code-review.md#1-gate-otomatis-ci), [gitflow](../dev/gitflow.md#rilis).
+- A developer machine needs QEMU, `qemu-img`, the OpenSSH client and access to `/dev/kvm` (usually through the `kvm` group). These requirements are recorded in [testing](../dev/testing.md).
+- System tests are slower than unit tests, so scenarios are made for things that really need a real system. Other logic is still tested with unit and property tests.
+- Ready to use images become part of the chain of trust of the tests. Their preparation scripts are in the repository and reviewed like code.
+- Steps [0.3 and 0.4](../roadmap/fase-1.md#m0--phase-1-preparation) build the harness and these gates. Documents updated in those steps: [testing](../dev/testing.md), [code-review](../dev/code-review.md#1-automated-gates-ci), [gitflow](../dev/gitflow.md#release).
 
-## Amandemen 2026-12-10
+## Amendment 2026-12-10
 
-Membangun harness ([`tools/vm`](../../tools/vm/README.md), PR #25) memperlihatkan beberapa hal yang tidak sesuai dengan rincian di atas. Owner menyetujui perubahan ini. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda.
+Building the harness ([`tools/vm`](../../tools/vm/README.md), PR #25) showed a few things that did not match the details above. The owner approved these changes. This section overrides the text above where they differ.
 
-1. **Checksum Debian tidak bertanda tangan.** Debian tidak menerbitkan tanda tangan GPG untuk checksum cloud image (`SHA512SUMS.sign` tidak ada). Image Debian karena itu dipin dari `SHA512SUMS` yang diunduh lewat HTTPS dari `cloud.debian.org`, dicocokkan dengan hash file yang diunduh, lalu di-review di PR yang mengganti image. Ubuntu dan Alpine tetap diverifikasi dengan GPG terhadap kunci distro. Langkahnya per distro ada di [README harness](../../tools/vm/README.md#mengganti-image).
-2. **Manifest image ditulis di kode Rust** ([`tools/vm/src/image.rs`](../../tools/vm/src/image.rs)), bukan di `tools/vm/images.toml`, supaya harness tidak butuh dependensi `toml`. Isinya tetap sama: nama, URL bertanggal, SHA-512, dan init system. Mengganti image tetap berarti PR yang mengubah URL dan checksum.
-3. **Fake proses ada di dalam crate harness** (`tools/vm/src/fake.rs`, hanya untuk `cfg(test)`), bukan di `rakitra-testkit`, karena hanya harness yang memakainya. Fake dipindah ke `rakitra-testkit` bila crate lain membutuhkannya.
-4. **Cek cgroup.** OpenRC di Alpine memasang hierarki cgroup *hybrid* secara default. Karena itu skenario `smoke` mewajibkan kernel *mendukung* cgroup v2 (`/proc/filesystems`), dan mencatat apakah cgroup v2 sudah ter-mount di `/sys/fs/cgroup` sebagai fakta. Setup Rakitra di Alpine wajib menyetel `rc_cgroup_mode="unified"` ([langkah 8.4](../roadmap/fase-1.md#m8--alpineopenrc--rakitra-run)).
-5. **Cakupan awal.** Hanya x86_64 yang dipin. aarch64 menyusul di [langkah 10.1](../roadmap/fase-1.md#m10--uji-akhir-dokumentasi-rilis-v020). Untuk Alpine, hanya rilis terbaru (3.25) yang dipin. Image siap pakai dibangun bersama skenario pertama yang membutuhkannya, di [langkah 5.4](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01).
-6. **QEMU** memakai `-vga std` di samping `-nodefaults`: GRUB Debian 13 me-reboot terus tanpa perangkat VGA. `-no-reboot` ditambahkan agar reboot yang tak terduga langsung menggagalkan run, bukan menunggu timeout boot.
+1. **Debian checksums are not signed.** Debian does not publish a GPG signature for cloud image checksums (`SHA512SUMS.sign` does not exist). Debian images are therefore pinned from the `SHA512SUMS` downloaded over HTTPS from `cloud.debian.org`, matched against the hash of the downloaded file, then reviewed in the pull request that replaces the image. Ubuntu and Alpine are still verified with GPG against the distribution key. The steps per distribution are in the [harness README](../../tools/vm/README.md#updating-an-image).
+2. **The image manifest is written in Rust code** ([`tools/vm/src/image.rs`](../../tools/vm/src/image.rs)), not in `tools/vm/images.toml`, so the harness does not need the `toml` dependency. The content is the same: name, dated URL, SHA-512 and init system. Replacing an image still means a pull request changing the URL and checksum.
+3. **The process fake is inside the harness crate** (`tools/vm/src/fake.rs`, only for `cfg(test)`), not in `rakitra-testkit`, because only the harness uses it. It moves to `rakitra-testkit` if another crate needs it.
+4. **Cgroup check.** OpenRC on Alpine mounts a *hybrid* cgroup hierarchy by default. So the `smoke` scenario requires the kernel to *support* cgroup v2 (`/proc/filesystems`), and records whether cgroup v2 is already mounted on `/sys/fs/cgroup` as a fact. Rakitra's setup on Alpine must set `rc_cgroup_mode="unified"` ([step 8.4](../roadmap/fase-1.md#m8--alpineopenrc--rakitra-run)).
+5. **Initial scope.** Only x86_64 is pinned. aarch64 follows in [step 10.1](../roadmap/fase-1.md#m10--final-testing-documentation-and-release-v020). For Alpine, only the latest release (3.25) is pinned. The ready to use image is built with the first scenario that needs it, in [step 5.4](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01).
+6. **QEMU** uses `-vga std` next to `-nodefaults`: Debian 13's GRUB reboots forever without a VGA device. `-no-reboot` was added so an unexpected reboot fails the run at once instead of waiting for the boot timeout.
 
-## Amandemen 2026-12-20
+## Amendment 2026-12-20
 
-Skenario pertama yang butuh program tambahan adalah `acme` ([langkah 5.4e](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01)): ia butuh Pebble. Amandemen ini mengganti *image siap pakai* dengan jalur yang lebih sempit.
+The first scenario that needs an extra program is `acme` ([step 5.4e](../roadmap/fase-1.md#m5--rakitra-proxy--acme-http-01)): it needs Pebble. This amendment replaces the *ready to use image* with a narrower path.
 
-1. **Tanpa image siap pakai.** Host mengunduh program tambahan dengan jalur yang sama seperti image: URL berversi, HTTPS, `--max-filesize`, dan SHA-512 yang dipin di kode ([`tools/vm/src/acme.rs`](../../tools/vm/src/acme.rs)), lalu mengirimnya ke VM lewat SSH. VM tetap `restrict=on` di setiap skenario: tidak ada langkah persiapan dengan jaringan, tidak ada cache image kedua, dan tidak ada skrip persiapan yang perlu di-hash.
-2. **Pebble v2.10.3** (`linux-amd64`) beserta sertifikat uji untuk listener-nya diunduh dari rilis dan tag resmi `letsencrypt/pebble`. SHA-256 rilis dicocokkan dengan digest yang diterbitkan GitHub, lalu SHA-512 yang dipin diambil dari file yang sama. Kunci listener itu materi uji publik (ada di repositori Pebble) dan hanya menjawab di dalam VM.
-3. **Berlaku untuk paket berikutnya.** Server DNS untuk RFC 2136 dan sejenisnya dipin dengan cara yang sama bila berupa satu binary. Kalau suatu saat butuh paket distro (dengan dependensi sendiri), image siap pakai dari keputusan awal tetap pilihan, dan amandemen ini diganti saat itu.
+1. **No ready to use image.** The host downloads the extra program the same way as images: versioned URL, HTTPS, `--max-filesize` and a SHA-512 pinned in code ([`tools/vm/src/acme.rs`](../../tools/vm/src/acme.rs)), then sends it to the VM over SSH. The VM stays `restrict=on` in every scenario: no preparation step with a network, no second image cache, and no preparation script to hash.
+2. **Pebble v2.10.3** (`linux-amd64`) and the test certificate for its listener are downloaded from the official `letsencrypt/pebble` release and tag. The release SHA-256 is matched against the digest GitHub publishes, then the pinned SHA-512 is taken from the same file. The listener key is public test material (it is in the Pebble repository) and only answers inside the VM.
+3. **Applies to later packages.** A DNS server for RFC 2136 and the like are pinned the same way when they are a single binary. If a distribution package (with its own dependencies) is ever needed, the ready to use image from the original decision remains an option, and this amendment is replaced then.
 
-## Tambahan 2026-12-25: paket distro untuk installer Alpine
+## Addendum 2026-12-25: distribution packages for the Alpine installer
 
-Skenario `alpine` menjalankan `install-files.sh` yang asli, yang memasang paket lewat `apk add`. Jaringan VM tidak dibuka. Host mengunduh indeks `APKINDEX.tar.gz` rilis Alpine lewat HTTPS, `apk` di VM menghitung paket yang dibutuhkan, lalu host mengunduh tepat paket itu dan mengirimnya ke VM sebagai satu-satunya repositori ([`tools/vm/src/mirror.rs`](../../tools/vm/src/mirror.rs)). Berbeda dari Pebble, paket tidak di-pin dengan SHA-512 di kode karena mirror Alpine menghapus versi lama; integritasnya dijamin tanda tangan indeks yang diperiksa `apk` dengan kunci di image yang di-pin.
+The `alpine` scenario runs the real `install-files.sh`, which installs packages with `apk add`. The VM network is not opened. The host downloads the `APKINDEX.tar.gz` of the Alpine release over HTTPS, `apk` in the VM computes the needed packages, then the host downloads exactly those packages and sends them to the VM as its only repository ([`tools/vm/src/mirror.rs`](../../tools/vm/src/mirror.rs)). Unlike Pebble, packages are not pinned with SHA-512 in code because Alpine mirrors delete old versions; their integrity comes from the index signature, which `apk` checks with the keys in the pinned image.
 
-## Tambahan 2026-12-25: skenario `units`
+## Addendum 2026-12-25: the `units` scenario
 
-Skenario lain menyalakan daemon dengan `systemd-run`, tanpa sandbox milik unit yang dikirim. Satu direktif di unit proxy (`RestrictSUIDSGID=yes`, yang menghilangkan `openat2`) karena itu lolos dari semua skenario padahal proxy tidak bisa start di server sungguhan. Skenario [`units`](../../tools/vm/src/units.rs) menjalankan `install-files.sh` di image systemd dan mensyaratkan ketiga service melayani tanpa restart. Ia berjalan paling akhir karena menggantikan daemon uji.
+The other scenarios start the daemons with `systemd-run`, without the sandbox of the shipped units. One directive in the proxy unit (`RestrictSUIDSGID=yes`, which removes `openat2`) therefore passed every scenario even though the proxy could not start on a real server. The [`units`](../../tools/vm/src/units.rs) scenario runs `install-files.sh` on a systemd image and requires all three services to serve without restarting. It runs last because it replaces the test daemons.

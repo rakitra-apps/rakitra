@@ -1,31 +1,34 @@
-# Matriks otorisasi
+# Authorization matrix
 
-Siapa yang boleh memanggil setiap operasi API lokal ([OpenAPI](openapi.json)). Tabel ini di-commit dan di-review seperti kode. Test `api::matrix` di `rakitrad` mengirim setiap operasi dari setiap jenis pemanggil, lalu membandingkan jawabannya dengan tabel. Operasi di dokumen OpenAPI yang tidak punya baris di sini, atau baris untuk operasi yang tidak ada, membuat test gagal ([testing](../dev/testing.md#matriks-otorisasi)).
+Who may call each operation of the local API ([OpenAPI](openapi.json)). This table is committed and reviewed like code. The `api::matrix` test in `rakitrad` sends every operation from every kind of caller, then compares the answers with the table. An operation in the OpenAPI document without a row here, or a row for an operation that does not exist, fails the test ([testing](../dev/testing.md#authorization-matrix)).
 
-Isi sel:
+Cell values:
 
-- `ok`: pemanggil lolos pemeriksaan sesi dan izin. Id di path dibuat baru dan body-nya `{}`, jadi jawabannya biasanya `404` atau `400`. Yang dinilai di sini hanya siapa yang boleh bertanya.
-- `unauthorized` (401): tidak ada sesi yang masih berlaku.
-- `reauth_required` (403): operasi sensitif di luar mode sudo.
-- `csrf_failed` (403): request cookie yang mengubah state tanpa token CSRF.
-- `forbidden` (403): role yang tidak boleh. Belum muncul selama semua user adalah owner.
+- `ok`: the caller passes the session and permission check. The id in the path is freshly generated and the body is `{}`, so the answer is usually `404` or `400`. Only who is allowed to ask is judged here.
+- `unauthorized` (401): there is no valid session.
+- `reauth_required` (403): a sensitive operation outside sudo mode.
+- `csrf_failed` (403): a cookie request that changes state without a CSRF token.
+- `forbidden` (403): a role that is not allowed.
+- `unavailable` (503): the caller passes the check, but a service the operation needs is not there, as in this test.
 
-Penerima webhook (`POST /v1/hooks/{id}/github` dan `/gitlab`) tidak memakai sesi sama sekali. Buktinya adalah signature dari secret webhook app ([ADR 0014](../adr/0014-webhooks.md)). Test ini tidak mengirim signature, jadi semua kolomnya `unauthorized`, termasuk untuk root dan pemanggil yang punya sesi.
+Webhook receivers (`POST /v1/hooks/{id}/github` and `/gitlab`) use no session at all. The proof is the signature made with the app's webhook secret ([ADR 0014](../adr/0014-webhooks.md)). This test sends no signature, so every column is `unauthorized`, including root and callers who have a session.
 
-Join worker (`POST /v1/agent/join`) juga tidak memakai sesi. Buktinya token join sekali pakai ([ADR 0026](../adr/0026-internal-ca-and-join.md)). Test ini mengirim body `{}`, jadi semua kolomnya `ok` (jawabannya `400`), bukan `unauthorized`.
+Worker join (`POST /v1/agent/join`) does not use a session either. The proof is a single use join token ([ADR 0026](../adr/0026-internal-ca-and-join.md)). This test sends the body `{}`, so every column is `ok` (the answer is `400`), not `unauthorized`.
 
-Kolom:
+Columns. The test reads the table by its header row, which is currently written in Indonesian, so the headings are listed here with their meaning:
 
-- **tanpa sesi**: user selain root, tanpa token.
-- **sesi kedaluwarsa**: bearer token sesi yang sudah melewati batas absolutnya.
-- **sesi dicabut**: bearer token sesi yang sudah dicabut.
-- **root tanpa sesi**: root di socket, tanpa token ([ADR 0009](../adr/0009-api-authentication.md)).
-- **bearer**: owner dengan bearer token, dalam mode sudo.
-- **bearer tanpa sudo**: owner dengan bearer token, di luar mode sudo.
-- **cookie**: owner dengan cookie sesi dan token CSRF, dalam mode sudo.
-- **cookie tanpa CSRF**: owner dengan cookie sesi tanpa token CSRF, dalam mode sudo.
+| Column heading | Caller |
+|---|---|
+| `tanpa sesi` | no session: a user other than root, without a token |
+| `sesi kedaluwarsa` | expired session: a bearer token of a session past its absolute limit |
+| `sesi dicabut` | revoked session: a bearer token of a revoked session |
+| `root tanpa sesi` | root without a session: root on the socket, without a token ([ADR 0009](../adr/0009-api-authentication.md)) |
+| `bearer` | the owner with a bearer token, in sudo mode |
+| `bearer tanpa sudo` | the owner with a bearer token, outside sudo mode |
+| `cookie` | the owner with a session cookie and CSRF token, in sudo mode |
+| `cookie tanpa CSRF` | the owner with a session cookie and no CSRF token, in sudo mode |
 
-Kolom untuk role lain (`viewer`, `developer`, `admin`) dan untuk project lain menyusul bersama RBAC di fase 2.
+Columns for other roles (`viewer`, `developer`, `admin`) and for other projects arrive with RBAC in Phase 2.
 
 | Method | Path | tanpa sesi | sesi kedaluwarsa | sesi dicabut | root tanpa sesi | bearer | bearer tanpa sudo | cookie | cookie tanpa CSRF |
 |---|---|---|---|---|---|---|---|---|---|

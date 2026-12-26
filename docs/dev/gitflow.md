@@ -1,126 +1,130 @@
 # Gitflow
 
-Semua pekerjaan, termasuk perubahan dokumentasi, memakai Gitflow. Kolaborator (kontributor eksternal dan Claude Code) tidak boleh commit langsung ke `main` atau `develop`. Owner dikecualikan supaya tetap leluasa bekerja dari CLI lokal; lihat [Proteksi branch](#proteksi-branch).
+All work, including documentation changes, uses Gitflow. Collaborators (external contributors and anyone working through the owner's account) may not commit directly to `main` or `develop`. The owner is exempt, to stay free to work from a local CLI; see [Branch protection](#branch-protection).
 
-## Branch
+## Branches
 
-| Branch | Dibuat dari | Digabung ke | Isi |
+| Branch | Created from | Merged into | Contents |
 |---|---|---|---|
-| `main` | — | — | Kode yang sudah dirilis. Setiap commit di `main` punya tag `vX.Y.Z` |
-| `develop` | `main` (sekali, di awal) | — | Integrasi. Harus selalu hijau semua gate (`just check`) |
-| `feature/<id>-<slug>` | `develop` | `develop` | Fitur baru, refactor, dokumentasi, CI, dependensi |
-| `bugfix/<id>-<slug>` | `develop` | `develop` | Perbaikan bug yang belum dirilis atau tidak mendesak |
-| `release/X.Y.Z` | `develop` | `main` **dan** `develop` | Persiapan rilis: bump versi, finalisasi changelog, perbaikan kecil |
-| `hotfix/X.Y.Z` | `main` | `main` **dan** `develop` | Perbaikan mendesak untuk versi rilis (termasuk kerentanan keamanan) |
+| `main` | none | none | Released code. Every commit on `main` has a `vX.Y.Z` tag |
+| `develop` | `main` (once, at the start) | none | Integration. Must pass all gates (`just check`) at the end of a phase |
+| `feature/<id>-<slug>` | `develop` | `develop` | New features, refactoring, documentation, CI, dependencies |
+| `bugfix/<id>-<slug>` | `develop` | `develop` | Fixes for unreleased or non-urgent bugs |
+| `release/X.Y.Z` | `develop` | `main` **and** `develop` | Release preparation: version bump, changelog, small fixes |
+| `hotfix/X.Y.Z` | `main` | `main` **and** `develop` | Urgent fixes for a released version (including security vulnerabilities) |
 
-**Penamaan**
-- Huruf kecil, kebab-case, maksimal 50 karakter.
-- `<id>` = nomor issue bila ada; kalau belum ada issue, hilangkan (`feature/acme-dns01-cloudflare`).
-- Contoh: `feature/12-ipc-protocol`, `bugfix/31-proxy-ws-timeout`, `release/0.2.0`, `hotfix/0.2.1`.
+**Naming**
 
-**Satu branch = satu tujuan.** Jangan menggabungkan fitur yang tidak berhubungan dalam satu branch. Kalau di tengah jalan menemukan masalah lain, catat sebagai issue atau buat branch terpisah.
+- Lowercase, kebab-case, at most 50 characters.
+- `<id>` is the issue number if there is one; without an issue, leave it out (`feature/acme-dns01-cloudflare`).
+- Examples: `feature/12-ipc-protocol`, `bugfix/31-proxy-ws-timeout`, `release/0.2.0`, `hotfix/0.2.1`.
 
-## Commit
+**One branch, one purpose.** Do not combine unrelated features in one branch. If you find another problem along the way, open an issue or make a separate branch.
 
-Format **Conventional Commits 1.0**, dalam bahasa Inggris:
+## Commits
+
+**Conventional Commits 1.0**, in English:
 
 ```
-<type>(<scope>): <ringkasan, huruf kecil, tanpa titik, ≤ 72 karakter>
+<type>(<scope>): <summary, lowercase, no trailing period, at most 72 characters>
 
-<body: kenapa perubahan ini dibuat dan apa dampaknya>
+<body: why this change is made and what it affects>
 
 <footer>
 ```
 
 - **type**: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `build`, `ci`, `chore`, `revert`
-- **scope**: komponen yang disentuh: `proxy`, `helper`, `rakitrad`, `agent`, `cli`, `tui`, `vpn`, `run`, `core`, `auth`, `db`, `ipc`, `runtime`, `build`, `dns`, `wg`, `crypto`, `web`, `site`, `installer`, `design`, `docs`, `ci`, `deps`
-- **Breaking change**: tambahkan `!` setelah scope dan footer `BREAKING CHANGE: <penjelasan + cara migrasi>`
-- **Perbaikan keamanan**: `fix(<scope>)` + footer `Security: <ringkasan, GHSA/CVE bila ada>`
-- **Footer wajib**: `Signed-off-by: <owner>` (DCO). Commit yang dibuat Claude Code juga menambahkan `Co-Authored-By: Claude …`.
+- **scope**: the component touched: `proxy`, `helper`, `rakitrad`, `agent`, `cli`, `tui`, `vpn`, `run`, `core`, `auth`, `db`, `ipc`, `runtime`, `build`, `dns`, `wg`, `crypto`, `web`, `site`, `installer`, `design`, `docs`, `ci`, `deps`
+- **Breaking change**: add `!` after the scope and a footer `BREAKING CHANGE: <explanation and migration steps>`
+- **Security fix**: `fix(<scope>)` with a footer `Security: <summary, GHSA/CVE if any>`
+- **Required footer**: `Signed-off-by: <name and email of the author>` (DCO).
 
-**Aturan commit**
-- Atomik: satu commit = satu perubahan logis.
-- Setiap commit harus bisa di-build dan lolos test (agar `git bisect` bisa dipakai).
-- Commit tidak boleh berisi secret, file besar biner, atau file hasil build.
-- Body menjelaskan **kenapa**, bukan mengulang diff.
+**Commit rules**
 
-**Pengecualian.** Riwayat `main` dan `develop` tidak pernah ditulis ulang. Commit yang melanggar aturan dan terlanjur masuk dicatat satu per satu, dengan id penuh dan alasannya, di daftar `EXEMPT` di `xtask/src/commits.rs`. `cargo xtask commits` tetap menampilkan commit itu beserta alasannya, tetapi tidak gagal karenanya. Menambah entri butuh persetujuan owner. Saat ini isinya satu: `c2f6682` (#7), yang subjeknya 77 karakter karena akhiran ` (#7)` dari squash merge.
+- Atomic: one commit is one logical change.
+- Every commit must build and pass the tests, so `git bisect` can be used.
+- A commit may not contain secrets, large binaries or build output.
+- The body explains **why**, not what the diff already shows.
 
-## Alur feature / bugfix
+**Exceptions.** The history of `main` and `develop` is never rewritten. Commits that break the rules and have already been merged are listed one by one, with full id and reason, in the `EXEMPT` list in `xtask/src/commits.rs`. `cargo xtask commits` still shows them with their reason but does not fail on them. Adding an entry needs the owner's approval. Today there is one: `c2f6682` (#7), whose subject is 77 characters long because of the ` (#7)` suffix from the squash merge.
+
+## Feature and bugfix flow
 
 ```bash
 git switch develop && git pull --ff-only
 git switch -c feature/12-ipc-protocol
 
-# kerjakan: test dulu, lalu implementasi (lihat docs/dev/testing.md)
-# commit kecil-kecil dengan format di atas
+# do the work: write tests with the code (see docs/dev/testing.md)
+# make small commits in the format above
 
-git fetch origin && git rebase origin/develop   # jaga branch tetap mutakhir
-# gate penuh ditunda sampai akhir fase (lihat docs/dev/code-review.md)
-# buka PR ke develop
+git fetch origin && git rebase origin/develop   # keep the branch up to date
+# the full gates are deferred to the end of the phase (see docs/dev/code-review.md)
+# open a pull request against develop
 ```
 
-- Branch feature diperbarui dengan **rebase**, bukan merge dari `develop`.
-- Force-push hanya ke branch milik sendiri, selalu dengan `--force-with-lease`.
-- CI GitHub tidak berjalan untuk PR ke `develop` ([alasannya](#ci-hanya-untuk-main)). Sejak 2026-12-23 PR ke `develop` tidak menunggu `just check`, review independen, atau `just fuzz-all`: semuanya dijalankan sekali di akhir fase, sebelum rilis ([urutan kerja](code-review.md#urutan-kerja)). Per PR cukup `cargo fmt` dan `cargo check` untuk package yang berubah; test ditulis tetapi tidak dijalankan, begitu pula mutation.
-- Merge ke `develop` memakai **squash merge**. Judul PR harus berformat Conventional Commit, karena judul itu menjadi pesan commit di `develop`. Bersama akhiran ` (#N)` yang ditambahkan GitHub, panjangnya tidak boleh lebih dari 72 karakter. Periksa sebelum merge dengan `cargo xtask title "<judul> (#N)"`.
-- Setelah merge, branch feature dihapus.
+- Feature branches are updated by **rebasing**, not by merging `develop` into them.
+- Force push only your own branch, always with `--force-with-lease`.
+- GitHub CI does not run for pull requests into `develop` ([why](#ci-only-for-main)). Since 2026-12-23 a pull request into `develop` does not wait for `just check`, an independent review or `just fuzz-all`: all of them run once at the end of the phase, before the release ([order of work](code-review.md#order-of-work)). Per pull request, `cargo fmt` and `cargo check` for the changed packages are enough; tests are written but not run, and neither is mutation testing.
+- Merging into `develop` uses a **squash merge**. The pull request title must be a Conventional Commit, because it becomes the commit message on `develop`. Together with the ` (#N)` suffix GitHub adds, it may not exceed 72 characters. Check before merging with `cargo xtask title "<title> (#N)"`.
+- After the merge, the feature branch is deleted.
 
-## Rilis
+## Release
 
-1. Dari `develop` yang hijau: `git switch -c release/X.Y.Z`.
-2. Bump versi di `Cargo.toml` (workspace) dan `package.json` (web, site).
-3. Di `CHANGELOG.md`, pindahkan isi `[Unreleased]` ke `[X.Y.Z] - YYYY-MM-DD` dan perbarui tautan perbandingan.
-4. Jalankan matriks test penuh di lokal: `just check`, `just long` (fuzz 1 jam per target, semua sekaligus, lalu proptest 100 000 kasus), dan `just mutants-all` (mutation testing seluruh workspace). Lalu `just system-all` (test sistem di VM semua distro tier 1, [test sistem](testing.md#test-sistem)); tier 2 menyusul setelah image-nya dipin (dicatat di [roadmap](../10-roadmap.md)). PR rilis ke `main` lalu menjalankan semua gate di CI, termasuk test dan build di aarch64. Run panjang yang sama juga bisa dijalankan di GitHub bila perlu: `gh workflow run ci.yml --ref release/X.Y.Z -f long=true`.
-5. Di branch rilis hanya boleh: bump versi, changelog, dan perbaikan bug kecil. Tidak ada fitur baru.
-6. Owner menyetujui → merge `--no-ff` ke `main` → tag beranotasi & bertanda tangan `vX.Y.Z` (`git tag -s vX.Y.Z -m "Rakitra vX.Y.Z"` di commit merge itu, lalu push tag-nya).
-7. Merge `--no-ff` `main` kembali ke `develop` lewat PR dari `main`. Changelog-nya diperiksa di lokal seperti PR rilis, karena PR itu membawa bagian versi yang ditambahkan rilis: `cargo xtask changelog origin/develop --release`.
-8. CI (`.github/workflows/release.yml`) membangun, menandatangani, dan menerbitkan artefak rilis: memeriksa bahwa tag sama dengan versi workspace dan ada di `main`, membangun `rakitrad`, `rakitra-helper`, `rakitra-proxy`, dan `rakitra` static musl untuk x86_64 dan aarch64, bersama `packaging/` (arsip `.tar.gz` yang byte-nya sama untuk commit yang sama), menulis `SHA256SUMS`, menandatanganinya dengan cosign tanpa kunci, memverifikasi tanda tangan itu, lalu membuat GitHub release dengan isi bagian versi itu dari `CHANGELOG.md`. Cara pengguna memeriksa rilis ada di [keamanan](../04-security.md#supply-chain). PR yang mengubah `release.yml` menjalankan semua langkah itu kecuali penerbitan.
+1. From a green `develop`: `git switch -c release/X.Y.Z`.
+2. Bump the version in `Cargo.toml` (workspace), and in `package.json` once the web UI and site exist.
+3. In `CHANGELOG.md`, move the contents of `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD` and update the comparison links.
+4. Run the full test matrix locally: `just check`, `just long` (1 hour of fuzzing per target, all at once, then proptest with 100,000 cases) and `just mutants-all` (mutation testing of the whole workspace). Then `just system-all` (system tests in VMs for every tier 1 distribution, [system tests](testing.md#system-tests)); tier 2 follows once its images are pinned (recorded in the [roadmap](../10-roadmap.md)). The release pull request into `main` then runs all gates in CI, including tests and builds on aarch64. The same long runs can also be run on GitHub if needed: `gh workflow run ci.yml --ref release/X.Y.Z -f long=true`.
+5. On the release branch only the version bump, the changelog and small bug fixes are allowed. No new features.
+6. The owner approves, merges into `main` with `--no-ff` and creates a signed, annotated tag `vX.Y.Z` on that merge commit (`git tag -s vX.Y.Z -m "Rakitra vX.Y.Z"`), then pushes the tag.
+7. Merge `main` back into `develop` with `--no-ff` through a pull request from `main`. Its changelog is checked locally like a release pull request, because it carries the version section the release added: `cargo xtask changelog origin/develop --release`.
+8. CI (`.github/workflows/release.yml`) builds, signs and publishes the release artifacts: it checks that the tag matches the workspace version and is on `main`, builds `rakitrad`, `rakitra-helper`, `rakitra-proxy` and `rakitra` as static musl binaries for x86_64 and aarch64 together with `packaging/` (`.tar.gz` archives that are byte identical for the same commit), writes `SHA256SUMS`, signs it with keyless cosign, verifies that signature, then creates the GitHub release with that version's section of `CHANGELOG.md`. How users verify a release is described in [security](../04-security.md#supply-chain). A pull request that changes `release.yml` runs all of these steps except publishing.
 
 ## Hotfix
 
-1. Dari `main`: `git switch -c hotfix/X.Y.Z` (patch version naik).
-2. Perbaiki dengan test regresi yang gagal sebelum perbaikan.
-3. Catat di `CHANGELOG.md` (kategori `Fixed` atau `Security`).
-4. Owner menyetujui → merge `--no-ff` ke `main` + tag → merge `--no-ff` ke `develop`.
-5. Untuk kerentanan keamanan: kerjakan di repo privat / security advisory sampai rilis, lalu umumkan.
+1. From `main`: `git switch -c hotfix/X.Y.Z` (the patch version goes up).
+2. Fix it with a regression test that fails before the fix.
+3. Record it in `CHANGELOG.md` (category `Fixed` or `Security`).
+4. The owner approves, merges into `main` with `--no-ff` and tags, then merges into `develop` with `--no-ff`.
+5. For a security vulnerability: work in a private repository or security advisory until the release, then announce it.
 
-## Versi
+## Versions
 
-- **SemVer** dengan satu versi untuk seluruh workspace (semua binary punya versi yang sama).
-- Sebelum `1.0.0`: kenaikan minor (`0.x.0`) untuk fitur dan breaking change, patch (`0.x.y`) untuk perbaikan.
-- Versi protokol IPC dan versi skema database dicatat terpisah dan dinaikkan setiap ada perubahan format.
+- **SemVer** with one version for the whole workspace (all binaries share the same version).
+- Before `1.0.0`: a minor bump (`0.x.0`) for features and breaking changes, a patch bump (`0.x.y`) for fixes.
+- The IPC protocol version and database schema version are recorded separately and raised on every format change.
 
-## Proteksi branch
+## Branch protection
 
-Default branch repository adalah `main`.
+The repository's default branch is `main`.
 
-**Untuk kolaborator** (kontributor eksternal dan Claude Code):
-- Tidak ada commit atau push langsung ke `main` maupun `develop`.
-- `develop` hanya menerima PR dari branch kerja (`feature/*`, `bugfix/*`), tidak pernah dari `main`.
-- `main` hanya menerima merge dari `develop`, dan merge itu dilakukan owner saat rilis.
-- `release/*`, `hotfix/*`, dan tag dibuat oleh owner.
+**For collaborators:**
 
-**Owner** tidak terikat aturan di atas. Owner boleh commit, merge, membuat rilis dan hotfix, serta memberi tag langsung dari CLI lokal. Alur [Rilis](#rilis) dan [Hotfix](#hotfix) dijalankan oleh owner.
+- No direct commits or pushes to `main` or `develop`.
+- `develop` accepts only pull requests from work branches (`feature/*`, `bugfix/*`), never from `main`.
+- `main` accepts only merges from `develop`, done by the owner at release time.
+- `release/*`, `hotfix/*` and tags are created by the owner.
 
-**Di GitHub**, ruleset hanya memasang pengaman yang tidak pernah menghalangi owner:
-- `main` dan `develop`: tanpa force-push, tanpa penghapusan branch;
-- tag `v*` hanya bisa dibuat oleh owner atau CI rilis.
+**The owner** is not bound by these rules and may commit, merge, make releases and hotfixes and tag directly from a local CLI. The [Release](#release) and [Hotfix](#hotfix) flows are run by the owner.
 
-Ruleset tidak mewajibkan approval PR. Claude Code bekerja dengan akun GitHub owner, dan GitHub tidak mengizinkan seseorang meng-approve PR-nya sendiri. Kewajiban approval di GitHub hanya akan memaksa bypass admin di setiap merge (diputuskan owner, 2026-12-10). Penggantinya:
-- persetujuan merge diberikan owner secara eksplisit (di chat atau review), sesuai [CLAUDE.md](../../CLAUDE.md#izin);
-- Claude Code me-merge PR ke `develop` dengan `gh pr merge --squash` setelah owner menyetujuinya; `just check` tidak lagi disyaratkan per PR (ditunda ke akhir fase). PR ke `main` hanya di-merge bila semua status check CI-nya hijau.
+**On GitHub**, rulesets only set guards that never block the owner:
 
-### CI hanya untuk `main`
+- `main` and `develop`: no force push, no branch deletion;
+- `v*` tags can only be created by the owner or the release CI.
 
-CI GitHub ([`ci.yml`](../../.github/workflows/ci.yml)) hanya berjalan untuk PR ke `main` (rilis dan hotfix), dan saat dijalankan manual. Tidak ada CI untuk PR atau push ke `develop`, dan tidak ada jadwal malam atau mingguan. Gate yang sama dijalankan di lokal dengan `just check` sebelum setiap merge ke `develop`, dan run panjang (`just long`, `just mutants-all`) sebelum setiap rilis (diputuskan owner, 2026-12-10, supaya tidak menunggu CI di setiap PR).
+The rulesets do not require pull request approval. Work done through the owner's account cannot be approved on GitHub by the same account, so a required approval would only force an admin bypass on every merge (owner decision, 2026-12-10). Instead:
 
-Akibatnya:
-- Test dan build aarch64 baru berjalan di PR ke `main`, karena mesin lokal x86_64. Masalah khusus aarch64 baru terlihat saat rilis.
-- Build musl dan uji anggaran di lokal butuh `musl-gcc` (paket `musl-tools`).
-- Tidak ada bukti independen di GitHub untuk PR ke `develop`; buktinya adalah output gate lokal yang dicantumkan di laporan.
-- PR dari kontributor luar tidak boleh dijalankan begitu saja di mesin lokal, karena build dan test-nya menjalankan kode mereka. Baca diff-nya dulu, atau jalankan di VM/container sekali pakai.
+- the owner approves each merge explicitly (in chat or in review);
+- after approval, a pull request into `develop` is merged with `gh pr merge --squash`; `just check` is no longer required per pull request (deferred to the end of the phase). A pull request into `main` is merged only when all its CI status checks are green.
 
-Aturan asal branch ("`main` hanya dari `develop`", "`develop` tidak dari `main`") juga dijaga lewat persetujuan owner, karena ruleset GitHub tidak bisa membatasinya.
+### CI only for `main`
 
-Claude Code tetap mengikuti tabel izin di [CLAUDE.md](../../CLAUDE.md#izin): merge dan push butuh persetujuan owner, kecuali yang tercakup izin tetap.
+GitHub CI ([`ci.yml`](../../.github/workflows/ci.yml)) runs only for pull requests into `main` (releases and hotfixes) and when started by hand. There is no CI for pull requests or pushes to `develop`, and no nightly or weekly schedule for these gates. The same gates run locally with `just check`, and the long runs (`just long`, `just mutants-all`) before every release (owner decision, 2026-12-10, to avoid waiting for CI on every pull request).
+
+The consequences:
+
+- aarch64 tests and builds first run on the pull request into `main`, because the local machine is x86_64. Problems specific to aarch64 only show at release time.
+- Local musl builds and budget tests need `musl-gcc` (package `musl-tools`).
+- There is no independent proof on GitHub for pull requests into `develop`; the proof is the local gate output quoted in the report.
+- Do not run pull requests from outside contributors on a local machine without looking first, because building and testing them runs their code. Read the diff first, or run it in a disposable VM or container.
+
+The branch source rules ("`main` only from `develop`", "`develop` never from `main`") are also enforced by the owner's approval, because GitHub rulesets cannot restrict them.

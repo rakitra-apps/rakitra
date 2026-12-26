@@ -1,174 +1,172 @@
-# 0010 · Runtime native di systemd: operasi helper, unit, dan tata letak file
+# 0010 · Native runtime on systemd: helper operations, units and file layout
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-12
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-12 (`systemctl` tanpa `zbus`, env file disalin helper, file app di luar data dir, status lewat `rakitrad`)
-- **Memperbarui**: [02-runtime](../02-runtime.md) (struktur rilis), [09-platform-support](../09-platform-support.md) (letak `ServiceManager`)
+- **Status**: Accepted
+- **Date**: 2026-12-12
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-12 (`systemctl` without `zbus`, env file copied by the helper, app files outside the data directory, status through `rakitrad`)
+- **Updates**: [02-runtime](../02-runtime.md) (release layout), [09-platform-support](../09-platform-support.md) (location of `ServiceManager`)
 
-## Konteks
+## Context
 
-M3 menjalankan app sebagai service systemd di bawah user Linux `rk-<app>` ([02-runtime](../02-runtime.md#native-systemd-atau-openrc)). Langkah 3.1 dan 3.2 butuh ADR sebelum kode ditulis: operasi apa saja yang ditambahkan ke allowlist `rakitra-helper`, dan bagaimana systemd dikendalikan (D-Bus lewat `zbus` atau `systemctl`).
+M3 runs apps as systemd services under a Linux user `rk-<app>` ([02-runtime](../02-runtime.md#native-systemd-or-openrc)). Steps 3.1 and 3.2 need an ADR before code is written: which operations are added to the `rakitra-helper` allowlist, and how systemd is controlled (D-Bus through `zbus`, or `systemctl`).
 
-Batasan yang berlaku:
+Constraints:
 
-- **Batas privilege.** `rakitrad` dianggap bisa dibobol ([04-security](../04-security.md)). `rakitrad` yang dibobol memang menguasai semua app, karena ia yang men-deploy kodenya. Namun ia tidak boleh mendapat lebih dari itu: tidak boleh menjadi root, membaca file milik root, atau menjalankan sesuatu sebagai user lain selain `rk-<app>` dengan sandbox penuh.
-- **Anggaran.** Helper ≤ 3 MB RAM dan ≤ 2 MB binary. Sisa anggaran binary `rakitrad` sekitar 170 KiB dari 5 MiB.
-- **Batas frame helper** 64 KiB ([ADR 0002](0002-ipc-wire-format.md)). Env var sebuah app bisa jauh lebih besar: 256 var × 64 KiB = 16 MiB.
-- **Data dir `rakitrad`** (`/var/lib/rakitra`) bermode `0700` ([08-data](../08-data.md)). User `rk-<app>` tidak bisa masuk ke sana, padahal 02-runtime menaruh rilis app di `/var/lib/rakitra/apps/<app>/`.
-- **Dua dokumen berbeda soal letak `ServiceManager`.** Roadmap 3.2 menaruhnya di crate baru `rakitra-runtime`, sedangkan 09-platform-support menaruhnya di `rakitra-helper`.
-- **Root tidak boleh bekerja di path yang bisa diubah `rakitrad`.** Kalau helper atau systemd (yang juga root) membaca, menulis, atau mengubah pemilik sesuatu di direktori milik `rakitrad`, `rakitrad` bisa memasang symlink ke `/etc/shadow` atau file root lain.
+- **Privilege boundary.** `rakitrad` is assumed to be breakable ([04-security](../04-security.md)). A compromised `rakitrad` does control all apps, because it deploys their code. But it may not gain more than that: it may not become root, read files owned by root, or run anything as a user other than `rk-<app>` with a full sandbox.
+- **Budgets.** Helper at most 3 MB RAM and 2 MB binary. The remaining `rakitrad` binary budget is about 170 KiB out of 5 MiB.
+- **Helper frame limit** of 64 KiB ([ADR 0002](0002-ipc-wire-format.md)). The env vars of one app can be much larger: 256 variables of 64 KiB is 16 MiB.
+- **The `rakitrad` data directory** (`/var/lib/rakitra`) has mode `0700` ([08-data](../08-data.md)). A user `rk-<app>` cannot enter it, although 02-runtime places app releases in `/var/lib/rakitra/apps/<app>/`.
+- **Two documents disagree on where `ServiceManager` lives.** Roadmap 3.2 puts it in a new crate `rakitra-runtime`, while 09-platform-support puts it in `rakitra-helper`.
+- **Root must not work on a path that `rakitrad` can change.** If the helper or systemd (also root) reads, writes or changes the owner of something in a directory owned by `rakitrad`, `rakitrad` can plant a symlink to `/etc/shadow` or another root file.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-### A. Siapa yang menyusun isi unit systemd
+### A. Who composes the systemd unit
 
-1. **`rakitrad` menyusun teks unit, helper hanya menulisnya.**
-   - Kelebihan: helper tetap kecil.
-   - Kekurangan: `rakitrad` yang dibobol cukup menulis `User=root` atau `ExecStartPre=+/bin/sh` untuk menjadi root. Helper harus mem-parse ulang teks unit untuk mencegahnya, dan parser seperti itu sulit dibuat benar.
-2. **Helper menyusun unit dari spec bertipe.** `rakitrad` hanya mengirim nilai yang memang boleh berbeda antar app: nama app, port, program dan argumennya, serta batas resource. Semua direktif lain, termasuk `User=`, hardening, dan path, ditulis tetap oleh helper.
-   - Kelebihan: tidak ada direktif yang bisa disisipkan dari luar, dan tidak ada parser unit.
-   - Kekurangan: kode render unit berjalan sebagai root, jadi harus dites ketat dan di-fuzz.
+1. **`rakitrad` composes the unit text, the helper only writes it.**
+   - Pros: the helper stays small.
+   - Cons: a compromised `rakitrad` only needs to write `User=root` or `ExecStartPre=+/bin/sh` to become root. The helper would have to parse the unit text again to prevent it, and such a parser is hard to get right.
+2. **The helper composes the unit from a typed spec.** `rakitrad` only sends the values that may differ between apps: app name, port, program and arguments, and resource limits. All other directives, including `User=`, hardening and paths, are written by the helper itself.
+   - Pros: no directive can be injected from outside, and no unit parser is needed.
+   - Cons: unit rendering code runs as root, so it must be tested strictly and fuzzed.
 
-### B. Cara mengendalikan systemd
+### B. How to control systemd
 
-1. **Helper menjalankan `/usr/bin/systemctl`** dengan path absolut, argumen tetap, environment kosong, dan batas waktu. Tidak ada shell.
-   - Kelebihan: tanpa dependensi baru, binary helper tetap kecil, dan perilakunya sama dengan yang dilihat admin di terminal.
-   - Kekurangan: satu proses baru per operasi (beberapa milidetik, dan operasinya jarang). Status harus di-parse dari output teks `systemctl show`, yang formatnya stabil (`key=value`).
-2. **`zbus` di helper** (D-Bus bertipe).
-   - Kelebihan: panggilan bertipe, dan bisa berlangganan perubahan status unit.
-   - Kekurangan: dependensi besar di proses root. Anggaran helper 2 MB binary dan 3 MB RAM hampir pasti terlampaui, dan permukaan serangan di root bertambah.
-3. **`zbus` di `rakitrad` dengan aturan polkit** yang mengizinkan user `rakitrad` mengendalikan unit `rakitra-*`.
-   - Kelebihan: helper tidak terlibat sama sekali.
-   - Kekurangan: sisa anggaran binary `rakitrad` sekitar 170 KiB tidak cukup untuk `zbus`. Aturan polkit berupa JavaScript yang tidak ada di server minimal. Selain itu, unit tetap harus ditulis root.
+1. **The helper runs `/usr/bin/systemctl`** with an absolute path, fixed arguments, an empty environment and a timeout. No shell.
+   - Pros: no new dependency, the helper binary stays small, and behaviour matches what an admin sees in a terminal.
+   - Cons: one new process per operation (a few milliseconds, and operations are rare). Status must be parsed from the text output of `systemctl show`, whose format is stable (`key=value`).
+2. **`zbus` in the helper** (typed D-Bus).
+   - Pros: typed calls, and subscribing to unit state changes is possible.
+   - Cons: a large dependency in a root process. The helper budgets of 2 MB binary and 3 MB RAM would almost certainly be exceeded, and the attack surface as root grows.
+3. **`zbus` in `rakitrad` with a polkit rule** allowing user `rakitrad` to control `rakitra-*` units.
+   - Pros: the helper is not involved at all.
+   - Cons: the remaining `rakitrad` binary budget of about 170 KiB is not enough for `zbus`. Polkit rules are JavaScript, which is not present on minimal servers. The unit still has to be written by root.
 
-### C. Env file berisi secret
+### C. The env file holding secrets
 
-1. **Helper menerima isi env file dalam pesan IPC.** Tidak muat, karena isinya bisa 16 MiB sedangkan frame paling besar 64 KiB.
-2. **`rakitrad` menulis env file di data dir-nya, lalu systemd membacanya lewat `EnvironmentFile=`.** Tidak aman, karena systemd membaca file itu sebagai root. `rakitrad` bisa mengganti file itu dengan symlink ke file root, sehingga isinya masuk ke environment app yang ia kuasai.
-3. **`rakitrad` menyiapkan file staging, lalu helper menyalinnya ke direktori milik root.**
-   - Helper membuka file staging tanpa mengikuti symlink dan tanpa memblokir. Setelah dibuka, helper memeriksa file itu lewat `fstat`: harus file biasa, milik uid `rakitrad`, satu link, dan tidak melewati batas ukuran.
-   - Dengan begitu, `rakitrad` hanya bisa menyuruh helper membaca file yang memang sudah bisa ia baca sendiri.
-   - Salinannya ditulis sebagai `root:root 0600` di direktori root `0700`, sehingga systemd hanya membaca dari path milik root.
-   - Helper menyalin per blok kecil dan tidak menampung seluruh file di memori.
+1. **The helper receives the env file content in an IPC message.** It does not fit, because the content can be 16 MiB while a frame is at most 64 KiB.
+2. **`rakitrad` writes the env file in its data directory, and systemd reads it through `EnvironmentFile=`.** Unsafe, because systemd reads that file as root. `rakitrad` could replace it with a symlink to a root file, whose content would then end up in the environment of an app it controls.
+3. **`rakitrad` prepares a staging file, and the helper copies it into a root owned directory.**
+   - The helper opens the staging file without following symlinks and without blocking. After opening, it checks the file through `fstat`: it must be a regular file, owned by the `rakitrad` uid, with one link, and within the size limit.
+   - So `rakitrad` can only make the helper read a file it could already read itself.
+   - The copy is written as `root:root 0600` in a root directory with mode `0700`, so systemd only reads from a path owned by root.
+   - The helper copies in small blocks and never holds the whole file in memory.
 
-### D. Letak file app
+### D. Where app files live
 
-1. **Tetap di `/var/lib/rakitra/apps/<app>/`**, dengan mode data dir dilonggarkan menjadi `0711`.
-   - Kelebihan: struktur di 02-runtime tidak berubah.
-   - Kekurangan: data dir yang berisi database dan file key tidak lagi tertutup penuh. Keamanannya tinggal bergantung pada mode setiap file di dalamnya.
-2. **Data dir `rakitrad` tetap `0700`, dan file app dipindah ke luar:**
-   - rilis di `/srv/rakitra/apps/<app>/releases/<id>` dan symlink `current`, milik `rakitrad` dengan mode `0755`. Root tidak pernah bekerja di pohon ini;
-   - data persisten di `/var/lib/rakitra-apps/<app>`, dibuat systemd lewat `StateDirectory=rakitra-apps/<app>` dan dimiliki `rk-<app>` dengan mode `0700`. Induknya milik root;
-   - env file di `/etc/rakitra/env/<app>.env`, `root:root 0600`, di dalam direktori root `0700`.
+1. **Keep them in `/var/lib/rakitra/apps/<app>/`**, with the data directory mode relaxed to `0711`.
+   - Pros: the layout in 02-runtime does not change.
+   - Cons: the data directory holding the database and key files is no longer fully closed. Its safety then depends on the mode of every file inside.
+2. **Keep the `rakitrad` data directory at `0700` and move app files out:**
+   - releases in `/srv/rakitra/apps/<app>/releases/<id>` and the `current` symlink, owned by `rakitrad` with mode `0755`. Root never works in this tree;
+   - persistent data in `/var/lib/rakitra-apps/<app>`, created by systemd through `StateDirectory=rakitra-apps/<app>` and owned by `rk-<app>` with mode `0700`. The parent is owned by root;
+   - env files in `/etc/rakitra/env/<app>.env`, `root:root 0600`, inside a root directory with mode `0700`.
 
-## Keputusan
+## Decision
 
-Pilihan **A2, B1, C3, dan D2**. Rinciannya sebagai berikut.
+Options **A2, B1, C3 and D2**. Details follow.
 
-### Allowlist helper baru
+### New helper allowlist
 
-Semua field berupa tipe tervalidasi dari `rakitra-core`: `AppName` dan `AppPort`, ditambah newtype baru untuk path program dan argumen. Path dan nama user dibentuk helper dari nilai bertipe itu, tidak pernah diterima utuh dari `rakitrad`.
+All fields are validated types from `rakitra-core`: `AppName` and `AppPort`, plus new newtypes for program paths and arguments. Paths and user names are built by the helper from those typed values and are never accepted whole from `rakitrad`.
 
-| Request | Yang dilakukan helper |
+| Request | What the helper does |
 |---|---|
-| `create_app_user { app }` | `useradd --system --no-create-home --shell /usr/sbin/nologin --user-group --comment "rakitra app <app>" rk-<app>`. Idempoten: user yang sudah ada dengan komentar itu dianggap berhasil, sedangkan user yang ada tanpa komentar itu ditolak. |
-| `delete_app_user { app }` | `userdel rk-<app>`, hanya bila komentarnya cocok. Gagal bila masih ada proses milik user itu. |
-| `write_unit { spec }` | Menyusun unit dari spec, menulisnya secara atomik (file sementara lalu `rename`, `root:root 0644`), lalu `systemctl daemon-reload`. |
-| `remove_unit { app, port }` | Menghentikan dan menonaktifkan unit, menghapus filenya, lalu `daemon-reload`. |
-| `service { app, port, action }` | `systemctl start`, `stop`, atau `restart`, dengan `--no-ask-password` dan batas waktu. |
-| `install_env_file { app, staging }` | Menyalin file staging (C3) ke `/etc/rakitra/env/<app>.env`. Batas ukuran 2 MiB, sesuai batas kernel untuk environment sebuah proses. |
-| `remove_app_data { app }` | Menghapus `/var/lib/rakitra-apps/<app>` dan `/etc/rakitra/env/<app>.env` tanpa mengikuti symlink. Ditolak bila masih ada unit untuk app itu. |
+| `create_app_user { app }` | `useradd --system --no-create-home --shell /usr/sbin/nologin --user-group --comment "rakitra app <app>" rk-<app>`. Idempotent: an existing user with that comment counts as success, while an existing user without it is refused. |
+| `delete_app_user { app }` | `userdel rk-<app>`, only if the comment matches. Fails while a process of that user still exists. |
+| `write_unit { spec }` | Composes the unit from the spec, writes it atomically (temporary file then `rename`, `root:root 0644`), then `systemctl daemon-reload`. |
+| `remove_unit { app, port }` | Stops and disables the unit, deletes its file, then `daemon-reload`. |
+| `service { app, port, action }` | `systemctl start`, `stop` or `restart`, with `--no-ask-password` and a timeout. |
+| `install_env_file { app, staging }` | Copies the staging file (C3) to `/etc/rakitra/env/<app>.env`. Size limit 2 MiB, matching the kernel limit for a process environment. |
+| `remove_app_data { app }` | Deletes `/var/lib/rakitra-apps/<app>` and `/etc/rakitra/env/<app>.env` without following symlinks. Refused while a unit for the app still exists. |
 
-- **Nama unit**: `rakitra-<app>--<port>.service`. Nama app tidak boleh memuat `--`, jadi nama unit selalu bisa dipecah kembali menjadi app dan port. Satu unit per instance memungkinkan dua rilis berjalan bersamaan di port berbeda, yang dibutuhkan zero-downtime deploy (5.6).
-- **Status service tidak lewat helper.** Membaca status tidak butuh hak root, jadi `rakitrad` menjalankan sendiri `systemctl show --property=… <unit>`. Allowlist helper hanya berisi operasi yang memang butuh root. Ini menyimpang dari roadmap 3.1, yang menaruh status di helper.
-- **Program eksternal** dijalankan dengan path absolut tetap (`/usr/sbin/useradd`, `/usr/sbin/userdel`, `/usr/bin/systemctl`), `env_clear`, stdin kosong, output dibatasi ukurannya, dan batas waktu. Kode keluar selain 0 menjadi error bertipe, tanpa mengutip output ke log.
-- **Protokol.** `PROTOCOL_VERSION` naik dari 1 ke 2, karena sudah ada rilis v0.1.0 ([ADR 0002](0002-ipc-wire-format.md#keputusan)).
-- **Fuzzing.** Setiap request baru mendapat fuzz target untuk parsing pesan, ditambah satu target untuk render unit.
+- **Unit name**: `rakitra-<app>--<port>.service`. An app name may not contain `--`, so a unit name can always be split back into app and port. One unit per instance lets two releases run at the same time on different ports, which zero downtime deploy (5.6) needs.
+- **Service status does not go through the helper.** Reading status needs no root rights, so `rakitrad` runs `systemctl show --property=… <unit>` itself. The helper allowlist only contains operations that really need root. This departs from roadmap 3.1, which placed status in the helper.
+- **External programs** are run with fixed absolute paths (`/usr/sbin/useradd`, `/usr/sbin/userdel`, `/usr/bin/systemctl`), `env_clear`, empty stdin, size limited output and a timeout. An exit code other than 0 becomes a typed error, without quoting output into the log.
+- **Protocol.** `PROTOCOL_VERSION` goes from 1 to 2, because v0.1.0 has been released ([ADR 0002](0002-ipc-wire-format.md#decision)).
+- **Fuzzing.** Each new request gets a fuzz target for message parsing, plus one target for unit rendering.
 
-### Unit yang disusun helper
+### Units composed by the helper
 
-Unit berisi direktif tetap dari 02-runtime, ditambah nilai dari spec:
+A unit holds the fixed directives from 02-runtime, plus values from the spec:
 
-- `User=rk-<app>` dan `Group=rk-<app>`;
-- `ExecStart=<program> <argumen…>`, dengan setiap argumen di-escape untuk aturan quoting systemd, `%` menjadi `%%`, dan `$` menjadi `$$`. Karakter kontrol dan NUL ditolak saat parsing;
+- `User=rk-<app>` and `Group=rk-<app>`;
+- `ExecStart=<program> <arguments…>`, with each argument escaped for systemd quoting rules, `%` turned into `%%`, and `$` into `$$`. Control characters and NUL are rejected while parsing;
 - `WorkingDirectory=/srv/rakitra/apps/<app>/releases/<id>`;
-- `Environment=PORT=<port>` dan `EnvironmentFile=/etc/rakitra/env/<app>.env`;
+- `Environment=PORT=<port>` and `EnvironmentFile=/etc/rakitra/env/<app>.env`;
 - `StateDirectory=rakitra-apps/<app>`;
-- `SocketBindAllow=tcp:<port>` dan `SocketBindDeny=any`;
-- `MemoryMax`, `CPUQuota`, dan `TasksMax` dari batas resource app;
-- `LogExtraFields=RAKITRA_APP=<app>` (sejak 3.7b), supaya helper bisa membaca log instance tanpa entri build;
-- hardening lengkap dari [02-runtime](../02-runtime.md#native-systemd-atau-openrc).
+- `SocketBindAllow=tcp:<port>` and `SocketBindDeny=any`;
+- `MemoryMax`, `CPUQuota` and `TasksMax` from the app's resource limits;
+- `LogExtraFields=RAKITRA_APP=<app>` (since 3.7b), so the helper can read instance logs without build entries;
+- full hardening from [02-runtime](../02-runtime.md#native-systemd-or-openrc).
 
-Program harus berupa path absolut yang sudah dinormalisasi, berada di bawah direktori rilis app itu atau `/srv/rakitra/toolchains/`. Program itu berjalan sebagai `rk-<app>` dengan sandbox penuh, jadi pembatasan ini hanyalah lapisan tambahan.
+The program must be a normalized absolute path under the app's release directory or `/srv/rakitra/toolchains/`. It runs as `rk-<app>` in a full sandbox, so this restriction is only an extra layer.
 
-### Pembagian kode
+### Code layout
 
-- **`rakitra-helper`**: `ServiceManager` (systemd sekarang, OpenRC di M8), render unit, operasi user, dan penyalinan env file, sesuai 09-platform-support.
-- **`rakitra-runtime`** (3.2): trait `RuntimeDriver` di sisi `rakitrad` ([02-runtime](../02-runtime.md)) dan implementasi native-nya. Implementasi itu memanggil helper untuk operasi yang butuh root dan `systemctl show` untuk status.
-- **3.2 tidak butuh dependensi baru** (`zbus` tidak dipakai), sehingga tanda 📦 di langkah itu hilang. `zbus` dihapus dari daftar crate utama di 01-architecture.
+- **`rakitra-helper`**: `ServiceManager` (systemd now, OpenRC in M8), unit rendering, user operations and env file copying, as in 09-platform-support.
+- **`rakitra-runtime`** (3.2): the `RuntimeDriver` trait on the `rakitrad` side ([02-runtime](../02-runtime.md)) and its native implementation. That implementation calls the helper for operations that need root and `systemctl show` for status.
+- **3.2 needs no new dependency** (`zbus` is not used), so the dependency marker on that step goes away. `zbus` is removed from the list of main crates in 01-architecture.
 
-## Konsekuensi
+## Consequences
 
-- **Lebih mudah**:
-  - `rakitrad` yang dibobol tidak bisa menjadi root lewat unit atau env file. Paling jauh, ia menjalankan kode sebagai `rk-<app>` dalam sandbox, sesuatu yang memang sudah bisa ia lakukan.
-  - Helper dan `rakitrad` tidak bertambah dependensi.
-- **Lebih sulit**:
-  - Render unit dan escaping `ExecStart` adalah kode root yang harus benar. Kode ini dites per karakter, dengan property test, fuzz, dan pemeriksaan `systemd-analyze verify` di VM test sistem.
-  - Operasi yang menjalankan `useradd` dan `systemctl` hanya bisa dites sungguhan di VM ([ADR 0006](0006-system-test-vm.md)). Di unit test, program eksternal diganti runner palsu yang merekam argumen.
-  - `rakitrad` perlu batas total env var per app, agar env file selalu muat dalam batas 2 MiB. Ini masuk langkah 3.7, termasuk perubahan di `rakitra-db` dan API. Batasnya 1 MiB per app, dihitung seperti environment proses ([ADR 0015](0015-env-file-and-app-logs.md#env-file)).
-  - Installer (M6) harus membuat `/srv/rakitra/apps` dan `/srv/rakitra/toolchains` milik `rakitrad`, serta `/etc/rakitra/env` milik root `0700`.
-- **Dokumen yang diperbarui** (setelah ADR diterima, di branch yang sama dengan kode 3.1):
-  - 02-runtime (struktur rilis);
-  - 09-platform-support (`ServiceManager` di helper);
-  - 01-architecture (`zbus` dihapus, path baru);
-  - roadmap 3.1 (status lewat `rakitrad`) dan 3.2 (tanpa 📦, `RuntimeDriver`);
-  - 04-security (env file milik root, bukan milik user app).
-- **Test dan CI**:
-  - Fuzz target baru untuk setiap request helper dan untuk render unit.
-  - Test anggaran helper diperluas dengan request baru.
-  - Test sistem di VM untuk user, unit, dan service.
+- **Easier**:
+  - A compromised `rakitrad` cannot become root through a unit or env file. At most it runs code as `rk-<app>` in the sandbox, which it could already do.
+  - The helper and `rakitrad` gain no dependencies.
+- **Harder**:
+  - Unit rendering and `ExecStart` escaping are root code that must be correct. It is tested per character, with property tests, fuzzing, and `systemd-analyze verify` in the system test VM.
+  - Operations that run `useradd` and `systemctl` can only be tested for real in a VM ([ADR 0006](0006-system-test-vm.md)). In unit tests the external program is replaced by a fake runner that records the arguments.
+  - `rakitrad` needs a total env var limit per app, so the env file always fits in the 2 MiB limit. This goes into step 3.7, including changes in `rakitra-db` and the API. The limit is 1 MiB per app, counted like a process environment ([ADR 0015](0015-env-file-and-app-logs.md#env-file)).
+  - The installer (M6) must create `/srv/rakitra/apps` and `/srv/rakitra/toolchains` owned by `rakitrad`, and `/etc/rakitra/env` owned by root with mode `0700`.
+- **Documents updated** (after the ADR is accepted, in the same branch as the 3.1 code):
+  - 02-runtime (release layout);
+  - 09-platform-support (`ServiceManager` in the helper);
+  - 01-architecture (`zbus` removed, new paths);
+  - roadmap 3.1 (status through `rakitrad`) and 3.2 (no dependency marker, `RuntimeDriver`);
+  - 04-security (env files owned by root, not by the app user).
+- **Tests and CI**:
+  - A new fuzz target for every helper request and for unit rendering.
+  - The helper budget test is extended with the new requests.
+  - System tests in the VM for users, units and services.
 
-## Amandemen 3.1
+## Amendment 3.1
 
-Perjelasan saat implementasi, tanpa mengubah keputusan:
+Clarifications made during implementation, without changing the decision:
 
-- `install_env_file` hanya membawa `{ app }`. Direktori staging tidak dikirim `rakitrad`, tetapi diberikan ke helper lewat `--env-staging-dir` oleh unit service yang ditulis installer (default `/var/lib/rakitra/env-staging`). Dengan begitu, sesuai aturan di atas, tidak ada path yang diterima utuh dari `rakitrad`. Pemeriksaan kepemilikan file tetap berlaku.
-- Flag `O_NOFOLLOW` dan `O_NONBLOCK` diambil dari crate `libc`, yang ditambahkan sebagai dependensi langsung helper. Persetujuan owner: 2026-12-12. Crate ini sudah ada di dependency tree lewat `tokio`, dan hanya konstantanya yang dipakai.
-- Start mengaktifkan unit (`systemctl enable --now`) agar app hidup lagi setelah reboot. Stop menonaktifkannya (`disable --now`), sedangkan restart hanya `restart`. Unit memuat `[Install] WantedBy=multi-user.target`, `TasksMax=512`, `TimeoutStopSec=30`, dan `UMask=0077`.
-- `remove_unit` untuk unit yang tidak ada dianggap selesai tanpa memanggil `systemctl`. Unit yang gagal dihentikan tidak dihapus.
-- Program milik helper dijalankan dengan batas waktu 60 detik. `userdel` yang keluar dengan kode 8 (user masih punya proses) dijawab `in_use`.
-- `remove_unit` untuk unit yang filenya sudah tidak ada tetap menjalankan `disable --now` dan `daemon-reload`, karena percobaan sebelumnya mungkin sudah menghapus file lalu gagal me-reload. Kegagalan `disable` di jalur ini hanya dicatat di log, karena berarti systemd sudah tidak mengenal unit itu.
-- Helper baru menjawab setelah request selesai dikerjakan. Request terpanjang menjalankan dua program berturut-turut, jadi `rakitrad` menunggu jawaban sampai 150 detik (`HELPER_ANSWER_TIMEOUT`, dibaca dengan `helper_answer_limits()`). Saat berhenti, helper juga menunggu request yang sedang berjalan selama 150 detik, sehingga unit service helper yang ditulis installer (M6) harus memakai `TimeoutStopSec=` lebih dari itu.
-- File sementara untuk unit dan env file diberi nomor unik per penulisan, sehingga dua penulisan bersamaan masing-masing mengganti file secara utuh. Yang terakhir menang, dan tidak ada file yang terpotong. `useradd` yang keluar dengan kode 9 (nama sudah dipakai) dicek ulang di `/etc/passwd`: user bertanda Rakitra berarti selesai, dan user tanpa tanda itu berarti `not_rakitra`. Kegagalan `useradd` lain, termasuk yang dihentikan karena batas waktu, tetap gagal. File sementara yang tertinggal (setelah crash, atau karena gagal dihapus) dihapus saat helper start, dan sisa env file sebuah app ikut dihapus bersama datanya.
-- `/etc/passwd` dibaca sebagai byte, karena komentar user lain belum tentu UTF-8.
-- `EnvironmentFile=` wajib ada: `rakitrad` selalu memasang env file sebelum start, termasuk file kosong untuk app tanpa env var. Dengan begitu, app tidak pernah berjalan tanpa secret-nya karena salah urutan.
-- Variabel dari env file menimpa `Environment=PORT=`. `rakitrad` tidak pernah menulis `PORT` ke env file, karena `EnvVarName` menolaknya, dan port-nya sendiri tetap dikunci `SocketBindAllow=`.
-- `SocketBindAllow=` hanya membatasi port, bukan alamat. App yang listen di `0.0.0.0:<port>` belum tertahan oleh unit, sementara direktif yang membatasi alamat (`IPAddressAllow=`) juga memblokir koneksi keluar app. Menahan port 20000–29999 dari interface selain loopback menjadi tugas firewall di langkah 6.3, untuk semua profil keamanan.
+- `install_env_file` only carries `{ app }`. The staging directory is not sent by `rakitrad`. The service unit written by the installer gives it to the helper through `--env-staging-dir` (default `/var/lib/rakitra/env-staging`). So, following the rule above, no path is accepted whole from `rakitrad`. The file ownership check still applies.
+- The `O_NOFOLLOW` and `O_NONBLOCK` flags come from the `libc` crate, added as a direct dependency of the helper. Owner approval: 2026-12-12. The crate was already in the dependency tree through `tokio`, and only its constants are used.
+- Start enables the unit (`systemctl enable --now`) so the app comes back after a reboot. Stop disables it (`disable --now`), while restart only runs `restart`. The unit has `[Install] WantedBy=multi-user.target`, `TasksMax=512`, `TimeoutStopSec=30` and `UMask=0077`.
+- `remove_unit` for a unit that does not exist counts as done without calling `systemctl`. A unit that fails to stop is not deleted.
+- Programs run by the helper have a 60 second timeout. `userdel` exiting with code 8 (the user still has processes) is answered as `in_use`.
+- `remove_unit` for a unit whose file is already gone still runs `disable --now` and `daemon-reload`, because an earlier attempt may have deleted the file and then failed to reload. A failing `disable` on this path is only logged, because it means systemd no longer knows the unit.
+- The helper only answers after the request is done. The longest request runs two programs in a row, so `rakitrad` waits up to 150 seconds for an answer (`HELPER_ANSWER_TIMEOUT`, read with `helper_answer_limits()`). On shutdown the helper also waits 150 seconds for a running request, so the helper service unit written by the installer (M6) must use a larger `TimeoutStopSec=`.
+- Temporary files for units and env files get a unique number per write, so two concurrent writes each replace the file whole. The last one wins, and no file is cut short. `useradd` exiting with code 9 (name already used) is checked again in `/etc/passwd`: a user marked as Rakitra means done, and a user without the mark means `not_rakitra`. Any other `useradd` failure, including one stopped by the timeout, still fails. Leftover temporary files (after a crash, or because deletion failed) are removed when the helper starts, and leftover env files of an app are removed with its data.
+- `/etc/passwd` is read as bytes, because the comments of other users are not necessarily UTF-8.
+- `EnvironmentFile=` is mandatory: `rakitrad` always installs the env file before start, including an empty file for an app without env vars. So an app never runs without its secrets because of a wrong order.
+- Variables from the env file override `Environment=PORT=`. `rakitrad` never writes `PORT` into the env file, because `EnvVarName` refuses it, and the port itself is still locked by `SocketBindAllow=`.
+- `SocketBindAllow=` only restricts the port, not the address. An app listening on `0.0.0.0:<port>` is not yet held back by the unit, while a directive that restricts addresses (`IPAddressAllow=`) would also block the app's outgoing connections. Blocking ports 20000 to 29999 from interfaces other than loopback is the job of the firewall in step 6.3, for every security profile.
 
+## Amendment 3.4b
 
-## Amandemen 3.4b
+The helper allowlist gains one request, `run_build`, which runs a build step as `rk-<app>` through `systemd-run` ([ADR 0012](0012-builds-and-toolchains.md#amendment-34b)). The program is `/usr/bin/systemd-run`, with a timeout of the remaining build time plus 60 seconds, not 60 seconds like other helper programs. An instance unit whose program comes from a toolchain gets `Environment=PATH=` with that toolchain's `bin` in front. Step 3.5b adds `fetch_git`, which clones a Git repository as `rk-<app>` with the same unit and a limit of 10 minutes plus 60 seconds ([ADR 0011](0011-deployments-and-releases.md#amendment-35b)).
 
-Allowlist helper bertambah satu request, `run_build`, yang menjalankan langkah build sebagai `rk-<app>` lewat `systemd-run` ([ADR 0012](0012-builds-and-toolchains.md#amandemen-34b)). Programnya `/usr/bin/systemd-run`, dengan batas waktu sisa build ditambah 60 detik, bukan 60 detik seperti program helper lain. Unit instance yang programnya dari toolchain mendapat `Environment=PATH=` dengan `bin` toolchain itu di depan. Langkah 3.5b menambah `fetch_git`, yang meng-clone repo Git sebagai `rk-<app>` dengan unit yang sama dan batas 10 menit ditambah 60 detik ([ADR 0011](0011-deployments-and-releases.md#amandemen-35b)).
+## Amendment 3.7b
 
-## Amandemen 3.7b
+The helper allowlist gains one request, `read_logs { app, after, max }`, which reads app logs with `/usr/bin/journalctl` and only returns entries from that app's instance units ([ADR 0015](0015-env-file-and-app-logs.md#helper-request-read_logs)). `rakitrad` still is not a member of the `systemd-journal` group. Instance units now carry `LogExtraFields=RAKITRA_APP=<app>`, so the helper matches `_UID` and `RAKITRA_APP` and build entries of the same user are not read. This request raised the IPC protocol to version 4, and gets the fuzz target `helper_logs` for the `journalctl` output reader.
 
-Allowlist helper bertambah satu request, `read_logs { app, after, max }`, yang membaca log app dengan `/usr/bin/journalctl` dan hanya mengembalikan entri unit instance app itu ([ADR 0015](0015-env-file-and-app-logs.md#request-helper-read_logs)). `rakitrad` tetap bukan anggota grup `systemd-journal`. Unit instance kini membawa `LogExtraFields=RAKITRA_APP=<app>`, sehingga helper mencocokkan `_UID` dan `RAKITRA_APP` dan entri build milik user yang sama tidak ikut terbaca. Request ini menaikkan protokol IPC ke versi 4, dan mendapat fuzz target `helper_logs` untuk pembaca output `journalctl`.
+## Amendment 5.5d: `publish_site` and `remove_site`
 
-## Amandemen 5.5d: `publish_site` dan `remove_site`
+The helper allowlist gains two requests for static sites: `publish_site { app, deployment, release, dir }` and `remove_site { release }`. The details, including symlink safe copying and its limits, are in [ADR 0020](0020-static-sites.md#helper-requests). Two new failure codes: `site_invalid` and `site_too_large`.
 
-Allowlist helper bertambah dua request untuk static site: `publish_site { app, deployment, release, dir }` dan `remove_site { release }`. Rinciannya, termasuk penyalinan tahan symlink dan batasnya, ada di [ADR 0020](0020-static-sites.md#request-helper). Dua kode kegagalan baru: `site_invalid` dan `site_too_large`.
+## Amendment: app directory isolation
 
-## Amandemen isolasi direktori app
+Approved by the owner (2026-12-13). This changes D2: app directories are no longer open to other app users.
 
-Disetujui owner (2026-12-13). Ini mengubah D2: direktori app tidak lagi terbuka untuk user app lain.
-
-- **`/srv/rakitra/apps/<app>`** kini milik `rakitrad` dengan grup `rk-<app>` dan mode `0750`, bukan `0755`. `rakitrad` tetap pemiliknya dan menulis sumber serta rilis di sana. `rk-<app>` membaca lewat grupnya, sedangkan user app lain tidak bisa masuk. Isi di bawahnya (`releases/`, `sources/`) tetap `0755`/`0644`, karena penutupnya cukup di direktori teratas.
-- **Helper yang membuat direktori itu**, saat `create_app_user`, setelah user ada. `rakitrad` tidak bisa memberi direktori ke grup `rk-<app>` karena ia bukan anggota grup itu. `rakitrad` tidak lagi membuat direktori app. Ia hanya membuat `releases/` di dalamnya, dan salinan build ditolak bila direktori app belum ada. Request IPC tidak berubah.
-- **Pemeriksaan helper**:
-  - direktori dibuka dengan `O_DIRECTORY | O_NOFOLLOW`, lalu pemilik dan mode diubah lewat handle itu (`fchown`, `fchmod`), sehingga symlink atau direktori yang ditukar setelah diperiksa tidak pernah ikut diubah;
-  - direktori app hanya diambil bila milik `rakitrad`, atau milik root dan masih kosong (sisa panggilan lain yang berjalan bersamaan, atau helper yang berhenti sebelum menyerahkannya). Direktori milik user lain ditolak `not_rakitra`.
-- **Tanpa setgid**: kernel menghapus bit `S_ISGID` saat `chmod` dilakukan oleh bukan anggota grup, dan `rakitrad` mengubah mode direktori di bawahnya. Isolasi cukup dari direktori teratas.
-- **User app** dengan uid atau gid 0 di `/etc/passwd` tidak dianggap buatan Rakitra, walaupun komentarnya cocok. `useradd` yang berhasil tetapi tidak meninggalkan user di `/etc/passwd` dianggap gagal (`command_failed`).
-- Untuk app yang sudah ada, direktorinya ditutup pada `create_app_user` berikutnya, yaitu deploy atau start berikutnya.
-
+- **`/srv/rakitra/apps/<app>`** is now owned by `rakitrad` with group `rk-<app>` and mode `0750`, not `0755`. `rakitrad` remains the owner and writes sources and releases there. `rk-<app>` reads through its group, while other app users cannot enter. The content below (`releases/`, `sources/`) stays `0755`/`0644`, because closing the top directory is enough.
+- **The helper creates that directory**, during `create_app_user`, once the user exists. `rakitrad` cannot give a directory to group `rk-<app>` because it is not a member of that group. `rakitrad` no longer creates the app directory. It only creates `releases/` inside it, and a build copy is refused when the app directory does not exist. The IPC request does not change.
+- **Helper checks**:
+  - the directory is opened with `O_DIRECTORY | O_NOFOLLOW`, then owner and mode are changed through that handle (`fchown`, `fchmod`), so a symlink or a directory swapped in after the check is never changed;
+  - the app directory is only taken over if it is owned by `rakitrad`, or owned by root and still empty (left by another concurrent call, or by a helper that stopped before handing it over). A directory owned by another user is refused with `not_rakitra`.
+- **No setgid**: the kernel clears the `S_ISGID` bit when `chmod` is done by a non member of the group, and `rakitrad` changes the mode of directories below. Isolating the top directory is enough.
+- **App users** with uid or gid 0 in `/etc/passwd` are not considered created by Rakitra, even if the comment matches. A `useradd` that succeeds but leaves no user in `/etc/passwd` counts as failed (`command_failed`).
+- For existing apps, the directory is closed at the next `create_app_user`, meaning the next deploy or start.

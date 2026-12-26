@@ -1,99 +1,99 @@
-# 0013 · Skema `rakitra.toml` dan tipe binary
+# 0013 · The `rakitra.toml` schema and the binary type
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-13
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-13 (langkah 3.4d: `rakitra.toml` dengan dependensi `toml` yang hanya mem-parse, dan tipe binary; detail skema dipilih Claude Code atas mandat owner "pilih yang terbaik")
-- **Memperbarui**: [ADR 0012](0012-builds-and-toolchains.md) (deteksi langkah 1), [06-interfaces](../06-interfaces.md#config-as-code-opsional), [02-runtime](../02-runtime.md) (builder)
+- **Status**: Accepted
+- **Date**: 2026-12-13
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-13 (step 3.4d: `rakitra.toml` with a parse only `toml` dependency, and the binary type; schema details chosen by the maintainers on the owner's mandate "pick the best")
+- **Updates**: [ADR 0012](0012-builds-and-toolchains.md) (detection step 1), [06-interfaces](../06-interfaces.md#config-as-code-optional), [02-runtime](../02-runtime.md) (builder)
 
-## Konteks
+## Context
 
-[ADR 0012](0012-builds-and-toolchains.md) menetapkan bahwa `rakitra.toml` di akar sumber, bila ada, menentukan tipe proyek dan perintahnya, tetapi menunda skema dan parsernya ([amandemen 3.4a](0012-builds-and-toolchains.md#amandemen-34a)). Tipe **binary** (program jadi yang diunggah, tanpa build) juga belum ada. Sketsa di [06-interfaces](../06-interfaces.md#config-as-code-opsional) memuat banyak key (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) yang fiturnya baru datang di milestone lain.
+[ADR 0012](0012-builds-and-toolchains.md) says that `rakitra.toml` at the source root, if present, decides the project type and its commands, but postponed the schema and parser ([amendment 3.4a](0012-builds-and-toolchains.md#amendment-34a)). The **binary** type (a prebuilt program that is uploaded, without build) does not exist yet either. The sketch in [06-interfaces](../06-interfaces.md#config-as-code-optional) contains many keys (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) whose features only arrive in other milestones.
 
-Batasan:
+Constraints:
 
-- File ini datang dari sumber yang tidak dipercaya (upload atau repo Git). Parsernya harus menolak key yang tidak dikenal, membatasi ukuran dan kedalaman, dan pesan error-nya tidak boleh mengulang isi file.
-- Build tetap berupa langkah bertipe yang disusun helper ([amandemen 3.4b](0012-builds-and-toolchains.md#amandemen-34b)). `rakitra.toml` tidak boleh menjadi jalan untuk perintah build bebas tanpa keputusan baru.
-- Anggaran binary `rakitrad` 6 MiB.
+- This file comes from an untrusted source (upload or Git repository). The parser must refuse unknown keys, limit size and depth, and error messages may not repeat the file content.
+- A build stays a list of typed steps composed by the helper ([amendment 3.4b](0012-builds-and-toolchains.md#amendment-34b)). `rakitra.toml` may not become a path to free build commands without a new decision.
+- `rakitrad` binary budget of 6 MiB.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
 ### A. Parser
 
-1. **Crate `toml` dengan fitur `std`, `serde`, `parse` saja** (tanpa `display`, tanpa `preserve_order`). Parser standar TOML 1.1, batas rekursi bawaan aktif. Kekurangan: dependensi baru (`toml`, `toml_parser`, `toml_datetime`, `serde_spanned`, `winnow`).
-2. **Parser buatan sendiri** untuk subset TOML. Tanpa dependensi, tetapi TOML punya banyak bentuk (inline table, dotted key, string literal), dan parser setengah jadi adalah sumber bug keamanan.
+1. **Crate `toml` with only the `std`, `serde`, `parse` features** (no `display`, no `preserve_order`). A standard TOML 1.1 parser with the built in recursion limit active. Cons: a new dependency (`toml`, `toml_parser`, `toml_datetime`, `serde_spanned`, `winnow`).
+2. **A homegrown parser** for a subset of TOML. No dependency, but TOML has many forms (inline tables, dotted keys, literal strings), and a half finished parser is a source of security bugs.
 
-### B. Bentuk skema
+### B. Shape of the schema
 
-1. **Hanya key yang sudah ada fiturnya**, dengan `deny_unknown_fields`. Key dari sketsa yang fiturnya belum ada ditolak sampai milestone-nya menambahkannya lewat amandemen.
-2. **Seluruh sketsa diterima, key yang belum didukung diabaikan.** Pengguna mengira `port` atau `[resources]` berlaku padahal tidak.
+1. **Only keys whose features exist**, with `deny_unknown_fields`. Keys from the sketch whose features do not exist yet are refused until their milestone adds them through an amendment.
+2. **Accept the whole sketch, ignore unsupported keys.** Users would think `port` or `[resources]` applies when it does not.
 
-### C. Perintah build
+### C. Build commands
 
-1. **Tetap langkah bertipe**: `rakitra.toml` hanya memilih tipe, versi Node, apakah `npm run build` dijalankan, dan package Go.
-2. **Perintah build bebas** (mis. `build = "make release"`). Butuh request helper baru; ditunda.
+1. **Stay with typed steps**: `rakitra.toml` only chooses the type, Node version, whether `npm run build` runs, and the Go package.
+2. **Free build commands** (for example `build = "make release"`). Needs a new helper request; postponed.
 
-### D. Cara tipe binary masuk ke rilis
+### D. How the binary type gets into a release
 
-1. **Sumber disalin langsung ke rilis** oleh `rakitrad` dengan aturan salinan yang sama seperti hasil build (pemilik entri sama dengan pemilik direktori sumber, symlink hanya ke dalam, tanpa device/FIFO/socket, batas ukuran dan jumlah). Tidak ada toolchain dan tidak ada `run_build`.
-2. **Lewat `run_build` dengan nol langkah.** Mengubah protokol helper hanya untuk menyalin.
+1. **The source is copied straight into the release** by `rakitrad` with the same copy rules as build output (entry owner equals the source directory owner, symlinks only inside, no device/FIFO/socket, size and count limits). No toolchain and no `run_build`.
+2. **Through `run_build` with zero steps.** Changes the helper protocol just to copy.
 
-## Keputusan
+## Decision
 
 **A1, B1, C1, D1.**
 
-### Skema (fase 1)
+### Schema (Phase 1)
 
 ```toml
 [app]
 build = "auto"                        # auto (default) | node | go | binary | static
-start = "node dist/server.js"         # atau array: ["bin/server", "--mode", "prod"]
+start = "node dist/server.js"         # or an array: ["bin/server", "--mode", "prod"]
 
-[node]                                # hanya untuk tipe node
-version = "22"                        # rentang seperti engines.node
-run_build = true                      # npm run build; default: bila ada script build
+[node]                                # node type only
+version = "22"                        # a range like engines.node
+run_build = true                      # npm run build; default: if there is a build script
 
-[go]                                  # hanya untuk tipe go
-package = "cmd/api"                   # package main; default: deteksi seperti ADR 0012
+[go]                                  # go type only
+package = "cmd/api"                   # package main; default: detected as in ADR 0012
 ```
 
-- **Semua tabel dan key opsional**, dan semua tabel memakai `deny_unknown_fields`. File kosong sama dengan tanpa file. Key yang tidak dikenal, termasuk key dari sketsa yang fiturnya belum ada, ditolak dengan nomor baris dan kolomnya.
-- **`build`** memilih tipe. `auto` menjalankan deteksi ADR 0012 (`go.mod`, `package.json`, `index.html`). Tipe `node` dan `go` tetap membutuhkan file penandanya (`package.json` + `package-lock.json`, atau `go.mod`), karena build-nya memakainya. Tabel `[node]` atau `[go]` untuk tipe lain ditolak.
-- **`start`** menggantikan perintah start yang dideteksi. Bentuk string dipecah di spasi, dan karakter kutip atau backslash ditolak dengan saran memakai array. Bentuk array dipakai apa adanya. Total 1–65 kata: program ditambah paling banyak 64 argumen, batas tabel `releases`, dan paling banyak 8 KiB untuk semua kata, agar perintah tetap muat dalam satu frame helper 64 KiB setelah di-escape sebagai JSON. Script `start` di `package.json` yang melewati batas yang sama dijalankan lewat `npm start`. Tanpa shell: `$VAR`, `~`, dan glob tidak diekspansi.
-  - Program `node` atau `npm` berarti program dari toolchain Node, dan hanya boleh untuk tipe `node`. Program rilis dengan nama itu ditaruh di direktori, mis. `bin/node`.
-  - Program lain adalah path relatif di dalam rilis (`ReleasePath`: tanpa `/` di depan, tanpa `.` dan `..`), misalnya `.rakitra/app` atau `bin/server`.
-  - Tipe `static` tidak punya proses, jadi `start` ditolak.
-- **`[node] version`** yang tidak cocok dengan versi yang di-pin ditolak dengan pesan yang menyebut versi yang tersedia, berbeda dengan `engines.node` yang jatuh ke versi terbaru. Nilai di `rakitra.toml` ditulis khusus untuk Rakitra, jadi salahnya harus terlihat. Karena itu nilai kosong atau alternatif kosong di antara `||` (yang bagi npm berarti "versi apa saja") juga ditolak.
-- **`[go] package`** memakai aturan nama package yang sama dengan request helper (nama polos: huruf, angka, `._-`, dipisah `/`). Setiap nama diawali huruf atau angka dan tidak memuat `..`, sehingga pola seperti `./...` atau `cmd/api...` tidak lolos. Helper menegakkan aturan yang sama pada request build.
+- **All tables and keys are optional**, and all tables use `deny_unknown_fields`. An empty file is the same as no file. Unknown keys, including keys from the sketch whose features do not exist yet, are refused with their line and column.
+- **`build`** chooses the type. `auto` runs the ADR 0012 detection (`go.mod`, `package.json`, `index.html`). The `node` and `go` types still need their marker files (`package.json` plus `package-lock.json`, or `go.mod`), because their builds use them. A `[node]` or `[go]` table for another type is refused.
+- **`start`** replaces the detected start command. The string form is split on spaces, and quote or backslash characters are refused with a suggestion to use an array. The array form is used as is. In total 1 to 65 words: the program plus at most 64 arguments, the limit of the `releases` table, and at most 8 KiB for all words, so the command still fits in one 64 KiB helper frame after JSON escaping. A `start` script in `package.json` that passes the same limits runs through `npm start`. No shell: `$VAR`, `~` and globs are not expanded.
+  - Program `node` or `npm` means the program from the Node toolchain, and is only allowed for the `node` type. A release program with that name goes into a directory, for example `bin/node`.
+  - Other programs are relative paths inside the release (`ReleasePath`: no leading `/`, no `.` or `..`), for example `.rakitra/app` or `bin/server`.
+  - The `static` type has no process, so `start` is refused.
+- **`[node] version`** that does not match a pinned version is refused with a message naming the available versions, unlike `engines.node`, which falls back to the newest. The value in `rakitra.toml` is written specifically for Rakitra, so a mistake must be visible. For the same reason an empty value or an empty alternative between `||` (which npm reads as "any version") is refused.
+- **`[go] package`** uses the same package name rules as the helper request (plain names: letters, digits, `._-`, separated by `/`). Every name starts with a letter or digit and does not contain `..`, so patterns such as `./...` or `cmd/api...` do not pass. The helper enforces the same rules on the build request.
 
-### Tipe binary
+### Binary type
 
-- **Hanya lewat `rakitra.toml`** (`build = "binary"`), karena tidak ada file penanda yang andal untuk program jadi. `start` wajib.
-- **Program** harus file biasa (bukan symlink) di sumber dengan bit eksekusi. Ini dicek saat deteksi, sehingga salah path terlihat sebelum deploy dimulai.
-- **Tanpa build dan toolchain**: sumber disalin langsung ke `releases/<id>` (D1), lalu perintah start dicatat seperti tipe lain.
+- **Only through `rakitra.toml`** (`build = "binary"`), because there is no reliable marker file for a prebuilt program. `start` is required.
+- **The program** must be a regular file (not a symlink) in the source with the executable bit. This is checked at detection, so a wrong path is visible before the deploy starts.
+- **No build and no toolchain**: the source is copied straight into `releases/<id>` (D1), then the start command is recorded like the other types.
 
-### Batas file
+### File limits
 
-- Ukuran paling besar 64 KiB, dibaca sebagai file biasa tanpa mengikuti symlink, sama seperti file penanda lain.
-- Pesan error menyebut file, baris, kolom, dan aturan yang dilanggar, tidak pernah nilai yang ditolak.
-- Fuzz target `build_config` mem-parse isi sembarang.
+- At most 64 KiB, read as a regular file without following symlinks, like other marker files.
+- Error messages name the file, line, column and the rule broken, never the refused value.
+- Fuzz target `build_config` parses arbitrary content.
 
-## Konsekuensi
+## Consequences
 
-- **Dependensi baru**: `toml` (fitur `std`, `serde`, `parse`) beserta `toml_parser`, `toml_datetime`, `serde_spanned`, dan `winnow`. Ukuran binary `rakitrad` dicek dengan `just budget`.
-- **Key lain dari sketsa** (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) ditambahkan lewat amandemen ADR ini di milestone fiturnya.
-- **Perintah build bebas** butuh ADR baru.
-- **Dokumen**: 06-interfaces (skema), 02-runtime (builder), ADR 0012 (amandemen 3.4a tentang `rakitra.toml`), testing (fuzz target baru).
+- **New dependency**: `toml` (features `std`, `serde`, `parse`) with `toml_parser`, `toml_datetime`, `serde_spanned` and `winnow`. The `rakitrad` binary size is checked with `just budget`.
+- **Other keys from the sketch** (`runtime`, `port`, `[resources]`, `[healthcheck]`, `[[domains]]`) are added through amendments to this ADR in the milestone of their feature.
+- **Free build commands** need a new ADR.
+- **Documents**: 06-interfaces (schema), 02-runtime (builder), ADR 0012 (amendment 3.4a about `rakitra.toml`), testing (new fuzz target).
 
-## Amandemen 5.6
+## Amendment 5.6
 
-Disetujui owner 2026-12-21 bersama [ADR 0021](0021-zero-downtime-deploy.md).
+Approved by the owner 2026-12-21 together with [ADR 0021](0021-zero-downtime-deploy.md).
 
 ```toml
-[healthcheck]                         # hanya untuk tipe yang punya proses
-path = "/health"                      # GET harus 2xx atau 3xx; tanpa tabel ini: cukup port bisa disambung
+[healthcheck]                         # only for types with a process
+path = "/health"                      # GET must be 2xx or 3xx; without this table: it is enough that the port connects
 ```
 
-- `path` diawali `/`, paling panjang 256 byte, dan hanya berisi huruf, angka, serta `/ . _ - ~`. Query, fragment, dan percent-encoding ditolak, sehingga nilainya tidak bisa menyisipkan apa pun ke baris request.
-- Tabel `[healthcheck]` tanpa `path` sama dengan tanpa tabel. Untuk tipe `static` tabel ini ditolak, karena tidak ada proses yang diperiksa.
-- Key lain di tabel ini ditolak (`deny_unknown_fields`).
+- `path` starts with `/`, is at most 256 bytes, and only contains letters, digits and `/ . _ - ~`. Query, fragment and percent encoding are refused, so the value cannot inject anything into the request line.
+- A `[healthcheck]` table without `path` is the same as no table. For the `static` type the table is refused, because there is no process to check.
+- Other keys in this table are refused (`deny_unknown_fields`).

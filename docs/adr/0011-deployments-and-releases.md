@@ -1,67 +1,67 @@
-# 0011 · Deployment, rilis, dan instance: data, state machine, dan pemulihan
+# 0011 · Deployments, releases and instances: data, state machine and recovery
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-12
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-12 (deploy terputus digagalkan lalu dibereskan, deploy kedua diantrekan, 5 rilis terakhir disimpan, API asinkron dengan rollback di 3.3)
-- **Memperbarui**: [08-data](../08-data.md) (tabel baru), [02-runtime](../02-runtime.md) (zero-downtime dan pemulihan)
+- **Status**: Accepted
+- **Date**: 2026-12-12
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-12 (an interrupted deploy is failed and cleaned up, a second deploy is queued, the last 5 releases are kept, asynchronous API with rollback in 3.3)
+- **Updates**: [08-data](../08-data.md) (new tables), [02-runtime](../02-runtime.md) (zero downtime and recovery)
 
-## Konteks
+## Context
 
-Langkah 3.3 butuh tiga hal yang belum dirancang di `docs/`:
+Step 3.3 needs three things that are not yet designed in `docs/`:
 
-1. **Skema data** untuk deployment, rilis, dan port per instance.
-2. **State machine deploy**: urutan langkahnya, dan apa yang terjadi kalau `rakitrad` mati di tengah jalan. 02-runtime meminta deploy yang terputus "dilanjutkan atau di-rollback, tidak pernah dibiarkan setengah jadi".
-3. **Endpoint API deployment**, yang dipindah dari 2.5 ke 3.3.
+1. **A data schema** for deployments, releases and a port per instance.
+2. **A deploy state machine**: the order of steps, and what happens if `rakitrad` dies halfway. 02-runtime asks that an interrupted deploy is "resumed or rolled back, never left half done".
+3. **Deployment API endpoints**, moved from 2.5 to 3.3.
 
-Batasan yang berlaku:
+Constraints:
 
-- Sumber deploy (upload, Git) baru datang di 3.5, dan build di 3.4. Jadi di 3.3 belum ada cara membuat rilis baru dari luar.
-- Zero-downtime (instance baru di port baru, health check, proxy pindah) adalah langkah 5.6. Namun data dan state machine sebaiknya sudah mendukungnya sekarang, agar tidak perlu migrasi ulang.
-- Unit systemd dan path ditulis helper per instance (`rakitra-<app>--<port>.service`, [ADR 0010](0010-native-runtime-systemd.md)). Working directory instance adalah `releases/<id>` sendiri, bukan `current`.
-- Database adalah satu-satunya sumber kebenaran. Disk dan systemd disesuaikan dengan database, bukan sebaliknya.
+- Deploy sources (upload, Git) only arrive in 3.5, and builds in 3.4. So in 3.3 there is no way yet to create a new release from outside.
+- Zero downtime (new instance on a new port, health check, proxy switches over) is step 5.6. The data and state machine should already support it now, so no second migration is needed.
+- Units and paths are written by the helper per instance (`rakitra-<app>--<port>.service`, [ADR 0010](0010-native-runtime-systemd.md)). The working directory of an instance is its own `releases/<id>`, not `current`.
+- The database is the only source of truth. Disk and systemd are adjusted to the database, not the other way round.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-### A. Deploy yang terputus
+### A. An interrupted deploy
 
-1. **Dilanjutkan.** `rakitrad` mengingat langkah terakhir dan meneruskannya saat start.
-   - Kelebihan: deploy yang hampir selesai tidak perlu diulang.
-   - Kekurangan: setiap langkah harus bisa dilanjutkan dari titik mana pun. Build yang terputus pun tidak bisa dilanjutkan, hanya diulang. Kodenya jauh lebih rumit, dan lebih banyak tempat untuk bug.
-2. **Digagalkan lalu dibereskan.** Deploy yang belum mencapai titik switch ditandai `failed` dengan alasan `interrupted`. Instance dan direktori rilis setengah jadi dihapus. Rilis yang live sebelumnya tetap live, karena belum pernah diganti.
-   - Kelebihan: satu jalur pemulihan, sederhana dan mudah dites. Hasilnya selalu sama dengan "deploy gagal".
-   - Kekurangan: deploy yang terputus harus diulang pengguna.
+1. **Resume it.** `rakitrad` remembers the last step and continues it at start.
+   - Pros: an almost finished deploy does not have to be repeated.
+   - Cons: every step must be resumable from any point. An interrupted build cannot be resumed at all, only repeated. The code is much more complex, with more places for bugs.
+2. **Fail it and clean up.** A deploy that has not reached the switch point is marked `failed` with reason `interrupted`. Half done instances and release directories are removed. The previously live release stays live, because it was never replaced.
+   - Pros: one recovery path, simple and easy to test. The result is always the same as "deploy failed".
+   - Cons: the user has to repeat an interrupted deploy.
 
-### B. Deploy kedua saat deploy pertama masih berjalan
+### B. A second deploy while the first is still running
 
-1. **Ditolak** dengan `409 deploy_in_progress`.
-2. **Antre** di belakang yang pertama.
-3. **Membatalkan** yang pertama.
+1. **Reject it** with `409 deploy_in_progress`.
+2. **Queue it** behind the first.
+3. **Cancel** the first.
 
-Antrean dan pembatalan menambah state dan kasus tepi. Antrean build global (3.4) adalah hal lain: itu soal satu build sekaligus untuk seluruh server.
+Queueing and cancelling add state and edge cases. The global build queue (3.4) is a different thing: it is about one build at a time for the whole server.
 
-### C. Berapa rilis lama yang disimpan
+### C. How many old releases to keep
 
-1. **Semua.** Disk penuh perlahan.
-2. **5 rilis terakhir yang pernah live, ditambah yang sedang live.** Rollback instan ke 5 rilis sebelumnya, dan rilis yang lebih lama dihapus dari disk dan database setelah deploy berhasil.
-3. **Bisa diatur per app.** Butuh setting baru; bisa ditambahkan nanti di atas pilihan 2.
+1. **All of them.** The disk slowly fills.
+2. **The last 5 releases that were ever live, plus the live one.** Instant rollback to the previous 5 releases, and older releases are removed from disk and database after a successful deploy.
+3. **Configurable per app.** Needs a new setting; can be added later on top of option 2.
 
-## Keputusan
+## Decision
 
-Pilihan **A2, B2, dan C2**. Rinciannya sebagai berikut.
+Options **A2, B2 and C2**. Details follow.
 
-### Data (migrasi `0007`)
+### Data (migration `0007`)
 
-| Tabel | Kolom | Aturan |
+| Table | Columns | Rules |
 |---|---|---|
-| `releases` | `id`, `app_id`, `program_kind`, `program`, `args`, `created_at`, `live_at` | Satu build yang tidak berubah lagi, di `/srv/rakitra/apps/<app>/releases/<id>`. `program_kind` berisi `release` atau `toolchain`, `program` berisi path relatif dengan aturan `ReleasePath`, dan `args` berisi array JSON argumen (`CommandArg`, paling banyak 64). `live_at` terisi saat rilis pertama kali live. |
-| `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind` berisi `rollback` (sejak 3.3), `upload` atau `git` (sejak 3.5). `release_id` boleh `NULL` selama build berjalan. `state` dan `failure` dijelaskan di bawah. |
-| `instances` | `id`, `app_id`, `release_id`, `port`, `role`, `created_at` | `port` unik di seluruh server (20000–29999). `role` berisi `live` atau `next`, dan paling banyak ada satu `live` dan satu `next` per app (unique index parsial). |
+| `releases` | `id`, `app_id`, `program_kind`, `program`, `args`, `created_at`, `live_at` | One build that never changes again, in `/srv/rakitra/apps/<app>/releases/<id>`. `program_kind` is `release` or `toolchain`, `program` is a relative path following the `ReleasePath` rules, and `args` is a JSON array of arguments (`CommandArg`, at most 64). `live_at` is set when the release first becomes live. |
+| `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind` is `rollback` (since 3.3), `upload` or `git` (since 3.5). `release_id` may be `NULL` while the build runs. `state` and `failure` are explained below. |
+| `instances` | `id`, `app_id`, `release_id`, `port`, `role`, `created_at` | `port` is unique across the server (20000 to 29999). `role` is `live` or `next`, with at most one `live` and one `next` per app (partial unique index). |
 
-- Semua `CHECK` menuliskan aturan tipe di `rakitra-core`, seperti migrasi sebelumnya.
-- Penghapusan tetap `RESTRICT`: app yang masih punya rilis, deployment, atau instance tidak bisa dihapus.
-- **Antrean per app (B2).** Deploy yang datang saat deploy lain untuk app yang sama sedang berjalan masuk ke state `queued` dan dikerjakan berurutan menurut waktu dibuatnya. Satu deployment yang sedang dikerjakan per app dijaga unique index parsial pada `deployments(app_id) WHERE state IN ('building', 'starting', 'switching')`, sehingga aturan ini berlaku juga untuk query di luar kode Rust.
-- Antrean dibatasi: paling banyak 10 deployment `queued` per app. Yang berikutnya ditolak `409 deploy_queue_full`, dan tidak ada yang tersimpan.
+- Every `CHECK` writes down the rules of the types in `rakitra-core`, like earlier migrations.
+- Deletion stays `RESTRICT`: an app that still has releases, deployments or instances cannot be deleted.
+- **A queue per app (B2).** A deploy that arrives while another deploy of the same app is running goes into state `queued` and is processed in order of creation. One deployment in progress per app is enforced by a partial unique index on `deployments(app_id) WHERE state IN ('building', 'starting', 'switching')`, so the rule also holds for queries outside the Rust code.
+- The queue is bounded: at most 10 `queued` deployments per app. The next one is rejected with `409 deploy_queue_full`, and nothing is stored.
 
 ### State machine
 
@@ -70,199 +70,202 @@ queued → building → starting → switching → live
    └─────────┴──────────┴───────────→ failed
 ```
 
-| State | Yang terjadi | Kalau `rakitrad` mati di sini |
+| State | What happens | If `rakitrad` dies here |
 |---|---|---|
-| `queued` | menunggu giliran di antrean app | tetap `queued`, dan antrean dilanjutkan setelah start, karena belum ada yang diubah |
-| `building` | build ke `releases/<id>` (3.4); rollback langsung lompat ke `starting` | `failed`; direktori rilis setengah jadi dihapus |
-| `starting` | port dialokasikan, instance `next` ditulis dan di-start lewat helper, lalu dicek hidup | `failed`; instance `next` dihapus (unit, port), rilis tetap ada bila sudah lengkap |
-| `switching` | satu transaksi: `next` menjadi `live`, `live` lama dihapus dari tabel, deployment menjadi `live`; setelah itu symlink `current` diganti dan instance lama dihentikan | dilanjutkan sampai selesai, karena database sudah memutuskan |
-| `live` | selesai | — |
-| `failed` | selesai, dengan `failure`: `interrupted`, `build_failed`, `start_failed`, `helper_failed` | — |
+| `queued` | waiting for its turn in the app queue | stays `queued`, and the queue continues after start, because nothing has changed yet |
+| `building` | build into `releases/<id>` (3.4); a rollback jumps straight to `starting` | `failed`; the half done release directory is removed |
+| `starting` | a port is allocated, instance `next` is written and started through the helper, then checked to be alive | `failed`; instance `next` is removed (unit, port), the release stays if it is complete |
+| `switching` | one transaction: `next` becomes `live`, the old `live` is removed from the table, the deployment becomes `live`; then the `current` symlink is replaced and the old instance is stopped | carried through to the end, because the database has already decided |
+| `live` | done | |
+| `failed` | done, with `failure`: `interrupted`, `build_failed`, `start_failed`, `helper_failed` | |
 
-- **Titik switch adalah satu transaksi database.** Sebelum transaksi itu, deploy yang terputus selalu digagalkan (A2). Sesudahnya, pemulihan menyelesaikan sisanya (mengganti `current`, menghentikan dan menghapus instance lama), karena langkah itu idempoten dan hasilnya sudah ditentukan database. Jadi tidak ada kasus "setengah live".
-- **Pemulihan saat start**, sebelum socket API dibuka:
-  1. Deployment di `building` atau `starting` menjadi `failed` (`interrupted`), dicatat di log audit sebagai `deployment.fail`. Deployment di `switching` diselesaikan. Deployment `queued` tetap di antrean.
-  2. Instance `next` tanpa deployment aktif dihapus lewat helper.
-  3. Unit `rakitra-<app>--<port>.service` di disk yang tidak punya baris `instances` dihapus lewat helper, dan sebaliknya.
-  4. Symlink `current` setiap app disamakan dengan rilis instance `live`.
-  5. Direktori di `releases/` yang tidak punya baris `releases` dihapus.
-- **"Dicek hidup" di 3.3** berarti unit berstatus `active` menurut `systemctl show` dalam 30 detik. Health check HTTP/TCP datang di 5.6.
-- **Mengganti `current`** dilakukan dengan symlink baru bernama sementara lalu `rename`, sehingga pembaca selalu melihat target lama atau baru.
-- Di 3.3, instance lama dihentikan sesudah switch, bukan setelah proxy pindah dan koneksi di-drain. Urutan zero-downtime penuh menunggu 5.6, di atas state yang sama.
+- **The switch point is one database transaction.** Before that transaction, an interrupted deploy is always failed (A2). After it, recovery finishes the rest (replacing `current`, stopping and removing the old instance), because those steps are idempotent and the database has already set the outcome. So there is no "half live" case.
+- **Recovery at start**, before the API socket is opened:
+  1. Deployments in `building` or `starting` become `failed` (`interrupted`), recorded in the audit log as `deployment.fail`. Deployments in `switching` are completed. `queued` deployments stay in the queue.
+  2. `next` instances without an active deployment are removed through the helper.
+  3. `rakitra-<app>--<port>.service` units on disk without an `instances` row are removed through the helper, and the other way round.
+  4. The `current` symlink of every app is matched to the release of the `live` instance.
+  5. Directories in `releases/` without a `releases` row are removed.
+- **"Checked to be alive" in 3.3** means the unit is `active` according to `systemctl show` within 30 seconds. HTTP/TCP health checks arrive in 5.6.
+- **Replacing `current`** is done with a new symlink under a temporary name followed by `rename`, so a reader always sees either the old or the new target.
+- In 3.3 the old instance is stopped after the switch, not after the proxy moves and connections drain. The full zero downtime sequence waits for 5.6, on top of the same states.
 
-### Alokasi port
+### Port allocation
 
-- Port terkecil di 20000–29999 yang tidak ada di `instances`, dipilih di transaksi yang sama dengan pembuatan instance `next`. Unique index menolak dua alokasi bersamaan.
-- Port yang sedang dipakai proses lain di server tidak terdeteksi dari database. Instance seperti itu gagal start (`SocketBindAllow` tidak mengizinkan port lain), deploy menjadi `failed` (`start_failed`), dan percobaan berikutnya memakai port lain karena port gagal dilepas lagi.
+- The lowest port in 20000 to 29999 that is not in `instances`, chosen in the same transaction that creates instance `next`. The unique index rejects two concurrent allocations.
+- A port used by another process on the server cannot be seen from the database. Such an instance fails to start (`SocketBindAllow` allows no other port), the deploy becomes `failed` (`start_failed`), and the next attempt uses another port because the failed one is released again.
 
-### Retensi rilis (C2)
+### Release retention (C2)
 
-- Setelah deploy berhasil, rilis yang tidak live dan tidak termasuk 5 rilis terakhir yang pernah live (`live_at` terbaru) dihapus: barisnya di transaksi yang sama, direktorinya sesudahnya. Rilis yang belum pernah live (deploy gagal) dihapus bersama deploy-nya.
+- After a successful deploy, releases that are not live and not among the 5 most recently live ones (latest `live_at`) are removed: the rows in the same transaction, the directories afterwards. A release that was never live (failed deploy) is removed together with its deploy.
 
-### API (langkah 3.3)
+### API (step 3.3)
 
-| Endpoint | Isi | Otorisasi |
+| Endpoint | Content | Authorization |
 |---|---|---|
-| `GET /v1/apps/{id}/deployments` | daftar deployment app, terbaru dulu, per halaman (`before`, `limit`) | sesi |
-| `GET /v1/deployments/{id}` | satu deployment | sesi |
-| `GET /v1/apps/{id}/releases` | rilis yang disimpan, dengan penanda live | sesi |
-| `POST /v1/apps/{id}/deployments` | body `{"kind": "rollback", "release_id": …}`. Jawabannya `202` dengan deployment `queued`, dan deploy berjalan di latar belakang, setelah deploy lain untuk app itu selesai (B2). | sesi; `409 deploy_queue_full` bila sudah ada 10 yang menunggu |
+| `GET /v1/apps/{id}/deployments` | deployments of an app, newest first, paged (`before`, `limit`) | session |
+| `GET /v1/deployments/{id}` | one deployment | session |
+| `GET /v1/apps/{id}/releases` | releases kept, with the live one marked | session |
+| `POST /v1/apps/{id}/deployments` | body `{"kind": "rollback", "release_id": …}`. The answer is `202` with a `queued` deployment, and the deploy runs in the background, after other deploys of the app are done (B2). | session; `409 deploy_queue_full` when 10 are already waiting |
 
-- Kode error baru: `deploy_queue_full` (409) dan `release_not_found` (404, untuk rilis milik app lain atau yang sudah dihapus).
-- `kind` lain (`upload`, `git`) ditambahkan di 3.5 pada endpoint yang sama ([amandemen 3.5a](#amandemen-35a), [amandemen 3.5c](#amandemen-35c)).
-- Setiap perubahan dicatat di log audit: `deployment.create`, `deployment.live`, `deployment.fail`, `release.prune`.
+- New error codes: `deploy_queue_full` (409) and `release_not_found` (404, for a release of another app or one already removed).
+- Other kinds (`upload`, `git`) are added in 3.5 on the same endpoint ([amendment 3.5a](#amendment-35a), [amendment 3.5c](#amendment-35c)).
+- Every change is recorded in the audit log: `deployment.create`, `deployment.live`, `deployment.fail`, `release.prune`.
 
-## Konsekuensi
+## Consequences
 
-- **Lebih mudah**:
-  - Satu jalur pemulihan untuk semua kegagalan sebelum switch, dan satu langkah idempoten sesudahnya.
-  - Zero-downtime (5.6) hanya mengubah isi state `starting` dan `switching`, bukan skemanya.
-- **Lebih sulit**:
-  - Deploy yang terputus harus diulang pengguna.
-  - Antrean menambah satu state yang menunggu. Batas 10 per app menahan ukurannya, dan deploy yang menunggu tidak memegang resource apa pun.
-  - Rollback lebih jauh dari 5 rilis butuh deploy ulang dari sumbernya.
-- **Dokumen yang diperbarui**: 08-data (migrasi 0007), 02-runtime (pemulihan, retensi rilis), 04-security dan `docs/api/authorization.md` (baris endpoint baru), openapi.json, roadmap 3.3, CHANGELOG.
-- **Test**:
-  - Pemulihan dites untuk setiap state dengan failpoint di setiap langkah, termasuk tepat sebelum dan sesudah transaksi switch.
-  - Property test alokasi port: tidak pernah ada port ganda, dan selalu port terkecil yang bebas.
-  - Test sistem di VM untuk instance sungguhan menyusul bersama 3.4/3.5, saat sudah ada rilis untuk dijalankan.
+- **Easier**:
+  - One recovery path for every failure before the switch, and one idempotent step after it.
+  - Zero downtime (5.6) only changes what happens in `starting` and `switching`, not the schema.
+- **Harder**:
+  - The user has to repeat an interrupted deploy.
+  - The queue adds one waiting state. The limit of 10 per app bounds its size, and a waiting deploy holds no resources.
+  - Rolling back further than 5 releases needs a new deploy from the source.
+- **Documents updated**: 08-data (migration 0007), 02-runtime (recovery, release retention), 04-security and `docs/api/authorization.md` (rows for the new endpoints), openapi.json, roadmap 3.3, CHANGELOG.
+- **Tests**:
+  - Recovery is tested for every state with a failpoint at each step, including right before and after the switch transaction.
+  - A property test for port allocation: there is never a duplicate port, and it is always the lowest free one.
+  - System tests in the VM for real instances follow with 3.4/3.5, when there are releases to run.
 
-## Amandemen 3.3a
+## Amendment 3.3a
 
-Perjelasan saat implementasi, tanpa mengubah keputusan:
+Clarifications made during implementation, without changing the decision:
 
-- Argumen start disimpan di tabel `release_args` (satu baris per argumen), bukan sebagai array JSON. `rakitra-db` tidak memakai parser JSON, dan setiap argumen jadi bisa diberi `CHECK` sendiri.
-- `instances` memakai `port` sebagai kunci, tanpa kolom `id`: port sudah unik di seluruh server dan menamai unit-nya.
-- Kolom `actor` di `deployments` mengikuti aturan teks audit (1–256 byte). Bagian aturan yang bisa ditulis di SQL dicek `CHECK`, sisanya oleh `Actor::new`.
-- Di 3.3, transaksi switch membawa deployment langsung dari `starting` ke `live`. State `switching` disediakan untuk 5.6, saat proxy pindah upstream di antara dua langkah itu.
-- Langkah sesudah transaksi switch (mengganti `current`, menghentikan instance lama, menghapus direktori rilis yang dipangkas) dikerjakan mesin deploy, lalu sekali lagi oleh pemulihan saat start, yang menyamakan disk dan systemd dengan database.
-- Menghapus app (yang tidak punya instance dan deployment yang belum selesai lagi) ikut menghapus deployment dan rilisnya di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Direktori rilisnya dihapus oleh pemulihan saat start.
-- Rollback hanya boleh ke rilis yang pernah live. Rilis yang belum pernah live hanya milik deployment build yang membuatnya, dan ikut dihapus bila deployment itu gagal.
-- `live_at` berisi saat terakhir rilis itu live, sehingga rilis hasil rollback dihitung sebagai yang paling baru. Retensi menyimpan 5 rilis di luar rilis yang dipakai instance, dan tidak menghapus rilis yang dirujuk deployment yang belum selesai.
-- Build yang selesai menyimpan rilisnya lewat `release_built`, di transaksi yang sama dengan pencatatan rilis itu di deployment, lalu membawa deployment dari `building` ke `starting`. Hanya rollback yang menyebut rilis saat masuk antrean.
-- Deployment di `switching` tidak digagalkan oleh pemulihan 3.3: state itu baru dipakai di 5.6, yang menentukan pemulihannya karena proxy mungkin sudah pindah ke instance `next`.
-- Entri audit `deployment.live` menyebut rilisnya, dan `deployment.fail` menyebut alasannya, karena baris deployment ikut terhapus bersama app-nya.
+- Start arguments are stored in the table `release_args` (one row per argument), not as a JSON array. `rakitra-db` uses no JSON parser, and every argument can then have its own `CHECK`.
+- `instances` uses `port` as the key, without an `id` column: a port is already unique across the server and names its unit.
+- The `actor` column in `deployments` follows the audit text rules (1 to 256 bytes). The part of the rules that can be written in SQL is checked by `CHECK`, the rest by `Actor::new`.
+- In 3.3 the switch transaction takes a deployment straight from `starting` to `live`. State `switching` is reserved for 5.6, when the proxy moves upstream between those two steps.
+- The steps after the switch transaction (replacing `current`, stopping the old instance, removing pruned release directories) are done by the deploy engine, and once more by recovery at start, which matches disk and systemd to the database.
+- Deleting an app (which has no instances and unfinished deployments left) also deletes its deployments and releases in the same transaction, explicitly rather than by cascade. The release directories are removed by recovery at start.
+- A rollback may only target a release that was live. A release that was never live belongs only to the build deployment that made it, and is removed with it if that deployment fails.
+- `live_at` holds the last time the release was live, so a release restored by rollback counts as the newest. Retention keeps 5 releases besides those used by instances, and never removes a release referenced by an unfinished deployment.
+- A finished build stores its release through `release_built`, in the same transaction that records the release on the deployment, then moves the deployment from `building` to `starting`. Only a rollback names a release when it is queued.
+- A deployment in `switching` is not failed by 3.3 recovery: that state is only used in 5.6, which defines its recovery, because the proxy may already point at instance `next`.
+- The audit entry `deployment.live` names the release, and `deployment.fail` names the reason, because the deployment row is deleted along with the app.
 
-## Amandemen 3.3b
+## Amendment 3.3b
 
-- "Dicek hidup" berarti `active`, lalu tetap `active` tanpa restart selama 3 detik, semuanya dalam 30 detik. Service `Type=simple` sudah `active` begitu prosesnya dibuat, termasuk app yang langsung crash saat boot. `inactive` atau `deactivating` setelah start langsung dihitung gagal.
-- Sebelum unit instance baru ditulis, unit app yang sama yang tertinggal di port itu dihapus. Unit seperti itu bisa tertinggal bila penghapusan instance sebelumnya gagal setelah database melepas port-nya.
-- Bagian pemulihan yang menyentuh helper dan disk berjalan di task mesin deploy, setelah socket API siap dan sebelum antrean dikerjakan, sehingga helper yang lambat tidak menahan start `rakitrad`. Langkah pemulihan yang gagal dicatat di log, dan langkah lain tetap berjalan.
-- Pemulihan hanya menyentuh app yang dikenal database. Unit dan direktori app lain dibiarkan dengan peringatan, sehingga database baru atau milik instalasi lain tidak pernah menghapus app sungguhan. Direktori app yang dihapus lewat API dibereskan saat penghapusan itu (langkah 3.3c).
-- Mencatat kegagalan deploy dicoba sampai 5 kali dengan jeda yang berlipat. Bila tetap gagal, antrean app itu menunggu pemulihan pada start berikutnya.
-- Env file di-stage di `<data-dir>/env-staging/<app>.env`, sesuai default `--env-staging-dir` helper. Di 3.3 file itu kosong; isinya datang di 3.7.
-- Anggaran binary `rakitrad` naik dari 5 MiB ke 6 MiB (keputusan owner, 2026-12-12). Mesin deploy dan crate `rakitra-runtime` membawa build musl x86_64 ke 5422 KiB. `opt-level = "s"` akan memberi 3686 KiB, tetapi di bawah `lto = "fat"` override per paket tidak berlaku, sehingga Argon2id juga ikut melambat. Owner memilih tetap `opt-level = 3`.
+- "Checked to be alive" means `active`, then staying `active` without a restart for 3 seconds, all within 30 seconds. A `Type=simple` service is `active` as soon as its process is created, including an app that crashes on boot. `inactive` or `deactivating` after start counts as failure right away.
+- Before a new instance unit is written, a leftover unit of the same app on that port is removed. Such a unit can be left behind when removing an earlier instance failed after the database released its port.
+- The parts of recovery that touch the helper and disk run in the deploy engine task, after the API socket is ready and before the queue is processed, so a slow helper does not delay `rakitrad` startup. A failed recovery step is logged, and the other steps still run.
+- Recovery only touches apps the database knows. Units and directories of other apps are left alone with a warning, so a new database or one from another installation never deletes a real app. The directory of an app deleted through the API is cleaned up at deletion (step 3.3c).
+- Recording a deploy failure is retried up to 5 times with doubling delays. If it still fails, that app's queue waits for recovery at the next start.
+- The env file is staged at `<data-dir>/env-staging/<app>.env`, matching the helper's `--env-staging-dir` default. In 3.3 the file is empty; its content arrives in 3.7.
+- The `rakitrad` binary budget goes from 5 MiB to 6 MiB (owner decision, 2026-12-12). The deploy engine and crate `rakitra-runtime` bring the x86_64 musl build to 5422 KiB. `opt-level = "s"` would give 3686 KiB, but under `lto = "fat"` the per package override does not apply, so Argon2id would slow down too. The owner chose to keep `opt-level = 3`.
 
-## Amandemen 3.3c
+## Amendment 3.3c
 
-- `GET /v1/apps/{id}/deployments` membaca per halaman dengan `before` (id deployment terakhir yang sudah dibaca) dan `limit` (1–100, default 20). Query dengan parameter lain, parameter ganda, nilai kosong, atau `limit` yang bukan angka desimal polos dijawab `400 bad_request`.
-- Rollback ke rilis yang belum pernah live dijawab `409 conflict`, sedangkan rilis yang tidak disimpan app itu (termasuk teks yang bukan id) dijawab `404 release_not_found`.
-- `GET /v1/apps/{id}/releases` menandai rilis yang sedang live dengan `"live": true`.
-- Menghapus app (`DELETE /v1/apps/{id}`) juga menghapus instance-nya dari database, sehingga app yang pernah live bisa dihapus. Hanya deployment yang belum selesai yang menahannya.
-- Nama app yang dihapus dicatat di tabel `app_cleanups` (migrasi `0008`), di transaksi yang sama dengan penghapusannya. Mesin deploy, saat dibangunkan dan saat start, menghapus unit app itu, data, env file, dan user-nya lewat helper, direktorinya, serta env file yang di-stage. Baris itu baru dihapus (dicatat sebagai `app.cleanup`) bila semua langkah berhasil. Langkah yang gagal diulang, juga setelah restart.
-- Selama namanya masih di `app_cleanups`, app baru tidak bisa memakai nama itu (`409 name_taken`), sehingga pembersihan tidak pernah mengenai app baru yang sama namanya. Port instance-nya dicatat di `cleanup_ports` dan tidak diberikan ke instance baru sampai pembersihan selesai, karena unit-nya mungkin masih memakainya.
-- Mesin deploy mengerjakan antrean deploy lebih dulu, lalu pembersihan, sehingga helper yang macet di satu pembersihan tidak menahan deploy. Pembersihan yang gagal dicoba lagi setiap 60 detik, atau lebih cepat bila mesin dibangunkan.
-- Enum `DeploymentKind`, `DeploymentState`, dan `DeploymentFailure` di `rakitra-db` (crate internal) tidak lagi `non_exhaustive`, agar pemetaannya ke API diperiksa compiler: varian baru yang belum dipetakan gagal di-build, bukan menjadi `500` saat runtime.
+- `GET /v1/apps/{id}/deployments` reads pages with `before` (id of the last deployment already read) and `limit` (1 to 100, default 20). A query with other parameters, a repeated parameter, an empty value, or a `limit` that is not a plain decimal number is answered with `400 bad_request`.
+- A rollback to a release that was never live is answered `409 conflict`, while a release the app does not keep (including text that is not an id) is answered `404 release_not_found`.
+- `GET /v1/apps/{id}/releases` marks the live release with `"live": true`.
+- Deleting an app (`DELETE /v1/apps/{id}`) also deletes its instances from the database, so an app that was once live can be deleted. Only unfinished deployments block it.
+- The name of a deleted app is recorded in table `app_cleanups` (migration `0008`), in the same transaction as the deletion. The deploy engine, when woken and at start, removes the app's units, data, env file and user through the helper, its directory, and the staged env file. The row is only deleted (recorded as `app.cleanup`) when every step succeeded. A failed step is retried, also after a restart.
+- While the name is still in `app_cleanups`, a new app cannot use it (`409 name_taken`), so cleanup never hits a new app with the same name. The instance ports are recorded in `cleanup_ports` and not given to new instances until cleanup is done, because their units may still use them.
+- The deploy engine handles the deploy queue first, then cleanups, so a helper stuck on one cleanup does not hold up deploys. A failed cleanup is retried every 60 seconds, or sooner when the engine is woken.
+- The enums `DeploymentKind`, `DeploymentState` and `DeploymentFailure` in `rakitra-db` (an internal crate) are no longer `non_exhaustive`, so their mapping to the API is checked by the compiler: a new variant that is not mapped fails the build instead of becoming a `500` at runtime.
 
-## Amandemen 3.5a
+## Amendment 3.5a
 
-Upload artefak sebagai sumber deploy (langkah 3.5, keputusan owner 2026-12-13):
+Artifact upload as a deploy source (step 3.5, owner decision 2026-12-13):
 
-- `POST /v1/apps/{id}/deployments` dengan `Content-Type: application/gzip` membawa arsip `.tar.gz` sebagai body. Body JSON tetap untuk rollback. Otorisasinya sama (`Change`, token CSRF untuk cookie, tanpa mode sudo), dan body baru dibaca setelah pemanggil boleh deploy.
-- Batas: body paling besar 512 MiB (`Content-Length` yang lebih besar dijawab `413` tanpa dibaca, body chunked dipotong di batas itu). Isi arsip paling besar 2 GiB dan 200 000 entri, sama dengan batas salinan rilis. Paling banyak 2 upload diterima bersamaan di seluruh `rakitrad`. Upload ketiga dijawab `503 unavailable` tanpa dibaca. Body yang diam 60 detik, atau upload yang belum selesai dalam 15 menit, dihentikan.
-- Batas waktu request (30 detik) dan koneksi diperpanjang menjadi 15 menit 30 detik hanya setelah otorisasi dan slot upload didapat. Perpanjangan tidak pernah memperpendek batas waktu.
-- Upload diantrekan **sebelum** body dibaca, dengan baris di tabel `receiving_uploads` (migrasi `0009`). Selama baris itu ada, mesin deploy tidak mengambil deployment tersebut, dan trigger menolak keluarnya dari `queued`. Batas antrean 10 per app berlaku juga untuk upload. Deploy lain yang masuk antrean sesudahnya boleh berjalan lebih dulu selama upload masih diterima.
-- Arsip diekstrak dengan `rakitra-build` (path absolut, `..`, hard link, entri ganda, dan symlink yang keluar dari sumber atau dilewati ditolak). Gzip boleh terdiri dari beberapa anggota dan dibaca semuanya. Arsip wajib diakhiri blok akhir tar, sehingga arsip yang terpotong di batas entri atau anggota gzip ditolak, begitu pula gzip yang kosong sama sekali (tar kosong yang sah tetap berisi blok akhir). Setelah akhir arsip hanya boleh ada byte nol di dalam aliran gzip; data lain, termasuk arsip kedua atau padding di luar gzip, ditolak agar isi tidak terpotong diam-diam. Hasilnya ditulis ke `sources/.<deployment-id>.part`, lalu dipindah ke `sources/<deployment-id>` dengan satu `rename`. Sumber yang sudah ada tidak pernah diganti. Setelah itu baris `receiving_uploads` dihapus dan mesin deploy dibangunkan.
-- Penerimaan berjalan di task sendiri, sehingga klien yang memutus koneksi tidak meninggalkan upload setengah jadi. Upload yang gagal menghapus direktori `.part` miliknya lebih dulu (agar disk yang penuh lega), baru digagalkan di database. Slot upload dilepas lebih dulu, lalu pencatatan itu dicoba ulang 5 kali; kalau tetap gagal, upload dibiarkan di antrean dan digagalkan saat start berikutnya. Sumber yang sudah ada tidak pernah dihapus oleh upload yang gagal:
+- `POST /v1/apps/{id}/deployments` with `Content-Type: application/gzip` carries a `.tar.gz` archive as the body. A JSON body is still used for rollback. Authorization is the same (`Change`, CSRF token for cookies, no sudo mode), and the body is only read after the caller is allowed to deploy.
+- Limits:
+  - body at most 512 MiB (a larger `Content-Length` is answered `413` without reading, a chunked body is cut off at that limit);
+  - archive content at most 2 GiB and 200,000 entries, the same as the release copy limits;
+  - at most 2 uploads received at the same time across `rakitrad`. A third upload is answered `503 unavailable` without reading it;
+  - a body silent for 60 seconds, or an upload not finished within 15 minutes, is stopped.
+- The request timeout (30 seconds) and the connection timeout are extended to 15 minutes 30 seconds only after authorization and an upload slot are obtained. An extension never shortens a timeout.
+- The upload is queued **before** the body is read, with a row in table `receiving_uploads` (migration `0009`). While that row exists, the deploy engine does not take the deployment, and a trigger refuses to move it out of `queued`. The queue limit of 10 per app applies to uploads too. Other deploys queued afterwards may run first while the upload is still being received.
+- The archive is extracted with `rakitra-build` (absolute paths, `..`, hard links, duplicate entries, and symlinks that leave the source or are traversed are refused). A gzip may consist of several members and all of them are read. The archive must end with the tar end blocks, so an archive cut off at an entry or gzip member boundary is refused, as is a completely empty gzip (a valid empty tar still contains the end blocks). After the end of the archive only zero bytes are allowed inside the gzip stream; other data, including a second archive or padding outside the gzip, is refused so content is never silently truncated. The result is written to `sources/.<deployment-id>.part`, then moved to `sources/<deployment-id>` with one `rename`. An existing source is never replaced. After that the `receiving_uploads` row is deleted and the deploy engine is woken.
+- Receiving runs in its own task, so a client that drops the connection leaves no half done upload. A failed upload first removes its `.part` directory (to free a full disk), then is failed in the database. The upload slot is released first, then that record is retried 5 times; if it still fails, the upload stays in the queue and is failed at the next start. An existing source is never removed by a failed upload:
 
-  | Sebab | Jawaban | `failure` |
+  | Cause | Answer | `failure` |
   |---|---|---|
-  | lebih dari 512 MiB, atau isi melewati 2 GiB / 200 000 entri | `413 payload_too_large` | `build_failed` |
-  | bukan `.tar.gz` yang aman (kode baru) | `400 archive_invalid` | `build_failed` |
-  | terlalu banyak upload, body diam, waktu habis, klien pergi | `503 unavailable` | `interrupted` |
-  | helper gagal menyiapkan direktori app | `503 unavailable` | `helper_failed` |
-  | galat lain | `500 internal` | `interrupted` |
+  | more than 512 MiB, or content beyond 2 GiB / 200,000 entries | `413 payload_too_large` | `build_failed` |
+  | not a safe `.tar.gz` (new code) | `400 archive_invalid` | `build_failed` |
+  | too many uploads, silent body, time out, client gone | `503 unavailable` | `interrupted` |
+  | helper failed to prepare the app directory | `503 unavailable` | `helper_failed` |
+  | other error | `500 internal` | `interrupted` |
 
-- Saat start, sebelum socket API dibuka, setiap upload yang masih di `receiving_uploads` digagalkan (`interrupted`, dicatat `deployment.fail`). Pemulihan sumber juga menghapus direktori `.part` yang deployment-nya tidak lagi `queued`.
-- Anggaran binary `rakitrad` naik dari 6 MiB ke 7 MiB (keputusan owner, 2026-12-14). Penerima upload membuat gzip dan tar ikut masuk ke binary: build musl x86_64 naik dari 6014 KiB ke 6222 KiB. RAM tidak berubah (idle 5720 KiB, puncak 6944 KiB dari 25 MiB).
+- At start, before the API socket is opened, every upload still in `receiving_uploads` is failed (`interrupted`, recorded as `deployment.fail`). Source recovery also removes `.part` directories whose deployment is no longer `queued`.
+- The `rakitrad` binary budget goes from 6 MiB to 7 MiB (owner decision, 2026-12-14). The upload receiver brings gzip and tar into the binary: the x86_64 musl build grows from 6014 KiB to 6222 KiB. RAM is unchanged (idle 5720 KiB, peak 6944 KiB of 25 MiB).
 
-## Amandemen 3.5b
+## Amendment 3.5b
 
-Mengambil repo Git lewat helper (langkah 3.5, keputusan owner 2026-12-13). Bagian ini mencakup tipe dan request helper. Database, API, dan mesin deploy menyusul di [3.5c](#amandemen-35c), dan token repo privat di 3.5d.
+Fetching a Git repository through the helper (step 3.5, owner decision 2026-12-13). This part covers the types and the helper request. Database, API and deploy engine follow in [3.5c](#amendment-35c), and private repository tokens in 3.5d.
 
-- **URL repo** (`GitUrl` di `rakitra-core`) hanya `https://<hostname>[:<port>]/<path>`. Hostname mengikuti aturan domain app: minimal dua label dan bukan alamat IP, jadi `localhost` dan `127.0.0.1` ditolak. Path terdiri dari 1–32 segmen berisi huruf, angka, dan `._~+@-`, tanpa segmen kosong, `.`, atau `..`. Panjang seluruh URL paling banyak 512 karakter. Userinfo, query, fragment, dan percent-encoding ditolak, sehingga token tidak pernah tersimpan di URL dan `%` atau `$` tidak pernah sampai ke `systemd-run`. Hostname disimpan dalam huruf kecil. Server Git di jaringan lokal dengan nama DNS tetap boleh dipakai: pemilihan URL adalah hak pemanggil yang boleh deploy.
-- **Branch** (`GitBranch`) berisi 1–255 karakter huruf, angka, dan `._/+-`, mengikuti `git check-ref-format`: tidak diawali `-`, `.`, atau `/`, tanpa `..` atau `//`, tanpa segmen yang diawali `.` atau diakhiri `.lock`, tidak diakhiri `/` atau `.`, dan bukan `HEAD`.
-- **Request** `fetch_git { spec }` dengan `spec` berisi app, id deployment, URL, dan branch. Jawaban `done` berarti repo ada di `/var/cache/rakitra-build/<app>/fetch` tanpa direktori `.git`. Kegagalan karena repo (tidak ditemukan, branch tidak ada, autentikasi ditolak, jaringan, waktu, memori, atau ukuran) dijawab `fetch_failed`. Protokol IPC versi 3 belum dirilis, jadi versinya tidak naik. Jawaban ditunggu `rakitrad` selama 10 menit + 150 detik.
-- **Clone** berjalan sebagai `rk-<app>` dalam satu `systemd-run --wait --collect` dengan unit `rakitra-build-<app>`, sandbox yang sama dengan build, `MemoryMax=512M`, dan `RuntimeMaxSec=600`. Perintahnya tetap: `git clone --depth=1 --single-branch --no-tags --branch=<branch> -- <url> <cache>/fetch`, tanpa submodule. Git sistem (`/usr/bin/git`) dipakai, tanpa dependensi Rust baru.
-- **Konfigurasi Git** hanya berasal dari helper: config sistem dan global dimatikan (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), tidak ada prompt (`GIT_TERMINAL_PROMPT=0`), dan lewat `GIT_CONFIG_*` diatur `protocol.allow=never` dengan `protocol.https.allow=always`, `http.followRedirects=false`, `core.hooksPath=/dev/null`, serta `transfer.fsckObjects=true`. Redirect dimatikan karena server tujuan bisa mengalihkan git ke host yang tidak boleh ditulis di URL, misalnya `127.0.0.1`. Akibatnya, repo yang sudah dipindah atau diganti nama harus didaftarkan dengan URL barunya. Karena config sistem dan global tidak terbaca, filter LFS tidak pernah aktif dan file LFS tetap berupa pointer. `HOME` dan direktori kerja clone adalah `/tmp` privat unit yang selalu kosong, jadi `.git` atau `.netrc` yang mungkin ditinggalkan build app di cache tidak pernah dibaca git.
-- **Ukuran** dijaga helper: selama clone setiap 2 detik, dan sekali lagi setelah `.git` dihapus, helper menjumlahkan ukuran file di `fetch/` tanpa mengikuti symlink. Lebih dari 1 GiB, lebih dari 200 000 entri, atau direktori yang bersarang lebih dari 32 tingkat membuat unit dihentikan dan jawaban `fetch_failed`. Penghitungan berhenti begitu batas terlewati. Batas kedalaman menjaga memori helper: penghitungan membuka satu direktori per tingkat, sekitar 32 KiB per tingkat, sehingga paling banyak sekitar 1 MiB. User app bisa menukar direktori dengan symlink di tengah penghitungan (tanpa `unsafe`, helper tidak bisa memakai `openat`); akibat paling buruknya clone dibatalkan, karena hasil penghitungan hanya dibandingkan dengan batas. Path yang terlalu panjang untuk kernel atau komponen yang bukan direktori (`ENAMETOOLONG`, `ENOTDIR`) adalah isi repo: kapan pun ditemukan, unit dihentikan dan jawabannya `fetch_failed`, sehingga isi di bawahnya tidak lolos dari hitungan. Kesalahan I/O lain dilewati selama clone dan penghitungan berlanjut; pada pemeriksaan terakhir kesalahan itu dianggap masalah host dan dijawab `io`.
-- **Slot build** yang sama dipegang selama fetch, sehingga fetch tidak pernah berbarengan dengan build atau penghapusan data app. Seperti build, helper memastikan direktori app, menghentikan unit build yang tertinggal, lalu menghapus `fetch/` lama sebelum clone: direktori dengan `remove_dir_all`, entri lain (file atau symlink yang mungkin ditinggalkan build app) dihapus entrinya saja, tanpa mengikuti symlink. Setelah clone berhasil, `fetch/.git` dihapus dengan `remove_dir_all`. `fetch/` atau `fetch/.git` yang tidak ada atau bukan direktori (termasuk symlink) dijawab `fetch_failed`. Setelah unit selesai tidak ada proses user app yang bisa menulis ke cache, jadi pemeriksaan ini tidak berlomba dengan clone.
-- **Batas 10 menit** mencakup penghentian unit yang tertinggal, penghapusan `fetch/` lama, clone, dan penghapusan `.git`. Clone yang dihentikan systemd karena `RuntimeMaxSec`, atau waktu yang habis saat menghapus atau memeriksa file, dijawab `fetch_failed`. `systemd-run` atau `systemctl stop` yang tidak selesai dalam batasnya sendiri adalah masalah host dan dijawab `timed_out`. Pekerjaan file tidak bisa dipotong di tengah, jadi saat waktu habis helper menyuruhnya berhenti dan menunggunya paling lama 60 detik lagi, sehingga jawaban tetap datang sebelum `rakitrad` berhenti menunggu. Penghitungan berhenti di entri berikutnya. Penghapusan yang melewati 60 detik itu berjalan terus lewat direktori yang sudah dibukanya, jadi isi `fetch/` milik fetch berikutnya tidak tersentuh. Langkah terakhirnya menghapus `fetch` lewat path; paling buruk `fetch/` baru yang masih kosong ikut terhapus, dan clone itu gagal dengan `fetch_failed`. Penghitungan yang masih berjalan saat clone selesai juga disuruh berhenti di entri berikutnya. Bila pekerjaan yang terlambat itu sempat menemukan kegagalan, kegagalan itulah yang dijawab.
-- **Log**: detail kegagalan di log helper menyebut id deployment, URL, dan branch. URL tidak pernah berisi kredensial. Bila menghentikan unit gagal setelah batas ukuran terlewati, alasan ukuran tetap dijawab dan kegagalan penghentian ditambahkan ke detail.
+- **Repository URL** (`GitUrl` in `rakitra-core`) is only `https://<hostname>[:<port>]/<path>`. The hostname follows the app domain rules: at least two labels and not an IP address, so `localhost` and `127.0.0.1` are refused. The path has 1 to 32 segments of letters, digits and `._~+@-`, without empty, `.` or `..` segments. The whole URL is at most 512 characters. Userinfo, query, fragment and percent encoding are refused, so a token is never stored in a URL and `%` or `$` never reaches `systemd-run`. The hostname is stored in lower case. A Git server on the local network with a DNS name may still be used: choosing the URL is the right of a caller who may deploy.
+- **Branch** (`GitBranch`) is 1 to 255 characters of letters, digits and `._/+-`, following `git check-ref-format`: not starting with `-`, `.` or `/`, without `..` or `//`, no segment starting with `.` or ending in `.lock`, not ending in `/` or `.`, and not `HEAD`.
+- **Request** `fetch_git { spec }`, where `spec` holds app, deployment id, URL and branch. A `done` answer means the repository is in `/var/cache/rakitra-build/<app>/fetch` without a `.git` directory. A failure due to the repository (not found, branch missing, authentication refused, network, time, memory or size) is answered `fetch_failed`. IPC protocol version 3 has not been released, so the version does not change. `rakitrad` waits for the answer for 10 minutes plus 150 seconds.
+- **The clone** runs as `rk-<app>` in a single `systemd-run --wait --collect` with unit `rakitra-build-<app>`, the same sandbox as builds, `MemoryMax=512M` and `RuntimeMaxSec=600`. The command is fixed: `git clone --depth=1 --single-branch --no-tags --branch=<branch> -- <url> <cache>/fetch`, without submodules. The system Git (`/usr/bin/git`) is used, with no new Rust dependency.
+- **Git configuration** comes only from the helper: system and global config are disabled (`GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`), there is no prompt (`GIT_TERMINAL_PROMPT=0`), and `GIT_CONFIG_*` sets `protocol.allow=never` with `protocol.https.allow=always`, `http.followRedirects=false`, `core.hooksPath=/dev/null` and `transfer.fsckObjects=true`. Redirects are off because the server could send git to a host that may not be written in a URL, such as `127.0.0.1`. As a result, a repository that was moved or renamed must be registered with its new URL. Because system and global config are not read, the LFS filter is never active and LFS files stay as pointers. `HOME` and the working directory of the clone are the unit's private `/tmp`, which is always empty, so a `.git` or `.netrc` that an app build may have left in the cache is never read by git.
+- **Size** is enforced by the helper: every 2 seconds during the clone, and once more after `.git` is removed, the helper adds up file sizes in `fetch/` without following symlinks. More than 1 GiB, more than 200,000 entries, or directories nested more than 32 levels stop the unit and give `fetch_failed`. Counting stops as soon as a limit is passed. The depth limit protects helper memory: counting opens one directory per level, about 32 KiB per level, so at most about 1 MiB. The app user can swap a directory for a symlink mid count (without `unsafe` the helper cannot use `openat`); at worst the clone is cancelled, because the count is only compared with the limit. A path too long for the kernel or a component that is not a directory (`ENAMETOOLONG`, `ENOTDIR`) is repository content: whenever found, the unit is stopped and the answer is `fetch_failed`, so content underneath cannot escape the count. Other I/O errors are skipped during the clone and counting continues; in the final check such an error is treated as a host problem and answered `io`.
+- **The same build slot** is held during the fetch, so a fetch never runs at the same time as a build or the removal of app data. Like a build, the helper makes sure of the app directory, stops a leftover build unit, then removes the old `fetch/` before cloning: a directory with `remove_dir_all`, any other entry (a file or symlink an app build may have left) only the entry itself, without following symlinks. After a successful clone, `fetch/.git` is removed with `remove_dir_all`. A `fetch/` or `fetch/.git` that is missing or not a directory (including a symlink) is answered `fetch_failed`. After the unit finishes there is no app user process that can write to the cache, so this check does not race with the clone.
+- **The 10 minute limit** covers stopping the leftover unit, removing the old `fetch/`, the clone and removing `.git`. A clone stopped by systemd because of `RuntimeMaxSec`, or time running out while removing or checking files, is answered `fetch_failed`. A `systemd-run` or `systemctl stop` that does not finish within its own limit is a host problem and answered `timed_out`. File work cannot be interrupted midway, so when time runs out the helper tells it to stop and waits at most 60 more seconds, so an answer still arrives before `rakitrad` stops waiting. Counting stops at the next entry. A removal past those 60 seconds keeps running through directories it already opened, so the `fetch/` content of the next fetch is not touched. Its last step removes `fetch` by path; at worst a new, still empty `fetch/` is removed too, and that clone fails with `fetch_failed`. A count still running when the clone finishes is also told to stop at the next entry. If that late work finds a failure, that failure is the answer.
+- **Logs**: failure details in the helper log name the deployment id, URL and branch. A URL never contains credentials. If stopping the unit fails after a size limit was passed, the size reason is still answered and the stop failure is added to the details.
 
-## Amandemen 3.5c
+## Amendment 3.5c
 
-Sumber Git per app dan deploy `git` (langkah 3.5, keputusan owner 2026-12-13). Token repo privat menyusul di 3.5d.
+A Git source per app and `git` deploys (step 3.5, owner decision 2026-12-13). Private repository tokens follow in 3.5d.
 
-- **Data (migrasi `0010`)**: tabel `git_sources` dengan kolom `app_id` (primary key, `RESTRICT` ke `apps`), `url`, `branch`, `created_at`, dan `updated_at`. Satu app punya paling banyak satu sumber Git. URL dan branch divalidasi di Rust sebagai `GitUrl` dan `GitBranch` ([amandemen 3.5b](#amandemen-35b)). Skema menjaga panjang dan awalan `https://`. Baris yang tidak lolos parse saat dibaca dilaporkan `Corrupt`. Sumber Git ikut dihapus bersama app-nya di transaksi `app.delete`, karena tidak ada yang berjalan di server untuknya.
+- **Data (migration `0010`)**: table `git_sources` with columns `app_id` (primary key, `RESTRICT` to `apps`), `url`, `branch`, `created_at` and `updated_at`. An app has at most one Git source. URL and branch are validated in Rust as `GitUrl` and `GitBranch` ([amendment 3.5b](#amendment-35b)). The schema guards length and the `https://` prefix. A row that does not parse when read is reported as `Corrupt`. A Git source is deleted with its app in the `app.delete` transaction, because nothing on the server runs for it.
 - **API**:
 
-  | Endpoint | Isi | Otorisasi |
+  | Endpoint | Content | Authorization |
   |---|---|---|
-  | `GET /v1/apps/{id}/git` | sumber Git app; `404 not_found` bila belum ada | baca |
-  | `PUT /v1/apps/{id}/git` | body `{"url": …, "branch": …}`, membuat atau mengganti sumber; jawaban `200` | ubah |
-  | `DELETE /v1/apps/{id}/git` | menghapus sumber; `204` | ubah |
-  | `POST /v1/apps/{id}/deployments` | body `{"kind": "git"}`; jawaban `202` dengan deployment `queued` | ubah |
+  | `GET /v1/apps/{id}/git` | the app's Git source; `404 not_found` if none | read |
+  | `PUT /v1/apps/{id}/git` | body `{"url": …, "branch": …}`, creates or replaces the source; answer `200` | change |
+  | `DELETE /v1/apps/{id}/git` | removes the source; `204` | change |
+  | `POST /v1/apps/{id}/deployments` | body `{"kind": "git"}`; answer `202` with a `queued` deployment | change |
 
-  - URL atau branch yang melanggar aturan dijawab `422 git_source_invalid`.
-  - Deploy `git` untuk app tanpa sumber Git dijawab `409 no_git_source`. Pemeriksaan ini satu transaksi dengan antrean.
-  - Perubahan dicatat di audit sebagai `git_source.set` dan `git_source.delete`, dengan target nama app.
-- **Sumber dibaca saat fetch, bukan saat antre.** Deploy `git` membangun sumber yang terpasang ketika gilirannya tiba. Sumber yang diganti selama deploy menunggu dipakai versi barunya. Sumber yang dihapus membuat deploy gagal dengan `build_failed`.
-- **Tahap fetch** di mesin deploy, untuk deployment `git` yang mulai `building`:
+  - A URL or branch that breaks the rules is answered `422 git_source_invalid`.
+  - A `git` deploy for an app without a Git source is answered `409 no_git_source`. This check is in the same transaction as queueing.
+  - Changes are audited as `git_source.set` and `git_source.delete`, with the app name as target.
+- **The source is read when fetching, not when queueing.** A `git` deploy builds the source configured when its turn comes. A source replaced while the deploy waits is used in its new form. A removed source makes the deploy fail with `build_failed`.
+- **The fetch stage** in the deploy engine, for a `git` deployment that starts `building`:
   1. `prepare_app`.
-  2. `fetch_git` ke helper. Seperti build, jawaban `in_use` dicoba lagi setiap 15 detik, sampai batas jawaban build (30 menit + 150 detik), karena slot helper yang satu itu bisa sedang dipegang build app lain. `fetch_failed` menjadi `build_failed`, karena isi repo, branch, atau jaringanlah yang gagal. Kegagalan helper lain menjadi `helper_failed`.
-  3. `rakitrad` menyalin `/var/cache/rakitra-build/<app>/fetch` ke `sources/.<deployment-id>.part` dengan aturan salinan hasil build: semua entri milik pemilik `fetch/` (`rk-<app>`), symlink hanya bila tetap di dalam, paling banyak 1 GiB dan 200 000 entri.
-  4. Salinan dipindah ke `sources/<deployment-id>` dengan satu `rename`. Salinan yang gagal dihapus dan deploy gagal dengan `build_failed`.
+  2. `fetch_git` to the helper. As with builds, an `in_use` answer is retried every 15 seconds, up to the build answer limit (30 minutes plus 150 seconds), because that single helper slot may be held by another app's build. `fetch_failed` becomes `build_failed`, because the repository content, branch or network is what failed. Other helper failures become `helper_failed`.
+  3. `rakitrad` copies `/var/cache/rakitra-build/<app>/fetch` to `sources/.<deployment-id>.part` with the build output copy rules: every entry owned by the owner of `fetch/` (`rk-<app>`), symlinks only if they stay inside, at most 1 GiB and 200,000 entries.
+  4. The copy is moved to `sources/<deployment-id>` with one `rename`. A failed copy is removed and the deploy fails with `build_failed`.
 
-  `fetch/` tidak dihapus setelah disalin. Isinya tetap di cache build app itu (paling besar 1 GiB) sampai fetch berikutnya menggantinya, atau sampai app dihapus. Biaya disk ini diterima, sama seperti direktori build yang juga tetap di cache.
+  `fetch/` is not removed after copying. It stays in that app's build cache (at most 1 GiB) until the next fetch replaces it, or until the app is deleted. This disk cost is accepted, like the build directory that also stays in the cache.
 
-  Setelah itu deploy berjalan sama seperti upload: deteksi, build, rilis, dan sumber dihapus apa pun hasilnya. `.part` yang tertinggal karena proses berhenti dihapus pemulihan sumber, karena deployment-nya tidak lagi `queued`.
+  After that the deploy runs like an upload: detection, build, release, and the source is removed whatever the outcome. A `.part` left behind because the process stopped is removed by source recovery, because its deployment is no longer `queued`.
 
-## Amandemen 3.5d
+## Amendment 3.5d
 
-Token HTTPS untuk repo Git privat (langkah 3.5, keputusan owner 2026-12-13, rinciannya 2026-12-14). Penyegelan token ada di [ADR 0008, amandemen 3.5d](0008-secret-encryption.md#amandemen-35d).
+HTTPS tokens for private Git repositories (step 3.5, owner decision 2026-12-13, details 2026-12-14). Sealing of the token is in [ADR 0008, amendment 3.5d](0008-secret-encryption.md#amendment-35d).
 
-- **Cara token sampai ke git berbeda dari keputusan 2026-12-13.** Keputusan itu menyebut `GIT_CONFIG_*` env. Env yang sekarang dipasang helper lewat `--property=Environment=` adalah property unit, dan property unit bisa dibaca setiap user lokal lewat `systemctl show`. Karena itu token tidak pernah menjadi property unit. Helper menulis file env tersendiri yang dibaca systemd sebagai root lewat `EnvironmentFile=`. Isi file itu masuk ke environment proses git, sedangkan `systemctl show` hanya menampilkan path-nya.
-- **Data (migrasi `0011`)**: tabel `git_tokens` dengan kolom `app_id` (primary key, `RESTRICT` ke `git_sources`), `username`, `sealed`, `key_id`, `created_at`, dan `updated_at`. Satu sumber Git punya paling banyak satu token. Token ikut dihapus di transaksi yang menghapus sumber Git atau app-nya.
-- **Tipe** di `rakitra-core`:
-  - `GitToken`: 1–1024 karakter ASCII yang terlihat (`0x21`–`0x7E`), disimpan sebagai `SecretString`, dengan `Debug` yang tidak menampilkan isinya.
-  - `GitUsername`: 1–64 karakter huruf, angka, dan `._@+-`, jadi tanpa `:`. Username tidak rahasia dan disimpan apa adanya. Bila tidak diisi, dipakai `x-access-token`. GitHub dan GitLab menerima username apa pun bersama token; Bitbucket (`x-token-auth`) dan sebagian Gitea butuh username tertentu.
+- **How the token reaches git differs from the 2026-12-13 decision.** That decision named `GIT_CONFIG_*` env. The env the helper currently sets through `--property=Environment=` is a unit property, and any local user can read unit properties through `systemctl show`. So the token never becomes a unit property. The helper writes a separate env file that systemd reads as root through `EnvironmentFile=`. The file content goes into the environment of the git process, while `systemctl show` only shows its path.
+- **Data (migration `0011`)**: table `git_tokens` with columns `app_id` (primary key, `RESTRICT` to `git_sources`), `username`, `sealed`, `key_id`, `created_at` and `updated_at`. A Git source has at most one token. The token is deleted in the transaction that deletes the Git source or the app.
+- **Types** in `rakitra-core`:
+  - `GitToken`: 1 to 1024 visible ASCII characters (`0x21` to `0x7E`), kept as `SecretString`, with a `Debug` that does not show the content.
+  - `GitUsername`: 1 to 64 characters of letters, digits and `._@+-`, so no `:`. The username is not secret and stored as is. When empty, `x-access-token` is used. GitHub and GitLab accept any username with a token; Bitbucket (`x-token-auth`) and some Gitea setups need a specific username.
 - **API**:
 
-  | Endpoint | Isi | Otorisasi |
+  | Endpoint | Content | Authorization |
   |---|---|---|
-  | `PUT /v1/apps/{id}/git/token` | body `{"url": …, "token": …, "username": …}` (`username` opsional), membuat atau mengganti token; `204` | ubah |
-  | `DELETE /v1/apps/{id}/git/token` | menghapus token; `204`, atau `404 not_found` bila tidak ada | ubah |
-  | `GET /v1/apps/{id}/git` | sumber Git ditambah `has_token` dan `username` (`null` tanpa token); nilai token tidak pernah dijawab | baca |
+  | `PUT /v1/apps/{id}/git/token` | body `{"url": …, "token": …, "username": …}` (`username` optional), creates or replaces the token; `204` | change |
+  | `DELETE /v1/apps/{id}/git/token` | removes the token; `204`, or `404 not_found` if none | change |
+  | `GET /v1/apps/{id}/git` | the Git source plus `has_token` and `username` (`null` without token); the token value is never returned | read |
 
-  - `url` adalah URL sumber Git yang dilihat pengguna saat mengisi token. Token hanya disimpan bila sumber yang tersimpan masih menunjuk ke *origin* yang sama; bila tidak, dijawab `409 git_source_changed`. Tanpa syarat ini, sumber yang diarahkan ke server lain tepat sebelum token disimpan akan menerima token yang diberikan untuk server pertama, karena aturan hapus-saat-origin-berubah di bawah hanya melindungi token yang sudah tersimpan.
-  - Token untuk app tanpa sumber Git dijawab `409 no_git_source`. Token atau username yang melanggar aturan dijawab `422 git_token_invalid`, tanpa menyebut nilainya. `url` yang tidak valid dijawab `422 git_source_invalid`, sama seperti di `PUT /v1/apps/{id}/git`. Body diperiksa sebelum app dicari, jadi app yang tidak dikenal dengan body yang salah tetap dijawab `422`.
-  - Perubahan dicatat di audit sebagai `git_source.token_set` dan `git_source.token_delete`, dengan target nama app. Detail audit tidak pernah memuat token.
-- **Token dihapus bila tujuannya berubah.** `PUT /v1/apps/{id}/git` yang mengganti *origin* URL (hostname atau port; port 443 sama dengan tanpa port) menghapus token di transaksi yang sama dan mencatat `git_source.token_delete`. Tanpa aturan ini, token yang diberikan untuk satu server akan terkirim ke server lain yang ditulis di URL baru. Mengganti path atau branch di host yang sama tidak menghapus token.
-- **Request helper.** `FetchSpec` mendapat field `auth` (opsional) berisi username dan token. Protokol IPC versi 3 belum dirilis, jadi versinya tidak naik. Token di request dan di memori helper selalu `SecretString`, dan `Debug` request tidak menampilkannya.
-  - Dua `auth` dibandingkan dengan `ctutils` (constant-time), seperti rahasia lain di Rakitra.
-  - Buffer frame IPC, baik yang dikirim maupun yang diterima, dibungkus `Zeroizing` di `rakitra-ipc` dan dihapus saat di-drop. Buffer kirim yang perlu tumbuh selalu pindah ke alokasi baru, lalu alokasi lama dihapus, sehingga tidak ada salinan yang tertinggal tanpa dihapus.
-- **Di helper**, untuk fetch dengan `auth`:
-  1. Helper memastikan direktori `/run/rakitra-helper/git` (tmpfs) ada, milik root, bermode `0700`, dan bukan symlink, sampai ke `/run/rakitra-helper`. Direktori yang tidak memenuhi syarat itu membuat fetch gagal dengan `io`.
-  2. File `<app>.env` lama dihapus, lalu file baru dibuat dengan `O_CREAT | O_EXCL | O_NOFOLLOW` dan mode `0600`. Isinya dua baris: `GIT_CONFIG_KEY_5=http.extraHeader` dan `GIT_CONFIG_VALUE_5="Authorization: Basic <base64(username:token)>"`. Karakter base64 tidak pernah perlu di-escape oleh parser file env systemd.
-  3. Unit clone mendapat `EnvironmentFile=<path>` dan `GIT_CONFIG_COUNT=6`. Bila file itu hilang, systemd menolak start unit, dan bila key ke-5 tidak ada, git menolak berjalan. Jadi clone tidak pernah berjalan dengan setengah konfigurasi.
-  4. File dihapus setelah unit selesai, apa pun hasilnya, termasuk saat waktu habis. Saat start, helper menghapus semua file di direktori itu yang mungkin tertinggal karena proses berhenti.
+  - `url` is the Git source URL the user saw when entering the token. The token is only stored if the stored source still points to the same *origin*; otherwise the answer is `409 git_source_changed`. Without this condition, a source redirected to another server just before the token is saved would receive the token given for the first server, because the delete on origin change rule below only protects a token already stored.
+  - A token for an app without a Git source is answered `409 no_git_source`. A token or username that breaks the rules is answered `422 git_token_invalid`, without naming the value. An invalid `url` is answered `422 git_source_invalid`, as in `PUT /v1/apps/{id}/git`. The body is checked before the app is looked up, so an unknown app with a bad body is still answered `422`.
+  - Changes are audited as `git_source.token_set` and `git_source.token_delete`, with the app name as target. Audit details never contain the token.
+- **The token is removed when the destination changes.** A `PUT /v1/apps/{id}/git` that changes the URL *origin* (hostname or port; port 443 equals no port) removes the token in the same transaction and records `git_source.token_delete`. Without this rule, a token given for one server would be sent to another server written in the new URL. Changing the path or branch on the same host does not remove the token.
+- **Helper request.** `FetchSpec` gets an optional `auth` field with username and token. IPC protocol version 3 has not been released, so the version does not change. The token in the request and in helper memory is always `SecretString`, and the request `Debug` does not show it.
+  - Two `auth` values are compared with `ctutils` (constant time), like other secrets in Rakitra.
+  - IPC frame buffers, both sent and received, are wrapped in `Zeroizing` in `rakitra-ipc` and wiped on drop. A send buffer that needs to grow always moves to a new allocation, then the old one is wiped, so no unwiped copy is left behind.
+- **In the helper**, for a fetch with `auth`:
+  1. The helper makes sure the directory `/run/rakitra-helper/git` (tmpfs) exists, is owned by root, has mode `0700` and is not a symlink, up to `/run/rakitra-helper`. A directory that does not meet these conditions makes the fetch fail with `io`.
+  2. The old `<app>.env` file is removed, then a new one is created with `O_CREAT | O_EXCL | O_NOFOLLOW` and mode `0600`. It holds two lines: `GIT_CONFIG_KEY_5=http.extraHeader` and `GIT_CONFIG_VALUE_5="Authorization: Basic <base64(username:token)>"`. Base64 characters never need escaping for the systemd env file parser.
+  3. The clone unit gets `EnvironmentFile=<path>` and `GIT_CONFIG_COUNT=6`. If the file is missing, systemd refuses to start the unit, and if the fifth key is missing, git refuses to run. So a clone never runs with half a configuration.
+  4. The file is removed after the unit finishes, whatever the result, including on time out. At start the helper removes every file in that directory that may have been left because the process stopped.
 
-  `http.extraHeader` berlaku untuk semua URL, tetapi redirect sudah dimatikan ([amandemen 3.5b](#amandemen-35b)), jadi header hanya terkirim ke host di URL. Encoder base64 ditulis di helper (sekitar 30 baris). Isi file env dirakit dalam buffer `Zeroizing` yang ukurannya pas sejak awal. Helper dan `rakitra-ipc` memakai `zeroize`, dan `rakitra-ipc` juga memakai `ctutils`. Keduanya sudah ada di workspace, jadi tidak ada crate baru (disetujui owner 2026-12-14).
-- **Batas yang diterima.** Selama clone, token ada di environment proses git dan proses anaknya. Proses lain dengan uid `rk-<app>`, termasuk instance app yang sedang berjalan, bisa membacanya lewat `/proc`. Hanya root dan uid itu yang bisa membacanya. Token itu milik app itu sendiri, jadi user lain dan app lain tetap tertutup. Build app tidak pernah melihatnya, karena build berjalan di unit lain setelah file env dihapus. Ada salinan yang berada di luar jangkauan `zeroize` dan hanya bisa dibaca root:
-  - buffer socket kernel dan buffer internal Tokio;
-  - untuk token yang memuat `"` atau `\`, buffer scratch `serde_json` yang dipakai saat membuka escape JSON di helper.
-- **Di `rakitrad`.** Saat fetch, sumber Git dan token dibaca bersama. Token yang tidak bisa dibuka (key hilang atau data diubah) membuat deploy gagal dengan `build_failed` sebelum helper dipanggil. Log deployment memintanya di-set ulang, tanpa menyebut isi token.
-- **Key saat start.** Token Git diperiksa dan dirotasi seperti secret TOTP ([04-security](../04-security.md#memuat-master-key)). Key lama yang hilang hanya menghasilkan peringatan berisi jumlah token yang perlu di-set ulang, karena yang terdampak hanya deploy dari Git untuk app itu. Key yang lebih baru dari key aktif, atau key aktif yang tidak membuka satu pun token sementara tidak ada env var yang membuktikannya benar, menolak start. Rotasi saat start menyegel ulang token setelah env var dan secret TOTP.
-- **Langkah 3.5d dipecah tiga PR**: (1) tipe, penyegelan, migrasi, dan rotasi di `rakitra-core`, `rakitra-crypto`, dan `rakitra-db`; (2) `auth` di request `fetch_git` dan file env di helper; (3) API, deploy, dan pemeriksaan serta rotasi saat start di `rakitrad`.
-
+  `http.extraHeader` applies to all URLs, but redirects are already off ([amendment 3.5b](#amendment-35b)), so the header is only sent to the host in the URL. The base64 encoder is written in the helper (about 30 lines). The env file content is assembled in a `Zeroizing` buffer sized exactly from the start. The helper and `rakitra-ipc` use `zeroize`, and `rakitra-ipc` also uses `ctutils`. Both are already in the workspace, so there is no new crate (approved by the owner 2026-12-14).
+- **Accepted limits.** During the clone, the token is in the environment of the git process and its children. Other processes with uid `rk-<app>`, including a running instance of the app, can read it through `/proc`. Only root and that uid can read it. The token belongs to that app, so other users and other apps remain shut out. App builds never see it, because builds run in another unit after the env file is removed. Some copies are out of reach of `zeroize` and only readable by root:
+  - kernel socket buffers and Tokio internal buffers;
+  - for tokens containing `"` or `\`, the `serde_json` scratch buffer used while unescaping JSON in the helper.
+- **In `rakitrad`.** During a fetch, the Git source and token are read together. A token that cannot be opened (missing key or altered data) makes the deploy fail with `build_failed` before the helper is called. The deployment log asks for it to be set again, without naming the token content.
+- **Keys at start.** Git tokens are checked and rotated like TOTP secrets ([04-security](../04-security.md#loading-the-master-key)). A missing old key only produces a warning with the number of tokens to set again, because only Git deploys of those apps are affected. A key newer than the active key, or an active key that opens none of the tokens while no env var proves it correct, refuses startup. Rotation at start reseals tokens after env vars and TOTP secrets.
+- **Step 3.5d is split into three pull requests**: (1) types, sealing, migration and rotation in `rakitra-core`, `rakitra-crypto` and `rakitra-db`; (2) `auth` in the `fetch_git` request and the env file in the helper; (3) API, deploy, and checks and rotation at start in `rakitrad`.

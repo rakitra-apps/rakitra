@@ -1,284 +1,288 @@
 # 08 · Data (SQLite)
 
-## Konfigurasi
+How `rakitrad` stores data: database setup, migrations, tables, and backup. The code is in the `rakitra-db` crate.
 
-Akses SQLite lewat crate `rakitra-db` yang memakai `rusqlite` dengan SQLite di-bundle, sehingga versi SQLite dikunci oleh `Cargo.lock` ([ADR 0003](adr/0003-rusqlite.md)).
+## Configuration
 
-- File ada di `<data>/rakitra.db`. Direktori data dibuat dengan mode `0700` dan file dengan `0600` sejak awal, tanpa jeda ketika file sempat terbuka untuk user lain. File WAL dan SHM mewarisi mode `0600`.
-- Path direktori data harus absolut, UTF-8, dan merupakan path aslinya: tidak boleh melewati symlink di bagian mana pun dan tidak boleh mengandung `..`. Induknya dicek sebelum direktori dibuat, sehingga tidak ada yang dibuat lewat symlink. Direktori, `rakitra.db`, dan `rakitra.lock` harus milik user proses, tidak boleh bisa diakses user lain, dan harus berupa direktori atau file biasa (bukan symlink, FIFO, atau socket). File dicek dengan `lstat` sebelum dibuka, dan file baru dibuat dengan `O_EXCL`, sehingga symlink tidak pernah diikuti. Kalau salah satu syarat itu dilanggar, database tidak dibuka dan error-nya menyebut masalahnya. SQLite juga membuka file dengan `SQLITE_OPEN_NOFOLLOW` dan tidak pernah membuat file sendiri. SQLite bawaan membaca nama berawalan `file:` sebagai URI apa pun flag-nya; karena semua path absolut, nama seperti itu tidak pernah terjadi.
-- Satu proses per direktori data: `rakitra.lock` dikunci eksklusif (`flock`) sampai `Database::close` selesai, atau sampai handle terakhir dilepas. Proses kedua mendapat error `Locked`, bukan berbagi file.
-- Writer: mode WAL, `synchronous=NORMAL`, `foreign_keys=ON`, `secure_delete=ON`, `recursive_triggers=ON`, `busy_timeout` 5 detik. `secure_delete` menimpa halaman yang dihapus di file utama. Data lama masih bisa tersisa di file WAL sampai checkpoint, dan di backup sebelum migrasi.
-- Semua koneksi: `SQLITE_DBCONFIG_DEFENSIVE` (skema dan header file tidak bisa diubah lewat SQL), string berkutip ganda ditolak (`"x"` selalu nama kolom, jadi salah ketik langsung gagal), dan `trusted_schema=OFF`. Koneksi reader dibuka read-only dan `query_only=ON`.
-- Satu thread writer menerima pekerjaan lewat channel bounded (64 antrean). Saat antrean penuh, pemanggil menunggu sehingga memori tidak tumbuh tanpa batas. Pekerjaan dijalankan berurutan. Penulisan yang sudah masuk antrean tetap dijalankan walaupun pemanggilnya berhenti menunggu.
-- Bacaan memakai 4 koneksi read-only. Semaphore berisi 4 izin membatasi bacaan yang berjalan, sehingga bacaan berikutnya menunggu tanpa memakan thread blocking.
-- `Database::close` menunggu bacaan yang sedang berjalan lalu menutup semua reader, menjalankan penulisan yang masih di antrean, menutup writer, dan baru setelah itu melepas `rakitra.lock`. Setelah close, lewat clone mana pun, bacaan gagal dengan `Closed` dan penulisan dengan `WriterStopped`. `rakitrad` memanggilnya saat berhenti. Membuka database bersifat blocking (I/O file, dan penyalinan sebelum migrasi).
-- `Database::check` membaca versi skema lewat koneksi read-only dan membandingkannya dengan `SCHEMA_VERSION` milik build ini. Ini membuktikan database masih bisa dibaca dan belum diubah pihak lain. Versi yang berbeda menghasilkan error `SchemaChanged`. `GET /v1/health` memakai pengecekan ini ([ADR 0004](adr/0004-local-api.md)).
-- Build release memakai `panic = "abort"`: panic di query menghentikan proses. Perilaku "writer berhenti" (`WriterStopped`) dan "reader gagal" (`ReaderFailed`) akibat panic hanya terjadi di build yang melakukan unwind, seperti test.
-- Semua SQL adalah konstanta di `crates/rakitra-db/src/sql.rs` dengan parameter `?N`. Nilai hanya lewat parameter binding, dan tidak ada SQL yang dirangkai dari string input. Test menyiapkan (`prepare`) setiap konstanta pada skema hasil migrasi, sebagai pengganti query yang dicek saat compile.
-- Error tidak memuat nilai yang tersimpan, hanya path, nama aturan, dan batas, sehingga aman dicatat di log.
-- Database hanya ada di server **main**. Worker menyimpan desired state dalam file berversi, bukan SQLite.
+SQLite is accessed through `rakitra-db`, which uses `rusqlite` with a bundled SQLite, so the SQLite version is locked by `Cargo.lock` ([ADR 0003](adr/0003-rusqlite.md)).
 
-## Migrasi
+- The database is `<data>/rakitra.db`. The data directory is created with mode `0700` and files with `0600` from the start, with no moment in which a file is open to other users. WAL and SHM files inherit mode `0600`.
+- The data directory path must be absolute, UTF-8 and the real path: it may not pass through a symlink anywhere or contain `..`. The parent is checked before the directory is created, so nothing is created through a symlink. The directory, `rakitra.db` and `rakitra.lock` must belong to the process user, must not be accessible to other users and must be an ordinary directory or file (not a symlink, FIFO or socket). Files are checked with `lstat` before opening, and new files are created with `O_EXCL`, so symlinks are never followed. If any condition fails, the database is not opened and the error names the problem. SQLite also opens with `SQLITE_OPEN_NOFOLLOW` and never creates files itself. The bundled SQLite reads names starting with `file:` as URIs whatever the flags; since all paths are absolute, such names never occur.
+- One process per data directory: `rakitra.lock` is locked exclusively (`flock`) until `Database::close` finishes or the last handle is dropped. A second process gets a `Locked` error instead of sharing files.
+- Writer: WAL mode, `synchronous=NORMAL`, `foreign_keys=ON`, `secure_delete=ON`, `recursive_triggers=ON`, `busy_timeout` 5 seconds. `secure_delete` overwrites deleted pages in the main file. Old data can still remain in the WAL file until a checkpoint, and in pre-migration backups.
+- All connections: `SQLITE_DBCONFIG_DEFENSIVE` (schema and file header cannot be changed through SQL), double-quoted strings rejected (`"x"` is always a column name, so a typo fails at once) and `trusted_schema=OFF`. Reader connections are opened read-only with `query_only=ON`.
+- One writer thread receives work over a bounded channel (64 entries). When it is full, callers wait, so memory does not grow without bound. Work runs in order. A write already queued runs even if its caller stops waiting.
+- Reads use 4 read-only connections. A semaphore with 4 permits limits running reads, so further reads wait without consuming blocking threads.
+- `Database::close` waits for running reads and closes all readers, runs the writes still queued, closes the writer and only then releases `rakitra.lock`. After close, through any clone, reads fail with `Closed` and writes with `WriterStopped`. `rakitrad` calls it on shutdown. Opening a database blocks (file I/O and the pre-migration copy).
+- `Database::check` reads the schema version through a read-only connection and compares it with this build's `SCHEMA_VERSION`. This proves the database is still readable and has not been changed by someone else. A different version gives `SchemaChanged`. `GET /v1/health` uses this check ([ADR 0004](adr/0004-local-api.md)).
+- Release builds use `panic = "abort"`: a panic in a query stops the process. The behaviour "writer stopped" (`WriterStopped`) and "reader failed" (`ReaderFailed`) after a panic only happens in builds that unwind, such as tests.
+- All SQL consists of constants in `crates/rakitra-db/src/sql.rs` with `?N` parameters. Values are passed only by parameter binding, and no SQL is assembled from input strings. A test prepares every constant against the migrated schema, in place of compile-time query checking.
+- Errors never contain stored values, only paths, rule names and limits, so they are safe to log.
+- The database exists only on the **main** server. Workers keep their desired state in a versioned file, not SQLite.
 
-- Migrasi berversi disimpan di `crates/rakitra-db/migrations/` dan di-embed ke binary. Versi skema dicatat di `PRAGMA user_version`.
-- Migrasi hanya maju (forward-only). Setiap migrasi berjalan dalam satu transaksi bersama kenaikan `user_version`, sehingga migrasi yang gagal tidak meninggalkan perubahan apa pun.
-- Database dari build yang lebih baru (versi di atas yang dikenal) ditolak tanpa diubah.
-- Sebelum migrasi pada database yang sudah berisi, `rakitra-db` membuat backup otomatis `<data>/rakitra-v<versi lama>-<unix ms>.db` (`VACUUM INTO`, mode `0600`). Kalau backup gagal, migrasi tidak dijalankan.
-- Setelah migrasi **berhasil**, 3 backup pra-migrasi disimpan: backup yang baru dibuat, ditambah 2 terbaru lainnya (menurut milidetik di nama file, lalu versi). Sisanya dihapus ([ADR 0007](adr/0007-audit-retention.md)). Backup yang baru dibuat tidak pernah ikut terhapus, walaupun backup lama punya waktu lebih baru karena jam server pernah terlalu maju. Kalau migrasi gagal, tidak ada yang dihapus. Yang dihitung hanya file yang namanya persis `rakitra-v<angka>-<angka>.db` dan yang berupa file biasa milik user proses dengan mode privat (dicek dengan `lstat`, symlink tidak diikuti). File dengan nama seperti itu yang tidak memenuhi syarat dibiarkan dan dilaporkan. Kegagalan menghapus tidak menghentikan pembukaan database; semuanya tersedia lewat `Database::backup_problems`, dan `rakitrad` mencatat masing-masing sebagai peringatan saat start.
-- Test mengunci checksum setiap migrasi yang sudah dirilis.
-- Setiap migrasi punya test: skema sebelum → migrasi → data lama tetap valid dan terbaca.
-- Migrasi yang sudah dirilis **tidak boleh diubah**. Koreksi dibuat sebagai migrasi baru.
+## Migrations
 
-## Tabel inti (sketsa)
+- Versioned migrations are in `crates/rakitra-db/migrations/` and embedded in the binary. The schema version is stored in `PRAGMA user_version`.
+- Migrations are forward-only. Each runs in one transaction together with the `user_version` increase, so a failed migration leaves no change.
+- A database from a newer build (a version higher than known) is rejected without changes.
+- Before migrating a database that has data, `rakitra-db` makes an automatic backup `<data>/rakitra-v<old version>-<unix ms>.db` (`VACUUM INTO`, mode `0600`). If the backup fails, the migration does not run.
+- After a **successful** migration, 3 pre-migration backups are kept: the new one plus the 2 newest others (by the milliseconds in the file name, then by version). The rest are deleted ([ADR 0007](adr/0007-audit-retention.md)). The new backup is never deleted, even if old ones carry a later time because the server clock once ran ahead. If a migration fails, nothing is deleted. Only files named exactly `rakitra-v<number>-<number>.db` that are ordinary files owned by the process user with private mode count (checked with `lstat`, symlinks not followed). Files with such names that do not qualify are left and reported. A failed deletion does not stop the database from opening; all of these are available through `Database::backup_problems`, and `rakitrad` logs each as a warning at startup.
+- Tests lock the checksum of every released migration.
+- Every migration has a test: schema before, migrate, old data is still valid and readable.
+- A released migration **must never be changed**. Corrections are new migrations.
 
-| Kelompok | Tabel |
+## Core tables (sketch)
+
+| Group | Tables |
 |---|---|
-| Identitas | `users`, `credentials` (password/passkey/totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
+| Identity | `users`, `credentials` (password, passkey, totp), `sessions`, `api_tokens`, `devices`, `vpn_peers` |
 | Workload | `projects`, `environments`, `apps`, `deployments`, `releases`, `databases` |
-| Jaringan | `domains`, `certificates` (private key terenkripsi), `dns_providers` |
-| Konfigurasi | `env_vars` (terenkripsi), `git_sources`, `git_tokens` (terenkripsi), `git_webhooks` (terenkripsi), `webhook_deliveries`, `settings` (bukan untuk secret: disimpan sebagai teks biasa) |
-| Infrastruktur | `servers`, `backups` |
-| Jejak | `audit_log` (append-only) |
+| Network | `domains`, `certificates` (encrypted private key), `dns_providers` |
+| Configuration | `env_vars` (encrypted), `git_sources`, `git_tokens` (encrypted), `git_webhooks` (encrypted), `webhook_deliveries`, `settings` (not for secrets: stored as plain text) |
+| Infrastructure | `servers`, `backups` |
+| Trail | `audit_log` (append-only) |
 
-ID memakai UUIDv7 (terurut waktu) dan dibungkus newtype di Rust (`AppId`, `UserId`, …) sehingga tidak bisa tertukar. Tipe ID ada di `rakitra-core`. Bentuk teksnya hanya satu: 36 karakter heksadesimal huruf kecil dengan tanda hubung (`0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f`). Huruf besar, kurung kurawal, awalan `urn:uuid:`, tanpa tanda hubung, versi selain 7, dan varian selain RFC 9562 ditolak saat parsing, sehingga satu ID tidak punya dua ejaan.
+Tables such as `api_tokens`, `devices`, `vpn_peers`, `databases` and `backups` belong to later phases and do not exist yet.
 
-### Yang sudah ada (migrasi 0001)
+IDs are UUIDv7 (time ordered) wrapped in Rust newtypes (`AppId`, `UserId`, …) so they cannot be mixed up. The ID types are in `rakitra-core`. There is only one text form: 36 lowercase hexadecimal characters with hyphens (`0190f3c4-7a1b-7c2d-8e3f-4a5b6c7d8e9f`). Uppercase, braces, the `urn:uuid:` prefix, missing hyphens, versions other than 7 and variants other than RFC 9562 are rejected when parsing, so an ID never has two spellings.
 
-- `settings`: kunci 1–128 byte (`a-z`, `0-9`, `.`, `_`, `-`, diawali huruf kecil), nilai maksimal 64 KiB, dan `updated_at` dalam milidetik Unix.
-- `audit_log`: `seq` (urutan, `AUTOINCREMENT` sehingga nomor tidak pernah dipakai ulang dan kursor paging tetap valid), `id` (UUIDv7), `at`, `actor`, `action`, `target` (opsional), dan `source`. Setiap teks 1–256 byte tanpa karakter kontrol (Cc), pemisah baris/paragraf (U+2028, U+2029), atau karakter format (Cf, termasuk karakter arah teks dan karakter tak terlihat seperti U+200B dan U+FEFF). Pengecualiannya ZWJ dan ZWNJ (U+200D, U+200C), yang dibutuhkan emoji dan beberapa aksara. Dengan begitu satu entri tidak bisa memalsukan baris tambahan, membalik urutan teks yang terlihat (*Trojan Source*), atau menyelipkan karakter tak terlihat (`own\u200Ber` tampak seperti `owner`) saat ditampilkan atau diekspor.
-- Trigger menolak setiap `UPDATE` pada `audit_log`. Sejak migrasi `0003` ([ADR 0007](adr/0007-audit-retention.md)), sebuah entri hanya boleh dihapus kalau umurnya minimal 90 hari menurut jam database **dan** entri itu yang tertua yang tersisa. Jadi riwayat hanya dipotong dari awal, tidak pernah dibolongi di tengah. `INSERT` dengan `seq` atau `id` yang sudah ada ditolak, sehingga `INSERT OR REPLACE` tidak bisa menghapus entri lama lalu menaruh versi palsu di nomor yang sama. Pernyataan skema (`DROP TABLE`, `DROP TRIGGER`, `ALTER TABLE`) tidak dicegah trigger; hanya migrasi yang menjalankannya. Trigger ini melindungi dari bug dan query yang salah, bukan dari proses yang punya akses langsung ke file database.
+All tables are `STRICT`, and length limits are also checked by `CHECK` constraints in bytes (`length(CAST(x AS BLOB))`), the same as the checks in Rust. Tests confirm that both agree, including for multi-byte text.
 
-### Retensi `audit_log` (migrasi 0003)
+### Settings and audit log (migration 0001)
 
-- `Database::purge_audit(retention)` menghapus entri yang lebih tua dari `AuditRetention` (90–3650 hari, default 365), dari yang tertua, dan berhenti di entri pertama yang masih terlalu muda. Jam yang pernah mundur hanya menunda penghapusan, tidak membuat lubang. Umur diukur dengan jam database, ekspresi yang sama dengan lantai 90 hari di trigger, sehingga keduanya tidak bisa berselisih karena pembulatan.
-- Setiap batch berisi paling banyak 5.000 entri dan merupakan satu transaksi bersama entri `audit.purge` (actor `rakitrad`, source `retention`, target misalnya `1234 events, seq 1-1234`). Target itu tidak memuat isi entri yang dihapus. Kalau entri itu gagal ditulis, penghapusannya batal. Antar-batch, penulisan lain bisa berjalan. Satu pemanggilan menjalankan paling banyak 1.000 batch (5 juta entri); sisanya menunggu pemanggilan berikutnya. Tidak ada yang perlu dihapus berarti tidak ada yang ditulis.
-- `rakitrad` menjalankan retensi segera setelah socket API siap, lalu setiap 24 jam selama berjalan. Start yang gagal sebelum itu tidak memangkas apa pun. Jumlah entri yang dihapus dicatat di log. Kegagalan dicatat sebagai peringatan dan tidak menghentikan `rakitrad`. Batch yang sudah selesai sebelum kegagalan tetap terhapus (masing-masing dengan entri `audit.purge`-nya), dan sisanya menunggu retensi berikutnya. Saat `rakitrad` berhenti, batch yang sudah diserahkan ke writer tetap diselesaikan sebelum database ditutup.
-- Lantai 90 hari, aturan potong-dari-awal, dan larangan `UPDATE`/`REPLACE` ada di trigger, jadi berlaku untuk query apa pun. Entri `audit.purge` ditulis oleh `purge_audit`, bukan dipaksakan oleh database: `DELETE` lain yang memenuhi kedua aturan itu, misalnya dari bug, tetap bisa berjalan tanpa jejak. Karena itu tidak ada kode lain yang menghapus dari `audit_log`, dan test menyiapkan setiap konstanta SQL sehingga `DELETE` baru langsung terlihat saat review. Batas umur sebenarnya diatur dengan argumen `rakitrad --audit-retention-days <hari>` (90–3650, default 365) di unit service milik root, bukan di database, sehingga tidak bisa diubah lewat API. Nilai di luar rentang membuat `rakitrad` menolak start.
-- Retensi bergantung pada jam sistem: jam yang melompat jauh ke depan membuat entri dianggap tua lebih cepat. Sebaliknya, satu entri yang ditulis saat jam terlalu maju (misalnya tahun 2099) menahan semua penghapusan di belakangnya sampai waktu itu tiba, dan log tumbuh terus. Setelah setiap retensi, `rakitrad` mencatat peringatan kalau entri tertua bertanggal lebih dari 1 hari di masa depan. Yang dicek hanya entri tertua, karena hanya entri itu yang menahan penghapusan. Akibatnya, entri bertanggal masa depan yang ada di tengah log baru dilaporkan setelah semua entri di depannya terhapus, paling lambat setelah satu masa simpan. Entri yang sudah dihapus masih ada di backup pra-migrasi sampai dirotasi, dan di file WAL sampai checkpoint.
+- `settings`: key 1 to 128 bytes (`a-z`, `0-9`, `.`, `_`, `-`, starting with a lowercase letter), value at most 64 KiB, and `updated_at` in Unix milliseconds.
+- `audit_log`: `seq` (order, `AUTOINCREMENT` so numbers are never reused and paging cursors stay valid), `id` (UUIDv7), `at`, `actor`, `action`, `target` (optional) and `source`. Each text is 1 to 256 bytes without control characters (Cc), line or paragraph separators (U+2028, U+2029) or format characters (Cf, including text direction characters and invisible characters such as U+200B and U+FEFF). The exceptions are ZWJ and ZWNJ (U+200D, U+200C), needed by emoji and some scripts. So one entry cannot forge extra lines, reverse visible text order (*Trojan Source*) or hide invisible characters (`own\u200Ber` looks like `owner`) when shown or exported.
+- A trigger rejects every `UPDATE` on `audit_log`. Since migration `0003` ([ADR 0007](adr/0007-audit-retention.md)), an entry may be deleted only if it is at least 90 days old by the database clock **and** is the oldest one left. So history is only cut from the start, never punched in the middle. An `INSERT` with an existing `seq` or `id` is rejected, so `INSERT OR REPLACE` cannot remove an old entry and put a forged one at the same number. Schema statements (`DROP TABLE`, `DROP TRIGGER`, `ALTER TABLE`) are not prevented by triggers; only migrations run them. These triggers protect against bugs and wrong queries, not against a process with direct access to the database file.
 
-### Migrasi 0002 (workload)
+### Audit log retention (migration 0003)
 
-| Tabel | Kolom | Aturan |
+- `Database::purge_audit(retention)` deletes entries older than `AuditRetention` (90 to 3,650 days, default 365), oldest first, and stops at the first entry that is still too young. A clock that once went backwards only delays deletion and makes no holes. Age is measured with the database clock, the same expression as the 90 day floor in the trigger, so the two cannot disagree through rounding.
+- Each batch holds at most 5,000 entries and is one transaction together with an `audit.purge` entry (actor `rakitrad`, source `retention`, target such as `1234 events, seq 1-1234`). The target carries none of the deleted contents. If that entry cannot be written, the deletion is rolled back. Other writes can run between batches. One call runs at most 1,000 batches (5 million entries); the rest wait for the next call. If nothing needs deleting, nothing is written.
+- `rakitrad` runs retention as soon as the API socket is ready, then every 24 hours while running. A start that fails before that purges nothing. The number of deleted entries is logged. A failure is logged as a warning and does not stop `rakitrad`. Batches finished before a failure stay deleted (each with its `audit.purge` entry), and the rest wait for the next run. When `rakitrad` stops, a batch already handed to the writer still completes before the database closes.
+- The 90 day floor, the cut-from-the-start rule and the ban on `UPDATE` and `REPLACE` are in triggers, so they apply to any query. The `audit.purge` entry is written by `purge_audit`, not enforced by the database: another `DELETE` that meets both rules, for example from a bug, would still run without a trace. So no other code deletes from `audit_log`, and the test that prepares every SQL constant makes a new `DELETE` visible in review. The actual age limit is set with `rakitrad --audit-retention-days <days>` (90 to 3,650, default 365) in the root-owned service unit, not in the database, so it cannot be changed through the API. A value out of range makes `rakitrad` refuse to start.
+- Retention depends on the system clock: a clock that jumps far ahead makes entries count as old sooner. Conversely, one entry written while the clock was far ahead (say year 2099) holds back all deletion behind it until that time, and the log grows. After each retention run, `rakitrad` warns if the oldest entry is dated more than 1 day in the future. Only the oldest entry is checked, because only it holds back deletion. So a future-dated entry in the middle of the log is reported only after everything before it has been deleted, at the latest after one retention period. Deleted entries still exist in pre-migration backups until rotated, and in the WAL file until a checkpoint.
+
+### Workload (migration 0002)
+
+| Table | Columns | Rules |
 |---|---|---|
-| `servers` | `id`, `name`, `role`, `created_at` | `name` unik. `role` berisi `main` atau `worker`, dan paling banyak ada satu `main` (unique index parsial). |
-| `projects` | `id`, `name`, `created_at` | `name` unik di seluruh instalasi. |
-| `environments` | `id`, `project_id`, `name`, `created_at` | `name` unik per project. |
-| `apps` | `id`, `environment_id`, `server_id`, `name`, `memory_bytes`, `cpu_percent`, `created_at` | `name` unik di seluruh instalasi, karena app berjalan sebagai user Linux `rk-<app>` di server mana pun. Batas memori dan CPU boleh `NULL` (tanpa batas sendiri). |
-| `domains` | `id`, `app_id` (NULL untuk domain panel, [ADR 0023](adr/0023-panel-domain-row.md)), `host`, `wildcard`, `created_at`, `redirect_to` | `host` berisi hostname kanonik. Untuk wildcard, `host` berisi hostname di bawah `*.` dan `wildcard` bernilai 1. Pasangan `(host, wildcard)` unik, jadi satu host hanya milik satu app. Hostname persis dan wildcard di atasnya boleh ada bersamaan; yang persis menang saat routing. `redirect_to` berisi id domain tujuan, atau NULL ([redirect domain](#redirect-domain-migrasi-0015)). |
+| `servers` | `id`, `name`, `role`, `created_at` | `name` unique. `role` is `main` or `worker`, with at most one `main` (partial unique index). |
+| `projects` | `id`, `name`, `created_at` | `name` unique across the installation. |
+| `environments` | `id`, `project_id`, `name`, `created_at` | `name` unique per project. |
+| `apps` | `id`, `environment_id`, `server_id`, `name`, `memory_bytes`, `cpu_percent`, `created_at` | `name` unique across the installation, because the app runs as Linux user `rk-<app>` on any server. Memory and CPU limits may be `NULL` (no limit of its own). |
+| `domains` | `id`, `app_id` (NULL for the panel domain, [ADR 0023](adr/0023-panel-domain-row.md)), `host`, `wildcard`, `created_at`, `redirect_to` | `host` is the canonical hostname. For a wildcard, `host` is the hostname under `*.` and `wildcard` is 1. The pair `(host, wildcard)` is unique, so one host belongs to only one app. An exact hostname and a wildcard above it may both exist; the exact one wins in routing. `redirect_to` is the target domain id, or NULL ([domain redirect](#domain-redirect-migration-0015)). |
 
-- Setiap `CHECK` menuliskan aturan yang sama dengan tipe di `rakitra-core` ([aturan nama dan nilai](06-interfaces.md#aturan-nama-dan-nilai)): ID UUIDv7 kanonik, nama, hostname, batas memori, dan CPU. Jadi database tetap menolak nilai yang salah walaupun ada bug di Rust. Test mencoba nilai yang sama ke keduanya, termasuk lewat property test, dan memastikan jawabannya sama. Test dijalankan di koneksi writer yang sudah di-hardening, sehingga `CHECK` terbukti berjalan dengan `trusted_schema=OFF`.
-- `length(x) = length(CAST(x AS BLOB))` di `CHECK` berarti ASCII tanpa NUL: `length()` menghitung karakter sampai NUL pertama, sedangkan panjang blob menghitung setiap byte.
-- Penghapusan selalu `RESTRICT`: project yang masih punya environment, environment yang masih punya app, server yang masih menjalankan app, dan app yang masih punya domain (atau, sejak migrasi `0004`, env var) tidak bisa dihapus. Tidak ada yang terhapus berantai.
-- `rakitrad` mendaftarkan server tempat ia berjalan sebagai server `main` saat start pertama, sebelum socket dibuka, kalau belum ada server `main`. Pendaftaran itu dicatat di log audit sebagai `server.add` oleh `rakitrad` dari `start`. Tanpa baris itu, app tidak punya server untuk dijalankan.
-- Port app disimpan per instance sejak migrasi `0007`.
-- Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri ([rencana Fase 1](roadmap/fase-1.md#m1--domain-data-dan-crypto)).
+- Every `CHECK` states the same rule as the types in `rakitra-core` ([name and value rules](06-interfaces.md#name-and-value-rules)): canonical UUIDv7 ids, names, hostnames, memory and CPU limits. So the database still rejects wrong values even if the Rust code has a bug. Tests try the same values against both, including with property tests, and confirm the answers match. They run on the hardened writer connection, proving the `CHECK`s run with `trusted_schema=OFF`.
+- `length(x) = length(CAST(x AS BLOB))` in a `CHECK` means ASCII without NUL: `length()` counts characters up to the first NUL, while the blob length counts every byte.
+- Deletion is always `RESTRICT`: a project with environments, an environment with apps, a server that runs apps and an app with domains (or, since migration `0004`, env vars) cannot be deleted. Nothing is deleted in a cascade.
+- On first start, `rakitrad` registers the server it runs on as the `main` server, before opening the socket, if there is no `main` server yet. The registration is recorded in the audit log as `server.add` by `rakitrad` from `start`. Without that row, apps would have no server to run on.
+- App ports are stored per instance since migration `0007`.
+- The other tables are created together with their code, each with its own migration ([Phase 1 plan](roadmap/fase-1.md#m1--domain-data-and-crypto)).
 
-### Repository workload
+### Workload repository
 
-`rakitra-db` menyediakan operasi buat, baca, daftar, dan hapus untuk kelima tabel di atas.
+`rakitra-db` provides create, read, list and delete for the five tables above.
 
-- Setiap perubahan disimpan dalam **satu transaksi** bersama entri `audit_log`-nya. Kalau entri audit gagal ditulis, perubahannya ikut batal, jadi tidak ada perubahan tanpa jejak.
-- Setiap perubahan butuh `Actor`: siapa yang bertindak dan lewat mana (`socket`, `ssh`, alamat IP). Aturan teksnya sama dengan `audit_log`.
-- Aksi yang dicatat: `server.add`, `server.remove`, `project.create`, `project.delete`, `environment.create`, `environment.delete`, `app.create`, `app.delete`, `domain.add`, `domain.remove`. Target berisi `nama (id)`, kecuali domain yang berisi host dan app pemiliknya (`*.example.com (web)`), karena host bisa sepanjang 253 karakter sedangkan target dibatasi 256 byte. Host yang terlalu panjang untuk muat di samping nama app (lebih dari sekitar 224 karakter) dipotong dari kiri dan diawali `…`; nama app dan ujung kanan host, yang menunjukkan zonanya, selalu tercatat.
-- Pengecekan yang memberi arti pada error dijalankan di dalam transaksi yang sama: induk tidak ada (`NotFound`), nama atau host sudah dipakai (`Duplicate`), atau baris masih dipakai (`InUse`, misalnya "project still has environments"). Hanya ada satu writer, jadi tidak ada yang bisa berubah di antara pengecekan dan penulisan. `UNIQUE` dan foreign key di skema tetap menjadi pengaman terakhir.
-- Server `main` tidak bisa dihapus. Server `worker` hanya bisa dihapus kalau tidak ada app yang berjalan di sana.
-- Setiap baris yang dibaca di-decode kembali menjadi tipe `rakitra-core`. Baris yang tidak lolos, misalnya karena file database diubah di luar Rakitra, dilaporkan sebagai `Corrupt` dan tidak diteruskan. Host domain juga harus sudah dalam bentuk kanonik, supaya dua baris tidak bisa menunjuk host yang sama.
-- Daftar (`servers`, `projects`, `environments`, `apps`, `domains`) diurutkan menurut nama atau host (hostname persis sebelum wildcard di atasnya) dan belum memakai paging. Daftar anak dan pengecekan induknya dibaca dalam satu snapshot, sehingga induk yang baru dihapus dilaporkan `NotFound`, bukan daftar kosong. Jumlah baris per instalasi diperkirakan kecil; paging ditambahkan bersama API yang memakainya bila dibutuhkan.
+- Every change is stored in **one transaction** together with its `audit_log` entry. If the audit entry cannot be written, the change is rolled back, so no change goes untraced.
+- Every change needs an `Actor`: who acts and through what (`socket`, `ssh`, an IP address). Its text rules are the same as for `audit_log`.
+- Recorded actions: `server.add`, `server.remove`, `project.create`, `project.delete`, `environment.create`, `environment.delete`, `app.create`, `app.delete`, `domain.add`, `domain.remove`. The target is `name (id)`, except for domains, where it is the host and the owning app (`*.example.com (web)`), because a host can be 253 characters while a target is limited to 256 bytes. A host too long to fit beside the app name (over about 224 characters) is cut from the left and prefixed with `…`; the app name and the right end of the host, which shows its zone, are always recorded.
+- Checks that give errors their meaning run inside the same transaction: missing parent (`NotFound`), name or host taken (`Duplicate`), or row still in use (`InUse`, for example "project still has environments"). There is only one writer, so nothing can change between check and write. `UNIQUE` and foreign keys in the schema remain the last safeguard.
+- The `main` server cannot be removed. A `worker` server can be removed only if no app runs on it.
+- Every row read is decoded back into `rakitra-core` types. A row that fails, for example because the database file was changed outside Rakitra, is reported as `Corrupt` and not passed on. A domain host must also already be in canonical form, so two rows cannot name the same host.
+- Lists (`servers`, `projects`, `environments`, `apps`, `domains`) are ordered by name or host (an exact hostname before the wildcard above it) and are not paged yet. A child list and the check of its parent are read in one snapshot, so a parent that was just deleted is reported as `NotFound`, not as an empty list. The number of rows per installation is expected to be small; paging will be added with the API that needs it.
 
-### Env var (migrasi 0004 dan 0013)
+### Env vars (migrations 0004 and 0013)
 
-Nilai env var disegel oleh `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryption.md)) sebelum sampai ke writer, dan dibuka setelah keluar dari reader. Jadi SQLite tidak pernah menyimpan plaintext, dan `rakitra-db` tidak memegang key: setiap operasi menerima `Keyring` dari pemanggil.
+Env var values are sealed by `rakitra-crypto` ([ADR 0008](adr/0008-secret-encryption.md)) before they reach the writer, and opened after they leave the reader. So SQLite never holds plaintext, and `rakitra-db` holds no key: each operation takes the caller's `Keyring`.
 
-| Kolom | Aturan |
+| Column | Rules |
 |---|---|
-| `app_id`, `name` | Primary key. `name` mengikuti `EnvVarName`: huruf ASCII, angka, dan `_`, tidak diawali angka, 1–128 karakter, bukan `PORT` atau `RAKITRA_*`. |
-| `key_id` | 1–4294967295, dan harus sama dengan key id di header `value`. |
-| `value` | Nilai tersegel versi 1: 45–65.581 byte, diawali `0x01`. |
-| `created_at`, `updated_at` | Milidetik Unix. Rotasi key tidak mengubah `updated_at`. |
+| `app_id`, `name` | Primary key. `name` follows `EnvVarName`: ASCII letters, digits and `_`, not starting with a digit, 1 to 128 characters, not `PORT` or `RAKITRA_*`. |
+| `key_id` | 1 to 4,294,967,295, equal to the key id in the header of `value`. |
+| `value` | Sealed value version 1: 45 to 65,581 bytes, starting with `0x01`. |
+| `created_at`, `updated_at` | Unix milliseconds. Key rotation does not change `updated_at`. |
 
-- Paling banyak 256 env var per app (`MAX_ENV_VARS_PER_APP`). Batas ini dicek di Rust (`Full`) dan oleh trigger. Mengganti nilai variabel yang sudah ada tetap boleh saat app penuh.
-- Total env var sebuah app paling besar 1 MiB (`MAX_ENV_BYTES_PER_APP`), dihitung `panjang nama + panjang nilai + 2` per var (`env_bytes`), supaya env file selalu muat dalam 2 MiB ([ADR 0015](adr/0015-env-file-and-app-logs.md#env-file)). Panjang nilai dihitung dari nilai tersegel dikurangi 45 byte, tanpa membuka nilai. Batas ini dicek di Rust (`TooLarge`) dan oleh trigger migrasi `0013` pada `INSERT` dan `UPDATE`. Nama baru di app yang sudah punya 256 env var dijawab `Full` lebih dulu, walaupun nilainya juga melewati batas ini. Baris yang sudah melewati batas sebelum migrasi itu tetap tersimpan; nilainya boleh dikecilkan, tetapi tidak dibesarkan.
-- Sebuah baris tidak pernah pindah app atau nama (trigger), karena nilainya terikat ke keduanya lewat AAD.
-- App yang masih punya env var tidak bisa dihapus (`InUse`, dan `RESTRICT` di skema).
-- Operasi: `set_env_var` (buat atau ganti), `env_var` (buka satu nilai), `env_vars` (daftar menurut nama, tanpa nilai), `env_values` (semua nilai terbuka menurut nama dalam satu snapshot, untuk env file saat deploy; gagal bila satu saja tidak terbuka, dan `TooLarge` tanpa membuka apa pun bila totalnya melewati 1 MiB), `delete_env_var`, `env_key_counts` (jumlah baris per key), `env_keys_that_fail` (membuka sampai 3 baris per key, untuk menemukan key yang id-nya benar tetapi isinya salah; key dianggap salah hanya kalau tidak satu pun terbuka), dan `rekey_env`.
-- `env.set` dan `env.delete` dicatat di audit dengan target `NAMA (app)`, tanpa nilai. `reveal_env_var` membuka nilai untuk ditampilkan ke orang (`GET /v1/apps/{id}/env/{name}`) dan mencatat `env.reveal` dengan target yang sama. Pemeriksaan mode sudo actor, pembacaan, pembukaan nilai, dan penulisan audit terjadi dalam satu transaksi. Karena itu `Keyring` dibagi ke writer lewat `Arc`, dan nilai yang gagal dibuka membatalkan transaksinya. `env_var` membuka nilai tanpa audit, untuk dipakai `rakitrad` sendiri, misalnya saat menyuntikkan env ke app.
-- `rekey_env` menyegel ulang dengan key aktif setiap baris yang masih memakai key lain. Satu batch berisi paling banyak 100 baris atau sekitar 1 MiB nilai, mana yang lebih dulu tercapai, sehingga nilai besar tidak memakan anggaran RAM `rakitrad`. Batch berikutnya mulai setelah baris terakhir batch sebelumnya, menurut `(app_id, name)`. Jadi setiap batch hanya membaca barisnya sendiri. Panjang nilai dibaca dari header record SQLite, dan isi nilai hanya dibaca untuk baris yang terpilih. Setiap batch adalah satu transaksi dengan entri `env.rekey` (misalnya `100 env vars to key 2`, tanpa nama atau nilai).
-  - Baris yang nilainya diubah atau dihapus selama rotasi tidak ditimpa dengan nilai lama: baris hanya ditulis kalau nonce-nya masih sama dengan yang dibuka. Batch yang karena itu tidak mengubah apa pun tidak menulis entri audit.
-  - Satu pemanggilan menjalankan paling banyak 1.000 batch. Kalau sesudahnya masih ada baris, hasilnya `complete: false`. Key lama baru boleh dibuang setelah `env_key_counts` tidak lagi menyebutnya.
-  - Nilai yang tidak bisa dibuka (key hilang atau salah, atau data diubah) dilewati dan dihitung di `unopened`. Baris itu tetap memakai key lamanya, dan baris lain tetap disegel ulang. Rotasi berhenti dengan error hanya kalau penyegelan ulang atau penulisan gagal, dan batch yang sudah selesai tetap tersimpan.
-  - `rakitrad` menjalankan `rekey_env` lalu `rekey_totp` sekali setiap start, di latar belakang setelah socket siap, hanya kalau ada env var atau secret TOTP yang memakai key selain key aktif. Entri auditnya ditulis dengan actor `rakitrad` dan source `rotation`. Cara memasang key baru ada di [04-security](04-security.md#memuat-master-key).
-- Baris yang diubah di luar Rakitra dilaporkan sebagai `Corrupt` (nama, key id, atau key id yang tidak cocok dengan header) atau `Crypto` (nilai dipindah antar-baris atau diubah).
+- At most 256 env vars per app (`MAX_ENV_VARS_PER_APP`). Checked in Rust (`Full`) and by a trigger. Replacing the value of an existing variable is still allowed when the app is full.
+- All env vars of an app together are at most 1 MiB (`MAX_ENV_BYTES_PER_APP`), counted as `name length + value length + 2` per var (`env_bytes`), so the env file always fits in 2 MiB ([ADR 0015](adr/0015-env-file-and-app-logs.md#env-file)). The value length is the sealed length minus 45 bytes, without opening the value. Checked in Rust (`TooLarge`) and by the triggers of migration `0013` on `INSERT` and `UPDATE`. A new name on an app that already has 256 env vars gets `Full` first, even if its value also exceeds this limit. Rows that exceeded the limit before that migration stay; their values may shrink but not grow.
+- A row never moves to another app or name (trigger), because its value is bound to both through AAD.
+- An app that still has env vars cannot be deleted (`InUse`, and `RESTRICT` in the schema).
+- Operations: `set_env_var` (create or replace), `env_var` (open one value), `env_vars` (list by name, without values), `env_values` (all opened values by name in one snapshot, for the deploy env file; fails if even one does not open, and gives `TooLarge` without opening anything if the total exceeds 1 MiB), `delete_env_var`, `env_key_counts` (rows per key), `env_keys_that_fail` (opens up to 3 rows per key, to find a key whose id is right but whose contents are wrong; a key is considered wrong only if none opens) and `rekey_env`.
+- `env.set` and `env.delete` are audited with target `NAME (app)`, without the value. `reveal_env_var` opens a value to show a person (`GET /v1/apps/{id}/env/{name}`) and records `env.reveal` with the same target. Checking the actor's sudo mode, reading, opening and writing the audit entry happen in one transaction. That is why the `Keyring` is shared with the writer through `Arc`, and a value that fails to open aborts the transaction. `env_var` opens a value without audit, for `rakitrad`'s own use, for example when injecting env into an app.
+- `rekey_env` re-seals with the active key every row still using another key. A batch holds at most 100 rows or about 1 MiB of values, whichever comes first, so large values do not eat into `rakitrad`'s RAM budget. The next batch starts after the last row of the previous one, by `(app_id, name)`, so each batch reads only its own rows. Value lengths are read from the SQLite record header, and contents only for selected rows. Each batch is one transaction with an `env.rekey` entry (for example `100 env vars to key 2`, without names or values).
+  - Rows changed or deleted during rotation are not overwritten with old values: a row is written only if its nonce is still the one that was opened. A batch that therefore changed nothing writes no audit entry.
+  - One call runs at most 1,000 batches. If rows remain, the result is `complete: false`. An old key may be discarded only once `env_key_counts` no longer names it.
+  - Values that cannot be opened (key missing or wrong, or data changed) are skipped and counted in `unopened`. They keep their old key, and other rows are still re-sealed. Rotation stops with an error only if re-sealing or writing fails, and finished batches stay saved.
+  - `rakitrad` runs `rekey_env` and then `rekey_totp` once at every start, in the background after the socket is ready, only if some env var or TOTP secret uses a key other than the active one. The audit entries have actor `rakitrad` and source `rotation`. Installing a new key is described in [04-security](04-security.md#loading-the-master-key).
+- A row changed outside Rakitra is reported as `Corrupt` (name, key id, or a key id that does not match the header) or `Crypto` (value moved between rows or altered).
 
-### Akun (migrasi 0005)
+### Accounts (migration 0005)
 
-`users` menyimpan akun. `credentials` menyimpan kredensialnya dalam bentuk yang ditulis `rakitra-auth` dan `rakitra-crypto`, sehingga tidak ada kredensial yang tersimpan sebagai teks biasa ([04-security](04-security.md#autentikasi-web-ui--api)).
+`users` holds accounts. `credentials` holds their credentials in the form written by `rakitra-auth` and `rakitra-crypto`, so no credential is stored as plain text ([04-security](04-security.md#authentication-web-ui-and-api)).
 
-| Tabel | Kolom | Aturan |
+| Table | Columns | Rules |
 |---|---|---|
-| `users` | `id`, `username` | UUIDv7. Username mengikuti aturan nama, 1–32 karakter, unik. |
-| `users` | `role` | Untuk MVP hanya `owner`. Role lain datang di fase 2. |
-| `credentials` | `user_id`, `kind`, `slot` | Primary key. `kind` adalah `password`, `totp`, atau `recovery`. Slot 0 untuk password dan TOTP, 0–9 untuk recovery code. |
-| `credentials` | `value` | Password: hash versi 1, tepat 49 byte. TOTP: secret tersegel format versi 1, tepat 65 byte. Recovery: SHA-256, 32 byte. |
-| `credentials` | `key_id` | Hanya untuk TOTP, dan harus sama dengan key id di header nilai tersegel, seperti `env_vars`. |
-| `credentials` | `last_step` | Langkah TOTP terakhir yang diterima. Kosong sebelum kode pertama. |
-| `credentials` | `serial` | Hanya untuk TOTP: angka acak yang dibuat ulang setiap kali secret di-set, dan tidak berubah saat rotasi menyegel ulang. |
+| `users` | `id`, `username` | UUIDv7. Username follows the name rules, 1 to 32 characters, unique. |
+| `users` | `role` | Only `owner` in the MVP. Other roles arrive in Phase 2. |
+| `credentials` | `user_id`, `kind`, `slot` | Primary key. `kind` is `password`, `totp` or `recovery`. Slot 0 for password and TOTP, 0 to 9 for recovery codes. |
+| `credentials` | `value` | Password: version 1 hash, exactly 49 bytes. TOTP: sealed secret format version 1, exactly 65 bytes. Recovery: SHA-256, 32 bytes. |
+| `credentials` | `key_id` | TOTP only, equal to the key id in the sealed header, as for `env_vars`. |
+| `credentials` | `last_step` | Last accepted TOTP step. Empty before the first code. |
+| `credentials` | `serial` | TOTP only: a random number regenerated whenever the secret is set, unchanged when rotation re-seals. |
 
-- Bentuk setiap jenis kredensial dijaga `CHECK`. Sebuah baris tidak pernah pindah user, jenis, atau slot (trigger), karena secret TOTP terikat ke user lewat AAD.
-- Penghapusan `RESTRICT`: `delete_user` menghapus kredensial lalu user dalam satu transaksi. Owner terakhir tidak bisa dihapus (`InUse`), karena tanpa owner tidak ada yang bisa login lagi.
-- Satu recovery code tidak bisa ada di dua slot (index `UNIQUE`, dan `set_recovery_codes` menolaknya dengan `Invalid`), karena code itu bisa dipakai dua kali.
-- Operasi: `create_user` (bersama password-nya), `user`, `user_by_name`, `users`, `delete_user`, `password_hash`, `set_password`, `set_totp`, `remove_totp`, `totp`, `set_recovery_codes` (tepat 10), dan `recovery_codes`. Setiap perubahan dicatat di audit (`user.create`, `user.delete`, `user.password`, `user.totp.set`, `user.totp.remove`, `user.recovery.set`) dengan target `username (id)`, tanpa kredensial.
-- `sign_in_record` membaca user dan hash password-nya dalam satu query untuk login. `sign_in_with` memakai bukti login (password saja, langkah TOTP, atau recovery code) dan mencatat `user.sign_in` dalam satu transaksi.
-- Sekali pakai dijaga di SQL:
-  - `use_totp_step` mengubah baris hanya kalau langkahnya lebih baru dari `last_step` dan `serial` secret-nya masih yang dibaca `totp`. Jadi kode dari secret yang diganti di tengah jalan tidak diterima, sementara rotasi di tengah jalan tidak membuat kode yang benar ditolak. Langkah di atas 63 bit ditolak, tidak disimpan;
-  - `set_totp` bisa menyimpan langkah kode konfirmasi pendaftaran sebagai sudah dipakai;
-  - `use_recovery_code` menghapus baris hanya kalau slot dan hash-nya masih cocok, lalu mencatat `user.recovery.use`. User yang tidak ada dijawab `false`, sama dengan jalur TOTP.
+- The shape of each credential kind is enforced by `CHECK`. A row never moves to another user, kind or slot (trigger), because the TOTP secret is bound to the user through AAD.
+- Deletion is `RESTRICT`: `delete_user` removes credentials and then the user in one transaction. The last owner cannot be deleted (`InUse`), because without an owner nobody could log in.
+- A recovery code cannot occupy two slots (`UNIQUE` index, and `set_recovery_codes` rejects it with `Invalid`), because it could be used twice.
+- Operations: `create_user` (with its password), `user`, `user_by_name`, `users`, `delete_user`, `password_hash`, `set_password`, `set_totp`, `remove_totp`, `totp`, `set_recovery_codes` (exactly 10) and `recovery_codes`. Every change is audited (`user.create`, `user.delete`, `user.password`, `user.totp.set`, `user.totp.remove`, `user.recovery.set`) with target `username (id)`, without credentials.
+- `sign_in_record` reads a user and password hash in one query for login. `sign_in_with` consumes the login proof (password only, TOTP step or recovery code) and records `user.sign_in` in one transaction.
+- Single use is enforced in SQL:
+  - `use_totp_step` changes a row only if the step is newer than `last_step` and the secret's `serial` is still the one `totp` read. So a code from a secret replaced midway is not accepted, while a rotation midway does not make a correct code fail. Steps above 63 bits are rejected, not stored;
+  - `set_totp` can store the step of the enrolment confirmation code as already used;
+  - `use_recovery_code` deletes a row only if slot and hash still match, then records `user.recovery.use`. A user that does not exist gets `false`, the same as the TOTP path.
 
-  Dari dua login dengan kode yang sama, tepat satu yang mendapat `true`.
-- Rotasi key mencakup secret TOTP. `totp_key_counts`, `totp_keys_that_fail`, dan `rekey_totp` bekerja seperti versi env var-nya: batch berisi 100 baris dengan cursor, entri audit `user.totp.rekey`, dan baris yang tidak bisa dibuka dilewati. `rakitrad` memeriksa dan merotasi keduanya saat start.
+  Of two logins with the same code, exactly one gets `true`.
+- Key rotation covers TOTP secrets. `totp_key_counts`, `totp_keys_that_fail` and `rekey_totp` work like their env var versions: batches of 100 rows with a cursor, audit entry `user.totp.rekey`, and rows that do not open are skipped. `rakitrad` checks and rotates both at startup.
 
-### Sesi (migrasi 0006)
+### Sessions (migration 0006)
 
-`sessions` menyimpan sesi login di server ([04-security](04-security.md#autentikasi-web-ui--api)). Satu baris per sesi, dan mencabut sesi berarti menghapus barisnya.
+`sessions` holds login sessions on the server ([04-security](04-security.md#sessions)). One row per session, and revoking a session means deleting its row.
 
-| Kolom | Aturan |
+| Column | Rules |
 |---|---|
-| `id` | UUIDv7 (`SessionId`), untuk menampilkan dan mencabut sesi. Bukan rahasia. |
-| `user_id` | Pemilik sesi, `RESTRICT`. |
-| `token_hash` | SHA-256 berlabel dari token sesi, tepat 32 byte, unik. Token itu sendiri tidak pernah disimpan. |
-| `created_at`, `last_seen_at`, `expires_at` | Milidetik Unix. Sesi berlaku selama sekarang sebelum `expires_at` (batas absolut) dan pemakaian terakhirnya masih dalam batas idle. |
-| `sudo_until` | Akhir jendela sudo, atau kosong. Kalau ada, harus setelah awal sesi dan tidak melewati `expires_at`. |
-| `source` | Asal login, 1–256 byte, seperti di audit. |
-| `user_agent` | `User-Agent` client, ASCII yang bisa dicetak saja, 1–256 byte, atau kosong. Karakter lain diganti `?`. |
+| `id` | UUIDv7 (`SessionId`), to show and revoke sessions. Not secret. |
+| `user_id` | Session owner, `RESTRICT`. |
+| `token_hash` | Labelled SHA-256 of the session token, exactly 32 bytes, unique. The token itself is never stored. |
+| `created_at`, `last_seen_at`, `expires_at` | Unix milliseconds. A session is valid while now is before `expires_at` (absolute limit) and the last use is within the idle limit. |
+| `sudo_until` | End of the sudo window, or empty. If present, after the session start and no later than `expires_at`. |
+| `source` | Where the login came from, 1 to 256 bytes, as in the audit log. |
+| `user_agent` | The client's `User-Agent`, printable ASCII only, 1 to 256 bytes, or empty. Other characters become `?`. |
 
-- Batas idle dan absolut ditentukan `rakitrad` dan dikirim di setiap pemanggilan (`SessionTime`). Sesi yang sudah lewat batas tidak pernah dikembalikan, walaupun barisnya belum dihapus `purge_sessions`.
-- `last_seen_at` hanya ditulis paling sering sekali per menit (`TOUCH_EVERY_MS`), jadi membaca dengan sesi tidak menulis di setiap request. Nilainya tidak pernah mundur.
-- Paling banyak 16 sesi per user (trigger, dan test memastikan angkanya sama dengan `MAX_SESSIONS_PER_USER`). Login baru lebih dulu menghapus sesi user itu yang sudah lewat batas. Kalau masih ada 16, sesi yang paling lama tidak dipakai ikut dihapus, dalam transaksi login itu.
-- Sebuah baris sesi tidak pernah berganti id, user, token, awal, batas absolut, asal, atau `User-Agent` (trigger). Yang boleh berubah hanya pemakaian terakhir (maju) dan jendela sudo. Autentikasi ulang mengganti token dengan menghapus baris lama dan menulis baris baru, bukan dengan mengubahnya.
-- Operasi:
-  - `sign_in_with` mengambil bukti login, mencatat `user.sign_in`, dan membuka sesi dalam satu transaksi. Kalau waktunya tidak cocok, tidak ada yang ditulis dan bukti login tidak terpakai.
-  - `reauth_with` mengambil bukti login untuk sesi yang masih berlaku dan milik user yang dibuktikan (sesi user lain diperlakukan seperti sesi yang tidak ada), mencatat `user.reauth`, lalu membuka jendela sudo, paling jauh sampai akhir sesi. Jendela yang sudah terbuka tidak pernah diperpendek. Akhir jendela yang tidak setelah sekarang ditolak sebelum bukti login dipakai. Dalam transaksi yang sama, sesi itu diganti dengan sesi ber-id dan ber-token baru (hash token baru dikirim pemanggil). Awal, batas absolut, asal, dan `User-Agent` tetap. Token lama langsung tidak berlaku, dan sesi baru yang dikembalikan.
-  - `session` (dengan hash token), `sessions` (sesi yang masih berlaku milik seorang user, yang terakhir dipakai lebih dulu), `revoke_session` (`session.revoke`), `revoke_sessions` (semua kecuali satu, `session.revoke_all`), `sign_out` (`user.sign_out`), dan `purge_sessions` (menghapus sesi yang sudah lewat batas, tanpa audit).
-- `set_password`, `set_totp`, `remove_totp`, dan `set_recovery_codes` mencabut semua sesi user itu kecuali yang disebut, dan `delete_user` menghapus semua sesinya, masing-masing dalam transaksi yang sama. Dengan begitu sesi curian tidak bertahan setelah kredensial yang dipakai membukanya diganti.
-- Entri audit memakai jam database, seperti entri lain. Waktu dari pemanggil hanya dipakai untuk kolom sesi.
+- Idle and absolute limits are set by `rakitrad` and passed on every call (`SessionTime`). A session past its limit is never returned, even if `purge_sessions` has not yet removed its row.
+- `last_seen_at` is written at most once a minute (`TOUCH_EVERY_MS`), so reading with a session does not write on every request. It never goes backwards.
+- At most 16 sessions per user (trigger, and a test confirms the number equals `MAX_SESSIONS_PER_USER`). A new login first removes the user's expired sessions. If 16 remain, the least recently used one is removed too, in the login transaction.
+- A session row never changes its id, user, token, start, absolute limit, source or `User-Agent` (trigger). Only the last use (forward) and the sudo window may change. Re-authentication replaces the token by deleting the old row and writing a new one, not by changing it.
+- Operations:
+  - `sign_in_with` takes the login proof, records `user.sign_in` and opens a session in one transaction. If the time does not fit, nothing is written and the proof is not consumed.
+  - `reauth_with` takes a login proof for a session that is still valid and belongs to the proven user (another user's session is treated as not existing), records `user.reauth` and opens the sudo window, at most until the session ends. An open window is never shortened. A window end that is not after now is rejected before the proof is used. In the same transaction the session is replaced by one with a new id and token (the caller passes the new token hash). Start, absolute limit, source and `User-Agent` stay. The old token stops working at once, and the new session is returned.
+  - `session` (by token hash), `sessions` (a user's valid sessions, most recently used first), `revoke_session` (`session.revoke`), `revoke_sessions` (all but one, `session.revoke_all`), `sign_out` (`user.sign_out`) and `purge_sessions` (removes expired sessions, without audit).
+- `set_password`, `set_totp`, `remove_totp` and `set_recovery_codes` revoke all the user's sessions except the one named, and `delete_user` removes all of them, each in the same transaction. So a stolen session does not survive the replacement of the credential that opened it.
+- Audit entries use the database clock, like other entries. Times passed by the caller are used only for session columns.
 
-Semua tabel memakai `STRICT`, dan batas panjang juga dicek oleh `CHECK` di skema dalam satuan byte (`length(CAST(x AS BLOB))`), sama dengan pengecekan di Rust. Test memastikan keduanya sepakat, termasuk untuk teks multi-byte.
+### Deployments, releases and instances (migration 0007)
 
-### Deployment, rilis, dan instance (migrasi 0007)
+The design is in [ADR 0011](adr/0011-deployments-and-releases.md).
 
-Desainnya ada di [ADR 0011](adr/0011-deployments-and-releases.md).
-
-| Tabel | Kolom | Aturan |
+| Table | Columns | Rules |
 |---|---|---|
-| `releases` | `id`, `app_id`, `program_kind`, `program`, `created_at`, `live_at` | `program_kind` berisi `release` atau `toolchain`. `program` adalah path relatif tanpa komponen kosong, `.`, `..`, atau NUL, paling panjang 1024 byte. `live_at` berisi saat terakhir rilis itu live. |
-| `release_args` | `release_id`, `position`, `arg` | Argumen perintah start, berurutan dari posisi 0, paling banyak 64. Setiap argumen 1–4096 byte tanpa NUL. |
-| `release_health` | `release_id`, `path` | Path health check HTTP sebuah rilis ([ADR 0021](adr/0021-zero-downtime-deploy.md)). Rilis tanpa baris cukup diperiksa lewat koneksi TCP. Ikut terhapus bersama rilisnya. |
-| `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind`: `rollback`, `upload`, `git`. `state`: `queued`, `building`, `starting`, `switching`, `live`, `failed`. Hanya deployment `failed` yang punya `failure`, dan hanya yang selesai yang punya `finished_at`. `release_id` menjadi `NULL` bila retensi menghapus rilisnya. |
-| `instances` | `port`, `app_id`, `release_id`, `role`, `created_at` | `port` (20000–29999) adalah kuncinya, jadi satu port hanya milik satu instance. `role` berisi `live` atau `next`, paling banyak satu dari masing-masing per app. |
+| `releases` | `id`, `app_id`, `program_kind`, `program`, `created_at`, `live_at` | `program_kind` is `release` or `toolchain`. `program` is a relative path without empty components, `.`, `..` or NUL, at most 1,024 bytes. `live_at` is when the release was last live. |
+| `release_args` | `release_id`, `position`, `arg` | Start command arguments, ordered from position 0, at most 64. Each 1 to 4,096 bytes without NUL. |
+| `release_health` | `release_id`, `path` | The HTTP health check path of a release ([ADR 0021](adr/0021-zero-downtime-deploy.md)). A release without a row is checked with a TCP connection. Deleted with its release. |
+| `deployments` | `id`, `app_id`, `release_id`, `kind`, `state`, `failure`, `actor`, `created_at`, `finished_at` | `kind`: `rollback`, `upload`, `git`. `state`: `queued`, `building`, `starting`, `switching`, `live`, `failed`. Only a `failed` deployment has `failure`, and only a finished one has `finished_at`. `release_id` becomes `NULL` when retention removes the release. |
+| `instances` | `port`, `app_id`, `release_id`, `role`, `created_at` | `port` (20000 to 29999) is the key, so one port belongs to one instance. `role` is `live` or `next`, at most one of each per app. |
 
-- Satu deployment yang sedang dikerjakan (`building`, `starting`, `switching`) per app dijaga unique index parsial. Paling banyak 10 deployment `queued` per app dijaga trigger. Keduanya berlaku juga untuk query di luar Rust.
-- Sisa aturan `ReleasePath` dan `CommandArg` (karakter kontrol Unicode, panjang per komponen) tidak bisa dituliskan sederhana di SQL. Rust memeriksanya saat menulis, dan sekali lagi saat membaca: baris yang tidak lolos dilaporkan sebagai `DbError::Corrupt`.
-- Antrean diambil dari yang tertua. Rollback langsung masuk `starting`, dan hanya boleh ke rilis milik app itu yang pernah live. Yang lain tidak menyebut rilis. Deployment seperti itu masuk `building`, lalu `starting` saat build menyimpan rilisnya (`release_built`): rilis dan pencatatannya di deployment ada dalam satu transaksi, sehingga tidak ada rilis yang tersimpan tanpa deployment yang akan menjalankannya.
-- Port instance baru adalah port terkecil yang bebas, dipilih di transaksi yang sama dengan pembuatan instance.
-- Live adalah satu transaksi bersama entri audit `deployment.live`. Instance `next` (yang harus menjalankan rilis deployment itu) menjadi `live`, instance `live` lama keluar dari tabel, dan `live_at` rilis diisi waktu sekarang, juga untuk rollback. Rilis yang pernah live dihapus beserta argumennya, kecuali 5 yang paling baru live di luar rilis yang sedang dipakai instance. Rilis yang dirujuk deployment yang belum selesai juga tidak dihapus.
-- Gagal dicatat sebagai `deployment.fail`. Instance `next` keluar dari tabel, dan rilis yang dibuat untuk deployment itu dan belum pernah live ikut dihapus. Rilis milik rollback tidak ikut dihapus, karena pernah live.
-- App yang masih punya deployment yang belum selesai tidak bisa dihapus. Saat app dihapus, instance, deployment, rilis, dan argumennya ikut dihapus di transaksi yang sama, secara eksplisit dan bukan lewat cascade. Log audit tetap menyimpan jejaknya.
+- One deployment in progress (`building`, `starting`, `switching`) per app is enforced by a partial unique index. At most 10 `queued` deployments per app are enforced by a trigger. Both also apply to queries outside Rust.
+- The remaining `ReleasePath` and `CommandArg` rules (Unicode control characters, length per component) cannot be written simply in SQL. Rust checks them when writing and again when reading: a row that fails is reported as `DbError::Corrupt`.
+- The queue is taken oldest first. A rollback goes straight to `starting` and may only target a release of that app that was live before. Other kinds name no release. They go to `building`, then `starting` when the build stores its release (`release_built`): the release and its link to the deployment are in one transaction, so no release is stored without a deployment that will run it.
+- A new instance gets the lowest free port, chosen in the transaction that creates the instance.
+- Going live is one transaction together with the `deployment.live` audit entry. The `next` instance (which must run the deployment's release) becomes `live`, the old `live` instance leaves the table, and the release's `live_at` is set to now, also for rollbacks. Releases that were live are deleted with their arguments, except the 5 most recently live besides those used by instances. Releases referenced by an unfinished deployment are not deleted either.
+- A failure is recorded as `deployment.fail`. The `next` instance leaves the table, and a release made for that deployment and never live is deleted too. A rollback's release is not deleted, because it has been live.
+- An app with an unfinished deployment cannot be deleted. When an app is deleted, its instances, deployments, releases and arguments are deleted in the same transaction, explicitly and not by cascade. The audit log keeps the trail.
 
-### Pembersihan app yang dihapus (migrasi 0008)
+### Cleanup of deleted apps (migration 0008)
 
-- `app_cleanups` (`name`, `deleted_at`, `server_id` sejak migrasi 0024, [ADR 0043](adr/0043-app-cleanup-server.md)) berisi nama app yang sudah dihapus dari database, tetapi unit, data, user, dan direktorinya di server belum dibereskan mesin deploy. Barisnya ditulis di transaksi yang menghapus app, dan dihapus (`app.cleanup`) setelah semuanya hilang.
-- Selama nama itu ada di tabel, `create_app` menolaknya sebagai nama yang sudah dipakai.
-- `cleanup_ports` (`port`, `name`) berisi port instance app itu. Port tersebut tidak diberikan ke instance baru sampai pembersihannya selesai, karena unit lama mungkin masih memakainya.
+- `app_cleanups` (`name`, `deleted_at`, and `server_id` since migration 0024, [ADR 0043](adr/0043-app-cleanup-server.md)) holds the names of apps deleted from the database whose units, data, user and directories on the server the deploy engine has not yet removed. The row is written in the transaction that deletes the app and removed (`app.cleanup`) once everything is gone.
+- While a name is in the table, `create_app` rejects it as already taken.
+- `cleanup_ports` (`port`, `name`) holds the instance ports of that app. These ports are not given to new instances until cleanup finishes, because an old unit may still be using them.
 
-### Upload yang sedang diterima (migrasi 0009)
+### Uploads being received (migration 0009)
 
-- `receiving_uploads` (`deployment_id`) berisi upload yang sudah diantrekan tetapi arsipnya belum selesai diterima ([amandemen 3.5a](adr/0011-deployments-and-releases.md#amandemen-35a)). Mesin deploy tidak mengambil deployment itu dari antrean.
-- Trigger hanya menerima deployment `upload` yang `queued`, dan menolak perubahan state deployment yang masih tercatat di sini. Barisnya dihapus saat sumbernya lengkap, di transaksi yang menggagalkan upload itu, atau saat `rakitrad` start (semua yang tersisa digagalkan sebagai `interrupted`).
+- `receiving_uploads` (`deployment_id`) holds queued uploads whose archive has not been fully received ([amendment 3.5a](adr/0011-deployments-and-releases.md#amendment-35a)). The deploy engine does not take such a deployment from the queue.
+- A trigger accepts only `queued` `upload` deployments and rejects state changes of a deployment still recorded here. The row is removed when the source is complete, in the transaction that fails the upload, or when `rakitrad` starts (all that remain are failed as `interrupted`).
 
-### Sumber Git (migrasi 0010)
+### Git sources (migration 0010)
 
-- `git_sources` (`app_id`, `url`, `branch`, `created_at`, `updated_at`) menyimpan repo yang di-fetch deploy `git` untuk sebuah app ([amandemen 3.5c](adr/0011-deployments-and-releases.md#amandemen-35c)). Satu app punya paling banyak satu sumber.
-- URL selalu `https://` tanpa user, password, query, atau fragment, jadi tidak pernah membawa token. Token repo privat disimpan terpisah dan tersegel (migrasi 0011, di bawah).
-- Barisnya dihapus bersama app-nya. Deploy `git` hanya bisa diantrekan selama barisnya ada.
+- `git_sources` (`app_id`, `url`, `branch`, `created_at`, `updated_at`) holds the repository fetched by an app's `git` deployments ([amendment 3.5c](adr/0011-deployments-and-releases.md#amendment-35c)). One app has at most one source.
+- The URL is always `https://` without user, password, query or fragment, so it never carries a token. Private repository tokens are stored separately and sealed (migration 0011 below).
+- The row is deleted with its app. A `git` deployment can only be queued while the row exists.
 
-### Token Git (migrasi 0011)
+### Git tokens (migration 0011)
 
-- `git_tokens` (`app_id`, `username`, `sealed`, `key_id`, `created_at`, `updated_at`) menyimpan token HTTPS untuk repo privat ([amandemen 3.5d](adr/0011-deployments-and-releases.md#amandemen-35d)). Satu sumber Git punya paling banyak satu token. `app_id` merujuk ke `git_sources` dengan `RESTRICT`.
-- Token hanya disimpan tersegel dengan key `rakitra git-token v1`, dengan id app di AAD ([ADR 0008, amandemen 3.5d](adr/0008-secret-encryption.md#amandemen-35d)). Token yang dipindah ke baris app lain tidak bisa dibuka. CHECK menahan bentuknya: 46–1069 byte, diawali `0x01`, dan `key_id` sama dengan key id di header. `username` tidak rahasia dan disimpan apa adanya, dengan aturan `GitUsername`.
-- Operasi:
-  - `set_git_token` membuat atau mengganti token. Untuk app tanpa sumber Git, hasilnya `NotFound` (`git source`). Pemanggil menyebut URL yang token-nya diberikan untuknya. Bila sumber yang tersimpan sudah menunjuk ke origin lain, hasilnya `GitOriginChanged`, dan bila URL tersimpan tidak lagi bisa dibaca, hasilnya `Corrupt`. Dalam kedua kasus tidak ada yang ditulis.
-  - `delete_git_token` menghapus token, atau `NotFound` (`git token`) bila tidak ada.
-  - `git_source` menyebut `token_username` (`None` tanpa token), tanpa pernah membaca isi token.
-  - `git_fetch` membaca sumber dan token dalam satu snapshot, lalu membuka token untuk fetch. Token yang tidak bisa dibuka menghasilkan `Crypto`.
-- Audit mencatat `git_source.token_set` dan `git_source.token_delete` dengan target `app (id)`, tanpa token.
-- `set_git_source` yang mengganti origin URL (hostname atau port, dengan port 443 sama dengan tanpa port) menghapus token di transaksi yang sama dan mencatat `git_source.token_delete` sebelum `git_source.set`. URL tersimpan yang tidak lagi bisa dibaca dianggap origin lain. Menghapus sumber Git atau app-nya ikut menghapus token, tanpa entri audit terpisah.
-- Rotasi key mencakup token Git. `git_token_key_counts`, `git_token_keys_that_fail`, dan `rekey_git_tokens` bekerja seperti versi TOTP-nya: batch berisi 100 baris dengan cursor, entri audit `git_source.token.rekey` (misalnya `2 Git tokens to key 2`), dan baris yang tidak bisa dibuka dilewati. `updated_at` tidak berubah oleh rotasi.
+- `git_tokens` (`app_id`, `username`, `sealed`, `key_id`, `created_at`, `updated_at`) holds HTTPS tokens for private repositories ([amendment 3.5d](adr/0011-deployments-and-releases.md#amendment-35d)). One Git source has at most one token. `app_id` references `git_sources` with `RESTRICT`.
+- Tokens are stored only sealed with the key `rakitra git-token v1`, with the app id in the AAD ([ADR 0008, amendment 3.5d](adr/0008-secret-encryption.md#amendment-35d)). A token moved to another app's row cannot be opened. A CHECK holds its shape: 46 to 1,069 bytes, starting with `0x01`, `key_id` equal to the header. `username` is not secret and is stored as it is, following the `GitUsername` rules.
+- Operations:
+  - `set_git_token` creates or replaces a token. For an app without a Git source the result is `NotFound` (`git source`). The caller names the URL the token is given for. If the stored source already points to another origin, the result is `GitOriginChanged`, and if the stored URL can no longer be read, `Corrupt`. In both cases nothing is written.
+  - `delete_git_token` removes a token, or `NotFound` (`git token`).
+  - `git_source` reports `token_username` (`None` without a token), never reading the token.
+  - `git_fetch` reads source and token in one snapshot, then opens the token for fetching. A token that does not open gives `Crypto`.
+- The audit log records `git_source.token_set` and `git_source.token_delete` with target `app (id)`, without the token.
+- A `set_git_source` that changes the URL origin (hostname or port, with port 443 equal to no port) deletes the token in the same transaction and records `git_source.token_delete` before `git_source.set`. A stored URL that can no longer be read counts as another origin. Deleting the Git source or its app deletes the token too, without a separate audit entry.
+- Key rotation covers Git tokens. `git_token_key_counts`, `git_token_keys_that_fail` and `rekey_git_tokens` work like the TOTP versions: batches of 100 rows with a cursor, audit entry `git_source.token.rekey` (for example `2 Git tokens to key 2`), rows that do not open skipped. Rotation does not change `updated_at`.
 
-### Webhook Git (migrasi 0012)
+### Git webhooks (migration 0012)
 
-- `git_webhooks` (`app_id`, `sealed`, `key_id`, `created_at`) menyimpan secret webhook GitHub/GitLab sebuah app ([ADR 0014](adr/0014-webhooks.md)). Satu sumber Git punya paling banyak satu webhook. `app_id` merujuk ke `git_sources` dengan `RESTRICT`.
-- Secret hanya disimpan tersegel dengan key `rakitra webhook v1`, dengan id app di AAD ([ADR 0008, amandemen 3.6a](adr/0008-secret-encryption.md#amandemen-36a)). CHECK menahan bentuknya: tepat 77 byte, diawali `0x01`, dan `key_id` sama dengan key id di header.
-- `webhook_deliveries` (`app_id`, `provider`, `delivery`, `received_at`, `WITHOUT ROWID`) mencatat id pengiriman yang sudah diterima, dengan primary key (`app_id`, `provider`, `delivery`). `provider` adalah `github` atau `gitlab`; `delivery` 1–64 karakter alfanumerik ASCII dan `-`.
-- Operasi:
-  - `set_git_webhook` membuat atau mengganti secret (audit `git_source.webhook_set`). Untuk app tanpa sumber Git, hasilnya `NotFound` (`git source`).
-  - `delete_git_webhook` menghapusnya (audit `git_source.webhook_delete`), atau `NotFound` (`git webhook`) bila tidak ada.
-  - `git_source` menyebut `has_webhook`, tanpa membaca secret.
-  - `git_webhook` membaca branch dan membuka secret dalam satu snapshot. App tanpa webhook menghasilkan `None`; secret yang tidak bisa dibuka menghasilkan `Crypto`.
-  - `record_webhook_push` mencatat push dalam satu transaksi: id yang sudah ada tidak mengubah apa pun; bila deploy terakhir di antrean app adalah deploy Git, push digabung ke deploy itu (audit `deployment.coalesce`); selain itu deploy Git baru diantrekan (audit `deployment.create`). Antrean penuh menghasilkan `Full` tanpa mencatat id-nya. Actor dalam mode sudo ditolak (`Invalid`).
-  - `purge_webhook_deliveries` menghapus id yang lebih tua dari 7 hari, per batch 5000 baris. `rakitrad` memanggilnya di setiap putaran retensi (saat start dan setiap 24 jam).
-- `set_git_source` yang mengganti URL (repo lain, walau di server yang sama) menghapus webhook di transaksi yang sama dan mencatat `git_source.webhook_delete` (setelah `git_source.token_delete` bila ada token) sebelum `git_source.set`. Menghapus sumber Git atau app-nya ikut menghapus webhook dan id pengirimannya, tanpa entri audit terpisah.
-- Rotasi key mencakup secret webhook: `git_webhook_key_counts`, `git_webhook_keys_that_fail`, dan `rekey_git_webhooks` bekerja seperti versi token Git, dengan entri audit `git_source.webhook.rekey` (misalnya `2 webhook secrets to key 2`).
+- `git_webhooks` (`app_id`, `sealed`, `key_id`, `created_at`) holds an app's GitHub or GitLab webhook secret ([ADR 0014](adr/0014-webhooks.md)). One Git source has at most one webhook. `app_id` references `git_sources` with `RESTRICT`.
+- The secret is stored only sealed with the key `rakitra webhook v1`, with the app id in the AAD ([ADR 0008, amendment 3.6a](adr/0008-secret-encryption.md#amendment-36a)). A CHECK holds its shape: exactly 77 bytes, starting with `0x01`, `key_id` equal to the header.
+- `webhook_deliveries` (`app_id`, `provider`, `delivery`, `received_at`, `WITHOUT ROWID`) records ids of deliveries already received, with primary key (`app_id`, `provider`, `delivery`). `provider` is `github` or `gitlab`; `delivery` is 1 to 64 ASCII alphanumerics and `-`.
+- Operations:
+  - `set_git_webhook` creates or replaces the secret (audit `git_source.webhook_set`). Without a Git source, `NotFound` (`git source`).
+  - `delete_git_webhook` removes it (audit `git_source.webhook_delete`), or `NotFound` (`git webhook`).
+  - `git_source` reports `has_webhook` without reading the secret.
+  - `git_webhook` reads the branch and opens the secret in one snapshot. An app without a webhook gives `None`; a secret that does not open gives `Crypto`.
+  - `record_webhook_push` records a push in one transaction: a known id changes nothing; if the app's last queued deployment is a Git deployment, the push is merged into it (audit `deployment.coalesce`); otherwise a new Git deployment is queued (audit `deployment.create`). A full queue gives `Full` without recording the id. An actor in sudo mode is rejected (`Invalid`).
+  - `purge_webhook_deliveries` removes ids older than 7 days, 5,000 rows per batch. `rakitrad` calls it in every retention round (at start and every 24 hours).
+- A `set_git_source` that changes the URL (another repository, even on the same server) deletes the webhook in the same transaction and records `git_source.webhook_delete` (after `git_source.token_delete` if there is a token) before `git_source.set`. Deleting the Git source or app deletes the webhook and delivery ids too, without separate audit entries.
+- Key rotation covers webhook secrets: `git_webhook_key_counts`, `git_webhook_keys_that_fail` and `rekey_git_webhooks` work like the Git token versions, with audit entry `git_source.webhook.rekey` (for example `2 webhook secrets to key 2`).
 
-### Provider DNS (migrasi 0023)
+### DNS providers (migration 0023)
 
-- `dns_providers` (`id`, `name`, `kind`, `config`, `sealed`, `key_id`, `created_at`) menyimpan provider untuk DNS-01 ([ADR 0042](adr/0042-dns-01.md)). `name` unik (slug ≤ 63), `kind` slug ≤ 32, `config` objek JSON ≤ 2.048 byte tanpa rahasia. Paling banyak 32 provider.
-- Kredensial hanya tersimpan tersegel ([ADR 0008, amandemen 9.1](adr/0008-secret-encryption.md#amandemen-91-kredensial-provider-dns)); CHECK menahan bentuknya (46–4.141 byte, `key_id` sama dengan header).
-- Operasi: `add_dns_provider` (audit `dns_provider.add`, nama sama menghasilkan `Duplicate`, tabel penuh `Full`), `dns_providers` (tanpa kredensial), `open_dns_providers`, `remove_dns_provider` (audit `dns_provider.remove`), dan rotasi (`dns_provider.rekey`).
+- `dns_providers` (`id`, `name`, `kind`, `config`, `sealed`, `key_id`, `created_at`) holds DNS-01 providers ([ADR 0042](adr/0042-dns-01.md)). `name` is unique (slug ≤ 63), `kind` a slug ≤ 32, `config` a JSON object ≤ 2,048 bytes without secrets. At most 32 providers.
+- Credentials are stored only sealed ([ADR 0008, amendment 9.1](adr/0008-secret-encryption.md#amendment-91-dns-provider-credentials)); a CHECK holds the shape (46 to 4,141 bytes, `key_id` equal to the header).
+- Operations: `add_dns_provider` (audit `dns_provider.add`; a duplicate name gives `Duplicate`, a full table `Full`), `dns_providers` (without credentials), `open_dns_providers`, `remove_dns_provider` (audit `dns_provider.remove`) and rotation (`dns_provider.rekey`).
 
-### Sertifikat (migrasi 0014)
+### Certificates (migration 0014)
 
-- `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) menyimpan sertifikat TLS setiap domain ([ADR 0018](adr/0018-proxy-tls.md)). Satu domain punya paling banyak satu sertifikat. Sertifikat pengganti menempati baris yang sama dengan `certificate_id` baru. Belum ada yang mengisi tabel ini sampai ACME (5.4).
-- `chain` adalah rantai PEM 1–65.536 byte dan tidak rahasia. `not_before` dan `not_after` adalah masa berlakunya. Isi PEM tidak diperiksa di database; proxy memeriksanya sebelum memakai sertifikat.
-- Private key hanya disimpan tersegel dengan key `rakitra certificate-key v1`, dengan id domain di AAD ([ADR 0008, amandemen 5.3d](adr/0008-secret-encryption.md#amandemen-53d)). CHECK menahan bentuknya: 46–16.429 byte, diawali `0x01`, dan `key_id` sama dengan key id di header.
-- Operasi:
-  - `set_certificate` membuat atau mengganti sertifikat sebuah domain (audit `certificate.set`, dengan host dan app sebagai target). Domain yang tidak ada menghasilkan `NotFound`. Siapa pun yang memanggilnya juga harus memberi tahu pengirim ke proxy, seperti perubahan domain. Ia juga mengakhiri percobaan gagal domain itu (baris `certificate_attempts`) dalam transaksi yang sama.
-  - `certificates` mendaftar host dan id setiap sertifikat, termasuk yang sudah kedaluwarsa, tanpa membaca private key.
-  - `certificate_key` membaca rantai dan membuka private key satu sertifikat. Sertifikat yang sudah diganti atau dihapus menghasilkan `None`; private key yang tidak bisa dibuka menghasilkan `Crypto`.
-- Menghapus domain ikut menghapus sertifikatnya di transaksi yang sama, tanpa entri audit terpisah.
-- Rotasi key mencakup private key sertifikat: `certificate_key_counts`, `certificate_keys_that_fail`, dan `rekey_certificates` bekerja seperti versi token Git, dengan entri audit `certificate.rekey`.
+- `certificates` (`domain_id`, `certificate_id`, `chain`, `sealed`, `key_id`, `not_before`, `not_after`, `created_at`) holds each domain's TLS certificate ([ADR 0018](adr/0018-proxy-tls.md)). One domain has at most one certificate. A replacement takes the same row with a new `certificate_id`. It is filled by the ACME client (5.4).
+- `chain` is a PEM chain of 1 to 65,536 bytes and is not secret. `not_before` and `not_after` are its validity. The database does not check the PEM contents; the proxy checks them before using a certificate.
+- The private key is stored only sealed with the key `rakitra certificate-key v1`, with the domain id in the AAD ([ADR 0008, amendment 5.3d](adr/0008-secret-encryption.md#amendment-53d)). A CHECK holds its shape: 46 to 16,429 bytes, starting with `0x01`, `key_id` equal to the header.
+- Operations:
+  - `set_certificate` creates or replaces a domain's certificate (audit `certificate.set`, with host and app as target). A missing domain gives `NotFound`. Whoever calls it must also notify the sender to the proxy, as for domain changes. It also ends the domain's failed attempt (the `certificate_attempts` row) in the same transaction.
+  - `certificates` lists the host and id of each certificate, including expired ones, without reading private keys.
+  - `certificate_key` reads the chain and opens the private key of one certificate. A replaced or removed certificate gives `None`; a private key that does not open gives `Crypto`.
+- Deleting a domain deletes its certificate in the same transaction, without a separate audit entry.
+- Key rotation covers certificate private keys: `certificate_key_counts`, `certificate_keys_that_fail` and `rekey_certificates` work like the Git token versions, with audit entry `certificate.rekey`.
 
-### ACME (migrasi 0016)
+### ACME (migration 0016)
 
-- `acme_accounts` (`directory`, `sealed`, `key_id`, `created_at`) menyimpan akun ACME satu per URL direktori CA ([ADR 0019](adr/0019-acme.md)). `directory` adalah URL `https://` ASCII tercetak, paling panjang 200 byte (juga target audit). Kredensial akun (JSON klien ACME, berisi kunci akun) hanya disimpan tersegel dengan key `rakitra acme-account v1`, dengan URL direktori di AAD; kredensial yang dipindah ke direktori lain tidak terbuka. CHECK menahan bentuknya seperti pada `certificates`.
-- `certificate_attempts` (`domain_id`, `failures`, `next_attempt`, `last_error`, `updated_at`) menyimpan sisa order yang gagal: berapa kali gagal berturut-turut, kapan percobaan berikutnya boleh mulai (disimpan apa adanya; batasnya dijaga penjadwal, ADR 0019), dan pesan terakhir (paling panjang 512 byte, dipotong di batas karakter). Barisnya hilang bersama domainnya.
-- Operasi:
-  - `set_acme_account` mengganti akun sebuah direktori (audit `acme.account.set`, direktori sebagai target); `acme_account` membukanya, `Crypto` bila tidak terbuka. `rakitrad` membuat akun baru bila akun lama tidak terbuka, jadi akun tidak ikut rotasi key dan laporan pemakaian key tidak menghitungnya: key yang dilepas sementara akun masih tersegel dengannya membuat `rakitrad` mendaftarkan akun baru di CA (kontak dan pengikatan akun eksternal hilang; tidak ada data lain yang terdampak).
-  - `record_certificate_failure`, `certificate_attempt`, dan `clear_certificate_attempt` adalah pembukuan klien sendiri, tanpa entri audit.
-  - `acme_candidates` mendaftar hostname persis (tanpa wildcard) yang perlu order: tanpa sertifikat atau yang berakhir dalam jendela perpanjangan, dan yang waktu percobaan berikutnya sudah lewat. Yang tanpa sertifikat lebih dulu, lalu yang paling dekat kedaluwarsa.
+- `acme_accounts` (`directory`, `sealed`, `key_id`, `created_at`) holds one ACME account per CA directory URL ([ADR 0019](adr/0019-acme.md)). `directory` is a printable ASCII `https://` URL of at most 200 bytes (also the audit target). The account credentials (the ACME client JSON, including the account key) are stored only sealed with the key `rakitra acme-account v1`, with the directory URL in the AAD; credentials moved to another directory do not open. A CHECK holds the shape as for `certificates`.
+- `certificate_attempts` (`domain_id`, `failures`, `next_attempt`, `last_error`, `updated_at`) keeps what is left of failed orders: consecutive failures, when the next attempt may start (stored as it is; the scheduler enforces the bounds, ADR 0019) and the last message (at most 512 bytes, cut at a character boundary). The row disappears with its domain.
+- Operations:
+  - `set_acme_account` replaces the account of a directory (audit `acme.account.set`, directory as target); `acme_account` opens it, `Crypto` if it does not open. `rakitrad` creates a new account if the old one does not open, so accounts are not rotated and key usage reports do not count them: a key dropped while an account is still sealed with it makes `rakitrad` register a new account at the CA (contact and external account binding are lost; no other data is affected).
+  - `record_certificate_failure`, `certificate_attempt` and `clear_certificate_attempt` are the client's own bookkeeping, without audit entries.
+  - `acme_candidates` lists exact hostnames (no wildcards) that need an order: without a certificate or with one ending inside the renewal window, and whose next attempt time has passed. Those without a certificate come first, then those closest to expiry.
 
-### Static site (migrasi 0018)
+### Static sites (migration 0018)
 
-Desainnya di [ADR 0020](adr/0020-static-sites.md).
+The design is in [ADR 0020](adr/0020-static-sites.md).
 
-- `site_releases` (`release_id`, `dir`) menandai rilis yang berupa folder untuk proxy. `release_id` merujuk `releases` dengan `ON DELETE CASCADE`. `dir` adalah folder sumber yang dilayani (NULL: akar sumber), dengan `CHECK` path yang sama dengan `releases.program`. Baris `releases` memuat program `index.html` tanpa argumen.
-- `sites` (`app_id`, `release_id`, `switched_at`) adalah pengganti instance `live` untuk app static. Foreign key `RESTRICT` ke `site_releases` menahan penghapusan rilis yang sedang dilayani. Satu app punya baris `sites` atau instance `live`, tidak keduanya: `go_live` menghapus baris `sites`, dan `go_live_site` menghapus instance `live`.
-- `site_built` menyimpan rilis static dan memindahkan deployment dari `building` ke `starting`. `go_live_site` dari `starting` menukar instance `live` dengan `sites`, menandai deployment `live`, dan menjalankan retensi dalam satu transaksi. Hasilnya menyebut instance yang diganti dan rilis yang dipangkas.
-- `served_domains` memuat `site` (rilis yang dilayani app domain itu) di samping `live`. `app_site` dan `site_dir` membaca keduanya.
-- Menghapus app menghapus baris `sites`-nya lebih dulu.
+- `site_releases` (`release_id`, `dir`) marks releases that are a folder for the proxy. `release_id` references `releases` with `ON DELETE CASCADE`. `dir` is the served source folder (NULL: the source root), with the same path `CHECK` as `releases.program`. The `releases` row holds program `index.html` without arguments.
+- `sites` (`app_id`, `release_id`, `switched_at`) takes the place of the `live` instance for static apps. A `RESTRICT` foreign key to `site_releases` prevents deleting a release being served. An app has either a `sites` row or a `live` instance, never both: `go_live` removes the `sites` row, and `go_live_site` removes the `live` instance.
+- `site_built` stores a static release and moves the deployment from `building` to `starting`. `go_live_site` from `starting` swaps the `live` instance for `sites`, marks the deployment `live` and runs retention in one transaction. Its result names the replaced instance and the pruned releases.
+- `served_domains` includes `site` (the release served by the domain's app) beside `live`. `app_site` and `site_dir` read both.
+- Deleting an app removes its `sites` row first.
 
-### Log order ACME (migrasi 0017)
+### ACME order log (migration 0017)
 
-- `acme_orders` (`started_at`) mencatat kapan setiap order ACME dimulai, untuk batas 200 order baru per 3 jam di seluruh `rakitrad` ([ADR 0019](adr/0019-acme.md)). Tanpa kunci dan tanpa entri audit: ini pembukuan server sendiri.
-- `record_acme_order` mencatat order baru dan, di transaksi yang sama, melupakan yang lebih tua dari jendela yang diberikan, sehingga tabel tidak tumbuh. `acme_orders_since` menghitung order yang dimulai pada atau sesudah satu waktu.
+- `acme_orders` (`started_at`) records when each ACME order started, for the limit of 200 new orders per 3 hours across `rakitrad` ([ADR 0019](adr/0019-acme.md)). No key and no audit entry: it is the server's own bookkeeping.
+- `record_acme_order` records a new order and, in the same transaction, forgets those older than the given window, so the table does not grow. `acme_orders_since` counts orders started at or after a time.
 
-### Redirect domain (migrasi 0015)
+### Domain redirect (migration 0015)
 
-- `domains.redirect_to` menunjuk domain yang menjadi tujuan pengunjung ([ADR 0018](adr/0018-proxy-tls.md#redirect)). NULL berarti domain dilayani app-nya sendiri; semua domain yang sudah ada sebelum migrasi ini bernilai NULL.
-- `add_redirect` menambah domain beserta tujuannya. Asalnya boleh wildcard. Tujuannya harus hostname persis yang sudah dimiliki app yang sama dan tidak punya `redirect_to` sendiri; selain itu `Invalid`, tanpa entri audit. Pemeriksaan dan penulisan terjadi di transaksi yang sama.
-- Tujuan hanya ditentukan saat domain ditambahkan. Untuk mengubahnya, hapus domain lalu tambahkan lagi.
-- Foreign key `ON DELETE RESTRICT` menahan penghapusan domain yang masih menjadi tujuan: `remove_domain` menghasilkan `InUse`. CHECK menolak domain yang menunjuk dirinya sendiri.
+- `domains.redirect_to` points to the domain visitors are sent to ([ADR 0018](adr/0018-proxy-tls.md#redirects)). NULL means the domain is served by its app; all domains that existed before this migration are NULL.
+- `add_redirect` adds a domain with its target. The source may be a wildcard. The target must be an exact hostname already owned by the same app, without its own `redirect_to`; otherwise `Invalid`, without an audit entry. Check and write happen in the same transaction.
+- The target is set only when the domain is added. To change it, delete the domain and add it again.
+- A foreign key `ON DELETE RESTRICT` prevents deleting a domain that is still a target: `remove_domain` gives `InUse`. A CHECK rejects a domain pointing to itself.
 
 ## Backup
 
-- Backup internal: `VACUUM INTO` terjadwal + opsi upload terenkripsi ke S3-compatible. `Database::backup` hanya menerima path absolut UTF-8, membuat file tujuan baru dengan mode `0600` (file yang sudah ada tidak pernah ditimpa), dan menghapusnya lagi kalau penyalinan gagal. Selama penyalinan, penulisan lain menunggu.
-- Restore diuji di CI: backup → hapus → restore → isi identik.
-- `audit_log` tidak bisa diubah lewat API; penghapusan hanya lewat kebijakan retensi yang tercatat di log itu sendiri.
+- Internal backup: scheduled `VACUUM INTO` with optional encrypted upload to S3-compatible storage (scheduling and upload are planned). `Database::backup` accepts only absolute UTF-8 paths, creates the new destination file with mode `0600` (an existing file is never overwritten) and removes it if copying fails. Other writes wait while it copies.
+- Restore is tested in CI: back up, delete, restore, identical contents.
+- `audit_log` cannot be changed through the API; deletion happens only through the retention policy, which is recorded in the log itself.

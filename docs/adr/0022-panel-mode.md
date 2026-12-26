@@ -1,74 +1,74 @@
-# 0022 · Mode panel: public dan private
+# 0022 · Panel modes: public and private
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-21
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-21: rencana 5.7a–f, login `owner`/`admin` tanpa TOTP ditolak lewat domain panel (IP allowlist ditunda), pindah ke private hanya dari socket lokal atau SSH dengan konfirmasi 5 menit, dan dependensi `rustls-native-certs` untuk HTTPS di CLI. Rincian lain di ADR ini mengikuti [04-security](../04-security.md#mode-panel-public--private) dan dilaporkan ke owner bersama ADR ini.
+- **Status**: Accepted
+- **Date**: 2026-12-21
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-21: the 5.7a to f plan, `owner`/`admin` login without TOTP refused through the panel domain (IP allowlist deferred), switching to private only from the local socket or SSH with a 5 minute confirmation, and the `rustls-native-certs` dependency for HTTPS in the CLI. Other details in this ADR follow [04-security](../04-security.md#panel-modes-public-and-private) and were reported to the owner with this ADR.
 
-## Konteks
+## Context
 
-[04-security](../04-security.md#mode-panel-public--private) menetapkan dua mode panel. Sampai langkah 5.6, API `rakitrad` hanya ada di socket lokal ([ADR 0009](0009-api-authentication.md)), dan CLI dari laptop memakai SSH tunnel ([ADR 0016](0016-cli.md)). Langkah 5.7 membuka API itu ke internet untuk pertama kalinya. Yang belum diputuskan: jalur dari proxy ke `rakitrad`, siapa yang menegakkan mode, aturan login lewat domain publik, cara berpindah mode tanpa terkunci di luar, dan transport HTTPS di CLI.
+[04-security](../04-security.md#panel-modes-public-and-private) sets two panel modes. Up to step 5.6, the `rakitrad` API only exists on the local socket ([ADR 0009](0009-api-authentication.md)), and a CLI on a laptop uses an SSH tunnel ([ADR 0016](0016-cli.md)). Step 5.7 opens that API to the internet for the first time. Still undecided: the path from the proxy to `rakitrad`, who enforces the mode, login rules through a public domain, how to switch mode without locking yourself out, and HTTPS transport in the CLI.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-### A. Jalur dari proxy ke `rakitrad`
+### A. The path from the proxy to `rakitrad`
 
-1. **Socket Unix kedua khusus proxy** (`panel.sock`). Asal request jelas dari socket mana ia datang, dan `api.sock` tetap tidak bisa dijangkau proxy.
-2. **Proxy menyambung ke `api.sock`.** Proxy harus masuk grup `rakitra`, dan `rakitrad` harus membedakan proxy dari CLI lewat uid saja. Salah cek berarti request internet dianggap lokal.
-3. **`rakitrad` listen di port loopback.** Semua proses di server, termasuk app pengguna, bisa menyambung dan memalsukan IP client.
+1. **A second Unix socket only for the proxy** (`panel.sock`). The origin of a request is clear from which socket it came in on, and `api.sock` stays unreachable by the proxy.
+2. **The proxy connects to `api.sock`.** The proxy would have to join the `rakitra` group, and `rakitrad` would have to tell the proxy from the CLI by uid alone. A wrong check means internet requests are considered local.
+3. **`rakitrad` listens on a loopback port.** Every process on the server, including user apps, could connect and forge the client IP.
 
-### B. Siapa yang menegakkan mode private
+### B. Who enforces private mode
 
-1. **Hanya proxy** (route panel tidak dikirim). Kalau proxy gagal menerima table baru, panel tetap terbuka.
-2. **Proxy dan `rakitrad`.** Route tidak dikirim, dan `rakitrad` menolak semua request di `panel.sock` selama mode private.
+1. **The proxy only** (the panel route is not sent). If the proxy fails to accept a new table, the panel stays open.
+2. **The proxy and `rakitrad`.** The route is not sent, and `rakitrad` refuses every request on `panel.sock` while in private mode.
 
-## Keputusan
+## Decision
 
-Pilihan A1 dan B2.
+Options A1 and B2.
 
 ### `panel.sock`
 
-- Path `/run/rakitra/panel/panel.sock`. Direktori `2750 rakitrad:rakitra-proxy`, socket `0660`. `rakitrad` memeriksa `SO_PEERCRED`: hanya uid `--proxy-uid` yang diterima.
-- Tidak ada jalur darurat root di socket ini, dan pembuatan owner pertama tidak tersedia.
-- IP client diambil dari `X-Real-IP` yang ditulis proxy ([ADR 0017](0017-proxy-config.md)), dan menjadi `source` audit serta kunci rate limit. Header yang tidak ada atau bukan alamat IP dijawab `400`. Di `api.sock` header itu tetap diabaikan.
-- Batas koneksinya terpisah dari `api.sock`, sehingga trafik internet tidak bisa menghabiskan slot jalur lokal dan darurat.
-- Tetap satu request per koneksi, seperti `api.sock`. Proxy tidak memakai ulang koneksi ke upstream ini.
+- Path `/run/rakitra/panel/panel.sock`. Directory `2750 rakitrad:rakitra-proxy`, socket `0660`. `rakitrad` checks `SO_PEERCRED`: only the `--proxy-uid` uid is accepted.
+- There is no root emergency path on this socket, and creating the first owner is not available.
+- The client IP is taken from `X-Real-IP` written by the proxy ([ADR 0017](0017-proxy-config.md)), and becomes the audit `source` and the rate limit key. A missing header or one that is not an IP address is answered `400`. On `api.sock` the header is still ignored.
+- Its connection limit is separate from `api.sock`, so internet traffic cannot use up the slots of the local and emergency path.
+- Still one request per connection, like `api.sock`. The proxy does not reuse connections to this upstream.
 
-### Route dan domain panel
+### Route and panel domain
 
-- `rakitra panel domain <host>` menetapkan domain panel: satu host persis, bukan wildcard. Domain yang sudah dipakai app ditolak, dan app tidak bisa menambah domain panel. Domain panel hanya bisa diubah selama mode private.
-- Sertifikatnya diterbitkan `rakitrad` lewat ACME seperti domain app ([ADR 0019](0019-acme.md)), juga selama mode private, sehingga pindah ke public tidak menunggu penerbitan.
-- Di IPC proxy, upstream baru `panel` (tanpa path: path socket adalah flag proxy, tidak lewat wire). `PROTOCOL_VERSION` naik.
-- Route dan sertifikat panel hanya dikirim ke proxy selama mode public. Di mode private, domain panel diperlakukan seperti host yang tidak dikenal: handshake TLS dihentikan ([ADR 0018](0018-proxy-tls.md)).
-- Request HTTP biasa tidak pernah diteruskan ke panel. Proxy menjawab redirect ke HTTPS.
+- `rakitra panel domain <host>` sets the panel domain: one exact host, not a wildcard. A domain already used by an app is refused, and an app cannot add the panel domain. The panel domain can only be changed in private mode.
+- Its certificate is issued by `rakitrad` through ACME like an app domain ([ADR 0019](0019-acme.md)), in private mode too, so switching to public does not wait for issuance.
+- In proxy IPC there is a new upstream `panel` (without a path: the socket path is a proxy flag, not sent over the wire). `PROTOCOL_VERSION` rises.
+- The panel route and certificate are only sent to the proxy in public mode. In private mode the panel domain is treated like an unknown host: the TLS handshake is stopped ([ADR 0018](0018-proxy-tls.md)).
+- Plain HTTP requests are never forwarded to the panel. The proxy answers with a redirect to HTTPS.
 
-### Login lewat domain panel
+### Login through the panel domain
 
-- Di `panel.sock`, akun `owner` dan `admin` tanpa TOTP tidak bisa masuk. Login dengan password benar dijawab sama persis dengan password salah (`401`), dan dihitung oleh rate limit, sehingga domain publik tidak bisa dipakai untuk menguji password.
-- Sesi milik akun seperti itu juga ditolak di `panel.sock`, walaupun dibuat lewat SSH. TOTP didaftarkan lewat socket lokal.
-- Aturan lain [ADR 0009](0009-api-authentication.md) berlaku sama: sesi wajib, cookie butuh CSRF, mode sudo untuk aksi sensitif.
-- Pengiriman webhook dengan signature salah dibatasi per IP client.
+- On `panel.sock`, `owner` and `admin` accounts without TOTP cannot sign in. A login with a correct password is answered exactly like a wrong password (`401`), and counted by the rate limit, so the public domain cannot be used to test passwords.
+- Sessions belonging to such an account are also refused on `panel.sock`, even when created through SSH. TOTP is enrolled through the local socket.
+- The other rules of [ADR 0009](0009-api-authentication.md) apply the same: a session is required, cookies need CSRF, sudo mode for sensitive actions.
+- Webhook deliveries with a wrong signature are limited per client IP.
 
-### Berpindah mode
+### Switching mode
 
-- Mode awal private. `rakitra panel mode public|private` butuh mode sudo dan dicatat di audit.
-- Ke **public** hanya diterima bila domain panel sudah punya sertifikat yang berlaku dan setidaknya satu `owner` sudah memakai TOTP.
-- Ke **private** hanya diterima dari `api.sock` (konsol atau SSH), yang membuktikan jalur privat ada.
-- Setelah berpindah, `rakitra panel confirm` harus datang lewat jalur baru dalam 5 menit: lewat domain panel untuk public, lewat `api.sock` untuk private. Tanpa itu mode kembali seperti semula. Tenggatnya disimpan di database, sehingga restart `rakitrad` tidak membatalkan pengembalian.
-- **Jalur darurat**: root tanpa sesi di `api.sock` boleh mengubah mode, tanpa mode sudo, tanpa prasyarat sertifikat atau TOTP, dan tanpa konfirmasi. Tanpa domain panel, pindah ke public tetap ditolak.
+- The initial mode is private. `rakitra panel mode public|private` needs sudo mode and is recorded in the audit log.
+- To **public** is only accepted when the panel domain already has a valid certificate and at least one `owner` uses TOTP.
+- To **private** is only accepted from `api.sock` (console or SSH), which proves a private path exists.
+- After switching, `rakitra panel confirm` must arrive through the new path within 5 minutes: through the panel domain for public, through `api.sock` for private. Without it the mode returns to what it was. The deadline is stored in the database, so restarting `rakitrad` does not cancel the revert.
+- **Emergency path**: root without a session on `api.sock` may change the mode, without sudo mode, without the certificate or TOTP prerequisites, and without confirmation. Without a panel domain, switching to public is still refused.
 
-Catatan: proxy mengalihkan HTTP ke HTTPS dengan 308. Bila di depan proxy ada front yang mengakhiri TLS dan meneruskan HTTP polos ke proxy, pengalihan itu berputar tanpa akhir; panel public mengharuskan proxy menerima TLS langsung.
+Note: the proxy redirects HTTP to HTTPS with 308. If a front in front of the proxy terminates TLS and forwards plain HTTP to the proxy, that redirect loops forever; a public panel requires the proxy to receive TLS directly.
 
-### CLI lewat HTTPS
+### The CLI over HTTPS
 
-- `rakitra login https://<domain-panel>`. Sertifikat diperiksa dengan akar kepercayaan OS (`rustls-native-certs`). Tidak ada opsi untuk melewati pemeriksaan, dan `http://` ditolak.
-- Login, token bearer, file config, dan batas waktu sama dengan transport lain ([ADR 0016](0016-cli.md)).
+- `rakitra login https://<panel-domain>`. The certificate is checked with the OS trust roots (`rustls-native-certs`). There is no option to skip the check, and `http://` is refused.
+- Login, bearer token, config file and time limits are the same as for other transports ([ADR 0016](0016-cli.md)).
 
-## Konsekuensi
+## Consequences
 
-- **Di mode private, webhook dari GitHub, GitLab, atau Gitea tidak sampai**, karena seluruh domain panel tidak menjawab. Server yang butuh auto-deploy lewat webhook memakai mode public. Membuka hanya `/v1/hooks/` di mode private butuh keputusan tersendiri.
-- Domain panel tercatat di log Certificate Transparency begitu sertifikatnya terbit, jadi namanya tidak rahasia walaupun mode private.
-- Installer (M6) membuat direktori `/run/rakitra/panel/`.
-- Web UI (Fase 2) memakai jalur yang sama dengan API.
-- Test: matriks otorisasi mendapat baris `panel.sock` (tanpa sesi, root, akun tanpa TOTP, mode private, `X-Real-IP` hilang atau palsu); target fuzz route table dan IPC diperbarui; `just budget` memeriksa binary CLI; skenario `just system` untuk kedua mode, konfirmasi, dan pengembalian otomatis.
-- Dokumen yang diperbarui: [04-security](../04-security.md), [05-remote-access](../05-remote-access.md), [06-interfaces](../06-interfaces.md), roadmap.
+- **In private mode, webhooks from GitHub, GitLab or Gitea do not arrive**, because the whole panel domain does not answer. A server that needs auto deploy through webhooks uses public mode. Opening only `/v1/hooks/` in private mode needs a separate decision.
+- The panel domain appears in Certificate Transparency logs as soon as its certificate is issued, so its name is not secret even in private mode.
+- The installer (M6) creates the directory `/run/rakitra/panel/`.
+- The Web UI (Phase 2) uses the same path as the API.
+- Tests: the authorization matrix gets `panel.sock` rows (no session, root, account without TOTP, private mode, missing or forged `X-Real-IP`); route table and IPC fuzz targets updated; `just budget` checks the CLI binary; a `just system` scenario for both modes, confirmation and automatic revert.
+- Documents updated: [04-security](../04-security.md), [05-remote-access](../05-remote-access.md), [06-interfaces](../06-interfaces.md), roadmap.

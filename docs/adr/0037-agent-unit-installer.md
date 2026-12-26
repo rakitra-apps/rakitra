@@ -1,23 +1,23 @@
-# 0037 · Unit agent dan `install.sh join`
+# 0037 · The agent unit and `install.sh join`
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: pengelola proyek
-- **Disetujui oleh**: owner, 2026-12-23 (rencana M7, "lanjut ke 7.5d dan 7.5e sampai selesai")
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the M7 plan, with the instruction to continue with 7.5d and 7.5e through to the end)
 
-## Konteks
+## Context
 
-Peran agent ([ADR 0028](0028-agent-role.md)) dan klien join ([ADR 0036](0036-worker-join-client.md)) sudah ada, tetapi worker belum bisa dipasang: tidak ada unit systemd untuk agent, direktori statusnya belum dibuat, dan installer hanya memasang server main.
+The agent role ([ADR 0028](0028-agent-role.md)) and the join client ([ADR 0036](0036-worker-join-client.md)) exist, but a worker could not be installed: there was no systemd unit for the agent, its state directory was not created, and the installer only installed a main server.
 
-## Keputusan
+## Decision
 
-1. **`rakitra-agent.service`** menjalankan `rakitrad --role agent --agent-state-dir /var/lib/rakitra-agent --proxy-uid <uid proxy>` sebagai user `rakitrad` yang sama (tidak ada user baru). Pengerasannya sama dengan `rakitrad.service`, dengan `ReadWritePaths` hanya `/var/lib/rakitra-agent` dan `/srv/rakitra`, dan tanpa kredensial master key (agent tidak punya database). `Requires=rakitra-helper.service`, `Wants=rakitra-proxy.service`. `ConditionPathExists=/var/lib/rakitra-agent/main` menahan start sebelum join selesai (`join` menulis `main` terakhir).
+1. **`rakitra-agent.service`** runs `rakitrad --role agent --agent-state-dir /var/lib/rakitra-agent --proxy-uid <proxy uid>` as the same `rakitrad` user (no new user). Its hardening is the same as `rakitrad.service`, with `ReadWritePaths` only `/var/lib/rakitra-agent` and `/srv/rakitra`, and without the master key credential (the agent has no database). `Requires=rakitra-helper.service`, `Wants=rakitra-proxy.service`. `ConditionPathExists=/var/lib/rakitra-agent/main` holds back the start until the join has finished (`join` writes `main` last).
 2. **tmpfiles**: `/var/lib/rakitra-agent` 0700 `rakitrad:rakitrad`.
-3. **`install-files.sh --role main|worker`** (bawaan `main`). Peran `worker` tidak membuat direktori maupun master key, mengaktifkan helper, proxy, dan agent (bukan `rakitrad`), dan menolak host yang sudah menjalankan `rakitrad.service`: satu host satu peran.
-4. **`install.sh join <https://panel> --name <nama>`** menjalankan lima langkah installer yang sama (termasuk verifikasi cosign) dengan peran `worker`, lalu meminta token tanpa gema dari `/dev/tty` (atau `RAKITRA_JOIN_TOKEN` untuk skrip), menjalankan `rakitra join --no-input` sebagai `rakitrad` dengan token lewat stdin, dan memulai ulang `rakitra-agent`. Token tidak pernah menjadi argumen. Bila join gagal, berkas tetap terpasang dan perintah yang sama bisa diulang dengan token baru. `--no-start` hanya memasang berkas: tidak join, tidak memulai.
-5. Unit agent selalu terpasang, juga di main, tetapi tidak diaktifkan di sana.
+3. **`install-files.sh --role main|worker`** (default `main`). The `worker` role creates no directory or master key for the main server, enables the helper, proxy and agent (not `rakitrad`), and refuses a host that already runs `rakitrad.service`: one host, one role.
+4. **`install.sh join <https://panel> --name <name>`** runs the same five installer steps (including cosign verification) with the `worker` role, then asks for the token without echo from `/dev/tty` (or `RAKITRA_JOIN_TOKEN` for scripts), runs `rakitra join --no-input` as `rakitrad` with the token over stdin, and restarts `rakitra-agent`. The token is never an argument. If the join fails, the files stay installed and the same command can be repeated with a new token. `--no-start` only installs files: it does not join and does not start anything.
+5. The agent unit is always installed, on the main server too, but is not enabled there.
 
-## Konsekuensi
+## Consequences
 
-- Sertifikat diperbarui sendiri oleh agent ([ADR 0038](0038-worker-certificate-renewal.md)).
-- Belum diuji di VM sungguhan (10.2); pemeriksaan `packaging/check.sh` dan `installer/check.sh` hanya memeriksa tata letak dan sintaks unit.
+- Certificates are renewed by the agent itself ([ADR 0038](0038-worker-certificate-renewal.md)).
+- Not tested on a real VM yet (10.2); the `packaging/check.sh` and `installer/check.sh` checks only check the layout and unit syntax.

@@ -1,155 +1,155 @@
-# 0004 · API lokal `rakitrad` lewat Unix socket
+# 0004 · Local `rakitrad` API over a Unix socket
 
-- **Status**: Diterima. Bagian "Akses" digantikan oleh [ADR 0009](0009-api-authentication.md) (2026-12-11).
-- **Tanggal**: 2026-12-10
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-10
+- **Status**: Accepted. The "Access" part is superseded by [ADR 0009](0009-api-authentication.md) (2026-12-11).
+- **Date**: 2026-12-10
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-10
 
-## Konteks
+## Context
 
-Fase 0 di [roadmap](../10-roadmap.md#fase-0-fondasi) meminta "API dasar". [01-architecture](../01-architecture.md#komunikasi-antar-binary) sudah menetapkan arahnya:
-- API publik berupa REST/JSON dengan axum.
-- Skema OpenAPI digenerate dari kode Rust (utoipa).
-- CLI lokal memakai `/run/rakitra/rakitrad/api.sock`.
-- Tidak ada port TCP internal.
+Phase 0 in the [roadmap](../10-roadmap.md#phase-0-foundations) asks for a "basic API". [01-architecture](../01-architecture.md#communication-between-binaries) already sets the direction:
+- The public API is REST/JSON with axum.
+- The OpenAPI schema is generated from Rust code (utoipa).
+- The local CLI uses `/run/rakitra/rakitrad/api.sock`.
+- There is no internal TCP port.
 
-Beberapa hal belum ditetapkan dan menjadi bentuk API publik sejak rilis pertama:
-- siapa yang boleh memakai socket;
-- cara memberi versi;
-- format error;
-- batas sumber daya per koneksi.
+Some things were not yet decided and shape the public API from the first release:
+- who may use the socket;
+- how it is versioned;
+- the error format;
+- resource limits per connection.
 
-Autentikasi (password, TOTP, sesi) baru datang di fase 1. Sampai saat itu, satu-satunya pengaman adalah identitas proses di ujung socket.
+Authentication (password, TOTP, sessions) only arrives in Phase 1. Until then, the only protection is the identity of the process at the other end of the socket.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-**Siapa yang boleh memakai socket**
-1. **Hanya user `rakitrad` dan root, dicek lewat `SO_PEERCRED`.**
-   - Kelebihan: tanpa autentikasi pun tidak ada user lain yang bisa masuk. Root memang sudah bisa melakukan apa saja di server.
-   - Kekurangan: CLI lokal harus dijalankan dengan `sudo`.
-2. **Grup `rakitra-admin` boleh masuk.**
-   - Kelebihan: lebih nyaman untuk admin.
-   - Kekurangan: anggota grup mendapat akses penuh tanpa login, padahal fase 0 belum punya autentikasi atau audit per user.
-3. **TCP di `127.0.0.1`.**
-   - Kekurangan: setiap proses lokal, termasuk app pengguna, bisa menjangkaunya. Ini juga bertentangan dengan arsitektur.
+**Who may use the socket**
+1. **Only the `rakitrad` user and root, checked through `SO_PEERCRED`.**
+   - Pros: no other user gets in, even without authentication. Root can already do anything on the server.
+   - Cons: the local CLI has to run with `sudo`.
+2. **A `rakitra-admin` group may connect.**
+   - Pros: more convenient for admins.
+   - Cons: group members get full access without logging in, while Phase 0 has no authentication or per user audit yet.
+3. **TCP on `127.0.0.1`.**
+   - Cons: every local process, including user apps, can reach it. It also contradicts the architecture.
 
 **Transport**
-1. **HTTP/1.1 dengan axum + hyper, memakai loop `accept` sendiri.** Peer dicek sebelum koneksi mendapat slot. Batas koneksi dan semua tenggat waktu diatur sendiri.
-2. **`axum::serve`.** Lebih singkat, tetapi tidak bisa mengecek peer sebelum membaca request, dan tidak punya batas koneksi.
-3. **Protokol frame IPC ([ADR 0002](0002-ipc-wire-format.md)).** Tidak cocok dengan REST/OpenAPI yang juga akan dipakai Web UI.
+1. **HTTP/1.1 with axum and hyper, using our own `accept` loop.** The peer is checked before the connection gets a slot. Connection limits and all deadlines are our own.
+2. **`axum::serve`.** Shorter, but it cannot check the peer before reading a request, and has no connection limit.
+3. **The IPC frame protocol ([ADR 0002](0002-ipc-wire-format.md)).** It does not fit REST/OpenAPI, which the web UI will also use.
 
-**Dokumen OpenAPI**
-1. **`utoipa` 6.** `utoipa-gen` 6 memakai `syn` 3, sedangkan `serde_derive` masih `syn` 2, dan `deny.toml` menolak versi ganda. Tanpa fitur `macros`, `utoipa` 6 tidak bisa di-compile (diuji pada 6.0.0).
-2. **`utoipa` 5.5 dengan macro.** `utoipa-gen` 5.5 memakai `syn` 2. Ini alasan yang sama dengan `thiserror` yang ditahan di 2.0.18.
-3. **Ditulis tangan dengan `serde_json`.** Tanpa dependensi, tetapi skema bisa menyimpang dari tipe Rust.
+**OpenAPI document**
+1. **`utoipa` 6.** `utoipa-gen` 6 uses `syn` 3, while `serde_derive` still uses `syn` 2, and `deny.toml` rejects duplicate versions. Without the `macros` feature, `utoipa` 6 does not compile (tested on 6.0.0).
+2. **`utoipa` 5.5 with macros.** `utoipa-gen` 5.5 uses `syn` 2. This is the same reason `thiserror` is held at 2.0.18.
+3. **Hand written with `serde_json`.** No dependency, but the schema can drift from the Rust types.
 
-## Keputusan
+## Decision
 
-**Akses**: pilihan 1.
-- Peer harus berjalan sebagai uid `rakitrad` sendiri atau root (`0`). Ini dicek sebelum koneksi mendapat slot dan sebelum satu byte pun dibaca.
-- `rakitrad` menolak berjalan sebagai root.
-- Akses untuk user lain dibuka di fase 1, bersamaan dengan autentikasi, lewat ADR baru.
+**Access**: option 1.
+- The peer must run as the `rakitrad` uid itself or as root (`0`). This is checked before the connection gets a slot and before a single byte is read.
+- `rakitrad` refuses to run as root.
+- Access for other users is opened in Phase 1, together with authentication, through a new ADR.
 
 **Socket**:
-- `/run/rakitra/rakitrad/` dibuat installer, milik `rakitrad`, mode `0700`.
-- `rakitrad` hanya memeriksa direktori itu dan tidak pernah melonggarkan atau memperbaikinya. Direktori yang bukan miliknya, terbuka untuk user lain, atau berupa symlink membuatnya menolak start.
-- Setiap direktori di atasnya harus milik root atau `rakitrad` dan tidak bisa ditulis user lain (kecuali ber-sticky bit).
-- `api.sock` dan `api.lock` bermode `0600`. `api.lock` mencegah `rakitrad` kedua mengambil alih socket yang masih hidup. Saat berhenti, socket hanya dihapus kalau masih file yang sama.
+- `/run/rakitra/rakitrad/` is created by the installer, owned by `rakitrad`, mode `0700`.
+- `rakitrad` only checks that directory and never loosens or repairs it. A directory that it does not own, that other users can access, or that is a symlink makes it refuse to start.
+- Every directory above it must be owned by root or `rakitrad` and not writable by other users (unless it has the sticky bit).
+- `api.sock` and `api.lock` have mode `0600`. `api.lock` stops a second `rakitrad` from taking over a live socket. On shutdown, the socket is only removed if it is still the same file.
 
-**Transport**: pilihan 1, dengan batas berikut:
+**Transport**: option 1, with these limits:
 
-| Batas | Nilai |
+| Limit | Value |
 |---|---|
-| Koneksi sekaligus (lebihnya langsung ditutup) | 64 |
-| Request per koneksi (tanpa keep-alive) | 1 |
-| Buffer kepala request (minimum hyper 8 KiB) | 16 KiB |
-| Waktu mengirim header | 5 detik |
-| Waktu menjawab satu request | 10 detik (lalu `503 unavailable`) |
-| Umur satu koneksi | 30 detik |
-| Waktu menunggu koneksi terbuka saat berhenti | 10 detik |
+| Concurrent connections (more are closed at once) | 64 |
+| Requests per connection (no keep alive) | 1 |
+| Request head buffer (hyper's minimum is 8 KiB) | 16 KiB |
+| Time to send the headers | 5 seconds |
+| Time to answer one request | 10 seconds (then `503 unavailable`) |
+| Lifetime of one connection | 30 seconds |
+| Time to wait for open connections at shutdown | 10 seconds |
 
-- Request yang menyatakan body (`Transfer-Encoding` atau `Content-Length` bukan `0`) ditolak dengan `413 payload_too_large` sebelum routing. Body-nya tidak pernah dibaca.
-- Request yang rusak atau kepalanya terlalu besar tidak pernah sampai ke route. hyper sendiri yang menjawab `400` atau `431`, atau langsung menutup koneksi. Jawaban itu tidak membawa body JSON maupun header pengaman di bawah. Client harus siap menerima status tersebut tanpa body `ErrorBody`.
+- A request that declares a body (`Transfer-Encoding`, or a `Content-Length` other than `0`) is rejected with `413 payload_too_large` before routing. The body is never read.
+- A broken request, or a head that is too large, never reaches a route. hyper itself answers `400` or `431`, or closes the connection at once. That answer carries neither a JSON body nor the security headers below. A client must be ready to receive those statuses without an `ErrorBody`.
 
-**Bentuk API**:
-- Semua path diawali versi mayor (`/v1/...`). Perubahan yang merusak = versi baru.
-- Fase 0 hanya punya `GET /v1/health` dan `GET /v1/version`.
-  - `/v1/health` membaca versi skema lewat koneksi read-only. Jawabannya `200 {"status":"ok"}`, atau `503` bila database tidak bisa dibaca.
-  - axum juga menjawab `HEAD` untuk route `GET`, kecuali nilai env var ([amandemen 2.5e](#amandemen-25e)).
-- Setiap jawaban berupa JSON dan membawa `Cache-Control: no-store` serta `X-Content-Type-Options: nosniff`.
-- Kegagalan selalu berbentuk `{"error":{"code","message"}}`:
-  - `code` bersifat stabil dan menentukan status HTTP: `not_found` 404, `method_not_allowed` 405, `payload_too_large` 413, `internal` 500, `unavailable` 503.
-  - `message` tetap per kode dan tidak pernah membawa detail internal. Detailnya hanya masuk log.
-- Tipe jawaban menerima field yang tidak dikenal, sehingga client tetap jalan saat server `v1` yang lebih baru menambah field. Tipe request (belum ada) akan memakai `deny_unknown_fields`.
-- Enum di jawaban (`status`, `code`) boleh mendapat nilai baru di dalam `v1`. Client membaca nilai yang tidak dikenalnya sebagai `Unknown` dan berpegang pada status HTTP. Server tidak pernah mengirim `Unknown`, dan dokumen OpenAPI tidak mencantumkannya.
+**Shape of the API**:
+- Every path starts with the major version (`/v1/...`). A breaking change means a new version.
+- Phase 0 only has `GET /v1/health` and `GET /v1/version`.
+  - `/v1/health` reads the schema version through a read only connection. It answers `200 {"status":"ok"}`, or `503` when the database cannot be read.
+  - axum also answers `HEAD` for `GET` routes, except for env var values ([amendment 2.5e](#amendment-25e)).
+- Every answer is JSON and carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- A failure always has the form `{"error":{"code","message"}}`:
+  - `code` is stable and determines the HTTP status: `not_found` 404, `method_not_allowed` 405, `payload_too_large` 413, `internal` 500, `unavailable` 503.
+  - `message` is fixed per code and never carries internal detail. Detail only goes to the log.
+- Response types accept unknown fields, so a client keeps working when a newer `v1` server adds a field. Request types (none yet) use `deny_unknown_fields`.
+- Enums in responses (`status`, `code`) may gain new values within `v1`. A client reads a value it does not know as `Unknown` and relies on the HTTP status. The server never sends `Unknown`, and the OpenAPI document does not list it.
 
-**OpenAPI**: pilihan 2, `utoipa` 5.5.
-- Skema diturunkan dari tipe di `rakitra-api`, sedangkan daftar path ditulis di sana juga.
-- Dokumennya di-commit di `docs/api/openapi.json` dan dibuat ulang dengan `cargo xtask openapi`. Test gagal bila file itu berbeda dari kode, juga bila tipe dan skemanya tidak cocok.
-- Pindah ke `utoipa` 6 setelah `serde_derive` memakai `syn` 3.
+**OpenAPI**: option 2, `utoipa` 5.5.
+- The schema is derived from the types in `rakitra-api`, and the list of paths is written there too.
+- The document is committed at `docs/api/openapi.json` and regenerated with `cargo xtask openapi`. A test fails when the file differs from the code, and when the types and their schema do not match.
+- We move to `utoipa` 6 once `serde_derive` uses `syn` 3.
 
-## Konsekuensi
+## Consequences
 
-- Di fase 0, CLI lokal dipakai lewat `sudo`. Unit service dan tmpfiles dari installer harus membuat `/run/rakitra/rakitrad` (`d /run/rakitra/rakitrad 0700 rakitrad rakitrad`).
-- Dokumen yang diperbarui:
-  - [01-architecture](../01-architecture.md): aturan socket API;
-  - [02-runtime](../02-runtime.md#anggaran-resource): cara mengukur `rakitrad`;
+- In Phase 0, the local CLI is used through `sudo`. The service unit and tmpfiles from the installer must create `/run/rakitra/rakitrad` (`d /run/rakitra/rakitrad 0700 rakitrad rakitrad`).
+- Updated documents:
+  - [01-architecture](../01-architecture.md): rules of the API socket;
+  - [02-runtime](../02-runtime.md#resource-budget): how to measure `rakitrad`;
   - [08-data](../08-data.md): `Database::check`;
-  - [coding-standards](../dev/coding-standards.md): profil `rakitrad`.
-- Gate anggaran `rakitra-budget` kini juga mengukur `rakitrad`. Bebannya 16 klien × 250 request lewat socket, sepersepuluhnya ke path yang tidak ada. Anggarannya: RAM ≤ 25 MB dan binary ≤ 4 MiB (ditetapkan owner, 2026-12-10; build musl x86_64 pertama 3385 KiB). Anggaran binary dinaikkan owner ke 5 MiB pada 2026-12-12 (langkah 2.5a), lihat amandemen di bawah.
-- Build musl `rakitrad` butuh `musl-gcc` (paket `musl-tools`) karena SQLite di-bundle. Job CI `resource budget` memasangnya.
-- Matriks otorisasi dari OpenAPI ([testing](../dev/testing.md#matriks-otorisasi)) dan Schemathesis mulai dipakai di fase 1, saat ada endpoint yang butuh sesi.
+  - [coding-standards](../dev/coding-standards.md): the `rakitrad` profile.
+- The `rakitra-budget` gate now also measures `rakitrad`. The load is 16 clients × 250 requests over the socket, a tenth of them to a path that does not exist. The budget: RAM at most 25 MB and binary at most 4 MiB (set by the owner, 2026-12-10; the first musl x86_64 build was 3385 KiB). The owner raised the binary budget to 5 MiB on 2026-12-12 (step 2.5a), see the amendment below.
+- The musl build of `rakitrad` needs `musl-gcc` (package `musl-tools`) because SQLite is bundled. The `resource budget` CI job installs it.
+- The authorization matrix from OpenAPI ([testing](../dev/testing.md#authorization-matrix)) and Schemathesis come into use in Phase 1, once there are endpoints that need a session.
 
-## Amandemen 2.5a
+## Amendment 2.5a
 
-Endpoint pertama yang menerima body (login, autentikasi ulang) datang di langkah 2.5a. Aturan body, jawaban, dan kode error di atas diubah sebagai berikut:
+The first endpoints that accept a body (login, reauthentication) arrive in step 2.5a. The rules above for bodies, answers and error codes change as follows:
 
-- Hanya `POST`, `PUT`, dan `PATCH` yang boleh membawa body. Method lain yang menyatakan body tetap ditolak `413 payload_too_large` sebelum routing, tanpa dibaca.
-- Body paling besar 64 KiB. `Content-Length` yang lebih besar atau tidak terbaca ditolak `413` sebelum routing. Body chunked dipotong saat dibaca, lalu dijawab `413`.
-- Body harus dikirim dengan tepat satu `Content-Type: application/json` (parameter seperti `charset` diabaikan). Selain itu dijawab `415 unsupported_media_type`. Body yang tidak bisa di-parse atau memuat field yang tidak dikenal dijawab `400 bad_request`. Tipe request di `rakitra-api` memakai `deny_unknown_fields`.
-- Pengecualian sejak langkah 3.5: `POST` dengan `Content-Type: application/gzip` (upload ke `/v1/apps/{id}/deployments`) boleh sampai 512 MiB, dan batas waktu request serta koneksinya diperpanjang setelah otorisasi ([ADR 0011, amandemen 3.5a](0011-deployments-and-releases.md#amandemen-35a)).
-- Jawaban tanpa isi (`204`, misalnya logout) tidak membawa body. Jawaban lain tetap JSON, dan semuanya membawa header pengaman.
-- Kode error baru: `bad_request` 400; `unauthorized`, `sign_in_failed`, `second_factor_required` 401; `csrf_failed`, `forbidden`, `reauth_required` 403; `unsupported_media_type` 415; `too_many_requests` 429. Jawaban `401` membawa `WWW-Authenticate: Bearer realm="rakitra"`, dan jawaban `429` membawa `Retry-After` dalam detik.
-- Password, kode, dan token di tipe API memakai `Secret`, yang tidak tercetak oleh `Debug`. `rakitrad` langsung memindahkannya ke `SecretString`.
-- Dokumen OpenAPI mencantumkan skema keamanan `bearer` dan `cookie`, dipakai oleh operasi yang butuh sesi.
-- Anggaran binary `rakitrad` naik dari 4 MiB ke 5 MiB (keputusan owner, 2026-12-12). Login membuat Argon2id, TOTP, normalisasi Unicode, dan parsing JSON request terjangkau dari `main`, sehingga tidak lagi dibuang linker: build musl x86_64 naik dari 3785 KiB ke 4258 KiB. `opt-level = "s"` akan memangkasnya ke 2881 KiB, tetapi di bawah `lto = "fat"` override per package tidak berlaku, sehingga Argon2id ikut sekitar 20 % lebih lambat. Owner memilih tetap `opt-level = 3`.
+- Only `POST`, `PUT` and `PATCH` may carry a body. Other methods that declare a body are still rejected with `413 payload_too_large` before routing, without reading it.
+- A body is at most 64 KiB. A larger or unreadable `Content-Length` is rejected with `413` before routing. A chunked body is cut off while reading, then answered with `413`.
+- A body must be sent with exactly one `Content-Type: application/json` (parameters such as `charset` are ignored). Otherwise the answer is `415 unsupported_media_type`. A body that cannot be parsed or has an unknown field is answered with `400 bad_request`. Request types in `rakitra-api` use `deny_unknown_fields`.
+- Exception since step 3.5: a `POST` with `Content-Type: application/gzip` (upload to `/v1/apps/{id}/deployments`) may be up to 512 MiB, and its request and connection deadlines are extended after authorization ([ADR 0011, amendment 3.5a](0011-deployments-and-releases.md#amendment-35a)).
+- Answers without content (`204`, for example logout) carry no body. Other answers remain JSON, and all of them carry the security headers.
+- New error codes: `bad_request` 400; `unauthorized`, `sign_in_failed`, `second_factor_required` 401; `csrf_failed`, `forbidden`, `reauth_required` 403; `unsupported_media_type` 415; `too_many_requests` 429. A `401` answer carries `WWW-Authenticate: Bearer realm="rakitra"`, and a `429` answer carries `Retry-After` in seconds.
+- Passwords, codes and tokens in API types use `Secret`, which `Debug` does not print. `rakitrad` moves them into `SecretString` at once.
+- The OpenAPI document lists the security schemes `bearer` and `cookie`, used by operations that need a session.
+- The `rakitrad` binary budget went from 4 MiB to 5 MiB (owner decision, 2026-12-12). Login makes Argon2id, TOTP, Unicode normalisation and request JSON parsing reachable from `main`, so the linker no longer drops them: the musl x86_64 build went from 3785 KiB to 4258 KiB. `opt-level = "s"` would cut it to 2881 KiB, but per package overrides do not apply under `lto = "fat"`, so Argon2id would be about 20% slower. The owner chose to keep `opt-level = 3`.
 
-## Amandemen 2.5b
+## Amendment 2.5b
 
-Endpoint akun sendiri (langkah 2.5b) menambah kode error berikut, dengan aturan yang sama seperti di atas:
+The endpoints for one's own account (step 2.5b) add these error codes, under the same rules as above:
 
-- `conflict` 409: permintaan tidak cocok dengan state saat ini, misalnya konfirmasi TOTP tanpa pendaftaran yang menunggu, atau menghapus TOTP yang belum aktif. Client membaca state-nya lagi sebelum mencoba ulang.
-- `password_too_short`, `password_too_long`, `password_character` 422: password baru melanggar aturan password.
-- `code_rejected` 422: kode TOTP untuk konfirmasi pendaftaran salah.
-- Path dengan id (misalnya `/v1/account/sessions/{id}`) menjawab id yang tidak terbaca dengan `404 not_found`, sama seperti id yang tidak ada.
+- `conflict` 409: the request does not fit the current state, for example confirming TOTP without a pending enrolment, or removing TOTP that is not active. The client reads its state again before retrying.
+- `password_too_short`, `password_too_long`, `password_character` 422: the new password breaks the password rules.
+- `code_rejected` 422: the TOTP code to confirm enrolment is wrong.
+- A path with an id (for example `/v1/account/sessions/{id}`) answers an unreadable id with `404 not_found`, the same as an id that does not exist.
 
-## Amandemen 2.5c
+## Amendment 2.5c
 
-Endpoint user (langkah 2.5c) menambah aturan berikut:
+The user endpoints (step 2.5c) add these rules:
 
-- Kode error baru: `username_taken` dan `last_owner` 409, `username_invalid` 422. Pesan `not_found` menjadi "there is no such path, or nothing at it", karena kini juga dipakai untuk id yang tidak ada.
-- `POST /v1/users` menjawab `201` dengan user baru di body.
-- Operasi jalur darurat (ADR 0009) mencantumkan persyaratan keamanan kosong di samping `bearer` dan `cookie` di dokumen OpenAPI: root di socket boleh memanggilnya tanpa sesi.
+- New error codes: `username_taken` and `last_owner` 409, `username_invalid` 422. The `not_found` message becomes "there is no such path, or nothing at it", because it is now also used for an id that does not exist.
+- `POST /v1/users` answers `201` with the new user in the body.
+- The emergency path operations (ADR 0009) list an empty security requirement next to `bearer` and `cookie` in the OpenAPI document: root on the socket may call them without a session.
 
-## Amandemen 2.5d
+## Amendment 2.5d
 
-Endpoint project, environment, app, dan server (langkah 2.5d) menambah aturan berikut:
+The project, environment, app and server endpoints (step 2.5d) add these rules:
 
-- Kode error baru: `name_taken` dan `in_use` 409, serta `name_invalid`, `memory_invalid`, dan `cpu_invalid` 422.
-- Path koleksi di bawah induknya (`/v1/projects/{id}/environments`, `/v1/environments/{id}/apps`) dijawab `404 not_found` bila induknya tidak ada. Id di body yang tidak ada (`server_id`) juga dijawab `404`.
-- `POST` yang membuat sesuatu menjawab `201` dengan yang dibuat di body. `DELETE` menjawab `204`.
-- Setiap operasi yang menerima body kini mencantumkan `400 bad_request` di dokumen OpenAPI, bukan hanya login dan autentikasi ulang. Perilakunya tidak berubah; jawaban itu sebelumnya hanya tercakup `default`.
+- New error codes: `name_taken` and `in_use` 409, plus `name_invalid`, `memory_invalid` and `cpu_invalid` 422.
+- Collection paths under a parent (`/v1/projects/{id}/environments`, `/v1/environments/{id}/apps`) answer `404 not_found` when the parent does not exist. An id in a body that does not exist (`server_id`) is also answered with `404`.
+- A `POST` that creates something answers `201` with the created thing in the body. `DELETE` answers `204`.
+- Every operation that accepts a body now lists `400 bad_request` in the OpenAPI document, not only login and reauthentication. The behaviour did not change; that answer used to be covered only by `default`.
 
-## Amandemen 2.5e
+## Amendment 2.5e
 
-Endpoint domain dan env var (langkah 2.5e) menambah aturan berikut:
+The domain and env var endpoints (step 2.5e) add these rules:
 
-- Kode error baru: `domain_taken` dan `too_many_env_vars` 409, serta `domain_invalid`, `env_name_invalid`, dan `env_value_invalid` 422.
-- Path env var memakai dua parameter, `{id}` app dan `{name}` env var. Nama yang tidak sesuai aturan tidak menunjuk apa pun (`404`), kecuali saat di-set (`422 env_name_invalid`).
-- Nilai env var hanya keluar dari `GET /v1/apps/{id}/env/{name}`, yang butuh mode sudo dan dicatat di log audit. Daftar env var tidak pernah memuat nilai.
-- `HEAD` ke path itu dijawab `405 method_not_allowed` dengan `Allow: GET, PUT, DELETE`, bukan seperti `GET` tanpa body, supaya tidak ada nilai yang dibuka dan dicatat tanpa pernah ditampilkan. Sesi tetap diperiksa lebih dulu, jadi tanpa sesi jawabannya `401` seperti method lain.
+- New error codes: `domain_taken` and `too_many_env_vars` 409, plus `domain_invalid`, `env_name_invalid` and `env_value_invalid` 422.
+- Env var paths take two parameters, the app `{id}` and the env var `{name}`. A name that breaks the rules points at nothing (`404`), except when setting it (`422 env_name_invalid`).
+- An env var value only leaves through `GET /v1/apps/{id}/env/{name}`, which needs sudo mode and is recorded in the audit log. The env var list never contains values.
+- `HEAD` on that path is answered with `405 method_not_allowed` and `Allow: GET, PUT, DELETE`, instead of behaving like `GET` without a body, so that no value is opened and logged without ever being shown. The session is still checked first, so without a session the answer is `401` as for other methods.
 
-## Amandemen 2.5f
+## Amendment 2.5f
 
-- `GET /v1/audit` membaca log audit per halaman, dari yang terlama, dengan parameter query `after` (seq, default 0) dan `limit` (1–1000, default 100). Query yang memuat apa pun selain keduanya, masing-masing paling banyak sekali, dipisah satu `&`, dan berupa angka desimal polos dalam rentang, dijawab `400 bad_request`. Query kosong (`?` saja) berarti nilai default.
-- Matriks otorisasi berjalan sejak 2.5f ([tabel](../api/authorization.md)). Schemathesis ditunda oleh owner (2026-12-12), karena memasangnya menambah alat Python ke toolchain dan gate CI.
+- `GET /v1/audit` reads the audit log one page at a time, oldest first, with query parameters `after` (seq, default 0) and `limit` (1 to 1000, default 100). A query that holds anything besides these two, each at most once, separated by a single `&`, as plain decimal numbers in range, is answered with `400 bad_request`. An empty query (just `?`) means the defaults.
+- The authorization matrix runs since 2.5f ([table](../api/authorization.md)). The owner postponed Schemathesis (2026-12-12), because installing it adds Python tooling to the toolchain and the CI gates.

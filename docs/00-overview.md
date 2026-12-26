@@ -1,61 +1,63 @@
-# 00 · Ringkasan
+# 00 · Overview
 
-> Rakitra adalah platform self-hosted PaaS (sekelas Dokploy/Coolify) yang ringan, aman secara default, dan **tidak mewajibkan Docker**.
-> Lisensi: **AGPL-3.0** · Situs: **rakitra.app** · Status konsep: v0.3
+> Rakitra is a self-hosted PaaS (in the same class as Dokploy and Coolify) that is lightweight, secure by default, and **does not require Docker**.
+> License: **AGPL-3.0** · Website: **rakitra.app** · Concept version: v0.3
 
-## Visi
+This page describes the goals and the decisions behind the project. It describes the full product, including parts planned for later phases. For what exists today, see the [README](../README.md) and the [roadmap](10-roadmap.md).
 
-Satu platform untuk deploy dan mengelola aplikasi, database, domain, dan SSL di server sendiri. Harus nyaman dipakai di VPS paling kecil (1 vCPU, 512 MB RAM) dan aman sejak instalasi pertama.
+## Vision
 
-## Prinsip desain
+One platform to deploy and manage applications, databases, domains and TLS on your own servers. It must be comfortable on the smallest VPS (1 vCPU, 512 MB of RAM) and safe from the first installation.
 
-1. **Secure by default.** Konfigurasi default sudah aman; yang longgar harus diaktifkan secara sadar.
-2. **Ringan.** Komponen Rakitra idle di bawah ~50 MB RAM total. Sisanya untuk aplikasi pengguna.
-3. **Docker opsional.** Aplikasi bisa jalan native (systemd/OpenRC), di container (Podman/Docker), atau campuran keduanya.
-4. **Satu API, tiga antarmuka.** CLI, TUI, dan Web UI memakai API yang sama, jadi fiturnya selalu setara.
-5. **Data plane tetap hidup walau control plane mati.** Kalau `rakitrad` crash atau di-upgrade, proxy dan aplikasi tetap melayani trafik.
-6. **Least privilege.** Tidak ada komponen besar yang berjalan sebagai root.
+## Design principles
 
-## Masalah Dokploy yang ingin diselesaikan
+1. **Secure by default.** The default configuration is safe. Anything looser has to be turned on deliberately.
+2. **Lightweight.** Rakitra's own components use less than about 50 MB of RAM in total when idle. The rest belongs to your applications.
+3. **Docker is optional.** Apps can run natively (systemd or OpenRC), in containers (Podman or Docker), or a mix of both.
+4. **One API, three interfaces.** The command line, terminal UI and web UI use the same API, so their features stay equal.
+5. **The data plane survives the control plane.** If `rakitrad` crashes or is being upgraded, the proxy and your apps keep serving traffic.
+6. **Least privilege.** No large component runs as root.
 
-| Aspek | Dokploy | Rakitra |
+## The problems Rakitra sets out to solve
+
+| Aspect | Dokploy | Rakitra |
 |---|---|---|
-| Runtime | Wajib Docker (Swarm) | Native systemd/OpenRC, Podman, atau Docker. Bebas pilih per aplikasi |
-| Database internal | PostgreSQL + Redis | SQLite (WAL), embedded |
-| Reverse proxy | Traefik (fitur jauh lebih banyak dari yang dipakai) | `rakitra-proxy`, hanya fitur yang dibutuhkan, dikonfigurasi langsung oleh control plane |
-| Kebutuhan minimum | Direkomendasikan ~2 GB RAM | Target 1 vCPU / 512 MB RAM |
-| Akses panel | Panel terbuka di port publik (default 3000) | Mode public (443 + auth kuat) atau private (hanya SSH tunnel/VPN) |
-| Hak akses | Panel punya akses ke Docker socket (setara root) | Control plane unprivileged; operasi root lewat helper kecil dengan allowlist |
-| Hardening server | Di luar cakupan | Bagian dari setup: firewall, SSH, update otomatis |
-| Akses remote | Web UI | Web UI, CLI/TUI via HTTPS, SSH tunnel, atau WireGuard dengan identitas yang sama |
+| Runtime | Docker (Swarm) is required | Native systemd or OpenRC, Podman or Docker, chosen per app |
+| Internal database | PostgreSQL and Redis | Embedded SQLite (WAL) |
+| Reverse proxy | Traefik, with far more features than are used | `rakitra-proxy`, only the features that are needed, configured directly by the control plane |
+| Minimum requirements | About 2 GB of RAM recommended | Target of 1 vCPU and 512 MB of RAM |
+| Panel access | Panel open on a public port (3000 by default) | Public mode (443 with strong authentication) or private mode (SSH tunnel or VPN only) |
+| Privileges | The panel can reach the Docker socket, which is equivalent to root | Unprivileged control plane; root operations go through a small helper with an allowlist |
+| Server hardening | Out of scope | Part of setup: firewall, SSH, automatic updates |
+| Remote access | Web UI | Web UI, CLI or TUI over HTTPS, SSH tunnel or WireGuard, with one identity |
 
-## Keputusan
+## Decisions
 
-Keputusan produk yang sudah disetujui owner. Keputusan baru dicatat sebagai [ADR](adr/README.md).
+Product decisions approved by the owner. New decisions are recorded as [ADRs](adr/README.md).
 
-| # | Topik | Keputusan |
+| # | Topic | Decision |
 |---|---|---|
-| 1 | Lisensi | **AGPL-3.0**. Kontribusi memakai **DCO** (`Signed-off-by`). Kalau suatu saat ingin dual-license komersial, perlu CLA. Putuskan sebelum menerima kontribusi eksternal pertama |
-| 2 | Multi-server | **Masuk MVP** ([01-architecture](01-architecture.md#multi-server)) |
-| 3 | DNS-01 provider | **Masuk MVP** ([03-proxy](03-proxy.md#acme--sertifikat)) |
-| 4 | Distro | **Lintas distro**, termasuk Alpine/OpenRC ([09-platform-support](09-platform-support.md)) |
-| 5 | Domain | **rakitra.app** (menggantikan rakitra.org sejak 2026-12-10, DNS di Cloudflare): `get.rakitra.app` (installer), `docs.rakitra.app` (dokumentasi), `releases.rakitra.app` (binary + signature) |
-| 6 | Mode panel | **public & private didukung**, dipilih saat setup dan bisa diubah kapan saja. Default: strict → private, standard → public + MFA ([04-security](04-security.md#mode-panel-public--private)) |
-| 7 | Proses kerja | Semua implementasi dikerjakan Claude Code dengan aturan di [CLAUDE.md](../CLAUDE.md); owner menyetujui merge dan rilis ([CONTRIBUTING](../CONTRIBUTING.md)) |
+| 1 | License | **AGPL-3.0**. Contributions use the **DCO** (`Signed-off-by`). Offering a commercial dual license later would require a CLA, which has to be decided before the first external contribution is accepted |
+| 2 | Multi-server | **Part of the MVP** ([01-architecture](01-architecture.md#multi-server)) |
+| 3 | DNS-01 providers | **Part of the MVP** ([03-proxy](03-proxy.md#acme-and-certificates)) |
+| 4 | Distributions | **Cross-distribution**, including Alpine with OpenRC ([09-platform-support](09-platform-support.md)) |
+| 5 | Domain | **rakitra.app** (replaced rakitra.org on 2026-12-10, DNS on Cloudflare): `get.rakitra.app` (installer), `docs.rakitra.app` (documentation), `releases.rakitra.app` (binaries and signatures) |
+| 6 | Panel modes | **Public and private are both supported**, chosen at setup and changeable at any time. Defaults: `strict` is private, `standard` is public with MFA ([04-security](04-security.md#panel-modes-public-and-private)) |
+| 7 | Process | Changes follow the [contribution rules](../CONTRIBUTING.md). The owner approves merges and releases |
 | 8 | Branching | **Gitflow** ([dev/gitflow](dev/gitflow.md)) |
-| 9 | Changelog | Setiap perubahan wajib tercatat di `CHANGELOG.md` ([dev/changelog](dev/changelog.md)) |
-| 10 | Kualitas | Coverage ≥ 95 %, semua test hijau, test positif + negatif + kasus aneh ([dev/testing](dev/testing.md)) |
-| 11 | Landing page & docs | Fase 5 ([10-roadmap](10-roadmap.md#fase-5-landing-page--situs-dokumentasi)) |
-| 12 | Struktur repository | **Monorepo tanpa submodule** ([ADR 0001](adr/0001-monorepo.md)) |
+| 9 | Changelog | Every change that users need to know about is recorded in `CHANGELOG.md` ([dev/changelog](dev/changelog.md)) |
+| 10 | Quality | Coverage of at least 95 %, all tests passing, positive, negative and edge case tests ([dev/testing](dev/testing.md)) |
+| 11 | Landing page and docs site | Phase 5 ([10-roadmap](10-roadmap.md#phase-5-landing-page-and-documentation-site)) |
+| 12 | Repository layout | **One repository without submodules** ([ADR 0001](adr/0001-monorepo.md)) |
 
-## Glosarium
+## Glossary
 
-| Istilah | Arti |
+| Term | Meaning |
 |---|---|
-| **Control plane** | `rakitrad`: menyimpan state, menerima perintah, mengatur deploy |
-| **Data plane** | `rakitra-proxy` + aplikasi pengguna: yang melayani trafik |
-| **Main / worker** | Server utama (punya database & panel) dan server tambahan (agent) |
-| **Panel** | Web UI + API Rakitra |
-| **App** | Aplikasi pengguna yang di-deploy (web, API, worker) |
-| **Release** | Hasil build immutable dari satu deploy |
-| **ADR** | Architecture Decision Record, catatan keputusan teknis |
+| **Control plane** | `rakitrad`: keeps state, accepts commands, runs deployments |
+| **Data plane** | `rakitra-proxy` and your apps: everything that serves traffic |
+| **Main / worker** | The primary server (holds the database and the panel) and additional servers (agents) |
+| **Panel** | The Rakitra web UI and API |
+| **App** | An application you deploy (web, API or background worker) |
+| **Release** | The immutable build result of one deployment |
+| **ADR** | Architecture Decision Record, a note about one technical decision |

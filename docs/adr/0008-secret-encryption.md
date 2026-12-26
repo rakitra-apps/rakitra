@@ -1,225 +1,224 @@
-# 0008 · Enkripsi secret: format, master key, dan rotasi
+# 0008 · Secret encryption: format, master key and rotation
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-11
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-11, termasuk keenam dependensi langsung dan angka default (64 KiB, 256 variabel per app, `RESTRICT`)
-- **Amandemen**: disetujui owner, 2026-12-11, setelah langkah 1.4a dibangun (PR #34). Lihat [Amandemen 2026-12-11](#amandemen-2026-12-11).
-- **Amandemen kedua**: disetujui owner, 2026-12-11, setelah langkah 1.4c dibangun (PR #37). Lihat [Amandemen 1.4c](#amandemen-14c).
-- **Amandemen ketiga**: disetujui owner, 2026-12-11, dalam rencana langkah 2.1 (secret TOTP disegel `rakitra-crypto`). Lihat [Amandemen 2.1b](#amandemen-21b).
-- **Amandemen keempat**: disetujui owner, 2026-12-14, dalam rencana langkah 3.5d (token HTTPS repo Git privat). Lihat [Amandemen 3.5d](#amandemen-35d).
-- **Amandemen kelima**: disetujui owner, 2026-12-13, dalam rencana langkah 3.6 (secret webhook). Lihat [Amandemen 3.6a](#amandemen-36a).
-- **Amandemen keenam**: disetujui owner, 2026-12-19, dalam rencana langkah 5.3 ([ADR 0018](0018-proxy-tls.md)) (private key sertifikat). Lihat [Amandemen 5.3d](#amandemen-53d).
+- **Status**: Accepted
+- **Date**: 2026-12-11
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-11, including all six direct dependencies and the default numbers (64 KiB, 256 variables per app, `RESTRICT`)
+- **Amendment**: approved by the owner, 2026-12-11, after step 1.4a was built (PR #34). See [Amendment 2026-12-11](#amendment-2026-12-11).
+- **Second amendment**: approved by the owner, 2026-12-11, after step 1.4c was built (PR #37). See [Amendment 1.4c](#amendment-14c).
+- **Third amendment**: approved by the owner, 2026-12-11, in the step 2.1 plan (TOTP secrets sealed by `rakitra-crypto`). See [Amendment 2.1b](#amendment-21b).
+- **Fourth amendment**: approved by the owner, 2026-12-14, in the step 3.5d plan (HTTPS token for private Git repositories). See [Amendment 3.5d](#amendment-35d).
+- **Fifth amendment**: approved by the owner, 2026-12-13, in the step 3.6 plan (webhook secrets). See [Amendment 3.6a](#amendment-36a).
+- **Sixth amendment**: approved by the owner, 2026-12-19, in the step 5.3 plan ([ADR 0018](0018-proxy-tls.md)) (certificate private keys). See [Amendment 5.3d](#amendment-53d).
 
-## Konteks
+## Context
 
-Env var app (`DATABASE_URL`, token API, dan sejenisnya) disimpan di SQLite dan harus terenkripsi at-rest ([04-security](../04-security.md#secrets)). File database bisa bocor tanpa server ikut ditembus, misalnya lewat:
-- backup pra-migrasi di direktori data;
-- backup S3 (fase 2);
-- disk lama;
-- salinan untuk debugging.
+App env vars (`DATABASE_URL`, API tokens and the like) are stored in SQLite and must be encrypted at rest ([04-security](../04-security.md#secrets)). The database file can leak without the server being broken into, for example through:
+- pre migration backups in the data directory;
+- S3 backups (Phase 2);
+- an old disk;
+- a copy made for debugging.
 
-Langkah [1.4](../roadmap/fase-1.md#m1--domain-data-dan-crypto) meminta keputusan tentang empat hal: lokasi dan pemuatan master key, rotasinya, bentuk ciphertext, dan dependensi crypto-nya.
+Step [1.4](../roadmap/fase-1.md#m1--domain-data-and-crypto) asks for decisions on four things: where the master key lives and how it is loaded, how it is rotated, the shape of the ciphertext, and the cryptography dependencies.
 
-Batasan:
-- Tidak ada kriptografi buatan sendiri. Hanya crate RustCrypto/`ring`/`rustls` dan crate yang disetujui lewat ADR ([coding-standards](../dev/coding-standards.md)).
-- `unsafe` dilarang di crate milik sendiri.
-- RAM `rakitrad` ≤ 25 MB, dan binary-nya ≤ 4 MB (sekarang 3,5 MB).
-- `rakitrad` berjalan sebagai user biasa. Hanya `rakitra-helper` yang root.
-- Distro tier 1 memakai systemd (Debian, Ubuntu) dan OpenRC (Alpine, M8).
-- Tanpa versi crate ganda (`deny.toml`).
+Constraints:
+- No homegrown cryptography. Only RustCrypto, `ring` or `rustls` crates and crates approved through an ADR ([coding-standards](../dev/coding-standards.md)).
+- `unsafe` is forbidden in our own crates.
+- `rakitrad` RAM at most 25 MB, and its binary at most 4 MB (currently 3.5 MB).
+- `rakitrad` runs as an ordinary user. Only `rakitra-helper` is root.
+- Tier 1 distributions use systemd (Debian, Ubuntu) and OpenRC (Alpine, M8).
+- No duplicate crate versions (`deny.toml`).
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-**Algoritma**
-1. **XChaCha20-Poly1305** (`chacha20poly1305`, RustCrypto). Nonce 192-bit boleh acak tanpa risiko tabrakan yang berarti. Algoritma ini cepat tanpa AES-NI, cocok untuk VPS kecil dan ARM. Sudah tercatat di 04-security.
-2. **AES-256-GCM.** Nonce 96-bit butuh penghitung atau batas jumlah pesan per key. Algoritma ini juga lambat dan rawan timing tanpa akselerasi hardware.
+**Algorithm**
+1. **XChaCha20-Poly1305** (`chacha20poly1305`, RustCrypto). A 192 bit nonce may be random without meaningful collision risk. It is fast without AES-NI, which suits small VPSes and ARM. Already noted in 04-security.
+2. **AES-256-GCM.** A 96 bit nonce needs a counter or a limit on messages per key. It is also slow and prone to timing leaks without hardware acceleration.
 
-**Dari mana `rakitrad` mendapat master key**
-1. **File yang bisa dibaca user `rakitrad`.** Ini cara paling sederhana. Kelemahannya, bug pembacaan file sembarang di `rakitrad`, misalnya path traversal, langsung membocorkan key.
-2. **Helper membaca file milik root lalu mengirim key lewat IPC.** Cara ini seragam untuk systemd dan OpenRC. Kelemahannya, protokol IPC helper harus berubah, dan proses mana pun yang berjalan sebagai user `rakitrad` bisa meminta key yang sama.
-3. **systemd credential** (`LoadCredentialEncrypted=`). Key at-rest dienkripsi dengan `systemd-creds`, terikat ke TPM2 kalau tersedia, atau ke host key milik root. systemd hanya memberikan isinya ke service `rakitrad`, lewat `$CREDENTIALS_DIRECTORY` (ramfs privat yang tidak masuk swap). Tidak ada kode helper yang dibutuhkan, dan user `rakitrad` tidak bisa membaca sumbernya di disk. Kelemahannya, cara ini hanya ada di systemd.
+**Where `rakitrad` gets the master key**
+1. **A file readable by the `rakitrad` user.** The simplest way. The weakness: an arbitrary file read bug in `rakitrad`, such as path traversal, leaks the key at once.
+2. **The helper reads a root owned file and sends the key over IPC.** Uniform for systemd and OpenRC. The weakness: the helper IPC protocol must change, and any process running as the `rakitrad` user could ask for the same key.
+3. **systemd credentials** (`LoadCredentialEncrypted=`). The key at rest is encrypted with `systemd-creds`, bound to TPM2 when available, or to the root owned host key. systemd gives its content only to the `rakitrad` service, through `$CREDENTIALS_DIRECTORY` (a private ramfs that is not swapped). No helper code is needed, and the `rakitrad` user cannot read the source on disk. The weakness: it only exists on systemd.
 
-## Keputusan
+## Decision
 
-XChaCha20-Poly1305. Untuk master key: pilihan 3 di systemd, dengan antarmuka yang netral sehingga OpenRC bisa memakai cara lain di M8.
+XChaCha20-Poly1305. For the master key: option 3 on systemd, behind a neutral interface so OpenRC can use another way in M8.
 
 ### Crate `rakitra-crypto`
 
-- Library murni. Input-nya byte key dan plaintext. Tidak ada I/O kecuali `getrandom` untuk nonce dan key baru. Tidak ada `unsafe`, dan lint `arithmetic_side_effects` = deny.
-- Semua plaintext masuk dan keluar sebagai `secrecy::SecretString`. Key disimpan dalam `SecretBox` dan di-*zeroize* saat dilepas. Buffer sementara berisi plaintext juga di-zeroize. Tipe yang memegang key tidak punya `Debug` yang menampilkan isi, dan tidak punya `Clone`.
-- Error tidak pernah memuat key, plaintext, atau ciphertext. Error hanya menyebut jenis kegagalan, misalnya `UnknownKey { id }`, `Tampered`, atau `Malformed`.
+- A pure library. Its input is key bytes and plaintext. No I/O except `getrandom` for nonces and new keys. No `unsafe`, and the `arithmetic_side_effects` lint is deny.
+- All plaintext goes in and out as `secrecy::SecretString`. Keys are kept in `SecretBox` and zeroized when dropped. Temporary buffers holding plaintext are zeroized too. Types that hold keys have no `Debug` that shows content, and no `Clone`.
+- Errors never carry keys, plaintext or ciphertext. An error only names the kind of failure, such as `UnknownKey { id }`, `Tampered` or `Malformed`.
 
-### Hierarki key
+### Key hierarchy
 
-- **Master key:** 32 byte acak dari OS, diberi nomor `id` (u32, mulai 1).
-- **Key per tujuan:** diturunkan dengan HKDF-SHA256 (`ikm` = master key, `info` = `"rakitra env-var v1"`). Penggunaan berikutnya, misalnya backup terenkripsi atau token, memakai `info` lain dari master yang sama, tanpa pernah memakai satu key untuk dua algoritma.
+- **Master key:** 32 random bytes from the OS, numbered with an `id` (u32, starting at 1).
+- **Key per purpose:** derived with HKDF-SHA256 (`ikm` = master key, `info` = `"rakitra env-var v1"`). Later uses, such as encrypted backups or tokens, use another `info` from the same master, never one key for two algorithms.
 
-### Bentuk ciphertext (versi 1)
+### Ciphertext shape (version 1)
 
 ```
-versi (1 byte, 0x01) ‖ key id (4 byte, big-endian) ‖ nonce (24 byte) ‖ ciphertext ‖ tag (16 byte)
+version (1 byte, 0x01) ‖ key id (4 bytes, big endian) ‖ nonce (24 bytes) ‖ ciphertext ‖ tag (16 bytes)
 ```
 
-- AAD berisi `header ‖ "rakitra env-var v1" ‖ 0x00 ‖ app id (36 byte teks) ‖ 0x00 ‖ nama variabel`. Ciphertext yang dipindah ke app atau ke nama variabel lain, atau header yang diubah, gagal didekripsi sebagai `Tampered`.
-- Plaintext berupa UTF-8 tanpa NUL, paling panjang 64 KiB (env var Linux maksimal 128 KiB per string).
-- Versi lain atau ukuran yang tidak masuk akal ditolak sebagai `Malformed` sebelum dekripsi dicoba.
+- The AAD is `header ‖ "rakitra env-var v1" ‖ 0x00 ‖ app id (36 bytes of text) ‖ 0x00 ‖ variable name`. A ciphertext moved to another app or variable name, or with a changed header, fails to decrypt as `Tampered`.
+- Plaintext is UTF-8 without NUL, at most 64 KiB (Linux env vars are at most 128 KiB per string).
+- Another version or an implausible size is rejected as `Malformed` before decryption is attempted.
 
-### Tabel `env_vars` (migrasi `0004`)
+### Table `env_vars` (migration `0004`)
 
-- Kolom: `app_id`, `name`, `key_id`, `value` (BLOB ciphertext di atas), `created_at`, `updated_at`. Primary key-nya `(app_id, name)`.
-- `CHECK` mengatur ukuran BLOB (paling banyak 1 + 4 + 24 + 65.536 + 16 byte) dan aturan nama yang sama dengan `EnvVarName`.
-- `key_id` juga disimpan sebagai kolom, supaya rotasi bisa menghitung baris yang masih memakai key lama.
-- Paling banyak 256 variabel per app.
-- Menghapus app yang masih punya env var ditolak (`RESTRICT`), konsisten dengan domain.
-- Setiap set dan hapus dicatat di `audit_log` dengan target nama variabelnya, **tanpa nilai**.
+- Columns: `app_id`, `name`, `key_id`, `value` (the ciphertext BLOB above), `created_at`, `updated_at`. The primary key is `(app_id, name)`.
+- `CHECK` constrains the BLOB size (at most 1 + 4 + 24 + 65,536 + 16 bytes) and the same name rules as `EnvVarName`.
+- `key_id` is also stored as a column, so rotation can count rows still using an old key.
+- At most 256 variables per app.
+- Deleting an app that still has env vars is refused (`RESTRICT`), consistent with domains.
+- Every set and delete is recorded in `audit_log` with the variable name as target, **without the value**.
 
-### Pemuatan key di `rakitrad`
+### Loading keys in `rakitrad`
 
-- `rakitrad --key-dir <DIR>` membaca semua file `master-<id>.key` di direktori itu. Setiap file harus:
-  - berukuran tepat 32 byte;
-  - berupa file biasa, bukan symlink;
-  - milik user proses atau root;
-  - tidak bisa dibaca user lain.
+- `rakitrad --key-dir <DIR>` reads all `master-<id>.key` files in that directory. Each file must:
+  - be exactly 32 bytes;
+  - be a regular file, not a symlink;
+  - be owned by the process user or root;
+  - not be readable by other users.
 
-  Default `--key-dir` adalah `$CREDENTIALS_DIRECTORY` kalau di-set oleh systemd.
-- Installer (M6) membuat `master-1` dengan `systemd-creds encrypt` dan menulis `LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred` di unit `rakitrad`. Hasilnya, key at-rest terenkripsi ke TPM2 kalau ada, dan ke host key milik root kalau tidak. Cara memuat key di OpenRC diputuskan di M8. Kandidatnya: helper atau `rakitra-run` memberikan isinya lewat file descriptor saat start.
-- `rakitrad` **menolak start** dalam dua keadaan: tidak ada key sama sekali, atau `env_vars` memakai key id yang tidak dimuat. Pesannya menyebut id yang hilang. Secret yang tidak bisa dibuka lebih baik ketahuan saat start daripada saat deploy.
-- `rakitrad` tidak pernah menulis key ke disk, log, atau API.
+  The default `--key-dir` is `$CREDENTIALS_DIRECTORY` when systemd sets it.
+- The installer (M6) creates `master-1` with `systemd-creds encrypt` and writes `LoadCredentialEncrypted=master-1.key:/etc/rakitra/keys/master-1.cred` in the `rakitrad` unit. So the key at rest is encrypted to TPM2 when present, and to the root owned host key otherwise. How to load keys on OpenRC is decided in M8. Candidates: the helper or `rakitra-run` passes the content through a file descriptor at start.
+- `rakitrad` **refuses to start** in two situations: there is no key at all, or `env_vars` uses a key id that is not loaded. The message names the missing id. A secret that cannot be opened is better discovered at start than at deploy time.
+- `rakitrad` never writes a key to disk, logs or the API.
 
-### Rotasi
+### Rotation
 
-- Key baru mendapat id terbesar + 1 dan menjadi key **aktif**: semua enkripsi baru memakainya. Key lama tetap dipakai untuk membuka baris lama.
-- Setelah key baru dimuat, `rakitrad` mengenkripsi ulang baris yang masih memakai key lama. Prosesnya berjalan per batch dalam transaksi, masing-masing dengan entri audit `env.rekey` (jumlah dan key id, tanpa nama atau nilai).
-- Key lama boleh dibuang setelah tidak ada lagi baris yang memakainya. API menunjukkan jumlah baris per key id.
-- Membuat dan memasang key baru butuh root, jadi dilakukan lewat installer atau CLI root (M4/M6), bukan lewat API.
+- A new key gets the largest id + 1 and becomes the **active** key: all new encryption uses it. Old keys are still used to open old rows.
+- After the new key is loaded, `rakitrad` re encrypts the rows still using an old key. This runs in batches in transactions, each with an `env.rekey` audit entry (count and key id, without names or values).
+- An old key may be discarded once no row uses it. The API shows the number of rows per key id.
+- Creating and installing a new key needs root, so it is done through the installer or a root CLI (M4/M6), not through the API.
 
-### Yang dilindungi dan yang tidak
+### What is and is not protected
 
-- **Dilindungi:**
-  - file database dan semua salinannya (backup, salinan pra-migrasi) yang bocor tanpa key;
-  - ciphertext yang ditukar antar-app atau antar-nama;
-  - header yang diubah;
-  - key yang terbaca lewat bug pembacaan file di `rakitrad`, karena di systemd sumber key tidak bisa dibaca user `rakitrad`.
-- **Tidak dilindungi:**
-  - eksekusi kode di dalam `rakitrad`. `rakitrad` memegang key di memori, karena dibutuhkan untuk menulis env file app dan menampilkan secret setelah re-auth;
-  - root di server;
-  - memori `rakitrad` yang masuk swap. Mitigasinya `MemorySwapMax=0` di unit, yang ditulis installer (M6). `mlock` butuh `unsafe` dan tidak dipakai.
-- **Kehilangan key berarti secret hilang.** Backup database tanpa key tidak bisa memulihkan env var. Installer dan dokumentasi meminta owner menyimpan salinan key di tempat terpisah.
+- **Protected:**
+  - the database file and all its copies (backups, pre migration copies) leaking without the key;
+  - ciphertext swapped between apps or names;
+  - a changed header;
+  - a key read through a file read bug in `rakitrad`, because on systemd the `rakitrad` user cannot read the key source.
+- **Not protected:**
+  - code execution inside `rakitrad`. `rakitrad` holds the key in memory, because it needs it to write app env files and show secrets after reauthentication;
+  - root on the server;
+  - `rakitrad` memory that goes to swap. Mitigation: `MemorySwapMax=0` in the unit, written by the installer (M6). `mlock` needs `unsafe` and is not used.
+- **Losing the key means losing the secrets.** A database backup without the key cannot restore env vars. The installer and documentation ask the owner to keep a copy of the key in a separate place.
 
-### Dependensi baru (butuh persetujuan owner)
+### New dependencies (needs owner approval)
 
-Semuanya berlisensi MIT atau Apache-2.0, dan tanpa versi ganda dengan isi `Cargo.lock` sekarang (dicek di proyek percobaan).
+All are licensed MIT or Apache-2.0, without duplicate versions with the current content of `Cargo.lock` (checked in a trial project).
 
-**Langsung**
+**Direct**
 
-| Crate | Versi | Dari | Untuk |
+| Crate | Version | From | For |
 |---|---|---|---|
-| `chacha20poly1305` | 0.11 | RustCrypto | AEAD; `chacha20` 0.10.2 sudah ada |
-| `hkdf` | 0.13 | RustCrypto | penurunan key |
-| `sha2` | 0.11 | RustCrypto | penurunan key |
-| `zeroize` | 1.9 | RustCrypto | menghapus isi key dan plaintext dari memori |
-| `secrecy` | 0.10 | iqlusion | `SecretString` dan `SecretBox` |
-| `getrandom` | 0.4 | rust-random | key dan nonce; sudah ada lewat `uuid` |
+| `chacha20poly1305` | 0.11 | RustCrypto | AEAD; `chacha20` 0.10.2 is already present |
+| `hkdf` | 0.13 | RustCrypto | key derivation |
+| `sha2` | 0.11 | RustCrypto | key derivation |
+| `zeroize` | 1.9 | RustCrypto | wiping keys and plaintext from memory |
+| `secrecy` | 0.10 | iqlusion | `SecretString` and `SecretBox` |
+| `getrandom` | 0.4 | rust-random | keys and nonces; already present through `uuid` |
 
-**Transitif baru** (semuanya RustCrypto): `aead`, `poly1305`, `universal-hash`, `cipher`, `inout`, `crypto-common`, `hybrid-array`, `typenum`, `digest`, `hmac`, `block-buffer`, `cmov`, `ctutils`.
+**New transitive** (all RustCrypto): `aead`, `poly1305`, `universal-hash`, `cipher`, `inout`, `crypto-common`, `hybrid-array`, `typenum`, `digest`, `hmac`, `block-buffer`, `cmov`, `ctutils`.
 
-## Konsekuensi
+## Consequences
 
-- Langkah 1.4 dibagi menjadi dua PR. Keduanya 🔒 dan wajib review independen.
-  - **1.4a:** crate `rakitra-crypto`, berisi keyring, enkripsi/dekripsi env var, format v1, dan fuzz target untuk dekripsi data acak.
-  - **1.4b:** migrasi `0004` (`env_vars`), repository set/baca/daftar/hapus dengan audit, pemuatan key di `rakitrad` (`--key-dir`), dan rotasi ulang (`env.rekey`).
-- Test yang dibutuhkan:
-  - vektor uji tetap untuk format v1;
-  - tamper per byte header, nonce, ciphertext, dan tag;
-  - AAD yang ditukar;
-  - key id yang tidak dikenal;
-  - plaintext di batas 64 KiB;
-  - property test round-trip;
-  - fuzz target untuk ciphertext acak.
-- Dokumen yang diperbarui:
-  - [04-security](../04-security.md#secrets): sumber key dan batas perlindungan;
-  - [08-data](../08-data.md): tabel `env_vars`;
-  - [01-architecture](../01-architecture.md): crate baru;
-  - [coding-standards](../dev/coding-standards.md): daftar crate crypto yang disetujui;
-  - CHANGELOG, setelah 1.4b.
-- Perkiraan binary `rakitrad` bertambah sekitar 50–100 KiB. Angka ini diukur di 1.4a.
-- Mengganti algoritma atau bentuk ciphertext di kemudian hari berarti versi format baru (`0x02`) dan enkripsi ulang lewat mekanisme rotasi yang sama.
+- Step 1.4 is split into two pull requests. Both are 🔒 and require independent review.
+  - **1.4a:** crate `rakitra-crypto` with the keyring, env var encryption and decryption, format v1, and a fuzz target for decrypting random data.
+  - **1.4b:** migration `0004` (`env_vars`), a repository to set, read, list and delete with audit, key loading in `rakitrad` (`--key-dir`) and re encryption (`env.rekey`).
+- Required tests:
+  - fixed test vectors for format v1;
+  - tampering with each byte of header, nonce, ciphertext and tag;
+  - swapped AAD;
+  - unknown key id;
+  - plaintext at the 64 KiB limit;
+  - a round trip property test;
+  - a fuzz target for random ciphertext.
+- Updated documents:
+  - [04-security](../04-security.md#secrets): key source and limits of protection;
+  - [08-data](../08-data.md): table `env_vars`;
+  - [01-architecture](../01-architecture.md): the new crate;
+  - [coding-standards](../dev/coding-standards.md): the list of approved cryptography crates;
+  - CHANGELOG, after 1.4b.
+- The `rakitrad` binary is expected to grow by about 50 to 100 KiB. This is measured in 1.4a.
+- Changing the algorithm or ciphertext shape later means a new format version (`0x02`) and re encryption through the same rotation mechanism.
 
-## Amandemen 2026-12-11
+## Amendment 2026-12-11
 
-Membangun dan me-review langkah 1.4a (PR #34) memperlihatkan bahwa jenis error untuk header yang diubah lebih rinci daripada teks di atas. Owner menyetujui perubahan ini. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda.
+Building and reviewing step 1.4a (PR #34) showed that the error for a changed header is more detailed than the text above. The owner approved these changes. This section overrides the text above where they differ.
 
-1. **Header yang diubah tidak pernah terbuka, tetapi jenis error-nya tergantung apa yang berubah:**
-   - versi bukan `0x01`, atau key id 0: `Malformed`;
-   - key id yang tidak dimuat: `UnknownKey { id }`;
-   - key id lain yang dimuat: `Tampered`, karena header ikut di AAD.
-2. **Ukuran dicek sebelum key dicari.** Byte yang tidak mungkin berupa nilai tersegel (lebih pendek dari 45 byte atau lebih panjang dari 65.581 byte) adalah `Malformed`, key apa pun yang disebut header-nya. Jadi `UnknownKey` hanya muncul untuk nilai yang ukurannya masuk akal, dan pemanggil bisa membacanya sebagai "key ini perlu dimuat", bukan "data rusak".
-3. **Langkah 1.4b dipecah dua.** 1.4b berisi migrasi `0004` dan repository di `rakitra-db`; 1.4c berisi pemuatan key di `rakitrad` (`--key-dir`), penolakan start, dan rotasi saat start. Satu batch rotasi juga dibatasi sekitar 1 MiB nilai, bukan hanya 100 baris, agar tetap dalam anggaran RAM `rakitrad`.
-4. **Penghapusan key dari memori bersifat *best effort*.** Key turunan dibuat langsung di buffer milik pemanggil dan cipher disimpan di heap, sehingga memindahkannya tidak meninggalkan salinan key. Salinan yang dibuat compiler di stack tetap tidak bisa dihapus dengan Rust yang aman.
+1. **A changed header never opens, but the error depends on what changed:**
+   - version not `0x01`, or key id 0: `Malformed`;
+   - a key id that is not loaded: `UnknownKey { id }`;
+   - another loaded key id: `Tampered`, because the header is part of the AAD.
+2. **Size is checked before the key is looked up.** Bytes that cannot be a sealed value (shorter than 45 bytes or longer than 65,581 bytes) are `Malformed`, whatever key the header names. So `UnknownKey` only appears for a value of plausible size, and the caller can read it as "this key must be loaded", not "the data is broken".
+3. **Step 1.4b is split in two.** 1.4b holds migration `0004` and the repository in `rakitra-db`; 1.4c holds key loading in `rakitrad` (`--key-dir`), refusing to start and rotation at start. A rotation batch is also limited to about 1 MiB of values, not just 100 rows, to stay within the `rakitrad` RAM budget.
+4. **Wiping keys from memory is *best effort*.** Derived keys are written directly into the caller's buffer and the cipher is kept on the heap, so moving it leaves no copy of the key. Copies the compiler makes on the stack still cannot be erased in safe Rust.
 
-## Amandemen 1.4c
+## Amendment 1.4c
 
-Review independen langkah 1.4c (PR #37) menghasilkan aturan yang lebih rinci daripada bagian [Pemuatan key di `rakitrad`](#pemuatan-key-di-rakitrad) dan [Rotasi](#rotasi). Owner menyetujui aturan ini pada 2026-12-11. Bagian ini mengalahkan teks di atasnya bila keduanya berbeda. Rinciannya untuk operator ada di [04-security](../04-security.md#memuat-master-key).
+The independent review of step 1.4c (PR #37) produced rules more detailed than [Loading keys in `rakitrad`](#loading-keys-in-rakitrad) and [Rotation](#rotation). The owner approved these rules on 2026-12-11. This section overrides the text above where they differ. Operator details are in [04-security](../04-security.md#loading-the-master-key).
 
-1. **Jalur ke key.** `--key-dir` dan `$CREDENTIALS_DIRECTORY` harus path absolut tanpa `..`. Setiap direktori di atasnya harus milik root atau `rakitrad` dan tidak bisa ditulis orang lain, kecuali ber-sticky bit, sama seperti direktori socket. File key dibuka dengan `O_NOFOLLOW | O_NONBLOCK`, lalu diperiksa ulang lewat `fstat`. Dengan begitu link atau FIFO yang ditukar setelah pemeriksaan tidak pernah dibaca.
-2. **Mode file key.** Hanya 0400 atau 0600. Pengecualiannya file root:root bermode 0440 di direktori credential systemd (tepat di bawah `/run/credentials/`). Di tmpfs, systemd memberi `rakitrad` akses baca lewat ACL, dan bit grup menunjukkan *mask* ACL itu.
-3. **Alasan ketiga untuk menolak start: key aktif yang salah.** Untuk setiap key yang dipakai, sampai 3 env var dibuka saat start. Kalau key aktif tidak membuka satu pun, `rakitrad` menolak start, karena nilai baru akan disegel dengan key itu. Kalau key lama yang tidak membuka satu pun, `rakitrad` hanya memberi peringatan. Setelah rotasi, key lama bisa saja hanya menyegel nilai yang rusak, dan nilai itu hanya bisa di-set ulang selama `rakitrad` berjalan.
-4. **Rotasi tidak pernah tertahan oleh satu baris.** Baris yang tidak bisa dibuka atau di-decode dilewati, tetap memakai key lamanya, dan dihitung serta dicatat di log. Batch berjalan dengan cursor `(app_id, name)`. Rotasi hanya dijalankan kalau ada env var di key lama. Rotasi yang terpotong karena shutdown dicatat dengan peringatan.
+1. **Path to the key.** `--key-dir` and `$CREDENTIALS_DIRECTORY` must be absolute paths without `..`. Every directory above them must be owned by root or `rakitrad` and not writable by others, unless it has the sticky bit, as for the socket directory. A key file is opened with `O_NOFOLLOW | O_NONBLOCK`, then checked again through `fstat`. So a link or FIFO swapped in after the check is never read.
+2. **Key file mode.** Only 0400 or 0600. The exception is a root:root file with mode 0440 in the systemd credential directory (directly under `/run/credentials/`). On tmpfs, systemd gives `rakitrad` read access through an ACL, and the group bits show the ACL *mask*.
+3. **A third reason to refuse to start: the wrong active key.** For each key in use, up to 3 env vars are opened at start. If the active key opens none of them, `rakitrad` refuses to start, because new values would be sealed with that key. If an old key opens none, `rakitrad` only warns. After rotation an old key may only seal broken values, and those can only be set again while `rakitrad` runs.
+4. **Rotation is never held up by one row.** A row that cannot be opened or decoded is skipped, keeps its old key, and is counted and logged. Batches run with a cursor `(app_id, name)`. Rotation only runs when there are env vars on an old key. A rotation cut off by shutdown is logged with a warning.
 
-## Amandemen 2.1b
+## Amendment 2.1b
 
-Secret TOTP (langkah 2.1) harus bisa dibaca lagi untuk memverifikasi kode, jadi disimpan tersegel seperti env var. Owner memilih cara ini pada 2026-12-11. Bagian ini menambah tujuan kedua untuk master key, tanpa mengubah format atau aturan env var.
+TOTP secrets (step 2.1) must be readable again to verify codes, so they are stored sealed like env vars. The owner chose this on 2026-12-11. This section adds a second purpose for the master key, without changing the env var format or rules.
 
-1. **Key tersendiri.** Key untuk secret TOTP diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra totp v1`. Key env var (`info` `rakitra env-var v1`) tidak pernah dipakai untuk TOTP, dan sebaliknya.
-2. **Format yang sama, ukuran tetap.** Format versi 1 dipakai apa adanya: `0x01 ‖ key id ‖ nonce 24 byte ‖ ciphertext ‖ tag 16 byte`. Secret TOTP selalu 20 byte, jadi nilai tersegelnya tepat 65 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
-3. **Terikat ke user.** Associated data-nya `header ‖ "rakitra totp v1" ‖ 0x00 ‖ user id`. Secret yang dipindah ke user lain, atau dibaca sebagai env var, tidak terbuka (`Tampered`).
-4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel, seperti `env_vars`. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup secret TOTP juga (diterapkan di 2.1c, bersama tabel `credentials`).
+1. **A separate key.** The key for TOTP secrets is derived from each master key with HKDF-SHA256, without salt, with `info` `rakitra totp v1`. The env var key (`info` `rakitra env-var v1`) is never used for TOTP, and the other way round.
+2. **The same format, fixed size.** Format version 1 is used as is: `0x01 ‖ key id ‖ 24 byte nonce ‖ ciphertext ‖ 16 byte tag`. A TOTP secret is always 20 bytes, so the sealed value is exactly 65 bytes. Other sizes are rejected as `Malformed` before the key is looked up.
+3. **Bound to the user.** The associated data is `header ‖ "rakitra totp v1" ‖ 0x00 ‖ user id`. A secret moved to another user, or read as an env var, does not open (`Tampered`).
+4. **Included in rotation.** The key id column is stored next to the sealed value, as in `env_vars`. The check of keys in use at start and rotation at start cover TOTP secrets too (implemented in 2.1c, with the `credentials` table).
 
-## Amandemen 3.5d
+## Amendment 3.5d
 
-Repo Git privat butuh token HTTPS yang harus bisa dibaca lagi setiap kali repo diambil, jadi token itu disimpan tersegel seperti secret TOTP. Owner memilih cara ini pada 2026-12-13 dan menyetujui rinciannya pada 2026-12-14. Bagian ini menambah tujuan ketiga untuk master key, tanpa mengubah format atau aturan env var dan TOTP. Cara token dipakai ada di [ADR 0011, amandemen 3.5d](0011-deployments-and-releases.md#amandemen-35d).
+A private Git repository needs an HTTPS token that must be readable again every time the repository is fetched, so the token is stored sealed like a TOTP secret. The owner chose this on 2026-12-13 and approved the details on 2026-12-14. This section adds a third purpose for the master key, without changing the format or the rules for env vars and TOTP. How the token is used is in [ADR 0011, amendment 3.5d](0011-deployments-and-releases.md#amendment-35d).
 
-1. **Key tersendiri.** Key untuk token repo diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra git-token v1`. Key env var dan key TOTP tidak pernah dipakai untuk token repo, dan sebaliknya.
-2. **Format yang sama.** Format versi 1 dipakai apa adanya. Plaintext berupa 1–1024 karakter ASCII yang terlihat (`0x21`–`0x7E`), jadi nilai tersegelnya 46–1069 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
-3. **Terikat ke app.** Associated data-nya `header ‖ "rakitra git-token v1" ‖ 0x00 ‖ app id`. Token yang dipindah ke app lain, atau dibaca sebagai env var atau secret TOTP, tidak terbuka (`Tampered`).
-4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start (sampai 3 nilai per key, [amandemen 1.4c](#amandemen-14c)) dan rotasi saat start mencakup token repo juga, dengan batch dan cursor seperti env var. Entri audit rotasinya `git_source.token.rekey`.
-5. **Tidak pernah ditampilkan lagi.** API hanya menjawab apakah token ada. Plaintext hanya dibuka di `rakitrad` saat fetch, dikirim ke helper sebagai `SecretString`, dan tidak pernah masuk log, audit, atau pesan error.
+1. **A separate key.** The key for repository tokens is derived from each master key with HKDF-SHA256, without salt, with `info` `rakitra git-token v1`. The env var and TOTP keys are never used for repository tokens, and the other way round.
+2. **The same format.** Format version 1 is used as is. Plaintext is 1 to 1024 visible ASCII characters (`0x21` to `0x7E`), so the sealed value is 46 to 1069 bytes. Other sizes are rejected as `Malformed` before the key is looked up.
+3. **Bound to the app.** The associated data is `header ‖ "rakitra git-token v1" ‖ 0x00 ‖ app id`. A token moved to another app, or read as an env var or TOTP secret, does not open (`Tampered`).
+4. **Included in rotation.** The key id column is stored next to the sealed value. The check of keys in use at start (up to 3 values per key, [amendment 1.4c](#amendment-14c)) and rotation at start cover repository tokens too, with batches and a cursor as for env vars. The rotation audit entry is `git_source.token.rekey`.
+5. **Never shown again.** The API only answers whether a token exists. The plaintext is only opened in `rakitrad` during a fetch, sent to the helper as `SecretString`, and never appears in logs, audit or error messages.
 
-## Amandemen 3.6a
+## Amendment 3.6a
 
-Webhook GitHub dan GitLab ([ADR 0014](0014-webhooks.md)) memverifikasi setiap pengiriman dengan secret bersama yang harus bisa dibaca lagi, jadi secret itu disimpan tersegel seperti secret TOTP. Owner memilih cara ini pada 2026-12-13. Bagian ini menambah tujuan keempat untuk master key, tanpa mengubah format atau aturan tujuan lain.
+GitHub and GitLab webhooks ([ADR 0014](0014-webhooks.md)) verify every delivery with a shared secret that must be readable again, so the secret is stored sealed like a TOTP secret. The owner chose this on 2026-12-13. This section adds a fourth purpose for the master key, without changing the format or the rules of the other purposes.
 
-1. **Key tersendiri.** Key untuk secret webhook diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra webhook v1`. Key env var, TOTP, dan token repo tidak pernah dipakai untuk secret webhook, dan sebaliknya.
-2. **Format yang sama, ukuran tetap.** Format versi 1 dipakai apa adanya. Secret webhook selalu 32 byte, jadi nilai tersegelnya tepat 77 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
-3. **Terikat ke app.** Associated data-nya `header ‖ "rakitra webhook v1" ‖ 0x00 ‖ app id`. Secret yang dipindah ke app lain, atau dibaca sebagai tujuan lain, tidak terbuka (`Tampered`).
-4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup secret webhook juga, dengan batch dan cursor seperti token repo. Entri audit rotasinya `git_source.webhook.rekey`.
-5. **Ditampilkan sekali.** Plaintext hanya ditampilkan dalam jawaban yang membuatnya. Setelah itu API hanya menjawab apakah webhook ada, dan secret hanya dibuka di `rakitrad` untuk memverifikasi pengiriman.
+1. **A separate key.** The key for webhook secrets is derived from each master key with HKDF-SHA256, without salt, with `info` `rakitra webhook v1`. The env var, TOTP and repository token keys are never used for webhook secrets, and the other way round.
+2. **The same format, fixed size.** Format version 1 is used as is. A webhook secret is always 32 bytes, so the sealed value is exactly 77 bytes. Other sizes are rejected as `Malformed` before the key is looked up.
+3. **Bound to the app.** The associated data is `header ‖ "rakitra webhook v1" ‖ 0x00 ‖ app id`. A secret moved to another app, or read for another purpose, does not open (`Tampered`).
+4. **Included in rotation.** The key id column is stored next to the sealed value. The check of keys in use at start and rotation at start cover webhook secrets too, with batches and a cursor as for repository tokens. The rotation audit entry is `git_source.webhook.rekey`.
+5. **Shown once.** The plaintext is only shown in the answer that creates it. After that the API only answers whether a webhook exists, and the secret is only opened in `rakitrad` to verify deliveries.
 
-## Amandemen 5.3d
+## Amendment 5.3d
 
-`rakitrad` menyimpan private key setiap sertifikat supaya bisa mengirimnya lagi ke proxy yang kehilangan file-nya ([ADR 0018](0018-proxy-tls.md)), jadi private key itu disimpan tersegel. Bagian ini menambah tujuan kelima untuk master key, tanpa mengubah format atau aturan tujuan lain.
+`rakitrad` keeps the private key of every certificate so it can send it again to a proxy that lost its file ([ADR 0018](0018-proxy-tls.md)), so the private key is stored sealed. This section adds a fifth purpose for the master key, without changing the format or the rules of the other purposes.
 
-1. **Key tersendiri.** Key untuk private key sertifikat diturunkan dari setiap master key dengan HKDF-SHA256, tanpa salt, dengan `info` `rakitra certificate-key v1`. Key untuk tujuan lain tidak pernah dipakai untuk private key sertifikat, dan sebaliknya.
-2. **Format yang sama.** Format versi 1 dipakai apa adanya. Plaintext berupa PEM 1–16.384 byte, jadi nilai tersegelnya 46–16.429 byte. Ukuran lain ditolak sebagai `Malformed` sebelum key dicari.
-3. **Terikat ke domain.** Associated data-nya `header ‖ "rakitra certificate-key v1" ‖ 0x00 ‖ id domain`. Private key yang dipindah ke domain lain, atau dibaca sebagai tujuan lain, tidak terbuka (`Tampered`).
-4. **Ikut rotasi.** Kolom key id disimpan di samping nilai tersegel. Pemeriksaan key yang dipakai saat start dan rotasi saat start mencakup private key sertifikat juga, dengan batch dan cursor seperti token repo. Entri audit rotasinya `certificate.rekey`.
-5. **Tidak pernah ditampilkan.** API tidak punya jalan untuk membacanya. Plaintext hanya dibuka di `rakitrad` saat proxy meminta sertifikat itu, lalu dikirim lewat `proxy.sock`. Di disk proxy, private key tersimpan tanpa enkripsi dengan mode `0600`; alasannya ada di ADR 0018.
+1. **A separate key.** The key for certificate private keys is derived from each master key with HKDF-SHA256, without salt, with `info` `rakitra certificate-key v1`. Keys for other purposes are never used for certificate private keys, and the other way round.
+2. **The same format.** Format version 1 is used as is. Plaintext is PEM of 1 to 16,384 bytes, so the sealed value is 46 to 16,429 bytes. Other sizes are rejected as `Malformed` before the key is looked up.
+3. **Bound to the domain.** The associated data is `header ‖ "rakitra certificate-key v1" ‖ 0x00 ‖ domain id`. A private key moved to another domain, or read for another purpose, does not open (`Tampered`).
+4. **Included in rotation.** The key id column is stored next to the sealed value. The check of keys in use at start and rotation at start cover certificate private keys too, with batches and a cursor as for repository tokens. The rotation audit entry is `certificate.rekey`.
+5. **Never shown.** The API has no way to read it. The plaintext is only opened in `rakitrad` when the proxy asks for that certificate, then sent over `proxy.sock`. On the proxy's disk the private key is stored unencrypted with mode `0600`; the reason is in ADR 0018.
 
-## Amandemen 9.1: kredensial provider DNS
+## Amendment 9.1: DNS provider credentials
 
-Kredensial provider DNS-01 ([ADR 0042](0042-dns-01.md)) memakai tujuan kunci #5, konteks `rakitra dns-provider v1`, dengan aturan yang sama seperti private key sertifikat:
+DNS-01 provider credentials ([ADR 0042](0042-dns-01.md)) use key purpose number 5, context `rakitra dns-provider v1`, under the same rules as certificate private keys:
 
-1. **Tersegel per provider.** Plaintext 1–4.096 byte (token atau rahasia TSIG), tersimpan di `dns_providers.sealed` (46–4.141 byte). Konfigurasi yang tidak rahasia (zona, endpoint, nama key) ada di kolom `config` sebagai JSON.
-2. **Terikat ke provider.** Associated data-nya `header ‖ "rakitra dns-provider v1" ‖ 0x00 ‖ id provider`. Baris yang dipindah ke provider lain tidak terbuka (`Tampered`).
-3. **Ikut rotasi.** `dns_provider_key_counts`, `dns_provider_keys_that_fail`, dan `rekey_dns_providers` bekerja seperti versi lain; entri auditnya `dns_provider.rekey`. Key lama yang hilang hanya peringatan saat start: provider itu dilewati sampai ditambahkan lagi.
-4. **Tidak pernah ditampilkan.** API tidak mengembalikan kredensial; hanya `rakitrad` yang membukanya saat pesanan DNS-01 berjalan.
+1. **Sealed per provider.** Plaintext of 1 to 4,096 bytes (a token or TSIG secret), stored in `dns_providers.sealed` (46 to 4,141 bytes). Configuration that is not secret (zone, endpoint, key name) is in the `config` column as JSON.
+2. **Bound to the provider.** The associated data is `header ‖ "rakitra dns-provider v1" ‖ 0x00 ‖ provider id`. A row moved to another provider does not open (`Tampered`).
+3. **Included in rotation.** `dns_provider_key_counts`, `dns_provider_keys_that_fail` and `rekey_dns_providers` work like the other variants; the audit entry is `dns_provider.rekey`. A missing old key is only a warning at start: that provider is skipped until it is added again.
+4. **Never shown.** The API does not return the credential; only `rakitrad` opens it while a DNS-01 order runs.
 
-## Amandemen 6.1: host tanpa `systemd-creds`
+## Amendment 6.1: hosts without `systemd-creds`
 
-`systemd-creds` dan `LoadCredentialEncrypted=` baru ada sejak systemd 250, sedangkan Ubuntu 22.04 (tier 1) memakai systemd 249. Rancangan di atas tidak bisa dipasang di sana. Aturannya jadi:
+`systemd-creds` and `LoadCredentialEncrypted=` only exist since systemd 250, while Ubuntu 22.04 (tier 1) uses systemd 249. The design above cannot be installed there. So the rule is:
 
-1. **Systemd ≥ 250 dengan `systemd-creds`**: seperti di atas. Key di `/etc/rakitra/keys/master-1.cred` disegel ke TPM2 atau host key. Salinan tidak tersegel ditulis ke `/root/rakitra-master-1.key` (mode `0600`) hanya untuk dicadangkan, dan installer menyuruh pemiliknya memindahkannya dari server.
-2. **Systemd lebih lama**: key disimpan tidak tersegel di `/etc/rakitra/keys/master-1.key`, milik root dengan mode `0600` di direktori root `0700`, dan unit memakai `LoadCredential=master-1.key:/etc/rakitra/keys/master-1.key`. `rakitrad` tetap menerimanya sebagai credential dan tidak pernah memiliki file itu, tetapi disk yang bocor membuka semua secret. Installer mengatakannya terang-terangan dan meminta key itu dicadangkan, karena itu satu-satunya salinannya.
-3. Installer tidak pernah membuat key baru bila `master-1.cred` atau `master-1.key` sudah ada, karena key baru membuat semua secret tersimpan tidak terbaca.
-
+1. **systemd 250 or later with `systemd-creds`**: as above. The key in `/etc/rakitra/keys/master-1.cred` is sealed to TPM2 or the host key. An unsealed copy is written to `/root/rakitra-master-1.key` (mode `0600`) only for backup, and the installer tells the owner to move it off the server.
+2. **Older systemd**: the key is stored unsealed in `/etc/rakitra/keys/master-1.key`, owned by root with mode `0600` in a root owned `0700` directory, and the unit uses `LoadCredential=master-1.key:/etc/rakitra/keys/master-1.key`. `rakitrad` still receives it as a credential and never owns the file, but a leaked disk opens every secret. The installer says so plainly and asks for the key to be backed up, because it is the only copy.
+3. The installer never creates a new key when `master-1.cred` or `master-1.key` already exists, because a new key makes all stored secrets unreadable.

@@ -1,96 +1,96 @@
-# 0014 · Webhook GitHub dan GitLab
+# 0014 · GitHub and GitLab webhooks
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-15
-- **Pengusul**: Claude Code
-- **Disetujui oleh**: owner, 2026-12-13 (langkah 3.6: secret 256 bit dibuat Rakitra dan ditampilkan sekali, disimpan tersegel; `X-Hub-Signature-256` untuk GitHub dan `X-Gitlab-Token` untuk GitLab, dibandingkan dalam waktu konstan; id pengiriman disimpan 7 hari; endpoint `POST /v1/hooks/{app}/{github|gitlab}` tanpa sesi). Rincian lain dipilih Claude Code dengan default paling aman.
-- **Memperbarui**: [ADR 0008](0008-secret-encryption.md#amandemen-36a) (tujuan keempat master key), [ADR 0009](0009-api-authentication.md) (satu kelompok route tanpa sesi), [08-data](../08-data.md#webhook-git-migrasi-0012)
+- **Status**: Accepted
+- **Date**: 2026-12-15
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-13 (step 3.6: a 256 bit secret created by Rakitra and shown once, stored sealed; `X-Hub-Signature-256` for GitHub and `X-Gitlab-Token` for GitLab, compared in constant time; delivery ids kept 7 days; endpoint `POST /v1/hooks/{app}/{github|gitlab}` without session). Other details chosen by the maintainers with the safest default.
+- **Updates**: [ADR 0008](0008-secret-encryption.md#amendment-36a) (fourth purpose of the master key), [ADR 0009](0009-api-authentication.md) (one group of routes without session), [08-data](../08-data.md#git-webhooks-migration-0012)
 
-## Konteks
+## Context
 
-Deploy `git` ([amandemen 3.5c](0011-deployments-and-releases.md#amandemen-35c)) baru bisa dipicu oleh user yang login. Langkah 3.6 menambah pemicu dari host Git: setiap push ke branch yang dipantau mengantrekan deploy.
+A `git` deploy ([amendment 3.5c](0011-deployments-and-releases.md#amendment-35c)) can so far only be triggered by a logged in user. Step 3.6 adds a trigger from the Git host: every push to the watched branch queues a deploy.
 
-Batasan:
+Constraints:
 
-- Request webhook datang dari internet (setelah proxy M5) tanpa sesi. Satu-satunya bukti asalnya adalah secret bersama. Pembandingnya harus waktu-konstan, dan jawaban untuk app yang tidak ada, app tanpa webhook, dan signature salah tidak boleh bisa dibedakan.
-- GitHub dan GitLab mengirim ulang pengiriman yang sama (otomatis atau dari tombol "redeliver"). Pengiriman ulang tidak boleh mengantrekan deploy kedua.
-- Antrean deploy dibatasi 10 per app. Rentetan push tidak boleh memenuhinya.
-- Secret harus bisa dibaca lagi untuk memverifikasi, jadi tidak bisa di-hash seperti token API.
-- Tanpa dependensi baru: `hmac`, `sha2`, dan `ctutils` sudah dipakai `rakitra-auth`.
+- A webhook request comes from the internet (after the M5 proxy) without a session. The only proof of origin is a shared secret. The comparison must be constant time, and the answers for an app that does not exist, an app without webhook, and a wrong signature must be indistinguishable.
+- GitHub and GitLab resend the same delivery (automatically or from a "redeliver" button). A resend may not queue a second deploy.
+- The deploy queue is limited to 10 per app. A burst of pushes may not fill it.
+- The secret must be readable again to verify, so it cannot be hashed like an API token.
+- No new dependency: `hmac`, `sha2` and `ctutils` are already used by `rakitra-auth`.
 
-## Pilihan yang dipertimbangkan
+## Options considered
 
-### A. Asal secret
+### A. Where the secret comes from
 
-1. **Dibuat Rakitra** (256 bit dari CSPRNG), ditampilkan sekali saat dibuat, lalu disimpan tersegel. Kekuatan secret tidak bergantung pada pengguna.
-2. **Diberikan pengguna.** Secret lemah atau dipakai ulang di banyak tempat.
+1. **Created by Rakitra** (256 bit from a CSPRNG), shown once at creation, then stored sealed. Secret strength does not depend on the user.
+2. **Provided by the user.** Weak secrets or secrets reused in many places.
 
-### B. Verifikasi
+### B. Verification
 
-1. **Sesuai skema tiap host**: GitHub menandatangani body dengan HMAC-SHA256 di `X-Hub-Signature-256: sha256=<hex>`; GitLab hanya mengirim secret di `X-Gitlab-Token`. Keduanya dibandingkan waktu-konstan. Kekurangan: token GitLab tidak mengikat body, jadi siapa pun yang tahu secret-nya bisa mengirim body apa pun. Ini batas GitLab, bukan pilihan kita. Dampaknya terbatas karena body hanya dipakai untuk memilih branch, dan deploy selalu mengambil branch yang tersimpan, bukan commit dari body.
-2. **Hanya GitHub.** Pengguna GitLab tidak terlayani.
+1. **Follow each host's scheme**: GitHub signs the body with HMAC-SHA256 in `X-Hub-Signature-256: sha256=<hex>`; GitLab only sends the secret in `X-Gitlab-Token`. Both are compared in constant time. Cons: the GitLab token does not bind the body, so anyone who knows the secret can send any body. This is a GitLab limit, not our choice. The effect is limited because the body is only used to choose the branch, and a deploy always takes the stored branch, not the commit from the body.
+2. **GitHub only.** GitLab users are not served.
 
-### C. Idempotensi
+### C. Idempotency
 
-1. **Tabel id pengiriman** per app dan host, dengan primary key yang menolak duplikat, disimpan 7 hari. Pengiriman ulang dikenali walau deploy pertamanya sudah selesai.
-2. **Hanya penggabungan antrean.** Pengiriman ulang setelah deploy selesai menjalankan deploy lagi.
+1. **A table of delivery ids** per app and host, with a primary key that refuses duplicates, kept for 7 days. A resend is recognized even after the first deploy finished.
+2. **Queue merging only.** A resend after the deploy finished runs the deploy again.
 
-### D. Rentetan push
+### D. Push bursts
 
-1. **Gabungkan ke deploy Git yang masih antre**, asal deploy itu yang terakhir di antrean app. Deploy mengambil kepala branch saat fetch, jadi satu deploy antre sudah mencakup semua push sebelum ia mulai. Deploy Git yang diikuti rollback atau upload di antrean tidak menerima push, karena push itu akan dibatalkan oleh deploy sesudahnya.
-2. **Satu deploy per push.** Antrean cepat penuh dan deploy di tengahnya sia-sia.
+1. **Merge into a queued Git deploy**, as long as that deploy is the last one in the app's queue. A deploy takes the branch head when it fetches, so one queued deploy already covers all pushes made before it starts. A Git deploy followed by a rollback or upload in the queue does not accept pushes, because the push would be undone by the deploy after it.
+2. **One deploy per push.** The queue fills fast and the deploys in the middle are wasted.
 
-## Keputusan
+## Decision
 
-Dipilih A1, B1, C1, D1.
+A1, B1, C1, D1.
 
 ### Secret
 
-- Secret berupa 32 byte acak. Bentuk teksnya `rkh1_` diikuti 64 hex huruf kecil (69 karakter), dan teks inilah yang ditempel ke host: kunci HMAC untuk GitHub, token untuk GitLab.
-- Disimpan tersegel dengan key `rakitra webhook v1`, terikat ke app ([ADR 0008, amandemen 3.6a](0008-secret-encryption.md#amandemen-36a)). Satu sumber Git punya paling banyak satu webhook. Secret yang sama berlaku untuk kedua host.
-- `POST /v1/apps/{id}/git/webhook` membuat atau mengganti secret dan menampilkannya sekali (`201`). `DELETE` menghapusnya (`204`). Izinnya sama dengan token Git. Detail sumber Git hanya menyebut apakah webhook ada.
-- Mengganti URL sumber Git menghapus webhook di transaksi yang sama (audit `git_source.webhook_delete`), juga untuk repo lain di server yang sama: repo lama, dan siapa pun yang mengelolanya, masih memegang secret-nya dan tidak boleh lagi bisa memicu deploy repo baru. Ini lebih ketat dari token Git, yang hanya dihapus bila origin berubah. Mengganti branch saja tidak mengubahnya. Deploy Git yang sudah antre tetap berjalan, karena deploy selalu mengambil sumber yang tersimpan saat itu, yaitu repo yang dipilih owner. Menghapus sumber Git atau app ikut menghapus webhook dan id pengirimannya.
+- The secret is 32 random bytes. Its text form is `rkh1_` followed by 64 lower case hex characters (69 characters), and this text is what gets pasted into the host: the HMAC key for GitHub, the token for GitLab.
+- Stored sealed with key `rakitra webhook v1`, bound to the app ([ADR 0008, amendment 3.6a](0008-secret-encryption.md#amendment-36a)). A Git source has at most one webhook. The same secret is used for both hosts.
+- `POST /v1/apps/{id}/git/webhook` creates or replaces the secret and shows it once (`201`). `DELETE` removes it (`204`). Permissions are the same as for the Git token. The Git source detail only says whether a webhook exists.
+- Changing the Git source URL removes the webhook in the same transaction (audit `git_source.webhook_delete`), also for another repository on the same server: the old repository, and whoever manages it, still holds the secret and may no longer trigger deploys of the new repository. This is stricter than for the Git token, which is only removed when the origin changes. Changing only the branch does not affect it. A Git deploy already queued still runs, because a deploy always takes the source stored at that moment, which is the repository the owner chose. Removing the Git source or the app also removes the webhook and its delivery ids.
 
-### Endpoint penerima
+### Receiving endpoint
 
-`POST /v1/hooks/{app}/github` dan `POST /v1/hooks/{app}/gitlab`, tanpa sesi dan tanpa CSRF. Urutannya:
+`POST /v1/hooks/{app}/github` and `POST /v1/hooks/{app}/gitlab`, without session and without CSRF. The order:
 
-1. Body dibaca sampai paling besar 1 MiB, lebih dari itu `413`. Body dibaca utuh sebelum apa pun dicek, supaya waktu jawabannya tidak bergantung pada ada tidaknya app.
-2. Secret dan branch app dibaca. App yang tidak ada, app tanpa webhook, header signature yang hilang atau salah bentuk, dan signature yang salah semuanya dijawab `401` yang sama.
-3. Baru setelah signature cocok, header event dan body JSON dibaca:
-   - GitHub: `X-GitHub-Event` `push` diproses, `ping` dijawab `204`, event lain `204`.
-   - GitLab: `X-Gitlab-Event` `Push Hook` diproses, event lain `204`.
-   - `ref` harus `refs/heads/<branch tersimpan>`. Branch lain, tag, dan penghapusan branch (`deleted: true` di GitHub, `after` nol di GitLab) dijawab `204` tanpa mencatat apa pun.
-4. Id pengiriman: `X-GitHub-Delivery` untuk GitHub; `Idempotency-Key`, atau `X-Gitlab-Event-UUID` bila yang pertama tidak ada, untuk GitLab. Bentuknya 1–64 karakter alfanumerik ASCII dan `-`. Tanpa id yang sah, jawabannya `400`.
-5. Push dicatat dalam satu transaksi:
-   - id yang sudah tercatat: tidak ada yang berubah dan tidak ada entri audit, jawaban `202`;
-   - deploy terakhir di antrean app adalah deploy Git: id dicatat dan push digabung ke deploy itu (audit `deployment.coalesce`), jawaban `202`;
-   - selain itu: deploy Git baru diantrekan (audit `deployment.create`), jawaban `202`;
-   - antrean penuh: tidak ada yang dicatat, termasuk id-nya, jawaban `503`, sehingga pengiriman ulang dari host bisa berhasil.
+1. The body is read up to 1 MiB, more than that is `413`. The body is read completely before anything is checked, so the response time does not depend on whether the app exists.
+2. The app's secret and branch are read. A missing app, an app without webhook, a missing or malformed signature header, and a wrong signature are all answered with the same `401`.
+3. Only after the signature matches are the event header and JSON body read:
+   - GitHub: `X-GitHub-Event` `push` is processed, `ping` answered `204`, other events `204`.
+   - GitLab: `X-Gitlab-Event` `Push Hook` is processed, other events `204`.
+   - `ref` must be `refs/heads/<stored branch>`. Other branches, tags and branch deletions (`deleted: true` on GitHub, a zero `after` on GitLab) are answered `204` without recording anything.
+4. Delivery id: `X-GitHub-Delivery` for GitHub; `Idempotency-Key`, or `X-Gitlab-Event-UUID` when the first is absent, for GitLab. Its form is 1 to 64 ASCII alphanumeric characters and `-`. Without a valid id the answer is `400`.
+5. The push is recorded in one transaction:
+   - an id already recorded: nothing changes and there is no audit entry, answer `202`;
+   - the last deploy in the app queue is a Git deploy: the id is recorded and the push merged into that deploy (audit `deployment.coalesce`), answer `202`;
+   - otherwise: a new Git deploy is queued (audit `deployment.create`), answer `202`;
+   - queue full: nothing is recorded, including the id, answer `503`, so a resend from the host can succeed.
 
-Pelaku di audit adalah `webhook` dengan nama host-nya. Pesan error tidak pernah mengulang header, body, atau secret.
+The audit actor is `webhook` with the host name. Error messages never repeat headers, body or secret.
 
-Rincian implementasi (langkah 3.6c):
+Implementation details (step 3.6c):
 
-- `{app}` adalah id app, seperti di path API lainnya: `POST /v1/hooks/<id app>/github`.
-- App yang tidak ada dicek terhadap secret pengganti berisi nol, supaya pemeriksaan signature-nya sama dengan app yang punya webhook. Waktu baca database dan pembukaan secret (beberapa mikrodetik) tetap bisa berbeda. Paling jauh itu membocorkan apakah sebuah id app punya webhook. Id itu tidak bisa ditebak (UUIDv7 dengan 74 bit acak), tetapi terlihat oleh siapa pun yang bisa membuka pengaturan webhook repo, dan orang itu memang sudah tahu webhook-nya ada.
-- Secret yang tidak bisa dibuka (key-nya hilang) juga dijawab `401`. Peringatannya hanya ditulis sekali sampai `rakitrad` restart, karena siapa pun yang tahu id app bisa memicunya. Pemeriksaan saat start menghitung semua secret seperti itu. Webhook itu perlu dibuat ulang.
-- Paling banyak 4 body dibaca bersamaan; pengiriman berikutnya langsung dijawab `503` tanpa dibaca, dan peringatannya ditulis sekali sampai restart. Siapa pun bisa mengirim tanpa sesi, jadi batas ini menahan memori yang bisa mereka pakai di 4 MiB, sesuai anggaran RAM `rakitrad`. Tempat hanya dipegang selama body dibaca, paling lama 10 detik (batas waktu request). Pengirim lambat yang memenuhi 4 tempat itu bisa menunda pengiriman asli. Saat ini hanya user lokal yang boleh memakai socket API, dan mereka sudah bisa memenuhi semua 64 koneksi. Pengiriman dari luar baru datang lewat proxy di M5, yang membawa rate limit.
-- Hanya body JSON yang diterima. Di GitHub, *Content type* webhook harus `application/json`, bukan bawaan `application/x-www-form-urlencoded`. Content type lain dijawab `415`. Itu dicek setelah signature cocok tetapi sebelum event, supaya webhook yang salah atur langsung gagal saat `ping` pertama.
-- Header event yang hilang atau dikirim dua kali dijawab `400`. Header signature yang dikirim dua kali dihitung sebagai signature yang salah (`401`).
-- `202` dan `204` tidak punya body.
-- Payload adalah milik pihak ketiga, jadi field yang tidak dikenal diabaikan. `ref`, `deleted`, dan `after` harus bertipe sesuai dokumentasi host dan muncul paling banyak sekali; kalau tidak, jawabannya `400`.
-- Push dicatat bila webhook masih ada saat transaksi berjalan, tanpa membandingkan secret-nya dengan yang dipakai untuk memeriksa signature. Pengiriman yang signature-nya cocok sesaat sebelum secret diganti masih bisa mengantrekan satu deploy dari sumber yang tersimpan. Jendelanya hanya selama satu request, dan deploy selalu mengambil repo pilihan owner.
-- Belum ada rate limit di endpoint ini. Setiap pengiriman tanpa signature yang sah berhenti di langkah 2 tanpa menulis apa pun. Rate limit menyusul bersama proxy di M5.
+- `{app}` is the app id, as in other API paths: `POST /v1/hooks/<app id>/github`.
+- A missing app is checked against a dummy secret of zeros, so its signature check is the same as for an app with a webhook. The time to read the database and open the secret (a few microseconds) can still differ. At worst that leaks whether an app id has a webhook. That id cannot be guessed (UUIDv7 with 74 random bits), but it is visible to anyone who can open the repository webhook settings, and that person already knows the webhook exists.
+- A secret that cannot be opened (its key is missing) is also answered `401`. The warning is written only once until `rakitrad` restarts, because anyone who knows the app id can trigger it. The check at start counts all such secrets. Those webhooks need to be created again.
+- At most 4 bodies are read at the same time; further deliveries are answered `503` at once without reading them, and the warning is written once until restart. Anyone can send without a session, so this limit holds the memory they can use at 4 MiB, within the `rakitrad` RAM budget. A slot is only held while the body is read, for at most 10 seconds (the request timeout). A slow sender filling the 4 slots can delay real deliveries. At present only local users may use the API socket, and they can already fill all 64 connections. Deliveries from outside only arrive through the proxy in M5, which brings rate limiting.
+- Only JSON bodies are accepted. On GitHub the webhook *Content type* must be `application/json`, not the default `application/x-www-form-urlencoded`. Another content type is answered `415`. This is checked after the signature matches but before the event, so a misconfigured webhook fails at the first `ping`.
+- A missing event header, or one sent twice, is answered `400`. A signature header sent twice counts as a wrong signature (`401`).
+- `202` and `204` have no body.
+- The payload belongs to a third party, so unknown fields are ignored. `ref`, `deleted` and `after` must have the types the host documents and appear at most once; otherwise the answer is `400`.
+- A push is recorded if the webhook still exists when the transaction runs, without comparing its secret with the one used to check the signature. A delivery whose signature matched just before the secret was replaced can still queue one deploy of the stored source. The window is only one request long, and a deploy always takes the repository the owner chose.
+- There is no rate limit on this endpoint yet. Every delivery without a valid signature stops at step 2 without writing anything. Rate limiting follows with the proxy in M5.
 
-### Retensi
+### Retention
 
-Id pengiriman yang lebih tua dari 7 hari dihapus berkala oleh `rakitrad`, per batch 5000 baris.
+Delivery ids older than 7 days are removed periodically by `rakitrad`, in batches of 5000 rows.
 
-## Konsekuensi
+## Consequences
 
-- Satu kelompok route tidak melewati autentikasi sesi [ADR 0009](0009-api-authentication.md). Route ini hanya bisa mengantrekan deploy Git untuk app yang secret-nya cocok, dan tercatat di [authorization](../api/authorization.md).
-- Siapa pun yang tahu secret GitLab bisa memicu deploy. Deploy hanya mengambil repo dan branch yang tersimpan, jadi dampaknya terbatas pada deploy ulang. Secret yang bocor diganti dengan `POST` lagi.
-- Webhook baru bisa dicapai dari internet setelah proxy M5. Sampai itu, endpoint hanya ada di socket lokal.
-- Rotasi master key dan pemeriksaan key saat start mencakup secret webhook (entri audit `git_source.webhook.rekey`).
-- Tabel baru: `git_webhooks` dan `webhook_deliveries` (migrasi `0012`).
+- One group of routes does not pass through the session authentication of [ADR 0009](0009-api-authentication.md). These routes can only queue a Git deploy for an app whose secret matches, and they are listed in [authorization](../api/authorization.md).
+- Anyone who knows a GitLab secret can trigger a deploy. A deploy only takes the stored repository and branch, so the effect is limited to deploying again. A leaked secret is replaced with another `POST`.
+- Webhooks can only be reached from the internet after the M5 proxy. Until then the endpoint only exists on the local socket.
+- Master key rotation and the key check at start include webhook secrets (audit entry `git_source.webhook.rekey`).
+- New tables: `git_webhooks` and `webhook_deliveries` (migration `0012`).

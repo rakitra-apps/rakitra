@@ -1,6 +1,6 @@
-# Lab uji ketahanan dan benchmark
+# Lab for resilience tests and benchmarks
 
-Lab ini dipakai untuk semua pengukuran di roadmap M10 (10.6 sampai 10.8). Skripnya ada di [tools/lab/lab.sh](../../tools/lab/lab.sh); hasil dan metodologi disimpan di folder ini supaya bisa dibandingkan dan direproduksi.
+Every measurement of roadmap milestone M10 (10.6 to 10.8) was made in this lab. The script is [tools/lab/lab.sh](../../tools/lab/lab.sh). Results and method are kept in this folder so they can be compared and reproduced.
 
 ## Host
 
@@ -15,41 +15,41 @@ qemu: QEMU emulator version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)
 oha: oha 1.17.0 / wrk: wrk debian/4.1.0-4build3 [epoll] Copyright (C) 2012 Will Glozer / h2load: h2load nghttp2/1.68.0
 ```
 
-Satu mesin menjalankan VM target dan alat beban sekaligus. Itu batasan yang diterima dan dicatat di setiap laporan: tidak ada hardware terpisah, jadi hasil absolut tidak setara VPS sungguhan. Yang bisa dipercaya adalah perbandingan relatif antara Rakitra dan pesaing di lab yang sama.
+One machine runs both the target VMs and the load tools. This limit is accepted and recorded in every report: there is no separate hardware, so absolute numbers are not comparable to a real VPS. What can be trusted is the relative comparison between Rakitra and other platforms in the same lab.
 
-## Topologi
+## Layout
 
-| Peran | Tempat | Core host |
+| Role | Where | Host cores |
 |---|---|---|
-| VM target (main, worker, pesaing) | KVM, 1 vCPU, 512 MiB, satu core P per VM | cpu 0 sampai 3 |
-| Alat beban (`oha`, `wrk`, `h2load`, `slowhttptest`) | host | cpu 8 sampai 13 (core E) |
-| Host dan layanan pendukung | host | cpu 4 sampai 7 |
+| Target VMs (main, worker, other platforms) | KVM, 1 vCPU, 512 MiB, one P core per VM | cpu 0 to 3 |
+| Load tools (`oha`, `wrk`, `h2load`, `slowhttptest`) | host | cpu 8 to 13 (E cores) |
+| Host and supporting services | host | cpu 4 to 7 |
 
-- Jaringan: bridge `rklab0` (10.77.0.0/24) tanpa forwarding dan tanpa NAT. VM tidak bisa menjangkau internet kecuali `lab.sh nat on` dijalankan (untuk menarik image pesaing dan toolchain build; dibuka hanya selama pengukuran, lalu `nat off`).
-- Address VM: `10.77.0.<nomor>`, MAC `52:54:00:77:00:<nomor>`.
-- Governor CPU: `lab.sh governor performance` selama pengukuran, `governor restore` sesudahnya.
-- Image: image resmi yang dipin `rakitra-vm` (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.25), checksum diverifikasi.
+- Network: bridge `rklab0` (10.77.0.0/24) without forwarding and without NAT. A VM cannot reach the internet unless `lab.sh nat on` is run. NAT is needed to pull images of other platforms and build toolchains; turn it on only while needed, then run `nat off`.
+- VM address: `10.77.0.<number>`, MAC `52:54:00:77:00:<number>`.
+- CPU governor: `lab.sh governor performance` during measurements, `governor restore` afterwards.
+- Images: the official images pinned by `rakitra-vm` (Debian 12 and 13, Ubuntu 22.04 and 24.04, Alpine 3.25), with verified checksums.
 
-## Pemakaian
+## Usage
 
 ```sh
 tools/lab/lab.sh net-up
-tools/lab/lab.sh start main debian-12 11 0      # nama, image, nomor, core host
+tools/lab/lab.sh start main debian-12 11 0      # name, image, number, host core
 tools/lab/lab.sh start w1 ubuntu-24.04 12 1
 tools/lab/lab.sh wait main
 tools/lab/lab.sh ssh main uname -r
-tools/lab/lab.sh net-down                        # hentikan semua VM, hapus bridge
+tools/lab/lab.sh net-down                        # stop all VMs, delete the bridge
 ```
 
-Berkas kerja ada di `target/lab/` (tidak ikut git).
+Working files are in `target/lab/` (not tracked by git).
 
-## Verifikasi lab (2026-12-24)
+## Lab verification (2026-12-24)
 
-Empat image (Debian 12 dan 13, Ubuntu 24.04, Alpine 3.25) boot di lab dengan 1 vCPU / 512 MiB (sekitar 460 MiB terlihat oleh guest), SSH berkunci berfungsi, VM saling terhubung lewat bridge, dan internet tidak terjangkau dari guest. Afinitas QEMU dicek dengan `taskset -cp`. Ubuntu 22.04 belum dicoba di lab; dicoba di langkah 10.1b.
+Four images (Debian 12 and 13, Ubuntu 24.04, Alpine 3.25) boot in the lab with 1 vCPU / 512 MiB (about 460 MiB visible to the guest). Key based SSH works, the VMs reach each other over the bridge, and the internet is not reachable from a guest. QEMU affinity was checked with `taskset -cp`. Ubuntu 22.04 had not been tried in the lab at that point; it was tried in step 10.1b.
 
-## Gate panjang
+## Long running gates
 
-[tools/lab/gate.sh](../../tools/lab/gate.sh) menjalankan gate panjang (`cargo test`, `just check`, mutation, fuzz) terlepas dari terminal, dalam scope `systemd-run --user` dengan `MemoryMax` dan tanpa swap, di bawah `systemd-inhibit` supaya mesin tidak tidur. Alasannya: pada 2026-12-17 satu mutant membuat test membengkak sampai sekitar 29 GB dan OOM killer mematikan mesin; dengan batas ini scope-nya yang mati. Keluaran ada di `target/gates/<nama>.log` dan status akhir di `target/gates/<nama>.done`.
+[tools/lab/gate.sh](../../tools/lab/gate.sh) runs the long gates (`cargo test`, `just check`, mutation testing, fuzzing) detached from the terminal, in a `systemd-run --user` scope with `MemoryMax` and no swap, under `systemd-inhibit` so the machine does not sleep. The reason: on 2026-12-17 a single mutant made a test grow to about 29 GB and the OOM killer took down the machine. With this limit only the scope dies. Output is written to `target/gates/<name>.log` and the final status to `target/gates/<name>.done`.
 
 ```sh
 tools/lab/gate.sh b1-test 20G cargo test --workspace --all-features --locked

@@ -1,59 +1,49 @@
-# Kebijakan keamanan
+# Security policy
 
-*English summary below.*
+Security is Rakitra's first priority ([security design](docs/04-security.md)). Thank you for helping keep its users safe.
 
-Keamanan adalah prioritas nomor satu Rakitra ([docs/04-security.md](docs/04-security.md)). Terima kasih sudah membantu menjaga pengguna tetap aman.
+## Reporting a vulnerability
 
-## Cara melapor
+**Do not report vulnerabilities in public issues, pull requests or discussions.**
 
-**Jangan melaporkan kerentanan lewat issue, pull request, atau diskusi publik.**
+Report privately through one of these channels:
 
-Laporkan secara privat lewat salah satu jalur berikut:
+1. **GitHub Security Advisories** (preferred): open the *Security* tab of the repository and choose *Report a vulnerability*.
+2. **Email:** `security@rakitra.app`.
 
-1. **GitHub Security Advisories** (diutamakan): tab *Security* di repo → *Report a vulnerability*.
-2. **Email**: `security@rakitra.app`.
+Include as much of the following as you can:
 
-Sertakan sebisa mungkin:
+- the Rakitra version (`rakitra --version`), distribution and CPU architecture;
+- the affected component (`rakitrad`, `rakitra-proxy`, `rakitra-helper`, the installer and so on);
+- minimal steps to reproduce, or a proof of concept;
+- the impact you expect, for example escalation to root, a leaked secret or bypassed authentication;
+- whether and when you plan to publish your findings.
 
-- versi Rakitra (`rakitra --version`), distro, dan arsitektur CPU;
-- komponen yang terdampak (`rakitrad`, `rakitra-proxy`, `rakitra-helper`, installer, …);
-- langkah reproduksi atau proof of concept yang minimal;
-- dampak yang Anda perkirakan (mis. eskalasi ke root, kebocoran secret, bypass autentikasi);
-- apakah dan kapan Anda berencana mempublikasikan temuan ini.
+Do not test against servers you do not own, and do not access, change or delete data that is not yours.
 
-Jangan menguji terhadap server milik orang lain, dan jangan mengakses, mengubah, atau menghapus data yang bukan milik Anda.
+## Response targets
 
-## Target waktu respons
-
-| Tahap | Target |
+| Stage | Target |
 |---|---|
-| Konfirmasi laporan diterima | ≤ 3 hari kerja |
-| Penilaian awal (valid/tidak, tingkat keparahan) | ≤ 7 hari |
-| Perbaikan untuk keparahan kritis/tinggi | ≤ 30 hari |
-| Perbaikan untuk keparahan sedang/rendah | rilis terjadwal berikutnya |
+| We confirm that we received the report | within 3 business days |
+| First assessment (validity and severity) | within 7 days |
+| Fix for critical or high severity | within 30 days |
+| Fix for medium or low severity | next scheduled release |
 
-Kami memberi kabar perkembangan minimal setiap 14 hari sampai laporan selesai.
+We send an update at least every 14 days until the report is closed.
 
-## Pengungkapan
+## Disclosure
 
-- Kami memakai *coordinated disclosure*: perbaikan dikerjakan secara privat (branch `hotfix/*` di fork privat / security advisory), dirilis, lalu diumumkan bersama advisory (GHSA, dan CVE bila relevan).
-- Batas waktu pengungkapan adalah **90 hari** sejak laporan diterima, atau lebih cepat bila perbaikan sudah dirilis. Perpanjangan disepakati bersama pelapor.
-- Pelapor dicantumkan di advisory dan `CHANGELOG.md` (kategori `Security`), kecuali meminta anonim.
+- We follow coordinated disclosure. The fix is prepared privately in a security advisory, released, and then announced with a GHSA identifier and a CVE where relevant.
+- The disclosure deadline is **90 days** after we receive the report, or earlier once a fix is released. Extensions are agreed with the reporter.
+- We credit reporters in the advisory and in the `Security` section of the changelog, unless they ask to stay anonymous.
 
-## Versi yang didukung
+## Supported versions
 
-Sebelum `1.0.0`, perbaikan keamanan hanya dirilis untuk **versi minor terbaru** (`0.x`). Kebijakan untuk versi `1.0` ke atas ditetapkan sebelum rilis `1.0.0`.
+Before `1.0.0`, security fixes are released only for the **latest minor version** (`0.x`). The policy for `1.0` and later will be set before `1.0.0` is released.
 
-## Cakupan
+## Scope
 
-Termasuk: semua kode di repo ini (binary, crate, Web UI, installer, unit/service yang dipasang) dan artefak rilis resmi (`releases.rakitra.app`, `get.rakitra.app`).
+**In scope:** all code in this repository (binaries, crates, web UI, installer and the installed service units) and the official release artifacts (`releases.rakitra.app`, `get.rakitra.app`).
 
-Tidak termasuk: kerentanan pada aplikasi pengguna yang di-deploy dengan Rakitra, konfigurasi yang sengaja dilonggarkan pengguna (profil `custom`), serta serangan yang membutuhkan akses root di server.
-
----
-
-## English summary
-
-**Do not report vulnerabilities in public issues, pull requests or discussions.** Report privately through GitHub Security Advisories (*Security* tab → *Report a vulnerability*, preferred) or by email to `security@rakitra.app`. Include the version, distribution, affected component, minimal reproduction steps and the expected impact.
-
-We acknowledge reports within 3 business days, give an initial assessment within 7 days, and aim to fix critical and high severity issues within 30 days. We follow coordinated disclosure with a 90-day deadline and credit reporters unless they ask to stay anonymous. Before `1.0.0`, only the latest minor release receives security fixes.
+**Out of scope:** vulnerabilities in applications that users deploy with Rakitra, settings that a user deliberately loosened (the `custom` profile), and attacks that already require root on the server.

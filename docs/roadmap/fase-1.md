@@ -1,331 +1,331 @@
-# Fase 1: MVP · rencana kerja dan checklist
+# Phase 1: MVP work plan and checklist
 
-Rincian langkah untuk [Fase 1 di roadmap](../10-roadmap.md#fase-1-mvp-deploy-native-end-to-end-multi-server). Dokumen ini diperbarui setiap kali sebuah langkah selesai di-merge ke `develop`, jadi statusnya selalu bisa dibaca di sini.
+The detailed steps for [Phase 1 of the roadmap](../10-roadmap.md#phase-1-mvp-end-to-end-native-deployment-multi-server). This document is updated every time a step is merged into `develop`, so the current status can always be read here.
 
-**Perubahan urutan (2026-12-23)**: Web UI dasar (dulu M7) pindah ke [Fase 2](../10-roadmap.md#fase-2-container-database-auth-lengkap-web-ui-dasar), jadi Fase 1 fokus pada CLI dan API. Milestone sesudahnya dinomori ulang (Multi-server M8→M7, Alpine M9→M8, DNS-01 M10→M9); Installer tetap M6 dan Uji akhir M11→M10. Semua rujukan di `docs/` ikut diperbarui.
+**Change of order (2026-12-23):** the basic web UI (formerly M7) moved to [Phase 2](../10-roadmap.md#phase-2-containers-databases-full-authentication-basic-web-ui), so Phase 1 focuses on the CLI and API. Later milestones were renumbered (multi-server M8 to M7, Alpine M9 to M8, DNS-01 M10 to M9). The installer stays M6 and final testing moved from M11 to M10. All references in `docs/` were updated.
 
-**Fase 1 ditutup (keputusan owner, 2026-12-26)**: owner menganggap Fase 1 selesai. Butir berikut **tidak dikerjakan atau belum dibuktikan** dan dicatat sebagai utang, jadi kotaknya tetap kosong: 10.1 (matriks distro di CI), 10.2b (BIND/Knot dan OpenRC), 10.7e (soak 12 jam; baru 90 menit), dan 10.5 (rilis `v0.2.0`, tetap butuh persetujuan owner). CI `develop` juga belum terbukti hijau sejak perbaikan #181.
+**Phase 1 was closed (owner decision, 2026-12-26):** the owner considers Phase 1 finished. The following items were **not done or not yet proven** and are recorded as debt, so their boxes stay empty: 10.1 (distribution matrix in CI), 10.2b (BIND/Knot and OpenRC), 10.7e (12 hour soak; only 90 minutes so far), and 10.5 (release `v0.2.0`, which still needs owner approval). CI on `develop` has also not been proven green since the fix in #181.
 
-**Target akhir** (kriteria roadmap): app Node dan static site bisa di-deploy ke main dan worker di Debian, Ubuntu, dan Alpine, di VPS 1 vCPU / 512 MB, dengan anggaran RAM terpenuhi. Rilis `v0.2.0`.
+**Final goal** (roadmap criteria): Node apps and static sites can be deployed to the main server and workers on Debian, Ubuntu, and Alpine, on a 1 vCPU / 512 MB VPS, within the RAM budgets. Release `v0.2.0`.
 
-## Cara membaca
+## How to read this
 
-- Satu langkah kira-kira satu PR ke `develop`. Langkah yang besar boleh dipecah lagi menjadi beberapa PR; nomornya tetap.
-- Urutan milestone mengikuti roadmap: single-server Debian/Ubuntu → proxy + ACME → multi-server → Alpine/OpenRC → DNS provider tambahan. Setelah setiap milestone, hasilnya sudah bisa dipakai sendiri.
-- Penanda:
-  - 🔒 kode sensitif: wajib review independen di konteks bersih ([code-review](../dev/code-review.md)).
-  - 📝 butuh ADR yang disetujui owner sebelum kode ditulis.
-  - 📦 menambah dependensi: butuh persetujuan owner.
-- Status: ✅ selesai (dengan nomor PR) · 🔄 sedang dikerjakan · ⬜ belum dimulai · ⏸️ menunggu keputusan owner.
+- One step is roughly one PR into `develop`. A large step may be split into several PRs; its number does not change.
+- Milestones follow the roadmap order: single server Debian/Ubuntu, then proxy and ACME, multi-server, Alpine/OpenRC, and additional DNS providers. After each milestone the result is already usable on its own.
+- Markers:
+  - 🔒 sensitive code: needs an independent review in a clean context ([code review](../dev/code-review.md)).
+  - 📝 needs an ADR approved by the owner before code is written.
+  - 📦 adds a dependency: needs owner approval.
+- Status: ✅ done (with PR number), 🔄 in progress, ⬜ not started, ⏸️ waiting for an owner decision.
 
-## Ringkasan progres
+## Progress summary
 
-| Milestone | Isi | Langkah | Status |
+| Milestone | Contents | Steps | Status |
 |---|---|---|---|
-| M0 | Persiapan fase 1 | 4 | ✅ 4/4 |
-| M1 | Domain, data, dan crypto | 4 | ✅ 4/4 |
-| M2 | Autentikasi & API | 5 | ✅ 5/5 |
-| M3 | Runtime native systemd (single-server) | 7 | ✅ 7/7 |
+| M0 | Phase 1 preparation | 4 | ✅ 4/4 |
+| M1 | Domain, data and crypto | 4 | ✅ 4/4 |
+| M2 | Authentication and API | 5 | ✅ 5/5 |
+| M3 | Native systemd runtime (single server) | 7 | ✅ 7/7 |
 | M4 | CLI | 3 | ✅ 3/3 |
 | M5 | `rakitra-proxy` + ACME HTTP-01 | 7 | ✅ 7/7 |
-| M6 | Installer & `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
+| M6 | Installer and `rakitra setup` (Debian/Ubuntu) | 4 | ✅ 4/4 |
 | M7 | Multi-server | 5 | ✅ 5/5 |
 | M8 | Alpine/OpenRC + `rakitra-run` | 5 | ✅ 5/5 |
 | M9 | DNS-01 | 4 | ✅ |
-| M10 | Uji akhir, keamanan, ketahanan, benchmark, dokumentasi, rilis `v0.2.0` | 34 | Ditutup dengan utang (lihat catatan di atas) |
+| M10 | Final testing, security, resilience, benchmarks, documentation, release `v0.2.0` | 34 | Closed with debt (see the note above) |
 
-## M0 · Persiapan fase 1
+## M0 · Phase 1 preparation
 
-Hal yang harus ada sebelum kode fitur ditulis, supaya langkah berikutnya bisa dites di lingkungan nyata.
+What must exist before feature code is written, so the following steps can be tested in a real environment.
 
-- [x] **0.1** ✅ Rencana ini disetujui owner, beserta [keputusannya](#keputusan-owner) (2026-12-10).
-- [x] **0.2** ✅ 📝 [ADR 0006](../adr/0006-system-test-vm.md) (diterima, #24): lingkungan test sistem: VM QEMU dari cloud image resmi Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+, dijalankan lewat `just vm <distro> <test>`. Dipakai untuk semua test yang butuh systemd/OpenRC, nftables, cgroup v2, user Linux, dan root. Image diverifikasi checksum-nya.
-- [x] **0.3** ✅ Harness test sistem [`tools/vm`](../../tools/vm/README.md) (`rakitra-vm`, #25): menyalakan VM, memasang binary build musl, menjalankan skenario `smoke`, mengumpulkan log, mematikan VM. Default 1 vCPU / 512 MB. Lima image tier 1 dipin dan lulus.
-- [x] **0.4** ✅ Gate `just system <image>` (PR yang menyentuh helper/runtime/proxy/installer/`rakitra-run`) dan `just system-all` (semua distro, sebelum rilis), dicatat di [code-review](../dev/code-review.md#1-gate-otomatis-ci) dan [testing](../dev/testing.md#test-sistem) (#25).
+- [x] **0.1** ✅ This plan is approved by the owner, together with its [decisions](#owner-decisions) (2026-12-10).
+- [x] **0.2** ✅ 📝 [ADR 0006](../adr/0006-system-test-vm.md) (accepted, #24): the system test environment: QEMU VMs from official cloud images of Debian 12/13, Ubuntu 22.04/24.04, and Alpine 3.20+, run through `just vm <distro> <test>`. Used for every test that needs systemd or OpenRC, nftables, cgroup v2, Linux users, and root. Images are verified by checksum.
+- [x] **0.3** ✅ The system test harness [`tools/vm`](../../tools/vm/README.md) (`rakitra-vm`, #25): boots a VM, installs the musl build binaries, runs the `smoke` scenario, collects logs, and shuts the VM down. Default 1 vCPU / 512 MB. The five tier 1 images are pinned and pass.
+- [x] **0.4** ✅ The `just system <image>` gate (PRs that touch the helper, runtime, proxy, installer, or `rakitra-run`) and `just system-all` (every distribution, before a release), recorded in [code review](../dev/code-review.md#1-automated-gates-ci) and [testing](../dev/testing.md#system-tests) (#25).
 
-## M1 · Domain, data, dan crypto
+## M1 · Domain, data and crypto
 
-- [x] **1.1** ✅ Model domain di `rakitra-core`: newtype tervalidasi untuk nama project/app, hostname (IDNA, tanpa wildcard kecuali DNS-01), port (20000–29999), path rilis, nama env var, ukuran memori/CPU. Parse sekali di batas sistem, property test + fuzz target.
-  - **1.1a** (#26): nama project/environment/app, hostname, dan wildcard ([aturan](../06-interfaces.md#aturan-nama-dan-nilai)). Hanya ASCII: input Unicode ditolak dengan petunjuk punycode, tanpa dependensi IDNA (keputusan owner 2026-12-10).
-  - **1.1b** (#27): port, path di dalam rilis, nama env var, memori, dan CPU, plus fuzz target `core_domain` untuk semua tipe di atas. Path juga menolak semua karakter kontrol, bukan hanya NUL.
-- [x] **1.2** ✅ Migrasi `0002`: `servers`, `projects`, `environments`, `apps`, `domains`. Semua `STRICT` dengan `CHECK` yang cocok dengan validasi Rust. Repository + test migrasi dari `0001`. Tabel lain dibuat bersama kodenya, masing-masing dengan migrasinya sendiri (keputusan owner 2026-12-10): `env_vars` di 1.4, `users`/`credentials`/`sessions` di 2.1–2.2, `deployments`/`releases` di 3.3, `certificates` di 5.3.
-  - **1.2a** (#28): ID baru (`ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`), `ServerName`, migrasi `0002` ([skema](../08-data.md#migrasi-0002-workload)), penghapusan `RESTRICT`, dan test bahwa `CHECK` SQL dan tipe Rust memberi jawaban yang sama.
-  - **1.2b** (#29): repository buat, baca, daftar, dan hapus, masing-masing satu transaksi dengan entri audit-nya ([repository](../08-data.md#repository-workload)). `DomainHost` (hostname atau wildcard) dan konversi batas memori/CPU dari angka yang disimpan ditambahkan di `rakitra-core`.
-- [x] **1.3** ✅ 📝 Retensi `audit_log` dan backup pra-migrasi (ditunda dari fase 0, [08-data](../08-data.md#migrasi)): penghapusan hanya untuk entri di atas batas umur dan tercatat di log itu sendiri.
-  - ADR [0007](../adr/0007-audit-retention.md) diterima (2026-12-10): lantai 90 hari di trigger, riwayat hanya dipotong dari awal, `--audit-retention-days` (default 365), 3 backup pra-migrasi terakhir disimpan.
-  - **1.3a** (#31): migrasi `0003` (trigger: lantai 90 hari, potong dari awal, tanpa `REPLACE`), `Database::purge_audit` per batch 5.000 dengan entri `audit.purge`, dan rotasi 3 backup pra-migrasi ([retensi](../08-data.md#retensi-audit_log-migrasi-0003)).
-  - **1.3b** (#32): `rakitrad --audit-retention-days` (90–3650, default 365), retensi saat start lalu setiap 24 jam, dan peringatan di log untuk backup yang tidak bisa dihapus serta entri audit bertanggal di masa depan.
-- [x] **1.4** ✅ 🔒 📝 📦 Crate `rakitra-crypto`: enkripsi secret XChaCha20-Poly1305 dengan AAD terikat ke app + nama variabel, `SecretString` di semua API, zeroize. ADR: lokasi dan pemuatan master key, rotasi key. Termasuk migrasi tabel `env_vars`, yang bentuk ciphertext-nya ditentukan ADR ini.
-  - ADR [0008](../adr/0008-secret-encryption.md) diterima (2026-12-11): XChaCha20-Poly1305 dengan AAD terikat ke app + nama, HKDF-SHA256 per tujuan, key dari systemd credential (`LoadCredentialEncrypted`), rotasi dengan key id di header, dan 6 dependensi langsung RustCrypto/iqlusion.
-  - **1.4a** (#34): crate `rakitra-crypto` (`MasterKey`, `Keyring` dengan key aktif dan key lama, `seal_env`/`open_env` format v1, error tanpa isi secret), failpoint untuk sumber acak, HKDF, dan enkripsi, serta fuzz target `crypto_env`.
-  - **1.4b** (#36): migrasi `0004` (`env_vars`: `CHECK` bentuk nilai tersegel dan key id, paling banyak 256 per app, baris tidak bisa pindah app/nama, `RESTRICT`), repository set/baca/daftar/hapus dengan audit tanpa nilai, jumlah baris per key, dan rotasi `rekey_env` per batch ([env var](../08-data.md#env-var-migrasi-0004-dan-0013)).
-  - [Amandemen kedua ADR 0008](../adr/0008-secret-encryption.md#amandemen-14c) (aturan jalur dan mode file key, penolakan start untuk key aktif yang salah, rotasi yang melewati baris rusak) diterapkan di 1.4c dan disetujui owner (2026-12-11).
-  - **1.4c** (#37): `rakitrad --key-dir` (default `$CREDENTIALS_DIRECTORY`), pemeriksaan direktori dan file key, start ditolak tanpa key atau saat key yang dipakai tabel hilang, dan rotasi saat start ([memuat master key](../04-security.md#memuat-master-key)).
+- [x] **1.1** ✅ The domain model in `rakitra-core`: validated newtypes for project and app names, hostnames (IDNA, no wildcard except with DNS-01), ports (20000 to 29999), release paths, env var names, and memory/CPU sizes. Parsed once at the system boundary, with property tests and fuzz targets.
+  - **1.1a** (#26): project, environment, and app names, hostnames, and wildcards ([rules](../06-interfaces.md#name-and-value-rules)). ASCII only: Unicode input is refused with a punycode hint, without an IDNA dependency (owner decision 2026-12-10).
+  - **1.1b** (#27): ports, paths inside a release, env var names, memory, and CPU, plus the `core_domain` fuzz target for all types above. Paths also refuse every control character, not only NUL.
+- [x] **1.2** ✅ Migration `0002`: `servers`, `projects`, `environments`, `apps`, `domains`. All `STRICT`, with `CHECK` constraints that match the Rust validation. Repositories and a migration test from `0001`. Other tables are created with their code, each with its own migration (owner decision 2026-12-10): `env_vars` in 1.4, `users`/`credentials`/`sessions` in 2.1 and 2.2, `deployments`/`releases` in 3.3, `certificates` in 5.3.
+  - **1.2a** (#28): the new ids (`ServerId`, `ProjectId`, `EnvironmentId`, `AppId`, `DomainId`), `ServerName`, migration `0002` ([schema](../08-data.md#workload-migration-0002)), `RESTRICT` deletion, and tests that the SQL `CHECK`s and the Rust types give the same answers.
+  - **1.2b** (#29): repositories to create, read, list, and delete, each in one transaction with its audit entry ([repository](../08-data.md#workload-repository)). `DomainHost` (hostname or wildcard) and the conversion of memory and CPU limits from the stored numbers were added to `rakitra-core`.
+- [x] **1.3** ✅ 📝 `audit_log` retention and pre-migration backups (deferred from Phase 0, [08-data](../08-data.md#migrations)): deletion only for entries above the age limit, and recorded in the log itself.
+  - ADR [0007](../adr/0007-audit-retention.md) accepted (2026-12-10): a 90 day floor in a trigger, history only cut from the start, `--audit-retention-days` (default 365), and the last 3 pre-migration backups kept.
+  - **1.3a** (#31): migration `0003` (triggers: 90 day floor, cut from the start, no `REPLACE`), `Database::purge_audit` in batches of 5,000 with an `audit.purge` entry, and rotation of 3 pre-migration backups ([retention](../08-data.md#audit-log-retention-migration-0003)).
+  - **1.3b** (#32): `rakitrad --audit-retention-days` (90 to 3650, default 365), retention at startup and every 24 hours, and log warnings for backups that cannot be removed and audit entries dated in the future.
+- [x] **1.4** ✅ 🔒 📝 📦 The `rakitra-crypto` crate: XChaCha20-Poly1305 secret encryption with AAD bound to the app and variable name, `SecretString` in every API, zeroize. ADR: where the master key lives and how it is loaded, and key rotation. Includes the `env_vars` table migration, whose ciphertext shape the ADR decides.
+  - ADR [0008](../adr/0008-secret-encryption.md) accepted (2026-12-11): XChaCha20-Poly1305 with AAD bound to app and name, HKDF-SHA256 per purpose, the key from a systemd credential (`LoadCredentialEncrypted`), rotation with a key id in the header, and 6 direct RustCrypto/iqlusion dependencies.
+  - **1.4a** (#34): the `rakitra-crypto` crate (`MasterKey`, `Keyring` with an active and old keys, `seal_env`/`open_env` format v1, errors without secret contents), failpoints for the random source, HKDF, and encryption, and the `crypto_env` fuzz target.
+  - **1.4b** (#36): migration `0004` (`env_vars`: `CHECK`s on the sealed value shape and key id, at most 256 per app, a row cannot move to another app or name, `RESTRICT`), repository set/read/list/delete with an audit without values, the row count per key, and batched `rekey_env` rotation ([env vars](../08-data.md#env-vars-migrations-0004-and-0013)).
+  - The [second amendment to ADR 0008](../adr/0008-secret-encryption.md#amendment-14c) (path and file mode rules for keys, refusing to start on a wrong active key, rotation that skips corrupt rows) was applied in 1.4c and approved by the owner (2026-12-11).
+  - **1.4c** (#37): `rakitrad --key-dir` (default `$CREDENTIALS_DIRECTORY`), checks on the key directory and file, refusing to start without a key or when a key used by the table is missing, and rotation at startup ([loading the master key](../04-security.md#loading-the-master-key)).
 
-## M2 · Autentikasi & API
+## M2 · Authentication and API
 
-- [x] **2.1** ✅ 🔒 📦 Crate `rakitra-auth`: password Argon2id (parameter disesuaikan dengan RAM 512 MB), TOTP + recovery codes, pembanding waktu-konstan, respons login gagal identik untuk user ada/tidak ada. Termasuk migrasi tabel `users` dan `credentials`.
-  - Keputusan owner (2026-12-11):
-    - Argon2id m = 12 MiB, t = 3, p = 1, hash satu per satu;
-    - TOTP ditulis sendiri di atas `hmac` + `sha1` (RustCrypto), bukan `totp-rs`;
-    - secret TOTP disegel `rakitra-crypto` dengan key HKDF tersendiri dan AAD user id (amandemen ADR 0008 di 2.1b);
-    - dependensi `argon2` (beserta `blake2` dan `base64ct` yang ditariknya; `blake2` dicantumkan langsung hanya untuk fitur `zeroize`), `sha1`, `hmac`, `ctutils`, dengan fitur `zeroize` di `argon2`, `blake2`, `hmac`, dan `sha1`.
-  - **2.1a** (#39): crate `rakitra-auth` (password minimal 12 karakter dan maksimal 1024 byte, hash Argon2id berversi 49 byte, hash dummy; TOTP RFC 6238 dengan jendela ±1 langkah dan tanpa pemakaian ulang; 10 recovery code 80 bit, hash SHA-256), failpoint untuk sumber acak, Argon2id, dan HMAC, serta fuzz target `auth_input`.
-  - Keputusan owner tambahan (2026-12-11): password dinormalisasi ke NFKC (dependensi `unicode-normalization`, yang menarik `tinyvec`).
-  - **2.1b** (#40): `UserId`, segel secret TOTP di `rakitra-crypto` (key HKDF `rakitra totp v1`, AAD user id, 65 byte; [amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-21b)), dan normalisasi NFKC untuk password.
-  - **2.1c** (#41): `Username`, migrasi `0005` (`users`, `credentials`: hash password, secret TOTP tersegel, hash recovery code, dengan `CHECK` bentuknya), repository dengan audit, sekali pakai lewat *compare-and-set* di SQL, serta pemeriksaan key dan rotasi saat start yang mencakup secret TOTP ([akun](../08-data.md#akun-migrasi-0005)).
-  - Keputusan owner (2026-12-11): masalah secret TOTP saat start hanya memberi peringatan, dan user yang terkunci dipulihkan lewat jalur darurat root di 2.4.
-  - **2.1d** (#43): `rakitrad::login::sign_in`: respons dan biaya identik untuk user yang ada dan tidak ada (hash dummy), faktor kedua TOTP atau recovery code yang masing-masing hanya sekali pakai, dan audit `user.sign_in`.
-- [x] **2.2** ✅ 🔒 Sesi server-side: cookie `__Host-` + `Secure` + `HttpOnly` + `SameSite=Strict`, token CSRF, idle & absolute timeout, daftar sesi + revoke, re-auth (sudo mode) untuk aksi sensitif. Termasuk migrasi tabel `sessions`.
-  - **2.2a** (#44): `SessionToken` di `rakitra-auth` (256 bit acak, `rks1_` + hex, hash SHA-256 berlabel, token CSRF turunan yang dibandingkan dalam waktu konstan), `SessionId` di `rakitra-core`, failpoint sumber acak, dan fuzz target `auth_input` yang mencakup token sesi.
-  - **2.2b** (#45): migrasi `0006` (`sessions`: hash token, batas absolut, pemakaian terakhir, jendela sudo, paling banyak 16 per user), repository dengan audit, login yang membuka sesi dalam transaksinya, dan pencabutan sesi saat password diganti ([sesi](../08-data.md#sesi-migrasi-0006)).
-  - **2.2c** (#46): `rakitrad::session`: sesi dari bearer token atau cookie `__Host-rakitra-session` (tidak boleh keduanya), token CSRF untuk request cookie yang mengubah state, `Set-Cookie` sesi, autentikasi ulang untuk mode sudo, dan penghapusan sesi yang berakhir setiap 24 jam.
-- [x] **2.3** ✅ 🔒 Brute-force protection: rate limit + lockout bertahap per akun dan per IP, dengan state yang dibatasi ukurannya. Wajib terpasang sebelum endpoint login dibuka di 2.5, karena antrean Argon2id di `rakitra-auth` dibatasi secara global (8 pemanggilan) dan bisa dipenuhi banjir login. Selain batas per akun dan per IP, perlu batas global untuk login, supaya banjir dari banyak alamat tidak menghabiskan antrean dan penggantian password oleh admin tetap bisa berjalan. Autentikasi ulang (`reauth`) memeriksa password juga, jadi ikut dibatasi dengan aturan yang sama.
-  - `rakitrad::throttle`: penundaan per username sejak percobaan salah ke-5 (1 detik, berlipat dua, paling lama 15 menit), per asal sejak percobaan ke-10 yang tidak berhasil login (IPv4, IPv6 /64, atau uid socket; paling lama 1 jam), dan token bucket global (10 percobaan, bertambah satu setiap 500 ms). Percobaan dihitung saat masuk dan diselesaikan dengan tiket, jadi request paralel tidak melewati penundaan. Tabelnya dibatasi 1.024 username dan 4.096 asal. Dipasang di `sign_in` dan `reauth` sebelum Argon2id ([04-security](../04-security.md#autentikasi-web-ui--api)).
-- [x] **2.4** ✅ 🔒 📝 Otorisasi di lapisan service (role `owner` untuk MVP, RBAC penuh di fase 2) dan audit log untuk setiap aksi yang mengubah state. ADR yang memperbarui [ADR 0004](../adr/0004-local-api.md): socket lokal juga wajib login, kecuali jalur darurat root. Jalur darurat itu wajib bisa mereset TOTP dan recovery code seorang user, karena `rakitrad` tetap start walaupun secret TOTP tidak bisa dibuka (2.1c).
-  - [ADR 0009](../adr/0009-api-authentication.md). Socket untuk grup `rakitra` (direktori `2750` dengan setgid, socket `0660`), uid pemanggil sebagai asal request, `rakitrad::access` (pemanggil, operasi, mode sudo, jalur darurat root), serta `create_first_owner` dan `reset_second_factor` di database. Endpoint yang memakainya datang di 2.5.
-- [x] **2.5** ✅ Endpoint API: auth, users (admin pertama), projects, apps, domains, env, audit (endpoint deployment pindah ke 3.3). OpenAPI digenerate, error konsisten, batas ukuran body.
-  - **2.5a**: state router (`Database`, `Keyring`, `Throttle`, jam), body JSON paling besar 64 KiB dengan `deny_unknown_fields` ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25a)), kode error baru beserta `Retry-After` dan `WWW-Authenticate`, serta endpoint sesi: login (`POST /v1/session`, transport `bearer` atau `cookie`), baca sesi, logout, dan autentikasi ulang (`POST /v1/session/reauth`). (#49)
-  - **2.5b**: akun sendiri: daftar dan cabut sesi sendiri, ganti password, daftarkan TOTP (secret dibuat server dan menunggu di memori sampai dikonfirmasi dengan kode), hapus TOTP, dan recovery code baru. Mengganti kredensial butuh mode sudo dan mencabut sesi lain. Kode error baru `conflict` dan `422` ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25b)). (#50)
-  - **2.5c**: user: daftar, buat, hapus (owner terakhir tetap ada), reset password, reset faktor kedua, dan cabut semua sesi seorang user, termasuk jalur darurat root tanpa sesi dan pembuatan owner pertama. Operasi sudo diperiksa lagi saat ditulis lewat sesi pemanggil ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25c)). (#51)
-  - **2.5d**: project, environment, app, dan server: daftar, baca, buat, dan hapus (daftar saja untuk server). Menghapus project butuh mode sudo. `rakitrad` mendaftarkan server `main` saat start pertama, dan app berjalan di sana kecuali menyebut server lain ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25d)). (#52)
-  - **2.5e**: domain dan env var sebuah app: daftar, tambah, baca, dan hapus domain; daftar nama env var, set, hapus, dan lihat nilainya. Melihat nilai butuh mode sudo dan dicatat di log audit sebagai `env.reveal` dalam transaksi yang membaca nilai itu ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25e)). (#53)
-  - **2.5f**: log audit per halaman (`GET /v1/audit`) dan [matriks otorisasi](../api/authorization.md) yang diuji untuk setiap operasi di OpenAPI, sehingga endpoint tanpa baris membuat CI gagal ([amandemen ADR 0004](../adr/0004-local-api.md#amandemen-25f)). (#54)
-  - Keputusan owner (2026-12-12): endpoint deployment dikerjakan di langkah 3.3, karena tabel `deployments` baru dibuat di sana. Schemathesis ditunda, karena memasangnya menambah alat Python ke toolchain dan gate CI.
+- [x] **2.1** ✅ 🔒 📦 The `rakitra-auth` crate: Argon2id passwords (parameters fitted to 512 MB of RAM), TOTP and recovery codes, constant time comparison, identical failed login responses for existing and missing users. Includes the `users` and `credentials` table migration.
+  - Owner decisions (2026-12-11):
+    - Argon2id m = 12 MiB, t = 3, p = 1, hashed one at a time;
+    - TOTP written in house on top of `hmac` and `sha1` (RustCrypto), not `totp-rs`;
+    - the TOTP secret sealed by `rakitra-crypto` with its own HKDF key and the user id as AAD (ADR 0008 amendment in 2.1b);
+    - the `argon2` dependency (with the `blake2` and `base64ct` it pulls in; `blake2` is listed directly only for its `zeroize` feature), `sha1`, `hmac`, and `ctutils`, with the `zeroize` feature on `argon2`, `blake2`, `hmac`, and `sha1`.
+  - **2.1a** (#39): the `rakitra-auth` crate (passwords of at least 12 characters and at most 1,024 bytes, a versioned 49 byte Argon2id hash, a dummy hash; RFC 6238 TOTP with a ±1 step window and no reuse; 10 recovery codes of 80 bits, SHA-256 hashed), failpoints for the random source, Argon2id, and HMAC, and the `auth_input` fuzz target.
+  - Additional owner decision (2026-12-11): passwords are normalized to NFKC (the `unicode-normalization` dependency, which pulls in `tinyvec`).
+  - **2.1b** (#40): `UserId`, sealing of the TOTP secret in `rakitra-crypto` (HKDF key `rakitra totp v1`, user id as AAD, 65 bytes; [ADR 0008 amendment](../adr/0008-secret-encryption.md#amendment-21b)), and NFKC normalization for passwords.
+  - **2.1c** (#41): `Username`, migration `0005` (`users`, `credentials`: password hash, sealed TOTP secret, recovery code hashes, with `CHECK`s on their shapes), repositories with audit, single use through *compare-and-set* in SQL, and the key check and rotation at startup covering TOTP secrets ([accounts](../08-data.md#accounts-migration-0005)).
+  - Owner decision (2026-12-11): a problem with a TOTP secret at startup only raises a warning, and a locked out user is recovered through the root emergency path in 2.4.
+  - **2.1d** (#43): `rakitrad::login::sign_in`: identical response and cost for existing and missing users (dummy hash), a second factor of TOTP or recovery code, each usable only once, and the `user.sign_in` audit entry.
+- [x] **2.2** ✅ 🔒 Server side sessions: a `__Host-` cookie with `Secure`, `HttpOnly`, `SameSite=Strict`, a CSRF token, idle and absolute timeouts, session list and revocation, and reauthentication (sudo mode) for sensitive actions. Includes the `sessions` table migration.
+  - **2.2a** (#44): `SessionToken` in `rakitra-auth` (256 random bits, `rks1_` + hex, a labelled SHA-256 hash, a derived CSRF token compared in constant time), `SessionId` in `rakitra-core`, a failpoint for the random source, and the `auth_input` fuzz target covering session tokens.
+  - **2.2b** (#45): migration `0006` (`sessions`: token hash, absolute limit, last use, sudo window, at most 16 per user), a repository with audit, login that opens the session in its transaction, and session revocation when a password changes ([sessions](../08-data.md#sessions-migration-0006)).
+  - **2.2c** (#46): `rakitrad::session`: a session from a bearer token or the `__Host-rakitra-session` cookie (not both), a CSRF token for cookie requests that change state, the session `Set-Cookie`, reauthentication for sudo mode, and removal of expired sessions every 24 hours.
+- [x] **2.3** ✅ 🔒 Brute force protection: rate limit and progressive lockout per account and per IP, with bounded state. Must be in place before the login endpoint opens in 2.5, because the Argon2id queue in `rakitra-auth` is globally bounded (8 callers) and a login flood could fill it. Besides the per account and per IP limits, a global login limit is needed, so that a flood from many addresses cannot exhaust the queue and an admin password change still works. Reauthentication (`reauth`) checks a password too, so it is limited by the same rules.
+  - `rakitrad::throttle`: a delay per username from the 5th wrong attempt (1 second, doubling, at most 15 minutes), per origin from the 10th attempt that did not sign in (IPv4, IPv6 /64, or socket uid; at most 1 hour), and a global token bucket (10 attempts, one more every 500 ms). An attempt is counted on entry and settled with a ticket, so parallel requests cannot get past the delay. The tables are bounded to 1,024 usernames and 4,096 origins. Installed in `sign_in` and `reauth` before Argon2id ([04-security](../04-security.md#authentication-web-ui-and-api)).
+- [x] **2.4** ✅ 🔒 📝 Authorization at the service layer (the `owner` role for the MVP, full RBAC in Phase 2) and an audit log for every state changing action. An ADR updating [ADR 0004](../adr/0004-local-api.md): the local socket also requires a login, except for the root emergency path. That path must be able to reset a user's TOTP and recovery codes, because `rakitrad` still starts when a TOTP secret cannot be opened (2.1c).
+  - [ADR 0009](../adr/0009-api-authentication.md). The socket for the `rakitra` group (directory `2750` with setgid, socket `0660`), the caller uid as the request origin, `rakitrad::access` (caller, operation, sudo mode, root emergency path), and `create_first_owner` and `reset_second_factor` in the database. The endpoints that use them arrive in 2.5.
+- [x] **2.5** ✅ API endpoints: auth, users (first admin), projects, apps, domains, env, audit (deployment endpoints moved to 3.3). Generated OpenAPI, consistent errors, body size limits.
+  - **2.5a**: router state (`Database`, `Keyring`, `Throttle`, clock), a JSON body of at most 64 KiB with `deny_unknown_fields` ([ADR 0004 amendment](../adr/0004-local-api.md#amendment-25a)), new error codes with `Retry-After` and `WWW-Authenticate`, and the session endpoints: login (`POST /v1/session`, `bearer` or `cookie` transport), read session, logout, and reauthentication (`POST /v1/session/reauth`). (#49)
+  - **2.5b**: your own account: list and revoke your sessions, change password, enroll TOTP (the server creates the secret, which waits in memory until confirmed with a code), remove TOTP, and new recovery codes. Changing a credential needs sudo mode and revokes other sessions. New error codes `conflict` and `422` ([ADR 0004 amendment](../adr/0004-local-api.md#amendment-25b)). (#50)
+  - **2.5c**: users: list, create, delete (the last owner stays), reset password, reset the second factor, and revoke all sessions of a user, including the root emergency path without a session and creating the first owner. Sudo operations are checked again when written through the caller's session ([ADR 0004 amendment](../adr/0004-local-api.md#amendment-25c)). (#51)
+  - **2.5d**: projects, environments, apps, and servers: list, read, create, and delete (list only for servers). Deleting a project needs sudo mode. `rakitrad` registers the `main` server on first start, and apps run there unless they name another ([ADR 0004 amendment](../adr/0004-local-api.md#amendment-25d)). (#52)
+  - **2.5e**: domains and env vars of an app: list, add, read, and delete domains; list env var names, set, delete, and reveal values. Revealing a value needs sudo mode and is recorded in the audit log as `env.reveal` in the same transaction that reads the value ([ADR 0004 amendment](../adr/0004-local-api.md#amendment-25e)). (#53)
+  - **2.5f**: a paged audit log (`GET /v1/audit`) and an [authorization matrix](../api/authorization.md) tested for every operation in OpenAPI, so an endpoint without a row fails CI ([ADR 0004 amendment](../adr/0004-local-api.md#amendment-25f)). (#54)
+  - Owner decision (2026-12-12): deployment endpoints are done in step 3.3, because the `deployments` table is only created there. Schemathesis is postponed, because installing it adds a Python tool to the toolchain and CI gate.
 
-## M3 · Runtime native systemd (single-server)
+## M3 · Native systemd runtime (single server)
 
-- [x] **3.1** ✅ 🔒 📝 Allowlist helper bertambah: buat/hapus user `rk-<app>`, tulis/hapus unit systemd dari spec bertipe, start/stop/restart service, pasang env file `0600`, dan hapus data app. Status service dibaca `rakitrad` sendiri, karena tidak butuh root. Tanpa shell, setiap argumen tervalidasi, fuzz target untuk tiap request baru ([ADR 0010](../adr/0010-native-runtime-systemd.md)). (#57)
-- [x] **3.2** ✅ Crate `rakitra-runtime`: trait `RuntimeDriver` dan implementasi native yang memanggil helper untuk operasi root dan `systemctl show` untuk status. Kontrol systemd lewat `systemctl` tanpa shell, dan unit disusun helper dengan semua direktif hardening ([ADR 0010](../adr/0010-native-runtime-systemd.md)). Klien helper membaca jawaban dengan batas waktu 150 detik. (#58)
-- [x] **3.3** ✅ Layout rilis `/srv/rakitra/apps/<app>/releases/<id>`, symlink `current` yang diganti atomik, alokasi port, dan pemulihan deploy setengah jadi saat `rakitrad` start. Termasuk migrasi tabel `deployments` dan `releases` (state machine deploy dan port per instance), serta endpoint API deployment beserta barisnya di [matriks otorisasi](../api/authorization.md) (dipindah dari 2.5). ([ADR 0011](../adr/0011-deployments-and-releases.md)) (#60, #61, #62)
-- [x] **3.4** ✅ 📦 Crate `rakitra-build`: deteksi tipe proyek (static, Node, Go, binary), toolchain per versi di `/srv/rakitra/toolchains/` diunduh dengan verifikasi checksum, antrean 1 build, limit memori build. ([ADR 0012](../adr/0012-builds-and-toolchains.md)) (#65, #67, #68, #69, #70)
-  - **3.4a**: crate `rakitra-build`: deteksi Go, Node, dan static; daftar toolchain yang di-pin dengan SHA-256; unduhan lewat `curl` sistem; ekstraksi `.tar.gz` yang aman (dependensi `tar` dan `flate2`); penyalinan hasil build ke direktori rilis; fuzz target `build_archive` ([amandemen 3.4a](../adr/0012-builds-and-toolchains.md#amandemen-34a)). (#65)
-  - **3.4b**: request helper `run_build`: setiap langkah build berjalan sebagai `rk-<app>` di unit `systemd-run` dengan sandbox app, batas memori 1 GB, dan batas waktu 30 menit; protokol IPC versi 3; `PATH` toolchain untuk instance; fuzz target `helper_build` ([amandemen 3.4b](../adr/0012-builds-and-toolchains.md#amandemen-34b)). (#67)
-  - **3.4c**: tahap build di mesin deploy: sumber di `sources/<deployment-id>`, deteksi, unduhan toolchain, `run_build`, salinan hasil build ke rilis baru, dan pembersihan sumber saat pemulihan ([amandemen 3.4c](../adr/0012-builds-and-toolchains.md#amandemen-34c)). (#68)
-  - **Isolasi direktori app**: `/srv/rakitra/apps/<app>` milik `rakitrad:rk-<app>` dan direktori build milik `rk-<app>:rakitrad`, keduanya `0750` dan dibuat helper ([amandemen isolasi](../adr/0012-builds-and-toolchains.md#amandemen-isolasi-direktori-build)). (#69)
-  - **3.4d**: `rakitra.toml` (dependensi `toml`, hanya parser) dan tipe binary: sumber disalin ke rilis tanpa build; fuzz target `build_config` ([ADR 0013](../adr/0013-rakitra-toml.md)). (#70)
-- [x] **3.5** ✅ 🔒 Sumber deploy: upload artefak (tar, dengan proteksi path traversal, symlink, dan zip bomb) dan Git (clone shallow dengan timeout dan batas ukuran). (#71, #72, #73, #74, #75, #76)
-  - **3.5a**: upload `.tar.gz` lewat `POST /v1/apps/{id}/deployments` (`application/gzip`, paling besar 512 MiB, isi 2 GiB / 200 000 entri, 2 upload bersamaan, 15 menit); diantrekan sebelum dibaca (tabel `receiving_uploads`, migrasi `0009`); kode error `archive_invalid` ([amandemen 3.5a](../adr/0011-deployments-and-releases.md#amandemen-35a)). (#71)
-  - **3.5b**: request helper `fetch_git`: `git clone --depth=1` sebagai `rk-<app>` lewat `systemd-run` (https saja, tanpa hook, submodule, atau LFS; 512 MB, 10 menit, 1 GiB / 200 000 entri); tipe `GitUrl` dan `GitBranch` ([amandemen 3.5b](../adr/0011-deployments-and-releases.md#amandemen-35b)). (#72)
-  - **3.5c**: sumber Git per app di database dan API, deploy `git` yang mengambil repo lalu membangunnya. (#73)
-  - **3.5d**: token HTTPS repo privat, tersegel dengan key HKDF sendiri ([amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-35d)), sampai ke git lewat `EnvironmentFile=` root `0600` di tmpfs, bukan property unit; `PUT`/`DELETE /v1/apps/{id}/git/token`, token dihapus bila host URL berubah ([amandemen 3.5d](../adr/0011-deployments-and-releases.md#amandemen-35d)). (#74, #75, #76)
-- [x] **3.6** ✅ 🔒 Webhook GitHub/GitLab: verifikasi signature HMAC waktu-konstan, filter branch, idempoten terhadap pengiriman ulang. (#78, #79, #80)
-  - **3.6a**: secret webhook 256 bit tersegel dengan key `rakitra webhook v1` ([amandemen 3.6a](../adr/0008-secret-encryption.md#amandemen-36a)), verifikasi GitHub/GitLab waktu-konstan di `rakitra-auth`, tabel `git_webhooks` dan `webhook_deliveries` (migrasi `0012`) dengan pencatatan push yang idempoten dan menggabungkan antrean ([ADR 0014](../adr/0014-webhooks.md)). (#78)
-  - **3.6b**: `POST`/`DELETE /v1/apps/{id}/git/webhook` membuat (menampilkan secret sekali) dan menghapus webhook, `has_webhook` di detail sumber Git; secret webhook ikut diperiksa dan dirotasi saat start; id pengiriman yang lebih tua dari 7 hari dihapus di putaran retensi. (#79)
-  - **3.6c**: endpoint penerima `POST /v1/hooks/{id}/{github|gitlab}` tanpa sesi: body ≤ 1 MiB dibaca sebelum apa pun, `401` yang sama untuk semua pengiriman tanpa signature yang sah, hanya JSON, fuzz target `webhook_delivery` ([ADR 0014](../adr/0014-webhooks.md#endpoint-penerima)). (#80)
-- [x] **3.7** ✅ Env vars terenkripsi disuntikkan lewat env file `root:root 0600` yang dibaca systemd ([ADR 0010](../adr/0010-native-runtime-systemd.md)); log app dari journald, bisa di-stream (SSE). ([ADR 0015](../adr/0015-env-file-and-app-logs.md)) (#81, #82, #83)
-  - **3.7a**: batas total env var 1 MiB per app (migrasi `0013`, kode error `env_too_large`); env file berisi nilai env var ditulis setiap start, rollback juga, lewat staging yang dihapus setelah dipasang helper. (#81)
-  - **3.7b**: request helper `read_logs` (protokol IPC versi 4) membaca log unit instance app dari `journalctl` baris demi baris, dengan cursor `LogCursor`, pesan paling besar 4 KiB, dan jawaban paling besar 48 KiB; cocok dengan `_UID` dan `RAKITRA_APP` (`LogExtraFields` di unit instance), paling banyak 2 pembacaan bersamaan; fuzz target `helper_logs`. (#82)
-  - **3.7c**: `GET /v1/apps/{id}/logs` dan stream SSE `GET /v1/apps/{id}/logs/stream` (event `log`, `id` = cursor, `Last-Event-ID`, poll 1 detik, keep-alive 15 detik, umur 1 jam, paling banyak 4 stream, kode error `too_many_log_streams`); sesi dibaca ulang setiap putaran tanpa mencatat pemakaian; fuzz target `api_log_request` ([ADR 0015](../adr/0015-env-file-and-app-logs.md#api-log)). (#83)
+- [x] **3.1** ✅ 🔒 📝 The helper allowlist grows: create and remove the `rk-<app>` user, write and remove systemd units from a typed spec, start, stop, and restart services, install a `0600` env file, and delete app data. `rakitrad` reads service status itself, because that needs no root. No shell, every argument validated, a fuzz target for every new request ([ADR 0010](../adr/0010-native-runtime-systemd.md)). (#57)
+- [x] **3.2** ✅ The `rakitra-runtime` crate: a `RuntimeDriver` trait and a native implementation that calls the helper for root operations and `systemctl show` for status. systemd is controlled through `systemctl` without a shell, and the helper composes units with every hardening directive ([ADR 0010](../adr/0010-native-runtime-systemd.md)). The helper client reads answers with a 150 second deadline. (#58)
+- [x] **3.3** ✅ The release layout `/srv/rakitra/apps/<app>/releases/<id>`, an atomically swapped `current` symlink, port allocation, and recovery of half finished deploys when `rakitrad` starts. Includes the `deployments` and `releases` table migration (deploy state machine and port per instance), and the deployment API endpoints with their rows in the [authorization matrix](../api/authorization.md) (moved from 2.5). ([ADR 0011](../adr/0011-deployments-and-releases.md)) (#60, #61, #62)
+- [x] **3.4** ✅ 📦 The `rakitra-build` crate: project type detection (static, Node, Go, binary), toolchains per version in `/srv/rakitra/toolchains/` downloaded with checksum verification, a queue of 1 build, a build memory limit. ([ADR 0012](../adr/0012-builds-and-toolchains.md)) (#65, #67, #68, #69, #70)
+  - **3.4a**: the `rakitra-build` crate: Go, Node, and static detection; a list of toolchains pinned by SHA-256; downloads through the system `curl`; safe `.tar.gz` extraction (the `tar` and `flate2` dependencies); copying build output into a release directory; the `build_archive` fuzz target ([amendment 3.4a](../adr/0012-builds-and-toolchains.md#amendment-34a)). (#65)
+  - **3.4b**: the `run_build` helper request: every build step runs as `rk-<app>` in a `systemd-run` unit with the app sandbox, a 1 GB memory limit, and a 30 minute limit; IPC protocol version 3; the toolchain `PATH` for instances; the `helper_build` fuzz target ([amendment 3.4b](../adr/0012-builds-and-toolchains.md#amendment-34b)). (#67)
+  - **3.4c**: the build stage in the deploy engine: the source in `sources/<deployment-id>`, detection, toolchain download, `run_build`, copying build output into a new release, and source cleanup during recovery ([amendment 3.4c](../adr/0012-builds-and-toolchains.md#amendment-34c)). (#68)
+  - **App directory isolation**: `/srv/rakitra/apps/<app>` owned by `rakitrad:rk-<app>` and the build directory owned by `rk-<app>:rakitrad`, both `0750` and created by the helper ([isolation amendment](../adr/0012-builds-and-toolchains.md#amendment-build-directory-isolation)). (#69)
+  - **3.4d**: `rakitra.toml` (the `toml` dependency, parser only) and the binary type: the source is copied into a release without a build; the `build_config` fuzz target ([ADR 0013](../adr/0013-rakitra-toml.md)). (#70)
+- [x] **3.5** ✅ 🔒 Deploy sources: artifact upload (tar, protected against path traversal, symlinks, and zip bombs) and Git (shallow clone with timeout and size limit). (#71, #72, #73, #74, #75, #76)
+  - **3.5a**: `.tar.gz` upload through `POST /v1/apps/{id}/deployments` (`application/gzip`, at most 512 MiB, contents 2 GiB / 200,000 entries, 2 concurrent uploads, 15 minutes); queued before it is read (table `receiving_uploads`, migration `0009`); error code `archive_invalid` ([amendment 3.5a](../adr/0011-deployments-and-releases.md#amendment-35a)). (#71)
+  - **3.5b**: the `fetch_git` helper request: `git clone --depth=1` as `rk-<app>` through `systemd-run` (https only, without hooks, submodules, or LFS; 512 MB, 10 minutes, 1 GiB / 200,000 entries); the `GitUrl` and `GitBranch` types ([amendment 3.5b](../adr/0011-deployments-and-releases.md#amendment-35b)). (#72)
+  - **3.5c**: a Git source per app in the database and API, and a `git` deploy that fetches the repository and builds it. (#73)
+  - **3.5d**: HTTPS tokens for private repositories, sealed with their own HKDF key ([ADR 0008 amendment](../adr/0008-secret-encryption.md#amendment-35d)), reaching git through a root `0600` `EnvironmentFile=` on tmpfs, not a unit property; `PUT`/`DELETE /v1/apps/{id}/git/token`, with the token removed when the URL host changes ([amendment 3.5d](../adr/0011-deployments-and-releases.md#amendment-35d)). (#74, #75, #76)
+- [x] **3.6** ✅ 🔒 GitHub and GitLab webhooks: constant time HMAC signature verification, a branch filter, and idempotence against redelivery. (#78, #79, #80)
+  - **3.6a**: a 256 bit webhook secret sealed with the `rakitra webhook v1` key ([amendment 3.6a](../adr/0008-secret-encryption.md#amendment-36a)), constant time GitHub and GitLab verification in `rakitra-auth`, the `git_webhooks` and `webhook_deliveries` tables (migration `0012`) recording pushes idempotently and merging queued ones ([ADR 0014](../adr/0014-webhooks.md)). (#78)
+  - **3.6b**: `POST`/`DELETE /v1/apps/{id}/git/webhook` creates (showing the secret once) and removes a webhook, `has_webhook` in the Git source details; the webhook secret is checked and rotated at startup; delivery ids older than 7 days are removed in the retention pass. (#79)
+  - **3.6c**: the receiver endpoint `POST /v1/hooks/{id}/{github|gitlab}` without a session: a body of at most 1 MiB read before anything else, the same `401` for every delivery without a valid signature, JSON only, the `webhook_delivery` fuzz target ([ADR 0014](../adr/0014-webhooks.md#receiving-endpoint)). (#80)
+- [x] **3.7** ✅ Encrypted env vars injected through a `root:root 0600` env file read by systemd ([ADR 0010](../adr/0010-native-runtime-systemd.md)); app logs from journald, streamable (SSE). ([ADR 0015](../adr/0015-env-file-and-app-logs.md)) (#81, #82, #83)
+  - **3.7a**: a total env var limit of 1 MiB per app (migration `0013`, error code `env_too_large`); the env file with env var values is written on every start, rollback included, through a staging area removed after the helper installs it. (#81)
+  - **3.7b**: the `read_logs` helper request (IPC protocol version 4) reads the logs of an app's instance units from `journalctl` line by line, with a `LogCursor`, messages of at most 4 KiB, and answers of at most 48 KiB; matches `_UID` and `RAKITRA_APP` (`LogExtraFields` in the instance unit), at most 2 concurrent reads; the `helper_logs` fuzz target. (#82)
+  - **3.7c**: `GET /v1/apps/{id}/logs` and the SSE stream `GET /v1/apps/{id}/logs/stream` (`log` events, `id` = cursor, `Last-Event-ID`, 1 second poll, 15 second keep alive, 1 hour lifetime, at most 4 streams, error code `too_many_log_streams`); the session is read again every round without recording use; the `api_log_request` fuzz target ([ADR 0015](../adr/0015-env-file-and-app-logs.md#log-api)). (#83)
 
 ## M4 · CLI
 
-- [x] **4.1** Binary `rakitra`: struktur `rakitra <resource> <aksi>`, output tabel + `--json`, exit code sesuai [06-interfaces](../06-interfaces.md#cli), secret dari stdin/`--from-file`, prompt hanya di TTY ([ADR 0016](../adr/0016-cli.md)).
-  - **4.1a**: 📝 ADR 0016: transport, bridge, file config, output, exit code, dan `GET /v1/apps`. (#84)
-  - **4.1b**: crate `rakitra-client` (klien API bertipe: satu koneksi HTTP/1.1, batas waktu 30 detik per request, jawaban paling besar 4 MiB) dan binary `rakitra` dengan perintah `version`: `--json` apa adanya, error sebagai `ErrorBody`, exit code, teks dari server dibersihkan dari karakter kontrol dan bidi. Prompt tanpa echo pindah ke 4.2a (dipakai pertama oleh `login`), formatter tabel ke 4.3a (dipakai pertama oleh daftar resource). (#85)
-- [x] **4.2** Transport: socket lokal dan SSH tunnel (`ssh <host> rakitra bridge`, tanpa port forwarding TCP). Konfigurasi remote tersimpan dengan mode `0600`. Transport HTTPS ke panel public pindah ke 5.7 (keputusan owner 2026-12-16).
-  - **4.2a**: remote `local`, `login`/`logout` dengan prompt tanpa echo, `--no-input`, file config `0600`, endpoint `GET /v1/apps`. (#86, #87)
-  - **4.2b**: `rakitra bridge` dan remote `ssh://`.
-    - **4.2b-1**: `rakitra bridge` (thread `std`, tanpa runtime async) dan pengukuran ukuran binary `rakitra` serta RSS bridge di `just budget`. (#88)
-    - **4.2b-2**: remote `ssh://`, daftar remote di file config, `remote list|use|remove`, `login <alamat> [--as <nama>]`, fuzz target `cli_remote`. (#89)
-- [x] **4.3** Perintah MVP: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Dilengkapi bertahap sesuai milestone yang menyediakan fiturnya: `panel` di 5.7, `server` di 7.1, `dns` di 9.4.
-  - **4.3a**: formatter tabel, `project`, `environment`, `app`, `env`, `git`.
-    - **4.3a-1**: formatter tabel, `project`, `environment`, `app` (list, show, create, delete), konfirmasi hapus, dan reauth (mode sudo) di CLI. (#90)
-    - **4.3a-2**: `env`, `git`, dan `app create --git/--branch`. (#91)
+- [x] **4.1** The `rakitra` binary: `rakitra <resource> <action>` structure, table output plus `--json`, exit codes per [06-interfaces](../06-interfaces.md#cli), secrets from stdin or `--from-file`, prompts only on a TTY ([ADR 0016](../adr/0016-cli.md)).
+  - **4.1a**: 📝 ADR 0016: transport, bridge, config file, output, exit codes, and `GET /v1/apps`. (#84)
+  - **4.1b**: the `rakitra-client` crate (a typed API client: one HTTP/1.1 connection, a 30 second deadline per request, answers of at most 4 MiB) and the `rakitra` binary with the `version` command: `--json` as is, errors as `ErrorBody`, exit codes, server text stripped of control and bidi characters. The prompt without echo moved to 4.2a (first used by `login`), the table formatter to 4.3a (first used by resource lists). (#85)
+- [x] **4.2** Transport: the local socket and an SSH tunnel (`ssh <host> rakitra bridge`, without TCP port forwarding). Remote configuration stored with mode `0600`. HTTPS transport to the public panel moved to 5.7 (owner decision 2026-12-16).
+  - **4.2a**: the `local` remote, `login`/`logout` with prompts without echo, `--no-input`, a `0600` config file, the `GET /v1/apps` endpoint. (#86, #87)
+  - **4.2b**: `rakitra bridge` and `ssh://` remotes.
+    - **4.2b-1**: `rakitra bridge` (`std` threads, no async runtime) and measuring the `rakitra` binary size and bridge RSS in `just budget`. (#88)
+    - **4.2b-2**: `ssh://` remotes, the remote list in the config file, `remote list|use|remove`, `login <address> [--as <name>]`, the `cli_remote` fuzz target. (#89)
+- [x] **4.3** MVP commands: `login`, `app`, `deploy`, `logs`, `rollback`, `env`, `domain`, `server`, `dns`, `panel`. Completed gradually as the milestones that provide the features land: `panel` in 5.7, `server` in 7.1, `dns` in 9.4.
+  - **4.3a**: table formatter, `project`, `environment`, `app`, `env`, `git`.
+    - **4.3a-1**: table formatter, `project`, `environment`, `app` (list, show, create, delete), delete confirmation, and reauthentication (sudo mode) in the CLI. (#90)
+    - **4.3a-2**: `env`, `git`, and `app create --git/--branch`. (#91)
   - **4.3b**: `deploy` (Git, `--archive`, `--dir`), `deployment`, `release`, `rollback`, `logs -f`, `domain`.
-    - **4.3b-1**: `deploy` (Git dan `--archive`, upload streaming di `rakitra-client`), `deployment`, `release`, `rollback`. (#92)
-    - **4.3b-2**: `deploy --dir` (dikemas sambil dikirim) dan `domain` (list, add, delete). (#93)
-    - **4.3b-3**: `logs` dan `logs -f` (stream SSE dibaca bertahap di `rakitra-client`, dibuka lagi dari cursor terakhir). (#94, #95)
-  - **4.3c**: jalur darurat root, `user`, `session`, `audit`.
-    - **4.3c-1**: `user` (list, create, delete, reset-password, reset-second-factor, revoke-sessions) dan jalur darurat root lewat CLI. (#96)
-    - **4.3c-2**: `session` (show, list, revoke) dan `audit list`. (#97)
+    - **4.3b-1**: `deploy` (Git and `--archive`, streaming upload in `rakitra-client`), `deployment`, `release`, `rollback`. (#92)
+    - **4.3b-2**: `deploy --dir` (packed while being sent) and `domain` (list, add, delete). (#93)
+    - **4.3b-3**: `logs` and `logs -f` (the SSE stream read incrementally in `rakitra-client`, reopened from the last cursor). (#94, #95)
+  - **4.3c**: the root emergency path, `user`, `session`, `audit`.
+    - **4.3c-1**: `user` (list, create, delete, reset-password, reset-second-factor, revoke-sessions) and the root emergency path through the CLI. (#96)
+    - **4.3c-2**: `session` (show, list, revoke) and `audit list`. (#97)
 
 ## M5 · `rakitra-proxy` + ACME HTTP-01
 
-- [x] **5.1** ✅ 🔒 📦 Binary `rakitra-proxy`: hyper HTTP/1.1 + WebSocket, routing host + path prefix, config dari `rakitrad` lewat `/run/rakitra/proxy/proxy.sock`, *last known good config* di disk, reload atomik. Gate anggaran ≤ 15 MB RAM. HTTP/2 pindah ke 5.3 bersama TLS ALPN (keputusan owner 2026-12-17, [ADR 0017](../adr/0017-proxy-config.md)).
-  - **5.1a**: 📝 ADR 0017: route table, pesan `proxy.sock`, config terakhir di disk, pencocokan route, penerusan, dan batas dasar. (#100)
-  - **5.1b**: pesan `rakitra_ipc::proxy` dan `RouteTable` tervalidasi, kerangka binary `rakitra-proxy` (socket, cek UID, config di disk, status), target fuzz `proxy_routes`, dan RSS proxy di `just budget`. (#100)
-  - **5.1c**: penerusan HTTP/1.1: pencocokan route, header hop-by-hop dan `X-Forwarded-*`, WebSocket, batas waktu, dan halaman error sederhana. (#101, #102)
-    - **5.1c-1**: pencocokan route, penerusan HTTP/1.1 dengan pool koneksi, header, batas waktu dan batas koneksi, halaman error, `--listen`. (#101)
-    - **5.1c-2**: WebSocket, dan beban penerusan di `just budget`. (#102)
-  - **5.1d**: sisi `rakitrad`: table dibangun dari `domains` dan instance live lalu dikirim saat berubah, saat start, dan berkala; ditambah `just system`. (#103, #105)
-    - **5.1d-1**: pengirim route table di `rakitrad`, `--proxy-uid` dan `--proxy-socket`, pemicu dari domain dan go live. (#103)
-    - **5.1d-2**: skenario `just system`: deploy app, tambah domain, lalu request lewat proxy sampai ke app. Skenario ini menemukan bug pembacaan status di systemd 252 (Debian 12), diperbaiki di #104. (#105)
-- [x] **5.2** ✅ 🔒 Proteksi protokol: request smuggling, header ganda yang ambigu, batas ukuran header/body, timeout header/body (slowloris), hasher tahan DoS. Fuzz target parser. Test h2spec pindah ke 5.3 karena hanya menguji HTTP/2 (keputusan owner 2026-12-19).
-  - **5.2a**: head tepat 32 KiB di dua arah, penolakan request yang ambigu, dan header bergaris bawah dibuang ([amandemen](../adr/0017-proxy-config.md#amandemen-52a)). (#106)
-  - **5.2b**: batas ukuran body, laju minimum upload, dan batas koneksi per IP ([amandemen](../adr/0017-proxy-config.md#amandemen-52b)). (#107)
-  - **5.2c**: kumpulan test smuggling dengan byte mentah, dan target fuzz `proxy_request`, yang menemukan jawaban bercampur di hyper ([amandemen](../adr/0017-proxy-config.md#amandemen-52c)). (#108)
-  - **5.2d**: laju minimum mengambil jawaban ([amandemen](../adr/0017-proxy-config.md#amandemen-52d)). (#110)
-- [x] **5.3** ✅ 🔒 📦 HTTP/2 lewat ALPN, TLS rustls dengan SNI dan penyimpanan sertifikat; redirect HTTP→HTTPS dan www↔non-www; security headers default; test h2spec. Termasuk migrasi tabel `certificates`. Rancangannya di [ADR 0018](../adr/0018-proxy-tls.md).
-  - **5.3a**: 📝 ADR 0018: backend TLS, sertifikat di proxy, pesan IPC, batas HTTP/2, redirect, dan header default. (#113)
-  - **5.3b**: 📦 TLS di proxy: `--listen-tls`, pemilihan sertifikat dari SNI, penyimpanan sertifikat, pesan IPC-nya dengan target fuzz, dan anggaran binary 6 MiB. (#114)
-  - **5.3c**: 📦 HTTP/2 lewat ALPN, batas per stream, dan `just h2spec`. (#117)
-  - **5.3d**: sisi `rakitrad`: migrasi `0014` (`certificates`), private key yang di-*seal*, dan pengirimnya. (#115)
-  - **5.3e**: redirect HTTP→HTTPS dan www↔non-www, security headers default, beserta API dan CLI-nya. (#116, #118)
-    - **5.3e-1**: `redirect_to` di API, CLI, database, dan route table. (#116)
-    - **5.3e-2**: redirect dan header default di proxy. (#118)
-- [x] **5.4** ✅ 🔒 📦 ACME (`instant-acme`): HTTP-01 + TLS-ALPN-01, perpanjangan 30 hari sebelum kedaluwarsa, backoff saat rate limit. Dites terhadap Pebble di VM, bukan Let's Encrypt asli. Pebble diunduh oleh host dengan hash terpasak dan diunggah lewat SSH, jadi VM tetap tanpa jaringan dan *image siap pakai* dari ADR 0006 tidak jadi dibuat (amandemen ADR 0006).
-  - **5.4a** ✅: 📝 [ADR 0019](../adr/0019-acme.md): klien di `rakitrad`, pesan tantangan, jadwal, backoff, dan akun. (#120)
-  - **5.4b** ✅: 📦 proxy: pesan `Challenges` dengan target fuzz, jawaban HTTP-01 dan TLS-ALPN-01, pengecualian redirect. (#121)
-  - **5.4c** ✅: 📦 `rakitrad`: klien `instant-acme`, akun (migrasi `0016`), order, dan batas binary baru.
-    - **5.4c-1** ✅ (#122): penyimpanan: akun ACME yang di-*seal*, migrasi `0016`, dan catatan kegagalan order.
-    - **5.4c-2** ✅ (#123): klien `instant-acme` dan alur order (HTTP-01, lalu TLS-ALPN-01), diuji dengan CA palsu di dalam proses test `rakitrad` (klien HTTP palsu, tanpa jaringan dan tanpa tanda tangan JWS; yang diperiksa: jawaban sudah dipublikasikan sebelum CA melihat, urutan dan jumlah validasi). Tanda tangan dan *digest* TLS-ALPN-01 yang sebenarnya baru diuji terhadap Pebble di 5.4e.
-    - **5.4c-3** ✅ (#124): flag ACME dan pengiriman tantangan ke proxy (`ChallengeRelay`, kirim ulang tiap 30 detik). Batas binary baru dinaikkan di 5.4d, saat penjadwal ikut terhubung dan ukurannya terukur.
-  - **5.4d** ✅: penjadwal perpanjangan, backoff, status di API dan CLI.
-  - **5.4d-1** ✅: log order di database (migrasi `0017`) untuk batas 200 order per 3 jam.
-  - **5.4d-2** ✅ (#125): penjadwal di `rakitrad` (kandidat, batas order, backoff, simpan sertifikat, kabari proxy); batas binary `rakitrad` naik ke 12 MiB.
-  - **5.4d-3** ✅ (#126, #127): objek `certificate` di API, tampilan `rakitra domain`, dan `rakitra domain renew`.
-  - **5.4e** ✅: skenario `acme` di `just system`: Pebble diunduh di host dengan hash terpin dan dikirim ke VM (tanpa image siap pakai, lihat [amandemen ADR 0006](../adr/0006-system-test-vm.md#amandemen-2026-12-20)). HTTP-01 dan, lewat CA kedua yang port HTTP-01-nya tertutup, TLS-ALPN-01 diuji terhadap Pebble sungguhan. (#128)
-- [x] **5.5** 🔒 📦 Static file langsung dari proxy (precompressed gzip/brotli, tanpa path traversal), halaman error. Rancangannya di [ADR 0020](../adr/0020-static-sites.md). Deploy static belum jalan sebelum langkah ini, jadi sisi `rakitrad` dan helper ikut.
-  - **5.5a** ✅ (#129): 📝 ADR 0020: salinan di `/srv/rakitra/sites`, request helper, tabel `sites`, upstream `site`, dan aturan penyajian.
-  - **5.5b** ✅ (#130): 📦 upstream `site` di IPC dan route table, serta inti penyajian di proxy (`openat2`, path, index, MIME) dengan target fuzz path.
-  - **5.5c** ✅ (#131): 📦 file `.br`/`.gz`, ETag/304, Cache-Control, dan `404.html` milik site.
-  - **5.5d**: 📦 dipecah tiga:
-    - **5.5d-1** ✅ (#132): request helper `publish_site` dan `remove_site` (salinan tahan symlink), kode kegagalan baru, dan seed fuzz.
-    - **5.5d-2a** ✅ (#133): `[static] dir` di `rakitra-build`, migrasi `0018` (`site_releases`, `sites`), dan `site_built`, `go_live_site` dan `served_domains` di `rakitra-db`.
-    - ✅ **5.5d-2b** (#134): deploy static di `rakitrad` (`publish_site`, go live), dan route table dari `sites`.
-    - ✅ **5.5d-3**: rollback dan retensi sudah termasuk 5.5d-2b; request helper `prune_sites` (protokol IPC 11) dan pemulihan saat start yang menghapus file site tanpa pemilik, termasuk milik app yang dihapus (baru pada start berikutnya).
-  - **5.5e** ✅: skenario `just system`: deploy site, ambil lewat proxy, uji traversal, kompresi, dan 404.
-- [x] **5.6** ✅ Zero-downtime deploy: instance baru di port baru → health check → upstream diganti atomik → drain → stop lama. Rollback instan ke rilis sebelumnya. Rancangannya di [ADR 0021](../adr/0021-zero-downtime-deploy.md).
-  - **5.6a** ✅: 📝 ADR 0021 dan amandemen ADR 0013 (`[healthcheck]`). (#137)
-  - **5.6b** ✅: `[healthcheck]` di `rakitra-build` dan penyimpanannya per rilis. (#138)
-  - **5.6c** ✅: `rakitrad`: health check, state `switching`, menunggu proxy, drain, pemulihan, dan `current` saat app menjadi static. (#139)
-  - **5.6d** ✅: skenario `just system`: request terus-menerus selama deploy tanpa satu pun gagal.
-- [x] **5.7** ✅ 🔒 Mode panel: public (domain panel → `rakitrad`, MFA wajib untuk owner/admin) dan private (ditolak di proxy, akses lewat SSH tunnel). `rakitra panel mode` dengan re-auth, cek jalur privat, auto-revert 5 menit, dan jalur darurat lewat socket lokal. Termasuk transport HTTPS CLI ke panel public (dipindah dari 4.2, [ADR 0016](../adr/0016-cli.md#transport)). Rancangannya di [ADR 0022](../adr/0022-panel-mode.md).
+- [x] **5.1** ✅ 🔒 📦 The `rakitra-proxy` binary: hyper HTTP/1.1 and WebSocket, host and path prefix routing, configuration from `rakitrad` through `/run/rakitra/proxy/proxy.sock`, a *last known good config* on disk, atomic reload. Budget gate of 15 MB RAM or less. HTTP/2 moved to 5.3 together with TLS ALPN (owner decision 2026-12-17, [ADR 0017](../adr/0017-proxy-config.md)).
+  - **5.1a**: 📝 ADR 0017: route table, `proxy.sock` messages, last configuration on disk, route matching, forwarding, and basic limits. (#100)
+  - **5.1b**: `rakitra_ipc::proxy` messages and a validated `RouteTable`, the `rakitra-proxy` binary skeleton (socket, UID check, on disk config, status), the `proxy_routes` fuzz target, and proxy RSS in `just budget`. (#100)
+  - **5.1c**: HTTP/1.1 forwarding: route matching, hop by hop and `X-Forwarded-*` headers, WebSocket, timeouts, and a simple error page. (#101, #102)
+    - **5.1c-1**: route matching, HTTP/1.1 forwarding with a connection pool, headers, timeouts and connection limits, the error page, `--listen`. (#101)
+    - **5.1c-2**: WebSocket, and forwarding load in `just budget`. (#102)
+  - **5.1d**: the `rakitrad` side: the table built from `domains` and live instances and sent on change, at startup, and periodically; plus `just system`. (#103, #105)
+    - **5.1d-1**: the route table sender in `rakitrad`, `--proxy-uid` and `--proxy-socket`, triggers from domains and go live. (#103)
+    - **5.1d-2**: a `just system` scenario: deploy an app, add a domain, then a request through the proxy reaching the app. This scenario found a status reading bug on systemd 252 (Debian 12), fixed in #104. (#105)
+- [x] **5.2** ✅ 🔒 Protocol protection: request smuggling, ambiguous duplicate headers, header and body size limits, header and body timeouts (slowloris), a DoS resistant hasher. Parser fuzz targets. The h2spec test moved to 5.3 because it only tests HTTP/2 (owner decision 2026-12-19).
+  - **5.2a**: heads of exactly 32 KiB in both directions, refusal of ambiguous requests, and headers with underscores dropped ([amendment](../adr/0017-proxy-config.md#amendment-52a)). (#106)
+  - **5.2b**: body size limit, minimum upload rate, and per IP connection limit ([amendment](../adr/0017-proxy-config.md#amendment-52b)). (#107)
+  - **5.2c**: a set of raw byte smuggling tests and the `proxy_request` fuzz target, which found mixed up responses in hyper ([amendment](../adr/0017-proxy-config.md#amendment-52c)). (#108)
+  - **5.2d**: a minimum rate for reading responses ([amendment](../adr/0017-proxy-config.md#amendment-52d)). (#110)
+- [x] **5.3** ✅ 🔒 📦 HTTP/2 through ALPN, rustls TLS with SNI and certificate storage; HTTP to HTTPS and www to non-www redirects; default security headers; the h2spec test. Includes the `certificates` table migration. The design is in [ADR 0018](../adr/0018-proxy-tls.md).
+  - **5.3a**: 📝 ADR 0018: TLS backend, certificates in the proxy, IPC messages, HTTP/2 limits, redirects, and default headers. (#113)
+  - **5.3b**: 📦 TLS in the proxy: `--listen-tls`, certificate selection from SNI, certificate storage, its IPC messages with a fuzz target, and a 6 MiB binary budget. (#114)
+  - **5.3c**: 📦 HTTP/2 through ALPN, per stream limits, and `just h2spec`. (#117)
+  - **5.3d**: the `rakitrad` side: migration `0014` (`certificates`), sealed private keys, and their sender. (#115)
+  - **5.3e**: HTTP to HTTPS and www to non-www redirects and default security headers, with their API and CLI. (#116, #118)
+    - **5.3e-1**: `redirect_to` in the API, CLI, database, and route table. (#116)
+    - **5.3e-2**: redirects and default headers in the proxy. (#118)
+- [x] **5.4** ✅ 🔒 📦 ACME (`instant-acme`): HTTP-01 and TLS-ALPN-01, renewal 30 days before expiry, backoff when rate limited. Tested against Pebble in a VM, not real Let's Encrypt. The host downloads Pebble with a pinned hash and uploads it over SSH, so the VM still has no network and the *ready made image* of ADR 0006 was not built (ADR 0006 amendment).
+  - **5.4a** ✅: 📝 [ADR 0019](../adr/0019-acme.md): the client in `rakitrad`, challenge messages, scheduling, backoff, and account. (#120)
+  - **5.4b** ✅: 📦 proxy: the `Challenges` message with a fuzz target, HTTP-01 and TLS-ALPN-01 answers, redirect exceptions. (#121)
+  - **5.4c** ✅: 📦 `rakitrad`: the `instant-acme` client, account (migration `0016`), orders, and a new binary limit.
+    - **5.4c-1** ✅ (#122): storage: a sealed ACME account, migration `0016`, and failed order records.
+    - **5.4c-2** ✅ (#123): the `instant-acme` client and order flow (HTTP-01, then TLS-ALPN-01), tested with a fake CA inside the `rakitrad` test process (a fake HTTP client, without network or JWS signatures; checked: the answer is published before the CA looks, and the order and number of validations). Real signatures and the TLS-ALPN-01 digest are only tested against Pebble in 5.4e.
+    - **5.4c-3** ✅ (#124): ACME flags and sending challenges to the proxy (`ChallengeRelay`, resent every 30 seconds). The new binary limit is raised in 5.4d, when the scheduler is wired in and the size is measured.
+  - **5.4d** ✅: the renewal scheduler, backoff, status in the API and CLI.
+  - **5.4d-1** ✅: an order log in the database (migration `0017`) for the 200 orders per 3 hours limit.
+  - **5.4d-2** ✅ (#125): the scheduler in `rakitrad` (candidates, order limit, backoff, saving certificates, notifying the proxy); the `rakitrad` binary limit raised to 12 MiB.
+  - **5.4d-3** ✅ (#126, #127): the `certificate` object in the API, the `rakitra domain` display, and `rakitra domain renew`.
+  - **5.4e** ✅: the `acme` scenario in `just system`: Pebble downloaded on the host with a pinned hash and sent to the VM (without a ready made image, see the [ADR 0006 amendment](../adr/0006-system-test-vm.md#amendment-2026-12-20)). HTTP-01 and, through a second CA whose HTTP-01 port is closed, TLS-ALPN-01 are tested against real Pebble. (#128)
+- [x] **5.5** 🔒 📦 Static files served directly from the proxy (precompressed gzip/brotli, no path traversal), error pages. The design is in [ADR 0020](../adr/0020-static-sites.md). Static deploys do not work before this step, so the `rakitrad` and helper sides are included.
+  - **5.5a** ✅ (#129): 📝 ADR 0020: copies in `/srv/rakitra/sites`, helper requests, the `sites` table, the `site` upstream, and serving rules.
+  - **5.5b** ✅ (#130): 📦 the `site` upstream in IPC and the route table, and the serving core in the proxy (`openat2`, paths, index, MIME) with a path fuzz target.
+  - **5.5c** ✅ (#131): 📦 `.br`/`.gz` files, ETag/304, Cache-Control, and the site's own `404.html`.
+  - **5.5d**: 📦 split in three:
+    - **5.5d-1** ✅ (#132): the `publish_site` and `remove_site` helper requests (a symlink resistant copy), new failure codes, and fuzz seeds.
+    - **5.5d-2a** ✅ (#133): `[static] dir` in `rakitra-build`, migration `0018` (`site_releases`, `sites`), and `site_built`, `go_live_site`, and `served_domains` in `rakitra-db`.
+    - ✅ **5.5d-2b** (#134): static deploys in `rakitrad` (`publish_site`, go live), and the route table from `sites`.
+    - ✅ **5.5d-3**: rollback and retention were already part of 5.5d-2b; the `prune_sites` helper request (IPC protocol 11) and startup recovery that removes orphaned site files, including those of deleted apps (only on the next start).
+  - **5.5e** ✅: a `just system` scenario: deploy a site, fetch it through the proxy, test traversal, compression, and 404.
+- [x] **5.6** ✅ Zero downtime deploy: a new instance on a new port, health check, the upstream swapped atomically, drain, stop the old one. Instant rollback to the previous release. The design is in [ADR 0021](../adr/0021-zero-downtime-deploy.md).
+  - **5.6a** ✅: 📝 ADR 0021 and the ADR 0013 amendment (`[healthcheck]`). (#137)
+  - **5.6b** ✅: `[healthcheck]` in `rakitra-build` and its storage per release. (#138)
+  - **5.6c** ✅: `rakitrad`: health check, the `switching` state, waiting for the proxy, drain, recovery, and `current` when an app becomes static. (#139)
+  - **5.6d** ✅: a `just system` scenario: continuous requests during a deploy without a single failure.
+- [x] **5.7** ✅ 🔒 Panel modes: public (the panel domain reaches `rakitrad`, MFA required for owners and admins) and private (refused at the proxy, access through an SSH tunnel). `rakitra panel mode` with reauthentication, a private path check, a 5 minute automatic revert, and an emergency path through the local socket. Includes the CLI HTTPS transport to the public panel (moved from 4.2, [ADR 0016](../adr/0016-cli.md#transport)). The design is in [ADR 0022](../adr/0022-panel-mode.md).
   - **5.7a** ✅: 📝 ADR 0022.
-  - **5.7b** ✅: `panel.sock` di `rakitrad`, IP client dari proxy, dan aturan login lewat domain publik.
-  - **5.7c** ✅: upstream `panel` di IPC dan proxy, `rakitra panel domain`.
-  - **5.7d** ✅: `rakitra panel mode|status|confirm`, pengembalian otomatis, dan jalur darurat.
-  - **5.7e** ✅: CLI lewat HTTPS.
-  - **5.7f** ✅: skenario `just system`.
+  - **5.7b** ✅: `panel.sock` in `rakitrad`, the client IP from the proxy, and login rules through the public domain.
+  - **5.7c** ✅: the `panel` upstream in IPC and the proxy, `rakitra panel domain`.
+  - **5.7d** ✅: `rakitra panel mode|status|confirm`, automatic revert, and the emergency path.
+  - **5.7e** ✅: CLI over HTTPS.
+  - **5.7f** ✅: a `just system` scenario.
 
-## M6 · Installer & `rakitra setup` (Debian/Ubuntu)
+## M6 · Installer and `rakitra setup` (Debian/Ubuntu)
 
-- [x] **6.1** ✅ Packaging: unit systemd untuk `rakitrad`, `rakitra-helper` (`TimeoutStopSec=` lebih dari 150 detik, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), `rakitra-proxy` (dengan hardening), `tmpfiles.d` untuk `/run/rakitra`, pembuatan user sistem. Workflow rilis ikut membangun `rakitra-proxy` dan `rakitra`.
-  - Hasilnya di [`packaging/`](../../packaging/): `systemd/*.service` (hardening per daemon; `rakitra-proxy` hanya `CAP_NET_BIND_SERVICE`), `sysusers.d` dan `tmpfiles.d` (user, grup, dan direktori dengan mode yang diperiksa daemon), serta `install-files.sh` yang meletakkan binary, membuat master key sekali, mengisi UID di unit, lalu mengaktifkan ketiga service. `install.sh` (6.2) memanggilnya setelah verifikasi. Arsip rilis kini berisi `rakitrad`, `rakitra-helper`, `rakitra-proxy`, `rakitra`, dan `packaging/`.
-  - Host dengan systemd < 250 (Ubuntu 22.04) tidak punya `systemd-creds`: key disimpan root-only dan dimuat dengan `LoadCredential=` ([amandemen ADR 0008](../adr/0008-secret-encryption.md#amandemen-61-host-tanpa-systemd-creds)).
-  - UID `rakitrad` dan `rakitra-proxy` ditulis ke unit saat dipasang (daemon menerima UID, bukan nama). Pemeriksaan: `just packaging` (di CI job `policy`). Pemasangan sungguhan di VM diuji di 10.2.
-- [x] **6.2** ✅ 🔒 `install.sh` (POSIX sh, lolos shellcheck): deteksi distro & arsitektur, unduh rilis, verifikasi cosign + SHA-256 sebelum memasang, gagal tertutup bila verifikasi tidak bisa dilakukan.
-  - [`installer/install.sh`](../../installer/install.sh): `--version`, `--no-start`; hanya Debian 12/13 dan Ubuntu 22.04/24.04 di x86_64 dan aarch64 (distro lain ditolak dengan pesan). Urutannya: cek host, unduh arsip + `SHA256SUMS` + bundle, verifikasi tanda tangan (cosign v3.1.6 diunduh dengan SHA-256 terpaku), cocokkan hash arsip, periksa path di dalam arsip, baru jalankan `packaging/install-files.sh`. Penyajian lewat `get.rakitra.app` menyusul di Fase 5; sampai itu skrip diambil dari repo.
-  - Pemeriksaan tanpa jaringan di [`installer/check.sh`](../../installer/check.sh) (`just packaging`): rilis baik terpasang; tanda tangan salah, hash tidak cocok, arsip dengan path keluar, distro atau versi tidak didukung, dan cosign yang tidak ada semuanya ditolak sebelum satu file pun diletakkan. `join` ditolak sampai M7.
-- [x] **6.3** ✅ 🔒 📝 Allowlist helper untuk hardening: tabel nftables `inet rakitra` (default-deny, 80/443, dan port app 20000–29999 hanya dari loopback di semua profil, [ADR 0010](../adr/0010-native-runtime-systemd.md#amandemen-31)), hardening SSH, sysctl, swap file, update keamanan otomatis. ADR: cara mengubah firewall tanpa memutus sesi SSH yang sedang dipakai (konfirmasi + auto-revert), [ADR 0024](../adr/0024-host-hardening.md). Request `apply_firewall`, `confirm_firewall`, `harden`; protokol IPC 13; unit `rakitra-firewall.service`.
-- [x] **6.4** ✅ 🔒 📝 `rakitra setup`: wizard profil strict/standard/custom, admin pertama + TOTP, domain panel, mode panel. Bisa diulang tanpa merusak (idempoten) dan bisa non-interaktif.
-  - [ADR 0025](../adr/0025-setup-wizard.md): wizard lewat route root-only `rakitrad` (`/v1/host/*`), `PUT /v1/panel/domain` ikut jalur darurat root, TOTP lewat sign-in pribadi yang langsung ditutup. Standard mencetak langkah `panel mode public`, tidak beralih sendiri. Tanpa terminal: `--confirm-firewall` wajib, TOTP dilewati. Diuji di VM pada 10.2.
+- [x] **6.1** ✅ Packaging: systemd units for `rakitrad`, `rakitra-helper` (`TimeoutStopSec=` above 150 seconds, [ADR 0010](../adr/0010-native-runtime-systemd.md#amendment-31)), `rakitra-proxy` (hardened), `tmpfiles.d` for `/run/rakitra`, and system user creation. The release workflow also builds `rakitra-proxy` and `rakitra`.
+  - The result is in [`packaging/`](../../packaging/): `systemd/*.service` (hardening per daemon; `rakitra-proxy` only has `CAP_NET_BIND_SERVICE`), `sysusers.d` and `tmpfiles.d` (users, groups, and directories with the modes the daemons check), and `install-files.sh`, which puts the binaries in place, creates the master key once, fills the UIDs into the units, then enables the three services. `install.sh` (6.2) calls it after verification. The release archive now contains `rakitrad`, `rakitra-helper`, `rakitra-proxy`, `rakitra`, and `packaging/`.
+  - Hosts with systemd older than 250 (Ubuntu 22.04) have no `systemd-creds`: the key is stored root only and loaded with `LoadCredential=` ([ADR 0008 amendment](../adr/0008-secret-encryption.md#amendment-61-hosts-without-systemd-creds)).
+  - The UIDs of `rakitrad` and `rakitra-proxy` are written into the units at install time (the daemons take UIDs, not names). Check: `just packaging` (in the CI `policy` job). A real installation in a VM is tested in 10.2.
+- [x] **6.2** ✅ 🔒 `install.sh` (POSIX sh, passes shellcheck): distribution and architecture detection, release download, cosign and SHA-256 verification before installing, fail closed when verification is not possible.
+  - [`installer/install.sh`](../../installer/install.sh): `--version`, `--no-start`; only Debian 12/13 and Ubuntu 22.04/24.04 on x86_64 and aarch64 (other distributions are refused with a message). The order: check the host, download the archive, `SHA256SUMS`, and bundle, verify the signature (cosign v3.1.6 downloaded with a pinned SHA-256), match the archive hash, check the paths inside the archive, only then run `packaging/install-files.sh`. Serving through `get.rakitra.app` follows in Phase 5; until then the script is taken from the repository.
+  - Offline checks in [`installer/check.sh`](../../installer/check.sh) (`just packaging`): a good release installs; a wrong signature, a mismatched hash, an archive with escaping paths, an unsupported distribution or version, and a missing cosign are all refused before a single file is placed. `join` is refused until M7.
+- [x] **6.3** ✅ 🔒 📝 Helper allowlist for hardening: an `inet rakitra` nftables table (default deny, 80/443, and app ports 20000 to 29999 from loopback only in every profile, [ADR 0010](../adr/0010-native-runtime-systemd.md#amendment-31)), SSH hardening, sysctl, a swap file, automatic security updates. ADR: how to change the firewall without cutting the SSH session in use (confirmation and automatic revert), [ADR 0024](../adr/0024-host-hardening.md). The `apply_firewall`, `confirm_firewall`, and `harden` requests; IPC protocol 13; the `rakitra-firewall.service` unit.
+- [x] **6.4** ✅ 🔒 📝 `rakitra setup`: a wizard with strict, standard, and custom profiles, the first admin with TOTP, the panel domain, and the panel mode. It can be run again without breaking anything (idempotent) and can run non-interactively.
+  - [ADR 0025](../adr/0025-setup-wizard.md): the wizard works through root only `rakitrad` routes (`/v1/host/*`), `PUT /v1/panel/domain` joins the root emergency path, TOTP through a private sign in that is closed right away. Standard prints the `panel mode public` step instead of switching by itself. Without a terminal: `--confirm-firewall` is required and TOTP is skipped. Tested in a VM in 10.2.
 
 ## M7 · Multi-server
 
-- [x] **7.1** ✅ 🔒 📝 📦 CA internal Rakitra, token join sekali pakai berumur pendek, `rakitra server add/remove`, keypair dibuat di worker (CSR), pencabutan sertifikat yang langsung berlaku.
-  - [ADR 0026](../adr/0026-internal-ca-and-join.md): CA 10 tahun dengan kunci disegel master key, token `rjt1_` 15 menit sekali pakai (hanya hash disimpan), sertifikat `clientAuth` 1 tahun, pencabutan dengan menghapus baris. Crate `rakitra-pki`, migrasi 0021, `POST /v1/servers`, `DELETE /v1/servers/{id}`, `POST /v1/agent/join`, `rakitra server add/list/remove`. Belum ada pembaruan sertifikat; kunci CA belum disegel ulang saat rotasi master key.
-- [x] **7.2** ✅ 🔒 📝 Koneksi agent: dari worker ke main lewat mTLS 443, kanal persisten berversi, terpisah dari route panel (tetap jalan walau panel private), reconnect dengan backoff.
-  - [ADR 0027](../adr/0027-agent-channel.md): worker membawa ALPN `rakitra-agent/1` ke 443, proxy meneruskan byte mentahnya ke `agent.sock` dan mTLS berakhir di rakitrad (sertifikat dicocokkan dengan baris database, dicek ulang tiap 5 detik). Crate `rakitra-link` (pesan, `Backoff`, `connect`); sisi worker dijalankan oleh 7.3.
-- [x] **7.3** ✅ 📝 `rakitrad --role agent`: tanpa SQLite dan Web UI, desired state disimpan sebagai file berversi, app & proxy tetap jalan saat main mati. Gate anggaran RAM untuk role agent.
-  - [ADR 0028](../adr/0028-agent-role.md): direktori state `/var/lib/rakitra-agent`, kanal disambung ulang dengan backoff, desired state `<versi>.json` ditulis atomik dan jatuh ke versi sebelumnya bila rusak. `rakitra-budget agent` (≤ 15 MiB) memakai main palsu. Pesan desired state, unit systemd, dan `join` menyusul di 7.5.
-- [x] **7.4** ✅ 🔒 📝 Secret dienkripsi ulang ke public key worker tujuan; worker hanya menerima secret app miliknya.
-  - [ADR 0029](../adr/0029-worker-secrets.md): worker membuat kunci X25519 terpisah dan mengirim bagian publiknya saat `join`; main menyegel tiap env var (ECDH efemeral + HKDF + XChaCha20-Poly1305, terikat ke worker, app, dan nama) hanya untuk app yang ada di worker itu. Migrasi 0022; `aws-lc-rs` dependensi langsung. Pesan di kanal dan klien `join` menyusul di 7.5.
-- [x] **7.5** Deploy ke worker end-to-end (`--server`), status/log/metrik dikirim balik ke main, installer `join`.
-  - [ADR 0030](../adr/0030-remote-execution.md): mesin deploy tetap di main; pekerjaannya (build, unit, file) dikerjakan helper worker atas perintah main.
-  - [x] **7.5a** 🔒 📝 `Call`/`Reply` di kanal: main memerintah helper worker; firewall dan hardening tidak ikut.
-  - [x] **7.5b** 🔒 📝 Pekerjaan disk di worker lewat kanal (`work`/`worked`, [ADR 0031](../adr/0031-worker-disk-work.md)): salin fetch, build, dan sumber ke rilis, titik `current`, hapus, daftar, dan env file dari secret tersegel. Unggahan per potongan menyusul di 7.5c.
-  - [x] **7.5c** Mesin deploy memilih target (`--server`), dipecah ([ADR 0032](../adr/0032-deploy-target.md)); health check dan route proxy di worker:
-    - [x] **7.5c-1** 🔒 📝 Rencana dibuat di tempat sumber berada: `plan_source` dipakai mesin di rumah dan agent di worker; `plan` dan `probe` di kanal (protokol 4).
-    - [x] **7.5c-2** 🔒 📝 Mesin deploy memilih target per server app: helper lewat `Fleet::ask`, disk lewat `Fleet::work`, tanpa mengubah app lokal.
-    - [x] **7.5c-3** 🔒 📝 Unggahan sumber dialirkan per potongan ke worker.
-    - [x] **7.5c-4** 🔒 📝 Route dan sertifikat proxy di worker, satu proxy per server ([ADR 0034](../adr/0034-worker-proxy.md)): tabel dan sertifikat dibatasi per server, relay `proxy`/`proxied` di kanal (protokol 6), pengirim per worker, tantangan ACME ke semua worker.
-  - [x] **7.5d** 🔒 📝 Status dan log app di worker dibaca lewat kanal ([ADR 0035](../adr/0035-worker-status-logs.md), protokol 7). Metrik menunggu fitur metrik di main.
-  - [x] **7.5e** Installer `join`, unit agent, klien join di worker (membuat kunci), pembaruan sertifikat, dipecah:
-    - [x] **7.5e-1** 🔒 📝 Klien join di worker: `rakitra join` ([ADR 0036](../adr/0036-worker-join-client.md)).
-    - [x] **7.5e-2** 📦 Unit systemd agent, direktori status, `install.sh join` ([ADR 0037](../adr/0037-agent-unit-installer.md)).
-    - [x] **7.5e-3** 🔒 📝 Pembaruan sertifikat worker lewat kanal ([ADR 0038](../adr/0038-worker-certificate-renewal.md)).
+- [x] **7.1** ✅ 🔒 📝 📦 The Rakitra internal CA, short lived single use join tokens, `rakitra server add/remove`, a keypair created on the worker (CSR), and certificate revocation that takes effect immediately.
+  - [ADR 0026](../adr/0026-internal-ca-and-join.md): a 10 year CA with its key sealed by the master key, a single use 15 minute `rjt1_` token (only its hash is stored), a 1 year `clientAuth` certificate, revocation by deleting the row. The `rakitra-pki` crate, migration 0021, `POST /v1/servers`, `DELETE /v1/servers/{id}`, `POST /v1/agent/join`, `rakitra server add/list/remove`. No certificate renewal yet; the CA key is not resealed on master key rotation yet.
+- [x] **7.2** ✅ 🔒 📝 Agent connection: from the worker to the main server over mTLS on 443, a versioned persistent channel separate from the panel routes (it keeps working when the panel is private), reconnect with backoff.
+  - [ADR 0027](../adr/0027-agent-channel.md): the worker brings ALPN `rakitra-agent/1` to 443, the proxy forwards its raw bytes to `agent.sock`, and mTLS ends in rakitrad (the certificate is matched against the database row and rechecked every 5 seconds). The `rakitra-link` crate (messages, `Backoff`, `connect`); the worker side is run by 7.3.
+- [x] **7.3** ✅ 📝 `rakitrad --role agent`: without SQLite and the web UI, desired state stored as a versioned file, apps and the proxy keep running while the main server is down. A RAM budget gate for the agent role.
+  - [ADR 0028](../adr/0028-agent-role.md): the state directory `/var/lib/rakitra-agent`, the channel reconnected with backoff, desired state `<version>.json` written atomically and falling back to the previous version when corrupt. `rakitra-budget agent` (15 MiB or less) uses a fake main server. Desired state messages, the systemd unit, and `join` follow in 7.5.
+- [x] **7.4** ✅ 🔒 📝 Secrets reencrypted to the public key of the target worker; a worker receives only the secrets of its own apps.
+  - [ADR 0029](../adr/0029-worker-secrets.md): the worker creates a separate X25519 key and sends its public part at `join`; the main server seals every env var (ephemeral ECDH, HKDF, XChaCha20-Poly1305, bound to worker, app, and name) only for apps on that worker. Migration 0022; `aws-lc-rs` as a direct dependency. Channel messages and the `join` client follow in 7.5.
+- [x] **7.5** Deploy to a worker end to end (`--server`), status, logs, and metrics sent back to the main server, and the `join` installer.
+  - [ADR 0030](../adr/0030-remote-execution.md): the deploy engine stays on the main server; its work (builds, units, files) is done by the worker's helper on the main server's orders.
+  - [x] **7.5a** 🔒 📝 `Call`/`Reply` on the channel: the main server commands the worker's helper; firewall and hardening are not included.
+  - [x] **7.5b** 🔒 📝 Disk work on the worker through the channel (`work`/`worked`, [ADR 0031](../adr/0031-worker-disk-work.md)): copying fetches, builds, and sources into releases, the `current` link, delete, list, and the env file from sealed secrets. Chunked uploads follow in 7.5c.
+  - [x] **7.5c** The deploy engine picks a target (`--server`), split up ([ADR 0032](../adr/0032-deploy-target.md)); health checks and proxy routes on the worker:
+    - [x] **7.5c-1** 🔒 📝 The plan is made where the source lives: `plan_source` used by the local engine and the agent on a worker; `plan` and `probe` on the channel (protocol 4).
+    - [x] **7.5c-2** 🔒 📝 The deploy engine picks a target per app server: the helper through `Fleet::ask`, disk through `Fleet::work`, without changing local apps.
+    - [x] **7.5c-3** 🔒 📝 Source uploads streamed to the worker in chunks.
+    - [x] **7.5c-4** 🔒 📝 Proxy routes and certificates on the worker, one proxy per server ([ADR 0034](../adr/0034-worker-proxy.md)): tables and certificates limited per server, a `proxy`/`proxied` relay on the channel (protocol 6), a sender per worker, ACME challenges to every worker.
+  - [x] **7.5d** 🔒 📝 Status and logs of apps on a worker read through the channel ([ADR 0035](../adr/0035-worker-status-logs.md), protocol 7). Metrics wait for the metrics feature on the main server.
+  - [x] **7.5e** The `join` installer, the agent unit, the join client on the worker (creating keys), and certificate renewal, split up:
+    - [x] **7.5e-1** 🔒 📝 The join client on the worker: `rakitra join` ([ADR 0036](../adr/0036-worker-join-client.md)).
+    - [x] **7.5e-2** 📦 The agent systemd unit, status directory, `install.sh join` ([ADR 0037](../adr/0037-agent-unit-installer.md)).
+    - [x] **7.5e-3** 🔒 📝 Worker certificate renewal through the channel ([ADR 0038](../adr/0038-worker-certificate-renewal.md)).
 
 ## M8 · Alpine/OpenRC + `rakitra-run`
 
-- [x] **8.1** ✅ 🔒 📝 📦 `rakitra-run`: pindah user, `no_new_privs`, buang capability, cgroup v2, mount namespace (root read-only, `/tmp` privat), Landlock, seccomp. ADR: crate untuk Landlock/seccomp/namespace (`unsafe` tetap hanya di dependensi).
-  ([ADR 0039](../adr/0039-rakitra-run.md)), dipecah:
-  - [x] **8.1a** 📝 Kerangka `rakitra-run`: berkas spec (`UnitSpec`) dibaca aman, rencana penguncian murni, `--check`. 
-  - [x] **8.1b** 🔒 Cgroup v2 (batas ditulis ke direktori uji), akun `rk-<app>` dari `/etc/passwd`, env file, `no_new_privs`, buang bounding set dan capability, lalu diperiksa ulang.
-  - [x] **8.1c** 🔒 Mount namespace (root read-only, `/tmp` dan `/dev` privat) dan Landlock (aturan file + bind TCP, ABI 4, fail-closed).
-  - [x] **8.1d** 🔒 Seccomp (allowlist, `clone` tanpa flag namespace, `clone3` → `ENOSYS`), `exec` dengan lingkungan bersih, target fuzz `run_inputs`. Anggaran RAM: launcher hanya hidup sampai `exec`, jadi pengukuran RSS ikut suite sistem 8.3.
-- [x] **8.2** ✅ Implementasi `ServiceManager` OpenRC (`supervise-daemon`) + allowlist helper untuk script OpenRC. ([ADR 0040](../adr/0040-openrc-service-manager.md)), dipecah:
-  - [x] **8.2a** 🔒 Refactor `unit.rs` ke trait `ServiceManager` (systemd tidak berubah), deteksi init saat helper mulai.
-  - [x] **8.2b** 🔒 Script `openrc-run` + spec, allowlist `rc-service`/`rc-update`, hapus cgroup, `--allow-degraded` lewat berkas.
-  - [x] **8.2c** 🔒 Status tanpa root dan log ke file (cursor, rotasi) di OpenRC.
-  - [x] **8.2d** 🔒 Build di OpenRC: mode job `rakitra-run --job`, `cgroup.kill` setelah tiap langkah.
-- [x] **8.3** 🔒 Test suite isolasi yang sama dijalankan di systemd dan OpenRC (skenario `isolation` di `tools/vm`, ditulis; dijalankan di akhir fase); fitur yang tidak setara dicatat di [09-platform-support](../09-platform-support.md#fitur-yang-tidak-setara-di-openrc). Web UI pindah ke Fase 2, jadi tampilan di UI mengikuti di sana; CLI dan API sudah mengirim `restarts` 0 dan `priority` kosong.
-- [x] **8.4** ✅ 📝 [ADR 0041](../adr/0041-alpine-installer.md) Installer, setup, dan update keamanan otomatis untuk Alpine (`apk`): skrip OpenRC di `packaging/openrc/`, cabang Alpine di `install.sh` dan `install-files.sh`, master key berupa file milik `rakitrad`, dan `hardening.rs` untuk OpenRC (jalan kembali firewall lewat `start-stop-daemon`, `rc-service sshd reload`, `apk upgrade` harian lewat `crond`). Setup menyetel `rc_cgroup_mode="unified"`: OpenRC memasang cgroup hybrid secara default, sedangkan `rakitra-run` butuh cgroup v2 di `/sys/fs/cgroup` (temuan test sistem M0).
-- [x] **8.5** ✅ Uji sistem di Alpine: main dan worker. Skenario `alpine` di `tools/vm` (ditulis; dijalankan di akhir fase) menjalankan `install-files.sh` yang asli di image OpenRC: layanan main naik dan bertahan setelah reboot cgroup v2, direktori, kunci, dan capability benar, lalu peran worker. **Belum tercakup**: `deploy`, `acme`, dan `panel` di OpenRC (ketiganya menyalakan daemon lewat `systemd-run`); porting ke skrip OpenRC dicatat sebagai pekerjaan lanjutan di 10.4.
+- [x] **8.1** ✅ 🔒 📝 📦 `rakitra-run`: user switch, `no_new_privs`, dropping capabilities, cgroup v2, mount namespace (read only root, private `/tmp`), Landlock, seccomp. ADR: the crates for Landlock, seccomp, and namespaces (`unsafe` stays only in dependencies).
+  ([ADR 0039](../adr/0039-rakitra-run.md)), split up:
+  - [x] **8.1a** 📝 The `rakitra-run` skeleton: the spec file (`UnitSpec`) read safely, a pure lockdown plan, `--check`.
+  - [x] **8.1b** 🔒 Cgroup v2 (limits written to a test directory), the `rk-<app>` account from `/etc/passwd`, the env file, `no_new_privs`, dropping the bounding set and capabilities, then checking again.
+  - [x] **8.1c** 🔒 Mount namespace (read only root, private `/tmp` and `/dev`) and Landlock (file rules and TCP bind, ABI 4, fail closed).
+  - [x] **8.1d** 🔒 Seccomp (allowlist, `clone` without namespace flags, `clone3` to `ENOSYS`), `exec` with a clean environment, the `run_inputs` fuzz target. RAM budget: the launcher only lives until `exec`, so RSS measurement joins the 8.3 system suite.
+- [x] **8.2** ✅ The OpenRC `ServiceManager` implementation (`supervise-daemon`) and helper allowlist for OpenRC scripts. ([ADR 0040](../adr/0040-openrc-service-manager.md)), split up:
+  - [x] **8.2a** 🔒 Refactor `unit.rs` into a `ServiceManager` trait (systemd unchanged), init detection when the helper starts.
+  - [x] **8.2b** 🔒 `openrc-run` scripts and specs, a `rc-service`/`rc-update` allowlist, cgroup removal, `--allow-degraded` through a file.
+  - [x] **8.2c** 🔒 Status without root and logging to a file (cursor, rotation) on OpenRC.
+  - [x] **8.2d** 🔒 Builds on OpenRC: the `rakitra-run --job` job mode, `cgroup.kill` after every step.
+- [x] **8.3** 🔒 The same isolation test suite run on systemd and OpenRC (the `isolation` scenario in `tools/vm`, written; run at the end of the phase); features that are not equivalent are recorded in [09-platform-support](../09-platform-support.md#features-that-differ-on-openrc). The web UI moved to Phase 2, so showing them in the UI follows there; the CLI and API already send `restarts` 0 and an empty `priority`.
+- [x] **8.4** ✅ 📝 [ADR 0041](../adr/0041-alpine-installer.md) The installer, setup, and automatic security updates for Alpine (`apk`): OpenRC scripts in `packaging/openrc/`, the Alpine branch in `install.sh` and `install-files.sh`, the master key as a file owned by `rakitrad`, and `hardening.rs` for OpenRC (firewall rollback through `start-stop-daemon`, `rc-service sshd reload`, a daily `apk upgrade` through `crond`). Setup sets `rc_cgroup_mode="unified"`: OpenRC mounts a hybrid cgroup by default, while `rakitra-run` needs cgroup v2 at `/sys/fs/cgroup` (a finding of the M0 system tests).
+- [x] **8.5** ✅ System tests on Alpine: main server and worker. The `alpine` scenario in `tools/vm` (written; run at the end of the phase) runs the real `install-files.sh` on the OpenRC image: the main services come up and survive the cgroup v2 reboot, with the right directories, keys, and capabilities, then the worker role. **Not covered yet**: `deploy`, `acme`, and `panel` on OpenRC (all three start the daemons through `systemd-run`); porting them to OpenRC scripts is recorded as follow up work in 10.4.
 
 ## M9 · DNS-01
 
-- [x] **9.1** 📦 Crate `rakitra-dns`: trait `DnsProvider`, alur ACME DNS-01 (termasuk wildcard), cek propagasi, kredensial terenkripsi.
-- [x] **9.2** 🔒 Fallback universal: RFC 2136 (TSIG) dan acme-dns. Dites dengan server UPDATE di proses test; skenario VM dengan BIND/Knot sungguhan belum ada (utang untuk 10.4, lihat [ADR 0042](../adr/0042-dns-01.md)).
-- [x] **9.3** Provider: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Test kontrak dengan rekaman HTTP tulisan tangan dari dokumentasi API; akun sandbox tidak tersedia (utang 10.4, lihat [ADR 0042](../adr/0042-dns-01.md)).
-- [x] **9.4** `rakitra dns add/list/remove`; kredensial divalidasi lewat `zones()` sebelum disimpan (scope token yang terlalu sempit baru terlihat di order pertama, lihat [ADR 0042](../adr/0042-dns-01.md)).
+- [x] **9.1** 📦 The `rakitra-dns` crate: a `DnsProvider` trait, the ACME DNS-01 flow (including wildcards), propagation checks, encrypted credentials.
+- [x] **9.2** 🔒 Universal fallbacks: RFC 2136 (TSIG) and acme-dns. Tested with an UPDATE server inside the test process; there is no VM scenario with a real BIND or Knot yet (debt for 10.4, see [ADR 0042](../adr/0042-dns-01.md)).
+- [x] **9.3** Providers: Cloudflare, AWS Route 53, DigitalOcean, Hetzner, Google Cloud DNS, Vultr, Linode/Akamai, deSEC. Contract tests with HTTP recordings written by hand from the API documentation; sandbox accounts are not available (10.4 debt, see [ADR 0042](../adr/0042-dns-01.md)).
+- [x] **9.4** `rakitra dns add/list/remove`; credentials are validated through `zones()` before being saved (a token scope that is too narrow only shows up on the first order, see [ADR 0042](../adr/0042-dns-01.md)).
 
-## M10 · Uji akhir, dokumentasi, rilis `v0.2.0`
+## M10 · Final testing, documentation and release `v0.2.0`
 
-**Keputusan owner (2026-12-24)**: M10 dimulai dengan pengujian menyeluruh sebelum dokumentasi dan rilis. Fokusnya review kode dan keamanan tanpa toleransi (temuan keamanan, termasuk 🟢, diperbaiki), uji ketahanan server, dan benchmark pembanding dengan pesaing. Semua dijalankan di komputer owner (14 core, 30 GB RAM, KVM, Docker) dengan simulasi sedekat mungkin dengan kondisi nyata: VM KVM 1 vCPU / 512 MB, jaringan virtual, dan multi-server. Hasil disimpan di repo sebagai pembanding: `docs/benchmark/` dan `docs/security/`.
+**Owner decision (2026-12-24):** M10 starts with thorough testing before documentation and release. The focus is code and security review with no tolerance (security findings, including 🟢, get fixed), server resilience tests, and benchmarks against competitors. Everything runs on the owner's computer (14 cores, 30 GB RAM, KVM, Docker) with a simulation as close to real conditions as possible: 1 vCPU / 512 MB KVM VMs, a virtual network, and multi-server. Results are stored in the repository for comparison: `docs/benchmark/` and `docs/security/`.
 
-Urutan: A → B → C → D → E → F → G. Perbaikan dari B dan C selesai sebelum E dan F, supaya angka pembanding diambil dari kode final.
+Order: A, B, C, D, E, F, G. Fixes from B and C are finished before E and F, so the comparison numbers are taken from the final code.
 
-### A · Persiapan
-- [x] **10.0a** Merge M9 ke `develop` (sudah lewat #179).
-- [x] **10.0b** ✅ Lab: VM KVM per distro, jaringan virtual terisolasi, alat beban di luar VM target, core disematkan dengan `taskset`. Skrip dan versi alat dicatat supaya bisa direproduksi.
-- [x] **10.0c** ✅ Pengaman OOM untuk gate: `systemd-inhibit` dan `MemoryMax`, keluaran ke scratchpad.
+### A · Preparation
+- [x] **10.0a** Merge M9 into `develop` (done through #179).
+- [x] **10.0b** ✅ Lab: one KVM VM per distribution, an isolated virtual network, load tools outside the target VM, cores pinned with `taskset`. Scripts and tool versions are recorded so the results can be reproduced.
+- [x] **10.0c** ✅ OOM protection for gates: `systemd-inhibit` and `MemoryMax`, output to the scratchpad.
 
-### B · Gate kode (10.4)
-- [x] **10.4a** (2026-12-25; putaran 1: 64 test gagal dari 2.555, sudah diperbaiki) `cargo test` seluruh workspace dan gate lokal hijau: fmt, clippy, coverage (stable dan shipped, pengecualian di `coverage-exclusions.toml`), doc, build, packaging, anggaran, build fuzz, `cargo deny`, `cargo audit`, tautan, design token. `just check` tidak dijalankan utuh karena memuat mutation (dilewati atas perintah owner). Gate `commits` dan `changelog` baru bisa hijau saat squash-merge (butuh `Signed-off-by` dan nomor PR). Lint web tidak berlaku (belum ada `package.json`).
-- [x] **10.4b** `just long` (29 target fuzz × 1 jam tanpa temuan, proptest 100 k hijau), `just fuzz-all`, `just h2spec` (147/147). `just mutants-all` dilewati atas perintah owner (2026-12-25): mutation hanya dijalankan bila owner memintanya.
-- [x] **10.4c** (2026-12-25, dikerjakan subagent review atas semua modul; temuan di `docs/security/m10-temuan.md`) Review mandiri atas seluruh diff Fase 1 (skill `code-review-guide`).
-- [x] **10.4d** (2026-12-25) `/code-review high` atas seluruh diff (2 temuan penting diperbaiki di `c828800`); putaran kedua atas diff perbaikan dikerjakan subagent review, bukan perintah `/code-review medium`.
-- [x] **10.4e** (selesai 2026-12-25, tanpa temuan; seccomp/Landlock dan sebagian proxy belum dibaca per baris, masuk 10.6) `/security-review` untuk kode sensitif: auth, kripto, IPC, `rakitra-helper`, `rakitra-proxy`, ACME/DNS-01, mTLS multi-server.
-- [x] **10.4f** (2026-12-25) Perbaiki temuan 🔴 dan 🟡, serta 🟢 yang menyangkut keamanan.
+### B · Code gates (10.4)
+- [x] **10.4a** (2026-12-25; round 1: 64 of 2,555 tests failed, since fixed) `cargo test` for the whole workspace and the local gates are green: fmt, clippy, coverage (stable and shipped, exclusions in `coverage-exclusions.toml`), doc, build, packaging, budgets, fuzz builds, `cargo deny`, `cargo audit`, links, design tokens. `just check` was not run as a whole because it contains mutation testing (skipped on the owner's instruction). The `commits` and `changelog` gates can only go green at squash merge (they need `Signed-off-by` and a PR number). The web lint does not apply (there is no `package.json` yet).
+- [x] **10.4b** `just long` (29 fuzz targets for 1 hour each without findings, proptest 100 k green), `just fuzz-all`, `just h2spec` (147/147). `just mutants-all` skipped on the owner's instruction (2026-12-25): mutation testing only runs when the owner asks.
+- [x] **10.4c** (2026-12-25, done by review subagents over every module; findings in [m10-findings](../security/m10-findings.md)) Self review of the whole Phase 1 diff (the `code-review-guide` skill).
+- [x] **10.4d** (2026-12-25) `/code-review high` over the whole diff (2 important findings fixed in `c828800`); the second round over the fix diff was done by review subagents, not by the `/code-review medium` command.
+- [x] **10.4e** (finished 2026-12-25, no findings; seccomp/Landlock and part of the proxy not yet read line by line, covered by 10.6) `/security-review` for sensitive code: auth, crypto, IPC, `rakitra-helper`, `rakitra-proxy`, ACME/DNS-01, multi-server mTLS.
+- [x] **10.4f** (2026-12-25) Fix 🔴 and 🟡 findings, and 🟢 findings that concern security.
 
-### C · Keamanan aktif (10.6)
-- [x] **10.6a** (2026-12-25) Audit dependensi dan supply chain: `cargo deny check` dan `cargo audit` bersih. Audit pnpm tidak berlaku: repo belum punya `package.json` maupun dependensi npm (panel web belum dibuat). Lihat [temuan](../security/m10-temuan.md).
-- [x] **10.6b** Verifikasi isolasi di VM: batas privilege, capability, seccomp/Landlock, setgid per app, permission file kunci. (2026-12-25, VM Debian 12, `tools/pentest/vm_isolation.sh`; lihat [temuan](../security/m10-temuan.md))
-- [x] **10.6c** Pentest proxy dan API: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#konsekuensi)), Autobahn (WebSocket), request smuggling, slowloris, header/body berlebih, fuzz parser. Hasil di [m10-temuan](../security/m10-temuan.md), dijalankan terhadap build debug lokal.
-- [x] **10.6d** (2026-12-25) Pentest API panel: brute force login, bypass TOTP, session fixation, CSRF, IDOR (matriks otorisasi), injeksi, path traversal; tanpa temuan. UI web belum ada. Hasil di [m10-temuan](../security/m10-temuan.md).
-- [x] **10.6e** Serangan multi-server: join token palsu/kedaluwarsa, sertifikat mTLS dicabut/palsu, worker jahat, replay, partisi jaringan. (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
-- [x] **10.6f** Kebocoran secret di log, crash dump, `/proc`, dan backup. (2026-12-25, core dump, `/proc`, journal, database; lihat [temuan](../security/m10-temuan.md))
-- [x] **10.6g** Memory safety: `unsafe` nol, Miri/sanitizer bila memungkinkan; hasilnya menjadi dasar klaim keamanan yang jujur. AddressSanitizer (Rust dan C) tanpa error memori; Miri tidak dijalankan ([m10-temuan](../security/m10-temuan.md#addresssanitizer-106g)).
-- [x] **10.6h** Laporan keamanan di `docs/security/`: temuan, perbaikan, risiko tersisa. (2026-12-25, [laporan Fase 1](../security/laporan-fase-1.md))
+### C · Active security (10.6)
+- [x] **10.6a** (2026-12-25) Dependency and supply chain audit: `cargo deny check` and `cargo audit` are clean. The pnpm audit does not apply: the repository has no `package.json` or npm dependencies yet (the web panel has not been built). See the [findings](../security/m10-findings.md).
+- [x] **10.6b** Isolation verification in a VM: privilege boundaries, capabilities, seccomp/Landlock, per app setgid, key file permissions. (2026-12-25, Debian 12 VM, `tools/pentest/vm_isolation.sh`; see the [findings](../security/m10-findings.md))
+- [x] **10.6c** Proxy and API pentest: `testssl.sh` ([ADR 0018](../adr/0018-proxy-tls.md#consequences)), Autobahn (WebSocket), request smuggling, slowloris, oversized headers and bodies, parser fuzzing. Results in [m10-findings](../security/m10-findings.md), run against a local debug build.
+- [x] **10.6d** (2026-12-25) Panel API pentest: login brute force, TOTP bypass, session fixation, CSRF, IDOR (authorization matrix), injection, path traversal; no findings. There is no web UI yet. Results in [m10-findings](../security/m10-findings.md).
+- [x] **10.6e** Multi-server attacks: fake or expired join tokens, revoked or forged mTLS certificates, a malicious worker, replay, network partition. (2026-12-25, `tools/lab/multi.sh`, see the [findings](../security/m10-findings.md#multi-server-on-vms-106e-101c))
+- [x] **10.6f** Secret leaks in logs, crash dumps, `/proc`, and backups. (2026-12-25, core dumps, `/proc`, journal, database; see the [findings](../security/m10-findings.md))
+- [x] **10.6g** Memory safety: zero `unsafe`, Miri or sanitizers where possible; the results are the basis of an honest security claim. AddressSanitizer (Rust and C) found no memory errors; Miri was not run ([m10-findings](../security/m10-findings.md#addresssanitizer-106g)).
+- [x] **10.6h** A security report in `docs/security/`: findings, fixes, remaining risks. (2026-12-25, [Phase 1 report](../security/phase-1-report.md))
 
-### D · Uji sistem dan penerimaan (10.1, 10.2)
-- [ ] **10.1** Matriks test sistem per distro tier 1 (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) di CI untuk PR ke `main` dan rilis, x86_64 + aarch64 ([gitflow](../dev/gitflow.md#rilis)). Termasuk memin image aarch64 di `rakitra-vm`. Di komputer ini aarch64 hanya lewat emulasi QEMU TCG dan dicatat sebagai emulasi, bukan perangkat keras asli.
-- [x] **10.1b** (2026-12-25, lolos di debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` dilewati di OpenRC, lihat 10.2b) `just system-all` di lab lokal. Skenario `alpine` menemukan dan memperbaiki tiga cacat installer.
-- [x] **10.1c** Skenario multi-server: 1 main + 2 worker di VM terpisah, dengan gangguan jaringan (latensi, packet loss, putus). (2026-12-25, `tools/lab/multi.sh`, lihat [temuan](../security/m10-temuan.md#multi-server-di-vm-106e-101c))
-- [x] **10.2** (2026-12-26, [hasil](../benchmark/rakitra-vm.md#uji-penerimaan-102)) Uji penerimaan di VM 1 vCPU / 512 MB: app Node di main dan worker serta static site di main pada Debian dan Ubuntu, static site di main pada Alpine; anggaran RAM semua komponen terpenuhi. Cakupan dipersempit atas keputusan owner (2026-12-26): Node di Alpine dan static site di worker menjadi utang Fase 2.
-- [ ] **10.2b** Utang: skenario BIND/Knot sungguhan untuk RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` ke OpenRC (8.5).
+### D · System and acceptance tests (10.1, 10.2)
+- [ ] **10.1** A system test matrix per tier 1 distribution (Debian 12/13, Ubuntu 22.04/24.04, Alpine 3.20+) in CI for PRs into `main` and for releases, x86_64 and aarch64 ([gitflow](../dev/gitflow.md#release)). Includes pinning aarch64 images in `rakitra-vm`. On this computer aarch64 is only possible through QEMU TCG emulation and is recorded as emulation, not real hardware.
+- [x] **10.1b** (2026-12-25, passed on debian-12, debian-13, ubuntu-22.04, ubuntu-24.04, alpine-3.25; `deploy`, `acme`, `panel` skipped on OpenRC, see 10.2b) `just system-all` in the local lab. The `alpine` scenario found and fixed three installer defects.
+- [x] **10.1c** Multi-server scenario: 1 main server and 2 workers on separate VMs, with network disturbance (latency, packet loss, disconnects). (2026-12-25, `tools/lab/multi.sh`, see the [findings](../security/m10-findings.md#multi-server-on-vms-106e-101c))
+- [x] **10.2** (2026-12-26, [results](../benchmark/rakitra-vm.md#acceptance-test-102)) Acceptance test on a 1 vCPU / 512 MB VM: a Node app on the main server and a worker and a static site on the main server on Debian and Ubuntu, a static site on the main server on Alpine; the RAM budgets of every component are met. Coverage was narrowed by owner decision (2026-12-26): Node on Alpine and static sites on workers are Phase 2 debt.
+- [ ] **10.2b** Debt: a real BIND/Knot scenario for RFC 2136 ([ADR 0042](../adr/0042-dns-01.md)); porting `deploy`/`acme`/`panel` to OpenRC (8.5).
 
-### E · Ketahanan dan sumber daya (10.7)
-Setiap profil diukur di VM 1 vCPU / 512 MB, tiga kali. Dicatat: CPU, RSS per proses, swap, fd, latensi p50/p95/p99, error rate, waktu pulih.
-- [x] **10.7a** (2026-12-26) Idle (berjam-jam): baseline RAM/CPU, kebocoran, wakeup per detik. Jendela yang diukur 1 jam di VM ([rakitra-vm](../benchmark/rakitra-vm.md)).
-- [x] **10.7b** (2026-12-26) Request minimal: sekitar 100 rps, 10 koneksi. ([rakitra-vm](../benchmark/rakitra-vm.md))
-- [x] **10.7c** (2026-12-26) Request menengah: ribuan rps, ratusan koneksi, campuran static dan proxy ke app. Campuran serentak diukur di soak ([rakitra-vm](../benchmark/rakitra-vm.md)).
-- [x] **10.7d** (2026-12-26) Request ekstrem: saturasi sampai titik patah, 10k+ koneksi, body 1 GiB, slowloris. Tanpa OOM-kill dan crash. Profil 1 alamat hanya satu putaran ([rakitra-vm](../benchmark/rakitra-vm.md)).
-- [ ] **10.7e** Soak 12 jam pada beban menengah: kebocoran dan fragmentasi. Sebagian: 90 menit, tanpa tanda kebocoran ([rakitra-vm](../benchmark/rakitra-vm.md)).
-- [x] **10.7f** (2026-12-26) Chaos: `kill -9` tiap komponen, disk penuh, RAM habis, restart saat deploy, reboot. ([rakitra-vm](../benchmark/rakitra-vm.md))
-- [x] **10.7g** (2026-12-26) Beban deploy: build berulang, rollback saat beban berjalan, zero-downtime diukur dengan 0 request gagal. Build Go kecil; Node belum ([rakitra-vm](../benchmark/rakitra-vm.md)).
+### E · Resilience and resources (10.7)
+Each profile is measured on a 1 vCPU / 512 MB VM, three times. Recorded: CPU, RSS per process, swap, file descriptors, p50/p95/p99 latency, error rate, recovery time.
+- [x] **10.7a** (2026-12-26) Idle (hours): RAM and CPU baseline, leaks, wakeups per second. The measured window is 1 hour in a VM ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7b** (2026-12-26) Minimal load: about 100 rps, 10 connections. ([rakitra-vm](../benchmark/rakitra-vm.md))
+- [x] **10.7c** (2026-12-26) Medium load: thousands of rps, hundreds of connections, a mix of static and proxying to an app. The simultaneous mix is measured in the soak ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7d** (2026-12-26) Extreme load: saturation to the breaking point, 10k+ connections, 1 GiB bodies, slowloris. No OOM kills or crashes. The single address profile was run only once ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [ ] **10.7e** A 12 hour soak at medium load: leaks and fragmentation. Partial: 90 minutes, with no sign of leaks ([rakitra-vm](../benchmark/rakitra-vm.md)).
+- [x] **10.7f** (2026-12-26) Chaos: `kill -9` of each component, full disk, out of RAM, restart during a deploy, reboot. ([rakitra-vm](../benchmark/rakitra-vm.md))
+- [x] **10.7g** (2026-12-26) Deploy load: repeated builds, rollback while under load, zero downtime measured with 0 failed requests. A small Go build; Node not yet ([rakitra-vm](../benchmark/rakitra-vm.md)).
 
-### F · Benchmark pembanding (10.8)
-- [x] **10.8a** (2026-12-26, Dokploy dan Coolify; Coolify tidak bisa dipakai di 512 MiB, jadi ketiganya juga diukur di VM 2 vCPU / 2 GiB; [perbandingan](../benchmark/perbandingan.md)) Pasang pesaing (Dokploy dan Coolify; daftar final ditentukan owner) di VM berspesifikasi sama, ulangi 10.7a–d persis sama.
-- [x] **10.8b** (2026-12-26, [cara mengulang](../benchmark/perbandingan.md#cara-mengulang)) Metodologi yang bisa direproduksi: skrip, versi, kernel, perintah. Batasan lab (satu mesin berbagi CPU antara VM dan alat beban) dicatat apa adanya.
-- [x] **10.8c** (2026-12-26, [perbandingan](../benchmark/perbandingan.md)) Hasil mentah dan ringkasan di `docs/benchmark/`, dengan tabel perbandingan.
+### F · Comparative benchmarks (10.8)
+- [x] **10.8a** (2026-12-26, Dokploy and Coolify; Coolify cannot be used at 512 MiB, so all three were also measured on a 2 vCPU / 2 GiB VM; [comparison](../benchmark/comparison.md)) Install competitors (Dokploy and Coolify; the final list is set by the owner) on a VM with the same specification, and repeat 10.7a to d exactly.
+- [x] **10.8b** (2026-12-26, [how to repeat](../benchmark/comparison.md#how-to-repeat)) A reproducible method: scripts, versions, kernel, commands. Lab limits (one machine sharing CPU between the VM and load tools) are recorded as they are.
+- [x] **10.8c** (2026-12-26, [comparison](../benchmark/comparison.md)) Raw results and a summary in `docs/benchmark/`, with a comparison table.
 
-### G · Dokumentasi dan rilis
-- [x] **10.3** Dokumentasi pengguna di `docs/panduan/`: [instalasi](../panduan/instalasi.md), [deploy pertama](../panduan/deploy-pertama.md), [troubleshooting](../panduan/troubleshooting.md). Perintah dicocokkan dengan bantuan CLI; alur penuh di server baru dibuktikan di 10.2.
-- [ ] **10.5** Rilis `v0.2.0` sesuai [gitflow](../dev/gitflow.md#rilis) (butuh persetujuan owner untuk `release/*` dan tag).
+### G · Documentation and release
+- [x] **10.3** User documentation in `docs/guides/`: [installation](../guides/installation.md), [first deploy](../guides/first-deploy.md), [troubleshooting](../guides/troubleshooting.md). Commands were matched against the CLI help; the full flow on a new server is proven in 10.2.
+- [ ] **10.5** Release `v0.2.0` following [gitflow](../dev/gitflow.md#release) (owner approval needed for `release/*` and the tag).
 
-## Keputusan owner
+## Owner decisions
 
-Semua rekomendasi di bawah disetujui owner pada 2026-12-10. Keputusan yang mengubah arsitektur tetap dicatat sebagai ADR di langkah yang memakainya.
+All recommendations below were approved by the owner on 2026-12-10. Decisions that change the architecture are still recorded as ADRs in the step that uses them.
 
-| # | Topik | Keputusan |
+| # | Topic | Decision |
 |---|---|---|
-| K1 | Lingkungan test sistem (systemd, OpenRC, nftables, root) | VM QEMU dari cloud image resmi. Container tidak cukup karena berbagi kernel dan init dengan host |
-| K2 | Uji penerimaan 512 MB | VM QEMU 1 vCPU / 512 MB untuk gate rutin, ditambah satu VPS sungguhan milik owner sebelum rilis |
-| K3 | Hosting `get.rakitra.app` sebelum situs Fase 5 ada | `install.sh` + signature diterbitkan di GitHub Releases; `get.rakitra.app` cukup redirect ke sana |
-| K4 | Akun sandbox provider DNS untuk test kontrak | Test utama pakai rekaman HTTP + RFC 2136/acme-dns lokal. Akun sandbox (token disimpan sebagai secret GitHub, tidak di repo) hanya untuk provider yang owner punya |
-| K5 | Dependensi baru fase 1 | Diajukan per langkah 📦 lewat ADR/PR, bukan sekaligus. Perkiraan: `rustls`, `tokio-rustls`, `instant-acme`, `rcgen`, `argon2`, `totp-rs`, `chacha20poly1305`, `secrecy`, `zeroize`, `rust-embed`, `landlock`, `seccompiler`, dan `zbus` atau tidak sama sekali |
-| K6 | Git di server | Binary `git` milik OS dijalankan tanpa shell, dengan argumen tetap dan timeout. Bukan `gix`, yang menambah banyak dependensi dan ukuran binary |
-| K7 | Rilis antara | `v0.2.0-alpha.N` setelah M6 (installer: single-server Debian/Ubuntu sudah bisa dipasang dan dipakai), supaya bisa dicoba di VPS lebih awal |
+| K1 | System test environment (systemd, OpenRC, nftables, root) | QEMU VMs from official cloud images. Containers are not enough because they share the kernel and init with the host |
+| K2 | The 512 MB acceptance test | A 1 vCPU / 512 MB QEMU VM for the routine gate, plus one real VPS of the owner before a release |
+| K3 | Hosting `get.rakitra.app` before the Phase 5 site exists | `install.sh` and its signature are published in GitHub Releases; `get.rakitra.app` only needs to redirect there |
+| K4 | DNS provider sandbox accounts for contract tests | The main tests use HTTP recordings and local RFC 2136 and acme-dns. Sandbox accounts (tokens stored as GitHub secrets, never in the repository) only for providers the owner has |
+| K5 | New Phase 1 dependencies | Proposed per 📦 step through an ADR or PR, not all at once. Expected: `rustls`, `tokio-rustls`, `instant-acme`, `rcgen`, `argon2`, `totp-rs`, `chacha20poly1305`, `secrecy`, `zeroize`, `rust-embed`, `landlock`, `seccompiler`, and `zbus` or none at all |
+| K6 | Git on the server | The operating system's `git` binary, run without a shell, with fixed arguments and timeouts. Not `gix`, which adds many dependencies and binary size |
+| K7 | Intermediate releases | `v0.2.0-alpha.N` after M6 (installer: a single Debian or Ubuntu server can already be installed and used), so it can be tried on a VPS earlier |
