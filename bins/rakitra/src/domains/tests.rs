@@ -164,7 +164,7 @@ fn domain_list_says_where_each_certificate_stands() {
             "expiring 2026-12-17 10:46",
             "expired 2026-12-17 10:46",
             "needs DNS-01",
-            "disabled",
+            "disabled (see: rakitra acme enable)",
             "unknown",
             "none, 3 failed, next try 2026-12-17 10:46",
         ]

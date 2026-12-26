@@ -21,6 +21,7 @@
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
 mod account;
+mod acme;
 mod app_config;
 mod bridge;
 mod call;
@@ -306,6 +307,7 @@ where
         Some(("release", sub)) => deploys::release(context, &options, sub, &mut io),
         Some(("rollback", sub)) => deploys::rollback(context, &options, sub, &mut io),
         Some(("domain", sub)) => domains::domain(context, &options, sub, &mut io),
+        Some(("acme", sub)) => acme::acme(context, &options, sub, &mut io),
         Some(("panel", sub)) => panel::panel(context, &options, sub, &mut io),
         Some(("setup", sub)) => setup::setup(context, &options, sub, &mut io),
         Some(("logs", sub)) => logs::logs(context, &options, sub, &mut io),
@@ -367,6 +369,7 @@ fn command() -> Command {
         .subcommand(logs::command())
         .subcommand(domains::command())
         .subcommand(dns::command())
+        .subcommand(acme::command())
         .subcommand(panel::command())
         .subcommand(server::command())
         .subcommand(join::command())
