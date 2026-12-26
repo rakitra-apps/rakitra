@@ -357,6 +357,72 @@ fn a_strict_setup_turns_a_public_panel_back_to_a_plan_to_make_it_private() {
 }
 
 #[test]
+fn a_new_server_without_a_session_finishes_and_says_what_is_left() {
+    let unauthorized = error("unauthorized");
+    for (profile, next) in [
+        ("strict", "rakitra panel status"),
+        ("standard", "rakitra panel mode public"),
+    ] {
+        let calls = super::with_swap_when_small(super::Step::ALL.to_vec()).len() + 1;
+        let mut replies = vec![("204 No Content", ""); calls];
+        replies.push(("200 OK", ONE_USER));
+        replies.push(("200 OK", ACME_ON));
+        replies.push(("401 Unauthorized", &unauthorized));
+        replies.push((
+            "200 OK",
+            r#"{"host":"panel.example.com","certificate":{"state":"none","failures":0}}"#,
+        ));
+        replies.push(("401 Unauthorized", &unauthorized));
+        let script = Script::new(&replies);
+
+        let outcome = rakitra(
+            &[
+                "setup",
+                "--profile",
+                profile,
+                "--confirm-firewall",
+                "--panel-domain",
+                "panel.example.com",
+            ],
+            &script.context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert!(
+            outcome
+                .stdout
+                .contains("panel domain: set to panel.example.com")
+        );
+        assert!(outcome.stdout.contains("panel: not checked"));
+        assert!(outcome.stdout.contains(next), "{}", outcome.stdout);
+        script.seen();
+    }
+}
+
+#[test]
+fn another_refusal_to_read_the_panel_still_fails_the_setup() {
+    let script = Script::new(&[
+        ("204 No Content", ""),
+        ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
+        ("403 Forbidden", &forbidden()),
+    ]);
+
+    let outcome = rakitra(
+        &["setup", "--profile", "custom", "--steps", "sysctl"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_ne!(outcome.code, EXIT_OK);
+    assert!(outcome.stderr.contains("panel"), "{}", outcome.stderr);
+    script.seen();
+}
+
+#[test]
 fn json_output_lists_the_steps_and_what_comes_next() {
     let script = Script::new(&[
         ("204 No Content", ""),

@@ -547,9 +547,13 @@ fn panel_domain(
     host: &Hostname,
     report: &mut Report,
 ) -> Result<(), Failure> {
+    // Root without a session may set the domain but not read it (401), and
+    // setting the domain it already has changes nothing.
     let current = run.call(
         &async |client| match client.get_raw(PANEL_DOMAIN_PATH).await {
-            Err(Error::Api { status: 404, .. }) => Ok(None),
+            Err(Error::Api {
+                status: 401 | 404, ..
+            }) => Ok(None),
             other => other.map(Some),
         },
     )?;
@@ -580,9 +584,23 @@ fn panel_plan(
     profile: Profile,
     report: &mut Report,
 ) -> Result<(), Failure> {
+    // Reading the panel needs a session, which root does not have on a new
+    // server: that is no failure of the setup.
     let raw = run
-        .call(&async |client| client.get_raw(PANEL_PATH).await)
+        .call(&async |client| match client.get_raw(PANEL_PATH).await {
+            Err(Error::Api { status: 401, .. }) => Ok(None),
+            other => other.map(Some),
+        })
         .map_err(|failure| refused("panel", failure))?;
+    let Some(raw) = raw else {
+        report.done("panel", "not checked: that needs a sign in");
+        report.next("rakitra login");
+        report.next(match profile {
+            Profile::Standard => "rakitra panel mode public   (after its certificate is valid)",
+            Profile::Strict | Profile::Custom => "rakitra panel status",
+        });
+        return Ok(());
+    };
     let status: PanelStatus = decode(&raw)?;
     match (profile, status.mode) {
         (Profile::Standard, PanelMode::Private) => {
