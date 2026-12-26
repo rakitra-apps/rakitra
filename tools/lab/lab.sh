@@ -15,7 +15,8 @@ bridge=rklab0
 subnet=10.77.0
 key="$lab/id_ed25519"
 ssh_opts=(-i "$key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
-    -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes)
+    -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 
 die() { echo "lab: $*" >&2; exit 1; }
 

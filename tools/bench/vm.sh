@@ -110,7 +110,8 @@ SUM
 # One line per Rakitra process and app, and the memory of the whole VM.
 snapshot() {
     say "-- $1"
-    guest sh <<'SNAP' | tee -a "$out/$log"
+    # A server out of memory may not answer: that is a result, not the end.
+    guest sh <<'SNAP' | tee -a "$out/$log" || say "  no snapshot: the server did not answer ssh"
 for pid in $(pgrep -f '^(/usr/local/(bin|libexec/rakitra)/rakitra|/srv/rakitra/apps/)' || true); do
     name=$(tr '\0' ' ' <"/proc/$pid/cmdline" | cut -d' ' -f1)
     echo "  ${name##*/}: rss=$(awk '/VmRSS/{print $2}' /proc/$pid/status)KiB hwm=$(awk '/VmHWM/{print $2}' /proc/$pid/status)KiB fds=$(ls /proc/$pid/fd | wc -l) threads=$(awk '/Threads/{print $2}' /proc/$pid/status) cpu_ticks=$(awk '{print $14+$15}' /proc/$pid/stat) wakeups=$(awk '/^voluntary/{print $2}' /proc/$pid/status)"
@@ -287,7 +288,7 @@ SLOW
     snapshot "during slow requests"
     wait
     say "== recovery after the extremes"
-    recovery
+    recovery || true
     oha_run $app -q 100 -c 10 -z 10s | tee -a "$out/$log"
     snapshot "end"
 }
