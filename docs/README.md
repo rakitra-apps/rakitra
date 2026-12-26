@@ -1,56 +1,45 @@
-# Dokumentasi Rakitra
+# Rakitra documentation
 
-Dokumen di folder ini adalah sumber kebenaran untuk desain Rakitra. Kode harus mengikuti dokumen. Kalau ternyata kode perlu berbeda, perbarui dokumennya dulu (atau buat ADR) di PR yang sama.
+This folder is the source of truth for Rakitra's design. Code follows the documents. When code has to differ, update the document (or write an ADR) in the same pull request.
 
-## Produk & arsitektur
+## User guides
 
-| No | Dokumen | Isi |
+| Guide | What it covers |
+|---|---|
+| [Installation](guides/installation.md) | Install on a server, secure it, connect the command line, add workers |
+| [First deploy](guides/first-deploy.md) | Apps, sources, environment variables, domains, rollback |
+| [Troubleshooting](guides/troubleshooting.md) | Common failures and how to fix them |
+
+## Product and architecture
+
+| No. | Document | What it covers |
 |---|---|---|
-| 00 | [Ringkasan](00-overview.md) | Visi, prinsip desain, perbandingan dengan Dokploy, daftar keputusan |
-| 01 | [Arsitektur](01-architecture.md) | Binary, diagram, komunikasi antar binary, multi-server, struktur repo |
-| 02 | [Runtime](02-runtime.md) | Native (systemd/OpenRC), container, hybrid, database, deploy, anggaran resource |
+| 00 | [Overview](00-overview.md) | Vision, design principles, decisions |
+| 01 | [Architecture](01-architecture.md) | Binaries, how they communicate, multi-server, repository layout |
+| 02 | [Runtime](02-runtime.md) | Native and container runtimes, deployment, resource budgets |
 | 03 | [Proxy](03-proxy.md) | `rakitra-proxy`, ACME, DNS-01 |
-| 04 | [Keamanan](04-security.md) | Hardening server, autentikasi, otorisasi, secrets, supply chain, mode panel |
-| 05 | [Akses remote](05-remote-access.md) | HTTPS, SSH tunnel, WireGuard, `rakitra-vpn` |
-| 06 | [Antarmuka](06-interfaces.md) | CLI, TUI, config as code |
-| 07 | [Desain Web UI](07-web-ui-design.md) | Design token, tipografi, logo, komponen, aksesibilitas |
-| 08 | [Data](08-data.md) | SQLite, skema, migrasi, backup |
-| 09 | [Dukungan platform](09-platform-support.md) | Distro, init system, arsitektur CPU |
-| 10 | [Roadmap](10-roadmap.md) | Fase 0–5 |
-| — | [Rencana Fase 1](roadmap/fase-1.md) | Langkah, checklist, dan progres Fase 1 |
-| 11 | [Risiko](11-risks.md) | Risiko dan mitigasinya |
-| — | [ADR](adr/README.md) | Catatan keputusan arsitektur |
+| 04 | [Security](04-security.md) | Server hardening, authentication, authorization, secrets, supply chain |
+| 05 | [Remote access](05-remote-access.md) | HTTPS, SSH tunnel, WireGuard |
+| 06 | [Interfaces](06-interfaces.md) | Command line, terminal UI, configuration as code |
+| 07 | [Web UI design](07-web-ui-design.md) | Design tokens, typography, logo, components, accessibility |
+| 08 | [Data](08-data.md) | SQLite, schema, migrations, backups |
+| 09 | [Platform support](09-platform-support.md) | Distributions, init systems, CPU architectures |
+| 10 | [Roadmap](10-roadmap.md) | Phases 0 to 5 |
+| 11 | [Risks](11-risks.md) | Risks and how they are reduced |
+| - | [Phase 1 plan](roadmap/fase-1.md) | Steps, checklist and progress |
+| - | [Decision records](adr/README.md) | Architecture decision records (ADRs) |
 
-## Panduan pengguna
+## Development process
 
-| Panduan | Isi |
+| Document | What it covers |
 |---|---|
-| [Instalasi](panduan/instalasi.md) | Pasang di server, amankan, hubungkan CLI, tambah worker |
-| [Deploy pertama](panduan/deploy-pertama.md) | App, sumber, env, domain, rollback |
-| [Troubleshooting](panduan/troubleshooting.md) | Kegagalan umum dan tindakannya |
+| [Contributing](../CONTRIBUTING.md) | Roles, workflow, communication, sign-off |
+| [Git workflow](dev/gitflow.md) | Branches, commits, merges, releases, versioning |
+| [Changelog policy](dev/changelog.md) | When and how to record a change |
+| [Coding standards](dev/coding-standards.md) | Rust, Svelte and TypeScript, shell, dependencies |
+| [Testing](dev/testing.md) | Coverage target, test layers, the catalogue of edge cases |
+| [Code review](dev/code-review.md) | Automated gates, self-review, owner approval |
 
-## Proses pengembangan
+## Language
 
-| Dokumen | Isi |
-|---|---|
-| [Kolaborasi](../CONTRIBUTING.md) | Peran, alur kerja, komunikasi, DCO |
-| [Aturan untuk Claude Code](../CLAUDE.md) | Aturan wajib bagi agent yang mengerjakan repo ini |
-| [Gitflow](dev/gitflow.md) | Branch, commit, merge, rilis, versi |
-| [Changelog](dev/changelog.md) | Kapan dan bagaimana mencatat perubahan |
-| [Standar kode](dev/coding-standards.md) | Aturan Rust, Svelte/TypeScript, shell, dependensi |
-| [Testing](dev/testing.md) | Coverage ≥ 95 %, lapisan test, katalog kasus aneh |
-| [Code review](dev/code-review.md) | Gate otomatis, review mandiri, persetujuan owner |
-
-## Referensi desain
-
-- `referensi/Rakitra · Panduan identitas.pdf`: logo, tipografi, peran warna shadcn/ui (rujukan utama)
-- `referensi/Rakitra · Foundations.pdf`: warna status, tipografi, spasi, radius
-- `referensi/Rakitra · Sistem logo.pdf`: komposisi dan pemakaian logo
-
-Ketiganya dirangkum menjadi aturan di [07-web-ui-design.md](07-web-ui-design.md).
-
-## Bahasa
-
-- Dokumen di `docs/`, `CHANGELOG.md`, dan `CONTRIBUTING.md` ditulis dalam Bahasa Indonesia. Versi Inggris dibuat di Fase 5 bersama situs dokumentasi.
-- Kode, komentar kode, pesan commit, judul PR, dan pesan error di log memakai bahasa Inggris.
-- Teks antarmuka (Web UI, TUI, CLI) disiapkan untuk i18n sejak awal. Bahasa default: Indonesia dan Inggris.
+Everything in this repository is written in English. Interface text in the command line, terminal UI and web UI is designed for translation from the start.

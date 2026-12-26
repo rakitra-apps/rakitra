@@ -1,30 +1,30 @@
-name: Laporan bug
-description: Sesuatu tidak bekerja sesuai dokumentasi
+name: Bug report
+description: Something does not work as documented
 labels: ["type:bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        **Kerentanan keamanan jangan dilaporkan di sini.** Ikuti [SECURITY.md](https://github.com/rakitra-apps/rakitra/blob/main/SECURITY.md).
-        Hapus secret, token, dan data pribadi dari log sebelum menempelkannya.
+        **Do not report security vulnerabilities here.** Follow [SECURITY.md](https://github.com/rakitra-apps/rakitra/blob/main/SECURITY.md).
+        Remove secrets, tokens and personal data from logs before pasting them.
   - type: textarea
     id: what
     attributes:
-      label: Apa yang terjadi
-      description: Perilaku yang terlihat, termasuk pesan error lengkap.
+      label: What happened
+      description: What you saw, including the full error message.
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Yang diharapkan
-      description: Perilaku yang benar menurut Anda (sebutkan dokumen di `docs/` bila ada).
+      label: What you expected
+      description: What should have happened. Name the document in `docs/` if there is one.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
-      label: Langkah reproduksi
+      label: Steps to reproduce
       placeholder: |
         1. rakitra ...
         2. ...
@@ -33,21 +33,21 @@ body:
   - type: input
     id: version
     attributes:
-      label: Versi Rakitra
+      label: Rakitra version
       placeholder: rakitra --version
     validations:
       required: true
   - type: input
     id: platform
     attributes:
-      label: Distro, arsitektur, init system
+      label: Distribution, architecture and init system
       placeholder: Debian 12, x86_64, systemd
     validations:
       required: true
   - type: dropdown
     id: area
     attributes:
-      label: Komponen
+      label: Component
       options:
         - rakitrad
         - rakitra-proxy
@@ -57,12 +57,12 @@ body:
         - Web UI
         - VPN
         - installer
-        - tidak tahu
+        - not sure
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Log
-      description: Potongan log yang relevan, tanpa secret.
+      label: Logs
+      description: The relevant part of the log, with no secrets.
       render: text

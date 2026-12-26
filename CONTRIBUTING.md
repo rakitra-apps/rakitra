@@ -1,84 +1,95 @@
-# Aturan kolaborasi
+# Contributing
 
-Rakitra dikembangkan oleh **owner** bersama **Claude Code** sebagai pelaksana utama. Kontributor eksternal mengikuti aturan yang sama setelah repo dibuka untuk publik.
+Thank you for helping build Rakitra. This page explains who decides what, how a change travels from an idea to `develop`, and what a pull request needs before it can be merged.
 
-## Peran
+## Roles
 
-| Peran | Tanggung jawab | Wewenang |
+| Role | Responsibilities | Authority |
 |---|---|---|
-| **Owner** | Arah produk, prioritas, keputusan arsitektur & keamanan, persetujuan desain | Menyetujui/menolak PR, merge, rilis, ADR, dan izin tetap di `CLAUDE.md` |
-| **Claude Code** | Merencanakan, menulis kode, test, dan dokumentasi; review mandiri; mengusulkan ADR; melaporkan hasil secara jujur | Bekerja di branch `feature/*` / `bugfix/*`; semua yang lain sesuai tabel izin di [CLAUDE.md](CLAUDE.md#izin) |
-| **Kontributor eksternal** | Issue, diskusi, PR | Sama seperti Claude Code; PR mereka juga di-review Claude Code sebelum owner memutuskan |
+| **Owner** | Product direction, priorities, architecture and security decisions, design approval | Accepts or rejects pull requests, merges, releases, approves ADRs |
+| **Contributor** | Opens issues, joins discussions, writes code, tests and documentation, reviews their own work | Works on `feature/*` and `bugfix/*` branches |
 
-## Siklus sebuah tugas
+## The life of a change
 
 ```
- Owner: permintaan / issue
+ Issue or request
         │
         ▼
- Claude Code: pahami → (ambigu? tanya) → (besar? rencana → persetujuan owner)
+ Understand it. Unclear? Ask. Large? Write a short plan and get it approved.
         │
         ▼
- Branch feature/* → test dulu → implementasi → CHANGELOG + docs
+ Branch feature/* → tests and code → changelog and docs
         │
         ▼
- Gate otomatis → review mandiri → (sensitif? review independen)
+ Automated gates → self-review → independent review for sensitive code
         │
         ▼
- Laporan / PR ke owner ──► setuju → merge (gitflow)
-                       └─► minta perubahan → kembali ke implementasi
+ Pull request ──► approved → merged
+              └─► changes requested → back to the branch
 ```
 
-Rincian: [gitflow](docs/dev/gitflow.md), [testing](docs/dev/testing.md), [code review](docs/dev/code-review.md), [changelog](docs/dev/changelog.md).
+A change is large when it touches more than one crate or goes beyond roughly 400 lines.
 
-## Aturan branch untuk kolaborator
+Details: [Git workflow](docs/dev/gitflow.md), [testing](docs/dev/testing.md), [code review](docs/dev/code-review.md) and [changelog](docs/dev/changelog.md).
 
-Aturan ini berlaku untuk kontributor eksternal dan Claude Code. Owner tidak terikat aturan ini, supaya tetap leluasa bekerja dari CLI lokal: commit, merge, rilis, dan hotfix langsung.
+## Branch rules
 
-- Default branch repository adalah `main`.
-- Tidak ada commit atau push langsung ke `main` maupun `develop`.
-- `develop` hanya menerima PR dari branch kerja (`feature/*`, `bugfix/*`), tidak pernah dari `main`.
-- `main` hanya menerima merge dari `develop`, dan merge itu dilakukan owner saat rilis.
-- Kolaborator tidak membuat `release/*`, `hotfix/*`, maupun tag. Kalau versi rilis butuh perbaikan mendesak, laporkan ke owner (untuk celah keamanan, lewat jalur di [Keamanan](#keamanan)); owner yang menangani hotfix.
+These rules apply to contributors. The owner may commit, merge, release and hotfix directly from a local checkout.
 
-Di GitHub, ruleset hanya melarang force-push dan penghapusan `main`/`develop`; aturan lain dijaga lewat persetujuan owner sebelum merge. Rinciannya ada di [gitflow](docs/dev/gitflow.md#proteksi-branch).
+- The default branch is `main`.
+- Never commit or push directly to `main` or `develop`.
+- `develop` only takes pull requests from `feature/*` and `bugfix/*` branches, never from `main`.
+- `main` only takes merges from `develop`, and the owner performs them at release time.
+- Contributors do not create `release/*` branches, `hotfix/*` branches or tags. If a released version needs an urgent fix, tell the owner. For a vulnerability, follow [Security](#security).
 
-## Komunikasi
+GitHub rulesets block force-pushes to and deletion of `main` and `develop`. The other rules are enforced by the owner's approval before a merge. See [branch protection](docs/dev/gitflow.md#proteksi-branch).
 
-- Bahasa kerja dengan owner: Bahasa Indonesia.
-- **Kejujuran laporan**: hasil gate ditulis apa adanya dengan angka yang sebenarnya. Langkah yang dilewati atau gagal disebut terang-terangan. Tidak ada klaim "selesai" tanpa Definition of Done terpenuhi.
-- **Eskalasi segera** (jangan diputuskan sendiri) bila: permintaan bertentangan dengan `docs/`, ada trade-off keamanan, butuh dependensi baru, cakupan ternyata jauh lebih besar dari perkiraan, atau ditemukan bug/celah di luar tugas.
-- **Satu pertanyaan, satu keputusan.** Pertanyaan ke owner disertai konteks singkat, pilihan, dan rekomendasi, supaya bisa dijawab tanpa membuka kode.
-- Keputusan yang diambil di percakapan dan berdampak jangka panjang dicatat sebagai ADR atau diperbarui di `docs/`, bukan hanya diingat.
+## Language and style
 
-## Issue
+- Everything in the repository is written in English: documentation, code, comments, test names, commit messages, pull request titles and log messages.
+- Write for a developer who is new to the project. Prefer short sentences, concrete examples and exact command names.
+- Do not use em dashes.
 
-Saat repo sudah di GitHub, setiap pekerjaan punya issue.
+## Communication
 
-**Label**
-- Jenis: `type:feature`, `type:bug`, `type:security`, `type:docs`, `type:chore`, `type:design`
-- Area: `area:proxy`, `area:helper`, `area:rakitrad`, `area:cli`, `area:tui`, `area:web`, `area:vpn`, `area:installer`, `area:site`
-- Prioritas: `p0` (darurat), `p1`, `p2`, `p3`
-- Fase: `phase:0` … `phase:5`
+- **Report honestly.** State the real result of every check, with numbers. Name the steps that were skipped or failed. Do not call something done until it meets the Definition of Done.
+- **Raise these early** and do not decide them alone: a request that conflicts with `docs/`, a security trade-off, a new dependency, a scope much larger than expected, or a bug found outside the task.
+- **Ask one decision per question**, with short context, the options and your recommendation, so it can be answered without reading the code.
+- Record decisions with a lasting effect as an ADR or in `docs/`.
 
-**Issue yang baik** berisi: masalah atau kebutuhan, perilaku yang diharapkan, kriteria selesai, dan dokumen terkait.
+## Issues
 
-## Keputusan
+Every piece of work has an issue.
 
-- Keputusan teknis penting → [ADR](docs/adr/README.md).
-- Keputusan desain visual → PR berlabel `design` dengan tangkapan layar light & dark, disetujui owner.
-- Keputusan produk → dicatat di [00-overview](docs/00-overview.md#keputusan) atau roadmap.
+**Labels**
 
-## Developer Certificate of Origin (DCO)
+| Group | Labels |
+|---|---|
+| Type | `type:feature`, `type:bug`, `type:security`, `type:docs`, `type:chore`, `type:design` |
+| Area | `area:proxy`, `area:helper`, `area:rakitrad`, `area:cli`, `area:tui`, `area:web`, `area:vpn`, `area:installer`, `area:site` |
+| Priority | `p0` (emergency), `p1`, `p2`, `p3` |
+| Phase | `phase:0` to `phase:5` |
 
-Setiap commit wajib memiliki baris `Signed-off-by: Nama <email>` (`git commit -s`). Dengan itu kontributor menyatakan berhak menyumbangkan kode tersebut di bawah AGPL-3.0 ([developercertificate.org](https://developercertificate.org/)). Commit yang dibuat Claude Code atas nama owner ditandatangani oleh owner dan menyertakan `Co-Authored-By` untuk Claude.
+A good issue states the problem, the expected behaviour, the acceptance criteria and the related documents.
 
-Kode yang disalin dari sumber lain wajib memiliki lisensi yang kompatibel dengan AGPL-3.0 dan dicantumkan sumbernya.
+## Decisions
 
-## Keamanan
+| Kind | Where it is recorded |
+|---|---|
+| Significant technical decision | An [ADR](docs/adr/README.md) |
+| Visual design | A pull request labelled `design`, with light and dark screenshots, approved by the owner |
+| Product | [Overview](docs/00-overview.md) or the [roadmap](docs/10-roadmap.md) |
 
-Jangan melaporkan kerentanan lewat issue publik. Ikuti [SECURITY.md](SECURITY.md): GitHub Security Advisories atau `security@rakitra.app`.
+## Developer Certificate of Origin
 
-## Perilaku
+Every commit needs a `Signed-off-by: Name <email>` line (`git commit -s`). It states that you have the right to contribute the code under AGPL-3.0. See [developercertificate.org](https://developercertificate.org/).
 
-Diskusi berfokus pada kode dan keputusan, bukan pada orang. Kritik disertai alasan dan saran. Perbedaan pendapat diselesaikan dengan data (benchmark, test, referensi), dan bila tetap buntu, owner memutuskan.
+Code copied from elsewhere must have a license compatible with AGPL-3.0, and its source must be credited.
+
+## Security
+
+Do not report vulnerabilities in public issues. Follow [SECURITY.md](SECURITY.md).
+
+## Conduct
+
+Discuss code and decisions, not people. Give a reason and a suggestion with every criticism. Settle disagreements with data such as benchmarks, tests and references. If that fails, the owner decides.
