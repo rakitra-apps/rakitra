@@ -1,28 +1,28 @@
-# 0032 · Mesin deploy memilih target: worker membuat rencana build
+# 0032 · The deploy engine picks a target: the worker makes the build plan
 
-- **Status**: Diterima
-- **Tanggal**: 2026-12-23
-- **Pengusul**: pengelola proyek
-- **Disetujui oleh**: owner, 2026-12-23 (rencana M7, "lanjut dengan pemecahan c-1 sampai c-4")
+- **Status**: Accepted
+- **Date**: 2026-12-23
+- **Proposed by**: project maintainers
+- **Approved by**: owner, 2026-12-23 (the M7 plan, with the instruction to continue with the c-1 to c-4 split)
 
-## Konteks
+## Context
 
-Mesin deploy tetap di main ([ADR 0030](0030-remote-execution.md)), tetapi sumber, toolchain, dan build ada di worker. Mesin memutuskan apa yang dikerjakan dari hasil `rakitra_build::detect` atas sumber; hasil itu tidak bisa dilihat main bila sumbernya di worker.
+The deploy engine stays on the main server ([ADR 0030](0030-remote-execution.md)), but the source, toolchain and build are on the worker. The engine decides what to do from the result of `rakitra_build::detect` on the source; the main server cannot see that result when the source is on a worker.
 
-## Keputusan
+## Decision
 
-1. **Rencana dibuat di tempat sumber berada.** Satu fungsi, `plan_source`, mendeteksi proyek, memasang toolchain, dan menyusun permintaan build. Mesin di rumah dan agent di worker memakai fungsi yang sama, jadi worker merencanakan persis seperti main.
-2. **`plan` dan `probe` di kanal** (versi pesan 4). `plan { app, deployment }` dijawab `planned { plan }`: situs statis, program jadi (`binary`), atau program yang dibangun, dengan perintah mulai dan path health sebagai teks. `probe { port, path }` menjalankan satu health check ke `127.0.0.1:<port>` di worker, karena instance worker tidak terjangkau dari main.
-3. **Main mengurai ulang rencana.** Path, argumen, dan path health dari worker diurai dengan tipe tervalidasi yang sama; yang tidak lolos menggagalkan deploy. Permintaan build memakai tipe IPC helper, yang divalidasi lagi oleh helper worker.
-4. **Pemecahan 7.5c.** c-1 (ini): rencana dan probe. c-2: mesin memilih target per server app, helper lewat `Fleet::ask` dan disk lewat `Fleet::work`; app lokal tidak berubah. c-3: unggahan dialirkan per potongan. c-4: route dan sertifikat proxy di worker.
+1. **The plan is made where the source is.** One function, `plan_source`, detects the project, installs the toolchain and assembles the build request. The engine at home and the agent on a worker use the same function, so a worker plans exactly like the main server.
+2. **`plan` and `probe` on the channel** (message version 4). `plan { app, deployment }` is answered `planned { plan }`: a static site, a ready made program (`binary`), or a program to be built, with the start command and health path as text. `probe { port, path }` runs one health check to `127.0.0.1:<port>` on the worker, because a worker instance cannot be reached from the main server.
+3. **The main server parses the plan again.** Paths, arguments and the health path from the worker are parsed with the same validated types; whatever does not pass fails the deploy. The build request uses the helper IPC type, which the worker's helper validates again.
+4. **Split of 7.5c.** c-1 (this one): plan and probe. c-2: the engine picks a target per app server, helper through `Fleet::ask` and disk through `Fleet::work`; local apps do not change. c-3: uploads streamed in chunks. c-4: proxy routes and certificates on the worker.
 
-## Konsekuensi
+## Consequences
 
-- Situs statis di worker ditunda: `remove_site` dan `prune_sites` tidak membawa app, jadi server yang memilikinya belum diketahui.
-- Main memercayai worker atas isi rencana, tetapi setiap bagiannya divalidasi, dan semua pekerjaan lanjutan tetap lewat helper worker yang membatasi dirinya sendiri.
+- Static sites on a worker are postponed: `remove_site` and `prune_sites` do not carry an app, so the server that owns them is not known.
+- The main server trusts the worker for the content of the plan, but every part of it is validated, and all follow up work still goes through the worker's helper, which limits itself.
 
-## Pelaksanaan c-2
+## How c-2 was done
 
-- Mesin memegang satu `Seat` per pekerjaan: `Home` memakai driver dan `Layout` mesin seperti sebelumnya, `Worker` mengirim operasi yang sama lewat `Fleet::ask` (helper) dan `Fleet::work` (disk). Tempat app dibaca dari database setiap kali (`app.server_id`, lalu peran server); app yang tidak dikenal jatuh ke `Home`.
-- Secret dikirim tersegel ke kunci `box` worker dengan konteks nama server, nama app, dan nama variabel, sama dengan pembukanya di worker.
-- Status dan log worker (`status`, `logs`) baru ada di 7.5d, jadi deploy ke worker belum bisa selesai sebelum itu; situs statis di worker menjawab galat jelas. Pemulihan saat start, pembersihan situs, dan sisa app yang sudah dihapus masih hanya untuk server main.
+- The engine holds one `Seat` per job: `Home` uses the engine's driver and `Layout` as before, `Worker` sends the same operations through `Fleet::ask` (helper) and `Fleet::work` (disk). The place of an app is read from the database every time (`app.server_id`, then the server role); an unknown app falls to `Home`.
+- Secrets are sent sealed to the worker's `box` key with the context of server name, app name and variable name, the same as the opener on the worker.
+- Worker status and logs (`status`, `logs`) only exist in 7.5d, so a deploy to a worker cannot finish before that; static sites on a worker answer a clear error. Recovery at start, site pruning and leftovers of removed apps are still only for the main server.
