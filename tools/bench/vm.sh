@@ -17,14 +17,18 @@
 #
 # Needs the static release binaries (`just system-build`), `lab.sh net-up`,
 # oha and curl. Results go to target/lab/results/.
+#
+# `idle` and `load` also measure another platform (roadmap 10.8), already set
+# up with the same two sites: BENCH_VM, BENCH_IP and BENCH_OUT name its VM,
+# address and results directory.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 lab="$root/tools/lab/lab.sh"
 bin="$root/target/x86_64-unknown-linux-musl/release"
-out="$root/target/lab/results"
-vm=bench
-ip=10.77.0.11
+out=${BENCH_OUT:-"$root/target/lab/results"}
+vm=${BENCH_VM:-bench}
+ip=${BENCH_IP:-10.77.0.11}
 site=site.lab
 app=app.lab
 mkdir -p "$out"
@@ -113,6 +117,15 @@ done
 awk '/MemTotal|MemAvailable|SwapTotal|SwapFree/{printf "  %s %s KiB\n",$1,$2}' /proc/meminfo
 echo "  oom_kills=$(awk '/^oom_kill /{print $2}' /proc/vmstat) failed_units=$(systemctl --failed --no-legend 2>/dev/null | wc -l)"
 systemctl --failed --no-legend --plain 2>/dev/null | sed 's/^/  failed: /'
+# Another platform runs in containers.
+if command -v docker >/dev/null 2>&1; then
+    for name in dockerd containerd; do
+        for pid in $(pgrep -x "$name" || true); do
+            echo "  $name: rss=$(awk '/VmRSS/{print $2}' /proc/$pid/status)KiB cpu_ticks=$(awk '{print $14+$15}' /proc/$pid/stat)"
+        done
+    done
+    docker stats --no-stream --format '  container {{.Name}} mem={{.MemUsage}} cpu={{.CPUPerc}}' || true
+fi
 SNAP
 }
 

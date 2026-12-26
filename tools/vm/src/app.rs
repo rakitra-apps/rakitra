@@ -3,7 +3,9 @@
 //!
 //! - `rakitra-vm-app serve [VERSION]` listens on `127.0.0.1:$PORT`, as
 //!   Rakitra starts an app, and answers every request with `200` and
-//!   [`BODY`], followed by a `VERSION` line when given.
+//!   [`BODY`], followed by a `VERSION` line when given. `serve-public` does
+//!   the same on every address, for the platforms the benchmark compares with
+//!   (roadmap 10.8), whose proxy sits in another container.
 //! - `rakitra-vm-app get ADDR HOST [PATH [ENCODING]]` sends `GET PATH` (`/`
 //!   by default) with `Host: HOST` to `ADDR`, and `Accept-Encoding: ENCODING`
 //!   when given, and prints the status code on the first line, then the body.
@@ -74,6 +76,8 @@ pub enum Mode {
         port: u16,
         /// The version answered, if named.
         version: Option<String>,
+        /// Listen on every address instead.
+        public: bool,
     },
     /// Request `host` while `command` switches it to another version.
     Watch {
@@ -118,7 +122,7 @@ pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
                 other: other.clone(),
             })
         }
-        [serve, rest @ ..] if serve == "serve" && rest.len() <= 1 => {
+        [serve, rest @ ..] if (serve == "serve" || serve == "serve-public") && rest.len() <= 1 => {
             let port = port.ok_or("PORT is not set")?;
             let port = port
                 .parse::<u16>()
@@ -128,6 +132,7 @@ pub fn mode(args: &[String], port: Option<&str>) -> Result<Mode, String> {
             Ok(Mode::Serve {
                 port,
                 version: rest.first().cloned(),
+                public: serve == "serve-public",
             })
         }
         [get, addr, host, rest @ ..] if get == "get" && rest.len() <= 2 => {
@@ -390,10 +395,17 @@ pub fn main_with_args(args: &[String], port: Option<&str>, out: &mut dyn Write) 
             .map_err(|error| format!("cannot print the answer: {error}"))
     };
     let result = match mode(args, port) {
-        Ok(Mode::Serve { port, version }) => match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(listener) => serve(&listener, &body(version.as_deref())),
-            Err(error) => Err(format!("cannot listen on 127.0.0.1:{port}: {error}")),
-        },
+        Ok(Mode::Serve {
+            port,
+            version,
+            public,
+        }) => {
+            let host = if public { "0.0.0.0" } else { "127.0.0.1" };
+            match TcpListener::bind((host, port)) {
+                Ok(listener) => serve(&listener, &body(version.as_deref())),
+                Err(error) => Err(format!("cannot listen on {host}:{port}: {error}")),
+            }
+        }
         Ok(Mode::Get {
             addr,
             host,
@@ -480,6 +492,17 @@ mod tests {
     }
 
     #[test]
+    fn only_serve_public_listens_on_every_address() {
+        let public = |word| match mode(&args(&[word]), Some("80")) {
+            Ok(Mode::Serve { public, .. }) => public,
+            other => panic!("{other:?}"),
+        };
+
+        assert!(public("serve-public"));
+        assert!(!public("serve"));
+    }
+
+    #[test]
     fn mode_reads_serve_with_its_port() {
         assert_eq!(
             mode(&args(&["serve"]), Some("8080")),
@@ -500,6 +523,7 @@ mod tests {
         Mode::Serve {
             port,
             version: version.map(str::to_owned),
+            public: false,
         }
     }
 

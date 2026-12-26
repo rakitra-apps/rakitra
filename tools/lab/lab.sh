@@ -93,7 +93,7 @@ cmd_start() {
     ip link show "$bridge" >/dev/null 2>&1 || cmd_net_up
     rm -rf "$dir"; mkdir -p "$dir/seed"
     qemu-img create -q -f qcow2 -F "$(qemu-img info --output=json "$base" | python3 -c 'import json,sys;print(json.load(sys.stdin)["format"])')" \
-        -b "$base" "$dir/disk.qcow2" 8G
+        -b "$base" "$dir/disk.qcow2" "${LAB_DISK:-8G}"
     cat >"$dir/seed/meta-data" <<META
 instance-id: $name
 local-hostname: $name
