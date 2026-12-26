@@ -58,6 +58,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which
+      # the bridge measurement (tools/budget) makes.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -77,6 +81,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which
+      # the bridge measurement (tools/budget) makes.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain from rust-toolchain.toml, and fuzz/'s nightly with llvm-tools
         run: |
           rustup toolchain install
@@ -99,6 +107,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which
+      # the bridge measurement (tools/budget) makes.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -146,30 +158,64 @@ jobs:
       - run: just build ${{ matrix.arch }}
 
   mutants:
-    name: mutation testing
+    name: mutation testing ${{ matrix.shard }}/8
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # A run of the whole workspace by hand needs far longer than a diff.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 30 || 360 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which
+      # the bridge measurement (tools/budget) makes.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: ${{ env.TOOLS }}
+      # The diff of release 0.2.0 is the whole of Phase 1, far more than fits
+      # in this job, so for that branch alone it reports what it reached and
+      # does not fail on survivors (owner decision, 2026-12-26).
       - name: Mutants in the diff (pull request)
         if: github.event_name == 'pull_request'
-        run: just base="$BASE" mutants
+        env:
+          SHARD: ${{ matrix.shard }}/8
+          REPORT_ONLY: ${{ github.head_ref == 'release/0.2.0' }}
+        run: |
+          mkdir -p target
+          git diff "$(git merge-base "$BASE" HEAD)" -- '*.rs' > target/mutants.diff
+          status=0
+          limit=()
+          if [ "$REPORT_ONLY" = true ]; then limit=(timeout --signal=INT 24m); fi
+          CARGO_BUILD_WARNINGS=warn "${limit[@]}" cargo mutants --workspace --all-features \
+            --in-diff target/mutants.diff --shard "$SHARD" || status=$?
+          {
+            echo "### Mutants, shard $SHARD (exit $status)"
+            for f in caught missed timeout unviable; do
+              echo "- $f: $(cat "mutants.out/$f.txt" 2>/dev/null | wc -l)"
+            done
+            sed 's/^/    /' mutants.out/missed.txt 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
+          # 2: survivors, 3: a mutant timed out, 124 and 130: the time limit.
+          if [ "$REPORT_ONLY" = true ]; then
+            case $status in 2 | 3 | 124 | 130) status=0 ;; esac
+          fi
+          exit "$status"
       - name: Mutants in the whole workspace (by hand)
         if: github.event_name == 'workflow_dispatch'
-        run: just mutants-all
-      - if: failure()
+        run: CARGO_BUILD_WARNINGS=warn cargo mutants --workspace --all-features --shard ${{ matrix.shard }}/8
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.shard }}
           path: mutants.out
           retention-days: 14
 
@@ -263,6 +309,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which
+      # the bridge measurement (tools/budget) makes.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain from rust-toolchain.toml
         run: rustup toolchain install && rustup show active-toolchain
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -282,6 +332,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which
+      # the bridge measurement (tools/budget) makes.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain from rust-toolchain.toml, with the musl target
         run: |
           rustup toolchain install
@@ -312,6 +366,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Ubuntu 24.04 lets AppArmor refuse unprivileged user namespaces, which
+      # the bridge measurement (tools/budget) makes.
+      - name: Allow unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Toolchain from rust-toolchain.toml, with the musl target
         run: |
           rustup toolchain install
