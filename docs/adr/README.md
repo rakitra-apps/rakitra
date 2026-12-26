@@ -1,69 +1,69 @@
 # Architecture Decision Records (ADR)
 
-ADR mencatat keputusan teknis yang penting: apa yang diputuskan, kenapa, dan apa konsekuensinya. Tujuannya agar keputusan tidak dipertanyakan ulang tanpa alasan baru, dan agar Claude Code maupun kontributor lain tahu batasannya.
+An ADR records an important technical decision: what was decided, why, and what follows from it. This keeps decisions from being reopened without a new reason, and tells contributors where the limits are.
 
-## Kapan wajib membuat ADR
+## When an ADR is required
 
-- Menambah atau mengganti dependensi besar (runtime, framework, crypto, database driver)
-- Mengubah batas privilege (apa yang dijalankan sebagai root, siapa boleh bicara ke siapa)
-- Mengubah format protokol IPC, API publik, skema `rakitra.toml`, atau format penyimpanan
-- Pengecualian aturan (mis. memakai `unsafe`, menurunkan threshold test untuk suatu crate)
-- Menyimpang dari dokumen di `docs/`
-- Keputusan yang owner minta untuk dicatat
+- Adding or replacing a major dependency (runtime, framework, cryptography, database driver)
+- Changing a privilege boundary (what runs as root, who may talk to whom)
+- Changing the IPC protocol format, the public API, the `rakitra.toml` schema or a storage format
+- An exception to a rule (for example using `unsafe`, or lowering a test threshold for a crate)
+- Departing from the documents in `docs/`
+- A decision the owner asks to have recorded
 
-## Cara membuat
+## How to write one
 
-1. Salin [0000-template.md](0000-template.md) menjadi `NNNN-judul-singkat.md` (nomor urut berikutnya).
-2. Isi dengan status `Diusulkan`, lalu ajukan lewat PR.
-3. Owner memutuskan: `Diterima`, `Ditolak`, atau minta revisi.
-4. ADR yang sudah diterima tidak diubah isinya. Kalau keputusan berubah, buat ADR baru dengan status `Menggantikan NNNN`, lalu ubah status ADR lama menjadi `Digantikan oleh NNNN`.
+1. Copy [0000-template.md](0000-template.md) to `NNNN-short-title.md` (next number in sequence).
+2. Fill it in with status `Proposed`, then submit it in a pull request.
+3. The owner decides: `Accepted`, `Rejected`, or asks for changes.
+4. The content of an accepted ADR does not change. If a decision changes, write a new ADR with status `Supersedes NNNN`, then set the old ADR's status to `Superseded by NNNN`.
 
-## Daftar
+## Index
 
-Keputusan konsep awal (lisensi, multi-server, DNS-01, distro, domain, mode panel, proses kerja) tercatat di [00-overview](../00-overview.md#keputusan). ADR baru dimulai dari `0001`.
+The initial concept decisions (licence, multi-server, DNS-01, distributions, domains, panel modes, working process) are recorded in [00-overview](../00-overview.md#decisions). ADRs start at `0001`.
 
-| No | Judul | Status |
+| No | Title | Status |
 |---|---|---|
-| [0001](0001-monorepo.md) | Satu repository (monorepo), tanpa submodule | Diterima |
-| [0002](0002-ipc-wire-format.md) | Format wire IPC: JSON dengan length prefix | Diterima |
-| [0003](0003-rusqlite.md) | Akses SQLite lewat `rusqlite`, bukan `sqlx` | Diterima |
-| [0004](0004-local-api.md) | API lokal `rakitrad` lewat Unix socket | Diterima; akses socket digantikan oleh [0009](0009-api-authentication.md) |
-| [0005](0005-fuzzing-harness.md) | Kerangka fuzzing: lisensi libFuzzer dan entry point `rakitrad` | Diterima |
-| [0006](0006-system-test-vm.md) | Lingkungan test sistem: VM QEMU dari cloud image resmi | Diterima |
-| [0007](0007-audit-retention.md) | Retensi `audit_log` dan backup pra-migrasi | Diterima |
-| [0008](0008-secret-encryption.md) | Enkripsi secret: format, master key, dan rotasi | Diterima |
-| [0009](0009-api-authentication.md) | Autentikasi dan otorisasi API `rakitrad` | Diterima |
-| [0010](0010-native-runtime-systemd.md) | Runtime native di systemd: operasi helper, unit, dan tata letak file | Diterima |
-| [0011](0011-deployments-and-releases.md) | Deployment, rilis, dan instance: data, state machine, dan pemulihan | Diterima |
-| [0012](0012-builds-and-toolchains.md) | Build dan toolchain: di mana build berjalan, dari mana toolchain datang | Diterima |
-| [0013](0013-rakitra-toml.md) | Skema `rakitra.toml` dan tipe binary | Diterima |
-| [0014](0014-webhooks.md) | Webhook GitHub dan GitLab | Diterima |
-| [0015](0015-env-file-and-app-logs.md) | Env file saat deploy dan log app | Diterima |
-| [0016](0016-cli.md) | CLI `rakitra`: transport, sesi, dan output | Diterima |
-| [0017](0017-proxy-config.md) | `rakitra-proxy`: route table, `proxy.sock`, dan penerusan HTTP/1.1 | Diterima |
-| [0018](0018-proxy-tls.md) | `rakitra-proxy`: TLS, sertifikat, HTTP/2, redirect, dan security headers | Diterima |
-| [0019](0019-acme.md) | ACME: klien di `rakitrad`, tantangan lewat proxy, dan jadwal perpanjangan | Diterima |
-| [0020](0020-static-sites.md) | Static site: dilayani proxy dari salinan read-only | Diterima |
-| [0021](0021-zero-downtime-deploy.md) | Zero-downtime deploy: health check, perpindahan upstream, dan drain | Diterima |
-| [0022](0022-panel-mode.md) | Mode panel: public dan private | Diterima |
-| [0023](0023-panel-domain-row.md) | Domain panel sebagai baris `domains` tanpa app | Diterima |
-| [0024](0024-host-hardening.md) | Hardening host lewat helper: firewall dengan konfirmasi | Diterima |
-| [0025](0025-setup-wizard.md) | Wizard `rakitra setup`: lewat rakitrad, bukan langsung ke helper | Diterima |
-| [0026](0026-internal-ca-and-join.md) | CA internal, token join, dan pencabutan worker | Diterima |
-| [0027](0027-agent-channel.md) | Kanal agent: ALPN di 443, mTLS berakhir di rakitrad | Diterima |
-| [0028](0028-agent-role.md) | Peran agent dan desired state berupa file berversi | Diterima |
-| [0029](0029-worker-secrets.md) | Secret untuk worker: disegel ke kunci publik worker | Diterima |
-| [0030](0030-remote-execution.md) | Deploy ke worker: build di worker, perintah dari main | Diterima |
-| [0031](0031-worker-disk-work.md) | Pekerjaan disk di worker lewat kanal | Diterima |
-| [0032](0032-deploy-target.md) | Mesin deploy memilih target: worker membuat rencana build | Diterima |
-| [0033](0033-upload-to-worker.md) | Unggahan sumber dialirkan per potongan ke worker | Diterima |
-| [0034](0034-worker-proxy.md) | Satu proxy per server: route dan sertifikat dikirim lewat kanal | Diterima |
-| [0035](0035-worker-status-logs.md) | Status dan log app di worker dibaca lewat kanal | Diterima |
-| [0036](0036-worker-join-client.md) | Klien join di worker: `rakitra join` | Diterima |
-| [0037](0037-agent-unit-installer.md) | Unit agent dan `install.sh join` | Diterima |
-| [0038](0038-worker-certificate-renewal.md) | Pembaruan sertifikat worker lewat kanal | Diterima |
-| [0039](0039-rakitra-run.md) | `rakitra-run`: launcher sandbox untuk OpenRC | Diterima |
-| [0040](0040-openrc-service-manager.md) | `ServiceManager` OpenRC: unit, status, log, dan build di Alpine | Diterima |
-| [0041](0041-alpine-installer.md) | Installer Alpine: skrip OpenRC, master key berupa file, pengerasan host tanpa systemd | Diterima |
-| [0042](0042-dns-01.md) | DNS-01: trait `DnsProvider`, cek propagasi ke nameserver otoritatif, dan kredensial provider | Diterima |
-| [0043](0043-app-cleanup-server.md) | Pembersihan app yang dihapus mengikuti server tempat ia berjalan | Diterima |
+| [0001](0001-monorepo.md) | A single repository (monorepo), without submodules | Accepted |
+| [0002](0002-ipc-wire-format.md) | IPC wire format: length prefixed JSON | Accepted |
+| [0003](0003-rusqlite.md) | SQLite access through `rusqlite`, not `sqlx` | Accepted |
+| [0004](0004-local-api.md) | Local `rakitrad` API over a Unix socket | Accepted; socket access superseded by [0009](0009-api-authentication.md) |
+| [0005](0005-fuzzing-harness.md) | Fuzzing harness: the libFuzzer licence and the `rakitrad` entry point | Accepted |
+| [0006](0006-system-test-vm.md) | System test environment: QEMU VMs from official cloud images | Accepted |
+| [0007](0007-audit-retention.md) | `audit_log` retention and backup before migration | Accepted |
+| [0008](0008-secret-encryption.md) | Secret encryption: format, master key and rotation | Accepted |
+| [0009](0009-api-authentication.md) | Authentication and authorization of the `rakitrad` API | Accepted |
+| [0010](0010-native-runtime-systemd.md) | Native runtime on systemd: helper operations, units and file layout | Accepted |
+| [0011](0011-deployments-and-releases.md) | Deployments, releases and instances: data, state machine and recovery | Accepted |
+| [0012](0012-builds-and-toolchains.md) | Builds and toolchains: where builds run and where toolchains come from | Accepted |
+| [0013](0013-rakitra-toml.md) | The `rakitra.toml` schema and the binary type | Accepted |
+| [0014](0014-webhooks.md) | GitHub and GitLab webhooks | Accepted |
+| [0015](0015-env-file-and-app-logs.md) | Env file at deploy time and app logs | Accepted |
+| [0016](0016-cli.md) | The `rakitra` CLI: transport, sessions and output | Accepted |
+| [0017](0017-proxy-config.md) | `rakitra-proxy`: route table, `proxy.sock` and HTTP/1.1 forwarding | Accepted |
+| [0018](0018-proxy-tls.md) | `rakitra-proxy`: TLS, certificates, HTTP/2, redirect and security headers | Accepted |
+| [0019](0019-acme.md) | ACME: client in `rakitrad`, challenges through the proxy and renewal schedule | Accepted |
+| [0020](0020-static-sites.md) | Static sites: served by the proxy from a read only copy | Accepted |
+| [0021](0021-zero-downtime-deploy.md) | Zero downtime deployment: health check, upstream switch and drain | Accepted |
+| [0022](0022-panel-mode.md) | Panel modes: public and private | Accepted |
+| [0023](0023-panel-domain-row.md) | The panel domain as a `domains` row without an app | Accepted |
+| [0024](0024-host-hardening.md) | Host hardening through the helper: firewall with confirmation | Accepted |
+| [0025](0025-setup-wizard.md) | The `rakitra setup` wizard: through rakitrad, not directly to the helper | Accepted |
+| [0026](0026-internal-ca-and-join.md) | Internal CA, join tokens and worker revocation | Accepted |
+| [0027](0027-agent-channel.md) | Agent channel: ALPN on 443, mTLS terminated in rakitrad | Accepted |
+| [0028](0028-agent-role.md) | Agent role and desired state as versioned files | Accepted |
+| [0029](0029-worker-secrets.md) | Secrets for workers: sealed to the worker's public key | Accepted |
+| [0030](0030-remote-execution.md) | Deploying to a worker: build on the worker, commands from main | Accepted |
+| [0031](0031-worker-disk-work.md) | Disk work on a worker through the channel | Accepted |
+| [0032](0032-deploy-target.md) | The deploy engine picks the target: the worker makes the build plan | Accepted |
+| [0033](0033-upload-to-worker.md) | Source uploads streamed to the worker in chunks | Accepted |
+| [0034](0034-worker-proxy.md) | One proxy per server: routes and certificates sent over the channel | Accepted |
+| [0035](0035-worker-status-logs.md) | App status and logs on workers read over the channel | Accepted |
+| [0036](0036-worker-join-client.md) | Join client on the worker: `rakitra join` | Accepted |
+| [0037](0037-agent-unit-installer.md) | Agent unit and `install.sh join` | Accepted |
+| [0038](0038-worker-certificate-renewal.md) | Worker certificate renewal over the channel | Accepted |
+| [0039](0039-rakitra-run.md) | `rakitra-run`: sandbox launcher for OpenRC | Accepted |
+| [0040](0040-openrc-service-manager.md) | OpenRC `ServiceManager`: units, status, logs and builds on Alpine | Accepted |
+| [0041](0041-alpine-installer.md) | Alpine installer: OpenRC scripts, master key as a file, host hardening without systemd | Accepted |
+| [0042](0042-dns-01.md) | DNS-01: the `DnsProvider` trait, propagation check against authoritative name servers, and provider credentials | Accepted |
+| [0043](0043-app-cleanup-server.md) | Cleanup of deleted apps follows the server they ran on | Accepted |
