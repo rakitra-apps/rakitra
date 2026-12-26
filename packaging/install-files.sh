@@ -145,6 +145,25 @@ if [ -z "$root" ]; then
         for tool in systemd-sysusers systemd-tmpfiles systemctl; do
             command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
         done
+        # What Rakitra needs from the distro: git for the apps' sources, nft
+        # for the firewall, and libatomic for the Node toolchain (25 and up).
+        # A clean server image of Debian has none of them. Without the network
+        # the install goes on: only the features that need them would fail.
+        if command -v apt-get >/dev/null 2>&1; then
+            missing=''
+            command -v git >/dev/null 2>&1 || missing="git"
+            command -v nft >/dev/null 2>&1 || missing="$missing nftables"
+            ldconfig -p | grep -q 'libatomic\.so\.1' || missing="$missing libatomic1"
+            if [ -n "$missing" ]; then
+                echo "installing $missing"
+                export DEBIAN_FRONTEND=noninteractive
+                # shellcheck disable=SC2086  # one word per package
+                apt-get install -y --no-install-recommends $missing >/dev/null 2>&1 ||
+                    { apt-get update >/dev/null 2>&1 &&
+                        apt-get install -y --no-install-recommends $missing >/dev/null 2>&1; } ||
+                    echo "warning: could not install $missing; install it before deploying apps" >&2
+            fi
+        fi
         # One host is one role: a main server does not become a worker by
         # running this again, because its database and keys would be left behind.
         if [ "$role" = worker ] && systemctl is-enabled --quiet rakitrad.service 2>/dev/null; then

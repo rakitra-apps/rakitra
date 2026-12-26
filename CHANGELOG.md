@@ -121,6 +121,10 @@ Perubahan penting di Rakitra, per versi rilis. Format mengikuti [Keep a Changelo
 - Di Alpine, aplikasi kini bisa dijalankan setelah instalasi: paket rilis menyertakan `rakitra-run`, installer menaruhnya di `/usr/local/libexec/rakitra`, dan direktori data `/var/lib/rakitra-apps/<app>` dibuat (`0700`, milik user app).
 - Di Alpine, log aplikasi kini dirotasi tiap menit walau tidak ada yang membacanya (sebelumnya bisa memenuhi disk), dan stop, restart, serta hapus aplikasi juga mematikan proses anaknya.
 
+### Changed
+
+- Anggaran RAM `rakitrad` naik dari 25 MiB ke 30 MiB: di server nyata puncaknya sedikit di atas 25 MiB, sementara saat biasa sekitar 14,5 MiB. ([detail](docs/adr/0019-acme.md#tambahan-2026-12-26-anggaran-ram-rakitrad-30-mib))
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

@@ -10,6 +10,7 @@ Panduan ini memasang Rakitra di satu server, lalu menghubungkan laptop Anda ke s
 - CPU x86_64 atau aarch64.
 - Minimal 1 vCPU, 512 MB RAM, dan 5 GB disk kosong di luar kebutuhan app Anda ([dukungan platform](../09-platform-support.md)).
 - Akses root, dan sebaiknya login SSH dengan kunci.
+- Akses ke repositori paket distro. Installer memasang `git` dan `nftables`, serta `libatomic1` di Debian dan Ubuntu (dibutuhkan Node), bila belum ada.
 
 ## 1. Pasang
 
