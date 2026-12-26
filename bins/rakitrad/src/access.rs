@@ -87,6 +87,8 @@ pub enum Operation {
     SetPanelDomain,
     /// Load the firewall and harden the host (ADR 0025). Root only.
     HardenHost,
+    /// Read or give the agreement to the CA's terms (ADR 0044). Emergency.
+    ConfigureAcme,
 }
 
 impl Operation {
@@ -105,6 +107,7 @@ impl Operation {
                 | Self::RevokeSessions
                 | Self::SetPanelMode
                 | Self::SetPanelDomain
+                | Self::ConfigureAcme
         )
     }
 
@@ -121,6 +124,7 @@ impl Operation {
                 | Self::SetPanelDomain
                 | Self::CreateFirstOwner
                 | Self::HardenHost
+                | Self::ConfigureAcme
         )
     }
 
@@ -178,6 +182,7 @@ ops!(
     CreateFirstOwner,
     SetPanelDomain,
     HardenHost,
+    ConfigureAcme,
 );
 
 /// A caller's permission for the operation `O`, and the actor to audit it
@@ -392,7 +397,7 @@ mod tests {
     use crate::session::{ABSOLUTE_TIMEOUT_MS, IDLE_TIMEOUT_MS, SUDO_WINDOW_MS};
 
     const NOW: i64 = 1_796_947_200_000;
-    const ALL: [Operation; 15] = [
+    const ALL: [Operation; 16] = [
         Operation::Read,
         Operation::Change,
         Operation::DeleteProject,
@@ -408,6 +413,7 @@ mod tests {
         Operation::CreateFirstOwner,
         Operation::SetPanelDomain,
         Operation::HardenHost,
+        Operation::ConfigureAcme,
     ];
 
     struct Fixture {
@@ -623,6 +629,7 @@ mod tests {
             ops::CreateFirstOwner::OPERATION,
             ops::SetPanelDomain::OPERATION,
             ops::HardenHost::OPERATION,
+            ops::ConfigureAcme::OPERATION,
         ];
         assert_eq!(typed, ALL);
     }
@@ -645,6 +652,7 @@ mod tests {
                 Operation::RevokeSessions,
                 Operation::SetPanelMode,
                 Operation::SetPanelDomain,
+                Operation::ConfigureAcme,
             ]
         );
         assert_eq!(
@@ -658,6 +666,7 @@ mod tests {
                 Operation::CreateFirstOwner,
                 Operation::SetPanelDomain,
                 Operation::HardenHost,
+                Operation::ConfigureAcme,
             ]
         );
         let root_only: Vec<_> = ALL.into_iter().filter(|op| op.root_only()).collect();

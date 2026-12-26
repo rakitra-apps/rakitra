@@ -36,6 +36,7 @@ use rakitra_client::Error;
 use rakitra_core::{Hostname, Username};
 use secrecy::{ExposeSecret, SecretString};
 
+use crate::acme;
 use crate::call::parse;
 use crate::remote::Address;
 use crate::session::{self, Input};
@@ -126,6 +127,7 @@ pub(crate) fn command() -> Command {
              unless you confirm from a new SSH session), sets the kernel hardening, makes a \
              swap file on a small server, turns on security updates, turns off SSH \
              passwords (only when a login has an authorized key), creates the first owner, \
+             turns on HTTPS certificates once you agree to the CA's terms, \
              sets the panel's domain and, at a terminal, enrolls the owner's second factor.\n\n\
              It can be run again: what is done stays done.",
         )
@@ -166,6 +168,19 @@ pub(crate) fn command() -> Command {
                 .long("panel-domain")
                 .value_name("HOST")
                 .help("The exact hostname to serve the panel at, such as panel.example.com"),
+        )
+        .arg(acme::terms_arg())
+        .arg(
+            Arg::new("acme-email")
+                .long("acme-email")
+                .value_name("ADDRESS")
+                .help("A contact address for certificate notices, sent to the CA only"),
+        )
+        .arg(
+            Arg::new("acme-staging")
+                .long("acme-staging")
+                .action(ArgAction::SetTrue)
+                .help("Order from the staging CA, whose certificates browsers refuse"),
         )
         .arg(
             Arg::new("confirm-firewall")
@@ -209,6 +224,7 @@ pub(crate) fn setup(
         harden(&mut run, &plan, *step, &mut report)?;
     }
     let owner = owner(&mut run, admin.as_ref(), &mut report)?;
+    certificates(&mut run, matches, &mut report)?;
     if let Some(host) = &domain {
         panel_domain(&mut run, host, &mut report)?;
     }
@@ -490,15 +506,54 @@ fn owner(
     }))
 }
 
+/// Turns HTTPS certificates on once the CA's terms are agreed to: by the
+/// flag, or by a typed yes. Never on its own.
+fn certificates(
+    run: &mut Run<'_, '_, '_>,
+    matches: &ArgMatches,
+    report: &mut Report,
+) -> Result<(), Failure> {
+    let (status, _) = acme::current(run).map_err(|failure| refused("certificates", failure))?;
+    if let Some(ca) = status.ca {
+        report.done(
+            "certificates",
+            &format!("already on, from {}", acme::ca_name(ca)),
+        );
+        return Ok(());
+    }
+    let agreed = matches.get_flag(acme::TERMS_FLAG) || (run.input().can_ask() && acme::asked(run)?);
+    if !agreed {
+        report.done("certificates", "off: the CA's terms were not agreed to");
+        report.next("rakitra acme enable");
+        return Ok(());
+    }
+    let staging = matches.get_flag("acme-staging");
+    acme::agree(run, staging, matches.get_one::<String>("acme-email"))
+        .map_err(|failure| refused("certificates", failure))?;
+    report.done(
+        "certificates",
+        if staging {
+            "turned on, from Let's Encrypt staging"
+        } else {
+            "turned on, from Let's Encrypt"
+        },
+    );
+    Ok(())
+}
+
 /// Sets the panel's domain, unless it is that already.
 fn panel_domain(
     run: &mut Run<'_, '_, '_>,
     host: &Hostname,
     report: &mut Report,
 ) -> Result<(), Failure> {
+    // Root without a session may set the domain but not read it (401), and
+    // setting the domain it already has changes nothing.
     let current = run.call(
         &async |client| match client.get_raw(PANEL_DOMAIN_PATH).await {
-            Err(Error::Api { status: 404, .. }) => Ok(None),
+            Err(Error::Api {
+                status: 401 | 404, ..
+            }) => Ok(None),
             other => other.map(Some),
         },
     )?;
@@ -529,9 +584,23 @@ fn panel_plan(
     profile: Profile,
     report: &mut Report,
 ) -> Result<(), Failure> {
+    // Reading the panel needs a session, which root does not have on a new
+    // server: that is no failure of the setup.
     let raw = run
-        .call(&async |client| client.get_raw(PANEL_PATH).await)
+        .call(&async |client| match client.get_raw(PANEL_PATH).await {
+            Err(Error::Api { status: 401, .. }) => Ok(None),
+            other => other.map(Some),
+        })
         .map_err(|failure| refused("panel", failure))?;
+    let Some(raw) = raw else {
+        report.done("panel", "not checked: that needs a sign in");
+        report.next("rakitra login");
+        report.next(match profile {
+            Profile::Standard => "rakitra panel mode public   (after its certificate is valid)",
+            Profile::Strict | Profile::Custom => "rakitra panel status",
+        });
+        return Ok(());
+    };
     let status: PanelStatus = decode(&raw)?;
     match (profile, status.mode) {
         (Profile::Standard, PanelMode::Private) => {

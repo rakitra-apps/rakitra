@@ -3,6 +3,7 @@ use crate::testing::*;
 use crate::{EXIT_FAILURE, EXIT_OK, EXIT_USAGE};
 
 const PRIVATE: &str = r#"{"mode":"private"}"#;
+const ACME_ON: &str = r#"{"ca":"production","set_by_flag":false}"#;
 const PUBLIC: &str = r#"{"mode":"public"}"#;
 const ONE_USER: &str = r#"{"users":[{"id":"u1","username":"ana","role":"owner","created_at_unix_ms":1,"totp_enabled":false}]}"#;
 
@@ -129,6 +130,7 @@ fn a_custom_setup_runs_only_its_steps_and_leaves_an_existing_owner_alone() {
     let script = Script::new(&[
         ("204 No Content", ""),
         ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
         ("200 OK", PRIVATE),
     ]);
 
@@ -152,8 +154,9 @@ fn a_custom_setup_runs_only_its_steps_and_leaves_an_existing_owner_alone() {
     assert!(seen[0].head.starts_with("post /v1/host/harden"));
     assert_eq!(seen[0].body, r#"{"step":"sysctl"}"#);
     assert!(seen[1].head.starts_with("get /v1/users"));
-    assert!(seen[2].head.starts_with("get /v1/panel"));
-    assert_eq!(seen.len(), 3);
+    assert!(seen[2].head.starts_with("get /v1/host/acme"));
+    assert!(seen[3].head.starts_with("get /v1/panel"));
+    assert_eq!(seen.len(), 4);
 }
 
 #[test]
@@ -162,6 +165,7 @@ fn the_firewall_is_loaded_with_the_ssh_port_and_then_confirmed() {
         ("204 No Content", ""),
         ("204 No Content", ""),
         ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
         ("200 OK", PRIVATE),
     ]);
 
@@ -265,6 +269,7 @@ fn the_panel_domain_is_set_once_and_a_second_run_leaves_it() {
     let script = Script::new(&[
         ("204 No Content", ""),
         ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
         ("404 Not Found", &error("not_found")),
         (
             "200 OK",
@@ -282,12 +287,13 @@ fn the_panel_domain_is_set_once_and_a_second_run_leaves_it() {
             .contains("panel domain: set to panel.example.com")
     );
     let seen = script.seen();
-    assert!(seen[3].head.starts_with("put /v1/panel/domain"));
-    assert_eq!(seen[3].body, r#"{"host":"panel.example.com"}"#);
+    assert!(seen[4].head.starts_with("put /v1/panel/domain"));
+    assert_eq!(seen[4].body, r#"{"host":"panel.example.com"}"#);
 
     let again = Script::new(&[
         ("204 No Content", ""),
         ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
         (
             "200 OK",
             r#"{"host":"panel.example.com","certificate":{"state":"none","failures":0}}"#,
@@ -303,7 +309,7 @@ fn the_panel_domain_is_set_once_and_a_second_run_leaves_it() {
             .stdout
             .contains("panel domain: already panel.example.com")
     );
-    assert_eq!(again.seen().len(), 4);
+    assert_eq!(again.seen().len(), 5);
 }
 
 #[test]
@@ -334,6 +340,7 @@ fn a_strict_setup_turns_a_public_panel_back_to_a_plan_to_make_it_private() {
     let calls = super::with_swap_when_small(super::Step::ALL.to_vec()).len() + 1;
     let mut replies = vec![("204 No Content", ""); calls];
     replies.push(("200 OK", ONE_USER));
+    replies.push(("200 OK", ACME_ON));
     replies.push(("200 OK", PUBLIC));
     let script = Script::new(&replies);
 
@@ -350,10 +357,77 @@ fn a_strict_setup_turns_a_public_panel_back_to_a_plan_to_make_it_private() {
 }
 
 #[test]
+fn a_new_server_without_a_session_finishes_and_says_what_is_left() {
+    let unauthorized = error("unauthorized");
+    for (profile, next) in [
+        ("strict", "rakitra panel status"),
+        ("standard", "rakitra panel mode public"),
+    ] {
+        let calls = super::with_swap_when_small(super::Step::ALL.to_vec()).len() + 1;
+        let mut replies = vec![("204 No Content", ""); calls];
+        replies.push(("200 OK", ONE_USER));
+        replies.push(("200 OK", ACME_ON));
+        replies.push(("401 Unauthorized", &unauthorized));
+        replies.push((
+            "200 OK",
+            r#"{"host":"panel.example.com","certificate":{"state":"none","failures":0}}"#,
+        ));
+        replies.push(("401 Unauthorized", &unauthorized));
+        let script = Script::new(&replies);
+
+        let outcome = rakitra(
+            &[
+                "setup",
+                "--profile",
+                profile,
+                "--confirm-firewall",
+                "--panel-domain",
+                "panel.example.com",
+            ],
+            &script.context,
+            None,
+            None,
+        );
+
+        assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+        assert!(
+            outcome
+                .stdout
+                .contains("panel domain: set to panel.example.com")
+        );
+        assert!(outcome.stdout.contains("panel: not checked"));
+        assert!(outcome.stdout.contains(next), "{}", outcome.stdout);
+        script.seen();
+    }
+}
+
+#[test]
+fn another_refusal_to_read_the_panel_still_fails_the_setup() {
+    let script = Script::new(&[
+        ("204 No Content", ""),
+        ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
+        ("403 Forbidden", &forbidden()),
+    ]);
+
+    let outcome = rakitra(
+        &["setup", "--profile", "custom", "--steps", "sysctl"],
+        &script.context,
+        None,
+        None,
+    );
+
+    assert_ne!(outcome.code, EXIT_OK);
+    assert!(outcome.stderr.contains("panel"), "{}", outcome.stderr);
+    script.seen();
+}
+
+#[test]
 fn json_output_lists_the_steps_and_what_comes_next() {
     let script = Script::new(&[
         ("204 No Content", ""),
         ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
         ("200 OK", PRIVATE),
     ]);
 
@@ -394,6 +468,7 @@ fn a_new_owner_is_made_and_enrolls_the_second_factor_at_a_terminal() {
         ("204 No Content", ""),
         ("200 OK", NO_USERS),
         ("201 Created", "{}"),
+        ("200 OK", ACME_ON),
         ("200 OK", PRIVATE),
         ("200 OK", &signed),
         ("200 OK", ENROLLMENT),
@@ -427,12 +502,12 @@ fn a_new_owner_is_made_and_enrolls_the_second_factor_at_a_terminal() {
     let seen = script.seen();
     assert!(seen[2].head.starts_with("post /v1/users"));
     assert!(
-        seen[5].head.starts_with("post /v1/account/totp"),
+        seen[6].head.starts_with("post /v1/account/totp"),
         "{}",
-        seen[5].head
+        seen[6].head
     );
-    assert_eq!(seen[6].body, r#"{"code":"123456"}"#);
-    assert!(seen[7].head.starts_with("delete /v1/session"));
+    assert_eq!(seen[7].body, r#"{"code":"123456"}"#);
+    assert!(seen[8].head.starts_with("delete /v1/session"));
 }
 
 #[test]
@@ -442,6 +517,7 @@ fn the_enrollment_is_shown_and_the_codes_are_kept_in_json_output() {
         ("204 No Content", ""),
         ("200 OK", NO_USERS),
         ("201 Created", "{}"),
+        ("200 OK", ACME_ON),
         ("200 OK", PRIVATE),
         ("200 OK", &signed),
         ("200 OK", ENROLLMENT),
@@ -484,6 +560,7 @@ fn an_owner_with_a_second_factor_already_is_left_alone() {
     let script = Script::new(&[
         ("204 No Content", ""),
         ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
         ("200 OK", PUBLIC),
         ("401 Unauthorized", &error("second_factor_required")),
     ]);
@@ -550,6 +627,7 @@ fn a_refused_sign_in_or_enrollment_stops_the_second_factor_and_ends_the_session(
         let mut all: Vec<(&str, &str)> = vec![
             ("204 No Content", ""),
             ("200 OK", ONE_USER),
+            ("200 OK", ACME_ON),
             ("200 OK", PRIVATE),
         ];
         all.extend(replies.iter().map(|(s, b)| (*s, b.as_str())));
@@ -575,6 +653,7 @@ fn a_custom_profile_asks_for_its_steps_and_the_firewall_for_its_check() {
         ("204 No Content", ""),
         ("204 No Content", ""),
         ("200 OK", ONE_USER),
+        ("200 OK", ACME_ON),
         ("200 OK", PRIVATE),
         ("401 Unauthorized", &error("second_factor_required")),
     ]);
@@ -604,6 +683,7 @@ fn a_standard_setup_of_a_private_panel_without_a_domain_says_what_to_do_next() {
     let calls = super::with_swap_when_small(super::Step::ALL.to_vec()).len() + 1;
     let mut replies = vec![("204 No Content", ""); calls];
     replies.push(("200 OK", ONE_USER));
+    replies.push(("200 OK", ACME_ON));
     replies.push(("200 OK", PRIVATE));
     let script = Script::new(&replies);
 
@@ -626,6 +706,7 @@ fn an_owner_without_a_terminal_comes_from_the_flag_and_stdin() {
         ("204 No Content", ""),
         ("200 OK", NO_USERS),
         ("201 Created", "{}"),
+        ("200 OK", ACME_ON),
         ("200 OK", PRIVATE),
     ]);
 
@@ -703,10 +784,11 @@ fn each_request_of_a_setup_can_be_refused_or_answered_with_nonsense() {
         "--panel-domain",
         "panel.example.com",
     ];
-    let ok: [(&str, &str); 6] = [
+    let ok: [(&str, &str); 7] = [
         ("204 No Content", ""),
         ("200 OK", NO_USERS),
         ("201 Created", "{}"),
+        ("200 OK", ACME_ON),
         ("404 Not Found", ""),
         ("200 OK", "{}"),
         ("200 OK", PRIVATE),
@@ -718,8 +800,8 @@ fn each_request_of_a_setup_can_be_refused_or_answered_with_nonsense() {
             ("200 OK", "nonsense".to_owned()),
         ] {
             let mut replies = ok.map(|(s, b)| (s, b.to_owned())).to_vec();
-            if replies[3].1.is_empty() {
-                replies[3].1.clone_from(&not_found);
+            if replies[4].1.is_empty() {
+                replies[4].1.clone_from(&not_found);
             }
             replies[at] = (status, body);
             replies.truncate(at + 1);
@@ -735,11 +817,91 @@ fn each_request_of_a_setup_can_be_refused_or_answered_with_nonsense() {
             );
 
             // Nonsense where nothing is read (an answer to a write) is fine.
-            let read_nothing = status == "200 OK" && matches!(at, 0 | 2 | 4);
+            let read_nothing = status == "200 OK" && matches!(at, 0 | 2 | 5);
             if !read_nothing {
                 assert_ne!(outcome.code, EXIT_OK, "{at} {status}: {}", outcome.stderr);
             }
             script.seen();
         }
+    }
+}
+
+const ACME_OFF: &str = r#"{"ca":null,"set_by_flag":false}"#;
+
+const SYSCTL: [&str; 5] = ["setup", "--profile", "custom", "--steps", "sysctl"];
+
+#[test]
+fn without_a_terminal_and_without_the_flag_nothing_is_agreed_to() {
+    let script = Script::new(&[
+        ("204 No Content", ""),
+        ("200 OK", ONE_USER),
+        ("200 OK", ACME_OFF),
+        ("200 OK", PRIVATE),
+    ]);
+
+    let outcome = rakitra(&SYSCTL, &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(outcome.stdout.contains("certificates: off"));
+    assert!(outcome.stdout.contains("rakitra acme enable"));
+    let seen = script.seen();
+    assert!(seen.iter().all(|request| !request.head.starts_with("put ")));
+}
+
+#[test]
+fn the_flag_agrees_and_sends_the_address_and_the_ca() {
+    let script = Script::new(&[
+        ("204 No Content", ""),
+        ("200 OK", ONE_USER),
+        ("200 OK", ACME_OFF),
+        ("204 No Content", ""),
+        ("200 OK", PRIVATE),
+    ]);
+    let mut args = SYSCTL.to_vec();
+    args.extend([
+        "--acme-terms-agreed",
+        "--acme-email",
+        "ops@example.com",
+        "--acme-staging",
+    ]);
+
+    let outcome = rakitra(&args, &script.context, None, None);
+
+    assert_eq!(outcome.code, EXIT_OK, "{}", outcome.stderr);
+    assert!(outcome.stdout.contains("certificates: turned on"));
+    let seen = script.seen();
+    assert!(seen[3].head.starts_with("put /v1/host/acme"));
+    assert_eq!(
+        seen[3].body,
+        r#"{"terms_agreed":true,"staging":true,"email":"ops@example.com"}"#
+    );
+}
+
+#[test]
+fn only_a_typed_yes_agrees_at_a_terminal() {
+    for (answer, agreed) in [("y", true), ("yes", true), ("", false), ("n", false)] {
+        let mut replies = vec![
+            ("204 No Content", ""),
+            ("200 OK", ONE_USER),
+            ("200 OK", ACME_OFF),
+        ];
+        if agreed {
+            replies.push(("204 No Content", ""));
+        }
+        replies.push(("200 OK", PRIVATE));
+        let refusal = error("second_factor_required");
+        replies.push(("401 Unauthorized", &refusal));
+        let script = Script::new(&replies);
+        let mut prompt = FakePrompt::lines(&[answer, "correct horse battery"]);
+
+        let outcome = rakitra(&SYSCTL, &script.context, None, Some(&mut prompt));
+
+        assert_eq!(outcome.code, EXIT_OK, "{answer:?}: {}", outcome.stderr);
+        assert!(prompt.asked[0].0.contains("letsencrypt.org/repository"));
+        let put = script
+            .seen()
+            .iter()
+            .any(|request| request.head.starts_with("put /v1/host/acme"));
+        assert_eq!(put, agreed, "{answer:?}");
     }
 }

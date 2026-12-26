@@ -4,6 +4,17 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-27
+
+### Added
+
+- `rakitra setup` asks you to agree to Let's Encrypt's terms of service, and `rakitra acme enable` and `rakitra acme status` do it later, so domains get HTTPS without editing services. (#188)
+
+### Fixed
+
+- Domains no longer stay at `disabled` with no way to turn certificates on: `rakitra domain list` now names the command to run. (#188)
+- `rakitra setup` on a new server no longer ends with `panel: sign in first`; it finishes and prints its report. (#188)
+
 ## [0.2.1] - 2026-12-27
 
 ### Fixed
@@ -126,7 +137,8 @@ Notable changes to Rakitra, per release. The format follows [Keep a Changelog 1.
 - Cara melaporkan kerentanan secara privat di `SECURITY.md`. (deea72f)
 - Setiap rilis menyertakan binary static `rakitrad` dan `rakitra-helper` untuk x86_64 dan aarch64, dengan `SHA256SUMS` yang ditandatangani cosign. Cara memeriksanya ada di [docs/04-security.md](docs/04-security.md#supply-chain). (#17)
 
-[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/rakitra-apps/rakitra/compare/v0.2.0...v0.2.1
+[Unreleased]: https://github.com/rakitra-apps/rakitra/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/rakitra-apps/rakitra/compare/fd021f6...v0.2.2
+[0.2.1]: https://github.com/rakitra-apps/rakitra/compare/v0.2.0...fd021f6
 [0.2.0]: https://github.com/rakitra-apps/rakitra/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/rakitra-apps/rakitra/releases/tag/v0.1.0

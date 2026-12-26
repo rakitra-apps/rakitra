@@ -70,7 +70,7 @@ rakitra domain add web shop.example.com
 rakitra domain list web
 ```
 
-The certificate is issued automatically. A wildcard domain (`*.example.com`) needs a DNS provider first:
+The certificate is issued automatically. If the certificate column says `disabled`, run `sudo rakitra acme enable` on the server once. A wildcard domain (`*.example.com`) needs a DNS provider first:
 
 ```sh
 rakitra dns add cf --kind cloudflare     # prompts for the credential without echo

@@ -51,6 +51,7 @@ macro_rules! body {
 }
 
 mod account;
+mod acme;
 mod app_config;
 mod audit;
 mod deployments;
@@ -89,7 +90,7 @@ use rakitra_api::{
     APP_GIT_TOKEN_PATH, APP_GIT_WEBHOOK_PATH, APP_LOG_STREAM_PATH, APP_LOGS_PATH, APP_PATH,
     APP_RELEASES_PATH, APPS_PATH, AUDIT_PATH, DEPLOYMENT_PATH, DNS_PROVIDER_PATH,
     DNS_PROVIDERS_PATH, DOMAIN_PATH, DOMAIN_RENEW_PATH, ENVIRONMENT_APPS_PATH, ENVIRONMENT_PATH,
-    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH,
+    ErrorBody, ErrorCode, GITHUB_HOOK_PATH, GITLAB_HOOK_PATH, GZIP, HEALTH_PATH, HOST_ACME_PATH,
     HOST_FIREWALL_CONFIRM_PATH, HOST_FIREWALL_PATH, HOST_HARDEN_PATH, Health, JSON,
     MAX_HOOK_BODY_BYTES, MAX_UPLOAD_BYTES, PANEL_CONFIRM_PATH, PANEL_DOMAIN_PATH, PANEL_MODE_PATH,
     PANEL_PATH, PASSWORD_PATH, PROJECT_ENVIRONMENTS_PATH, PROJECT_PATH, PROJECTS_PATH, REAUTH_PATH,
@@ -107,6 +108,7 @@ use tracing::{error, warn};
 
 use crate::access::{Caller, Denied, Peer};
 use crate::account::Enrollments;
+use crate::acme_control::AcmeControl;
 use crate::proxy_routes::RoutesChanged;
 use crate::server::{Lease, Leases};
 use crate::session::AuthError;
@@ -165,7 +167,7 @@ pub(crate) struct App {
     /// Told when a domain is added or removed, so the proxy follows.
     routes: RoutesChanged,
     /// Whether certificates are ordered, which a domain without one shows.
-    ordering: bool,
+    acme: AcmeControl,
     /// When each domain last asked for a certificate order.
     renewals: Arc<crate::renewals::Renewals>,
     clock: Clock,
@@ -187,7 +189,7 @@ impl App {
             log_streams: Arc::new(logs::LogStreams::new(logs::LogTiming::default())),
             helper: HelperClient::default(),
             routes: RoutesChanged::default(),
-            ordering: false,
+            acme: AcmeControl::default(),
             renewals: Arc::default(),
             clock,
         }
@@ -228,9 +230,19 @@ impl App {
         Self { routes, ..self }
     }
 
-    /// The same state, saying whether certificates are ordered.
+    /// The same state, ordering certificates as `acme` says.
+    pub(crate) fn with_acme(self, acme: AcmeControl) -> Self {
+        Self { acme, ..self }
+    }
+
+    /// The same state, ordering certificates or not.
+    #[cfg(test)]
     pub(crate) fn with_ordering(self, ordering: bool) -> Self {
-        Self { ordering, ..self }
+        let consent = rakitra_db::AcmeConsent {
+            ca: rakitra_db::AcmeCa::Production,
+            email: None,
+        };
+        self.with_acme(AcmeControl::new(None, ordering.then_some(&consent), true))
     }
 
     /// The same state, with log streams at `timing`'s pace.
@@ -401,6 +413,7 @@ fn host_routes() -> Router<App> {
         .route(HOST_FIREWALL_PATH, post(host::apply_firewall))
         .route(HOST_FIREWALL_CONFIRM_PATH, post(host::confirm_firewall))
         .route(HOST_HARDEN_PATH, post(host::harden))
+        .route(HOST_ACME_PATH, get(acme::status).put(acme::agree))
         .route(PANEL_PATH, get(panel_mode::show))
         .route(PANEL_MODE_PATH, put(panel_mode::set))
         .route(PANEL_CONFIRM_PATH, post(panel_mode::confirm))
@@ -777,7 +790,7 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 72);
+        assert_eq!(seen, 74);
         for path in [HEALTH_PATH, VERSION_PATH] {
             assert_eq!(get(&running.path, path).await.status, 200, "{path}");
         }

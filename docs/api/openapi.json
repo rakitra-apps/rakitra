@@ -3816,6 +3816,141 @@
         }
       }
     },
+    "/v1/host/acme": {
+      "get": {
+        "summary": "Whether certificates are ordered, and from which CA",
+        "operationId": "acme_status",
+        "responses": {
+          "200": {
+            "description": "The status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcmeStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an owner or root may",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {}
+        ]
+      },
+      "put": {
+        "summary": "Agrees to the CA's terms: certificates are ordered from then on, without a restart",
+        "operationId": "agree_acme",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcmeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Agreed"
+          },
+          "400": {
+            "description": "The body is not what this endpoint takes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session came with the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only an owner or root may",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "rakitrad's flags decide, so this changes nothing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "The request failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          },
+          {}
+        ]
+      }
+    },
     "/v1/host/firewall": {
       "post": {
         "summary": "Loads the firewall: everything closed but SSH, 80 and 443, and the app ports closed to the outside. It is undone after 60 seconds unless `POST /v1/host/firewall/confirm` arrives, so a rule that locks the administrator out does not stay",
@@ -5936,6 +6071,65 @@
   },
   "components": {
     "schemas": {
+      "AcmeCaName": {
+        "type": "string",
+        "description": "The CA that certificates are ordered from.",
+        "enum": [
+          "production",
+          "staging",
+          "custom"
+        ]
+      },
+      "AcmeRequest": {
+        "type": "object",
+        "description": "The body of `PUT /v1/host/acme`.",
+        "required": [
+          "terms_agreed"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A contact address, sent to the CA only."
+          },
+          "staging": {
+            "type": "boolean",
+            "description": "Order from the staging CA instead of the production one."
+          },
+          "terms_agreed": {
+            "type": "boolean",
+            "description": "Must be `true`: the operator agrees to the CA's terms."
+          }
+        },
+        "additionalProperties": false
+      },
+      "AcmeStatus": {
+        "type": "object",
+        "description": "The answer of `GET /v1/host/acme`.",
+        "required": [
+          "set_by_flag"
+        ],
+        "properties": {
+          "ca": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AcmeCaName",
+                "description": "The CA, when certificates are ordered; nothing when they are not."
+              }
+            ]
+          },
+          "set_by_flag": {
+            "type": "boolean",
+            "description": "Whether `rakitrad` was started with `--acme-terms-agreed`, which\nwins over `PUT`."
+          }
+        },
+        "additionalProperties": false
+      },
       "AppInfo": {
         "type": "object",
         "description": "An app.",

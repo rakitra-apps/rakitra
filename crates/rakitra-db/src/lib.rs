@@ -38,6 +38,10 @@ mod accounts;
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod accounts_tests;
 mod acme;
+mod acme_consent;
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod acme_consent_tests;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod acme_tests;
@@ -113,6 +117,7 @@ pub use acme::{
     AcmeCandidate, CertificateAttempt, DomainCertificate, MAX_ACME_DIRECTORY_LEN,
     MAX_ATTEMPT_ERROR_LEN, MAX_ATTEMPT_FAILURES,
 };
+pub use acme_consent::{AcmeCa, AcmeConsent};
 pub use certificates::{
     MAX_CERTIFICATE_CHAIN_LEN, NewCertificate, StoredCertificate, StoredCertificateKey,
 };
