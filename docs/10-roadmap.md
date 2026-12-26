@@ -16,7 +16,7 @@ Each phase has completion criteria. The next phase starts only after the criteri
 
 ## Phase 1: MVP (end-to-end native deployment, multi-server)
 
-**Status:** closed by the owner on 2026-12-26 with open debts. `v0.2.0` is not released yet. Details are in the [work plan](roadmap/fase-1.md).
+**Status:** closed by the owner on 2026-12-26 with open debts. `v0.2.0` was released the same day. Details are in the [work plan](roadmap/fase-1.md).
 
 - One-line installer (`get.rakitra.app`) and `rakitra setup` (`strict` and `standard` profiles, nftables)
 - Tier 1 distributions: Debian, Ubuntu and Alpine, with `ServiceManager` for systemd **and** OpenRC plus `rakitra-run`, and a CI test matrix per distribution (a release requirement in [gitflow](dev/gitflow.md#release))

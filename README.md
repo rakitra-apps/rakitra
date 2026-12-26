@@ -19,7 +19,7 @@
 </p>
 
 > [!IMPORTANT]
-> Rakitra is in active development. `v0.2.0`, the first release with the features below, **has not been published yet**, and there has been no third-party security audit. Try it on a test server, not on one you depend on.
+> Rakitra is in active development. `v0.2.0` is the first release with the features below, and there has been no third-party security audit. Try it on a test server, not on one you depend on.
 
 ## Why Rakitra
 

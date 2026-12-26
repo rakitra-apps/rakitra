@@ -4,7 +4,7 @@ The detailed steps for [Phase 1 of the roadmap](../10-roadmap.md#phase-1-mvp-end
 
 **Change of order (2026-12-23):** the basic web UI (formerly M7) moved to [Phase 2](../10-roadmap.md#phase-2-containers-databases-full-authentication-basic-web-ui), so Phase 1 focuses on the CLI and API. Later milestones were renumbered (multi-server M8 to M7, Alpine M9 to M8, DNS-01 M10 to M9). The installer stays M6 and final testing moved from M11 to M10. All references in `docs/` were updated.
 
-**Phase 1 was closed (owner decision, 2026-12-26):** the owner considers Phase 1 finished. The following items were **not done or not yet proven** and are recorded as debt, so their boxes stay empty: 10.1 (distribution matrix in CI), 10.2b (BIND/Knot and OpenRC), 10.7e (12 hour soak; only 90 minutes so far), and 10.5 (release `v0.2.0`, which still needs owner approval). CI on `develop` has also not been proven green since the fix in #181.
+**Phase 1 was closed (owner decision, 2026-12-26):** the owner considers Phase 1 finished. The following items were **not done or not yet proven** and are recorded as debt, so their boxes stay empty: 10.1 (distribution matrix in CI), 10.2b (BIND/Knot and OpenRC), and 10.7e (12 hour soak; only 90 minutes so far). `v0.2.0` was released the same day (10.5).
 
 **Final goal** (roadmap criteria): Node apps and static sites can be deployed to the main server and workers on Debian, Ubuntu, and Alpine, on a 1 vCPU / 512 MB VPS, within the RAM budgets. Release `v0.2.0`.
 
@@ -314,7 +314,7 @@ Each profile is measured on a 1 vCPU / 512 MB VM, three times. Recorded: CPU, RS
 
 ### G · Documentation and release
 - [x] **10.3** User documentation in `docs/guides/`: [installation](../guides/installation.md), [first deploy](../guides/first-deploy.md), [troubleshooting](../guides/troubleshooting.md). Commands were matched against the CLI help; the full flow on a new server is proven in 10.2.
-- [ ] **10.5** Release `v0.2.0` following [gitflow](../dev/gitflow.md#release) (owner approval needed for `release/*` and the tag).
+- [x] **10.5** Release `v0.2.0` following [gitflow](../dev/gitflow.md#release) (owner approval needed for `release/*` and the tag). (2026-12-26, #184; CI green on the release pull request including aarch64. Mutation testing was time boxed to 8 shards of 30 minutes and only reported: 1,632 of 8,556 mutants reached, 1,331 caught, 7 missed, 9 timed out, 285 unviable.)
 
 ## Owner decisions
 
